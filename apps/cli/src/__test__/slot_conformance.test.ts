@@ -35,7 +35,8 @@ import { fakeGemini, fakeOpenAi } from '../../../../modules/models/__test__/fake
 import { fakeGeminiApi, replyOf } from '../../../../role-modules/ocr-gemini/__test__/fake_gemini_api';
 import { lfBinary } from './lf_bin';
 import { RELEASE } from './release';
-import { geminiOcrModule, roleModuleProject, type RoleModuleProject } from './role_module';
+import { fakeS3 } from './fake_s3';
+import { filesS3Module, geminiOcrModule, roleModuleProject, type RoleModuleProject } from './role_module';
 
 /** A Messages API that streams one text answer to every request, spending
  *  50 output tokens or the request's `max_tokens`, whichever is fewer. */
@@ -182,6 +183,35 @@ for (const { folder, vendor } of installedModels) {
   for (const conformance of [...commonSlotCases('files', FILES_METHODS), ...filesSlotCases]) {
     test(`the installed files module of the kit's fixtures, over --contract-files-slot: ${conformance.name}`, async () => {
       project ??= keeping();
+      const at = await project;
+      const cacheBefore = process.env.LF_CACHE_DIR;
+      process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+      const module = await startModule(lfBinary(), ['--contract-files-slot', '--dir', at.dir]);
+      try {
+        await conformance.run(new SlotClient(module.address, {}));
+      } finally {
+        await module.close();
+        if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+        else process.env.LF_CACHE_DIR = cacheBefore;
+      }
+    });
+  }
+}
+
+// The installed files module in role-modules/files-s3, reached the same way, behind a fake S3 on loopback that
+// checks every signature: the cases hold the module's puts, reads and refusals as the host's store shows them.
+{
+  let project: Promise<RoleModuleProject> | undefined;
+  const s3 = async (): Promise<RoleModuleProject> => {
+    const fake = await fakeS3();
+    installedOpened.push(fake);
+    const made = await roleModuleProject(filesS3Module({ baseUrl: fake.url }));
+    installedOpened.push(made);
+    return made;
+  };
+  for (const conformance of [...commonSlotCases('files', FILES_METHODS), ...filesSlotCases]) {
+    test(`the installed files module in role-modules/files-s3, over --contract-files-slot: ${conformance.name}`, async () => {
+      project ??= s3();
       const at = await project;
       const cacheBefore = process.env.LF_CACHE_DIR;
       process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;

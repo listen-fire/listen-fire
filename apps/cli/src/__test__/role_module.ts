@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { project } from './example';
 import { repositoryOf, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry } from './fake_registry';
+import { TEST_ACCESS_KEY_ID, TEST_BUCKET, TEST_REGION, TEST_SECRET_ACCESS_KEY } from './fake_s3';
 import { lf } from './interactive';
 
 export interface RoleModuleProject {
@@ -32,6 +33,8 @@ export interface RoleModule {
   settings?: Record<string, string>;
   /** The hosts the module's entry in the modules list allows (none by default). */
   listed?: string[];
+  /** The sentence the module's entry in the modules list holds when its manifest declares `reachesAnyHost`. */
+  reachesAnyHost?: string;
 }
 
 /** `added: false` leaves the module unadded and lf.yaml as it was: a project that has not run `listen-fire add`.
@@ -53,9 +56,9 @@ export async function withRoleModules(dir: string, modules: RoleModule[], option
   const { added = true } = options;
   const registry = await startFakeRegistry();
   const list = await startFakeModulesList();
-  for (const { wasm, written, manifest, listed } of modules) {
+  for (const { wasm, written, manifest, listed, reachesAnyHost } of modules) {
     registry.push(repositoryOf(written), '1.0.0', { manifest: { version: '1.0.0', ...manifest }, wasm: readFileSync(wasm) });
-    list.follow(written, registry, listed ?? []);
+    list.follow(written, registry, listed ?? [], reachesAnyHost === undefined ? {} : { reachesAnyHost });
   }
   const close = async () => void (await Promise.all([registry.close(), list.close()]));
   const env = { LF_MODULES_LIST: list.base, LF_CACHE_DIR: options.cacheDir ?? join(dir, '.cache') };
@@ -167,4 +170,33 @@ export function geminiOcrModule(options: GeminiOcr): RoleModule {
   const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, role: declared.role, capabilities: [] };
   const settings: Record<string, string> = { api_key: options.apiKey ?? 'test-key-not-real', base_url_override: options.baseUrl, ...options.settings };
   return { wasm, written: `${declared.role}=${declared.name}`, manifest, settings, listed: declared.reaches };
+}
+
+const FILES_S3 = join(REPOSITORY, 'role-modules/files-s3');
+const FilesS3Package = z.object({ lf: z.object({ name: z.string(), role: z.string(), component: z.string(), reaches: z.array(z.string()), reachesAnyHost: z.string() }) });
+
+export interface FilesS3 {
+  /** The fake S3 the module is pointed at (its install field `base_url_override`). */
+  baseUrl: string;
+  /** More install settings, as `listen-fire connect --setting` takes them; they replace the defaults named here. */
+  settings?: Record<string, string>;
+}
+
+/** files=@lf/s3 (role-modules/files-s3, built before the tests and never by them), as `listen-fire add`
+ *  takes it from the fake registry: its package's `lf` as its manifest, and connected with made up
+ *  keys, the bucket and region the fake S3 checks, and the fake's address. */
+export function filesS3Module(options: FilesS3): RoleModule {
+  const { lf: declared } = FilesS3Package.parse(JSON.parse(readFileSync(join(FILES_S3, 'package.json'), 'utf8')));
+  const wasm = join(FILES_S3, declared.component);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/files-s3/build.mjs`);
+  const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, reachesAnyHost: declared.reachesAnyHost, role: declared.role, capabilities: [] };
+  const settings: Record<string, string> = {
+    bucket: TEST_BUCKET,
+    region: TEST_REGION,
+    access_key_id: TEST_ACCESS_KEY_ID,
+    secret_access_key: TEST_SECRET_ACCESS_KEY,
+    base_url_override: options.baseUrl,
+    ...options.settings,
+  };
+  return { wasm, written: `${declared.role}=${declared.name}`, manifest, settings, listed: declared.reaches, reachesAnyHost: declared.reachesAnyHost };
 }
