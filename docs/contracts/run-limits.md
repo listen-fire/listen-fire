@@ -18,7 +18,9 @@ What keeps a movement someone else wrote from harming the host that runs it. An 
 | Call depth: named calls nested in one run | engine | 32 | `maxCallDepth` | `CallDepthExceeded` (listen-fire prints `MOVENG_CALL_DEPTH`) |
 | Wall clock per segment, waits included | run host | 900 s | `MOVEMENT_MAX_SEGMENT_SECONDS` (TypeScript: also `RunInput.maxSegmentSeconds`) | `MOVENG_LIMIT_WALL_CLOCK` |
 | Cost per run: model calls and priced plugins | engine and run host | no cap | `spend.capMicrodollars` (listen-fire: `maxRunCostUsd` in lf.yaml) | `RunCostCapExceeded` (the flow suspends where the host can park it) |
-| Module calls per run | run host | 2,000 | listen-fire: `REMOTE_ADAPTER_MAX_CALLS_PER_RUN` | `AdapterCallCeilingExceeded` |
+| Requests to outside systems per run, across its waits | run host | 10,000 | listen-fire: `maxRunRequests` in lf.yaml | `RunRequestLimitExceeded` |
+| One answer from a module, in bytes | run host | 16 MiB | listen-fire: `maxAnswerBytes` in lf.yaml | `ModuleAnswerTooLarge` |
+| A walk a module cut at its own ceiling | engine | none stated: the walk's `LIMIT` | `LIMIT` in the program; the module's ceiling setting | `MOVENG_WALK_CUT` |
 
 ```ts
 type SegmentLimits = {          // on the segment's input, beside maxCallDepth
@@ -33,6 +35,39 @@ listen-fire and the TypeScript host read each engine limit from the environment,
 
 The wall clock per segment is also read by the collector of stored files, which waits at least twice that long, plus the call time limit, before it deletes a file it has marked. The database does not record when a segment began, so every process on one database must run with the same `MOVEMENT_MAX_SEGMENT_SECONDS` ([module files](module-files.md#cleaning-up)).
 
+## Requests to outside systems
+
+One run may make `maxRunRequests` requests to outside systems (default 10,000, set in `lf.yaml`). The count is of requests, not of calls to modules: a call that reads three fields of a record is one request, and a call that sends ten is ten. A value that cannot be read fails `listen-fire` when it starts, naming the setting; it is never replaced by the default. The variable `REMOTE_ADAPTER_MAX_CALLS_PER_RUN`, which set the old limit of calls to modules, is retired: a host that still sets it refuses every run, naming it.
+
+What counts as a request:
+
+- A call to an adapter or plugin served by a Node module counts what the module states in its answer (`requests`), or 1 when it states nothing. The count is taken on the module's word.
+- A WebAssembly module's web requests are counted by the host, one by one, whether or not the module declares `hostLimits`.
+- The host's read of a file link counts 1.
+- A token refresh the host sends counts 1. It is not held to the module's own limits.
+- A `fire`'s file fetches count, one each.
+
+What does not count:
+
+- Calls to a model, the judge, and text read from scans. The run's cost limit prices those.
+- The requests of a module that fills a role (the limiter, the store and the rest).
+- Calls outside a run, such as a listen listing its earlier hops.
+
+How the limit behaves:
+
+- The count is kept across a wait. It is saved when each stretch of a run ends. A crash between the end of a stretch and its save can count that stretch twice, and a stretch that is cancelled loses its count.
+- A run that reaches the limit fails with `RunRequestLimitExceeded`. It does not wait or park, as the cost limit does: run it again.
+- With several calls in flight a run can pass the limit by what those calls state, because each call is counted when it answers.
+- The embed host and the fragment API have no request limit in 0.18.
+
+## Answers and walks a module cuts
+
+- One answer from a module is refused above `maxAnswerBytes` (default 16 MiB, in `lf.yaml`) with `ModuleAnswerTooLarge`. It holds for the adapter and plugin calls a run makes. It does not hold for the calls of a store or other role module, or for the bytes of a file. A write whose answer is past the limit after the request was sent is reported as one that may have been applied.
+- A walk's kept records count against `maxCollectionItems` while it fetches, as one count for the walk statement across its start records and hops. The walk fails when it passes the limit, and the page that crossed it has already been fetched.
+- A module may say its list was cut at its own ceiling (`more` on the last page of `iterateRelatedPage`, [the adapter protocol](adapter-protocol.md#paging)). Such a walk passes only with a `LIMIT` that is met in an order the module itself applies, and otherwise fails with `MOVENG_WALK_CUT`, saying how to narrow it. `listen-fire check` warns of a hop over such an edge with no `LIMIT` (`MOV_WALK_CEILING`).
+- A walk inside an expression, or an `EXISTS`, reads through the paged call when the module offers one, so it fails the same way. A module that offers only `getRelated` cannot say it cut, and its walks are not checked.
+- The engine's own limit of 10,000 pages for one walk has no override yet.
+
 ## Provider limits
 
 Separate from the bounds above: what keeps a host's calls to modules and models inside what the provider allows. These never fail a run. They make a call wait.
@@ -41,7 +76,7 @@ Separate from the bounds above: what keeps a host's calls to modules and models 
 - An answer's `retryAfter` (seconds) holds every later call made as that credential (or install) until then, for 1 to 120 seconds ([how a named wait is read](adapter-protocol.md#kinds-settings-spend-and-the-hosts-models)).
 - The host keeps them through its limiter slot, not the engine ([the limiter slot's wire](limiter-slot.md)). listen-fire's default, `limiter=@builtin/memory`, counts in one process; a shared limiter is a module filling the slot.
 - A refused call waits in the host's process, holding its segment's place. The segment's wall clock still runs, so a long wait can end the segment with `MOVENG_LIMIT_WALL_CLOCK`.
-- A module that runs as a WebAssembly component and declares `hostLimits` has each of its web requests counted, not each call. Three settings, read from the environment when `listen-fire` starts, bound that. A value that is not a positive whole number stops `listen-fire` before it starts, and names the variable.
+- A module that runs as a WebAssembly component and declares `hostLimits` has each of its web requests counted against its limits, not each call. Three settings, read from the environment when `listen-fire` starts, bound that. A value that is not a positive whole number stops `listen-fire` before it starts, and names the variable.
   - `LF_MODULE_REQUEST_WAIT_MS` (default 120000): the longest one request waits for a place. A request that cannot get a place within it fails with `connection-limit-reached`.
   - `LF_MODULE_REQUESTS_ASKING` (default 8): how many requests of one call ask the limiter at once. The others wait for one of those.
   - `LF_MODULE_DECLARED_LIMITS` (default 16): the most limits one module may declare. A module that declares more is refused when it starts.

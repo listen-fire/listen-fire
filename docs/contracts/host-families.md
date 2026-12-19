@@ -68,7 +68,7 @@ type PricedAnswer<O> = Costed<O> | BudgetRefusal;
 
 // Failures as data
 interface HostCallError {
-  kind: 'call_ceiling' | 'adapter_error' | 'budget';
+  kind: 'call_ceiling' | 'request_limit' | 'adapter_error' | 'budget';
   message: string;
   name?: string;            // the failure's own class name on the host (`SlackApiError`); absent for a plain Error
   detail?: HostErrorDetail;
@@ -357,7 +357,7 @@ type AdapterMethod =
 request: { segmentId: string; instance: string; method: AdapterMethod; args: object }
 answer:
   | { result: unknown; cost?: CostLine[] }
-  | { error: HostCallError & { kind: 'call_ceiling' | 'adapter_error' }; cost?: CostLine[] }
+  | { error: HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' }; cost?: CostLine[] }
 ```
 
 - **`cost`** is what the module answered the call spent on a paid service (its answer's `cost`, one `adapter:<label>` line per label), failed call or not. The engine charges it to its ledger as the answer arrives, so the segment's next priced call already meets the cap the call took the run to. A host that does not carry it charges the run's spend itself, which the cap sees from the next segment.
@@ -370,7 +370,8 @@ answer:
 - **Why the result is wrapped.** A record-shaped result (a `readRecord`'s field values) can carry its own `error` field, so the answer is `{ result }` or `{ error }`, never a bare result.
 - **An answer of nothing is `{}`.** A method that answers nothing (a `getFieldValue` of a field the record lacks) answers no `result`, which the engine reads as nothing; `{ result: null }` is null, a value. On the eval wire nothing would cross as null, so a node entry or a write built from the read would be present.
 - **Errors as data:**
-  - `call_ceiling`: the segment has made as many third-party calls as one segment may. The engine fails the run with the message (named `AdapterCallCeilingExceeded`), and a collection op's `onError` never forgives it.
+  - `request_limit`: the run has made as many requests to outside systems as one run may (`maxRunRequests` in listen-fire's `lf.yaml`). It carries the failure's `name`, `RunRequestLimitExceeded`. The engine fails the run with the message, and a collection op's `onError` never forgives it. Only listen-fire's host answers it ([run limits](run-limits.md#requests-to-outside-systems)).
+  - `call_ceiling`: the segment has made as many third-party calls as one segment may. Only the TypeScript host answers it. The engine fails the run with the message, and a collection op's `onError` never forgives it.
   - `adapter_error`: the adapter failed, or the instance does not implement the method, or the segment is not open (the message names it). The engine fails the statement with the message, under the failure's own `name`, with `detail` on the error it raises. The host logs the original failure (class, stack, cause) at warn with the segment and run ids as it classifies it.
   - An adapter call carries no budget, so it is never refused as `budget`; its own priced work is charged as the segment closes.
 - **Persist:** nothing; the host runs the call inside the segment's read memo and ceiling.

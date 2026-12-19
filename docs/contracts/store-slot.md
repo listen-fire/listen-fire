@@ -58,6 +58,8 @@ The first request is always `store.open`. The others are the run host's store fa
 | `runs.traceLength` | `{ runId }` | integer |
 | `runs.spent` | `{ runId }` | microdollars spent since the spend baseline |
 | `runs.addSpend` | `{ runId, microdollars }` | `null` |
+| `runs.requests` | `{ runId }` | the requests to outside systems the run has made, over all its segments, as a whole number (0 for an unknown run) |
+| `runs.addRequests` | `{ runId, requests }` | `null`. `requests` is a whole number, 0 or more: another is refused as `bad_request` |
 | `runs.resetSpendBaseline` | `{ runId }` | `null` |
 | `runs.requestCancel` | `{ runId, reason }` | `null` |
 | `records.cancelRequest` | `{ runId }` | `{ reason }`, or `null` when none was asked |

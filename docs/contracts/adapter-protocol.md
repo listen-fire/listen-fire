@@ -1,7 +1,7 @@
 # The adapter protocol
 
 Version: 2
-Minor: 11
+Minor: 12
 
 A remote adapter connects a system you run to Listen-Fire. It is an HTTP
 server you host, in any language. Listen-Fire calls it to learn your data
@@ -131,7 +131,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
   - A method you offer never raises it, whatever minor introduced the method: a host calls only the methods it speaks, so an older host leaves a newer one alone and your module works there as before.
   - So rebuilding a module with a newer kit, or offering a newer method, never makes an older host refuse it.
   - An absent `protocolMinor` is unstated, read as 2.0. Every module published up to 0.12.5 states none.
-- **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.11. They refuse a manifest that states another major (newer or older), or a minor above 11. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
+- **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.12. They refuse a manifest that states another major (newer or older), or a minor above 12. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
 - **The floor stays 2.0 within the major.** A host reads every minor from 2.0 up, so a module that predates a feature still loads. A method a host needs a module to have is checked by name where it is needed, never by the stated minor, and the refusal names the minor that introduced it: `listen-fire serve` refuses a movements module that does not answer `movements.watch` (adapter protocol 2.1), and arming a polled listen fails on a store module that does not answer `work.enqueueIfAbsent` (adapter protocol 2.2).
 - **An addition that names nothing in the manifest keeps the minor.** A new optional field or declaration is learned from the manifest, never from the version: a method is called only when it is listed in `methods`, and a declaration (`credentials`, `inbound`, `poll`, `periodic`) is acted on only when it is present. An older server sends neither and is unchanged; an older host ignores both.
 - An install typed by hand before its secret is supplied stores the version its manifest file claims; the probe runs when the secret is linked. An install made by address has no such gap, since it is read with the secret.
@@ -153,6 +153,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
 | 2.9 | a host behaviour, additive: an actor identity may say the source system vouches for it (`proven`), and a host that offered an `Actor` field read it as `Actor.Proven`. Gone from 2.10. An older host ignores the member and reads the identity as not proven, so no module needs to state 2.9 | listen-fire 0.15.3 |
 | 2.10 | a host keeps a pure plugin's answers ([Pure plugins and their answers](#pure-plugins-and-their-answers)): a listen's filter or a wait's `WHERE` may call a plugin whose spec says `pure: true`, the host keeps each answer by its plugin and arguments until the plugin's `maxAgeSeconds` passes (five minutes at most), and a module says an answer changed at the host's plugins door (`plugins.invalidate`). An older host keeps no answers, so it has none to forget: a module that invalidates states no minor for it. Hosts no longer call `getActorCandidates` or `extractActor`, and an actor identity has no `proven`: who acted is a claim on the landing ([Who acted](#who-acted)) | listen-fire 0.16.0 |
 | 2.11 | a host behaviour, additive: `listen-fire` records whether a failed write was applied, from the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)), and `listen-fire runs rerun` refuses a run whose write may have been applied. The Node engine reads either code as a failed write and records no kind. A module states no minor for it: an older host reads either code as a plain failure | listen-fire 0.16.6 |
+| 2.12 | a host behaviour, additive: an answer may carry `requests`, how many web requests the call sent ([Spend](#kinds-settings-spend-and-the-hosts-models)); the last page of `iterateRelatedPage` may carry `more: true`, and an edge may declare a `ceiling` ([Paging](#paging), [describe](#describe)); and the host refuses an answer above its answer cap, 16 MiB by default ([Limits and timeouts](#limits-and-timeouts)). A module states no minor for it: an older host ignores `requests`, `more` and `ceiling`, and has no cap | listen-fire 0.18.0 |
 
 A module offering one of these methods states no minor for it. Until 0.12.9 the kits stamped a module with the minor of the methods it offered; from 0.12.10 they stamp only what its author declares.
 
@@ -481,6 +482,13 @@ reads every declaration from it, the listen declarations included.
   On a reference Listen-Fire reads:
   - `readable` — defaults to true; `false` marks a write-only edge;
   - `cardinality` and `neverEmpty` — how many records the edge holds off one record: `"many"` any number (the default), `"one"` at most one, `"one"` with `"neverEmpty": true` exactly one. The checker types a read by it, and since 0.17 the engine fails the run when the module answers otherwise: two records for a `"one"` edge, or none for a `neverEmpty` one. Never derive `neverEmpty` from `required`, which is a rule about writes. A module that reads a vendor's history answers only the current value on a `"one"` edge. `neverEmpty` beside `"many"` is refused, saying why. A host that does not read it treats the edge as many;
+  - `ceiling` (optional, a whole number of 1 or more) — the most records one
+    walk of the edge answers: the module cuts the list there. A module that
+    declares it says so on the last page when it cut (`more`, under
+    [Paging](#paging)). The checker warns a hop over the edge with no `LIMIT`
+    (`MOV_WALK_CEILING`), and a run fails a walk that was cut and did not
+    reach its `LIMIT`. A module whose ceiling an operator can raise declares
+    the ceiling its settings give. Gmail's `search_ceiling` is one;
   - `writable` — only an explicit `true` allows creating along the edge;
     absent means read-only;
   - `listenable`, `cursor`, `identity`, `version` (see
@@ -1861,6 +1869,18 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
 
   The host adds each line to the spend of the run that made the call, so the
   run's cost cap (`maxRunCostUsd`) counts it.
+- **Requests.** An answer (on success or failure) may carry how many web
+  requests the call sent to its provider, retries included, and not the
+  requests to the host's own address:
+
+  ```json
+  { "ok": true, "result": { … }, "requests": 3 }
+  ```
+
+  `requests` is a whole number, 0 or more. The host adds it to the run's count
+  of requests to outside systems (`maxRunRequests`, [run limits](run-limits.md#requests-to-outside-systems)).
+  An answer with none, or one that cannot be read, counts 1. The host takes the
+  number on the module's word. The module kit states it on every answer for you.
 - **The host's models.** A module that declares `"hostModels": true` may ask
   the host's models slot for a model call:
 
@@ -1938,7 +1958,10 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   - A call that carries `hostLimits` is not counted by the host itself, so
     no request counts twice. A call without it was counted by the host as a
     whole (listen-fire offers the door only to a module on its own box, from a
-    process that listens). The module then asks nobody.
+    process that listens). The module then asks nobody. That is the count
+    against the module's `limits`. The run's count of requests
+    (`maxRunRequests`) is separate: a module that declares no `hostLimits` is
+    still counted for the run, by the `requests` its answer states or 1.
   - The module kit does all of this inside `ctx.fetch`. A module declares
     `hostLimits` (TypeScript: `hostLimits: true` in `defineModule`; Rust:
     `.declare("hostLimits", Js::Bool(true))`) only if every provider
@@ -1953,7 +1976,8 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   - A host that loads modules in process (the platform) or an embedder that
     hands no door is unchanged: `ctx.fetch` is then the plain fetch, and the
     host counts calls as before.
-  - **A module run as a WebAssembly component** has no door. When it declares
+  - **A module run as a WebAssembly component** has no door. Each web request it
+    makes counts for the run, whether or not it declares `hostLimits`. When it declares
     `hostLimits`, `listen-fire` counts each web request the component makes,
     itself, before sending it, and does not count the call as a whole:
     - A request counts under the same limits and scopes as a call would: the
@@ -2096,6 +2120,20 @@ A module built with the module kit may be compiled to a WebAssembly component an
   when it is sorted, so a walk with an `orderBy` on a date is always read to
   the end.
   A page Listen-Fire no longer asks for is a page that cannot fail the run.
+- A module that stops at its own ceiling (the edge's `ceiling`) with records
+  it did not answer says so on its last page, which carries `more: true` and
+  no `nextCursor`:
+
+  ```json
+  { "items": [ { "position": { … } } ], "more": true }
+  ```
+
+  Listen-Fire fails a walk that ended on such a page (`MOVENG_WALK_CUT`),
+  unless the walk's `limit` was reached and the pages came in the order the
+  walk asks for: the edge's `naturalOrder`, or no `orderBy`. Only
+  `iterateRelatedPage` can say `more`. A module that offers only `getRelated`
+  cannot say it cut, and its walks are not checked. A host before 2.12
+  ignores `more`.
 - Returning the same cursor you were given fails the walk (it would never
   end), and so does a walk past 10,000 pages.
 - Refuse a cursor you did not mint with `bad_request` (not retryable). On
@@ -2185,6 +2223,11 @@ A core slot may let listen-fire hear of a change instead of asking on a timer. T
 
 ## Limits and timeouts
 
+- **A module's answer**: `listen-fire` refuses an answer above `maxAnswerBytes`
+  (`lf.yaml`, default 16 MiB) as `ModuleAnswerTooLarge`, for the adapter and
+  plugin calls of a run. A write that was sent before the answer was refused
+  is reported as one that may have been applied. The answers of role modules
+  and the bytes of a file are not held to it ([run limits](run-limits.md#answers-and-walks-a-module-cuts)).
 - **The `wake` door**: a JSON body of at most 1 MB, carrying 1 to
   1,000 arrivals. A larger body is answered 413 before anything is
   read.
@@ -2644,6 +2687,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
+- **Requests, `more`, `ceiling` and an answer cap** (adapter protocol 2.12; listen-fire 0.18.0; additive). An answer may carry `requests` ([Spend](#kinds-settings-spend-and-the-hosts-models)), the last page of `iterateRelatedPage` may carry `more: true` ([Paging](#paging)), and an edge may declare a `ceiling` ([describe](#describe)). The host refuses an answer above `maxAnswerBytes`, 16 MiB by default. Why: a run's limit counted calls to modules, and a program that reads three fields of each record failed at 334 records; it now counts the requests a module sends, a walk a module cut at its own ceiling no longer ends short in silence, and one answer cannot be read without a bound. A host behaviour: a module states no minor for it, because an older host ignores the three members.
 - **A manifest's setting may declare `address`** (within version 2, no bump; additive; listen-fire 0.18). `{ "defaultPort": 5432 }` marks a setting whose value is a URL that a module that fills a role may connect to ([the lent connection](lent-connection.md)). A setting named `lf_tls_roots` is refused. A host that does not lend connections ignores it.
 - **Records may come with the fields the program reads** (within version 2, no bump; additive). The request for a step's records (`getRelated`, `iterateRelatedPage`) may carry `fields`, the fields the program reads from those records, and each record answered may carry their values in `fields` ([Fields with a record](#fields-with-a-record)). The engine reads a value that came with a record and calls `getFieldValue` only for one that did not. A module that ignores the member works as before. Why: reading one field of 2,500 records was 2,500 calls, each answered from data the module already held, and each counted against the run's limit on calls.
 - **An edge's count is enforced** (within version 2, no bump; listen-fire 0.17.0). A reference's `cardinality` was declared and never checked, and `neverEmpty` is new. The engine now fails a run where a module answers more records than a `"one"` edge holds, or none for a `neverEmpty` edge, naming the record, the edge and the module. A module whose declaration was loose fails runs it did not fail before. A writable field's `functions` are read by the checker, which accepts a call of one only as that field's value. Why: the count types a program's reads (a list over many, a value that may be absent over one), so a wrong count would give a wrong type.
