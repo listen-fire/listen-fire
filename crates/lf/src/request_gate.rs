@@ -87,6 +87,7 @@ mod asking {
     use crate::limits_door::{Acquired, Counting, Throttling, Ticket, acquire_here, open_here, release_here, throttling_of, whose_limits};
 
     /// The least time between two asks of one request: a floor under a limiter's fault, an answer for a time already past, so no operator sets it.
+    /// A request within this much of its time limit is therefore refused as too late even when its place would have opened sooner.
     pub(crate) const LEAST_PAUSE_BETWEEN_ASKS: Duration = Duration::from_millis(5);
 
     /// How long one request may wait for a place, the default where the operator set nothing.
@@ -215,7 +216,9 @@ mod asking {
         /// throttle key before the place is given back.
         pub fn answered_with(mut self, status: u16, retry_after: Option<&str>) {
             let Some(until_ms) = throttled_until(status, retry_after) else { return };
-            let (Some(permit), Ok(runtime)) = (self.permit.take(), tokio::runtime::Handle::try_current()) else { return };
+            // The runtime first: with none, the place stays in `self` and its drop gives it back, rather than holding it until the ticket ends.
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+            let Some(permit) = self.permit.take() else { return };
             let (ticket, throttling) = (self.ticket.clone(), self.throttling.take());
             // The key is held before the place is given back, so the next request finds the hold.
             runtime.spawn(async move {
@@ -652,6 +655,17 @@ pub(crate) mod tests {
             let asked = u128::try_from(asked).unwrap();
             assert!(asked <= most, "asked {asked} times in 500 ms, more than {most}");
         });
+    }
+
+    /// A 429 held the module's throttle key from a task of the runtime; with no runtime to hold it from, the place is still given back at once.
+    #[test]
+    fn a_place_answered_with_a_429_where_no_runtime_runs_is_released_not_held_until_its_ticket_ends() {
+        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
+        let (gate, ticket) = gate_over(&concurrent(1), limiter.clone());
+        let place = on_one_thread(async { gate.admit(Instant::now() + Duration::from_secs(60)).await.ok().expect("a place") });
+        place.answered(429, None);
+        assert!(matches!(limiter.acquire(&caller().request(&concurrent(1))).unwrap(), Grant::Granted { .. }), "the place was still held");
+        drop(ticket);
     }
 
     #[test]
