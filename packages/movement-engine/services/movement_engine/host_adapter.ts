@@ -7,9 +7,9 @@
 // moved behind the boundary.
 //
 // A host call answers a result or a typed error. The error is mapped onto the
-// engine's own control flow here, once: the call ceiling is the engine's
-// `AdapterCallCeilingReached` (which `onError` never forgives), anything else
-// is an ordinary failure carrying the host's message.
+// engine's own control flow here, once: the call ceiling and the run's request
+// limit are the engine's `AdapterCallCeilingReached` (which `onError` never
+// forgives), anything else is an ordinary failure carrying the host's message.
 
 import type { RunInput } from 'engine-contracts';
 
@@ -27,15 +27,17 @@ interface HostInstance {
 
 /**
  * A call refused because the segment made as many third-party calls as one
- * segment may. Its message is the host's, and it is the whole failure surface
- * an author sees: the number, the knob, and why the run stopped.
+ * segment may, or the run as many requests to outside systems as one run may
+ * (a host's `request_limit`, under its own `name`). Its message is the host's,
+ * and it is the whole failure surface an author sees: the number, the knob,
+ * and why the run stopped.
  */
 export class AdapterCallCeilingReached extends Error {
   readonly kind = 'call_ceiling';
-  constructor(message: string) {
+  // The name the run's failure reason has always carried, unless the host names it.
+  constructor(message: string, name = 'AdapterCallCeilingExceeded') {
     super(message);
-    // The name the run's failure reason has always carried.
-    this.name = 'AdapterCallCeilingExceeded';
+    this.name = name;
   }
 }
 
@@ -59,6 +61,8 @@ export function hostCallFailure(error: AdapterCallError): Error {
   switch (error.kind) {
     case 'call_ceiling':
       return new AdapterCallCeilingReached(error.message);
+    case 'request_limit':
+      return new AdapterCallCeilingReached(error.message, error.name);
     case 'adapter_error':
       return new AdapterCallFailed(error);
     default:

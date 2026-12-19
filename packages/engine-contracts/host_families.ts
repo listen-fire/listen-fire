@@ -57,6 +57,10 @@ export type Costed<Output> = Output & { cost?: CostLine[] };
  *  - `call_ceiling`: the segment made as many third-party calls as one segment
  *    may. The engine fails the run with the message, and `onError` never
  *    forgives it.
+ *  - `request_limit`: the run made as many requests to outside systems as one
+ *    run may (`maxRunRequests` in listen-fire's `lf.yaml`), under the failure's
+ *    `name`, `RunRequestLimitExceeded`. The engine fails the run with the
+ *    message, and `onError` never forgives it. Only listen-fire's host answers it.
  *  - `budget`: priced work refused because the run's budget is spent. The
  *    engine charges what the call spent first and raises the run's cap. Only
  *    a priced call answers it.
@@ -64,7 +68,7 @@ export type Costed<Output> = Output & { cost?: CostLine[] };
  *    the message, as it would any error, under the failure's own `name`.
  */
 export interface HostCallError {
-  kind: 'call_ceiling' | 'adapter_error' | 'budget';
+  kind: 'call_ceiling' | 'request_limit' | 'adapter_error' | 'budget';
   message: string;
   /** The failure's own name on the host (`SlackApiError`), when it is not a
    *  plain `Error`. */
@@ -85,7 +89,7 @@ export interface HostErrorDetail {
 
 /** Why an adapter call did not answer. An adapter call is not priced (it
  *  carries no budget), so it is never refused as `budget`. */
-export type AdapterCallError = HostCallError & { kind: 'call_ceiling' | 'adapter_error' };
+export type AdapterCallError = HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' };
 
 /** A priced call refused past the budget, with what it spent before the
  *  refusal. */
