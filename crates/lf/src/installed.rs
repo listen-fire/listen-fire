@@ -137,12 +137,18 @@ pub(crate) const REACHES_ANY_HOST_MOST_CHARACTERS: usize = 300;
 /// `REACHES_ANY_HOST_MOST_CHARACTERS` characters, `true` and `false` included.
 pub(crate) const REACHES_ANY_HOST_NOT_A_SENTENCE: &str = "lf.reachesAnyHost must be a sentence that says why this module cannot name its hosts";
 
+/// White space as every reader counts it: what Rust trims plus the byte order mark, which JavaScript
+/// trims and Rust does not (JavaScript leaves the next-line mark, which Rust trims; the union is refused).
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
 /// The one rule for `reachesAnyHost`, in every reader: `text` is the field's value when it is text,
 /// None when it is any other value. Its absence is the caller's: absent means the module names every
-/// host it reaches.
+/// host it reaches. Text that is only white space says nothing, so it is refused as the empty text is.
 pub(crate) fn reaches_any_host_sentence(text: Option<&str>) -> Result<String, String> {
     match text {
-        Some(text) if (1..=REACHES_ANY_HOST_MOST_CHARACTERS).contains(&text.chars().count()) => Ok(text.to_owned()),
+        Some(text) if (1..=REACHES_ANY_HOST_MOST_CHARACTERS).contains(&text.chars().count()) && !text.chars().all(is_blank) => Ok(text.to_owned()),
         _ => Err(REACHES_ANY_HOST_NOT_A_SENTENCE.to_owned()),
     }
 }
@@ -1730,7 +1736,7 @@ mod tests {
     fn a_reaches_any_host_that_is_not_a_sentence_is_refused() {
         let refused = |value: serde_json::Value| ModuleManifest::parse(&json!({"name": "@lf/attio", "version": "1.0.0", "protocol": 2, "runs": "component", "reachesAnyHost": value})).unwrap_err();
         let why = "the manifest's reachesAnyHost must be a sentence that says why this module cannot name its hosts";
-        for value in [json!(true), json!(false), json!(null), json!(""), json!(1), json!(["any"]), json!({"why": "x"}), json!("a".repeat(REACHES_ANY_HOST_MOST_CHARACTERS + 1))] {
+        for value in [json!(true), json!(false), json!(null), json!(""), json!("   "), json!("\t"), json!("\n"), json!("\u{a0}\u{85}\u{feff}"), json!(1), json!(["any"]), json!({"why": "x"}), json!("a".repeat(REACHES_ANY_HOST_MOST_CHARACTERS + 1))] {
             assert_eq!(refused(value.clone()), why, "{value}");
         }
         assert!(reaches_any_host_sentence(Some(&"\u{1F600}".repeat(REACHES_ANY_HOST_MOST_CHARACTERS))).is_ok(), "counted in characters, not bytes");

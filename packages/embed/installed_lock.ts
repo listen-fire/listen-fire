@@ -583,12 +583,15 @@ function readReaches(value: JsonValue | undefined, notManifest: (why: string) =>
   });
 }
 
+/** White space as every reader counts it: what JavaScript trims plus the next-line mark, which Rust trims and JavaScript does not (the union is refused). */
+const ONLY_WHITE_SPACE = /^[\s\u0085]*$/u;
+
 /** The most characters (Unicode code points, as listen-fire counts them) of a module's `reachesAnyHost`. */
 const REACHES_ANY_HOST_MOST_CHARACTERS = 300;
 
 function readReachesAnyHost(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string | null {
   if (value === undefined) return null;
-  if (value.kind !== 'string' || value.value.length === 0 || [...value.value].length > REACHES_ANY_HOST_MOST_CHARACTERS) {
+  if (value.kind !== 'string' || ONLY_WHITE_SPACE.test(value.value) || [...value.value].length > REACHES_ANY_HOST_MOST_CHARACTERS) {
     throw notManifest(`the manifest's reachesAnyHost must be a sentence that says why this module cannot name its hosts`);
   }
   return value.value;

@@ -42,7 +42,7 @@ interface ModuleManifest {
   - Each entry is a lower case host name: the letters `a` to `z`, digits, `-` and `.`. Each label between dots is 1 to 63 characters and neither starts nor ends with `-`. The whole name is at most 253 characters.
   - A reader refuses a manifest whose `reaches` is not a list of such names.
 - **`reachesAnyHost`** is one sentence, in the module's words, of why it cannot name every host it reaches. It is optional. A vendor that hands out links on hosts it does not document is the case it is for.
-  - It is text of 1 to 300 characters, counted as Unicode code points. A reader refuses any other value, `true`, `false` and `null` included, and the manifest is unreadable.
+  - It is text of 1 to 300 characters, counted as Unicode code points, and not only white space (the characters Rust or JavaScript trims, and the next-line mark and byte order mark). A reader refuses any other value, `true`, `false` and `null` included, and the manifest is unreadable.
   - When it is present, the host lets the module's requests go to any host, over https on port 443 only. Plain http and other ports stay refused for a host the module does not name, and no redirect is followed. The host does not check the address a name resolves to, for a named host or any other.
   - `reaches` still lists the hosts the module can name, and an empty `reaches` without this field means no host.
   - It is compared with the registry's manifest like every other field. `add`, `update`, `lf.lock` and `listen-fire modules` show the sentence.
@@ -203,7 +203,7 @@ interface LockedModule {
     7. `protocolMinor`, when present, is a whole number.
     8. `runs` is text, and one of the three kinds.
     9. `url`, for `remote` and `mcp`, is present and text.
-    10. `reaches`, for `component` and `remote`, is a list of host names, and `reachesAnyHost`, when present, is text of 1 to 300 characters.
+    10. `reaches`, for `component` and `remote`, is a list of host names, and `reachesAnyHost`, when present, is text of 1 to 300 characters that is not only white space.
     11. `protocol` is present, for `component` and `remote`.
     12. `name` and `role` joined as the written form are the entry's key (a key with a role needs a manifest `role`, and a manifest `role` needs a key with it), then `version` is the entry's `version`.
   - A number that is not whole is refused in an unknown top level field or an unknown field of an entry as that unknown field (`LOCK_FIELD_UNKNOWN`), because the field itself is refused.
