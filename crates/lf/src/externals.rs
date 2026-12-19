@@ -2444,20 +2444,20 @@ pub(crate) mod tests {
 
         #[cfg(feature = "wasm")]
         impl module_component::StateStore for Held {
-            fn get(&self, _: &module_component::StateAt, key: &str) -> Result<Option<String>, String> {
+            fn get(&self, _: &module_component::StateAt, key: &str) -> Result<Option<String>, module_component::StateError> {
                 Ok(self.0.lock().unwrap().iter().find(|(held, _)| held == key).map(|(_, value)| value.clone()))
             }
-            fn set(&self, _: &module_component::StateAt, key: &str, value: &str) -> Result<(), String> {
+            fn set(&self, _: &module_component::StateAt, key: &str, value: &str) -> Result<(), module_component::StateError> {
                 self.0.lock().unwrap().push((key.to_owned(), value.to_owned()));
                 Ok(())
             }
-            fn delete(&self, _: &module_component::StateAt, _: &str) -> Result<(), String> {
+            fn delete(&self, _: &module_component::StateAt, _: &str) -> Result<(), module_component::StateError> {
                 Ok(())
             }
-            fn entries(&self, _: &module_component::StateAt, _: &str, _: Option<&str>) -> Result<module_component::StatePage, String> {
+            fn entries(&self, _: &module_component::StateAt, _: &str, _: Option<&str>) -> Result<module_component::StatePage, module_component::StateError> {
                 Ok(module_component::StatePage { entries: Vec::new(), next: None })
             }
-            fn compare_and_set(&self, _: &module_component::StateAt, _: module_component::Swap<'_>) -> Result<bool, String> {
+            fn compare_and_set(&self, _: &module_component::StateAt, _: module_component::Swap<'_>) -> Result<bool, module_component::StateError> {
                 Ok(false)
             }
         }

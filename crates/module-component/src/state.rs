@@ -340,7 +340,7 @@ async fn through<R: Send + 'static>(
     handles.through(this.rep(), using, work).await.map_err(|error| match error {
         StateError::Refused(why) => why,
         StateError::Failed(_) => {
-            logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(super::LogLine { level: "error".into(), message: error.to_string() });
+            logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("error".to_owned(), error.to_string());
             STORE_FAILED.to_owned()
         }
     })

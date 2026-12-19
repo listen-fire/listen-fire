@@ -580,8 +580,8 @@ function readReaches(value: JsonValue | undefined, notManifest: (why: string) =>
   });
 }
 
-/** The capabilities this package knows; the loader refuses any it does not lend, by name. */
-const KNOWN_CAPABILITIES: readonly string[] = ['state', 'connect'];
+/** The capabilities this package knows, as listen-fire's `Capability::LENT`: one lock reads alike in both. The loader refuses any it does not lend, by name. */
+const KNOWN_CAPABILITIES: readonly string[] = ['state', 'connect', 'models', 'files'];
 
 function readCapabilities(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string[] {
   if (value === undefined) return [];

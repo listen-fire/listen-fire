@@ -124,7 +124,14 @@ struct Step<'a> {
 async fn step_of(running: Step<'_>) -> Result<(), String> {
     let Step { module, step, store, logs } = running;
     let envelope = json!({ "protocolVersion": "2", "method": step["method"], "cacheScopeId": "c", "params": step["params"] }).to_string();
-    let calling = Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: lending_of(step, store) };
+    let calling = Calling {
+        tenant: "t",
+        envelope: envelope.as_bytes(),
+        header: None,
+        lending: lending_of(step, store),
+        files: module_component::FilesLending::not_lent("records.list"),
+        limits: module_component::RequestLimits::NotCounted,
+    };
     let asked = module.call_with(calling).await;
     let expect = &step["expect"];
     if expect["timedOut"] == json!(true) {
@@ -174,7 +181,7 @@ fn every_case_in_the_shared_file_answers_as_it_says() {
                 failures.push(format!("{}: {why}", case["name"]));
                 continue;
             }
-            let mut loading = Loading::new(Reaches::default());
+            let mut loading = Loading::new(Reaches::default(), declares_state_and_files());
             if let Some(deadline) = case["deadlineMs"].as_u64() {
                 loading.call_deadline = Duration::from_millis(deadline);
             }
@@ -205,4 +212,9 @@ fn a_case_with_a_field_the_runner_does_not_know_is_an_error() {
     assert!(checked_case(&json!({ "name": "n", "deadlineMS": 1, "steps": [] })).unwrap_err().contains("deadlineMS"));
     assert!(checked_case(&case(step(json!({ "stateid": "s1" })))).unwrap_err().contains("stateid"));
     assert!(checked_case(&case(step(json!({ "expect": { "text": ["a"] } })))).unwrap_err().contains("text"));
+}
+
+/// The keeper's package declares state; each call is lent what its lending carries, and no files.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

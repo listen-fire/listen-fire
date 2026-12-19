@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use module_component::{
-    CHUNK, ComponentError, ComponentModule, FILE_BYTES, FileBytes, FileStore, FilesLending, InFlight, LentFiles, Lending, Loading, Putting, Reaches, STREAM_HOLDS, StateAccess, StateAt, StatePage,
+    CHUNK, ComponentError, ComponentModule, FILE_BYTES, FileBytes, FileStore, FilesLending, InFlight, LentFiles, Lending, Loading, Putting, Reaches, STREAM_HOLDS, StateAccess, StateAt, StateError, StatePage,
     StatePlace, StateStore, Storing, Swap,
 };
 use serde_json::{Value, json};
@@ -532,20 +532,20 @@ fn the_byte_past_1_gb_a_call_is_refused() {
 struct Held(Mutex<Vec<(String, String)>>);
 
 impl StateStore for Held {
-    fn get(&self, _: &StateAt, key: &str) -> Result<Option<String>, String> {
+    fn get(&self, _: &StateAt, key: &str) -> Result<Option<String>, StateError> {
         Ok(self.0.lock().unwrap().iter().find(|(held, _)| held == key).map(|(_, value)| value.clone()))
     }
-    fn set(&self, _: &StateAt, key: &str, value: &str) -> Result<(), String> {
+    fn set(&self, _: &StateAt, key: &str, value: &str) -> Result<(), StateError> {
         self.0.lock().unwrap().push((key.to_owned(), value.to_owned()));
         Ok(())
     }
-    fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+    fn delete(&self, _: &StateAt, _: &str) -> Result<(), StateError> {
         Ok(())
     }
-    fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+    fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, StateError> {
         Ok(StatePage { entries: Vec::new(), next: None })
     }
-    fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+    fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, StateError> {
         Ok(false)
     }
 }

@@ -299,7 +299,7 @@
     ]
   },
   {
-    "name": "a call past its time limit is answered so, and its handle refuses the write it starts later",
+    "name": "a call past its time limit is answered so, and the write it starts later does not land",
     "deadlineMs": 1000,
     "steps": [
       {
@@ -318,8 +318,7 @@
         "stateId": "s1",
         "expect": {
           "timedOut": true,
-          "afterMs": 2500,
-          "log": "keeper late write=this call has ended"
+          "afterMs": 2500
         }
       },
       {

@@ -1730,7 +1730,7 @@
     {
       "case": "a component manifest declaring a capability no host knows is unreadable",
       "files": {
-        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["files"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["clock"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
       },
       "expect": {"lock": "LOCK_UNREADABLE", "naming": "@lf/postgres"}
     },

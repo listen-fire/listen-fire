@@ -424,9 +424,9 @@ mod tests {
             let text = |field: &str| case[field].as_str().unwrap_or_else(|| panic!("{case} names no {field}"));
             let method = text("method");
             let origin = match text("origin") {
-                "run" => CallOrigin::Run("run-1"),
+                "run" => CallOrigin::run_for_test("run-1"),
                 "arrival" => CallOrigin::Arrival,
-                "command" => CallOrigin::Command,
+                "command" => CallOrigin::Command(StateOf::none()),
                 other => panic!("origin {other}"),
             };
             let credential = match text("credential") {
