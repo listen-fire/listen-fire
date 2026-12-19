@@ -54,7 +54,7 @@ async function whatsappProject(movement: string, options: { baseUrl?: string; ve
   await ok(interactive(dir, ['connect', '@lf/whatsapp', '--yes', '--webhook-secret', APP_SECRET], { answers: [] }));
   await ok(
     interactive(dir, ['credential', 'add', '--module', 'whatsapp', 'wa', '--credential', 'whatsapp'], {
-      answers: ['EAAtoken', 'PN-1', '', options.baseUrl ?? '', '', options.verifyToken ?? ''],
+      answers: ['EAAtoken', 'PN-1', '', options.baseUrl ?? '', options.verifyToken ?? ''],
     }),
   );
   const secrets = join(dir, '.lf/secrets.yaml');

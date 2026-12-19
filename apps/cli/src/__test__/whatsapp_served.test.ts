@@ -57,7 +57,7 @@ async function project(fake: Fake, name: string): Promise<string> {
   assert.match(readFileSync(join(dir, 'externals/whatsapp/lf-external.yaml'), 'utf8'), /^component:/m, 'WhatsApp is installed as a component');
   await ok(
     interactive(dir, ['credential', 'add', '--module', 'whatsapp', 'wa', '--credential', 'whatsapp'], {
-      answers: [TOKEN, 'PN-1', '', `${fake.url}/whatsapp/graph`, '', ''],
+      answers: [TOKEN, 'PN-1', '', `${fake.url}/whatsapp/graph`, ''],
     }),
   );
   const secrets = join(dir, '.lf/secrets.yaml');

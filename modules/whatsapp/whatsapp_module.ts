@@ -30,18 +30,18 @@ const whatsappCredential = z.object({
   movementsPhoneNumberId: z.string().optional(),
   baseUrl: z.string().url().optional(),
   webhookVerifyToken: z.string().optional(),
-}).strict();
+});
 
-/** The credential as the module accepts it. A field it does not take (a Twilio account's, say) is refused by name, never read as a Meta credential. */
+/** The credential as the module accepts it: a Meta access token and phone number id. One that names a Twilio account is refused by name, never read as a Meta credential. (A strict schema would refuse the fields a host adds to a credential, such as a webhook secret.) */
 export function readWhatsappCredential(fields: unknown): z.infer<typeof whatsappCredential> {
-  const parsed = whatsappCredential.safeParse(fields);
-  if (parsed.success) return parsed.data;
-  const unknown = parsed.error.issues.flatMap((issue) => (issue.code === 'unrecognized_keys' ? issue.keys : []));
-  if (unknown.length > 0) {
+  const twilio = typeof fields === 'object' && fields !== null ? Object.keys(fields).filter((key) => /twilio/i.test(key)) : [];
+  if (twilio.length > 0) {
     throw new Error(
-      `whatsapp: the credential has ${unknown.length === 1 ? 'a field' : 'fields'} this module does not take (${unknown.join(', ')}). It reaches WhatsApp through Meta's Cloud API only: connect it with a Meta access token and the phone number id it sends from.`,
+      `whatsapp: the credential names a Twilio account (${twilio.join(', ')}), and WhatsApp through Twilio is no longer supported. This module reaches WhatsApp through Meta's Cloud API only: connect it with a Meta access token and the phone number id it sends from.`,
     );
   }
+  const parsed = whatsappCredential.safeParse(fields);
+  if (parsed.success) return parsed.data;
   throw new Error(`whatsapp: the credential is not a Meta Cloud API credential (${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'credential'}: ${issue.message}`).join('; ')}): it needs a Meta access token and the phone number id it sends from.`);
 }
 

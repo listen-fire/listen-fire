@@ -103,10 +103,10 @@ describe('@lf/whatsapp', () => {
       expect(calls).toEqual([]);
       return error instanceof Error ? error.message : '';
     };
-    expect(await refusal({ accountSid: 'AC1', authToken: 'secret-auth', from: 'whatsapp:+14155238886' })).toContain('this module does not take (accountSid, authToken, from)');
+    expect(await refusal({ accountSid: 'AC1', authToken: 'secret-auth', from: 'whatsapp:+14155238886' })).toContain('the credential is not a Meta Cloud API credential');
     expect(await refusal({ phoneNumberId: 'PN-1' })).toContain('the credential is not a Meta Cloud API credential');
     const message = await refusal({ ...OWN, twilioAccountSid: 'AC1' });
-    expect(message).toContain("whatsapp: the credential has a field this module does not take (twilioAccountSid). It reaches WhatsApp through Meta's Cloud API only");
+    expect(message).toContain("whatsapp: the credential names a Twilio account (twilioAccountSid), and WhatsApp through Twilio is no longer supported. This module reaches WhatsApp through Meta's Cloud API only");
     expect(message).not.toContain('secret-auth');
   });
 

@@ -757,7 +757,7 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   await ok(lfAsked(dir, ['connect', '@lf/telegram', '--yes', '--webhook-secret', 'tok'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'telegram', 'tg_bot', '--credential', 'telegram'], { answers: ['123:BOT', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/whatsapp', '--yes', '--webhook-secret', 'meta-app-secret'], { answers: [] }));
-  await ok(lfAsked(dir, ['credential', 'add', '--module', 'whatsapp', 'wa_number', '--credential', 'whatsapp'], { answers: ['EAAtoken', 'PN-1', '', '', '', ''] }));
+  await ok(lfAsked(dir, ['credential', 'add', '--module', 'whatsapp', 'wa_number', '--credential', 'whatsapp'], { answers: ['EAAtoken', 'PN-1', '', '', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/system', '--yes']));
   await ok(lfAsked(dir, ['connect', '@lf/slack', '--yes', '--webhook-secret', 'slack-signing-secret']));
   await ok(lfAsked(dir, ['credential', 'add', '--module', '@lf/slack', 'team_slack'], { answers: ['xoxb-test', '', '', `${F}/slack/`] }));

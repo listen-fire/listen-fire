@@ -165,7 +165,7 @@ async function world(options: { cutAt?: number } = {}): Promise<World> {
     assert.equal(lfSync(join(dir, '..'), 'init', 'five').code, 0);
 
     await succeeded(lf(dir, ['connect', '@lf/whatsapp', '--yes', '--webhook-secret', APP_SECRET], { answers: [] }));
-    await succeeded(lf(dir, ['credential', 'add', '--module', 'whatsapp', 'wa', '--credential', 'whatsapp'], { answers: [WHATSAPP_TOKEN, 'PN-1', '', `${whatsapp.url}/whatsapp/graph`, '', ''] }));
+    await succeeded(lf(dir, ['credential', 'add', '--module', 'whatsapp', 'wa', '--credential', 'whatsapp'], { answers: [WHATSAPP_TOKEN, 'PN-1', '', `${whatsapp.url}/whatsapp/graph`, ''] }));
     const secrets = join(dir, '.lf/secrets.yaml');
     writeFileSync(secrets, readFileSync(secrets, 'utf8').replace(/^wa:\n/m, `wa:\n  webhook_secret: ${APP_SECRET}\n`));
 
