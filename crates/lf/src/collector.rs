@@ -865,8 +865,9 @@ fn collect_holding(collecting: &Collecting<'_>, out: &mut dyn Write, _one_collec
         database.table.condemn(tenant, &ids(&to_mark), now_ms)?;
         for j in &delete_now {
             let row = &j.row.file;
-            // A pending row names no object this host can name: only the row goes.
-            let in_the_store = if row.file_id.starts_with(PENDING_PREFIX) { Ok(()) } else { documents.delete_object(tenant, row) };
+            // A pending row goes with the file an installed module may hold under its key; any other pending row names
+            // no object this host can name, and only the row goes (Documents::delete_object).
+            let in_the_store = documents.delete_object(tenant, row);
             if let Err(e) = in_the_store {
                 done.failed += 1;
                 said(out, &format!("could not delete {} (tenant {tenant}): {}; its row is kept", row.file_id, e.message()))?;
@@ -924,7 +925,7 @@ async fn command_at(project: &crate::project::Project, spec: &StoreSpec, dry_run
     let module_named = matches!(project.core.files.fills, crate::core::Fills::Process(_) | crate::core::Fills::Installed(_));
     // A dry run does not start the files module: it asks it nothing.
     let module = if dry_run { None } else { crate::remote_slots::files(project, secrets.credentials())? };
-    let documents = Documents::with_module(&project.lf_dir, module);
+    let documents = Documents::with_files_module(&project.lf_dir, module);
     if dry_run && module_named {
         said(out, &format!("a dry run asks the files module \"{}\" nothing: the files it holds are listed as if it offered files.delete", project.core.files.name))?;
     }

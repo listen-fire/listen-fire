@@ -690,7 +690,17 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             client.declared_settings()?;
             Ok(vec![format!("{} answered as an OCR module", module.written())])
         }
-        (Fills::Installed(role), Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements) => {
+        (Fills::Installed(role), Slot::Files) => {
+            // Its manifest answer is read and checked, and no file is stored or read.
+            let client = match reached {
+                Some(client) => client,
+                None => crate::remote_slots::installed_files(role, settings)?,
+            };
+            client.declared_settings()?;
+            crate::files_role::answers_every_method(&client)?;
+            Ok(vec![format!("{} answered as a files module", module.written())])
+        }
+        (Fills::Installed(role), Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements) => {
             Err(role_not_supported(&role.module, Doing::Run).to_string())
         }
         (Fills::Process(process), Slot::Limiter) => {
@@ -957,7 +967,7 @@ mod tests {
     fn a_module_installed_under_a_role_this_release_does_not_run_is_found_and_refused() {
         assert_eq!(
             CoreChoice::of(&named(&[("wake", "@lf/x")]), choosing(&[], &locked(&["wake=@lf/x"]))).unwrap_err(),
-            "lf.yaml: core.wake: wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles. (MODULE_ROLE_NOT_SUPPORTED)"
+            "lf.yaml: core.wake: wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)"
         );
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "an adapter is never found by a role: {refused}");

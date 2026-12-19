@@ -759,7 +759,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None),
     };
     // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
-    let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr).then(base_url_override_setting);
+    let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
     let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
     options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();

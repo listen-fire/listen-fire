@@ -124,6 +124,25 @@ pub fn file_max_bytes() -> u64 {
     OVERRIDES.get().and_then(|set| set.file_max_bytes).unwrap_or(DEFAULT_FILE_MAX_BYTES)
 }
 
+/// The code of a file refused for being past what an installed role module is sent.
+pub const ROLE_FILE_TOO_LARGE: &str = "ROLE_FILE_TOO_LARGE";
+
+/// A file past the cap an installed role module is held to, refused before the module is sent it.
+pub struct FileTooLarge<'a> {
+    /// The file's name, when it has one.
+    pub file: Option<&'a str>,
+    pub bytes: u64,
+    pub max: u64,
+}
+
+impl FileTooLarge<'_> {
+    /// The refusal's text, one for every role that is sent a file (`ROLE_FILE_TOO_LARGE`).
+    pub fn text(&self) -> String {
+        let file = self.file.map_or_else(|| "a file".to_string(), crate::installed::shown);
+        format!("{file} is {} bytes; a role module is sent at most {} ({FILE_MAX_BYTES_ENV})", self.bytes, self.max)
+    }
+}
+
 /// The most bytes of one answer the host takes from an installed role module that reads a file: the
 /// file cap as base64, and 64 KiB. It follows `file_max_bytes`, so a read of a file under the cap is never cut.
 pub fn answer_max_bytes() -> u64 {
@@ -131,7 +150,7 @@ pub fn answer_max_bytes() -> u64 {
 }
 
 /// The roles whose installed modules this release runs.
-pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE, OCR];
+pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE, OCR, FILES];
 
 /// The adapter contract, with and without module state. Named here as well as in the module runtime
 /// because the light build, which has no runtime, still says which contract a module offers.
@@ -449,17 +468,15 @@ mod tests {
     }
 
     #[test]
-    fn the_new_roles_contracts_hold_their_deadlines_and_only_the_ocr_role_runs_yet() {
+    fn the_new_roles_contracts_hold_their_deadlines_and_the_ocr_and_files_roles_run() {
         assert_eq!((OCR.slot, OCR.call_deadline), (Slot::Ocr, Duration::from_secs(600)));
         assert_eq!((WAKE.slot, WAKE.call_deadline), (Slot::Wake, Duration::from_secs(30)));
         assert_eq!((FILES.slot, FILES.call_deadline), (Slot::Files, Duration::from_secs(120)));
         // Nothing sets the process's overrides in this test binary, so the deadline is the contract's own.
         assert_eq!((OCR.deadline(), WAKE.deadline(), FILES.deadline()), (Duration::from_secs(600), Duration::from_secs(30), Duration::from_secs(120)));
         assert_eq!(FILES.wait(), Duration::from_secs(125));
-        assert!(runs(Slot::Ocr).is_some());
-        for slot in [Slot::Wake, Slot::Files] {
-            assert!(runs(slot).is_none(), "{} is not run until a later task puts it in RUNS", slot.name());
-        }
+        assert!(runs(Slot::Ocr).is_some() && runs(Slot::Files).is_some());
+        assert!(runs(Slot::Wake).is_none(), "the wake role is not run until a later task puts it in RUNS");
     }
 
     fn reading<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -502,15 +519,16 @@ mod tests {
         assert_eq!(runs(Slot::Judge).map(|c| c.call_deadline), Some(Duration::from_secs(610)));
         assert_eq!(JUDGE.host_waits(), Duration::from_secs(615));
         assert_eq!(runs(Slot::Ocr).map(|c| c.call_deadline), Some(Duration::from_secs(600)));
-        assert!(runs(Slot::Wake).is_none() && runs(Slot::Files).is_none());
-        assert_eq!(runs_in_words(), "the limiter, models, judge and ocr roles");
+        assert_eq!(runs(Slot::Files).map(|c| c.call_deadline), Some(Duration::from_secs(120)));
+        assert!(runs(Slot::Wake).is_none());
+        assert_eq!(runs_in_words(), "the limiter, models, judge, ocr and files roles");
         assert_eq!(
             role_not_supported(&parsed("wake=@lf/cloud-tasks"), Doing::Run).message,
-            "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles."
+            "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles."
         );
         assert_eq!(
             role_not_supported(&parsed("store=@lf/pg"), Doing::Publish).message,
-            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models, judge and ocr roles."
+            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models, judge, ocr and files roles."
         );
     }
 }

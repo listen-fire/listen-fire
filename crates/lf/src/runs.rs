@@ -444,7 +444,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         StoreSpec::Module { .. } => crate::documents::Rows::NoTable,
         _ => crate::documents::Rows::Table(crate::stored_files::StoredFiles::open(spec).map_err(|why| format!("the table of stored files cannot be opened: {why}"))?),
     };
-    let documents = std::sync::Arc::new(Documents::with_module(&project.lf_dir, crate::remote_slots::files(&project, credentials)?).with_rows(stored_files));
+    let documents = std::sync::Arc::new(Documents::with_files_module(&project.lf_dir, crate::remote_slots::files(&project, credentials)?).with_rows(stored_files));
     // The slots' modules the role starts now, with the externals: a
     // worker's every one, a door's the ones a door calls.
     // Each one's manifest is read as it starts: one outside the protocol

@@ -173,6 +173,15 @@ impl StoredFiles {
         }
     }
 
+    /// The size of the tenant's row for `file_id`, when the tenant has one: a row of another tenant is none.
+    pub fn size_of(&self, tenant: &str, file_id: &str) -> Result<Option<u64>, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_size_of(&lock(db), tenant, file_id),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::size_of(&lock(client), tenant, file_id),
+        }
+    }
+
     /// The tenant's files stored before `older_than` (milliseconds since the Unix epoch), oldest first.
     pub fn candidates(&self, tenant: &str, older_than: i64) -> Result<Vec<StoredFile>, String> {
         match &self.backend {
@@ -323,6 +332,11 @@ fn sqlite_tenant_bytes(db: &Connection, tenant: &str) -> Result<u64, String> {
     u64::try_from(total).map_err(|_| format!("the stored files table adds up to {total} bytes"))
 }
 
+fn sqlite_size_of(db: &Connection, tenant: &str, file_id: &str) -> Result<Option<u64>, String> {
+    let size: Option<i64> = db.query_row("select size from stored_file where team_id = ?1 and file_id = ?2", rusqlite::params![tenant, file_id], |row| row.get(0)).optional().map_err(sqlite_failed)?;
+    size.map(|size| u64::try_from(size).map_err(|_| format!("the stored files table holds a size of {size} bytes"))).transpose()
+}
+
 fn sqlite_candidates(db: &Connection, tenant: &str, older_than: i64) -> Result<Vec<StoredFile>, String> {
     let mut statement = db.prepare(&format!("select {COLUMNS} from stored_file where team_id = ?1 and stored_at < ?2 order by stored_at, file_id")).map_err(sqlite_failed)?;
     let rows = statement.query_map(rusqlite::params![tenant, older_than], sqlite_row).map_err(sqlite_failed)?;
@@ -470,6 +484,16 @@ pub(crate) mod pg {
         let rows = query(client, "select coalesce(sum(size), 0)::int8 from lf.stored_file where team_id = $1::text::uuid", &[&tenant])?;
         let total: i64 = rows.first().map_or(0, |row| row.get(0));
         u64::try_from(total).map_err(|_| format!("the stored files table adds up to {total} bytes"))
+    }
+
+    pub(super) fn size_of(client: &Client, tenant: &str, file_id: &str) -> Result<Option<u64>, String> {
+        let rows = query(client, "select size::int8 from lf.stored_file where team_id = $1::text::uuid and file_id = $2::text", &[&tenant, &file_id])?;
+        rows.first()
+            .map(|row| {
+                let size: i64 = row.get(0);
+                u64::try_from(size).map_err(|_| format!("the stored files table holds a size of {size} bytes"))
+            })
+            .transpose()
     }
 
     pub(super) fn candidates(client: &Client, tenant: &str, older_than: i64) -> Result<Vec<StoredFile>, String> {

@@ -110,15 +110,29 @@ pub fn judge_module(project: &crate::project::Project, credentials: &crate::secr
     Ok(Some(Arc::new(client)))
 }
 
-/// The files slot's module, when it is not listen-fire's own folder.
-pub fn files(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<SlotClient>, String> {
+/// The files slot's module, when it is not listen-fire's own folder: run as a process, or installed and kept
+/// for the process (crate::kept_module). A kept one is lent nothing beyond web requests to the hosts it may
+/// reach; it is sent files up to `LF_ROLE_FILE_MAX_BYTES`, its answer is held to `answer_max_bytes`, and its
+/// manifest must list every method of the role (crate::files_role::METHODS).
+pub fn files(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<crate::documents::FilesModule>, String> {
     let module = &project.core.files;
-    let process = match &module.fills {
-        crate::core::Fills::Process(process) => process,
-        crate::core::Fills::BuiltIn => return Ok(None),
-        crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
-    };
-    SlotClient::start("files", &module.name, process, &crate::core::settings_of(credentials, module)?).map(Some)
+    match &module.fills {
+        crate::core::Fills::BuiltIn => Ok(None),
+        crate::core::Fills::Process(process) => {
+            let client = SlotClient::start("files", &module.name, process, &crate::core::settings_of(credentials, module)?)?;
+            Ok(Some(crate::documents::FilesModule::Process(client)))
+        }
+        crate::core::Fills::Installed(role) => Ok(Some(crate::documents::FilesModule::Installed(installed_files(role, &crate::core::settings_of(credentials, module)?)?))),
+    }
+}
+
+/// An installed files module as every caller reaches it: `files`, `check` and `connect`.
+pub fn installed_files(role: &crate::core::InstalledRole, settings: &std::collections::BTreeMap<String, String>) -> Result<SlotClient, String> {
+    let client = crate::core::reach_installed(role, settings, crate::core::Lends::Nothing)?
+        .answering_within(crate::role_contract::FILES.wait())
+        .answering_at_most(crate::role_contract::answer_max_bytes());
+    crate::files_role::answers_every_method(&client)?;
+    Ok(client)
 }
 
 /// The environment a module listen-fire starts reads the browser slot from.

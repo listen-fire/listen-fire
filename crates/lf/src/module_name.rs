@@ -236,7 +236,7 @@ mod tests {
     fn a_role_this_release_does_not_run_is_refused_naming_the_roles_it_runs() {
         let refused = role_not_supported(&ModuleName::parse("wake=@lf/cloud-tasks").unwrap(), Doing::Run);
         assert_eq!(refused.code, "MODULE_ROLE_NOT_SUPPORTED");
-        assert_eq!(refused.message, "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles.");
+        assert_eq!(refused.message, "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles.");
     }
 
     #[test]

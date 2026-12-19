@@ -43,8 +43,7 @@ pub fn install(module: Option<OcrModule>) {
     *OCR.write().unwrap_or_else(|p| p.into_inner()) = module.map(Arc::new);
 }
 
-/// The code of a file refused for being past what an installed role module is sent.
-pub const ROLE_FILE_TOO_LARGE: &str = "ROLE_FILE_TOO_LARGE";
+pub use crate::role_contract::ROLE_FILE_TOO_LARGE;
 
 /// The ocr slot's module, and the price per page it publishes (`ocr.prices`),
 /// asked when first needed and kept for the process.
@@ -127,8 +126,7 @@ impl OcrModule {
     /// One `ocr.read`.
     pub async fn read(&self, read: &Read<'_>) -> Result<Answer, Refused> {
         if let Some(max) = self.file_max_bytes.filter(|max| read.bytes.len() as u64 > *max) {
-            let file = read.name.map_or_else(|| "a file".to_string(), crate::installed::shown);
-            let message = format!("{file} is {} bytes; a role module is sent at most {max} ({})", read.bytes.len(), crate::role_contract::FILE_MAX_BYTES_ENV);
+            let message = crate::role_contract::FileTooLarge { file: read.name, bytes: read.bytes.len() as u64, max }.text();
             return Err(Refused::Module(SlotError::refused_by_the_host(ROLE_FILE_TOO_LARGE, message)));
         }
         let mut params = obj! {

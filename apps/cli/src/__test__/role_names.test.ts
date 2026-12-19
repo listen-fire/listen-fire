@@ -142,7 +142,7 @@ test('add of a module whose role this release does not run says so last, and not
   const at = setup(fake);
   const added = await run(at, 'add', UNRUN, '--yes');
   assert.equal(added.code, 0, added.out);
-  assert.equal(added.out.trim().split('\n').at(-1), 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles.');
+  assert.equal(added.out.trim().split('\n').at(-1), 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles.');
   assert.ok(!added.out.includes('next: listen-fire connect'), added.out);
 });
 
@@ -366,7 +366,7 @@ test('publish of a module whose role this release does not run says which roles 
   const folder = folderOf({ lf: { name: PLAIN, role: 'wake' }, file: WASM });
   const refused = await publishing(folder, fake);
   assert.notEqual(refused.code, 0);
-  assert.ok(refused.out.includes('wake=@lf/postgres fills the wake role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models, judge and ocr roles. (MODULE_ROLE_NOT_SUPPORTED)'), refused.out);
+  assert.ok(refused.out.includes('wake=@lf/postgres fills the wake role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)'), refused.out);
   assert.deepEqual(fake.requests, []);
 });
 
@@ -400,7 +400,7 @@ test('modules test of a folder that fills a role says the command does not work 
 });
 
 const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.';
-const NOT_RUN = 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles.';
+const NOT_RUN = 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles.';
 
 test('connect of a locked limiter module loads its file, refusing one that does not compile, and of one that is not locked says how to add it, fetching nothing', async () => {
   const at = await both();

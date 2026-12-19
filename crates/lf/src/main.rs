@@ -37,6 +37,7 @@
 //!   listen-fire --contract-judge-slot [--dir <project>]                   the project's judge slot, through listen-fire's client of it
 //!   listen-fire --contract-wake-slot [--dir <project>]                    the project's wake module, served through listen-fire's client of it
 //!   listen-fire --contract-ocr-slot [--dir <project>]                     the project's OCR module, served through listen-fire's client of it
+//!   listen-fire --contract-files-slot [--dir <project>]                   the project's files module, served through listen-fire's file store
 //!   listen-fire --contract-judge | --contract-files                      the built-in judge, files module served
 //!     (each --contract-<slot> server speaks adapter protocol 2 on --listen unix:<path> | <port>, default a fresh socket)
 //!   listen-fire --contract-movements-slot [--dir <project>]               the project's movements module, served through listen-fire's client of it
@@ -93,6 +94,7 @@ mod credential_cmd;
 mod deliveries;
 mod doors;
 mod documents;
+mod files_role;
 mod drain;
 mod edge_polls;
 mod examples;
@@ -292,6 +294,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire --contract-judge-slot [--dir <project>]
        listen-fire --contract-wake-slot [--dir <project>]
        listen-fire --contract-ocr-slot [--dir <project>]
+       listen-fire --contract-files-slot [--dir <project>]
        listen-fire --contract-judge | --contract-files
        listen-fire --contract-movements-slot [--dir <project>]
        listen-fire --contract-secrets <secrets file | env>
@@ -330,6 +333,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   --contract-models-slot  serve the models module the project's models slot names, through listen-fire's client of it, on --listen; given a real key, it sends real requests to the vendor
   --contract-judge-slot  serve the judge module the project's judge slot names, through listen-fire's client of it, on --listen; its model calls go to the project's models role, which given a real key sends real requests to the vendor
   --contract-wake-slot  serve the wake module the project's wake slot names, through listen-fire's client of it, on --listen
+  --contract-files-slot  serve the files module the project's files slot names, through listen-fire's file store and its checks, on --listen
   --contract-judge, --contract-files  serve listen-fire's built-in judge or files module, on --listen (the slot conformance suites' bridges)
   --contract-doors  serve the inbound doors over HTTP, their world arranged over stdin/stdout JSON-RPC (the inbound contract suite's bridge)
   --project-schema  project one adapter introspection (JSON on stdin) into its schema and notes (the projection's parity probe)
@@ -384,6 +388,7 @@ struct Args {
     contract_secrets_slot: bool,
     contract_movements_slot: bool,
     contract_ocr_slot: bool,
+    contract_files_slot: bool,
     doors_only: bool,
     contract_judge: bool,
     contract_files: bool,
@@ -438,6 +443,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         contract_secrets_slot: false,
         contract_movements_slot: false,
         contract_ocr_slot: false,
+        contract_files_slot: false,
         doors_only: false,
         contract_judge: false,
         contract_files: false,
@@ -501,6 +507,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--contract-secrets-slot" => args.contract_secrets_slot = true,
             "--contract-movements-slot" => args.contract_movements_slot = true,
             "--contract-ocr-slot" => args.contract_ocr_slot = true,
+            "--contract-files-slot" => args.contract_files_slot = true,
             "--doors-only" => args.doors_only = true,
             "--contract-judge" => args.contract_judge = true,
             "--contract-files" => args.contract_files = true,
@@ -1018,6 +1025,9 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         let (project, env) = project_env()?;
         let Some(module) = &project.core.ocr else { return Err("the project's ocr slot is empty: name an OCR module in lf.yaml's `core: { ocr: … }`".to_string()) };
         contract_ocr::serve(module, secrets::Secrets::open(&project, &env)?.credentials(), listen()?).await?;
+    } else if args.contract_files_slot {
+        let (project, env) = project_env()?;
+        contract_slots::serve_files_slot(&project, secrets::Secrets::open(&project, &env)?.credentials(), listen()?).await?;
     } else if args.contract_judge {
         contract_slots::serve_judge(listen()?).await?;
     } else if args.contract_files {
@@ -1041,6 +1051,7 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         || args.contract_secrets_slot
         || args.contract_movements_slot
         || args.contract_ocr_slot
+        || args.contract_files_slot
         || args.contract_judge
         || args.contract_files;
     if asked { Err(listener::NOT_BUILT.to_string()) } else { Ok(None) }

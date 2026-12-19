@@ -63,8 +63,23 @@ fn open_refusal(error: StoreError) -> Refusal {
 
 pub async fn serve_files(listen: Listen) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("lf-files-{}", uuid::Uuid::new_v4()));
-    let documents = std::rc::Rc::new(Documents::new(&dir));
-    let manifest = crate::slot_server::manifest(crate::core::LOCAL_FILES, "files", FILES_METHODS);
+    serve_documents(Documents::new(&dir), crate::core::LOCAL_FILES, listen).await
+}
+
+/// `--contract-files-slot`: the project's files module behind the host's file store, which keeps no table here;
+/// the store's own checks stand between the caller and the module, as in a run.
+pub async fn serve_files_slot(project: &crate::project::Project, credentials: &crate::secrets::Credentials, listen: Listen) -> Result<(), String> {
+    let module = &project.core.files;
+    let Some(files) = crate::remote_slots::files(project, credentials)? else {
+        return Err(format!("{} is listen-fire's own folder, served by --contract-files", module.name));
+    };
+    let dir = std::env::temp_dir().join(format!("lf-files-{}", uuid::Uuid::new_v4()));
+    serve_documents(Documents::with_files_module(&dir, Some(files)), &module.name, listen).await
+}
+
+async fn serve_documents(documents: Documents, name: &str, listen: Listen) -> Result<(), String> {
+    let documents = std::rc::Rc::new(documents);
+    let manifest = crate::slot_server::manifest(name, "files", FILES_METHODS);
     crate::slot_server::serve_async(listen, manifest, move |method: String, params: Js, _settings: Js| {
         let documents = documents.clone();
         async move {

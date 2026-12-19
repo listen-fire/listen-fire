@@ -50,9 +50,47 @@ pub struct Documents {
     /// The files slot's module when it is not listen-fire's folder: documents are
     /// put, owned and opened through it (docs/contracts/files-slot.md);
     /// exposing a file for an external still copies it here.
-    module: Option<crate::slot_client::SlotClient>,
+    module: Option<FilesModule>,
     rows: Rows,
     tenant_limit: u64,
+}
+
+/// The files role's module, when it is not listen-fire's own folder.
+pub enum FilesModule {
+    /// A module run as a process or reached at its URL: it names each file it keeps by a handle of its own.
+    Process(crate::slot_client::SlotClient),
+    /// An installed module: it keeps each file under the key the host builds (crate::files_role).
+    Installed(crate::slot_client::SlotClient),
+}
+
+impl FilesModule {
+    pub fn client(&self) -> &crate::slot_client::SlotClient {
+        match self {
+            FilesModule::Process(client) | FilesModule::Installed(client) => client,
+        }
+    }
+
+    fn installed(&self) -> Option<&crate::slot_client::SlotClient> {
+        match self {
+            FilesModule::Installed(client) => Some(client),
+            FilesModule::Process(_) => None,
+        }
+    }
+
+    /// The most bytes of one file it is sent: a process's fixed 16 MiB, an installed module's the role cap.
+    fn file_cap(&self) -> u64 {
+        match self {
+            FilesModule::Process(_) => MODULE_FILE_BYTES,
+            FilesModule::Installed(_) => crate::role_contract::file_max_bytes(),
+        }
+    }
+
+    fn too_large(&self, name: &str, bytes: u64) -> StoreError {
+        match self {
+            FilesModule::Process(client) => over_the_module_limit(client.module_name(), bytes),
+            FilesModule::Installed(_) => StoreError::TooLarge(crate::role_contract::FileTooLarge { file: Some(name), bytes, max: self.file_cap() }.text()),
+        }
+    }
 }
 
 /// Where every stored file is recorded.
@@ -262,6 +300,18 @@ struct Making<'a> {
     place: Place,
 }
 
+/// A file put through a files module: the key the host built for it, and its bytes, whole.
+struct ModulePut<'a> {
+    making: &'a Making<'a>,
+    key: &'a str,
+    size: u64,
+    bytes: &'a [u8],
+}
+
+/// Said of a put to an installed files module that failed after the module was asked, unless the module
+/// answered the failure itself.
+pub(crate) const MAY_HAVE_STORED: &str = "the file may have been stored, so its row is kept and `listen-fire files collect` deletes it";
+
 /// The file being written. It removes itself when dropped, so a call that ends
 /// by failing or by its future being dropped leaves no half written file.
 struct Part {
@@ -359,9 +409,9 @@ impl<'a> Writing<'a> {
                 return Err(over_the_limit(making.name));
             }
             if let Some(module) = module
-                && declared > MODULE_FILE_BYTES
+                && declared > module.file_cap()
             {
-                return Err(over_the_module_limit(module.module_name(), declared));
+                return Err(module.too_large(making.name, declared));
             }
             store.within_the_tenants_total(making.tenant, declared)?;
         }
@@ -385,9 +435,9 @@ impl<'a> Writing<'a> {
         let store = self.store;
         match &mut self.destination {
             Destination::Module(held) => {
-                if self.written > MODULE_FILE_BYTES {
-                    let module = store.module.as_ref().map(|m| m.module_name()).unwrap_or_default();
-                    return Err(over_the_module_limit(module, self.written));
+                let module = store.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
+                if self.written > module.file_cap() {
+                    return Err(module.too_large(self.making.name, self.written));
                 }
                 held.extend_from_slice(chunk);
                 Ok(())
@@ -411,9 +461,9 @@ impl<'a> Writing<'a> {
     async fn finish_awaited(self) -> Result<(Obj, String), StoreError> {
         if let Destination::Module(_) = self.destination {
             self.of_the_declared_size()?;
-            let Writing { store, making, destination, written, .. } = self;
+            let Writing { store, making, key, destination, written } = self;
             if let Destination::Module(bytes) = destination {
-                return store.put_through_module_awaited(&making, written, &bytes).await;
+                return store.put_through_module_awaited(&ModulePut { making: &making, key: &key, size: written, bytes: &bytes }).await;
             }
             unreachable!("matched as a module put above");
         }
@@ -425,7 +475,7 @@ impl<'a> Writing<'a> {
         self.of_the_declared_size()?;
         let Writing { store, making, key, destination, written } = self;
         let mut part = match destination {
-            Destination::Module(bytes) => return store.put_through_module(&making, written, &bytes),
+            Destination::Module(bytes) => return store.put_through_module(&ModulePut { making: &making, key: &key, size: written, bytes: &bytes }),
             Destination::Folder(part) => part,
         };
         drop(part.file.take());
@@ -495,7 +545,12 @@ impl Documents {
         Documents { root: lf_dir.join("files"), serving: OnceLock::new(), module: None, rows: Rows::NoTable, tenant_limit: TENANT_BYTES }
     }
 
+    /// A store whose files a module run as a process keeps.
     pub fn with_module(lf_dir: &Path, module: Option<crate::slot_client::SlotClient>) -> Documents {
+        Documents::with_files_module(lf_dir, module.map(FilesModule::Process))
+    }
+
+    pub fn with_files_module(lf_dir: &Path, module: Option<FilesModule>) -> Documents {
         Documents { module, ..Documents::new(lf_dir) }
     }
 
@@ -523,64 +578,90 @@ impl Documents {
     /// keeps it pending, since the module may hold the file; one that
     /// succeeds gives the row the module's own id. A process that dies between the two leaves a row whose
     /// id starts `lf-pending:`, with the size, the run and the time, and no file the host knows of.
-    fn put_through_module(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(Obj, String), StoreError> {
-        let (pending, params) = self.begin_module_put(making, size, bytes)?;
-        let answer = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?.call("files.put", params);
-        self.end_module_put(making, &pending, answer)
+    fn put_through_module(&self, put: &ModulePut<'_>) -> Result<(Obj, String), StoreError> {
+        let (module, pending, params) = self.begin_module_put(put)?;
+        let answer = module.client().call("files.put", params);
+        self.end_module_put(put, &pending, answer)
     }
 
     /// `put_through_module`, the call awaited: the job takes its turn on the module's calling thread.
-    async fn put_through_module_awaited(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(Obj, String), StoreError> {
-        let (pending, params) = self.begin_module_put(making, size, bytes)?;
-        let answer = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?.call_awaited("files.put", params).await;
-        self.end_module_put(making, &pending, answer)
+    async fn put_through_module_awaited(&self, put: &ModulePut<'_>) -> Result<(Obj, String), StoreError> {
+        let (module, pending, params) = self.begin_module_put(put)?;
+        let answer = module.client().call_awaited("files.put", params).await;
+        self.end_module_put(put, &pending, answer)
     }
 
-    /// The row under its pending id, and what the call is asked.
-    fn begin_module_put(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(String, Obj), StoreError> {
-        if self.module.is_none() {
-            return Err(StoreError::Failed("the files module is gone".into()));
-        }
-        let pending = format!("{PENDING_PREFIX}{}", uuid::Uuid::new_v4());
-        self.record(making.tenant, &StoredFile { file_id: pending.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size, from: None, kind: FileKind::Stored })?;
-        let params = obj! {
-            "tenant" => Js::str(making.tenant),
-            "name" => Js::str(making.name),
-            "contentType" => Js::str(making.content_type),
-            "bytes" => Js::str(crate::http_out::base64(bytes)),
-        };
-        Ok((pending, params))
-    }
-
-    fn end_module_put(&self, making: &Making<'_>, pending: &str, answer: Result<Js, crate::slot_client::SlotError>) -> Result<(Obj, String), StoreError> {
+    /// The row under its pending id, and what the call is asked. An installed module is asked to store the
+    /// file under the host's key, and the pending id carries that key, so the collector can delete a file
+    /// whose put ended without its answer.
+    fn begin_module_put(&self, put: &ModulePut<'_>) -> Result<(&FilesModule, String, Obj), StoreError> {
+        let ModulePut { making, key, size, bytes } = put;
         let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
-        let name = module.module_name();
-        let answered_a_failure = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::ByTheModule);
-        let put = (|| {
-            let answer = answer.map_err(|e| StoreError::FilesModule(module.text("files.put", e)))?;
-            let descriptor = match answer {
-                Js::Obj(descriptor) => descriptor,
-                other => return Err(StoreError::FilesModule(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
-            };
-            let uri = descriptor
-                .get("source")
-                .and_then(|source| source.get("objectUri"))
-                .and_then(Js::as_str)
-                .ok_or_else(|| StoreError::FilesModule(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
-                .to_string();
-            // The prefix is the host's alone: it is what tells a row whose put never ended from a file the module holds.
-            if uri.starts_with(PENDING_PREFIX) {
-                return Err(StoreError::FilesModule(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
+        let (pending, params) = match module {
+            FilesModule::Installed(_) => (format!("{PENDING_PREFIX}{key}"), crate::files_role::put_params(key, making.content_type, bytes)),
+            FilesModule::Process(_) => {
+                let params = obj! {
+                    "tenant" => Js::str(making.tenant),
+                    "name" => Js::str(making.name),
+                    "contentType" => Js::str(making.content_type),
+                    "bytes" => Js::str(crate::http_out::base64(bytes)),
+                };
+                (format!("{PENDING_PREFIX}{}", uuid::Uuid::new_v4()), params)
             }
-            Ok((descriptor, uri))
-        })();
-        let completed = put.and_then(|(descriptor, uri)| self.complete(making.tenant, pending, &uri).map(|()| (descriptor, uri)));
+        };
+        self.record(making.tenant, &StoredFile { file_id: pending.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: *size, from: None, kind: FileKind::Stored })?;
+        Ok((module, pending, params))
+    }
+
+    fn end_module_put(&self, put: &ModulePut<'_>, pending: &str, answer: Result<Js, crate::slot_client::SlotError>) -> Result<(Obj, String), StoreError> {
+        let ModulePut { making, key, size, .. } = put;
+        let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
+        let client = module.client();
+        let name = client.module_name();
+        let answered_a_failure = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::ByTheModule);
+        let put = match module {
+            FilesModule::Installed(_) => (|| {
+                let answer = answer.map_err(|e| StoreError::FilesModule(client.text("files.put", e)))?;
+                crate::files_role::checked_put(client, key, &answer).map_err(StoreError::FilesModule)?;
+                let descriptor = obj! {
+                    "__brand" => Js::str("FileRef"),
+                    "name" => Js::str(making.name),
+                    "contentType" => Js::str(making.content_type),
+                    "size" => Js::Num((*size).into()),
+                    "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::str(format!("{HANDLE_PREFIX}{key}")) }),
+                };
+                Ok((descriptor, key.to_string()))
+            })(),
+            FilesModule::Process(_) => (|| {
+                let answer = answer.map_err(|e| StoreError::FilesModule(client.text("files.put", e)))?;
+                let descriptor = match answer {
+                    Js::Obj(descriptor) => descriptor,
+                    other => return Err(StoreError::FilesModule(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
+                };
+                let uri = descriptor
+                    .get("source")
+                    .and_then(|source| source.get("objectUri"))
+                    .and_then(Js::as_str)
+                    .ok_or_else(|| StoreError::FilesModule(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
+                    .to_string();
+                // The prefix is the host's alone: it is what tells a row whose put never ended from a file the module holds.
+                if uri.starts_with(PENDING_PREFIX) {
+                    return Err(StoreError::FilesModule(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
+                }
+                Ok((descriptor, uri))
+            })(),
+        };
+        let completed = put.and_then(|(descriptor, id)| self.complete(making.tenant, pending, &id).map(|()| (descriptor, id)));
         // A put that ended without the module's answer (a time limit, a lost answer, a fault on the way) may
         // have left the file in the module, so its row stays pending, counted, for the collector to remove.
-        if completed.is_err() && answered_a_failure {
-            let _ = self.forget(making.tenant, pending);
+        match completed {
+            Err(_) if answered_a_failure => {
+                let _ = self.forget(making.tenant, pending);
+                completed
+            }
+            Err(StoreError::FilesModule(text)) if module.installed().is_some() => Err(StoreError::FilesModule(format!("{text}; {MAY_HAVE_STORED}"))),
+            completed => completed,
         }
-        completed
     }
 
     fn complete(&self, tenant: &str, pending: &str, file_id: &str) -> Result<(), StoreError> {
@@ -662,7 +743,7 @@ impl Documents {
 
     /// Whether the files module offers `method`, read from its manifest; none when the store is the folder.
     pub fn module_offers(&self, method: &str) -> Option<Result<bool, String>> {
-        let module = self.module.as_ref()?;
+        let module = self.module.as_ref()?.client();
         Some(match module.call("manifest", obj! {}) {
             Ok(manifest) => Ok(matches!(manifest.get("methods"), Some(Js::Arr(listed)) if listed.iter().any(|m| m.as_str() == Some(method)))),
             Err(e) => Err(module.text("manifest", e)),
@@ -671,20 +752,35 @@ impl Documents {
 
     /// The name of the files module, when there is one.
     pub fn module_label(&self) -> Option<&str> {
-        self.module.as_ref().map(|module| module.module_name())
+        self.module.as_ref().map(|module| module.client().module_name())
     }
 
     /// Takes a stored file out of the store, and nothing else: not its row. A file already gone is taken
     /// as done. A row whose id is not a place this store makes is refused, so a row cannot name a path to delete.
     /// The tenant is the row's.
     pub fn delete_object(&self, tenant: &str, row: &StoredFile) -> Result<(), StoreError> {
-        // A vendor copy is always in this host's own folder, whatever the store is (Writing::begin).
-        if let (Some(module), FileKind::Stored) = (&self.module, row.kind) {
-            return match module.call("files.delete", obj! { "objectUri" => Js::str(&row.file_id), "tenant" => Js::str(tenant) }) {
-                Ok(_) => Ok(()),
-                Err(e) if e.code == "not_found" => Ok(()),
-                Err(e) => Err(StoreError::Failed(module.text("files.delete", e))),
+        let installed = self.module.as_ref().and_then(FilesModule::installed);
+        if let Some(pending) = row.file_id.strip_prefix(PENDING_PREFIX) {
+            // Only an installed module's pending row names a key: the host built it before the module was asked.
+            return match installed {
+                Some(client) if row.kind == FileKind::Stored && stored_shape(tenant, pending) => self.delete_in_installed(client, pending),
+                _ => Ok(()),
             };
+        }
+        // A vendor copy is always in this host's own folder, whatever the store is (Writing::begin).
+        match (&self.module, row.kind) {
+            (Some(FilesModule::Process(module)), FileKind::Stored) => {
+                return match module.call("files.delete", obj! { "objectUri" => Js::str(&row.file_id), "tenant" => Js::str(tenant) }) {
+                    Ok(_) => Ok(()),
+                    Err(e) if e.code == "not_found" => Ok(()),
+                    Err(e) => Err(StoreError::Failed(module.text("files.delete", e))),
+                };
+            }
+            (Some(FilesModule::Installed(client)), FileKind::Stored) => {
+                let key = self.folder_key_of(tenant, row)?;
+                return self.delete_in_installed(client, key);
+            }
+            _ => {}
         }
         let key = self.folder_key_of(tenant, row)?;
         let path = self.root.join(key);
@@ -694,6 +790,11 @@ impl Documents {
             let _ = std::fs::remove_dir(folder);
         }
         Ok(())
+    }
+
+    /// `files.delete` of the host's key; a file already gone is taken as done.
+    fn delete_in_installed(&self, client: &crate::slot_client::SlotClient, key: &str) -> Result<(), StoreError> {
+        crate::files_role::deleted(client.call("files.delete", crate::files_role::key_params(key))).map_err(|e| StoreError::Failed(client.text("files.delete", e)))
     }
 
     /// Removes the file at `key` in this store's folder and its type file, never following a link: every folder
@@ -743,11 +844,9 @@ impl Documents {
     /// tenant's `movement-files/<tenant>/<uuid>/<name>` for a stored file, `exposed/<uuid>` for a copy.
     fn folder_key_of<'a>(&self, tenant: &str, row: &'a StoredFile) -> Result<&'a str, StoreError> {
         let key = row.file_id.as_str();
-        let parts: Vec<&str> = key.split('/').collect();
-        let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.contains('\0');
         let shaped = match row.kind {
-            FileKind::Stored => matches!(parts.as_slice(), [TEAM_FOLDER, owner, id, name] if *owner == tenant && uuid::Uuid::parse_str(id).is_ok() && plain(name)),
-            FileKind::VendorCopy => matches!(parts.as_slice(), [EXPOSED, id] if uuid::Uuid::parse_str(id).is_ok()),
+            FileKind::Stored => stored_shape(tenant, key),
+            FileKind::VendorCopy => matches!(key.split('/').collect::<Vec<_>>().as_slice(), [EXPOSED, id] if uuid::Uuid::parse_str(id).is_ok()),
         };
         shaped.then_some(key).ok_or_else(|| StoreError::Failed(format!("the row \"{key}\" names a place this store never writes, so nothing is deleted for it")))
     }
@@ -784,8 +883,8 @@ impl Documents {
     /// The id a file's row is under: the key in this store's folder, or the handle a files module named.
     fn row_id<'a>(&self, object_uri: &'a str) -> Option<&'a str> {
         match &self.module {
-            Some(_) => Some(object_uri),
-            None => key_of(object_uri),
+            Some(FilesModule::Process(_)) => Some(object_uri),
+            Some(FilesModule::Installed(_)) | None => key_of(object_uri),
         }
     }
 
@@ -805,8 +904,8 @@ impl Documents {
         let Rows::Table(rows) = &self.rows else { return Ok(None) };
         let found = rows.find_from(tenant, find).map_err(StoreError::Failed)?;
         Ok(found.map(|row| match &self.module {
-            Some(_) => row.file_id,
-            None => format!("{HANDLE_PREFIX}{}", row.file_id),
+            Some(FilesModule::Process(_)) => row.file_id,
+            Some(FilesModule::Installed(_)) | None => format!("{HANDLE_PREFIX}{}", row.file_id),
         }))
     }
 
@@ -826,9 +925,16 @@ impl Documents {
 
     /// `owns`: the handle names one of the tenant's stored documents.
     pub fn owns(&self, object_uri: &str, tenant: &str) -> bool {
-        if let Some(module) = &self.module {
+        match &self.module {
             // A failed answer owns nothing: the read is then refused.
-            return matches!(module.call("files.owns", obj! { "objectUri" => Js::str(object_uri), "tenant" => Js::str(tenant) }), Ok(Js::Bool(true)));
+            Some(FilesModule::Process(module)) => {
+                return matches!(module.call("files.owns", obj! { "objectUri" => Js::str(object_uri), "tenant" => Js::str(tenant) }), Ok(Js::Bool(true)));
+            }
+            // The module is asked only of a key the host's checks give the tenant.
+            Some(FilesModule::Installed(client)) => {
+                return self.tenants_key(tenant, object_uri).is_ok_and(|(key, _)| matches!(client.call("files.owns", crate::files_role::key_params(key)), Ok(Js::Bool(true))));
+            }
+            None => {}
         }
         key_of(object_uri).is_some_and(|key| key.starts_with(&format!("{}/", team_prefix(tenant))) && self.root.join(key).exists())
     }
@@ -838,7 +944,10 @@ impl Documents {
     /// read as before: the tenant is the second part of its path.
     pub fn open_stream(&self, tenant: &str, object_uri: &str) -> Result<FileChunks, StoreError> {
         let not_stored = || StoreError::Refused(format!("the file {object_uri} {NOT_STORED}"));
-        if let Some(module) = &self.module {
+        if let Some(FilesModule::Installed(client)) = &self.module {
+            return self.open_installed(client, tenant, object_uri).map(|bytes| FileChunks::Held { bytes, at: 0 });
+        }
+        if let Some(FilesModule::Process(module)) = &self.module {
             use base64::Engine;
             if !self.owns(object_uri, tenant) {
                 return Err(not_stored());
@@ -865,6 +974,37 @@ impl Documents {
         Ok(FileChunks::Folder(file))
     }
 
+    /// The key of a stored file of `tenant` that a handle names, by the host's own checks alone: the handle is
+    /// one this host builds (`lf-files:movement-files/<tenant>/<uuid>/<name>`, the tenant the caller's), and
+    /// where the store keeps rows the tenant has a row for it, whose size is returned with it.
+    fn tenants_key<'u>(&self, tenant: &str, object_uri: &'u str) -> Result<(&'u str, Option<u64>), StoreError> {
+        let not_stored = || StoreError::Refused(format!("the file {object_uri} {NOT_STORED}"));
+        let key = key_of(object_uri).filter(|key| stored_shape(tenant, key)).ok_or_else(not_stored)?;
+        let recorded = match &self.rows {
+            Rows::Table(rows) => Some(rows.size_of(tenant, key).map_err(StoreError::Failed)?.ok_or_else(not_stored)?),
+            Rows::NoTable => None,
+        };
+        Ok((key, recorded))
+    }
+
+    /// `open` through an installed module: the tenant checked by the host before the module is asked, the
+    /// answer checked after (crate::files_role::checked_open).
+    fn open_installed(&self, client: &crate::slot_client::SlotClient, tenant: &str, object_uri: &str) -> Result<Vec<u8>, StoreError> {
+        let (key, recorded) = self.tenants_key(tenant, object_uri)?;
+        let answer = match client.call("files.open", crate::files_role::key_params(key)) {
+            Ok(answer) => answer,
+            Err(e) if e.code == "not_found" && e.decided() == crate::slot_client::Decided::ByTheModule => {
+                return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", client.label)));
+            }
+            Err(e) => return Err(StoreError::Failed(client.text("files.open", e))),
+        };
+        let opening = crate::files_role::Opening { client, key, max: crate::role_contract::file_max_bytes(), recorded };
+        crate::files_role::checked_open(&opening, &answer).map_err(|refused| match refused {
+            crate::files_role::OpenRefused::TooLarge(text) => StoreError::TooLarge(text),
+            crate::files_role::OpenRefused::Shape(text) | crate::files_role::OpenRefused::NotTheStoredSize(text) => StoreError::FilesModule(text),
+        })
+    }
+
     /// Where a stored document of `tenant` is in this store's folder, by the checks a read makes: the tenant's own
     /// only, and no link on the way.
     fn folder_path(&self, tenant: &str, object_uri: &str) -> Result<PathBuf, StoreError> {
@@ -881,6 +1021,11 @@ impl Documents {
     /// stat. A files module has no size or stat call (files-slot.md), so it is asked as `open_stream` asks it, which
     /// answers whole and within `MODULE_FILE_BYTES`.
     pub fn size_of(&self, tenant: &str, object_uri: &str) -> Result<u64, StoreError> {
+        if let Some(FilesModule::Installed(_)) = &self.module
+            && let (_, Some(recorded)) = self.tenants_key(tenant, object_uri)?
+        {
+            return Ok(recorded);
+        }
         if self.module.is_some() {
             return match self.open_stream(tenant, object_uri)? {
                 FileChunks::Held { bytes, .. } => Ok(bytes.len() as u64),
@@ -1058,6 +1203,13 @@ pub fn tenant_of(object_uri: &str) -> Option<&str> {
         [TEAM_FOLDER, tenant, ..] => Some(tenant),
         _ => None,
     }
+}
+
+/// Whether `key` is exactly the shape `stored_key` makes for `tenant`: `movement-files/<tenant>/<uuid>/<name>`,
+/// each part one plain name.
+fn stored_shape(tenant: &str, key: &str) -> bool {
+    let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.chars().any(char::is_control);
+    matches!(key.split('/').collect::<Vec<_>>().as_slice(), [TEAM_FOLDER, owner, id, name] if *owner == tenant && uuid::Uuid::parse_str(id).is_ok() && plain(name))
 }
 
 /// The key a handle names: `/`-separated names, never a way out of the folder.

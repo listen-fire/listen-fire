@@ -144,7 +144,7 @@ test('a module installed under a role this release does not run is refused by ch
   const checked = await at.run('check');
   assert.equal(checked.code, 1, checked.out);
   assert.ok(
-    checked.out.includes('wake=@acme/probe fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles. (MODULE_ROLE_NOT_SUPPORTED)'),
+    checked.out.includes('wake=@acme/probe fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)'),
     checked.out,
   );
 });
