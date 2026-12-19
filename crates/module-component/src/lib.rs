@@ -1770,7 +1770,8 @@ mod tests {
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
         gating_of, with_host_part,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::sync::watch;
 
     fn headers(call: &str) -> http::HeaderMap {
@@ -1795,6 +1796,65 @@ mod tests {
         assert!(matches!(gating_of(&none, Some(7), second, RequestBounds::default()), Gating::Refused(_)), "a request naming a call that ended");
         // One call not counted is in flight: its request is not counted, so the refusals above are for no call.
         assert!(matches!(gating_of(&live_ids(&[7]), None, second, RequestBounds::default()), Gating::NotCounted));
+    }
+
+    /// A gate that never answers; how many asks of it are still alive.
+    struct NeverAnswers(Arc<AtomicUsize>);
+
+    /// One ask of a `NeverAnswers` gate, counted while it lives.
+    struct Asked(Arc<AtomicUsize>);
+
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl super::RequestGate for NeverAnswers {
+        fn key(&self) -> &str {
+            "k"
+        }
+        fn admit(&self, _: std::time::Instant) -> std::pin::Pin<Box<dyn Future<Output = Result<Box<dyn super::Admitted>, super::NotAdmitted>> + Send>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let asked = Asked(self.0.clone());
+            Box::pin(async move {
+                let _asked = asked;
+                std::future::pending().await
+            })
+        }
+    }
+
+    /// A module stops waiting for a request's answer only by cancelling the host's `send`, and wasmtime then
+    /// drops the host's future (`wasmtime` `concurrent.rs`, `subtask_cancel`: `handle.abort()`). Dropped while
+    /// it waits for a place, the future gives back at once the gate's ask, the call's asking place and its
+    /// waiting place.
+    #[test]
+    fn a_request_dropped_while_it_waits_for_a_place_leaves_nothing_asking() {
+        use http_body_util::BodyExt;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let alive = Arc::new(AtomicUsize::new(0));
+            let gate: Arc<dyn super::RequestGate> = Arc::new(NeverAnswers(alive.clone()));
+            let live = Live::default();
+            let ending = watch::channel(Ending::Open).0;
+            live.lock().unwrap().insert(1, LiveCall::new(Counted::default(), ending.clone(), RequestLimits::Counted(gate), RequestBounds::default()));
+            let Gating::Counted(placing) = gating_of(&live, Some(1), std::time::Duration::from_secs(600), RequestBounds::default()) else { panic!("not counted") };
+            let (asking, waiting) = {
+                let calls = live.lock().unwrap();
+                (calls[&1].asking.clone(), calls[&1].waiting.clone())
+            };
+            let body: super::WasiBody = http_body_util::Empty::new().map_err(|never: std::convert::Infallible| match never {}).boxed_unsync();
+            let sending = super::Sending { request: http::Request::get("http://127.0.0.1:1/x").body(body).unwrap(), options: None, processed: Box::new(async { Ok(()) }) };
+            let ends = super::Ends { endings: vec![ending.subscribe()], past_deadline: None, placed_under: None };
+            let sent = super::sent_when_placed(sending, Some(placing), ends, Arc::default());
+            let mut sent = Box::pin(sent);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(50), sent.as_mut()).await.is_err(), "the request did not wait for its place");
+            assert_eq!(alive.load(Ordering::SeqCst), 1, "it did not ask the gate");
+            assert_eq!((asking.available_permits(), waiting.available_permits()), (super::ASKING_PER_CALL - 1, super::REQUESTS_WAITING_PER_CALL - 1));
+            drop(sent);
+            assert_eq!(alive.load(Ordering::SeqCst), 0, "the gate is still being asked");
+            assert_eq!((asking.available_permits(), waiting.available_permits()), (super::ASKING_PER_CALL, super::REQUESTS_WAITING_PER_CALL));
+        });
     }
 
     fn live_ids(ids: &[u64]) -> Live {
