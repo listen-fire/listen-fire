@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::core::Slot;
 use crate::installed::{shown, Refusal};
+use crate::segment::{positive_whole_of, DeploymentNumber};
 
 pub const ROLE_INTERFACE_VERSION: &str = "0.1.0";
 
@@ -42,6 +43,66 @@ impl RoleContract {
 /// for up to `MODELS.host_waits()`. The judge's own deadline comes after that wait and its margin, so
 /// the model call has ended, answered or not, before the judge's call does.
 pub const JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: after_deadline(MODELS.host_waits()) };
+
+/// The ocr role's contract: a read of a scan may take as long as a model call, and a module's call ends at 600 seconds.
+pub const OCR: RoleContract = RoleContract { slot: Slot::Ocr, call_deadline: Duration::from_secs(600) };
+
+/// The wake role's contract: a wake is one request to a scheduler, and a failed one never fails the work.
+pub const WAKE: RoleContract = RoleContract { slot: Slot::Wake, call_deadline: Duration::from_secs(30) };
+
+/// The files role's contract: a file of up to the role's cap crosses in one call.
+pub const FILES: RoleContract = RoleContract { slot: Slot::Files, call_deadline: Duration::from_secs(120) };
+
+pub const OCR_DEADLINE_ENV: &str = "LF_ROLE_OCR_DEADLINE_MS";
+pub const WAKE_DEADLINE_ENV: &str = "LF_ROLE_WAKE_DEADLINE_MS";
+pub const FILES_DEADLINE_ENV: &str = "LF_ROLE_FILES_DEADLINE_MS";
+
+/// The deadlines an operator set for the roles whose contracts carry an override, in milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Overrides {
+    ocr: Option<u64>,
+    wake: Option<u64>,
+    files: Option<u64>,
+}
+
+static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
+
+/// Reads the three deadline overrides with `read` (the environment, at start). A value that is set and
+/// is not a positive whole number refuses the start by its variable's name; it is never taken as the default.
+pub fn configure(read: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let overrides = overrides_of(read)?;
+    // A process configures once; a second reading (the tests' own) keeps the first.
+    let _ = OVERRIDES.set(overrides);
+    Ok(())
+}
+
+fn overrides_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Overrides, String> {
+    let number = |var: &str, what: &str, example: u64| positive_whole_of(DeploymentNumber { var, raw: read(var).as_deref(), what, example });
+    Ok(Overrides {
+        ocr: number(OCR_DEADLINE_ENV, "how many milliseconds one call to an installed OCR module may take", 600_000)?,
+        wake: number(WAKE_DEADLINE_ENV, "how many milliseconds one call to an installed wake module may take", 30_000)?,
+        files: number(FILES_DEADLINE_ENV, "how many milliseconds one call to an installed files module may take", 120_000)?,
+    })
+}
+
+impl RoleContract {
+    /// How long a module's call may take: the operator's number where the role has an override and it was set, else `call_deadline`.
+    pub fn deadline(&self) -> Duration {
+        let set = OVERRIDES.get().copied().unwrap_or_default();
+        let milliseconds = match self.slot {
+            Slot::Ocr => set.ocr,
+            Slot::Wake => set.wake,
+            Slot::Files => set.files,
+            Slot::Models | Slot::Judge | Slot::Store | Slot::Limiter | Slot::Browser | Slot::Secrets | Slot::Movements => None,
+        };
+        milliseconds.map_or(self.call_deadline, Duration::from_millis)
+    }
+
+    /// `host_waits`, at the deadline `deadline` gives.
+    pub fn wait(&self) -> Duration {
+        after_deadline(self.deadline())
+    }
+}
 
 /// The roles whose installed modules this release runs.
 pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE];
@@ -349,6 +410,52 @@ mod tests {
         assert_eq!(module_component::capabilities_of(&bytes, None).unwrap(), module_component::Capabilities { call_handle: false, connect: true, models: false, files: false });
         let written = module.written();
         assert_eq!(component_agrees(&bytes, Declaring { written: &written, role: module.role, declared: &module.capabilities }), Ok(()));
+    }
+
+    #[test]
+    fn offered_reads_the_export_of_the_ocr_wake_and_files_roles_as_that_role() {
+        for (slot, export) in [(Slot::Ocr, "lf:module/ocr@0.1.0"), (Slot::Wake, "lf:module/wake@0.1.0"), (Slot::Files, "lf:module/files@0.1.0")] {
+            assert_eq!(slot.export(), export);
+            assert_eq!(offered(&exports(&[export, "wasi:cli/run@0.2.0"])), Offered::Role { slot, export: export.into() });
+        }
+        assert!(matches!(offered(&exports(&["lf:module/ocr@0.2.0"])), Offered::Nothing), "another version is not this contract");
+        assert!(matches!(offered(&exports(&["lf:module/ocr@0.1.0", "lf:module/files@0.1.0"])), Offered::Several(_)));
+    }
+
+    #[test]
+    fn the_new_roles_contracts_hold_their_deadlines_and_run_nothing_yet() {
+        assert_eq!((OCR.slot, OCR.call_deadline), (Slot::Ocr, Duration::from_secs(600)));
+        assert_eq!((WAKE.slot, WAKE.call_deadline), (Slot::Wake, Duration::from_secs(30)));
+        assert_eq!((FILES.slot, FILES.call_deadline), (Slot::Files, Duration::from_secs(120)));
+        // Nothing sets the process's overrides in this test binary, so the deadline is the contract's own.
+        assert_eq!((OCR.deadline(), WAKE.deadline(), FILES.deadline()), (Duration::from_secs(600), Duration::from_secs(30), Duration::from_secs(120)));
+        assert_eq!(FILES.wait(), Duration::from_secs(125));
+        for slot in [Slot::Ocr, Slot::Wake, Slot::Files] {
+            assert!(runs(slot).is_none(), "{} is not run until a later task puts it in RUNS", slot.name());
+        }
+    }
+
+    fn reading<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |var| set.iter().find(|(name, _)| *name == var).map(|(_, value)| value.to_string())
+    }
+
+    #[test]
+    fn each_role_deadline_override_is_read_and_unset_ones_are_left() {
+        let set = overrides_of(&reading(&[(OCR_DEADLINE_ENV, "900000"), (WAKE_DEADLINE_ENV, " 5000 "), (FILES_DEADLINE_ENV, "1")])).unwrap();
+        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1) });
+        assert_eq!(overrides_of(&reading(&[])).unwrap(), Overrides::default());
+        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { ocr: None, wake: Some(7_000), files: None });
+    }
+
+    #[test]
+    fn a_role_deadline_override_that_is_not_a_positive_whole_number_refuses_the_start_by_its_name() {
+        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV] {
+            for bad in ["0", "-5", "ten", "1.5", "30s"] {
+                let refused = overrides_of(&reading(&[(var, bad)])).unwrap_err();
+                assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{refused}");
+                assert!(refused.ends_with("or leave it unset for the default."), "{refused}");
+            }
+        }
     }
 
     #[test]
