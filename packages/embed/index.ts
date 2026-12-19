@@ -28,6 +28,7 @@ import {
   secretsCredential,
   type AdapterModuleDefinition,
   type InProcessAdapterModule,
+  type LentFiles,
   type ModuleHost,
   type ModuleLog,
   type ModuleStateStore,
@@ -198,7 +199,7 @@ export interface EmbeddedRunLimits extends SegmentLimits {
  * own, registered bare, is connected as `#` and its adapter type (`connect #crm`).
  */
 export interface PackagedModule {
-  module: AdapterModuleDefinition;
+  module: AdapterModuleDefinition<LentFiles>;
   package: string;
 }
 
@@ -206,7 +207,7 @@ export interface EmbeddedHostOptions {
   /** Every module a tenant may connect: the host's own bare, a packaged one
    *  with its package's name. A stored connection names its module by adapter
    *  type, so the same list loads it again after a restart. */
-  modules: readonly (AdapterModuleDefinition | PackagedModule)[];
+  modules: readonly (AdapterModuleDefinition<LentFiles> | PackagedModule)[];
   /** Default: in memory, gone when the process exits. */
   store?: EmbeddedHostStore;
   /** Where each connection's credential is kept. Default: in memory. */
@@ -295,7 +296,7 @@ export interface Delivery {
 export interface EmbeddedHost {
   /** Connect `module` for `tenant` under `name` (the name its movements
    *  import), over `credential`; replaces a connection of that name. */
-  connect(tenant: string, connection: { name: string; module: AdapterModuleDefinition; credential?: SecretFields }): Promise<void>;
+  connect(tenant: string, connection: { name: string; module: AdapterModuleDefinition<LentFiles>; credential?: SecretFields }): Promise<void>;
   disconnect(tenant: string, name: string): Promise<void>;
   /** The tenant's schema changed (a field added, an option renamed): its
    *  catalog is rebuilt on next use. A connect or disconnect does this itself. */
@@ -362,7 +363,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // What every module is lent, and the host's own deletes, through the same checks.
   const keptState = limitedModuleState(moduleState);
   const registered = options.modules.map((entry) => ('package' in entry ? entry : { module: entry, package: undefined }));
-  const modules = new Map<string, AdapterModuleDefinition>();
+  const modules = new Map<string, AdapterModuleDefinition<LentFiles>>();
   const holders = new Map<string, string>();
   for (const { module, package: name } of registered) {
     const adapterType = module.manifest.adapterType;
@@ -377,7 +378,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const limits = options.limits ?? {};
   // The run host's `manual` unit, unless a module of that type replaces it.
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
-  type Loaded = { module: AdapterModuleDefinition; instance: InProcessAdapterModule };
+  type Loaded = { module: AdapterModuleDefinition<LentFiles>; instance: InProcessAdapterModule };
   /** A load, and the version of the vault record it was built from: a record another process stored again no longer matches it. */
   type Built = { entry: Loaded; hasStateId: boolean; record: { version: string | undefined } };
   const loaded = new Map<string, Promise<Built>>();
@@ -425,7 +426,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     },
   };
 
-  const moduleOf = (adapterType: string): AdapterModuleDefinition => {
+  const moduleOf = (adapterType: string): AdapterModuleDefinition<LentFiles> => {
     const module = modules.get(adapterType);
     if (module === undefined) throw new Error(`no module for adapter type "${adapterType}": add it to the host's modules`);
     return module;
@@ -442,7 +443,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  need state are refused. `version` is the record's version as this step
    *  last read or wrote it, so the load need not read it again; absent when the
    *  step did not read the record. */
-  const ensureStateId = (tenant: string, connection: StoredConnection, module: AdapterModuleDefinition): Promise<IdStep> => {
+  const ensureStateId = (tenant: string, connection: StoredConnection, module: AdapterModuleDefinition<LentFiles>): Promise<IdStep> => {
     const { credentialRef: ref } = connection;
     if (ref === undefined || module.statePackage === undefined) return Promise.resolve({ hasStateId: true });
     const key = connectionKey(tenant, connection.name);
@@ -1253,7 +1254,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  seen; and a different module's connection would hand them to the next
    *  one. The old id is left behind, under every module (as listen-fire's
    *  host deletes a state id), unless another connection of the tenant holds it. */
-  const withStateId = async (input: { tenant: string; name: string; module: AdapterModuleDefinition; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind: string | undefined }> => {
+  const withStateId = async (input: { tenant: string; name: string; module: AdapterModuleDefinition<LentFiles>; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind: string | undefined }> => {
     const { tenant, name, module, ref, credential } = input;
     const stored = await storedStateId(ref);
     const connections = await store.connections.list(tenant);
