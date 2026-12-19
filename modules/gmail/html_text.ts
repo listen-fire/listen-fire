@@ -503,7 +503,10 @@ function layout(html: string, options: { from: number; cap: number }): { text: s
     const item = frames.pop();
     if (item === undefined) return;
     const list = top();
-    addPart(list, { prefix: item.prefix, text: textOf(item), leading: item.leading });
+    const text = textOf(item);
+    // An item with text was counted as that text was added; an empty one still costs its marker and every quote prefix.
+    if (text === '') produced += item.indent + 1;
+    addPart(list, { prefix: item.prefix, text, leading: item.leading });
     list.stash = Math.max(item.stash, 1);
   };
 

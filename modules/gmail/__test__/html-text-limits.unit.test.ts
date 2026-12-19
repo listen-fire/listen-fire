@@ -91,6 +91,14 @@ describe('the output is counted as it is produced', () => {
     expect(result.produced).toBeLessThan(CAP + 1000);
   });
 
+  it('empty list items inside 16 quotes and 16 lists stop the scan at the cap, with the notice', () => {
+    const result = htmlTextWithin(nest('<li></li>'.repeat(50_000)), { cap: CAP });
+    expect(result.cut).toBe(true);
+    expect(result.text.endsWith('[The rest of this message is not shown: it is longer than 16 MiB.]')).toBe(true);
+    expect(result.produced).toBeGreaterThanOrEqual(CAP);
+    expect(result.produced).toBeLessThan(CAP + 1000);
+  });
+
   it('an input under the cap is not cut', () => {
     const result = htmlTextWithin(nest('<br>'.repeat(100)), { cap: CAP });
     expect(result.cut).toBe(false);
