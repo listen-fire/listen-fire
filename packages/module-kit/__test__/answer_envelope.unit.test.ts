@@ -201,6 +201,20 @@ test.each([true, false])('a failed call states its requests too (door: %s)', asy
   expect(failed.body).toMatchObject({ ok: false, error: { message: 'the provider fell over' }, requests: 1 });
 });
 
+test('a call that sent two requests and then failed to construct states both', async () => {
+  const constructing = defineModule({
+    ...definition,
+    create: (ctx) => {
+      void ctx.fetch(PROVIDER);
+      void ctx.fetch(PROVIDER);
+      throw new Error('the module could not be built');
+    },
+  });
+  const { impl } = fetching();
+  const answer = await answerEnvelope(constructing, { tenant: 't', envelope: envelope('describe', { typeId: 'T' }) }, { ...host, fetch: impl });
+  expect(answer.body).toMatchObject({ ok: false, error: { message: 'the module could not be built' }, requests: 2 });
+});
+
 test('a fetch to the host\'s own address is not counted', async () => {
   const own = await requestsOf('own', { door: true });
   expect(own.body).toMatchObject({ ok: true, requests: 0 });

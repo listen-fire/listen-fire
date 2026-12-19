@@ -160,7 +160,7 @@ export async function answerCheckedRequest(
       }),
     );
   } catch (err) {
-    return { status: 200, body: { ...errorAnswer(request.method, err), requests: 0 } };
+    return { status: 200, body: { ...errorAnswer(request.method, err), requests } };
   }
 
   const { exposeFile, storeFile } = host;
