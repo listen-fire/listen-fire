@@ -168,7 +168,10 @@ impl RoleContract {
     /// The most calls one kept copy of a module in this role runs at once: the operator's number for the role where
     /// it was set, else the contract's own. None: no bound.
     pub fn calls_at_once(&self) -> Option<usize> {
-        let set = OVERRIDES.get().copied().unwrap_or_default();
+        self.calls_at_once_under(OVERRIDES.get().copied().unwrap_or_default())
+    }
+
+    fn calls_at_once_under(&self, set: Overrides) -> Option<usize> {
         let set = match self.slot {
             Slot::Ocr => set.ocr_calls,
             Slot::Files => set.files_calls,
@@ -184,7 +187,10 @@ impl RoleContract {
     /// The most calls that may wait for a place on a kept copy of a module in this role: the operator's number for the role
     /// where it was set, else the contract's own. None: no bound.
     pub fn calls_waiting(&self) -> Option<usize> {
-        let set = OVERRIDES.get().copied().unwrap_or_default();
+        self.calls_waiting_under(OVERRIDES.get().copied().unwrap_or_default())
+    }
+
+    fn calls_waiting_under(&self, set: Overrides) -> Option<usize> {
         let set = match self.slot {
             Slot::Ocr => set.ocr_waiting,
             Slot::Files => set.files_waiting,
@@ -659,6 +665,20 @@ mod tests {
             for bad in ["0", "-5", "ten", "1.5", "30s"] {
                 let refused = overrides_of(&reading(&[(var, bad)])).unwrap_err();
                 assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_override_sets_the_bound_of_its_own_role_and_no_other() {
+        let roles = [&super::OCR, &super::FILES, &super::MODELS, &super::JUDGE, &super::LIMITER, &super::WAKE];
+        let bounds = |set: Overrides| roles.map(|role| (role.calls_at_once_under(set), role.calls_waiting_under(set)));
+        let defaults = bounds(Overrides::default());
+        for (at, (in_flight_var, waiting_var)) in CALLS_IN_FLIGHT_ENVS.into_iter().zip(CALLS_WAITING_ENVS).enumerate() {
+            let set = overrides_of(&reading(&[(in_flight_var, "3"), (waiting_var, "5")])).unwrap();
+            for (other, (now, before)) in bounds(set).into_iter().zip(defaults).enumerate() {
+                let expected = if other == at { (Some(3), Some(5)) } else { before };
+                assert_eq!(now, expected, "{in_flight_var} and {waiting_var} set, the {} role", roles[other].slot.name());
             }
         }
     }

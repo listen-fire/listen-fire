@@ -549,7 +549,7 @@ mod tests {
         eprintln!("spin: {spun:?} after {spun_after:?}; second call: {second:?} after {second_after:?}");
         assert_eq!(spun.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
         assert!(spun_after < Duration::from_secs(3), "stopped after {spun_after:?}");
-        assert_eq!(second, Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())), "the call sent while the guest spun was not answered by it");
+        assert_eq!(second, Err(ComponentError::TimedOut(Duration::from_secs(1))), "the call sent while the guest spun was not answered by it, and is told why the instance ended");
         assert!(second_after >= Duration::from_millis(500), "the second call was held until the instance was stopped: {second_after:?}");
         assert!(second_after < Duration::from_secs(3), "and then failed with it: {second_after:?}");
         assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a call after that gets a fresh instance");
@@ -700,6 +700,50 @@ mod tests {
         let (first, second) = runtime.block_on(async { tokio::join!(client.call_async("probe.connect", asked("one")), client.call_async("probe.connect", asked("two"))) });
         assert_eq!(first.unwrap().to_json(), r#"{"read":"one"}"#);
         assert_eq!(second.unwrap().to_json(), r#"{"read":"two"}"#);
+    }
+
+    /// A role's contract carries both bounds to the copy kept for it: one place and one waiting call, so of three calls
+    /// that each wait on a peer, the third is refused at once and the module is asked for two.
+    static ONE_PLACE_ONE_WAITING: RoleContract =
+        RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(10), calls_in_flight: Some(1), calls_waiting: Some(1) };
+
+    #[test]
+    fn the_bounds_of_the_roles_contract_are_what_the_kept_copy_enforces() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = accepted.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut chunk = [0u8; 64];
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = stream.write_all(&chunk[..n]);
+                });
+            }
+        });
+        let client = client_of(kept_with(&ONE_PLACE_ONE_WAITING), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends());
+        client.declared_settings().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let asked = |send: &str| crate::obj! { "host" => crate::json::Js::str("127.0.0.1"), "port" => crate::json::Js::Num(port.into()), "send" => crate::json::Js::str(send) };
+        let (first, second, third) = runtime.block_on(async {
+            tokio::join!(client.call_async("probe.connect", asked("one")), client.call_async("probe.connect", asked("two")), client.call_async("probe.connect", asked("three")))
+        });
+        assert_eq!(first.unwrap().to_json(), r#"{"read":"one"}"#);
+        assert_eq!(second.unwrap().to_json(), r#"{"read":"two"}"#);
+        let refused = third.unwrap_err();
+        assert!(refused.contains("the module is busy: 1 calls are running and 1 are waiting, the most that may wait; this call was not sent to it"), "{refused}");
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2, "the module was asked for the first two calls only");
+    }
+
+    #[test]
+    fn a_caller_is_told_in_one_text_that_its_call_waited_its_turn_and_the_time_ran_out() {
+        let failure = crate::slot_client::component_failure("the ocr module ocr=@acme/scans", ComponentError::WaitedOut(Duration::from_secs(3)));
+        assert_eq!(failure.code, crate::slot_client::UNANSWERED_CODE);
+        assert_eq!(failure.message, "the call waited its turn at the module and the time ran out: the module did not answer within 3s");
     }
 
     #[test]
