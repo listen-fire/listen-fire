@@ -16,6 +16,7 @@ import type {
   CredentialFields,
   ModuleDefinition,
   ModuleContext,
+  ModuleCreation,
   ModuleCredential,
   ModuleSpend,
   ModuleFiles,
@@ -36,6 +37,7 @@ import type {
 
 import { keepingNoAnswers } from './host_plugins';
 import { fetchWithoutStreamedBodies } from './request_body';
+import type { ModuleStateCalls } from './module_state';
 import { refusingRecords } from './host_records';
 import { moduleManifest, type LoadedModule } from './manifest';
 
@@ -67,6 +69,12 @@ export interface ModuleHost<Files extends LentFiles = ModuleFiles> {
   credentialRef?: string;
   /** Where the install's inbound requests reach the module, when the host serves its door. */
   inboundUrl?: string;
+  /** The store a module that keeps state is lent from, the embedder's wrapped
+   *  by limitedModuleState: the raw store would let a definition written in
+   *  TypeScript pass any limit, or keep a key a component is refused. A
+   *  module never sees it: `create` is given it beside the context, which
+   *  does not carry it. Default: none kept. */
+  moduleState?: ModuleStateCalls;
   /** Check every answer against the protocol's result schema. */
   validateResults: boolean;
 }
@@ -204,9 +212,15 @@ function checkedManifest(loaded: LoadedModule): WireManifestResultShape {
   return manifest;
 }
 
+/** The store goes only to a definition that keeps state (a plugin definition names no package whose state it keeps, so it gets none). */
+function creationOf(definition: ModuleDefinition, host: ModuleHost): ModuleCreation {
+  const keepsState = definition.kind === 'adapter' && definition.statePackage !== undefined;
+  return keepsState && host.moduleState !== undefined ? { moduleState: host.moduleState } : {};
+}
+
 /** Load an adapter module in process, over the host's context. */
 export function adapterInProcess(definition: AdapterModuleDefinition, host: ModuleHost): InProcessAdapterModule {
-  const instance = definition.create(moduleContext(host));
+  const instance = definition.create(moduleContext(host), creationOf(definition, host));
   const manifest = checkedManifest({ kind: 'adapter', definition, instance });
   const check = <T>(method: MethodName, answer: T): T => (host.validateResults ? validated(definition.name, method, answer) : answer);
   const { poll, runPeriodic } = instance;
@@ -233,7 +247,7 @@ export interface InProcessPluginModule {
 
 /** Load a plugin module in process, over the host's context. */
 export function pluginsInProcess(definition: PluginModuleDefinition, host: ModuleHost): InProcessPluginModule {
-  const instance = definition.create(moduleContext(host));
+  const instance = definition.create(moduleContext(host), creationOf(definition, host));
   const manifest = checkedManifest({ kind: 'plugin', definition, instance });
   return {
     manifest,

@@ -48,19 +48,41 @@ pub(crate) const CALL_SCOPE: &str = "lf:module/call-scope@0.1.0";
 pub(crate) const SCOPED_ADAPTER: &str = "lf:module/scoped-adapter@0.1.0";
 
 const ENDED: &str = "this call has ended";
+/// What a module is told when its store fails; the store's own error goes to the host's log.
+pub const STORE_FAILED: &str = "the module state store failed";
+
+/// Why a store did not do what it was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StateError {
+    /// A refusal meant for the module (a limit, a value that is not JSON): it is told the text as it is.
+    Refused(String),
+    /// The store itself failed. Its error can quote an address or a key, so the
+    /// module is told only `STORE_FAILED`, and the error goes to the host's log.
+    Failed(String),
+}
+
+/// As the host's operator reads it.
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StateError::Refused(why) => f.write_str(why),
+            StateError::Failed(error) => write!(f, "{STORE_FAILED}: {error}"),
+        }
+    }
+}
 
 /// Where module state is kept. Every method runs on the runtime's blocking
 /// pool, so it may block.
 pub trait StateStore: Send + Sync {
-    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String>;
-    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String>;
-    fn delete(&self, at: &StateAt, key: &str) -> Result<(), String>;
+    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError>;
+    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), StateError>;
+    fn delete(&self, at: &StateAt, key: &str) -> Result<(), StateError>;
     /// The entries whose key starts with `prefix`, in the order their keys
     /// were first written, after the cursor `after`.
-    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String>;
-    /// Writes `change.value` only when the key holds `change.expected`
-    /// (`None`: the key is unset); whether it wrote.
-    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String>;
+    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, StateError>;
+    /// Writes `change.value` only when the key holds `change.expected` as
+    /// `same_json` compares them (`None`: the key is unset); whether it wrote.
+    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, StateError>;
 }
 
 pub struct Swap<'a> {
@@ -309,10 +331,19 @@ async fn through<R: Send + 'static>(
     accessor: &Accessor<Guest>,
     this: &Resource<CallCtx>,
     using: Use,
-    work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static,
+    work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, StateError> + Send + 'static,
 ) -> Result<R, String> {
-    let handles = accessor.with(|mut access| access.get().handles.clone());
-    handles.through(this.rep(), using, work).await
+    let (handles, logs) = accessor.with(|mut access| {
+        let guest = access.get();
+        (guest.handles.clone(), guest.logs.clone())
+    });
+    handles.through(this.rep(), using, work).await.map_err(|error| match error {
+        StateError::Refused(why) => why,
+        StateError::Failed(_) => {
+            logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(super::LogLine { level: "error".into(), message: error.to_string() });
+            STORE_FAILED.to_owned()
+        }
+    })
 }
 
 impl Handles {
@@ -325,21 +356,22 @@ impl Handles {
         self: Arc<Self>,
         rep: u32,
         using: Use,
-        work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static,
-    ) -> Result<R, String> {
+        work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, StateError> + Send + 'static,
+    ) -> Result<R, StateError> {
+        let ended = || StateError::Refused(ENDED.to_owned());
         let (StatePlace { store, at }, in_flight, waiting) = {
-            let open = self.find(rep).ok_or_else(|| ENDED.to_owned())?;
-            (open.place(using)?, open.in_flight.clone(), open.waiting.clone())
+            let open = self.find(rep).ok_or_else(ended)?;
+            (open.place(using).map_err(StateError::Refused)?, open.in_flight.clone(), open.waiting.clone())
         };
         let turn = match in_flight.clone().try_acquire_owned() {
             Ok(turn) => turn,
             Err(_) => {
-                let _place = Waiting::join(&waiting)?;
-                in_flight.acquire_owned().await.map_err(|_| ENDED.to_owned())?
+                let _place = Waiting::join(&waiting).map_err(StateError::Refused)?;
+                in_flight.acquire_owned().await.map_err(|_| ended())?
             }
         };
         if self.find(rep).is_none() {
-            return Err(ENDED.to_owned());
+            return Err(ended());
         }
         // Only the module's own instance polls this future, and a module that
         // computes without waiting gives it no turn: a process permit handed
@@ -347,9 +379,9 @@ impl Handles {
         // module yields, so the permit is taken, used and given back there. A
         // dropped call leaves the task to finish on its own.
         let asked = tokio::spawn(async move {
-            let pool = BLOCKING.acquire().await.map_err(|_| ENDED.to_owned())?;
+            let pool = BLOCKING.acquire().await.map_err(|_| ended())?;
             if self.find(rep).is_none() {
-                return Err(ENDED.to_owned());
+                return Err(ended());
             }
             // The turns go with the work, not with this task: work already
             // handed to the blocking pool still runs, and must still count.
@@ -358,9 +390,9 @@ impl Handles {
                 work(store.as_ref(), &at)
             })
             .await
-            .unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
+            .unwrap_or_else(|failed| Err(StateError::Failed(failed.to_string())))
         });
-        asked.await.unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
+        asked.await.unwrap_or_else(|failed| Err(StateError::Failed(failed.to_string())))
     }
 }
 
@@ -377,6 +409,95 @@ pub fn check_value_size(key: &str, value: &str) -> Result<(), String> {
     match value.len() {
         0..=VALUE_BYTES => Ok(()),
         n => Err(format!("the value of \"{key}\" is {n} bytes; a module state value may be at most {VALUE_BYTES} bytes")),
+    }
+}
+
+/// How deep a value may nest: the parser recurses once per level.
+pub const VALUE_DEPTH: usize = 128;
+
+/// A value the store would refuse: one past `VALUE_BYTES`, one that is not
+/// JSON, or one nested past `VALUE_DEPTH`.
+pub fn check_value(key: &str, value: &str) -> Result<(), String> {
+    check_value_size(key, value)?;
+    match parse_json(value) {
+        Ok(_) => Ok(()),
+        Err(Unreadable::TooDeep) => Err(format!("the value of \"{key}\" is nested more than {VALUE_DEPTH} levels deep; a module state value may nest at most {VALUE_DEPTH}")),
+        Err(Unreadable::NotJson) => Err(format!("the value of \"{key}\" is not JSON")),
+    }
+}
+
+enum Unreadable {
+    TooDeep,
+    NotJson,
+}
+
+fn parse_json(text: &str) -> Result<serde_json::Value, Unreadable> {
+    if nests_too_deep(text) {
+        return Err(Unreadable::TooDeep);
+    }
+    // The parser's own limit is 127, not 128, and its refusal reads only as a
+    // message; with depth already bounded above, it is lifted so 128 is the one limit.
+    let mut parser = serde_json::Deserializer::from_str(text);
+    parser.disable_recursion_limit();
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(&mut parser).map_err(|_| Unreadable::NotJson)?;
+    parser.end().map_err(|_| Unreadable::NotJson)?;
+    Ok(value)
+}
+
+/// Whether the text opens more than `VALUE_DEPTH` arrays or objects inside one
+/// another, reading strings as the parser does, so it never undercounts what
+/// the parser would enter before it stops.
+fn nests_too_deep(text: &str) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                (false, _) => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > VALUE_DEPTH {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether two JSON texts hold the same value, as the module kit's
+/// `sameJsonValue` judges it: objects are equal whatever the order of their
+/// keys, and numbers are the doubles they read as (`1.0` is `1`, `-0` is `0`).
+/// A text the parser refuses (`{`, `1e400`, a lone surrogate) equals nothing.
+/// A store's `compare_and_set` compares by this.
+pub fn same_json(stored: &str, expected: &str) -> bool {
+    match (parse_json(stored), parse_json(expected)) {
+        (Ok(stored), Ok(expected)) => same_value(&stored, &expected),
+        (Err(_), _) | (_, Err(_)) => false,
+    }
+}
+
+fn same_value(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b))),
+        (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_), _) => false,
     }
 }
 
@@ -480,7 +601,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use super::{BLOCKING, BLOCKING_AT_ONCE, CALL_SCOPE, Capabilities, Handles, Lending, SCOPED_ADAPTER, StateAccess, StateAt, StatePage, StatePlace, StateStore, Swap, Use};
+    use super::{BLOCKING, BLOCKING_AT_ONCE, CALL_SCOPE, Capabilities, Handles, Lending, SCOPED_ADAPTER, StateAccess, StateAt, StateError, StatePage, StatePlace, StateStore, Swap, Use};
     use crate::ADAPTER;
 
     const HOST: &str = "lf:module/host@0.1.0";
@@ -527,22 +648,22 @@ mod tests {
     }
 
     impl StateStore for Gated {
-        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, StateError> {
             *self.in_store.lock().unwrap() += 1;
             let open = self.open.lock().unwrap();
             drop(self.opened.wait_while(open, |open| !*open).unwrap());
             Ok(None)
         }
-        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), String> {
+        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), StateError> {
             unreachable!("only read")
         }
-        fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+        fn delete(&self, _: &StateAt, _: &str) -> Result<(), StateError> {
             unreachable!("only read")
         }
-        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, StateError> {
             unreachable!("only read")
         }
-        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, StateError> {
             unreachable!("only read")
         }
     }

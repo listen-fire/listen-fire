@@ -35,6 +35,11 @@ import type { BrowserSlot } from 'module-runtime/browser';
 import type { ChatModelName } from 'engine-contracts';
 import type { PluginDeclaration } from 'engine-contracts';
 
+import type { ModuleStateCalls } from './module_state';
+
+/** The credential field, and the setting name, the host keeps the state id in: a module never sees or chooses it. */
+export const STATE_ID_FIELD = 'lf_state_id';
+
 // ── The context a host hands a module ───────────────────────────────────────
 
 /** A credential's fields: strings, by the names the declaration gives them. */
@@ -356,6 +361,16 @@ interface Common {
   protocolMinor?: number;
 }
 
+/** What a host gives a module as it creates one, beside its context. A
+ *  component never sees this: its loader builds the lending of each call from
+ *  it. An in-process TypeScript definition that sets `statePackage` is handed
+ *  it as it is, the whole store of every tenant held to the limits, and runs
+ *  with the host's rights. */
+export interface ModuleCreation {
+  /** The embedder's store, wrapped by limitedModuleState. */
+  moduleState?: ModuleStateCalls;
+}
+
 export interface AdapterModuleDefinition<Files extends LentFiles = ModuleFiles> extends Common {
   kind: 'adapter';
   /** What the host's catalog, editor and checker read about the adapter. */
@@ -372,14 +387,17 @@ export interface AdapterModuleDefinition<Files extends LentFiles = ModuleFiles> 
   poll?: { intervalSeconds: number };
   /** Housekeeping the host runs per install. */
   periodic?: ReadonlyArray<{ name: string; intervalSeconds: number }>;
-  create(ctx: ModuleContext<Files>): Files extends ModuleFileStreams ? FilesAdapterModuleMethods : AdapterModuleMethods;
+  /** The package whose module state its calls are lent: set by a loader of a
+   *  component that keeps state, so a host can name the state it holds for it. */
+  statePackage?: string;
+  create(ctx: ModuleContext<Files>, creation?: ModuleCreation): Files extends ModuleFileStreams ? FilesAdapterModuleMethods : AdapterModuleMethods;
 }
 
 export interface PluginModuleDefinition<Files extends LentFiles = ModuleFiles> extends Common {
   kind: 'plugin';
   /** Each plugin's declaration: its signature, and whether it may cost money. */
   plugins: readonly PluginDeclaration[];
-  create(ctx: ModuleContext<Files>): PluginModuleMethods;
+  create(ctx: ModuleContext<Files>, creation?: ModuleCreation): PluginModuleMethods;
 }
 
 export type ModuleDefinition<Files extends LentFiles = ModuleFiles> = AdapterModuleDefinition<Files> | PluginModuleDefinition<Files>;

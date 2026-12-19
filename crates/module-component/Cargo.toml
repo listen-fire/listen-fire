@@ -26,8 +26,10 @@ http = "1"
 # A request body is counted as its chunks leave.
 http-body = "1"
 http-body-util = "0.1"
-# A file value the module names is parsed, and compared as parsed.
-serde_json = "1"
+# A file value the module names is parsed, and compared as parsed; a module
+# state value is read as every store must (`check_value`, `same_json`).
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 wasmtime = { version = "51.0.1", default-features = false, features = ["async", "cache", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2", "p3"] }
 wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = ["p3", "default-send-request"] }

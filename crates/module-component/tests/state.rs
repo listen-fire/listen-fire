@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use module_component::{
-    Calling, ComponentError, ComponentModule, Lending, Loading, Reaches, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, Swap,
+    Calling, ComponentError, ComponentModule, Lending, Loading, Reaches, StateAccess, StateAt, StateEntry, StateError, StatePage, StatePlace, StateStore, Swap,
 };
 
 /// Builds a fixture once per test binary, with module-kit's tools.
@@ -55,6 +55,8 @@ struct Memory {
     /// How many `get`s are under way now, and the most there ever were at once.
     in_store: AtomicU64,
     most_in_store: AtomicU64,
+    /// What every `get` answers instead of a value, when set.
+    fails: Option<StateError>,
 }
 
 impl Memory {
@@ -72,7 +74,7 @@ impl Memory {
 }
 
 impl StateStore for Memory {
-    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         let now = self.in_store.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_in_store.fetch_max(now, Ordering::SeqCst);
@@ -80,10 +82,13 @@ impl StateStore for Memory {
             std::thread::sleep(slow);
         }
         self.in_store.fetch_sub(1, Ordering::SeqCst);
+        if let Some(error) = &self.fails {
+            return Err(error.clone());
+        }
         Ok(self.kept.lock().unwrap().get(&(at.clone(), key.to_owned())).map(|(_, value)| value.clone()))
     }
 
-    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String> {
+    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), StateError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         let place = self.places.fetch_add(1, Ordering::Relaxed);
         let mut kept = self.kept.lock().unwrap();
@@ -92,15 +97,15 @@ impl StateStore for Memory {
         Ok(())
     }
 
-    fn delete(&self, at: &StateAt, key: &str) -> Result<(), String> {
+    fn delete(&self, at: &StateAt, key: &str) -> Result<(), StateError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.kept.lock().unwrap().remove(&(at.clone(), key.to_owned()));
         Ok(())
     }
 
-    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String> {
+    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, StateError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let after: Option<u64> = after.map(|after| after.parse().map_err(|_| format!("{after:?} is not a cursor"))).transpose()?;
+        let after: Option<u64> = after.map(|after| after.parse().map_err(|_| StateError::Refused(format!("{after:?} is not a cursor")))).transpose()?;
         let kept = self.kept.lock().unwrap();
         let mut found: Vec<_> = kept
             .iter()
@@ -111,7 +116,7 @@ impl StateStore for Memory {
         Ok(StatePage { entries: found.into_iter().map(|(_, entry)| entry).collect(), next: None })
     }
 
-    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
+    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, StateError> {
         let present = self.get(at, change.key)?;
         if present.as_deref() != change.expected {
             return Ok(false);
@@ -155,6 +160,24 @@ fn a_component_that_keeps_state_says_so_and_one_that_does_not_does_not() {
         assert!(!ComponentModule::load(&hello_wasm, loading()).unwrap().capabilities().call_handle);
         let bytes = std::fs::read(&keeper_wasm).unwrap();
         assert!(module_component::capabilities_of(&bytes, None).unwrap().call_handle);
+    });
+}
+
+#[test]
+fn a_store_that_fails_tells_the_module_only_that_it_failed_and_the_host_its_error() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let module = keeper(loading());
+        let get = r#"{"op":"get","key":"k"}"#;
+        let failing = Arc::new(Memory { fails: Some(StateError::Failed("could not reach 10.1.2.3:5432 for the key k".into())), ..Memory::default() });
+        assert_eq!(call(&module, get, read_write(&failing, "s")).await.unwrap(), format!("err:{}", module_component::STORE_FAILED));
+        assert_eq!(module_component::STORE_FAILED, "the module state store failed");
+        let logged = module.take_logs();
+        assert_eq!(logged, [module_component::LogLine { level: "error".into(), message: "the module state store failed: could not reach 10.1.2.3:5432 for the key k".into() }]);
+        // A refusal is the module's to read, as the store wrote it, and nothing is logged.
+        let refusing = Arc::new(Memory { fails: Some(StateError::Refused("this state would hold too much".into())), ..Memory::default() });
+        assert_eq!(call(&module, get, read_write(&refusing, "s")).await.unwrap(), "err:this state would hold too much");
+        assert_eq!(module.take_logs(), []);
     });
 }
 

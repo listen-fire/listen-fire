@@ -159,7 +159,19 @@ Loading checks every file against `lf.lock`. When a file has changed, loading fa
 
 ### Connecting
 
-`host.connect(tenant, { name, module, credential })` connects one module for one customer. `name` is what the customer's program writes after `using`. The host keeps the credential in its secrets, under an id only that customer's runs can use, and loads the module once for each connection. Connecting again under the same name replaces the connection. `host.disconnect(tenant, name)` removes it.
+`host.connect(tenant, { name, module, credential })` connects one module for one customer. `name` is what the customer's program writes after `using`. The host keeps the credential in its secrets, under an id only that customer's runs can use. It builds the module's calls for each connection, over the module's one loaded copy (below). Connecting again under the same name replaces the connection. `host.disconnect(tenant, name)` removes it.
+
+A module that keeps state (`lf.capabilities: ["state"]`) keeps it for each connection, in the store you give as `moduleState`. `connect` adds the field `lf_state_id` to the stored credential: connecting a static credential again over the same module keeps the values, and any other connect, or `disconnect`, deletes them. [module-state.md](contracts/module-state.md#the-node-host) has the rest, including what your vault must do.
+
+The store does the counting. Its `write` checks a key's change against the limits and makes it in one step, so two processes that share the store cannot pass a state's limits between them. The kit ships two stores and a check for your own:
+
+- `postgresModuleState({ connect: () => pool.connect() })` keeps state in Postgres, in tables it makes on its first call. Lend a pool's connections, never one inside a transaction you opened, and set a `statement_timeout` on the pool. It was tested on Postgres 16, without a pooler.
+- `memoryModuleState()` keeps it in memory, for tests.
+- `checkModuleStateStore({ open })` drives a store of your own through every rule and answers what it got wrong. Give each of its two opens its own connection, and read `notChecked` in its answer as well as `found`.
+
+[The store](contracts/module-state.md#the-store) says what each call must answer, what each Postgres error becomes, and how many statements a call makes.
+
+Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; if you need more, load your own copy of the module per tenant.
 
 ### Saving
 
@@ -248,7 +260,8 @@ A customer's programs are checked and run against their catalog: the record type
 | `engine` | none | AI models (`llm`), files, write locks (`locks`) and a trace (section 4). |
 | `limits` | the engine's defaults | Each run's limits and cost cap (section 5). |
 | `now` | the wall clock | The clock runs read, and that timers fall due by. |
-| `moduleHost` | a log of warnings and errors, no files, state in memory | What a loaded module gets besides its customer and credential. |
+| `moduleState` | in memory | Where modules that keep state keep it: a store (`get`, `entries`, `write`, `deleteState`, `deleteModule`, each naming the customer) that checks the limits in each write (section 2, Connecting). |
+| `moduleHost` | a log of warnings and errors, no files | What a loaded module gets besides its customer and credential. |
 | `log` | the console's warnings | Where the host says what ran nothing. |
 
 The engine's own log lines go to stderr, never stdout. `routeEngineLogsTo` (`public/log`) sends them to your logger instead.
@@ -474,6 +487,7 @@ The engine is also a Rust crate, `listen-fire-engine` ([its README](../crates/mo
 The example keeps everything in one process, in memory. A restart forgets its connections, programs and waiting runs. Before production, you replace:
 
 - the in-memory store, with one over your database;
+- the in-memory module state, with `postgresModuleState` or a store of your own that passes `checkModuleStateStore`;
 - the in-memory vault, with a real one, and the in-memory write locks, with locks over your database;
 - the example's own reports of each company it creates (`companyArrived`), with reports of what your product and your providers' webhooks say happened;
 - the customer's API key on the MCP endpoint, with your real auth.

@@ -2502,9 +2502,10 @@ mod tests {
     }
 
     /// A module's verdict as the cases file writes it: the folder check, then the protocol check.
-    fn verdict_of(module: &Installed) -> (String, Option<Vec<String>>) {
+    /// A ready one carries its reaches and the names of its capabilities.
+    fn verdict_of(module: &Installed) -> (String, Option<(Vec<String>, Vec<String>)>) {
         match module.verify().and_then(|ready| module.check_protocol().map(|()| ready)) {
-            Ok(ready) => ("ready".into(), Some(ready.reaches)),
+            Ok(ready) => ("ready".into(), Some((ready.reaches, ready.capabilities.iter().map(|capability| capability.name().to_string()).collect()))),
             Err(refusal) => (refusal.code.into(), None),
         }
     }
@@ -2549,7 +2550,10 @@ mod tests {
                 let verdicts: Vec<_> = modules.iter().map(|module| (module.name.clone(), verdict_of(module))).collect();
                 let mut found = json!({"modules": verdicts.iter().map(|(name, (verdict, _))| (name.clone(), json!(verdict))).collect::<Map<_, _>>()});
                 if expect.get("reaches").is_some() {
-                    found["reaches"] = verdicts.iter().filter_map(|(name, (_, reaches))| Some((name.clone(), json!(reaches.as_ref()?)))).collect::<Map<_, _>>().into();
+                    found["reaches"] = verdicts.iter().filter_map(|(name, (_, ready))| Some((name.clone(), json!(ready.as_ref()?.0)))).collect::<Map<_, _>>().into();
+                }
+                if expect.get("capabilities").is_some() {
+                    found["capabilities"] = verdicts.iter().filter_map(|(name, (_, ready))| Some((name.clone(), json!(ready.as_ref()?.1)))).collect::<Map<_, _>>().into();
                 }
                 found
             }

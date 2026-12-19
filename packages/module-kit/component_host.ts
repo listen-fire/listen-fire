@@ -43,12 +43,14 @@ import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oau
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
 
-import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
+import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
 import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
+import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
@@ -56,6 +58,12 @@ export interface ComponentLoading {
    *  brought (its `ctx.config.baseUrlOverride`, its credential's `baseUrl`)
    *  is reached too, on any scheme and port, by every call after it. */
   reaches?: readonly string[];
+  /** What the module's package says (lf.name, lf.capabilities). Absent: it declares no capabilities. */
+  declared?: { package: string; capabilities: readonly string[] };
+  /** Default 300000. */
+  callDeadlineMs?: number;
+  /** Where the instance's log lines go. Default: warnings and errors to the console. */
+  log?: ModuleLog;
 }
 
 /** One call of the component's `handle`. */
@@ -66,6 +74,8 @@ export interface ComponentRequest {
   method?: string;
   /** The base URL field of the credential the envelope carries. */
   credentialBaseUrl?: string;
+  /** What a component that keeps state is lent. Absent: refusing('this call lends no module state'). */
+  lending?: Lending;
 }
 
 /** The credential field that points a module at another API root: its host
@@ -78,7 +88,7 @@ const CREDENTIAL_BASE_URL_FIELD = 'baseUrl';
  *  user sets them, so a component's update to any is refused. listen-fire's
  *  host reads more (its install's overrides, its entries' owners); the
  *  embedder's own configuration is `ctx.config`, which no update reaches. */
-const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIENT_ID_FIELD, CLIENT_SECRET_FIELD];
+const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIENT_ID_FIELD, CLIENT_SECRET_FIELD, STATE_ID_FIELD];
 
 /** A component's one instance, called as a module whose context is `ctx`. */
 export interface LoadedComponent {
@@ -90,6 +100,10 @@ export interface LoadedComponent {
    *  `ctx.fetch` as the component itself could have fetched it, or refused by
    *  name. A redirect is answered as it is. */
   fetch(ctx: ModuleContext, url: string): Promise<Response>;
+  /** It imports the handle. */
+  readonly keepsState: boolean;
+  /** declared.package, when given. */
+  readonly package: string | undefined;
 }
 
 // ── Loading ─────────────────────────────────────────────────────────────────
@@ -320,6 +334,20 @@ function transpile(source: ComponentSource): Promise<Transpiled> {
 
 const components = new Map<string, Promise<LoadedComponent>>();
 
+const logIds = new WeakMap<ModuleLog, number>();
+let logsSeen = 0;
+
+/** Two loadings that differ in anything an instance is made with never share one. */
+function loadingKey(source: ComponentSource, options: ComponentLoading): string {
+  const { log } = options;
+  let logId: number | null = null;
+  if (log !== undefined) {
+    logId = logIds.get(log) ?? ++logsSeen;
+    logIds.set(log, logId);
+  }
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, options.callDeadlineMs ?? null, logId]);
+}
+
 /**
  * The component at `path`, its one instance made: refused by name when the
  * file is missing, when this Node has no JSPI, or when it imports what this
@@ -343,35 +371,91 @@ function pathSource(path: string): ComponentSource {
   };
 }
 
+/** The most a timer waits: past it Node fires after 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 function loadComponentFrom(source: ComponentSource, options: ComponentLoading): Promise<LoadedComponent> {
   try {
     requireJspi();
+    const { callDeadlineMs } = options;
+    if (callDeadlineMs !== undefined && !(Number.isInteger(callDeadlineMs) && callDeadlineMs >= 1 && callDeadlineMs <= MAX_TIMER_MS)) {
+      throw new Error(`callDeadlineMs must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS}; this is ${String(callDeadlineMs)}`);
+    }
   } catch (error) {
     return Promise.reject(error);
   }
-  const reaches = [...(options.reaches ?? [])];
-  return once(components, JSON.stringify([source.key, reaches]), () => instantiated(source, reaches));
+  return once(components, loadingKey(source, options), () => instantiated(source, options));
 }
 
-type Handle = (tenant: string, envelope: string) => Promise<unknown>;
+/** What a module's package may say it takes (`lf.capabilities`), as listen-fire's `Capability::LENT`. */
+const LENT_CAPABILITIES: readonly string[] = ['state'];
 
-async function instantiated(source: ComponentSource, reaches: readonly string[]): Promise<LoadedComponent> {
+/** Why the package's capabilities and the component's imports cannot both be right, if they cannot. */
+function capabilityRefusal(input: { module: string; declared: readonly string[]; keepsState: boolean }): string | undefined {
+  const { module, declared, keepsState } = input;
+  const unlent = declared.find((capability) => !LENT_CAPABILITIES.includes(capability));
+  if (unlent !== undefined) return `lf.capabilities names "${unlent}", which this module-kit does not lend (it lends: ${LENT_CAPABILITIES.join(', ')})`;
+  const imported = keepsState ? ['state'] : [];
+  if (LENT_CAPABILITIES.every((capability) => declared.includes(capability) === imported.includes(capability))) return undefined;
+  return `module "${module}" declares capabilities [${declared.join(', ')}] in its package, but its component imports [${imported.join(', ')}]: rebuild it with the module kit, or correct lf.capabilities`;
+}
+
+const BOTH_EXPORTS = `the component imports ${CALL_SCOPE}@${CALL_SCOPE_VERSION} and also exports lf:module/adapter@0.1.0; a module that keeps state exports only lf:module/scoped-adapter@0.1.0`;
+
+/** One call on the instance: its answer, and the end of the handle it was lent, if it keeps state. */
+interface Called {
+  answer: Promise<unknown>;
+  end(): void;
+}
+
+type Handle = (call: { tenant: string; envelope: string; lending: Lending; deadlineAt: number }) => Called;
+
+type Outcome = { kind: 'answered'; answer: unknown } | { kind: 'timedOut' };
+
+/** As listen-fire's host gives each call (`Loading::call_deadline`). */
+const CALL_DEADLINE_MS = 300_000;
+
+/** The envelope as the component is handed it: never a setting the host keeps the state id in. */
+function withoutStateId(envelope: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const { settings } = envelope;
+  if (!isPlainObject(settings)) return envelope;
+  const kept = Object.entries(settings).filter(([name]) => name.toLowerCase() !== STATE_ID_FIELD);
+  return { ...envelope, settings: Object.fromEntries(kept) };
+}
+
+async function instantiated(source: ComponentSource, loading: ComponentLoading): Promise<LoadedComponent> {
   const { name, shown } = source;
+  const { declared, log, callDeadlineMs = CALL_DEADLINE_MS } = loading;
+  const reaches = [...(loading.reaches ?? [])];
   const component = await transpile(source);
   const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
-  const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls });
-  const missing = component.imports.filter((imported) => !Object.hasOwn(imports, imported));
+  const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls, ...(log !== undefined ? { log } : {}) });
+  const missing = component.imports.filter((imported) => imported !== CALL_SCOPE && !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }
-  const drifted = randomVersionRefusal(component.importedNames);
+  const drifted = randomVersionRefusal(component.importedNames) ?? callScopeVersionRefusal(component.importedNames);
   if (drifted !== undefined) throw new Error(`the WebAssembly module ${shown} ${drifted}`);
+  const keepsState = component.imports.includes(CALL_SCOPE);
+  const refused = capabilityRefusal({ module: declared?.package ?? name, declared: declared?.capabilities ?? [], keepsState });
+  if (refused !== undefined) throw new Error(refused);
   const fresh = async (): Promise<Handle> => {
-    const instance = await component.instantiate(imports).catch((error: unknown) => {
+    // Each instance its own scope: the handles it lends are its own calls'.
+    const scope = callScope(log !== undefined ? { log } : {});
+    const instance = await component.instantiate({ ...imports, [CALL_SCOPE]: scope.imports }).catch((error: unknown) => {
       throw new Error(`the WebAssembly module ${shown} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
     });
-    const handle = callable(member(instance, 'adapter', `the WebAssembly module ${shown}`), 'handle', `the WebAssembly module ${shown}'s adapter`);
-    return async (tenant, envelope) => handle(tenant, envelope);
+    const what = `the WebAssembly module ${shown}`;
+    if (!keepsState) {
+      const handle = callable(member(instance, 'adapter', what), 'handle', `${what}'s adapter`);
+      return ({ tenant, envelope }) => ({ answer: (async () => handle(tenant, envelope))(), end: () => {} });
+    }
+    if (isObject(instance) && Reflect.get(instance, 'adapter') !== undefined) throw new Error(BOTH_EXPORTS);
+    const handle = callable(member(instance, 'scopedAdapter', what), 'handle', `${what}'s scopedAdapter`);
+    return ({ tenant, envelope, lending, deadlineAt }) => {
+      const opened = scope.open(lending, deadlineAt);
+      return { answer: (async () => handle(opened.handle, tenant, envelope))(), end: () => opened.close() };
+    };
   };
   let current: Promise<Handle> | undefined;
   const live = (): Promise<Handle> => {
@@ -385,6 +469,8 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
   await live();
   return {
     name,
+    keepsState,
+    package: declared?.package,
     async call(ctx, request) {
       const instance = live();
       const handle = await instance;
@@ -392,25 +478,50 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
       for (const host of [...hostsOfBaseUrl(ctx.config.baseUrlOverride), ...hostsOfBaseUrl(request.credentialBaseUrl)]) calls.userHosts.add(host);
       const id = randomUUID();
       const part: HostPart = { call: id, ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}) };
-      const envelope = JSON.stringify({ ...request.envelope, [HOST_PART]: part });
+      const envelope = JSON.stringify({ ...withoutStateId(request.envelope), [HOST_PART]: part });
       calls.running.set(id, { fetch: ctx.fetch });
-      let answer: unknown;
-      try {
-        // No deadline: a module that never yields holds Node's main thread, as
-        // an in-process TypeScript adapter's loop would (listen-fire's host
-        // interrupts it).
-        answer = await handle(ctx.config.tenant, envelope);
-      } catch (trap) {
+      let called: Called | undefined;
+      const crashed = (trap: unknown) => {
         // `handle` answers every module error as an envelope, so only a crash
         // rejects, and the instance it crashed goes with it.
         if (current === instance) current = undefined;
         ctx.log.error(`module "${name}" crashed during "${method}": ${traceOf(trap)}`);
+      };
+      // A module that never yields still holds Node's main thread past its
+      // limit, as an in-process TypeScript adapter's loop would (listen-fire's
+      // host interrupts it); one that waits is let go at its limit. Either way
+      // its handle refuses from the limit on, and an answer after it is the limit's.
+      let timer: NodeJS.Timeout | undefined;
+      const deadlineAt = Date.now() + callDeadlineMs;
+      const limit = new Promise<Outcome>((done) => {
+        timer = setTimeout(() => done({ kind: 'timedOut' }), callDeadlineMs);
+      });
+      let outcome: Outcome;
+      try {
+        const started = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state'), deadlineAt });
+        called = started;
+        outcome = await Promise.race([started.answer.then((answer): Outcome => ({ kind: 'answered', answer })), limit]);
+        // The answer of a module that never waited settles before the timer's turn: it came after the limit all the same.
+        if (outcome.kind === 'answered' && Date.now() >= deadlineAt) outcome = { kind: 'timedOut' };
+      } catch (trap) {
+        crashed(trap);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
       } finally {
+        clearTimeout(timer);
+        called?.end();
         calls.running.delete(id);
       }
-      if (typeof answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
-      return answer;
+      switch (outcome.kind) {
+        case 'answered':
+          if (typeof outcome.answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
+          return outcome.answer;
+        case 'timedOut':
+          // Let go, as listen-fire's host lets a call go: the instance carries on unless the call later crashes it.
+          called?.answer.catch(crashed);
+          throw new Error(`module "${name}" did not answer "${method}" within ${callDeadlineMs / 1000}s`);
+        default:
+          return outcome satisfies never;
+      }
     },
     async fetch(ctx, url) {
       let parsed: URL;
@@ -454,7 +565,7 @@ function loadingContext(): ModuleContext {
 /** The component's own manifest, checked as a served module's is. */
 async function readManifest(component: LoadedComponent): Promise<WireManifestResultShape> {
   const envelope = { protocolVersion: PROTOCOL_VERSION, method: 'manifest', cacheScopeId: '<manifest>', params: {} };
-  const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest' }));
+  const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest', lending: refusing('module state is not lent to a "manifest" call') }));
   if (!body.ok) throw new Error(`module "${component.name}" refused its manifest: ${body.error.code} — ${body.error.message}`);
   const standing = protocolStanding(body.result, { host: { name: '@listen-fire/module-kit', version: LANGUAGE_VERSION } });
   if (!standing.ok) throw new Error(`module "${component.name}" refused: ${standing.message}`);
@@ -518,7 +629,8 @@ function adapterDefinition(component: LoadedComponent, manifest: WireManifestRes
     ...(manifest.poll !== undefined ? { poll: manifest.poll } : {}),
     ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
     ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
-    create: (ctx) => componentAdapter({ component, manifest, ctx }),
+    ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
+    create: (ctx, creation) => componentAdapter({ component, manifest, ctx, creation }),
   };
 }
 
@@ -528,7 +640,7 @@ function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Pro
   } catch (error) {
     return Promise.reject(error);
   }
-  return once(modules, JSON.stringify([source.key, [...(options.reaches ?? [])]]), async () => {
+  return once(modules, loadingKey(source, options), async () => {
     const component = await loadComponentFrom(source, options);
     return adapterDefinition(component, await readManifest(component));
   });
@@ -638,9 +750,38 @@ type Answer<M extends MethodName> = M extends 'getFieldValue' | 'resolveFileRef'
             ? Returned<M>
             : Wire<M>;
 
+/** The credential a component is sent: never the field its host keeps the state id in, however it is cased. */
+function withoutStateIdField(fields: CredentialFields): CredentialFields {
+  return Object.fromEntries(Object.entries(fields).filter(([name]) => name.toLowerCase() !== STATE_ID_FIELD));
+}
+
+/** The names in a module's update to its credential that its host reads as its user's configuration, which only its user sets. */
+export function refusedUpdateFields(fields: CredentialFields): string[] {
+  return Object.keys(fields).filter((name) => CONFIGURATION_FIELDS.includes(name) || name.toLowerCase() === STATE_ID_FIELD);
+}
+
+/** The state id a credential holds: only the exact field name, as `state_id_of` in `crates/lf/src/secrets.rs` reads it, and only a non-empty text. */
+function stateIdOf(fields: CredentialFields | undefined): string | undefined {
+  const id: unknown = fields?.[STATE_ID_FIELD];
+  return typeof id === 'string' && id !== '' ? id : undefined;
+}
+
+/** Whether a credential update answered by a call is written: not when the call
+ *  was sent one state id and the credential now has another, since the
+ *  credential was signed in again while the call ran. */
+export function updateLands(ids: { sent: string | undefined; stored: string | undefined }): boolean {
+  const { sent, stored } = ids;
+  return sent === undefined || sent === '' || stored === undefined || stored === '' || sent === stored;
+}
+
 /** The adapter `create(ctx)` answers: each method one envelope to `handle`. */
-function componentAdapter(input: { component: LoadedComponent; manifest: WireManifestResultShape; ctx: ModuleContext }): AdapterModuleMethods {
-  const { component, manifest, ctx } = input;
+function componentAdapter(input: {
+  component: LoadedComponent;
+  manifest: WireManifestResultShape;
+  ctx: ModuleContext;
+  creation: ModuleCreation | undefined;
+}): AdapterModuleMethods {
+  const { component, manifest, ctx, creation } = input;
   const module = component.name;
   // This adapter instance is the run scope the module caches by.
   const cacheScopeId = randomUUID();
@@ -648,11 +789,17 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   // When the provider's asked-for quiet ends: every call of this connection
   // waits it out, as the host's limiter holds a served module's callers.
   let quietUntil = 0;
+  // Once per adapter: the store the embedder gave, already wrapped with the
+  // limits, and the module's name from the package the embedder declared.
+  const place =
+    creation?.moduleState === undefined || component.package === undefined
+      ? undefined
+      : { store: creation.moduleState, tenant: ctx.config.tenant, module: component.package };
 
   /** A module's update to its credential, refused when it carries a field
    *  this host reads as its user's configuration. */
   const ownFields = <F extends Record<string, string>>(fields: F): F => {
-    const carried = CONFIGURATION_FIELDS.filter((field) => Object.hasOwn(fields, field));
+    const carried = refusedUpdateFields(fields);
     if (carried.length > 0) {
       throw new Error(
         `module "${module}" answered an update to its credential's ${carried.join(', ')}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`,
@@ -661,10 +808,12 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
     return fields;
   };
 
-  const send = async (method: MethodName, params: unknown) => {
+  const send = async (method: MethodName, params: unknown, origin: CallOrigin | undefined) => {
     const quiet = quietUntil - Date.now();
     if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
-    const credential = ctx.credential.name === '' ? undefined : { name: ctx.credential.name, fields: await ctx.credential.fields() };
+    const stored = ctx.credential.name === '' ? undefined : await ctx.credential.fields();
+    const stateId = stateIdOf(stored);
+    const credential = stored === undefined ? undefined : { name: ctx.credential.name, fields: withoutStateIdField(stored) };
     const settings = ctx.config.constructionArgs;
     const envelope = {
       protocolVersion: PROTOCOL_VERSION,
@@ -676,11 +825,28 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
     };
     const baseUrl = credential?.fields[CREDENTIAL_BASE_URL_FIELD];
-    const body = answerOf(module, method, await component.call(ctx, { envelope, method, ...(baseUrl !== undefined ? { credentialBaseUrl: baseUrl } : {}) }));
+    const lending = component.keepsState
+      ? lendingFor({ method, origin, credential: credential === undefined ? undefined : { name: credential.name, stateId }, place })
+      : undefined;
+    const body = answerOf(
+      module,
+      method,
+      await component.call(ctx, {
+        envelope,
+        method,
+        ...(baseUrl !== undefined ? { credentialBaseUrl: baseUrl } : {}),
+        ...(lending !== undefined ? { lending } : {}),
+      }),
+    );
     // Stored on a failure too: a rotated refresh token must not be lost.
     if (body.credentialUpdate !== undefined) {
       if (body.credentialUpdate.name !== ctx.credential.name) throw new Error(`module "${module}" answered an update for credential "${body.credentialUpdate.name}", which it was not sent`);
-      await ctx.credential.update(ownFields(body.credentialUpdate.fields));
+      const fields = ownFields(body.credentialUpdate.fields);
+      // Only a call that was lent a state id can answer for a credential whose state has since changed.
+      // A read that fails counts as nothing stored: the update may be a rotated token.
+      const now = stateId === undefined ? undefined : stateIdOf(await ctx.credential.fields().catch(() => undefined));
+      if (updateLands({ sent: stateId, stored: now })) await ctx.credential.update(fields);
+      else ctx.log.warn(`credential "${ctx.credential.name}" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written`);
     }
     for (const line of body.cost ?? []) ctx.spend.charge(line);
     const asked = namedWaitOrLeastMs({ seconds: body.retryAfter }, { where: `module "${module}": retryAfter` });
@@ -696,12 +862,17 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
    * re-enters the type its method declares (`Answer`).
    */
   const ask = async <M extends MethodName>(method: M, params: unknown): Promise<Answer<M>> => {
-    let body = await send(method, params);
+    // Read here, in the embedder's async context, before the call enters the
+    // component: once it has waited, the component's runtime resumes calls from
+    // one shared loop that no context follows (`component_imports.ts`). The
+    // retry is made from the same place as the first try.
+    const origin = currentCallOrigin();
+    let body = await send(method, params, origin);
     // The provider refused the token: refreshed once, as the host refreshes a
     // served module's, when this host can.
     if (!body.ok && (body.error.code === 'unauthorized' || body.error.code === CREDENTIAL_REFUSED_CODE) && ctx.credential.refresh !== undefined) {
       await ctx.credential.refresh();
-      body = await send(method, params);
+      body = await send(method, params, origin);
     }
     if (!body.ok) throw thrownFor(body.error);
     const result = METHODS[method].result.safeParse(body.result ?? null);

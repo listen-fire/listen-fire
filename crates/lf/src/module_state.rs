@@ -15,10 +15,8 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap, check_key, check_value_size};
+use module_component::{StateAt, StateEntry, StateError, StatePage, StateStore, Swap, check_key, check_value, same_json};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
-use serde::Deserialize;
-use serde_json::Value;
 
 use crate::backend::StoreSpec;
 
@@ -27,8 +25,6 @@ use crate::backend::StoreSpec;
 const PAGE_BYTES: usize = 1_048_576;
 /// Rows read from the database at a time while a page fills.
 const PAGE_BATCH: usize = 256;
-/// How deep a value may nest: the parser recurses once per level.
-const MAX_DEPTH: usize = 128;
 /// A SQLite state file has one tenant.
 const LOCAL_TENANT: &str = "local";
 
@@ -77,19 +73,19 @@ struct Placed {
 /// between the databases, so the limits and the list order are written once.
 trait Rows {
     /// The state's usage row; the Postgres one is locked until the transaction ends.
-    fn usage(&self, at: &StateAt) -> Result<Usage, String>;
-    fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String>;
-    fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, String>;
+    fn usage(&self, at: &StateAt) -> Result<Usage, StateError>;
+    fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), StateError>;
+    fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError>;
     /// Writes the key; a key already there keeps the place it has.
-    fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), String>;
-    fn remove(&self, at: &StateAt, key: &str) -> Result<bool, String>;
-    fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, String>;
-    fn module_bytes(&self, module: &str) -> Result<i64, String>;
-    fn tenant_bytes(&self) -> Result<i64, String>;
-    fn states(&self) -> Result<Vec<StateSummary>, String>;
-    fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String>;
-    fn delete_state(&self, state_id: &str) -> Result<Deleted, String>;
-    fn delete_module(&self, module: &str) -> Result<Deleted, String>;
+    fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), StateError>;
+    fn remove(&self, at: &StateAt, key: &str) -> Result<bool, StateError>;
+    fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, StateError>;
+    fn module_bytes(&self, module: &str) -> Result<i64, StateError>;
+    fn tenant_bytes(&self) -> Result<i64, StateError>;
+    fn states(&self) -> Result<Vec<StateSummary>, StateError>;
+    fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, StateError>;
+    fn delete_state(&self, state_id: &str) -> Result<Deleted, StateError>;
+    fn delete_module(&self, module: &str) -> Result<Deleted, StateError>;
 }
 
 /// What deleting a state id removed: its keys, and its usage rows (one per
@@ -212,27 +208,27 @@ impl ModuleStateStore {
 
     /// Every state of this tenant that holds a key.
     pub fn states(&self) -> Result<Vec<StateSummary>, String> {
-        self.within(Mode::Read, |rows| rows.states())
+        self.within(Mode::Read, |rows| rows.states()).map_err(|error| error.to_string())
     }
 
     /// The entries of one state, each with the module that holds it, in list order.
     pub fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
-        self.within(Mode::Read, |rows| rows.entries_of(state_id))
+        self.within(Mode::Read, |rows| rows.entries_of(state_id)).map_err(|error| error.to_string())
     }
 
     /// Deletes the state in every module of this store's tenant.
     pub fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
-        self.within(Mode::Write, |rows| rows.delete_state(state_id))
+        self.within(Mode::Write, |rows| rows.delete_state(state_id)).map_err(|error| error.to_string())
     }
 
     /// Deletes every state the module keeps, under every state id, in this store's tenant.
     pub fn delete_module(&self, module: &str) -> Result<Deleted, String> {
-        self.within(Mode::Write, |rows| rows.delete_module(module))
+        self.within(Mode::Write, |rows| rows.delete_module(module)).map_err(|error| error.to_string())
     }
 
-    fn within<T>(&self, mode: Mode, work: impl FnOnce(&dyn Rows) -> Result<T, String>) -> Result<T, String> {
+    fn within<T>(&self, mode: Mode, work: impl FnOnce(&dyn Rows) -> Result<T, StateError>) -> Result<T, StateError> {
         if let (Mode::Write, true) = (&mode, self.reads_only) {
-            return Err(READS_ONLY.into());
+            return Err(StateError::Refused(READS_ONLY.into()));
         }
         match &self.backend {
             Backend::Nothing => work(&NoRows),
@@ -242,27 +238,27 @@ impl ModuleStateStore {
                     Mode::Read => TransactionBehavior::Deferred,
                     Mode::Write => TransactionBehavior::Immediate,
                 };
-                let tx = db.transaction_with_behavior(behavior).map_err(sqlite_failed)?;
+                let tx = db.transaction_with_behavior(behavior).map_err(sqlite_fault)?;
                 let done = work(&SqliteRows { db: &tx });
                 match done {
-                    Ok(value) => tx.commit().map(|()| value).map_err(sqlite_failed),
+                    Ok(value) => tx.commit().map(|()| value).map_err(sqlite_fault),
                     Err(error) => Err(error),
                 }
             }
             #[cfg(feature = "postgres")]
             Backend::Postgres { client, tenant } => {
                 let client = lock(client);
-                let begun = pg::Begun::begin(&client)?;
+                let begun = pg::Begun::begin(&client).map_err(StateError::Failed)?;
                 let value = work(&pg::PgRows { client: &client, tenant })?;
-                begun.commit().map(|()| value)
+                begun.commit().map(|()| value).map_err(StateError::Failed)
             }
         }
     }
 
-    fn write(&self, at: &StateAt, change: Write<'_>) -> Result<bool, String> {
-        check_key(change.key)?;
+    fn write(&self, at: &StateAt, change: Write<'_>) -> Result<bool, StateError> {
+        check_key(change.key).map_err(StateError::Refused)?;
         if let Some(value) = change.value {
-            check_value(change.key, value)?;
+            check_value(change.key, value).map_err(StateError::Refused)?;
         }
         self.within(Mode::Write, |rows| {
             // The usage row is locked before the key is read: a key read first
@@ -307,14 +303,14 @@ impl ModuleStateStore {
         })
     }
 
-    fn check_totals(&self, rows: &dyn Rows, at: &StateAt, totals: Totals) -> Result<(), String> {
+    fn check_totals(&self, rows: &dyn Rows, at: &StateAt, totals: Totals) -> Result<(), StateError> {
         let Limits { state_keys, state_bytes, module_bytes, tenant_bytes } = self.limits;
         let (keys, bytes) = (totals.keys, totals.bytes);
         if keys > i64::try_from(state_keys).unwrap_or(i64::MAX) || bytes > i64::try_from(state_bytes).unwrap_or(i64::MAX) {
-            return Err(format!(
+            return Err(StateError::Refused(format!(
                 "this credential's state for {} would hold {keys} keys and {bytes} bytes; one state may hold {state_keys} keys and {state_bytes} bytes",
                 at.module
-            ));
+            )));
         }
         let grown = bytes - totals.was;
         if grown <= 0 {
@@ -323,11 +319,11 @@ impl ModuleStateStore {
         // No lock across the tenant: two states written at once may each pass a total their sum exceeds, by at most one value each, because locking it would queue every module's writes behind one another.
         let module = rows.module_bytes(&at.module)? + grown;
         if module > i64::try_from(module_bytes).unwrap_or(i64::MAX) {
-            return Err(format!("{} would hold {module} bytes of this tenant's module state; one module may hold {module_bytes}", at.module));
+            return Err(StateError::Refused(format!("{} would hold {module} bytes of this tenant's module state; one module may hold {module_bytes}", at.module)));
         }
         let tenant = rows.tenant_bytes()? + grown;
         if tenant > i64::try_from(tenant_bytes).unwrap_or(i64::MAX) {
-            return Err(format!("this tenant's module state would hold {tenant} bytes; it may hold {tenant_bytes}"));
+            return Err(StateError::Refused(format!("this tenant's module state would hold {tenant} bytes; it may hold {tenant_bytes}")));
         }
         Ok(())
     }
@@ -352,105 +348,24 @@ fn entry_bytes(key: &str, value: &str) -> i64 {
     i64::try_from(key.len() + value.len()).unwrap_or(i64::MAX)
 }
 
-fn check_value(key: &str, value: &str) -> Result<(), String> {
-    check_value_size(key, value)?;
-    match parse(value) {
-        Ok(_) => Ok(()),
-        Err(Unreadable::TooDeep) => Err(format!("the value of \"{key}\" is nested more than {MAX_DEPTH} levels deep; a module state value may nest at most {MAX_DEPTH}")),
-        Err(Unreadable::NotJson) => Err(format!("the value of \"{key}\" is not JSON")),
-    }
-}
-
-enum Unreadable {
-    TooDeep,
-    NotJson,
-}
-
-fn parse(text: &str) -> Result<Value, Unreadable> {
-    if nests_too_deep(text) {
-        return Err(Unreadable::TooDeep);
-    }
-    // The parser's own limit is 127, not 128, and its refusal reads only as a
-    // message; with depth already bounded above, it is lifted so 128 is the one limit.
-    let mut parser = serde_json::Deserializer::from_str(text);
-    parser.disable_recursion_limit();
-    let value = Value::deserialize(&mut parser).map_err(|_| Unreadable::NotJson)?;
-    parser.end().map_err(|_| Unreadable::NotJson)?;
-    Ok(value)
-}
-
-/// Whether the text opens more than `MAX_DEPTH` arrays or objects inside one
-/// another, reading strings as the parser does, so it never undercounts what
-/// the parser would enter before it stops.
-fn nests_too_deep(text: &str) -> bool {
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for byte in text.bytes() {
-        if in_string {
-            match (escaped, byte) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => in_string = false,
-                (false, _) => {}
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'[' | b'{' => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return true;
-                }
-            }
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Whether two JSON texts hold the same value, as the module kit's
-/// `sameJsonValue` judges it: objects are equal whatever the order of their
-/// keys, and numbers are the doubles they read as (`1.0` is `1`, `-0` is `0`).
-pub fn same_json(stored: &str, expected: &str) -> bool {
-    match (parse(stored), parse(expected)) {
-        (Ok(stored), Ok(expected)) => same_value(&stored, &expected),
-        (Err(_), _) | (_, Err(_)) => false,
-    }
-}
-
-fn same_value(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
-        (Value::String(a), Value::String(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b)),
-        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b))),
-        (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_), _) => false,
-    }
-}
-
 impl StateStore for ModuleStateStore {
-    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
-        check_key(key)?;
+    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError> {
+        check_key(key).map_err(StateError::Refused)?;
         self.within(Mode::Read, |rows| rows.value(at, key))
     }
 
-    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String> {
+    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), StateError> {
         self.write(at, Write { key, value: Some(value), only_if: None }).map(|_| ())
     }
 
-    fn delete(&self, at: &StateAt, key: &str) -> Result<(), String> {
+    fn delete(&self, at: &StateAt, key: &str) -> Result<(), StateError> {
         self.write(at, Write { key, value: None, only_if: None }).map(|_| ())
     }
 
-    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String> {
+    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, StateError> {
         let mut cursor = match after {
             None => 0,
-            Some(text) => text.parse::<i64>().map_err(|_| format!("\"{text}\" is not a cursor this module state gave"))?,
+            Some(text) => text.parse::<i64>().map_err(|_| StateError::Refused(format!("\"{text}\" is not a cursor this module state gave")))?,
         };
         self.within(Mode::Read, |rows| {
             let mut entries = Vec::new();
@@ -475,7 +390,7 @@ impl StateStore for ModuleStateStore {
         })
     }
 
-    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
+    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, StateError> {
         self.write(at, Write { key: change.key, value: Some(change.value), only_if: Some(change.expected) })
     }
 }
@@ -489,40 +404,40 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct NoRows;
 
 impl Rows for NoRows {
-    fn usage(&self, _: &StateAt) -> Result<Usage, String> {
+    fn usage(&self, _: &StateAt) -> Result<Usage, StateError> {
         Ok(Usage::EMPTY)
     }
-    fn save_usage(&self, _: &StateAt, _: &Usage) -> Result<(), String> {
-        Err(NOTHING_TO_WRITE.into())
+    fn save_usage(&self, _: &StateAt, _: &Usage) -> Result<(), StateError> {
+        Err(StateError::Refused(NOTHING_TO_WRITE.into()))
     }
-    fn value(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+    fn value(&self, _: &StateAt, _: &str) -> Result<Option<String>, StateError> {
         Ok(None)
     }
-    fn upsert(&self, _: &StateAt, _: &str, _: &str, _: i64) -> Result<(), String> {
-        Err(NOTHING_TO_WRITE.into())
+    fn upsert(&self, _: &StateAt, _: &str, _: &str, _: i64) -> Result<(), StateError> {
+        Err(StateError::Refused(NOTHING_TO_WRITE.into()))
     }
-    fn remove(&self, _: &StateAt, _: &str) -> Result<bool, String> {
+    fn remove(&self, _: &StateAt, _: &str) -> Result<bool, StateError> {
         Ok(false)
     }
-    fn after(&self, _: &StateAt, _: Matching<'_>) -> Result<Vec<Placed>, String> {
+    fn after(&self, _: &StateAt, _: Matching<'_>) -> Result<Vec<Placed>, StateError> {
         Ok(Vec::new())
     }
-    fn module_bytes(&self, _: &str) -> Result<i64, String> {
+    fn module_bytes(&self, _: &str) -> Result<i64, StateError> {
         Ok(0)
     }
-    fn tenant_bytes(&self) -> Result<i64, String> {
+    fn tenant_bytes(&self) -> Result<i64, StateError> {
         Ok(0)
     }
-    fn states(&self) -> Result<Vec<StateSummary>, String> {
+    fn states(&self) -> Result<Vec<StateSummary>, StateError> {
         Ok(Vec::new())
     }
-    fn entries_of(&self, _: &str) -> Result<Vec<(String, StateEntry)>, String> {
+    fn entries_of(&self, _: &str) -> Result<Vec<(String, StateEntry)>, StateError> {
         Ok(Vec::new())
     }
-    fn delete_state(&self, _: &str) -> Result<Deleted, String> {
+    fn delete_state(&self, _: &str) -> Result<Deleted, StateError> {
         Ok(Deleted { keys: 0, states: 0 })
     }
-    fn delete_module(&self, _: &str) -> Result<Deleted, String> {
+    fn delete_module(&self, _: &str) -> Result<Deleted, StateError> {
         Ok(Deleted { keys: 0, states: 0 })
     }
 }
@@ -553,12 +468,16 @@ fn sqlite_failed(error: rusqlite::Error) -> String {
     format!("the module state store failed: {error}")
 }
 
+fn sqlite_fault(error: rusqlite::Error) -> StateError {
+    StateError::Failed(error.to_string())
+}
+
 struct SqliteRows<'a> {
     db: &'a Connection,
 }
 
 impl Rows for SqliteRows<'_> {
-    fn usage(&self, at: &StateAt) -> Result<Usage, String> {
+    fn usage(&self, at: &StateAt) -> Result<Usage, StateError> {
         let found = self
             .db
             .query_row(
@@ -567,11 +486,11 @@ impl Rows for SqliteRows<'_> {
                 |row| Ok(Usage { keys: row.get(0)?, bytes: row.get(1)?, next_place: row.get(2)? }),
             )
             .optional()
-            .map_err(sqlite_failed)?;
+            .map_err(sqlite_fault)?;
         Ok(found.unwrap_or(Usage::EMPTY))
     }
 
-    fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String> {
+    fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), StateError> {
         self.db
             .execute(
                 "insert into module_state_usage (team_id, state_id, module, keys, bytes, next_place) values (?1, ?2, ?3, ?4, ?5, ?6)
@@ -579,10 +498,10 @@ impl Rows for SqliteRows<'_> {
                 rusqlite::params![LOCAL_TENANT, at.state_id, at.module, usage.keys, usage.bytes, usage.next_place],
             )
             .map(|_| ())
-            .map_err(sqlite_failed)
+            .map_err(sqlite_fault)
     }
 
-    fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+    fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError> {
         self.db
             .query_row(
                 "select value from module_state where team_id = ?1 and state_id = ?2 and module = ?3 and key = ?4",
@@ -590,10 +509,10 @@ impl Rows for SqliteRows<'_> {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(sqlite_failed)
+            .map_err(sqlite_fault)
     }
 
-    fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), String> {
+    fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), StateError> {
         self.db
             .execute(
                 "insert into module_state (team_id, state_id, module, key, value, place) values (?1, ?2, ?3, ?4, ?5, ?6)
@@ -601,20 +520,20 @@ impl Rows for SqliteRows<'_> {
                 rusqlite::params![LOCAL_TENANT, at.state_id, at.module, key, value, place],
             )
             .map(|_| ())
-            .map_err(sqlite_failed)
+            .map_err(sqlite_fault)
     }
 
-    fn remove(&self, at: &StateAt, key: &str) -> Result<bool, String> {
+    fn remove(&self, at: &StateAt, key: &str) -> Result<bool, StateError> {
         self.db
             .execute(
                 "delete from module_state where team_id = ?1 and state_id = ?2 and module = ?3 and key = ?4",
                 rusqlite::params![LOCAL_TENANT, at.state_id, at.module, key],
             )
             .map(|n| n > 0)
-            .map_err(sqlite_failed)
+            .map_err(sqlite_fault)
     }
 
-    fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, String> {
+    fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, StateError> {
         let limit = i64::try_from(matching.limit).unwrap_or(i64::MAX);
         let mut statement = self
             .db
@@ -623,67 +542,68 @@ impl Rows for SqliteRows<'_> {
                  where team_id = ?1 and state_id = ?2 and module = ?3 and place > ?4 and substr(key, 1, length(?5)) = ?5
                  order by place limit ?6",
             )
-            .map_err(sqlite_failed)?;
+            .map_err(sqlite_fault)?;
         let rows = statement
             .query_map(rusqlite::params![LOCAL_TENANT, at.state_id, at.module, matching.after, matching.prefix, limit], |row| {
                 Ok(Placed { place: row.get(0)?, entry: StateEntry { key: row.get(1)?, value: row.get(2)? } })
             })
-            .map_err(sqlite_failed)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
+            .map_err(sqlite_fault)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_fault)
     }
 
-    fn module_bytes(&self, module: &str) -> Result<i64, String> {
+    fn module_bytes(&self, module: &str) -> Result<i64, StateError> {
         self.db
             .query_row(
                 "select coalesce(sum(bytes), 0) from module_state_usage where team_id = ?1 and module = ?2",
                 rusqlite::params![LOCAL_TENANT, module],
                 |row| row.get(0),
             )
-            .map_err(sqlite_failed)
+            .map_err(sqlite_fault)
     }
 
-    fn tenant_bytes(&self) -> Result<i64, String> {
+    fn tenant_bytes(&self) -> Result<i64, StateError> {
         self.db
             .query_row("select coalesce(sum(bytes), 0) from module_state_usage where team_id = ?1", rusqlite::params![LOCAL_TENANT], |row| row.get(0))
-            .map_err(sqlite_failed)
+            .map_err(sqlite_fault)
     }
 
-    fn states(&self) -> Result<Vec<StateSummary>, String> {
+    fn states(&self) -> Result<Vec<StateSummary>, StateError> {
         let mut statement = self
             .db
             .prepare("select state_id, module, keys, bytes from module_state_usage where team_id = ?1 and keys > 0 order by state_id, module")
-            .map_err(sqlite_failed)?;
+            .map_err(sqlite_fault)?;
         let rows = statement
             .query_map(rusqlite::params![LOCAL_TENANT], |row| {
                 Ok(StateSummary { state_id: row.get(0)?, module: row.get(1)?, keys: row.get(2)?, bytes: row.get(3)? })
             })
-            .map_err(sqlite_failed)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
+            .map_err(sqlite_fault)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_fault)
     }
 
-    fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
+    fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, StateError> {
         let mut statement = self
             .db
             .prepare("select module, key, value from module_state where team_id = ?1 and state_id = ?2 order by module, place")
-            .map_err(sqlite_failed)?;
+            .map_err(sqlite_fault)?;
         let rows = statement
             .query_map(rusqlite::params![LOCAL_TENANT, state_id], |row| Ok((row.get(0)?, StateEntry { key: row.get(1)?, value: row.get(2)? })))
-            .map_err(sqlite_failed)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
+            .map_err(sqlite_fault)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_fault)
     }
 
-    fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
-        // The usage row goes first: a writer holds it before it touches a key, so
-        // taking the two in the other order could deadlock with a writer.
-        let states = self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
-        let keys = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
+    fn delete_state(&self, state_id: &str) -> Result<Deleted, StateError> {
+        // The usage row goes first, as in the Postgres delete, where the order is what
+        // keeps it from deadlocking a writer. Here `BEGIN IMMEDIATE` lets one writer
+        // in at a time, so the order changes no outcome; it keeps the two backends alike.
+        let states = self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_fault)?;
+        let keys = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_fault)?;
         Ok(Deleted { keys: keys as u64, states: states as u64 })
     }
 
-    fn delete_module(&self, module: &str) -> Result<Deleted, String> {
-        // The usage rows first, for the reason `delete_state` gives.
-        let states = self.db.execute("delete from module_state_usage where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_failed)?;
-        let keys = self.db.execute("delete from module_state where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_failed)?;
+    fn delete_module(&self, module: &str) -> Result<Deleted, StateError> {
+        // The usage rows first, as `delete_state` does and for the same reason: the Postgres order.
+        let states = self.db.execute("delete from module_state_usage where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_fault)?;
+        let keys = self.db.execute("delete from module_state where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_fault)?;
         Ok(Deleted { keys: keys as u64, states: states as u64 })
     }
 }
@@ -695,7 +615,7 @@ mod pg {
     use tokio_postgres::types::ToSql;
     use tokio_postgres::{Client, Row};
 
-    use super::{Deleted, Matching, Placed, Rows, StateAt, StateEntry, StateSummary, Usage};
+    use super::{Deleted, Matching, Placed, Rows, StateAt, StateEntry, StateError, StateSummary, Usage};
     use crate::pg_store::{block_on, failed};
 
     type Params<'a> = [&'a (dyn ToSql + Sync)];
@@ -739,34 +659,46 @@ mod pg {
     }
 
     impl PgRows<'_> {
-        fn query(&self, sql: &str, params: &Params<'_>) -> Result<Vec<Row>, String> {
-            block_on(self.client.query(sql, params)).map_err(|e| failed(e).to_string())
+        fn query(&self, sql: &str, params: &Params<'_>) -> Result<Vec<Row>, StateError> {
+            block_on(self.client.query(sql, params)).map_err(|e| StateError::Failed(failed(e).to_string()))
         }
 
-        fn execute(&self, sql: &str, params: &Params<'_>) -> Result<u64, String> {
-            block_on(self.client.execute(sql, params)).map_err(|e| failed(e).to_string())
+        fn execute(&self, sql: &str, params: &Params<'_>) -> Result<u64, StateError> {
+            block_on(self.client.execute(sql, params)).map_err(|e| StateError::Failed(failed(e).to_string()))
         }
 
-        fn sum(&self, sql: &str, params: &Params<'_>) -> Result<i64, String> {
+        fn sum(&self, sql: &str, params: &Params<'_>) -> Result<i64, StateError> {
             Ok(self.query(sql, params)?.first().map_or(0, |row| row.get(0)))
+        }
+
+        /// A delete of the states whose usage rows it locked first, in one order every delete takes, so
+        /// each writer of them has committed or waits for it. One statement, so one snapshot: a state
+        /// whose first write commits meanwhile is left whole, its row and its keys, for a later delete.
+        /// In two, the first write could commit between them and keep a row counting a key the second took.
+        fn deleted(&self, sql: &str, params: &Params<'_>) -> Result<Deleted, StateError> {
+            let rows = self.query(sql, params)?;
+            let row = rows.first().ok_or_else(|| StateError::Failed("a delete returned no count".into()))?;
+            let count = |n: i64| u64::try_from(n).map_err(|_| StateError::Failed(format!("a delete counted {n} rows")));
+            Ok(Deleted { keys: count(row.get(0))?, states: count(row.get(1))? })
         }
     }
 
     impl Rows for PgRows<'_> {
-        fn usage(&self, at: &StateAt) -> Result<Usage, String> {
-            // The row exists before it is locked, so two first writes of one state take turns.
-            self.execute(
-                "insert into lf.module_state_usage (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, 0, 0, 1) on conflict do nothing",
-                &[&self.tenant, &at.state_id, &at.module],
-            )?;
+        fn usage(&self, at: &StateAt) -> Result<Usage, StateError> {
+            // One statement that locks the row whether it makes it or finds it, and waits out a delete
+            // under way: made first and locked after, a row a delete takes between the two is no
+            // longer locked, and a second writer makes a fresh one beside this writer's count.
             let rows = self.query(
-                "select keys, bytes, next_place from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update",
+                "insert into lf.module_state_usage as u (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, 0, 0, 1)
+                 on conflict (team_id, state_id, module) do update set next_place = u.next_place
+                 returning u.keys, u.bytes, u.next_place",
                 &[&self.tenant, &at.state_id, &at.module],
             )?;
-            Ok(rows.first().map_or(Usage::EMPTY, |row| Usage { keys: row.get(0), bytes: row.get(1), next_place: row.get(2) }))
+            let row = rows.first().ok_or_else(|| StateError::Failed("the upsert of a usage row returned no row".into()))?;
+            Ok(Usage { keys: row.get(0), bytes: row.get(1), next_place: row.get(2) })
         }
 
-        fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String> {
+        fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), StateError> {
             self.execute(
                 "insert into lf.module_state_usage (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, $4::int8, $5::int8, $6::int8)
                  on conflict (team_id, state_id, module) do update set keys = excluded.keys, bytes = excluded.bytes, next_place = excluded.next_place",
@@ -775,7 +707,7 @@ mod pg {
             .map(|_| ())
         }
 
-        fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+        fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError> {
             let rows = self.query(
                 "select value from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = $3::text and key = $4::text",
                 &[&self.tenant, &at.state_id, &at.module, &key],
@@ -783,7 +715,7 @@ mod pg {
             Ok(rows.first().map(|row| row.get(0)))
         }
 
-        fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), String> {
+        fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), StateError> {
             self.execute(
                 "insert into lf.module_state (team_id, state_id, module, key, value, place) values ($1::text::uuid, $2::text, $3::text, $4::text, $5::text, $6::int8)
                  on conflict (team_id, state_id, module, key) do update set value = excluded.value",
@@ -792,7 +724,7 @@ mod pg {
             .map(|_| ())
         }
 
-        fn remove(&self, at: &StateAt, key: &str) -> Result<bool, String> {
+        fn remove(&self, at: &StateAt, key: &str) -> Result<bool, StateError> {
             self.execute(
                 "delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = $3::text and key = $4::text",
                 &[&self.tenant, &at.state_id, &at.module, &key],
@@ -800,7 +732,7 @@ mod pg {
             .map(|n| n > 0)
         }
 
-        fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, String> {
+        fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, StateError> {
             let limit = i64::try_from(matching.limit).unwrap_or(i64::MAX);
             let rows = self.query(
                 "select place, key, value from lf.module_state
@@ -811,26 +743,26 @@ mod pg {
             Ok(rows.iter().map(|row| Placed { place: row.get(0), entry: StateEntry { key: row.get(1), value: row.get(2) } }).collect())
         }
 
-        fn module_bytes(&self, module: &str) -> Result<i64, String> {
+        fn module_bytes(&self, module: &str) -> Result<i64, StateError> {
             self.sum("select coalesce(sum(bytes), 0)::int8 from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])
         }
 
-        fn tenant_bytes(&self) -> Result<i64, String> {
+        fn tenant_bytes(&self) -> Result<i64, StateError> {
             self.sum("select coalesce(sum(bytes), 0)::int8 from lf.module_state_usage where team_id = $1::text::uuid", &[&self.tenant])
         }
 
-        fn states(&self) -> Result<Vec<StateSummary>, String> {
+        fn states(&self) -> Result<Vec<StateSummary>, StateError> {
             let rows = self.query(
                 "select state_id, module, keys, bytes from lf.module_state_usage where team_id = $1::text::uuid and keys > 0 order by state_id, module",
                 &[&self.tenant],
             )?;
-            let count = |n: i64| u64::try_from(n).map_err(|_| format!("the module state store holds a usage row counting {n}"));
+            let count = |n: i64| u64::try_from(n).map_err(|_| StateError::Failed(format!("a usage row counts {n}")));
             rows.iter()
                 .map(|row| Ok(StateSummary { state_id: row.get(0), module: row.get(1), keys: count(row.get(2))?, bytes: count(row.get(3))? }))
                 .collect()
         }
 
-        fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
+        fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, StateError> {
             let rows = self.query(
                 "select module, key, value from lf.module_state where team_id = $1::text::uuid and state_id = $2::text order by module, place",
                 &[&self.tenant, &state_id],
@@ -838,17 +770,38 @@ mod pg {
             Ok(rows.iter().map(|row| (row.get(0), StateEntry { key: row.get(1), value: row.get(2) })).collect())
         }
 
-        fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
-            // The usage row first, as a writer takes it: the other order could deadlock with one.
-            let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
-            let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
-            Ok(Deleted { keys, states })
+        fn delete_state(&self, state_id: &str) -> Result<Deleted, StateError> {
+            let locked = self.query(
+                "select module from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text order by state_id, module for update",
+                &[&self.tenant, &state_id],
+            )?;
+            let modules: Vec<String> = locked.iter().map(|row| row.get(0)).collect();
+            self.deleted(
+                "with gone_keys as (
+                   delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = any($3::text[]) returning 1
+                 ), gone_states as (
+                   delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = any($3::text[]) returning 1
+                 )
+                 select (select count(*) from gone_keys)::int8, (select count(*) from gone_states)::int8",
+                &[&self.tenant, &state_id, &modules],
+            )
         }
 
-        fn delete_module(&self, module: &str) -> Result<Deleted, String> {
-            let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])?;
-            let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])?;
-            Ok(Deleted { keys, states })
+        fn delete_module(&self, module: &str) -> Result<Deleted, StateError> {
+            let locked = self.query(
+                "select state_id from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text order by state_id, module for update",
+                &[&self.tenant, &module],
+            )?;
+            let state_ids: Vec<String> = locked.iter().map(|row| row.get(0)).collect();
+            self.deleted(
+                "with gone_keys as (
+                   delete from lf.module_state where team_id = $1::text::uuid and module = $2::text and state_id = any($3::text[]) returning 1
+                 ), gone_states as (
+                   delete from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text and state_id = any($3::text[]) returning 1
+                 )
+                 select (select count(*) from gone_keys)::int8, (select count(*) from gone_states)::int8",
+                &[&self.tenant, &module, &state_ids],
+            )
         }
     }
 }
@@ -858,7 +811,22 @@ mod tests {
     use super::*;
     use module_component::{StateAt, StateStore, Swap};
     use std::collections::HashMap;
+    use serde_json::Value;
     use serde_json::value::RawValue;
+
+    trait Refusal {
+        /// The refusal's text; anything else fails the test.
+        fn refused(self) -> String;
+    }
+
+    impl<T: std::fmt::Debug> Refusal for Result<T, StateError> {
+        fn refused(self) -> String {
+            match self {
+                Err(StateError::Refused(why)) => why,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+    }
 
     fn at(state_id: &str, module: &str) -> StateAt {
         StateAt { state_id: state_id.into(), module: module.into() }
@@ -953,43 +921,55 @@ mod tests {
             assert_eq!(store.get(&c, &key).unwrap().as_deref() == Some("\"swapped\""), same, "case {i}");
         }
 
+        // An expected text the parser refuses matches nothing, as in the Node kit
+        // (`module_state.unit.test.ts`): `1e400` once matched a stored `null` there.
+        let unreadable = at(&crate::store::uuid(), "@acme/unreadable");
+        let too_deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+        let pairs = [("null", "1e400"), ("[null]", "[1e400]"), ("{\"a\":null}", "{\"a\":-1e999}"), ("\"x\"", "\"\\ud800\""), ("[[1]]", too_deep.as_str()), ("1", "{")];
+        for (i, (stored, expected)) in pairs.into_iter().enumerate() {
+            let key = format!("pair-{i}");
+            store.set(&unreadable, &key, stored).unwrap();
+            assert!(!store.compare_and_set(&unreadable, Swap { key: &key, expected: Some(expected), value: "\"swapped\"" }).unwrap(), "stored {stored}, expected {expected}");
+            assert_eq!(store.get(&unreadable, &key).unwrap().as_deref(), Some(stored));
+        }
+
         let l = at(&crate::store::uuid(), "@acme/limits");
-        assert_eq!(store.set(&l, "", "1").unwrap_err(), "a module state key is 1 to 512 bytes; this one is 0");
-        assert_eq!(store.set(&l, &"k".repeat(513), "1").unwrap_err(), "a module state key is 1 to 512 bytes; this one is 513");
+        assert_eq!(store.set(&l, "", "1").refused(), "a module state key is 1 to 512 bytes; this one is 0");
+        assert_eq!(store.set(&l, &"k".repeat(513), "1").refused(), "a module state key is 1 to 512 bytes; this one is 513");
         store.set(&l, &"k".repeat(512), "1").unwrap();
-        assert_eq!(store.get(&l, &"k".repeat(513)).unwrap_err(), "a module state key is 1 to 512 bytes; this one is 513");
+        assert_eq!(store.get(&l, &"k".repeat(513)).refused(), "a module state key is 1 to 512 bytes; this one is 513");
         let too_big = format!("\"{}\"", "x".repeat(262_143));
         assert_eq!(
-            store.set(&l, "v", &too_big).unwrap_err(),
+            store.set(&l, "v", &too_big).refused(),
             "the value of \"v\" is 262145 bytes; a module state value may be at most 262144 bytes"
         );
         store.set(&l, "v", &format!("\"{}\"", "x".repeat(262_142))).unwrap();
-        assert_eq!(store.set(&l, "j", "{").unwrap_err(), "the value of \"j\" is not JSON");
-        assert_eq!(store.set(&l, "j", "").unwrap_err(), "the value of \"j\" is not JSON");
+        assert_eq!(store.set(&l, "j", "{").refused(), "the value of \"j\" is not JSON");
+        assert_eq!(store.set(&l, "j", "").refused(), "the value of \"j\" is not JSON");
         assert_eq!(
-            store.compare_and_set(&l, Swap { key: "j", expected: None, value: "{" }).unwrap_err(),
+            store.compare_and_set(&l, Swap { key: "j", expected: None, value: "{" }).refused(),
             "the value of \"j\" is not JSON"
         );
         assert_eq!(store.get(&l, "j").unwrap(), None);
         let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
         store.set(&l, "deep", &nested(128)).unwrap();
         let too_deep = "the value of \"deep\" is nested more than 128 levels deep; a module state value may nest at most 128";
-        assert_eq!(store.set(&l, "deep", &nested(129)).unwrap_err(), too_deep);
-        assert_eq!(store.set(&l, "deep", &format!("{}1{}", "{\"a\":".repeat(129), "}".repeat(129))).unwrap_err(), too_deep);
-        assert_eq!(store.set(&l, "deep", &"[".repeat(262_144)).unwrap_err(), too_deep);
+        assert_eq!(store.set(&l, "deep", &nested(129)).refused(), too_deep);
+        assert_eq!(store.set(&l, "deep", &format!("{}1{}", "{\"a\":".repeat(129), "}".repeat(129))).refused(), too_deep);
+        assert_eq!(store.set(&l, "deep", &"[".repeat(262_144)).refused(), too_deep);
         store.set(&l, "deep", &format!("[\"{}\"]", "[{".repeat(200))).unwrap();
         // Inside a string a backslash escapes the next byte, so `\"` does not end it and `\\"` does: the
         // scan must neither count the brackets after the first nor miss the ones after the second.
         store.set(&l, "deep", &format!("[\"\\\"{}\"]", "[".repeat(200))).unwrap();
         store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(127))).unwrap();
-        assert_eq!(store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(128))).unwrap_err(), too_deep);
-        assert!(serde_json::from_str::<Value>(&nested(128)).is_err(), "the parser's own limit is below 128, as `parse` says");
+        assert_eq!(store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(128))).refused(), too_deep);
+        assert!(serde_json::from_str::<Value>(&nested(128)).is_err(), "the parser's own limit is below 128, as `check_value` says");
 
         let full = at(&crate::store::uuid(), "@acme/full");
         for i in 0..10_000 {
             store.set(&full, &i.to_string(), "1").unwrap();
         }
-        let refused = store.set(&full, "one-more", "1").unwrap_err();
+        let refused = store.set(&full, "one-more", "1").refused();
         assert!(refused.starts_with("this credential's state for @acme/full would hold 10001 keys and "), "{refused}");
         assert!(refused.ends_with("; one state may hold 10000 keys and 16777216 bytes"), "{refused}");
         store.set(&full, "5", "2").unwrap();
@@ -1084,7 +1064,7 @@ mod tests {
         assert!(store.states().unwrap().is_empty());
         assert!(store.entries_of("x").unwrap().is_empty());
         assert_eq!(store.delete_state("x").unwrap_err(), "this module state store was opened to read only");
-        assert_eq!(store.delete(&a, "k").unwrap_err(), "this module state store was opened to read only");
+        assert_eq!(store.delete(&a, "k").refused(), "this module state store was opened to read only");
         assert!(!path.exists());
     }
 
@@ -1104,13 +1084,28 @@ mod tests {
         let store = ModuleStateStore::open_reading(&spec).unwrap();
         assert!(store.reads_only());
         let refused = "this module state store was opened to read only";
-        assert_eq!(store.set(&a, "k", "2").unwrap_err(), refused);
-        assert_eq!(store.delete(&a, "k").unwrap_err(), refused);
-        assert_eq!(store.delete(&a, "never").unwrap_err(), refused);
-        assert_eq!(store.compare_and_set(&a, module_component::Swap { key: "k", expected: Some("1"), value: "3" }).unwrap_err(), refused);
+        assert_eq!(store.set(&a, "k", "2").refused(), refused);
+        assert_eq!(store.delete(&a, "k").refused(), refused);
+        assert_eq!(store.delete(&a, "never").refused(), refused);
+        assert_eq!(store.compare_and_set(&a, module_component::Swap { key: "k", expected: Some("1"), value: "3" }).refused(), refused);
         assert_eq!(store.delete_state(&a.state_id).unwrap_err(), refused);
         assert_eq!(store.delete_module("@acme/keeper").unwrap_err(), refused);
         assert_eq!(store.get(&a, "k").unwrap().as_deref(), Some("1"));
+    }
+
+    /// A failure of the database is a failure, never a refusal, so the module is not told the database's own error.
+    #[test]
+    fn a_sqlite_store_that_fails_says_it_failed_and_a_refusal_is_still_a_refusal() {
+        let spec = temp_spec();
+        let store = ModuleStateStore::open(&spec).unwrap();
+        let a = at(&crate::store::uuid(), "@acme/keeper");
+        store.set(&a, "k", "1").unwrap();
+        let StoreSpec::Sqlite(path) = &spec else { unreachable!() };
+        Connection::open(path).unwrap().execute_batch("drop table module_state").unwrap();
+        assert_eq!(store.get(&a, "k"), Err(StateError::Failed("no such table: module_state".into())));
+        assert!(matches!(store.set(&a, "k", "2"), Err(StateError::Failed(_))));
+        assert_eq!(store.set(&a, "k", "{").refused(), "the value of \"k\" is not JSON");
+        assert_eq!(store.entries_of(&a.state_id).unwrap_err(), "the module state store failed: no such table: module_state");
     }
 
     #[test]
@@ -1129,14 +1124,14 @@ mod tests {
         store.set(&at(&s1, "@acme/a"), "k1", &value).unwrap();
         store.set(&at(&s1, "@acme/a"), "k2", &value).unwrap();
         assert_eq!(
-            store.set(&at(&s1, "@acme/a"), "k3", &value).unwrap_err(),
+            store.set(&at(&s1, "@acme/a"), "k3", &value).refused(),
             "this credential's state for @acme/a would hold 3 keys and 126 bytes; one state may hold 10000 keys and 100 bytes"
         );
         assert_usage_matches_entries(&store, &s1, "@acme/a");
 
         store.set(&at(&s2, "@acme/a"), "k1", &value).unwrap();
         assert_eq!(
-            store.set(&at(&s2, "@acme/a"), "k2", &value).unwrap_err(),
+            store.set(&at(&s2, "@acme/a"), "k2", &value).refused(),
             "@acme/a would hold 168 bytes of this tenant's module state; one module may hold 150"
         );
         assert_usage_matches_entries(&store, &s2, "@acme/a");
@@ -1144,7 +1139,7 @@ mod tests {
         store.set(&at(&s1, "@acme/b"), "k1", &value).unwrap();
         store.set(&at(&s1, "@acme/b"), "k2", &value).unwrap();
         assert_eq!(
-            store.set(&at(&s3, "@acme/c"), "k1", &value).unwrap_err(),
+            store.set(&at(&s3, "@acme/c"), "k1", &value).refused(),
             "this tenant's module state would hold 252 bytes; it may hold 250"
         );
         assert_usage_matches_entries(&store, &s3, "@acme/c");
@@ -1170,7 +1165,7 @@ mod tests {
             let a = at(&crate::store::uuid(), "@acme/panics");
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 store
-                    .within(Mode::Write, |rows| -> Result<(), String> {
+                    .within(Mode::Write, |rows| -> Result<(), StateError> {
                         rows.upsert(&a, "ghost", "1", 1)?;
                         panic!("the store call panicked half way through its write");
                     })
@@ -1301,6 +1296,230 @@ mod tests {
         });
     }
 
+    /// Each round a state's id is deleted while two writers write it: one
+    /// module of it already has a usage row, the other is written for the
+    /// first time, and the writers take the two in opposite orders.
+    fn race_deletes_against_writes(stores: &[ModuleStateStore; 3], drift: impl Fn() -> Vec<String>) {
+        let barrier = std::sync::Barrier::new(3);
+        for round in 0..300 {
+            let state_id = crate::store::uuid();
+            let (held, fresh) = (at(&state_id, "@acme/held"), at(&state_id, "@acme/fresh"));
+            stores[0].set(&held, "before", "1").unwrap();
+            std::thread::scope(|scope| {
+                let (held, fresh, barrier, state_id) = (&held, &fresh, &barrier, &state_id);
+                scope.spawn(move || {
+                    barrier.wait();
+                    stores[0].delete_state(state_id).unwrap();
+                });
+                for (writer, order) in [(1, [held, fresh]), (2, [fresh, held])] {
+                    scope.spawn(move || {
+                        // Different sizes, so a key counted twice shows in the bytes too.
+                        let value = format!("\"{}\"", "x".repeat(10 + writer * 7));
+                        barrier.wait();
+                        for place in order {
+                            stores[writer].set(place, &format!("by-{writer}"), &value).unwrap();
+                        }
+                    });
+                }
+            });
+            assert_eq!(drift(), Vec::<String>::new(), "round {round}");
+        }
+    }
+
+    /// Every way a tenant's usage rows can disagree with its keys: a row
+    /// whose counts are not its keys' (keys with no usage row included), two
+    /// keys of a state at one place, a key at or past its state's next place.
+    const DRIFT: [&str; 3] = [
+        "select 'counts ' || coalesce(u.state_id, s.state_id) || ' ' || coalesce(u.module, s.module) from
+           (select * from {usage} where team_id = {tenant}) u
+           full join (select state_id, module, count(*) as keys, sum({bytes}(key) + {bytes}(value)) as bytes from {keys} where team_id = {tenant} group by state_id, module) s
+           on u.state_id = s.state_id and u.module = s.module
+         where coalesce(u.keys, 0) <> coalesce(s.keys, 0) or coalesce(u.bytes, 0) <> coalesce(s.bytes, 0)",
+        "select 'place ' || state_id || ' ' || module || ' ' || place from {keys} where team_id = {tenant} group by state_id, module, place having count(*) > 1",
+        "select 'next place ' || s.state_id || ' ' || s.module || ' ' || s.key from {keys} s join {usage} u
+           on u.team_id = s.team_id and u.state_id = s.state_id and u.module = s.module
+         where s.team_id = {tenant} and s.place >= u.next_place",
+    ];
+
+    /// How one database spells what `DRIFT` reads.
+    struct Spelling<'a> {
+        usage: &'a str,
+        keys: &'a str,
+        tenant: &'a str,
+        /// The function that counts a text's UTF-8 bytes.
+        bytes: &'a str,
+    }
+
+    fn drift_sql(spelling: Spelling<'_>) -> impl Iterator<Item = String> {
+        DRIFT
+            .map(|sql| sql.replace("{usage}", spelling.usage).replace("{keys}", spelling.keys).replace("{tenant}", spelling.tenant).replace("{bytes}", spelling.bytes))
+            .into_iter()
+    }
+
+    #[test]
+    fn a_state_deleted_while_it_is_written_in_sqlite_keeps_its_usage_rows_true() {
+        let spec = temp_spec();
+        let stores = [(); 3].map(|()| ModuleStateStore::open(&spec).unwrap());
+        let StoreSpec::Sqlite(path) = &spec else { unreachable!() };
+        let db = Connection::open(path).unwrap();
+        race_deletes_against_writes(&stores, || {
+            drift_sql(Spelling { usage: "module_state_usage", keys: "module_state", tenant: "'local'", bytes: "length" })
+                .flat_map(|sql| db.prepare(&sql).unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap())
+                .collect()
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_state_deleted_while_it_is_written_in_postgres_keeps_its_usage_rows_true() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let stores = [(); 3].map(|()| postgres_store(&url, &tenants[0], Limits::default()));
+            let client = sql(&url);
+            race_deletes_against_writes(&stores, || postgres_drift(&client, &tenants[0]));
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    fn postgres_drift(client: &tokio_postgres::Client, tenant: &str) -> Vec<String> {
+        drift_sql(Spelling { usage: "lf.module_state_usage", keys: "lf.module_state", tenant: "$1::text::uuid", bytes: "octet_length" })
+            .flat_map(|sql| crate::pg_store::block_on(client.query(&sql, &[&tenant])).unwrap())
+            .map(|row| row.get::<_, String>(0))
+            .collect()
+    }
+
+    /// A connection of the test's own that holds locks to stop a store's
+    /// statement where an interleaving needs it.
+    #[cfg(feature = "postgres")]
+    struct Holder {
+        client: tokio_postgres::Client,
+        pid: i32,
+    }
+
+    #[cfg(feature = "postgres")]
+    impl Holder {
+        fn open(url: &str) -> Holder {
+            let client = sql(url);
+            let pid = crate::pg_store::block_on(client.query_one("select pg_backend_pid()", &[])).unwrap().get(0);
+            Holder { client, pid }
+        }
+
+        fn run(&self, statement: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
+            crate::pg_store::block_on(self.client.execute(statement, params)).unwrap();
+        }
+    }
+
+    /// The connections that wait for a lock one of `pids` holds.
+    #[cfg(feature = "postgres")]
+    fn blocked_by(observer: &tokio_postgres::Client, pids: &[i32]) -> Vec<i32> {
+        crate::pg_store::block_on(observer.query("select pid from pg_stat_activity where pg_blocking_pids(pid) && $1::int4[]", &[&pids]))
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+
+    /// Waits until a connection waits for a lock one of `pids` holds, or `done`; the connections waiting.
+    #[cfg(feature = "postgres")]
+    fn until_blocked(observer: &tokio_postgres::Client, pids: &[i32], done: impl Fn() -> bool) -> Vec<i32> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waiting = blocked_by(observer, pids);
+            if !waiting.is_empty() || done() {
+                return waiting;
+            }
+            assert!(std::time::Instant::now() < deadline, "no connection waited for {pids:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A writer whose state's usage row is deleted after it made sure the row
+    /// exists must still lock the row it then counts in, or a second writer
+    /// makes a fresh row beside it and both keys take place 1.
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_writer_whose_usage_row_is_deleted_under_it_in_postgres_still_holds_the_row_it_counts_in() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let tenant = &tenants[0];
+            let stores = [(); 2].map(|()| postgres_store(&url, tenant, Limits::default()));
+            let (deleter, key_holder, observer) = (Holder::open(&url), Holder::open(&url), sql(&url));
+            let held = at(&crate::store::uuid(), "@acme/held");
+            stores[0].set(&held, "before", "1").unwrap();
+            let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [tenant, &held.state_id, &held.module];
+            deleter.run("begin", &[]);
+            deleter.run("select 1 from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update", &params);
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| stores[0].set(&held, "first", "\"one\"").unwrap());
+                until_blocked(&observer, &[deleter.pid], || false);
+                // The first writer's key, begun and not committed, stops it again once it has read its usage.
+                key_holder.run("begin", &[]);
+                key_holder.run("insert into lf.module_state (team_id, state_id, module, key, value, place) values ($1::text::uuid, $2::text, $3::text, 'first', '0', 0)", &params);
+                deleter.run("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = $3::text", &params);
+                deleter.run("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text", &params);
+                deleter.run("commit", &[]);
+                let first_writer = until_blocked(&observer, &[key_holder.pid], || false);
+                let second = scope.spawn(|| stores[1].set(&held, "second", "\"two\"").unwrap());
+                // The second writer either finishes beside the first or waits for the first's usage row.
+                until_blocked(&observer, &first_writer, || second.is_finished());
+                key_holder.run("rollback", &[]);
+                first.join().unwrap();
+                second.join().unwrap();
+            });
+            assert_eq!(postgres_drift(&observer, tenant), Vec::<String>::new());
+        });
+    }
+
+    /// A delete that removes the usage rows and the keys in two statements
+    /// lets a state's first write commit between them: its key goes, its
+    /// usage row stays and counts it.
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_first_write_committed_while_its_state_is_deleted_in_postgres_is_kept_or_deleted_whole() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let tenant = &tenants[0];
+            let stores = [(); 2].map(|()| postgres_store(&url, tenant, Limits::default()));
+            let (holder, observer) = (Holder::open(&url), sql(&url));
+            let state_id = crate::store::uuid();
+            let (held, fresh) = (at(&state_id, "@acme/held"), at(&state_id, "@acme/fresh"));
+            stores[0].set(&held, "before", "1").unwrap();
+            holder.run("begin", &[]);
+            holder.run(
+                "select 1 from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update",
+                &[tenant, &held.state_id, &held.module],
+            );
+            std::thread::scope(|scope| {
+                let delete = scope.spawn(|| stores[0].delete_state(&state_id).unwrap());
+                until_blocked(&observer, &[holder.pid], || false);
+                stores[1].set(&fresh, "k", "1").unwrap();
+                holder.run("commit", &[]);
+                delete.join().unwrap();
+            });
+            assert_eq!(postgres_drift(&observer, tenant), Vec::<String>::new());
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_postgres_store_that_fails_says_it_failed_and_a_refusal_is_still_a_refusal() {
+        let url = postgres_url();
+        // Not a uuid: every statement's cast of it fails in the database.
+        let store = postgres_store(&url, "not-a-tenant", Limits::default());
+        let a = at(&crate::store::uuid(), "@acme/keeper");
+        let failed = StateError::Failed("postgres: invalid input syntax for type uuid: \"not-a-tenant\"".into());
+        assert_eq!(store.get(&a, "k"), Err(failed.clone()));
+        assert_eq!(store.set(&a, "k", "1"), Err(failed.clone()));
+        assert_eq!(store.set(&a, "k", "{").refused(), "the value of \"k\" is not JSON");
+        assert_eq!(store.delete_state(&a.state_id).unwrap_err(), failed.to_string());
+        // The failed transaction was rolled back, so the connection still answers.
+        assert_eq!(store.get(&a, "k"), Err(failed));
+    }
+
     #[cfg(feature = "postgres")]
     #[test]
     #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
@@ -1320,7 +1539,7 @@ mod tests {
             assert!(!y.compare_and_set(&a, Swap { key: "k1", expected: Some(&value), value: "1" }).unwrap());
             y.set(&a, "k1", &value).unwrap();
             assert_eq!(
-                y.set(&at(&crate::store::uuid(), "@acme/other"), "k", &format!("\"{}\"", "x".repeat(18))).unwrap_err(),
+                y.set(&at(&crate::store::uuid(), "@acme/other"), "k", &format!("\"{}\"", "x".repeat(18))).refused(),
                 "this tenant's module state would hold 103 bytes; it may hold 100"
             );
             assert_eq!(x.get(&a, "k1").unwrap().as_deref(), Some(value.as_str()));

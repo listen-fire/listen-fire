@@ -48,6 +48,8 @@ interface ManifestRead {
   /** The digits of `protocolMinor`, `0` when absent. */
   protocolMinor: string;
   reaches: readonly string[];
+  /** What a component declares it is lent, each once, in the order given; none for any other kind. */
+  capabilities: readonly string[];
 }
 
 /** What `readManifest` has guaranteed, by kind: a component or remote manifest
@@ -546,11 +548,13 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
   const read = { value: entry.value, protocolMinor };
   let locked: ManifestByKind;
   if (runs === 'mcp') {
-    locked = { runs, manifest: { ...read, ...(protocol === undefined ? {} : { protocol }), reaches: [] } };
+    locked = { runs, manifest: { ...read, ...(protocol === undefined ? {} : { protocol }), reaches: [], capabilities: [] } };
   } else {
     const reaches = readReaches(fields.get('reaches'), notManifest);
+    // As listen-fire reads it: only a component's, after its reaches.
+    const capabilities = runs === 'component' ? readCapabilities(fields.get('capabilities'), notManifest) : [];
     if (protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
-    locked = { runs, manifest: { ...read, protocol, reaches } };
+    locked = { runs, manifest: { ...read, protocol, reaches, capabilities } };
   }
   if (written !== name) throw lockUnreadable(`the manifest for ${name} names ${written}`);
   if (manifestVersion !== version) throw lockUnreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
@@ -574,6 +578,24 @@ function readReaches(value: JsonValue | undefined, notManifest: (why: string) =>
     }
     return item.value;
   });
+}
+
+/** The capabilities this package knows; the loader refuses any it does not lend, by name. */
+const KNOWN_CAPABILITIES: readonly string[] = ['state', 'connect'];
+
+function readCapabilities(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string[] {
+  if (value === undefined) return [];
+  const wrong = () => notManifest(`the manifest's "capabilities" must be a list of names`);
+  if (value.kind !== 'array') throw wrong();
+  const declared: string[] = [];
+  for (const item of value.items) {
+    if (item.kind !== 'string') throw wrong();
+    if (!KNOWN_CAPABILITIES.includes(item.value)) {
+      throw notManifest(`the manifest's capabilities names "${shown(item.value)}", which this @listen-fire/embed does not know (it knows: ${KNOWN_CAPABILITIES.join(', ')})`);
+    }
+    if (!declared.includes(item.value)) declared.push(item.value);
+  }
+  return declared;
 }
 
 function holdsOnlyWholeNumbers(value: JsonValue): boolean {

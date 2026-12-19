@@ -1407,6 +1407,9 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      '@types/pg':
+        specifier: 8.11.9
+        version: 8.11.9
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../engine-contracts
@@ -1416,6 +1419,9 @@ importers:
       movement-engine:
         specifier: workspace:@listen-fire/engine@*
         version: link:../movement-engine
+      pg:
+        specifier: 8.12.0
+        version: 8.12.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4

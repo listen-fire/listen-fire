@@ -14,8 +14,13 @@
 //   answer in order, joined by `,`;
 // - `late-set` `key` `afterMs` `answerAfterMs`: answers after `answerAfterMs`
 //   (at once by default), sets `key` after `afterMs` and logs how that went;
+// - `busy` `key` `afterMs`: computes without waiting for `afterMs`, then sets
+//   `key`, answered `busy done` and how that set went;
+// - `spin` `afterMs`: computes without waiting for `afterMs`, then answers `spun`;
 // - `keep`: keeps the handle past its call; `use-kept`: uses the kept handle;
-// - `echo`: answers at once, touching nothing.
+// - `echo`: answers at once, touching nothing;
+// - `envelope`: answers the envelope as it was handed over, touching nothing;
+// - `trap`: throws out of `handle`, which traps the instance.
 
 import { log } from 'lf:module/host@0.1.0';
 import { installComponentGlobals } from '../../../../../packages/module-kit/component/globals';
@@ -45,6 +50,10 @@ export const scopedAdapter = {
     switch (asked.op) {
       case 'echo':
         return 'echo';
+      case 'envelope':
+        return envelope;
+      case 'trap':
+        throw new Error('keeper was told to trap');
       case 'get':
         return read(cx, key);
       case 'set':
@@ -80,6 +89,16 @@ export const scopedAdapter = {
         setTimeout(async () => log('info', `late-set ${key}: ${await attempt(() => cx.set(key, '"late"'))}`), asked.afterMs ?? 0);
         await sleep(asked.answerAfterMs ?? 0);
         return 'answered';
+      }
+      case 'busy': {
+        const until = Date.now() + (asked.afterMs ?? 0);
+        while (Date.now() < until);
+        return `busy done|${await attempt(() => cx.set(key, '"landed"'))}`;
+      }
+      case 'spin': {
+        const until = Date.now() + (asked.afterMs ?? 0);
+        while (Date.now() < until);
+        return 'spun';
       }
       case 'keep':
         kept = cx;

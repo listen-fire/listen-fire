@@ -95,3 +95,8 @@ declare module 'lf:module/call-files@0.1.0' {
   /** `file` is a file value as JSON. Throws the host's refusal as an `Error`. */
   export function read(cx: object, file: string): Promise<FileStream>;
 }
+
+// Only the component that tests a host's refusal of both kinds of entry imports it by name.
+declare module 'lf:module/call-scope@0.1.0' {
+  export class CallCtx {}
+}

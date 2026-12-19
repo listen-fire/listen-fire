@@ -39,14 +39,32 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
     case 'big':
       await ctx.kv.set('big', 'x'.repeat(count));
       return;
+    case 'swap':
+      // A swap of an absent key: the value's size is what the host checks.
+      await ctx.kv.compareAndSet('swap', undefined, 'x'.repeat(count));
+      return;
+    case 'cas': {
+      // A swap whose expected value is present and differs: it answers false and the stored value stays.
+      await ctx.kv.set('cas', 'first');
+      const swapped = await ctx.kv.compareAndSet('cas', 'other', 'second');
+      await ctx.kv.set('note/cas', `swapped=${swapped} stored=${String(await ctx.kv.get('cas'))}`);
+      return;
+    }
+    case 'respelled': {
+      // A swap whose expected value is the stored one spelled otherwise (its members in another order): both hosts compare as JSON, so it lands.
+      await ctx.kv.set('respelled', { b: 1, a: 2 });
+      const swapped = await ctx.kv.compareAndSet('respelled', { a: 2, b: 1 }, 'second');
+      await ctx.kv.set('note/respelled', `swapped=${swapped} stored=${String(await ctx.kv.get('respelled'))}`);
+      return;
+    }
     case 'many':
       for (let at = 0; at < count; at++) await ctx.kv.set(`many/${at}`, at);
       return;
     case 'late':
-      // The write starts after the host's limit on the call and the answer after the write, so the call is the one that timed out, and the write is made with a handle the host has closed.
+      // The write starts after the host's limit on the call and the answer after the write, so the call is the one that timed out, and the write is made with a handle the host has closed. It goes where `getRelated` lists, so a write that landed would show.
       await new Promise<void>((answered) => {
         setTimeout(async () => {
-          const result = await ctx.kv.set('late', true).then(
+          const result = await ctx.kv.set('note/late', true).then(
             () => 'ok',
             (error: unknown) => said(error),
           );
@@ -71,7 +89,7 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
 export const keeperModule = defineModule({
   kind: 'adapter',
   name: '@lf/keeper',
-  manifest: { adapterType: 'keeper', displayName: 'Keeper', supportedTriggers: ['poll'], methods: ['listEntryPoints', 'describe', 'getRelated', 'createRecord', 'checkInbound', 'poll'] },
+  manifest: { adapterType: 'keeper', displayName: 'Keeper', supportedTriggers: ['poll'], methods: ['listEntryPoints', 'describe', 'getRelated', 'createRecord', 'checkInbound', 'poll', 'iterateRelatedPage'] },
   credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
   // A listen on Notes is polled, which is the one way a run starts inside a process that outlives it: `serve` polls, the poll's arrival fires the listen's function, and the function writes with state lent.
   protocolMinor: 6,
@@ -104,6 +122,12 @@ export const keeperModule = defineModule({
       const reads = await countedRead(ctx);
       const kept = await ctx.kv.list('note/');
       return [...kept.map((entry) => noteOf(entry.key, String(entry.value))), noteOf('reads', `reads=${reads}`)];
+    },
+    // Two pages, each counting a read, so a test sees what each page was lent.
+    async iterateRelatedPage(input: GetRelatedInput, cursor?: unknown) {
+      if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return { items: [] };
+      const reads = await countedRead(ctx);
+      return { items: [noteOf('reads', `reads=${reads}`)], ...(cursor === undefined ? { nextCursor: 'more' } : {}) };
     },
     async createRecord(input: WriteInput) {
       // A program names a field by its display name, as the checker shows it.

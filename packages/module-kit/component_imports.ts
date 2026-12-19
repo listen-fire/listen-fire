@@ -388,8 +388,9 @@ export function getRandomBytes(maxLen: bigint): Uint8Array {
   return randomFillSync(new Uint8Array(length));
 }
 
-/** The instance's log: a line cannot name its call, so none goes to a call's
- *  own log, as listen-fire's host keeps them per instance too. */
+/** The instance's log when its loader names none: a line cannot name its
+ *  call, so none goes to a call's own log, as listen-fire's host keeps them
+ *  per instance too. */
 const INSTANCE_LOG: ModuleLog = {
   debug: () => {},
   info: () => {},
@@ -397,8 +398,8 @@ const INSTANCE_LOG: ModuleLog = {
   error: (message) => console.error(message),
 };
 
-function logAt(level: string, message: string): void {
-  const log = INSTANCE_LOG;
+function logAt(log: ModuleLog, line: { level: string; message: string }): void {
+  const { level, message } = line;
   switch (level) {
     case 'debug':
     case 'info':
@@ -412,12 +413,12 @@ function logAt(level: string, message: string): void {
 }
 
 /** Every import a component built from module-kit's world has, by interface. */
-export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; calls: InstanceCalls }): Record<string, Record<string, unknown>> {
-  const { shim, reaches, calls } = input;
+export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; calls: InstanceCalls; log?: ModuleLog }): Record<string, Record<string, unknown>> {
+  const { shim, reaches, calls, log = INSTANCE_LOG } = input;
   const monotonicNow = () => process.hrtime.bigint();
   return {
     'lf:module/host': {
-      log: logAt,
+      log: (level: string, message: string) => logAt(log, { level, message }),
       // Which call asks cannot be told here: this host lends each call's base
       // URL in its envelope (`component/call.ts`), which module-kit reads first.
       baseUrlOverride: refuse("read the host's base URL by import: this host lends it in the call's envelope; rebuild the module against this module-kit"),

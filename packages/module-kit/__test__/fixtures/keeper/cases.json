@@ -1,0 +1,460 @@
+[
+  {
+    "name": "state is kept between calls under one state id and not shared with another",
+    "steps": [
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "reads=1"
+          ]
+        }
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "reads=2"
+          ]
+        }
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s2",
+        "expect": {
+          "texts": [
+            "reads=1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a call lent a read reads and is refused a write",
+    "steps": [
+      {
+        "method": "listEntryPoints",
+        "params": {},
+        "lent": "read",
+        "stateId": "s1",
+        "expect": {
+          "log": "keeper listEntryPoints read=undefined write=module state is read only in a \"listEntryPoints\" call"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a write the lending refuses by method is refused with the lender's text",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "seen:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "read",
+        "stateId": "s1",
+        "expect": {
+          "error": "module state is read only in a \"createRecord\" call"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a call refused state by its method reads the refusal",
+    "steps": [
+      {
+        "method": "checkInbound",
+        "params": {
+          "request": {
+            "method": "POST",
+            "path": "/",
+            "query": "",
+            "headers": {},
+            "body": ""
+          }
+        },
+        "lent": {
+          "refused": "module state is not lent to a \"checkInbound\" call"
+        },
+        "stateId": "s1",
+        "expect": {
+          "log": "keeper checkInbound read=module state is not lent to a \"checkInbound\" call"
+        }
+      }
+    ]
+  },
+  {
+    "name": "an arrival is lent nothing",
+    "steps": [
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": {
+          "refused": "module state is not lent while an arrival is judged"
+        },
+        "stateId": "s1",
+        "expect": {
+          "error": "module state is not lent while an arrival is judged"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a value of exactly the limit is kept and one byte more is refused",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "big:262142"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "big:262143"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "error": "the value of \"big\" is 262145 bytes; a module state value may be at most 262144 bytes"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a value of exactly the limit through compareAndSet is kept and one byte more is refused",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "swap:262142"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "swap:262143"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s2",
+        "expect": {
+          "error": "the value of \"swap\" is 262145 bytes; a module state value may be at most 262144 bytes"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a key of 513 bytes is refused",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "key:513"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "error": "a module state key is 1 to 512 bytes; this one is 513"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a call may make a thousand writes and no more",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "many:1000"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "many:1001"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "error": "this call made 1000 writes to module state, the most one call may"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a call past its time limit is answered so, and its handle refuses the write it starts later",
+    "deadlineMs": 1000,
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "late:1500"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "timedOut": true,
+          "afterMs": 2500,
+          "log": "keeper late write=this call has ended"
+        }
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "reads=1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a compareAndSet whose expected value is present and differs answers false and leaves the stored value",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "cas:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "swapped=false stored=first",
+            "reads=1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a compareAndSet whose expected value is the stored value spelled otherwise lands",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "respelled:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "swapped=true stored=second",
+            "reads=1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a compareAndSet write under a read lending is refused with the lender's text for its method",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "swap:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "read",
+        "stateId": "s1",
+        "expect": {
+          "error": "module state is read only in a \"createRecord\" call"
+        }
+      }
+    ]
+  }
+]

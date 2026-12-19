@@ -2002,7 +2002,7 @@ writes only when the key still holds `expected` (undefined: unset), compared
 as JSON values, and answers whether it wrote — of two writers that read the
 same value, one wins.
 
-A module built as a component keeps `ctx.kv` in `listen-fire`'s database, for the credential the call carries: [module-state.md](module-state.md) says what it declares, when a call gets state, its limits and the commands that show and delete it. `listen-fire` is the host that runs a module that keeps state today.
+A module built as a component keeps `ctx.kv` for the credential the call carries, in `listen-fire`'s database or in the store a Node host supplies: [module-state.md](module-state.md) says what it declares, when a call gets state, its limits, the commands that show and delete it, and what a Node host supplies.
 
 ### A module as a WebAssembly component
 

@@ -1,0 +1,268 @@
+[
+  {
+    "method": "resolveEntity",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "getFieldValue",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "getRelated",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "iterateRelated",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "iterateRelatedPage",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "readRecord",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "createRecord",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "updateRecord",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "deleteRecord",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "linkRecords",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "unlinkRecords",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "invokeFieldFunction",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "invokePlugin",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "resolveFileRef",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "readWrite"
+  },
+  {
+    "method": "listEntryPoints",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"listEntryPoints\" call"
+  },
+  {
+    "method": "describe",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"describe\" call"
+  },
+  {
+    "method": "edgesFrom",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"edgesFrom\" call"
+  },
+  {
+    "method": "listEventTypes",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"listEventTypes\" call"
+  },
+  {
+    "method": "describeOpaqueId",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"describeOpaqueId\" call"
+  },
+  {
+    "method": "translateFilter",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"translateFilter\" call"
+  },
+  {
+    "method": "getDedupRules",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"getDedupRules\" call"
+  },
+  {
+    "method": "checkInbound",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"checkInbound\" call"
+  },
+  {
+    "method": "preprocessInbound",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"preprocessInbound\" call"
+  },
+  {
+    "method": "awaitKeys",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"awaitKeys\" call"
+  },
+  {
+    "method": "refreshCredential",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"refreshCredential\" call"
+  },
+  {
+    "method": "manifest",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"manifest\" call"
+  },
+  {
+    "method": "ensureEventSubscription",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"ensureEventSubscription\" call"
+  },
+  {
+    "method": "removeEventSubscription",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"removeEventSubscription\" call"
+  },
+  {
+    "method": "refreshEventSubscription",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"refreshEventSubscription\" call"
+  },
+  {
+    "method": "poll",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"poll\" call"
+  },
+  {
+    "method": "getRelated",
+    "origin": "arrival",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent while an arrival is judged"
+  },
+  {
+    "method": "getRelated",
+    "origin": "command",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"getRelated\" call"
+  },
+  {
+    "method": "describe",
+    "origin": "arrival",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent while an arrival is judged"
+  },
+  {
+    "method": "describe",
+    "origin": "command",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"describe\" call"
+  },
+  {
+    "method": "invokePlugin",
+    "origin": "arrival",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent while an arrival is judged"
+  },
+  {
+    "method": "invokePlugin",
+    "origin": "command",
+    "credential": "with-id",
+    "lent": "read",
+    "why": "module state is read only in a \"invokePlugin\" call"
+  },
+  {
+    "method": "checkInbound",
+    "origin": "arrival",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"checkInbound\" call"
+  },
+  {
+    "method": "checkInbound",
+    "origin": "command",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"checkInbound\" call"
+  },
+  {
+    "method": "getRelated",
+    "origin": "run",
+    "credential": "none",
+    "lent": "nothing",
+    "why": "this call carries no credential, so it has no module state"
+  },
+  {
+    "method": "fooBar",
+    "origin": "run",
+    "credential": "with-id",
+    "lent": "nothing",
+    "why": "module state is not lent to a \"fooBar\" call"
+  }
+]

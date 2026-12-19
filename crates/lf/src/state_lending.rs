@@ -209,7 +209,7 @@ fn lending_from(lending_for: LendingFor<'_>, installed: Option<Installed>) -> Le
 mod tests {
     use std::sync::Arc;
 
-    use module_component::{Lending, StateAccess, StateAt, StatePage, StateStore, Swap};
+    use module_component::{Lending, StateAccess, StateAt, StateError, StatePage, StateStore, Swap};
 
     use super::{CarriedCredential, Installed, LendingFor, Method, StateUse, lending, lending_from, state_use};
     use crate::credential_calls::{CallOrigin, StateOf};
@@ -217,19 +217,19 @@ mod tests {
     struct NoStore;
 
     impl StateStore for NoStore {
-        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, StateError> {
             Ok(None)
         }
-        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), String> {
+        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), StateError> {
             Ok(())
         }
-        fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+        fn delete(&self, _: &StateAt, _: &str) -> Result<(), StateError> {
             Ok(())
         }
-        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, StateError> {
             Ok(StatePage { entries: Vec::new(), next: None })
         }
-        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, StateError> {
             Ok(false)
         }
     }
@@ -410,6 +410,40 @@ mod tests {
             let lent = lent_from(method, Some(with_id), origin);
             assert_eq!(refusal(&lent), "module state is not lent while an arrival is judged", "{method}");
             assert_eq!(lent.run, None, "{method}");
+        }
+    }
+
+    /// The cases the Node module kit reads too: what the two hosts say alike is
+    /// said by one file, so neither can drift from it unseen.
+    #[test]
+    fn the_kits_lending_cases_lend_the_same_here() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../packages/module-kit/__test__/fixtures/state_lending_cases.json")).expect("the case file is JSON");
+        let cases = cases.as_array().expect("the case file is a list");
+        assert!(cases.len() > 30);
+        for case in cases {
+            let text = |field: &str| case[field].as_str().unwrap_or_else(|| panic!("{case} names no {field}"));
+            let method = text("method");
+            let origin = match text("origin") {
+                "run" => CallOrigin::Run("run-1"),
+                "arrival" => CallOrigin::Arrival,
+                "command" => CallOrigin::Command,
+                other => panic!("origin {other}"),
+            };
+            let credential = match text("credential") {
+                "with-id" => Some(CarriedCredential { name: "k1", state_id: Some("s1") }),
+                "none" => None,
+                other => panic!("credential {other}"),
+            };
+            let lent = lent_from(method, credential, origin);
+            match text("lent") {
+                "readWrite" => assert!(matches!(lent.state, StateAccess::ReadWrite(_)), "{case}"),
+                "read" => {
+                    let StateAccess::Read { writes_refused, .. } = &lent.state else { panic!("{case}: not lent read only") };
+                    assert_eq!(writes_refused, text("why"), "{case}");
+                }
+                "nothing" => assert_eq!(refusal(&lent), text("why"), "{case}"),
+                other => panic!("lent {other}"),
+            }
         }
     }
 }
