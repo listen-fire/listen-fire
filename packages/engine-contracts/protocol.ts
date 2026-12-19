@@ -39,7 +39,7 @@ export const MANIFEST_PROTOCOL_VERSION = 2;
 
 /** The highest minor of version 2 this release speaks: a host reads 2.0 to
  *  2.`PROTOCOL_MINOR` (docs/contracts/adapter-protocol.md "Minors of version 2"). */
-export const PROTOCOL_MINOR = 13;
+export const PROTOCOL_MINOR = 14;
 
 /** The method that names a minor's feature, by name or by its ending
  *  (`<slot>.watch`). Data, so the Rust twin (module-wire
@@ -54,7 +54,8 @@ export type ProtocolMinorUse = { method: string } | { methodEndingWith: string }
  *  forget. A minor that names no method has no row: 2.0, 2.3
  *  (labelled poll events), 2.7 (`pollAgainAt`), 2.8 (`hostRelease` on a
  *  slot request), 2.9 (`proven` on an actor identity, gone from 2.10) and
- *  2.11 (two kinds of failed write), 2.12 (`requests`, `more`, `ceiling`) and 2.13 (`exact` on a candidate), each a host behaviour. */
+ *  2.11 (two kinds of failed write), 2.12 (`requests`, `more`, `ceiling`) and 2.13 (`exact` on a candidate), each a host behaviour, and
+ *  2.14 (a `jwtBearer` credential), a manifest declaration an older host refuses as it reads the manifest. */
 export const PROTOCOL_MINORS: readonly { minor: number; feature: string; uses: ProtocolMinorUse }[] = [
   { minor: 1, feature: 'a <slot>.watch method', uses: { methodEndingWith: '.watch' } },
   { minor: 2, feature: 'work.enqueueIfAbsent', uses: { method: 'work.enqueueIfAbsent' } },
@@ -951,11 +952,50 @@ export const WireOAuth2Declaration = z.object({
   authorizeParams: z.record(z.string(), z.string()).optional(),
 });
 
+/** One part of a `jwtBearer` token address, or a claim's value: fixed text,
+ *  or a declared field's value. Data the host compares and copies. */
+const WireTextOrField = z.union([z.object({ text: z.string() }).strict(), z.object({ field: z.string().min(1) }).strict()]);
+
+/** How the host makes a `jwtBearer` credential's token (RFC 7523): it signs a
+ *  statement with the `key` field and exchanges it at the token address. The
+ *  module is never sent the key. The rules the host holds beyond this shape
+ *  (which fields a claim or the address may name, the token address's host
+ *  among the package's, the reserved headers and kept names) are listed in
+ *  docs/contracts/adapter-protocol.md. */
+export const WireJwtBearerDeclaration = z.object({
+  /** The declared secret field holding the PEM private key. */
+  key: z.string().min(1),
+  algorithm: z.literal('RS256'),
+  /** `aud`, `iat`, `exp` and `nbf` are the host's, never declared. */
+  claims: z.record(z.string(), z.union([z.object({ text: z.string() }).strict(), z.object({ field: z.string().min(1), optional: z.boolean().optional() }).strict()])),
+  /** What `aud` is set to, from the one address the statement is posted to. */
+  audience: z.enum(['tokenAddress', 'tokenOrigin', 'tokenHost', 'none']),
+  statementSeconds: z.number().int().min(1).max(3600),
+  /** The first part is fixed text holding the whole origin, `https://host/`. */
+  tokenAddress: z.array(WireTextOrField).min(1),
+  statementIn: z.enum(['assertionForm', 'bearerHeader']),
+  exchangeHeaders: z.record(z.string(), z.string()).optional(),
+  answer: z
+    .object({
+      token: z.string().min(1),
+      /** The answer's field holding seconds. */
+      expiresIn: z.string().min(1).optional(),
+      /** The answer's field holding an ISO time. */
+      expiresAt: z.string().min(1).optional(),
+      /** Other answer fields copied onto the credential and sent to the module. */
+      keep: z.array(z.string().min(1)).optional(),
+    })
+    .refine((answer) => answer.expiresIn === undefined || answer.expiresAt === undefined, 'expected expiresIn or expiresAt, not both'),
+});
+
 /**
  * A credential the module needs. `static` is entered once and never refreshed
  * by the host (an API key, a bot token). `oauth2` is connected through the
  * provider's authorize page and holds `access_token`, `refresh_token` and
- * `expires_at` (an ISO time) besides the `fields` it lists.
+ * `expires_at` (an ISO time) besides the `fields` it lists. `jwtBearer`'s
+ * token is made by the host from a key (adapter protocol 2.14): the module is
+ * sent `access_token`, `expires_at` and the kept answer fields, and every
+ * declared field but the key.
  */
 export const WireCredentialDeclaration = z.discriminatedUnion('kind', [
   z.object({ name: declaredName('a credential name'), kind: z.literal('static'), fields: z.array(WireCredentialField) }),
@@ -964,6 +1004,12 @@ export const WireCredentialDeclaration = z.discriminatedUnion('kind', [
     kind: z.literal('oauth2'),
     fields: z.array(WireCredentialField),
     oauth2: WireOAuth2Declaration,
+  }),
+  z.object({
+    name: declaredName('a credential name'),
+    kind: z.literal('jwtBearer'),
+    fields: z.array(WireCredentialField),
+    jwtBearer: WireJwtBearerDeclaration,
   }),
 ]);
 export type WireCredentialDeclarationShape = z.infer<typeof WireCredentialDeclaration>;

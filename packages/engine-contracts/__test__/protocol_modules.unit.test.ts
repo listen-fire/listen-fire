@@ -210,6 +210,44 @@ describe('a module manifest', () => {
   });
 });
 
+describe('a jwtBearer credential', () => {
+  const GOOGLE = {
+    name: 'google_service_account',
+    kind: 'jwtBearer',
+    fields: [{ name: 'client_email', secret: false }, { name: 'private_key' }, { name: 'subject', secret: false, optional: true }],
+    jwtBearer: {
+      key: 'private_key',
+      algorithm: 'RS256',
+      claims: { iss: { field: 'client_email' }, scope: { text: 'https://www.googleapis.com/auth/cloud-platform' }, sub: { field: 'subject', optional: true } },
+      audience: 'tokenAddress',
+      statementSeconds: 300,
+      tokenAddress: [{ text: 'https://oauth2.googleapis.com/token' }],
+      statementIn: 'assertionForm',
+      answer: { token: 'access_token', expiresIn: 'expires_in' },
+    },
+  };
+  const manifest = (jwtBearer: Record<string, unknown>) => ({ ...OLD_MANIFEST, credentials: [{ ...GOOGLE, jwtBearer: { ...GOOGLE.jwtBearer, ...jwtBearer } }] });
+  const refusal = (jwtBearer: Record<string, unknown>) => {
+    const result = WireManifestResult.safeParse(manifest(jwtBearer));
+    if (result.success) throw new Error('expected the manifest to be refused');
+    return result.error.issues.map((issue) => issue.path.join('.'));
+  };
+
+  it('round-trips the declaration, held to its schema', () => {
+    const read = WireManifestResult.parse(manifest({ exchangeHeaders: { accept: 'application/json' } }));
+    expect(read.credentials?.[0]).toEqual({ ...GOOGLE, jwtBearer: { ...GOOGLE.jwtBearer, exchangeHeaders: { accept: 'application/json' } } });
+    expect(refusal({ algorithm: 'HS256' })).toEqual(['credentials.0.jwtBearer.algorithm']);
+    expect(refusal({ audience: 'anyone' })).toEqual(['credentials.0.jwtBearer.audience']);
+    expect(refusal({ statementIn: 'query' })).toEqual(['credentials.0.jwtBearer.statementIn']);
+    for (const seconds of [0, 3601, 1.5]) expect(refusal({ statementSeconds: seconds })).toEqual(['credentials.0.jwtBearer.statementSeconds']);
+    expect(refusal({ tokenAddress: [] })).toEqual(['credentials.0.jwtBearer.tokenAddress']);
+    expect(refusal({ tokenAddress: [{ text: 'https://a.test/', field: 'subject' }] })).toEqual(['credentials.0.jwtBearer.tokenAddress.0']);
+    expect(refusal({ claims: { iss: { text: 'x', optional: true } } })).toEqual(['credentials.0.jwtBearer.claims.iss']);
+    expect(refusal({ answer: { token: 'access_token', expiresIn: 'a', expiresAt: 'b' } })).toEqual(['credentials.0.jwtBearer.answer']);
+    expect(WireManifestResult.safeParse({ ...OLD_MANIFEST, credentials: [{ ...GOOGLE, jwtBearer: undefined }] }).success).toBe(false);
+  });
+});
+
 describe('the credential on the envelope', () => {
   const credential = { name: 'attio', fields: { access_token: 'at-1', refresh_token: 'rt-1', expires_at: '2026-10-17T12:00:00.000Z' } };
   const update = { name: 'attio', fields: { access_token: 'at-2', refresh_token: 'rt-2' } };

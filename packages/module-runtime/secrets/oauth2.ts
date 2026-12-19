@@ -109,15 +109,23 @@ export function declaredRefresher(
         ...(declaration.oauth2.clientAuth !== undefined ? { clientAuth: declaration.oauth2.clientAuth } : {}),
         ...options,
       });
+    case 'jwtBearer':
+      // The Node host does not make a token from a key yet; refused by name rather than sent as fields.
+      throw new Error(`credential "${declaration.name}" is a jwtBearer credential, whose token this host does not make`);
   }
 }
 
 /** The fields of a stored credential a module that declares it is sent: the
  *  ones it names, and the token fields of an `oauth2` one. Nothing else the
- *  store keeps beside them (the host's client secret, a token URL) leaves. */
+ *  store keeps beside them (the host's client secret, a token URL) leaves,
+ *  nor a `jwtBearer` one's key. */
 export function declaredFields(declaration: WireCredentialDeclarationShape, fields: SecretFields): Record<string, string> {
   const names = new Set(declaration.fields.map((field) => field.name));
   if (declaration.kind === 'oauth2') for (const name of OAUTH2_TOKEN_FIELDS) names.add(name);
+  if (declaration.kind === 'jwtBearer') {
+    names.delete(declaration.jwtBearer.key);
+    for (const name of ['access_token', 'expires_at', ...(declaration.jwtBearer.answer.keep ?? [])]) names.add(name);
+  }
   const sent: Record<string, string> = {};
   for (const name of names) {
     const value = fields[name];

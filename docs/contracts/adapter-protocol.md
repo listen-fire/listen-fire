@@ -1,7 +1,7 @@
 # The adapter protocol
 
 Version: 2
-Minor: 13
+Minor: 14
 
 A remote adapter connects a system you run to Listen-Fire. It is an HTTP
 server you host, in any language. Listen-Fire calls it to learn your data
@@ -131,7 +131,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
   - A method you offer never raises it, whatever minor introduced the method: a host calls only the methods it speaks, so an older host leaves a newer one alone and your module works there as before.
   - So rebuilding a module with a newer kit, or offering a newer method, never makes an older host refuse it.
   - An absent `protocolMinor` is unstated, read as 2.0. Every module published up to 0.12.5 states none.
-- **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.13. They refuse a manifest that states another major (newer or older), or a minor above 12. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
+- **What a host refuses, by name.** `listen-fire` and the engine speak 2.0 to 2.14. They refuse a manifest that states another major (newer or older), or a minor above 14. `listen-fire` reads a core module's manifest before any other method it asks of it: as `listen-fire drain` opens, for the modules it starts then, and at the first call otherwise. The text names the module, its package and version when the host finds them, what it speaks and what the host speaks, and what to upgrade. Installing probes your server the same way: Listen-Fire calls `manifest` with the secret and refuses it outside that range.
 - **The floor stays 2.0 within the major.** A host reads every minor from 2.0 up, so a module that predates a feature still loads. A method a host needs a module to have is checked by name where it is needed, never by the stated minor, and the refusal names the minor that introduced it: `listen-fire serve` refuses a movements module that does not answer `movements.watch` (adapter protocol 2.1), and arming a polled listen fails on a store module that does not answer `work.enqueueIfAbsent` (adapter protocol 2.2).
 - **An addition that names nothing in the manifest keeps the minor.** A new optional field or declaration is learned from the manifest, never from the version: a method is called only when it is listed in `methods`, and a declaration (`credentials`, `inbound`, `poll`, `periodic`) is acted on only when it is present. An older server sends neither and is unchanged; an older host ignores both.
 - An install typed by hand before its secret is supplied stores the version its manifest file claims; the probe runs when the secret is linked. An install made by address has no such gap, since it is read with the secret.
@@ -155,6 +155,7 @@ The protocol's version is 2.N: a major, 2, and a minor, N, counted within it.
 | 2.11 | a host behaviour, additive: `listen-fire` records whether a failed write was applied, from the error codes `write_not_applied` and `write_may_have_applied` ([Errors](#errors)), and `listen-fire runs rerun` refuses a run whose write may have been applied. The Node engine reads either code as a failed write and records no kind. A module states no minor for it: an older host reads either code as a plain failure | listen-fire 0.16.6 |
 | 2.12 | a host behaviour, additive: an answer may carry `requests`, how many web requests the call sent ([Spend](#kinds-settings-spend-and-the-hosts-models)); the last page of `iterateRelatedPage` may carry `more: true`, and an edge may declare a `ceiling` ([Paging](#paging), [describe](#describe)); and the host refuses an answer above its answer cap, 16 MiB by default ([Limits and timeouts](#limits-and-timeouts)). A module states no minor for it: an older host ignores `requests`, `more` and `ceiling`, and has no cap | listen-fire 0.18.0 |
 | 2.13 | a host behaviour, additive: a `resolveEntity` candidate may carry `exact`, a boolean saying the module's own rule did or did not find this record, and a candidate marked exact is taken without the judge ([resolveEntity](#resolveentity)). A module states no minor for it: an older host ignores `exact` and asks the judge as before | listen-fire 0.18.0 |
+| 2.14 | a manifest declaration, additive: a credential may be declared `jwtBearer`, whose token listen-fire makes from a key ([Credentials](#credentials)). An older host refuses the manifest as it reads it | listen-fire 0.18.0 |
 
 A module offering one of these methods states no minor for it. Until 0.12.9 the kits stamped a module with the minor of the methods it offered; from 0.12.10 they stamp only what its author declares.
 
@@ -1405,12 +1406,18 @@ two fields of one credential:
 
 - `name` is ASCII lower case. It names the credential in `lf.yaml`, a connect
   link and the request.
-- `kind` is `static` or `oauth2`:
+- `kind` is `static`, `oauth2` or `jwtBearer`:
   - `static` is entered once and never refreshed by the host (an API key, a
     bot token). It holds exactly its `fields`.
   - `oauth2` is connected through the provider's authorize page. It holds
     `access_token`, `refresh_token` and `expires_at` (an ISO time) besides its
     `fields`, and needs the `oauth2` block.
+  - `jwtBearer` (adapter protocol 2.14) is a private key listen-fire signs
+    with. The host signs a short statement with the field the `jwtBearer`
+    block's `key` names and exchanges it at the block's token address for a
+    token (RFC 7523). It holds `access_token`, `expires_at` and the answer
+    fields the block keeps besides its `fields`. The module is sent every
+    field but the key.
 - Each field is `{ name, label?, secret?, optional? }`. A field is secret
   unless it says `"secret": false`: the host keeps secret fields out of logs,
   traces and error text.
@@ -1418,6 +1425,39 @@ two fields of one credential:
   (`basic`, the default, sends the client id and secret as an HTTP Basic
   header on the token call; `body` sends them in the form), `pkce`, and
   `authorizeParams` (extra query parameters for the authorize page).
+- `jwtBearer`: `key`, `algorithm` (`RS256`), `claims` (each `{ "text": … }`
+  or `{ "field": …, "optional"?: true }`), `audience` (`tokenAddress`,
+  `tokenOrigin`, `tokenHost` or `none`), `statementSeconds` (1 to 3600),
+  `tokenAddress` (a list of parts, each `{ "text": … }` or `{ "field": … }`),
+  `statementIn` (`assertionForm` or `bearerHeader`), `exchangeHeaders`, and
+  `answer` (`token`, `expiresIn` or `expiresAt`, `keep`). The host refuses a
+  declaration as it reads the manifest, as `CREDENTIAL_DECLARATION_REFUSED`,
+  naming the member and never a value, when:
+  - it declares `aud`, `iat`, `exp` or `nbf`, which listen-fire sets;
+  - a claim or the token address names a field that is not declared with
+    `"secret": false`, or names the key, or a field listen-fire keeps;
+  - the token address's first part is not fixed text that starts with the
+    whole origin and `/` (`https://oauth2.googleapis.com/token`), or is not
+    https;
+  - a WebAssembly module's package does not list the token address's host
+    in `lf.reaches`, or declares `lf.reachesAnyHost`;
+  - the module answers `refreshCredential`;
+  - a kept answer field is a declared field, a name used elsewhere in the
+    block or a field listen-fire keeps, or there are more of them than
+    `LF_TOKEN_MOST_KEPT_FIELDS` (default 4);
+  - an exchange header is one listen-fire sets or one that carries a
+    credential (`authorization`, `host`, `content-length`, `cookie`,
+    `proxy-authorization`, `x-serverless-authorization`,
+    `transfer-encoding`, `te`, `connection`, `user-agent`), or is not HTTP
+    token characters with a visible ASCII value.
+- The install's `oauth_token_url` replaces a `jwtBearer` credential's whole
+  token address, when every part of the declared one is fixed text. It may
+  name any host, and plain http to this machine.
+- No module may declare a field whose name starts with `lf_`, in any case:
+  listen-fire keeps those for itself.
+- A module's update to a `jwtBearer` credential's key, to a field a claim or
+  the token address names, or to a token or kept field is refused, however
+  the module is reached: `CREDENTIAL_UPDATE_REFUSED`.
 
 Your server's secret belongs to the install; a declared credential belongs to
 the CONNECTION. One install serves many users: a movement connects once per
@@ -2702,6 +2742,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
+- **A credential listen-fire makes a token for from a key** (adapter protocol 2.14; listen-fire 0.18.0; additive). A credential may be declared `jwtBearer`: the module's manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads. The module is never sent the key. Why: a vendor that signs in with a private key (a Google service account, a GitHub App, Salesforce) needed the key inside the module. The host refuses a declaration it cannot hold to its rules as `CREDENTIAL_DECLARATION_REFUSED`, and a module's update to a field the signing reads as `CREDENTIAL_UPDATE_REFUSED`. No module may declare a field whose name starts with `lf_`.
 - **A `resolveEntity` candidate may say it is exact** (adapter protocol 2.13; listen-fire 0.18.0; additive). A candidate may carry `exact`: `true` says the module's own rule found this record and it is taken without the judge, `false` says it is never taken without the judge, and none leaves the comparison of the written fields as before. Two exact candidates go to the judge; one beside near ones is taken. A value that is not a boolean fails the write by name. Why: a module whose rule is richer than "equal, case ignored" (a company found by a host with `www.` removed) could not say so, and a certain match went to the judge. A host behaviour: a module states no minor for it, because an older host ignores the member.
 - **Requests, `more`, `ceiling` and an answer cap** (adapter protocol 2.12; listen-fire 0.18.0; additive). An answer may carry `requests` ([Spend](#kinds-settings-spend-and-the-hosts-models)), the last page of `iterateRelatedPage` may carry `more: true` ([Paging](#paging)), and an edge may declare a `ceiling` ([describe](#describe)). The host refuses an answer above `maxAnswerBytes`, 16 MiB by default. Why: a run's limit counted calls to modules, and a program that reads three fields of each record failed at 334 records; it now counts the requests a module sends, a walk a module cut at its own ceiling no longer ends short in silence, and one answer cannot be read without a bound. A host behaviour: a module states no minor for it, because an older host ignores the three members.
 - **A manifest's setting may declare `address`** (within version 2, no bump; additive; listen-fire 0.18). `{ "defaultPort": 5432 }` marks a setting whose value is a URL that a module that fills a role may connect to ([the lent connection](lent-connection.md)). A setting named `lf_tls_roots` is refused. A host that does not lend connections ignores it.
