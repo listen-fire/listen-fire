@@ -1861,6 +1861,41 @@ mod tests {
         });
     }
 
+    /// A gate that refuses every request.
+    struct Refuses;
+
+    impl super::RequestGate for Refuses {
+        fn key(&self) -> &str {
+            "k"
+        }
+        fn admit(&self, _: std::time::Instant) -> std::pin::Pin<Box<dyn Future<Output = Result<Box<dyn super::Admitted>, super::NotAdmitted>> + Send>> {
+            Box::pin(async { Err(super::NotAdmitted::PastCeiling("the next place opens too late".to_owned())) })
+        }
+    }
+
+    /// The host itself, not only the kit's mapping of it, answers a request its gate refuses with the WASI
+    /// error `ConnectionLimitReached`, the reason in the module's log, and nothing is sent.
+    #[test]
+    fn a_request_its_gate_refuses_fails_as_a_connection_limit_reached_with_the_reason_in_the_modules_log() {
+        use http_body_util::BodyExt;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let gate: Arc<dyn super::RequestGate> = Arc::new(Refuses);
+            let live = Live::default();
+            let ending = watch::channel(Ending::Open).0;
+            live.lock().unwrap().insert(1, LiveCall::new(Counted::default(), ending.clone(), RequestLimits::Counted(gate), RequestBounds::default()));
+            let Gating::Counted(placing) = gating_of(&live, Some(1), std::time::Duration::from_secs(600), RequestBounds::default()) else { panic!("not counted") };
+            let body: super::WasiBody = http_body_util::Empty::new().map_err(|never: std::convert::Infallible| match never {}).boxed_unsync();
+            let sending = super::Sending { request: http::Request::get("http://127.0.0.1:1/x").body(body).unwrap(), options: None, processed: Box::new(async { Ok(()) }) };
+            let ends = super::Ends { endings: vec![ending.subscribe()], past_deadline: None, placed_under: None };
+            let logs = Arc::new(std::sync::Mutex::new(Logs::default()));
+            let refused = super::sent_when_placed(sending, Some(placing), ends, logs.clone()).await.err().expect("a refused request is not sent");
+            assert!(matches!(refused, wasmtime_wasi_http::Error::ConnectionLimitReached), "{refused}");
+            let said = logs.lock().unwrap().take();
+            assert!(said.iter().any(|line| line.message.contains("the next place opens too late")), "the log held {} lines", said.len());
+        });
+    }
+
     fn live_ids(ids: &[u64]) -> Live {
         let live = Live::default();
         for id in ids {
