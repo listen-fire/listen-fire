@@ -460,7 +460,7 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
         no_white_space_at_the_edges("module", module)?;
     }
     if manifest.name.contains('|') {
-        return Err(format!("name: \"{}\" holds \"|\", which separates the parts of the keys a module's limits are counted under", crate::installed::shown(&manifest.name)));
+        return Err(format!("name: \"{}\" holds \"|\", which may not be in a name, because the name begins every rate limit key and the bar separates the parts of a key: rename the external", crate::installed::shown(&manifest.name)));
     }
     if manifest.name.contains('=') {
         return Err(format!("name: \"{}\" holds \"=\", which only a module that fills a role is written with", crate::installed::shown(&manifest.name)));
@@ -1905,8 +1905,8 @@ pub(crate) mod tests {
         // Were a name with a bar taken, these two would share a bucket.
         assert_eq!(key("acme|credential|alice", "x"), key("acme", "alice|credential|x"));
         let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
-        assert_eq!(refusal("name: \"acme|credential|alice\"\ncomponent: \"@lf/acme\"\n"), "name: \"acme|credential|alice\" holds \"|\", which separates the parts of the keys a module's limits are counted under");
-        assert_eq!(refusal("name: \"acme|x\"\nmodule: ./acme.ts\n"), "name: \"acme|x\" holds \"|\", which separates the parts of the keys a module's limits are counted under");
+        assert_eq!(refusal("name: \"acme|credential|alice\"\ncomponent: \"@lf/acme\"\n"), "name: \"acme|credential|alice\" holds \"|\", which may not be in a name, because the name begins every rate limit key and the bar separates the parts of a key: rename the external");
+        assert_eq!(refusal("name: \"acme|x\"\nmodule: ./acme.ts\n"), "name: \"acme|x\" holds \"|\", which may not be in a name, because the name begins every rate limit key and the bar separates the parts of a key: rename the external");
         // An installed module's external name is made of letters, digits and underscores only.
         assert_eq!(crate::connect::external_name_of("@acme/crm|credential|alice"), "crm_credential_alice");
     }
