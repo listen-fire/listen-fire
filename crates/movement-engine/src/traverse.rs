@@ -611,23 +611,36 @@ fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
     if crate::edge_count::declared(from.read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_some() {
         return None;
     }
-    let Some(key) = cardinality.order_by.as_deref() else { return Some(limit as usize) };
-    let field = order_limit::order_key_property(Some(key))?;
-    let (schema, capability, target) = declared_edge(from, step)?;
-    let natural = capability?.natural_order.as_ref()?;
-    let direction = match cardinality.order_direction {
-        Some(OrderDirection::Desc) => Direction::Desc,
-        Some(OrderDirection::Asc) | None => Direction::Asc,
-    };
-    let ordered_alike = matches!(schema.positions.get(target)?.properties.get(field)?, FieldType::Scalar(Scalar::Number));
-    (natural.field == field && natural.direction == direction && ordered_alike).then_some(limit as usize)
+    pages_in_walk_order(from, step).then_some(limit as usize)
 }
 
-/// Whether the hop's own LIMIT is stated and `kept` records reach it: only
-/// then is a walk the module cut at its ceiling the walk the program asked
-/// for (`first` and `only` state no limit, as neither bounds the walk).
-fn limit_met(step: &EdgeStep, kept: usize) -> bool {
-    step.cardinality.as_ref().and_then(|c| c.limit).is_some_and(|limit| kept as f64 >= limit.0)
+/// Whether the module pages the records in the walk's own order, so that
+/// its first records are the walk's first: the walk states no ORDER BY, or
+/// one the module applies itself (`early_stop` names when).
+fn pages_in_walk_order(from: &Landed, step: &EdgeStep) -> bool {
+    let Some(cardinality) = step.cardinality.as_ref() else { return true };
+    let Some(key) = cardinality.order_by.as_deref() else { return true };
+    let module_orders = || {
+        let field = order_limit::order_key_property(Some(key))?;
+        let (schema, capability, target) = declared_edge(from, step)?;
+        let natural = capability?.natural_order.as_ref()?;
+        let direction = match cardinality.order_direction {
+            Some(OrderDirection::Desc) => Direction::Desc,
+            Some(OrderDirection::Asc) | None => Direction::Asc,
+        };
+        let ordered_alike = matches!(schema.positions.get(target)?.properties.get(field)?, FieldType::Scalar(Scalar::Number));
+        Some(natural.field == field && natural.direction == direction && ordered_alike)
+    };
+    module_orders().unwrap_or(false)
+}
+
+/// Whether a walk the module cut at its own ceiling is still the walk the
+/// program asked for: it states a LIMIT that `kept` records reach (`first`
+/// and `only` state no limit, as neither bounds the walk), and the module
+/// paged in the walk's order, so the records before the cut hold the first.
+fn cut_answers(from: &Landed, step: &EdgeStep, kept: usize) -> bool {
+    let limit_met = step.cardinality.as_ref().and_then(|c| c.limit).is_some_and(|limit| kept as f64 >= limit.0);
+    limit_met && pages_in_walk_order(from, step)
 }
 
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
@@ -1274,11 +1287,16 @@ impl Run<'_> {
                 }
                 cursor = Some(next);
             }
-            if cut && !limit_met(step, kept.len()) {
+            if cut && !cut_answers(from, step, kept.len()) {
+                let unsorted = if pages_in_walk_order(from, step) {
+                    ""
+                } else {
+                    " The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling."
+                };
                 return Err(Failure::engine(
                     "MOVENG_WALK_CUT",
                     format!(
-                        "The walk over '{}' stopped at \"{}\"'s own ceiling, and there were more records than it answered. Add a LIMIT to take only the first records, narrow the WHERE, or raise the module's ceiling setting (its README names it).",
+                        "The walk over '{}' stopped at \"{}\"'s own ceiling, and there were more records than it answered. Add a LIMIT to take only the first records, narrow the WHERE, or raise the module's ceiling setting (its README names it).{unsorted}",
                         step.edge_type_id, read.adapter_type
                     ),
                 ));
@@ -2355,6 +2373,35 @@ mod paging_parity {
         assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
         let done = walk_cut("src-[c:Ceiling LIMIT 3]->");
         assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1", "i2"]]), "{done}");
+    }
+
+    /// The module cut the list before the engine sorted it: the top two
+    /// of its three records are not the walk's top two.
+    #[test]
+    fn a_cut_walk_the_engine_sorts_fails_though_its_limit_is_met() {
+        let done = walk_cut("src-[c:Ceiling ORDER BY c.Other LIMIT 2]->");
+        let error = &done["failed"]["error"];
+        assert_eq!(error["code"], json!("MOVENG_WALK_CUT"), "{done}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.ends_with("The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling."), "{message}");
+    }
+
+    /// The module pages in the walk's order (its natural order), so its
+    /// first records are the walk's first.
+    #[test]
+    fn a_cut_walk_the_module_sorts_passes_with_its_limit_met() {
+        let done = walk_cut("src-[c:Ceiling ORDER BY c.N LIMIT 2]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
+    }
+
+    /// The engine's own WHERE left fewer than the LIMIT of the records
+    /// before the cut.
+    #[test]
+    fn a_cut_walk_whose_engine_where_leaves_fewer_than_its_limit_fails() {
+        let done = walk_cut("src-[c:Ceiling WHERE c.N > 1 LIMIT 2]->");
+        assert_eq!(done["failed"]["error"]["code"], json!("MOVENG_WALK_CUT"), "{done}");
+        let done = walk_cut("src-[c:Ceiling WHERE c.N >= 1 LIMIT 2]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i1", "i2"]]), "{done}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // A page that says `more` is a walk the module cut at its own ceiling: with no
-// LIMIT, or a LIMIT the walk did not reach, the run fails naming the walk. The
-// fake module (ceiling_module) answers three records and `more`.
+// LIMIT, a LIMIT the walk did not reach, or an ORDER BY the engine applies,
+// the run fails naming the walk. The fake module (ceiling_module) answers
+// three records and `more`.
 
 import './no_module_process';
 import { test } from 'node:test';
@@ -46,9 +47,19 @@ test('a walk the module cut, with no LIMIT, fails with MOVENG_WALK_CUT naming th
 });
 
 test('a LIMIT the walk reached before the cut passes', () => {
-  const { code, out } = run(' ORDER BY d.Id LIMIT 2');
+  const { code, out } = run(' LIMIT 2');
   assert.equal(code, 1, out);
   assert.ok(out.includes('read the deals'), out);
+});
+
+// ceiling_module declares no natural order: the engine sorts by `d.Id`, so
+// the top two of the three records before the cut need not be the walk's.
+test('a LIMIT reached before the cut fails when the engine, not the module, sorts the walk', () => {
+  const { code, out } = run(' ORDER BY d.Id LIMIT 2');
+  assert.equal(code, 1, out);
+  assert.ok(out.includes('MOVENG_WALK_CUT'), out);
+  assert.ok(out.includes("The module cut the list before the engine could sort it by the walk's ORDER BY"), out);
+  assert.ok(!out.includes('read the deals'), out);
 });
 
 test('a LIMIT the walk did not reach fails with MOVENG_WALK_CUT', () => {
