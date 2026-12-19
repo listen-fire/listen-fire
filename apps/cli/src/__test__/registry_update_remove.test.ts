@@ -204,6 +204,29 @@ test('update stops at a version that reaches a new host', async () => {
   assert.equal(lockedVersion(at.dir), '0.14.4');
 });
 
+test('an update to a version that reaches any host is refused', async () => {
+  const fake = await registry();
+  const at = await added(fake, '0.14.3');
+  const why = 'Airtable answers an attachment with a link on a host its documentation does not name.';
+  list.follow('@lf/airtable', fake, ['api.airtable.com'], { reachesAnyHost: why });
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { reachesAnyHost: why }));
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      '@lf/airtable 0.14.4 may send requests to any host; 0.14.3 could not. It was not updated. To take it, run listen-fire add @lf/airtable@0.14.4, which shows what it may reach and asks. (UPDATE_NEW_HOSTS)',
+    ),
+    run.out,
+  );
+  assert.equal(lockText(at.dir), before);
+  assert.deepEqual(fileRequests(fake).filter((path) => path.includes('0.14.4')), []);
+  const taken = await runAdvice(at, run.out);
+  assert.ok(taken.out.includes(`It may send requests to any host. The module says why: ${why}\nIt names: api.airtable.com`), taken.out);
+  assert.equal(lockedVersion(at.dir), '0.14.4');
+  assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.reachesAnyHost, why);
+});
+
 test('update of a module added by its address advises adding that address at the new version', async () => {
   const fake = await registry();
   // A name the list does not hold, so only its address can add it.

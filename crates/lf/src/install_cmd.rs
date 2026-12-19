@@ -67,6 +67,18 @@ struct HostCheck<'a> {
 /// A listed module may send requests only to the hosts its entry in the modules list allows, with or without `--yes`.
 fn host_check(manifest: &ModuleManifest, check: HostCheck<'_>) -> Result<(), Refusal> {
     let HostCheck { listing, purpose } = check;
+    let after = match purpose {
+        Purpose::Adding => "Nothing was added. Add a version that fits, or ask the module's author to get the entry changed.".to_string(),
+        Purpose::Updating { .. } => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
+    };
+    // The entry allows any host only with the manifest's own sentence: the entry's field alone allows nothing.
+    let any_host = reaches_any_host_of(&manifest.runs);
+    if any_host.is_some() && any_host != listing.reaches_any_host.as_deref() {
+        return Err(Refusal {
+            code: "MODULE_HOST_NOT_LISTED",
+            message: format!("{} {} may send requests to any host, and its entry in the modules list does not allow that. {after}", manifest.written(), manifest.version),
+        });
+    }
     let outside = unlisted(reaches_of(&manifest.runs), listing);
     if outside.is_empty() {
         return Ok(());
@@ -75,10 +87,6 @@ fn host_check(manifest: &ModuleManifest, check: HostCheck<'_>) -> Result<(), Ref
     let allowed = match listing.hosts.is_empty() {
         true => "The entry allows no host.".to_string(),
         false => format!("The entry allows: {}.", hosts(listing.hosts.iter().map(String::as_str).collect())),
-    };
-    let after = match purpose {
-        Purpose::Adding => "Nothing was added. Add a version that fits, or ask the module's author to get the entry changed.".to_string(),
-        Purpose::Updating { .. } => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
     };
     Err(Refusal {
         code: "MODULE_HOST_NOT_LISTED",
@@ -474,14 +482,23 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         host_check(&entry.manifest, HostCheck { listing, purpose })?;
     }
     let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    // `add` of a name goes through the list, so a module added by its address is taken again by its address.
+    let asked = match locked.listed {
+        true => name.to_string(),
+        false => at.to_string(),
+    };
+    if reaches_any_host_of(&entry.manifest.runs).is_some() && reaches_any_host_of(&held_manifest.runs).is_none() {
+        return Err(Refusal {
+            code: "UPDATE_NEW_HOSTS",
+            message: format!(
+                "{name} {version} may send requests to any host; {} could not. It was not updated. To take it, run listen-fire add {asked}@{version}, which shows what it may reach and asks.",
+                locked.version
+            ),
+        });
+    }
     let known = reaches_of(&held_manifest.runs);
     let new_hosts: Vec<&str> = reaches_of(&entry.manifest.runs).iter().map(String::as_str).filter(|host| !known.iter().any(|k| k == host)).collect();
     if !new_hosts.is_empty() {
-        // `add` of a name goes through the list, so a module added by its address is taken again by its address.
-        let asked = match locked.listed {
-            true => name.to_string(),
-            false => at.to_string(),
-        };
         return Err(Refusal {
             code: "UPDATE_NEW_HOSTS",
             message: format!(
@@ -582,11 +599,18 @@ fn reaches_of(runs: &Runs) -> &[String] {
     }
 }
 
+/// The module's sentence of why it cannot name its hosts, when its manifest says so.
+fn reaches_any_host_of(runs: &Runs) -> Option<&str> {
+    match runs {
+        Runs::Component { reaches_any_host, .. } => reaches_any_host.as_deref(),
+        Runs::Remote { .. } | Runs::Mcp { .. } => None,
+    }
+}
+
 /// What a person reads before anything is fetched: the module, where from, how it was found, and every host it may reach.
 fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
     let manifest = &entry.manifest;
-    let reaches = reaches_of(&manifest.runs);
-    let hosts = if reaches.is_empty() { "It may send requests to no host of its own.".to_string() } else { format!("It may send requests to: {}", reaches.join(", ")) };
+    let hosts = installed::request_lines(installed::Reaching { hosts: reaches_of(&manifest.runs), any_host: reaches_any_host_of(&manifest.runs) });
     let at = found.address();
     let how = match found {
         Found::Listed(listing) => format!("{} is in the modules list, published at {at}.", listing.name),
@@ -602,9 +626,9 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
     lines.extend([
         how,
         "It runs inside listen-fire as a WebAssembly module.".to_string(),
-        hosts,
-        "It may also send requests to any address you give it when you connect it.".to_string(),
     ]);
+    lines.extend(hosts);
+    lines.push("It may also send requests to any address you give it when you connect it.".to_string());
     if connects {
         lines.push("It may open connections, only to addresses you give it in its settings.".to_string());
     }
@@ -990,6 +1014,39 @@ mod tests {
         let plain = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "version": "1.0.0", "protocol": 2, "runs": "component"})));
         assert_eq!(reach_lines(&plain, &Found::Given(address()))[0], "@lf/postgres 1.0.0, from ghcr.io/acme/crm");
         assert!(!reach_lines(&plain, &Found::Given(address())).iter().any(|text| text.contains("fills the")));
+    }
+
+    #[test]
+    fn a_listed_module_reaches_any_host_only_when_its_entry_holds_the_same_sentence() {
+        let why = "Its files are on hosts its documentation does not name.";
+        let manifest = |extra: serde_json::Value| {
+            let mut raw = serde_json::json!({"name": "@acme/crm", "version": "1.0.0", "protocol": 2, "runs": "component", "reaches": ["api.crm.example"]});
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            manifest_of(raw)
+        };
+        let listing = |reaches_any_host: Option<&str>| Listing {
+            name: "@acme/crm".into(),
+            address: address(),
+            hosts: vec!["api.crm.example".into()],
+            reaches_any_host: reaches_any_host.map(str::to_string),
+            versions: vec![],
+        };
+        let check = |manifest: &ModuleManifest, listing: &Listing| host_check(manifest, HostCheck { listing, purpose: Purpose::Adding });
+        let any = manifest(serde_json::json!({"reachesAnyHost": why}));
+        assert_eq!(check(&any, &listing(Some(why))), Ok(()));
+        for entry in [None, Some("Another sentence.")] {
+            let refused = check(&any, &listing(entry)).unwrap_err();
+            assert_eq!(
+                (refused.code, refused.message.as_str()),
+                ("MODULE_HOST_NOT_LISTED", "@acme/crm 1.0.0 may send requests to any host, and its entry in the modules list does not allow that. Nothing was added. Add a version that fits, or ask the module's author to get the entry changed."),
+                "{entry:?}"
+            );
+        }
+        assert_eq!(check(&manifest(serde_json::json!({})), &listing(Some(why))), Ok(()), "the entry's field alone allows nothing more");
+        let named_elsewhere = manifest(serde_json::json!({"reachesAnyHost": why, "reaches": ["api.crm.example", "other.example"]}));
+        assert_eq!(check(&named_elsewhere, &listing(Some(why))).unwrap_err().code, "MODULE_HOST_NOT_LISTED", "a host it names is still held to the entry's hosts");
+        let lines = reach_lines(&entry_of(any), &Found::Given(address()));
+        assert_eq!(lines[3..6], [format!("It may send requests to any host. The module says why: {why}"), "It names: api.crm.example".to_string(), "It may also send requests to any address you give it when you connect it.".to_string()]);
     }
 
     #[test]

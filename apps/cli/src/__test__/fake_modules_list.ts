@@ -25,7 +25,7 @@ export interface FakeModulesList {
   listVersion(name: string, version: string, digest: string): void;
   /** Puts the entry for `name` at `registry` (as `entryFor`), listing every version the registry holds
    *  when the entry is read, each with its entry's digest: for tests that are not about the list. */
-  follow(name: string, registry: FakeRegistry, hosts: string[]): void;
+  follow(name: string, registry: FakeRegistry, hosts: string[], options?: { reachesAnyHost?: string }): void;
   remove(name: string): void;
   /** Answers the module's file with exactly this, whatever was put. */
   answerWith(name: string, answer: FakeAnswer): void;
@@ -81,9 +81,11 @@ export async function startFakeModulesList(): Promise<FakeModulesList> {
       if (holding?.kind !== 'entry') throw new Error(`the fake modules list holds no entry for ${name} to list ${version} in`);
       holding.listed[version] = digest;
     },
-    follow(name, registry, hosts) {
+    follow(name, registry, hosts, options = {}) {
       const { role, plain } = splitWritten(name);
-      held.set(name, { kind: 'follows', entry: entryFor(registry, plain, hosts, { role }), registry, repository: repositoryOf(name) });
+      const { reachesAnyHost } = options;
+      const entry = { ...entryFor(registry, plain, hosts, { role }), ...(reachesAnyHost === undefined ? {} : { reachesAnyHost }) };
+      held.set(name, { kind: 'follows', entry, registry, repository: repositoryOf(name) });
     },
     remove(name) {
       held.delete(name);

@@ -16,6 +16,7 @@ import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_mod
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
 import { lfBinary } from './lf_bin';
+import { ON_A_TERMINAL, SKIP_WITHOUT_PYTHON } from './on_a_terminal';
 
 const REPOSITORY = 'listen-fire/modules/airtable';
 const WASM = Buffer.from('\0asm airtable component bytes');
@@ -194,25 +195,6 @@ async function until(done: () => boolean, what: string, limitMs = 20_000): Promi
   }
 }
 
-/** A small runner on Python's standard pty module: a terminal for `listen-fire`, the input
- *  given up front. `pty.spawn` itself never returns on macOS once its child has exited. */
-const ON_A_TERMINAL = `
-import os, pty, sys
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp(sys.argv[1], sys.argv[1:])
-os.write(fd, sys.stdin.buffer.read())
-while True:
-    try:
-        data = os.read(fd, 4096)
-    except OSError:
-        break
-    if not data:
-        break
-    os.write(1, data)
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
-`;
-
 /** Like `ON_A_TERMINAL`, but the input is passed on as it arrives, so a test answers when it chooses. */
 const ON_A_TERMINAL_ANSWERED_LATER = `
 import os, pty, sys, threading
@@ -260,12 +242,6 @@ function addOnATerminal(at: Setup, module: string) {
   };
 }
 
-function hasPython(): boolean {
-  return (process.env.PATH ?? '').split(':').some((dir) => dir !== '' && existsSync(join(dir, 'python3')));
-}
-
-// In CI a missing python3 must fail the test: it is the only one that answers the question as a person would.
-const SKIP_WITHOUT_PYTHON = hasPython() || process.env.CI !== undefined ? false : 'python3 is not on the path, and its pty module is what gives listen-fire a terminal here';
 
 test(
   'add prints what the module may reach before it fetches anything, and a no adds nothing',

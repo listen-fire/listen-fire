@@ -404,6 +404,27 @@ test('install refuses a lock whose manifest is not the one its registry entry ho
   assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
 });
 
+test('install in a fresh clone refuses a lock edited to reach any host', async () => {
+  const fake = await registry();
+  const digest = fake.push(REPOSITORY, '0.14.1', component());
+  const made = await added(fake);
+  const clean = checkout(made, join(made.dir, '..', 'fresh-cache'));
+  editLock(clean.dir, (lock) => {
+    const pinned = lock.modules['@lf/airtable'];
+    assert.ok(pinned !== undefined);
+    pinned.manifest = { ...(typeof pinned.manifest === 'object' ? pinned.manifest : {}), reachesAnyHost: 'Edited by hand.' };
+  });
+  const run = await install(clean);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      `lf.lock cannot be read: lf.lock's manifest for @lf/airtable is not the one ${fake.address}/${REPOSITORY} holds at ${digest}. Restore it from version control, or remove it and add the modules again. (LOCK_UNREADABLE)`,
+    ),
+    run.out,
+  );
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});
+
 for (const [why, edit, said] of [
   ['a component with no checksum', (pinned: Record<string, unknown>) => delete pinned.checksum, '@lf/airtable runs as a component but has no "checksum"'],
   ['a manifest that names another module', (pinned: Record<string, unknown>) => (pinned.manifest = { ...component().manifest, name: '@lf/other' }), 'the manifest for @lf/airtable names @lf/other'],

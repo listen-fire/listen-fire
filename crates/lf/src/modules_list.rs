@@ -79,6 +79,9 @@ pub struct Listing {
     pub name: String,
     pub address: Address,
     pub hosts: Vec<String>,
+    /// The module's sentence of why it cannot name its hosts, as the list's review saw it: `add`
+    /// allows any host only when the manifest holds the same text.
+    pub reaches_any_host: Option<String>,
     /// Oldest first.
     pub versions: Vec<ListedVersion>,
 }
@@ -163,6 +166,11 @@ impl Listing {
             Some(_) => None,
         }
         .ok_or_else(|| invalid("its \"hosts\" is not a list of text".to_string()))?;
+        let reaches_any_host = fields
+            .get("reachesAnyHost")
+            .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
+            .transpose()
+            .map_err(|_| invalid("its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts".to_string()))?;
         let listed = match fields.get("versions") {
             None => return Err(invalid("it has no \"versions\"".to_string())),
             Some(Value::Object(listed)) => listed,
@@ -180,7 +188,7 @@ impl Listing {
             })
             .collect::<Result<Vec<ListedVersion>, Refusal>>()?;
         versions.sort_by(|a, b| a.version.cmp(&b.version));
-        Ok(Listing { name: written, address, hosts, versions })
+        Ok(Listing { name: written, address, hosts, reaches_any_host, versions })
     }
 
     /// The newest listed version `range` holds, as `pick` chooses among a registry's tags.
@@ -412,6 +420,7 @@ mod tests {
                 name: "@acme/weather".into(),
                 address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
                 hosts: vec!["api.weather.example".into()],
+                reaches_any_host: None,
                 versions: vec![
                     ListedVersion { version: Version::new(1, 2, 0), checksum: digest('a') },
                     ListedVersion { version: Version::new(1, 10, 0), checksum: digest('b') },
@@ -450,6 +459,7 @@ mod tests {
             name: "@acme/weather".into(),
             address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
             hosts: vec![],
+            reaches_any_host: None,
             versions: versions.iter().map(|v| ListedVersion { version: Version::parse(v).unwrap(), checksum: digest('a') }).collect(),
         }
     }
@@ -531,7 +541,12 @@ mod tests {
             (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather"}"#.into(), "it has no \"hosts\""),
             (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": "api.weather.example"}"#.into(), "its \"hosts\" is not a list of text"),
             (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": ["api.weather.example", 7]}"#.into(), "its \"hosts\" is not a list of text"),
+            (entry(r#""reachesAnyHost": true"#), "its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts"),
+            (entry(r#""reachesAnyHost": """#), "its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts"),
+            (entry(&format!(r#""reachesAnyHost": "{}""#, "a".repeat(301))), "its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts"),
         ];
+        assert_eq!(parsed(&entry(r#""reachesAnyHost": "Its files are on hosts it cannot name.""#)).unwrap().reaches_any_host.as_deref(), Some("Its files are on hosts it cannot name."));
+        assert_eq!(parsed(&entry(r#""reachesAnyhost": "misspelled""#)).unwrap().reaches_any_host, None);
         assert!(parsed(&entry(r#""extra": 1"#)).is_ok());
         for (body, why) in cases {
             let refused = parsed(&body).unwrap_err();
@@ -546,6 +561,7 @@ mod tests {
             name: "@acme/weather".into(),
             address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            reaches_any_host: None,
             versions: vec![],
         };
         let reaches = |hosts: &[&str]| hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>();

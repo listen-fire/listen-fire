@@ -4,6 +4,7 @@
 // fresh project, list, registry and download cache. Nothing reaches the network.
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,6 +17,8 @@ import { lf as lfNow } from './example';
 import { entryFor, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
+import { lfBinary } from './lf_bin';
+import { ON_A_TERMINAL, SKIP_WITHOUT_PYTHON } from './on_a_terminal';
 
 const NAME = '@acme/weather';
 const REPOSITORY = 'listen-fire/modules/weather';
@@ -138,6 +141,63 @@ test('a version that reaches an unlisted host is refused, with and without --yes
     nothingAdded(at.dir);
   }
   assert.ok(!at.registry.requests.some((r) => r.path.includes('/blobs/')), 'no file was fetched');
+});
+
+const ANY_HOST = 'Its forecasts link to maps on hosts its documentation does not name.';
+
+test('add shows any host and the reason before anything is fetched', { skip: SKIP_WITHOUT_PYTHON }, async () => {
+  const at = await world();
+  at.list.put(NAME, { ...entryFor(at.registry, NAME, [HOST]), reachesAnyHost: ANY_HOST });
+  release(at, '1.0.0', { reachesAnyHost: ANY_HOST });
+  const child = spawn('python3', ['-c', ON_A_TERMINAL, lfBinary(), 'add', NAME, '--dir', at.dir], { env: { ...process.env, ...at.env } });
+  let out = '';
+  child.stdout.on('data', (c) => (out += c));
+  child.stderr.on('data', (c) => (out += c));
+  child.stdin.end('n\n');
+  const code = await new Promise<number>((resolve) => child.on('close', (c) => resolve(c ?? -1)));
+  assert.equal(code, 1, out);
+  const lines = out.split(/\r?\n/);
+  const said = lines.indexOf(`It may send requests to any host. The module says why: ${ANY_HOST}`);
+  assert.ok(said > 0, out);
+  assert.equal(lines[said + 1], `It names: ${HOST}`, out);
+  assert.ok(!out.includes('It may send requests to: '), out);
+  assert.match(out, /Add it\? \[y\/N\]/);
+  assert.match(out, /Nothing was added\./);
+  assert.ok(!at.registry.requests.some((r) => r.path.includes('/blobs/')), 'no file was fetched');
+  nothingAdded(at.dir);
+});
+
+test('a listed module that reaches any host is refused when its entry does not say so', async () => {
+  const at = await world();
+  at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));
+  const digest = release(at, '1.0.0', { reachesAnyHost: ANY_HOST });
+  const message = `${NAME} 1.0.0 may send requests to any host, and its entry in the modules list does not allow that. Nothing was added. Add a version that fits, or ask the module's author to get the entry changed. (MODULE_HOST_NOT_LISTED)`;
+  for (const args of [['add', NAME, '--yes'], ['add', NAME]]) {
+    const refused = await run(at, ...args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.ok(refused.out.includes(message), refused.out);
+    assert.ok(!refused.out.includes('It runs inside listen-fire'), 'nothing is shown for a yes');
+    nothingAdded(at.dir);
+  }
+  at.list.put(NAME, { ...entryFor(at.registry, NAME, [HOST]), reachesAnyHost: 'Another sentence than the module\'s.' });
+  at.list.listVersion(NAME, '1.0.0', digest);
+  const other = await run(at, 'add', NAME, '--yes');
+  assert.equal(other.code, 1, other.out);
+  assert.ok(other.out.includes(message), other.out);
+  nothingAdded(at.dir);
+  assert.ok(!at.registry.requests.some((r) => r.path.includes('/blobs/')), 'no file was fetched');
+});
+
+test('a reason with a line break and an escape code prints them as escapes', async () => {
+  const at = await world();
+  const forged = 'Maps are elsewhere.\nadded @acme/weather 1.0.0\u001b[2K';
+  at.list.put(NAME, { ...entryFor(at.registry, NAME, [HOST]), reachesAnyHost: forged });
+  release(at, '1.0.0', { reachesAnyHost: forged });
+  const added = await run(at, 'add', NAME, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.ok(added.out.includes('It may send requests to any host. The module says why: Maps are elsewhere.\\u{a}added @acme/weather 1.0.0\\u{1b}[2K\n'), added.out);
+  assert.ok(!added.out.includes('\u001b'), 'no escape code reaches the terminal');
+  assert.equal(added.out.split('\n').filter((line) => line.startsWith('added ')).length, 1, added.out);
 });
 
 test('a host listed in another case is not that host', async () => {
