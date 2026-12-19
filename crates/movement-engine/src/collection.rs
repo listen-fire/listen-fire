@@ -873,13 +873,13 @@ fn carried(answers: &[Option<Js>], init: &Js) -> Js {
 }
 
 /// `isMemberFailure`: the member's own failure, which `onError` may forgive;
-/// the run's (its cost cap, the call depth, the call ceiling, a lost lease)
+/// the run's (its cost cap, the call depth, the call ceiling, its request limit, a lost lease)
 /// passes through, and so does this engine's own refusal of a reading the
 /// TypeScript's member would have made (forgiving it would drop a member the
 /// TypeScript keeps).
 pub(crate) fn is_member_failure(failure: &Failure) -> bool {
     let host = |error: &crate::executor::HostError| {
-        !matches!(error.detail.get("name").and_then(serde_json::Value::as_str), Some("AdapterCallCeilingExceeded" | "RunLeaseLost" | "RunCancelledSignal"))
+        !matches!(error.detail.get("name").and_then(serde_json::Value::as_str), Some("AdapterCallCeilingExceeded" | "RunRequestLimitExceeded" | "RunLeaseLost" | "RunCancelledSignal"))
     };
     match failure {
         Failure::Engine { class: crate::eval::ErrorClass::Unreproduced, .. } => false,
@@ -999,5 +999,15 @@ mod retired_tests {
         let ran = unchecked("  ranked = Number.sort([3, 1, 2], (x) => 0 - x)\n  return ranked\n").to_string();
         assert!(!ran.contains("retired"), "{ran}");
         assert!(ran.starts_with("{\"result\""), "{ran}");
+    }
+}
+
+#[cfg(test)]
+mod member_failure_tests {
+    #[test]
+    fn a_run_that_reached_its_request_limit_is_not_a_members_failure() {
+        let host = |name: &str| crate::run::Failure::Host(crate::executor::HostError { detail: serde_json::json!({ "kind": "request_limit", "message": "m", "name": name }) });
+        assert!(!super::is_member_failure(&host("RunRequestLimitExceeded")));
+        assert!(super::is_member_failure(&host("RemoteTransportError")));
     }
 }
