@@ -2,13 +2,14 @@
 // keeps each file under the key the host hands it. When the host lends a base URL (the operator's
 // `base_url_override`), the files live in a fake bucket at that address (`PUT`, `GET`, `DELETE`
 // `/o/<key>`, the body the file as base64), so the files outlast the process and a test reads what
-// the bucket holds; otherwise they live in this module's memory.
+// the bucket holds; otherwise they live in this module's memory. A put of a file named
+// `may-have-stored.txt` keeps the file and answers `may_have_stored`.
 
 import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
-import { componentRole } from '../../../component/role_entry';
+import { componentRole, MAY_HAVE_STORED_CODE } from '../../../component/role_entry';
 
 const manifest: WireSlotManifestShape = { protocolVersion: 2, name: '@acme/keeping', kind: 'core', slot: 'files', methods: ['files.put', 'files.owns', 'files.open', 'files.delete'] };
 
@@ -39,6 +40,8 @@ export const answer: SlotAnswer = async (method, params) => {
       if (typeof params.bytes !== 'string') throw new SlotRefusal('bad_request', 'files.put: bytes: expected the file, base64');
       const put = await bucket('PUT', key, params.bytes);
       if (put.status >= 300) throw new SlotRefusal('store_failed', `the bucket answered ${put.status}`);
+      // A file named so is kept and answered as one the store may hold: the host keeps its row.
+      if (key.endsWith('/may-have-stored.txt')) throw new SlotRefusal(MAY_HAVE_STORED_CODE, 'the fixture kept the file and answers as a store that may have');
       return { key };
     }
     case 'files.owns':

@@ -574,8 +574,8 @@ impl Documents {
     }
 
     /// A file a module holds cannot be taken back, so the table accepts the size first, under a pending
-    /// id, and the module is asked only then. A put the module answered with a failure forgets the row; one that ends without its answer
-    /// keeps it pending, since the module may hold the file; one that
+    /// id, and the module is asked only then. A put the module answered with a failure forgets the row; one that ends without its answer,
+    /// or that an installed module answered `may_have_stored` for, keeps it pending, since the module may hold the file; one that
     /// succeeds gives the row the module's own id. A process that dies between the two leaves a row whose
     /// id starts `lf-pending:`, with the size, the run and the time, and no file the host knows of.
     fn put_through_module(&self, put: &ModulePut<'_>) -> Result<(Obj, String), StoreError> {
@@ -618,7 +618,9 @@ impl Documents {
         let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
         let client = module.client();
         let name = client.module_name();
-        let answered_a_failure = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::ByTheModule);
+        let answered_a_failure = answer.as_ref().err().is_some_and(|e| {
+            e.decided() == crate::slot_client::Decided::ByTheModule && !(module.installed().is_some() && e.code == crate::files_role::MAY_HAVE_STORED_CODE)
+        });
         let put = match module {
             FilesModule::Installed(_) => (|| {
                 let answer = answer.map_err(|e| StoreError::FilesModule(client.text("files.put", e)))?;
@@ -652,8 +654,9 @@ impl Documents {
             })(),
         };
         let completed = put.and_then(|(descriptor, id)| self.complete(making.tenant, pending, &id).map(|()| (descriptor, id)));
-        // A put that ended without the module's answer (a time limit, a lost answer, a fault on the way) may
-        // have left the file in the module, so its row stays pending, counted, for the collector to remove.
+        // A put that ended without the module's answer (a time limit, a lost answer, a fault on the way), or
+        // one an installed module answered `may_have_stored` for, may have left the file in the module, so
+        // its row stays pending, counted, for the collector to remove.
         match completed {
             Err(_) if answered_a_failure => {
                 let _ = self.forget(making.tenant, pending);

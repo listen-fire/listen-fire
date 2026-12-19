@@ -9,13 +9,14 @@
 // its contract through the wire client, against the scripted page served as a
 // browser module.
 
+import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { FILES_METHODS, JUDGE_METHODS, MODELS_METHODS, MOVEMENTS_METHODS, OCR_METHODS, SECRETS_METHODS } from 'engine-contracts/slots';
+import { FILES_METHODS, JUDGE_METHODS, MODELS_METHODS, MOVEMENTS_METHODS, OCR_METHODS, SECRETS_METHODS, StoredFile } from 'engine-contracts/slots';
 import {
   SlotClient,
   browserSlotAnswer,
@@ -196,6 +197,27 @@ for (const { folder, vendor } of installedModels) {
       }
     });
   }
+
+  // The fixture answers `may_have_stored` for a file of this name. The put is refused, and the instance is not
+  // ended: a file stored before it still opens from the fixture's memory, which a fresh instance would not hold.
+  test("the installed files module of the kit's fixtures, over --contract-files-slot: a put answered may_have_stored is refused and the instance goes on", async () => {
+    project ??= keeping();
+    const at = await project;
+    const cacheBefore = process.env.LF_CACHE_DIR;
+    process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+    const module = await startModule(lfBinary(), ['--contract-files-slot', '--dir', at.dir]);
+    try {
+      const client = new SlotClient(module.address, {});
+      const bytes = Buffer.from('kept').toString('base64');
+      const before = StoredFile.parse(await client.call('files.put', { tenant: 'local', name: 'before.txt', contentType: 'text/plain', bytes }));
+      await assert.rejects(client.call('files.put', { tenant: 'local', name: 'may-have-stored.txt', contentType: 'text/plain', bytes }));
+      assert.deepEqual(await client.call('files.open', { objectUri: before.source.objectUri }), { bytes });
+    } finally {
+      await module.close();
+      if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+      else process.env.LF_CACHE_DIR = cacheBefore;
+    }
+  });
 }
 
 // The installed files module in role-modules/files-s3, reached the same way, behind a fake S3 on loopback that

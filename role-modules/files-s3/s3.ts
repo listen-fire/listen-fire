@@ -9,6 +9,7 @@ import type { WireModuleSettingShape } from 'engine-contracts/protocol';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 import { fromBase64, sha256, toBase64, toHex } from '@listen-fire/module-kit/hashing';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
+import { MAY_HAVE_STORED_CODE } from '@listen-fire/module-kit/component/role_entry';
 
 import { authorization, encodedPath } from './sigv4';
 
@@ -16,9 +17,6 @@ import { authorization, encodedPath } from './sigv4';
 export const DEFAULT_MAX_FILE_BYTES = 16_777_216;
 /** How long one request to the store may take before the module stops waiting; under the host's 120 s for a files call (`request_timeout_ms`). */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 100_000;
-
-/** The refusal code of a put that was sent and never answered: the component turns it into a fault, so the host keeps the file's row. */
-export const SENT_NO_ANSWER = 'put_sent_no_answer';
 
 export const MANIFEST: WireSlotManifestShape & { settings: WireModuleSettingShape[] } = {
   protocolVersion: 2,
@@ -169,6 +167,7 @@ function address(install: Install, baseUrl: string | undefined): { scheme: strin
   if (baseUrl !== undefined) {
     const parts = ADDRESS.exec(baseUrl.replace(/\/+$/, ''));
     if (parts === null) throw new SlotRefusal('bad_setting', 'the base_url_override setting is not an http or https address with a host');
+    if (parts[2].includes('@')) throw new SlotRefusal('bad_setting', 'the base_url_override setting holds user info (a name or password before an @), which this module does not send');
     return { scheme: parts[1], host: parts[2], root: `${parts[3]}/${encodedPath(install.bucket)}` };
   }
   return install.pathStyle
@@ -178,7 +177,14 @@ function address(install: Install, baseUrl: string | undefined): { scheme: strin
 
 const DEFAULT_PORT: Record<string, string> = { http: ':80', https: ':443' };
 
-/** One signed request. A request that cannot be sent or was not answered in time throws `NoAnswer`; any answer, a failure too, is returned. */
+/** A header value every `fetch` sends as it is: tabs and printable ASCII, so no line break. */
+const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
+
+/**
+ * One signed request. The request is built whole, its address, headers and signature, before anything is sent, so a
+ * throw while building is an ordinary refusal; a request that was then not answered in time, or whose sending
+ * failed, throws `NoAnswer`; any answer, a failure too, is returned.
+ */
 async function send(install: Install, reaching: Reaching, request: { method: string; key: string; body?: Uint8Array; contentType?: string }): Promise<Reply> {
   const { scheme, host, root } = address(install, reaching.baseUrl);
   const path = `${root}/${encodedPath(request.key)}`;
@@ -193,12 +199,16 @@ async function send(install: Install, reaching: Reaching, request: { method: str
     ...(request.contentType !== undefined ? { 'content-type': request.contentType } : {}),
     authorization: authorization({ method: request.method, path, headers: signed, payloadHash, amzDate, region: install.region, accessKeyId: install.accessKeyId, secretAccessKey: install.secretAccessKey }),
   };
+  for (const [name, value] of Object.entries(headers)) {
+    if (!HEADER_VALUE.test(value)) throw new SlotRefusal('bad_request', `the ${name} header holds a character other than printable ASCII (a line break, say), so the request is not sent`);
+  }
+  const url = `${scheme}://${host}${path}`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new NoAnswer(`no answer within the request_timeout_ms setting, ${install.requestTimeoutMs} ms`)), install.requestTimeoutMs);
   });
   try {
-    const answered = await Promise.race([reaching.fetch(`${scheme}://${host}${path}`, { method: request.method, headers, body: request.body, redirect: 'manual' }), timedOut]);
+    const answered = await Promise.race([reaching.fetch(url, { method: request.method, headers, body: request.body, redirect: 'manual' }), timedOut]);
     const length = Number(answered.headers.get('content-length'));
     return {
       status: answered.status,
@@ -235,8 +245,10 @@ async function refused(reply: Reply): Promise<SlotRefusal> {
   return new SlotRefusal('store_failed', await failureText(reply));
 }
 
-function noAnswerRefusal(error: unknown, what: string): SlotRefusal {
-  return new SlotRefusal('store_unreachable', `${what}: ${error instanceof Error ? error.message : String(error)}`);
+/** A request that got no answer is refused by `what`; any other throw (a request refused while it was built) is passed on. */
+function noAnswerRefusal(error: unknown, what: string): unknown {
+  if (!(error instanceof NoAnswer)) return error;
+  return new SlotRefusal('store_unreachable', `${what}: ${error.message}`);
 }
 
 // ── The four methods ────────────────────────────────────────────────────────
@@ -254,9 +266,11 @@ async function put(params: Record<string, unknown>, install: Install, reaching: 
     reply = await send(install, reaching, { method: 'PUT', key, body, contentType });
   } catch (error) {
     if (!(error instanceof NoAnswer)) throw error;
-    // Sent, or on its way: the object may be in the bucket. The host tells this from a refusal by the fault the component raises for it.
-    throw new SlotRefusal(SENT_NO_ANSWER, `the put of ${JSON.stringify(key)} was sent to the store and was not answered (${error.message}); the object may have been stored`);
+    // Sent, or on its way: the object may be in the bucket, so the host keeps the file's row for the collector.
+    throw new SlotRefusal(MAY_HAVE_STORED_CODE, `the put of ${JSON.stringify(key)} was sent to the store and was not answered (${error.message})`);
   }
+  // S3 can keep the object and still answer 500 or 503.
+  if (reply.status >= 500) throw new SlotRefusal(MAY_HAVE_STORED_CODE, await failureText(reply));
   if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
   return { key: params.key };
 }
@@ -290,7 +304,7 @@ async function open(params: Record<string, unknown>, install: Install, reaching:
   try {
     bytes = await reply.body();
   } catch (error) {
-    throw noAnswerRefusal(error, 'files.open could not read the store\'s answer');
+    throw new SlotRefusal('store_unreachable', `files.open could not read the store's answer: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (bytes.length > install.maxFileBytes) throw tooLarge(bytes.length);
   return { key: params.key, bytes: toBase64(bytes) };
@@ -371,16 +385,4 @@ export function filesAnswer(reaching: () => Reaching): SlotAnswer {
       throw withoutTheSecrets(error, settings);
     }
   };
-}
-
-/** The text of a put that was sent and not answered, when `answered` (a role answer as text) is that refusal. */
-export function sentWithoutAnswer(answered: string): string | undefined {
-  try {
-    const body: unknown = JSON.parse(answered);
-    const error = typeof body === 'object' && body !== null ? Reflect.get(body, 'error') : undefined;
-    if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === SENT_NO_ANSWER) return String(Reflect.get(error, 'message'));
-  } catch {
-    // An answer that is not JSON is not this refusal.
-  }
-  return undefined;
 }

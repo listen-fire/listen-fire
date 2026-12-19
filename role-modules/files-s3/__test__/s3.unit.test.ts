@@ -5,9 +5,10 @@
 // failure.
 
 import { PROTOCOL_VERSION } from 'engine-contracts';
+import { MAY_HAVE_STORED_CODE } from '@listen-fire/module-kit/component/role_entry';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import { DEFAULT_MAX_FILE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS, MANIFEST, SENT_NO_ANSWER, checkInstall, filesAnswer, sentWithoutAnswer, withoutSecrets, type Reaching } from '../s3';
+import { DEFAULT_MAX_FILE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS, MANIFEST, checkInstall, filesAnswer, withoutSecrets, type Reaching } from '../s3';
 import { authorization, encodedPath } from '../sigv4';
 import { TEST_ACCESS_KEY_ID, TEST_BUCKET, TEST_REGION, TEST_SECRET_ACCESS_KEY, fakeS3, type FakeS3 } from './fake_s3';
 
@@ -301,32 +302,53 @@ describe('the settings', () => {
   });
 });
 
-describe('a put that was sent and not answered', () => {
-  test('a cut connection after the store kept the object is the refusal the component raises as a fault', async () => {
+describe('a put the store may have kept', () => {
+  test('a cut connection after the store kept the object is answered may_have_stored', async () => {
     const fake = await store();
     fake.dropNextPutAnswer();
     const refused = refusalOf(await put(reaching(fake.url)));
-    expect(refused.code).toBe(SENT_NO_ANSWER);
+    expect(refused.code).toBe(MAY_HAVE_STORED_CODE);
     expect(refused.message).toContain('was sent to the store and was not answered');
-    expect(refused.message).toContain('the object may have been stored');
     expect(fake.objects.has(KEY)).toBe(true);
-    expect(sentWithoutAnswer(JSON.stringify({ ok: false, error: refused }))).toBe(refused.message);
   });
 
-  test('a put the store never answers in time is the same refusal', async () => {
+  test('a put the store never answers in time is answered the same', async () => {
     const fake = await store();
     fake.delayAnswers(400);
-    expect(refusalOf(await put(reaching(fake.url), settings({ request_timeout_ms: '60' }))).code).toBe(SENT_NO_ANSWER);
+    expect(refusalOf(await put(reaching(fake.url), settings({ request_timeout_ms: '60' }))).code).toBe(MAY_HAVE_STORED_CODE);
   });
 
-  test('a put the store answered with a failure, and a put refused before it was sent, are ordinary refusals', async () => {
+  test('a refused connection is answered the same: the module cannot tell it from one cut after sending', async () => {
+    expect(refusalOf(await put(reaching('http://127.0.0.1:1'))).code).toBe(MAY_HAVE_STORED_CODE);
+  });
+
+  test.each([500, 503])('a put the store answered %i is answered may_have_stored: S3 may keep the object and still answer it', async (status) => {
     const fake = await store();
-    fake.failNext(500, '<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>');
-    expect(refusalOf(await put(reaching(fake.url)))).toEqual({ code: 'store_failed', message: 'the store answered 500 (InternalError): We encountered an internal error.' });
+    fake.failNext(status, '<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>');
+    expect(refusalOf(await put(reaching(fake.url)))).toEqual({ code: MAY_HAVE_STORED_CODE, message: `the store answered ${status} (InternalError): We encountered an internal error.` });
+  });
+
+  test('a put the store answered 4xx, and a put refused before it was sent, are ordinary refusals', async () => {
+    const fake = await store();
+    fake.failNext(400, '<Error><Code>InvalidArgument</Code><Message>No.</Message></Error>');
+    expect(refusalOf(await put(reaching(fake.url)))).toEqual({ code: 'store_failed', message: 'the store answered 400 (InvalidArgument): No.' });
     expect(refusalOf(await put(reaching(fake.url), settings({ max_file_bytes: '2' }))).code).toBe('file_too_large');
-    expect(sentWithoutAnswer('{"ok":true,"result":{}}')).toBeUndefined();
-    expect(sentWithoutAnswer('not json')).toBeUndefined();
-    expect(sentWithoutAnswer(JSON.stringify({ ok: false, error: { code: 'store_failed', message: 'x' } }))).toBeUndefined();
+  });
+
+  test('a content type that cannot be a header is an ordinary refusal, and the store is sent nothing', async () => {
+    const fake = await store();
+    const refused = refusalOf(await put(reaching(fake.url), undefined, { contentType: 'text/plain\r\nx-amz-acl: public-read' }));
+    expect(refused.code).toBe('bad_request');
+    expect(refused.message).toContain('content-type');
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  test('a base_url_override that holds user info is an ordinary refusal, and nothing is sent', async () => {
+    const fake = await store();
+    const refused = refusalOf(await put(reaching(fake.url.replace('://', '://someone:hunter2@'))));
+    expect(refused.code).toBe('bad_setting');
+    expect(refused.message).not.toContain('hunter2');
+    expect(fake.seen).toHaveLength(0);
   });
 
   test('a read, an owns and a delete that get no answer are ordinary refusals the host may retry', async () => {

@@ -12,6 +12,11 @@ use crate::slot_client::{SlotClient, SlotError};
 /// The methods an installed files module answers; `check` and `connect` refuse one that lists fewer.
 pub const METHODS: [&str; 4] = ["files.put", "files.owns", "files.open", "files.delete"];
 
+/// The code of a put's failure the module answers when the store may hold the file all the same (the
+/// request was sent and no answer came, or the store answered a fault of its own): the host keeps the
+/// file's row pending, as for a put that ended with no answer, and the collector deletes the key.
+pub const MAY_HAVE_STORED_CODE: &str = "may_have_stored";
+
 /// The key the module keeps a stored file under: the host's key, its first folder left off.
 pub fn module_key(key: &str) -> &str {
     key.split_once('/').map_or(key, |(_, rest)| rest)
@@ -393,6 +398,29 @@ mod tests {
         let bare = StoredFile { file_id: format!("{PENDING_PREFIX}{}", uuid::Uuid::new_v4()), ..foreign };
         documents.delete_object("local", &bare).unwrap();
         assert!(asked.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_put_the_module_answers_may_have_stored_keeps_its_row_and_says_so_and_any_other_code_forgets_it() {
+        let dir = temp_dir();
+        let (documents, _) = installed(&dir, |method, params| {
+            let name = params.get("key").and_then(Js::as_str).unwrap_or_default();
+            match method {
+                "files.put" if name.ends_with("/maybe.txt") => Some(Answer::Error(MAY_HAVE_STORED_CODE)),
+                "files.put" if name.ends_with("/other.txt") => Some(Answer::Error("store_unreachable")),
+                _ => None,
+            }
+        });
+        let maybe = put(&documents, "local", "maybe.txt", b"maybe").unwrap_err();
+        assert!(matches!(&maybe, StoreError::FilesModule(text) if text.contains("the fake said so") && text.ends_with(crate::documents::MAY_HAVE_STORED)), "{maybe:?}");
+        let [row] = rows(&dir, "local").try_into().unwrap();
+        assert!(row.file_id.starts_with(PENDING_PREFIX) && row.file_id.ends_with("/maybe.txt"), "{}", row.file_id);
+        assert_eq!(row.size, 5, "it counts toward the tenant's total");
+
+        let other = put(&documents, "local", "other.txt", b"nope").unwrap_err();
+        assert!(matches!(&other, StoreError::FilesModule(text) if !text.contains("may have been stored")), "{other:?}");
+        assert_eq!(rows(&dir, "local").len(), 1, "only the row of the put that may have stored is kept");
         std::fs::remove_dir_all(dir).ok();
     }
 

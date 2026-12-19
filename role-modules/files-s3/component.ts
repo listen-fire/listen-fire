@@ -8,9 +8,11 @@ import '@listen-fire/module-kit/component/install';
 import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import { componentRole } from '@listen-fire/module-kit/component/role_entry';
 
-import { checkInstall, filesAnswer, MANIFEST, sentWithoutAnswer } from './s3';
+import { checkInstall, filesAnswer, MANIFEST } from './s3';
 
-const role = componentRole({
+// A put the store may hold is answered `may_have_stored`, never ended with a fault: a fault would end every
+// other call running in this instance, every tenant's.
+export const files = componentRole({
   manifest: MANIFEST,
   checkSettings: checkInstall,
   answer: filesAnswer(() => ({
@@ -19,15 +21,3 @@ const role = componentRole({
     now: () => Date.now(),
   })),
 });
-
-export const files = {
-  async handle(envelope: string): Promise<string> {
-    const answered = await role.handle(envelope);
-    // A put that was sent and never answered is raised as a fault, not answered as a refusal: the host
-    // forgets the row of a file whose put the module answered a failure for, and keeps the row of one
-    // that may be in the bucket, so `listen-fire files collect` can delete it.
-    const lost = sentWithoutAnswer(answered);
-    if (lost !== undefined) throw new Error(lost);
-    return answered;
-  },
-};

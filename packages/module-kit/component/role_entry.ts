@@ -11,6 +11,15 @@ import { answerSlotRequest, SlotRefusal, type SlotAnswer } from 'module-runtime/
 
 import { startDrawing } from './random';
 
+/**
+ * The code a files module answers a `files.put` with when the store may hold the file all the same: the
+ * request was sent and no answer came, the answer could not be read, or the store answered a fault of
+ * its own (a status of 500 or more). The host keeps the file's row, and `listen-fire files collect`
+ * deletes the key later; any other code tells the host nothing was stored. A role answers it rather than
+ * ending the call with a fault: a fault ends every call running in the instance (docs/contracts/files-slot.md).
+ */
+export const MAY_HAVE_STORED_CODE = 'may_have_stored';
+
 export interface ComponentRoleOptions {
   /** What the module answers `manifest` with. */
   manifest: WireSlotManifestShape;

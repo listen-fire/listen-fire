@@ -33,7 +33,7 @@ The manifest declares `reachesAnyHost` with the sentence "An S3 bucket's address
 
 Each request carries `Authorization`, `x-amz-date` and `x-amz-content-sha256` (the SHA-256 of the body, computed by the module) and is signed with SigV4 for the `s3` service, with the kit's `sha256` and `hmacSha256`. The secret key is not sent. A failure's text holds the store's own error code and message with every run of 6 or more characters of either key taken out; a store that sends a key back in another form (encoded, reversed, split apart) is not caught.
 
-A put whose request was sent and not answered (the connection was cut, or `request_timeout_ms` passed) may have stored the object. The module cannot tell, so it ends the call as a fault, not as an answer, and the host keeps the file's row; `listen-fire files collect` then deletes the object. A put refused before it was sent, or one the store answered with a failure, is an ordinary refusal and the host forgets the row. A put is not retried.
+A put may have stored the object when its request was sent and not answered (the connection was cut or refused, or `request_timeout_ms` passed), or when the store answered a status of 500 or more (S3 can keep the object and still answer 500 or 503). The module cannot tell, so it answers the code `may_have_stored`, and the host keeps the file's row; `listen-fire files collect` then deletes the object. A put refused before it was sent (its request is built whole, signature and headers, before anything is sent), or one the store answered with a status under 500, is an ordinary refusal and the host forgets the row. A put is not retried.
 
 ## What it does not do
 
