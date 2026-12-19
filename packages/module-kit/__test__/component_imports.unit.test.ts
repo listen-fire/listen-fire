@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadComponentBytes } from '../component_host';
-import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
+import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION, urlAsTheHostReadsIt } from '../component_imports';
 
 const hosts = { declared: ['api.airtable.com'], user: ['127.0.0.1'], anyHost: false };
 
@@ -24,7 +24,7 @@ const REACH_CASES: { cases: ReachCase[] } = JSON.parse(readFileSync(path.join(__
 
 function reachable(url: string, reaching: { declared: string[]; anyHost: boolean; user: string[] }): boolean {
   try {
-    return mayReach(new URL(url), reaching);
+    return mayReach(urlAsTheHostReadsIt(url), reaching);
   } catch {
     return false;
   }

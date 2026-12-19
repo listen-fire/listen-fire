@@ -46,7 +46,7 @@ import { z } from 'zod';
 import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
-import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, urlAsTheHostReadsIt, type HttpShim, type InstanceCalls } from './component_imports';
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
@@ -530,7 +530,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     async fetch(ctx, url) {
       let parsed: URL;
       try {
-        parsed = new URL(url);
+        parsed = urlAsTheHostReadsIt(url);
       } catch {
         throw new Error(`module "${name}" handed its host a URL that does not parse`);
       }

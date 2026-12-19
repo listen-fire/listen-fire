@@ -64,6 +64,17 @@ export function hostsOfBaseUrl(url: string | undefined): string[] {
   }
 }
 
+/**
+ * `new URL`, except that text WHATWG would quietly rewrite is refused, as listen-fire's host refuses a
+ * URL its `http` crate cannot read: white space, control characters and backslashes anywhere, and a
+ * percent escape or a character outside ASCII in the authority. Throws as `new URL` does.
+ */
+export function urlAsTheHostReadsIt(text: string): URL {
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(text)?.[1] ?? '';
+  if (/[\s\\\u0000-\u001f\u007f]/.test(text) || /[%\u0080-\uffff]/.test(authority)) throw new TypeError('a URL listen-fire\'s host does not read');
+  return new URL(text);
+}
+
 /** The hosts a module may reach: its package's, and its users'. */
 export interface ReachableHosts {
   declared: readonly string[];
@@ -188,7 +199,7 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
       let url: URL;
       let hostname: string;
       try {
-        url = new URL(`${text(scheme, 'scheme')}://${authority}${text(invoke(request, 'getPathWithQuery'), 'path')}`);
+        url = urlAsTheHostReadsIt(`${text(scheme, 'scheme')}://${authority}${text(invoke(request, 'getPathWithQuery'), 'path')}`);
         // The host as the authority alone names it, whatever the scheme.
         hostname = new URL(`http://${authority}`).hostname;
       } catch {
