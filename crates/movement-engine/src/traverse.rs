@@ -68,12 +68,17 @@ use crate::write::spell_name;
 type PathSoFar = (Vec<(String, Binding)>, Rc<Landed>);
 
 /// What a walk carries along beside its hops: where it counts the pages its
-/// fetches read, and what the program around it reads off the records it
-/// lands on (crate::carried).
+/// fetches read, what the program around it reads off the records it lands
+/// on (crate::carried), and the one count of the records it holds.
 #[derive(Clone, Copy)]
 pub(crate) struct Walking<'w> {
     pub(crate) pages: &'w Cell<usize>,
     pub(crate) reads: &'w FieldReads,
+    /// The records the walk holds now, across its start records and its
+    /// hops: those it keeps for its next hop and for its result. One count
+    /// for the walk statement, held to `max_collection_items` as each record
+    /// is kept.
+    pub(crate) held: &'w Cell<usize>,
 }
 
 /// The scope a path's next hop reads in: the walk's scope with the alias of
@@ -663,7 +668,7 @@ impl Run<'_> {
         let entry = self.entry_at(&format!("{path}/block/head")).await?;
         let read = Cell::new(0);
         let reads = self.body_reads.of(&block.span, &block.body);
-        let iterations = self.head_iterations_counting(&block.head, scope, Walking { pages: &read, reads: &reads }).await?;
+        let iterations = self.head_iterations_counting(&block.head, scope, Walking { pages: &read, reads: &reads, held: &Cell::new(0) }).await?;
         // Under a recording option only: without one the trace is as it was.
         let pages = Some(read.get()).filter(|pages| *pages > 0 && self.recorder.level().is_some());
         if entry.is_some() {
@@ -735,7 +740,7 @@ impl Run<'_> {
     /// `x = <expression>` binds it (`bindSlotValue`).
     pub(crate) async fn head_iterations(&self, head: &PathHead, scope: &Rc<Scope>) -> Result<Paths, Stop> {
         // Only a node literal's walk comes here, and it belongs to no block.
-        self.head_iterations_counting(head, scope, Walking { pages: &Cell::new(0), reads: &FieldReads::default() }).await
+        self.head_iterations_counting(head, scope, Walking { pages: &Cell::new(0), reads: &FieldReads::default(), held: &Cell::new(0) }).await
     }
 
     /// `head_iterations`, adding to `walking.pages` each page its fetches
@@ -941,9 +946,13 @@ impl Run<'_> {
                 pushdown
             };
             let stop_at = early_stop(cursor, step, paged).map(StopAt::records);
-            let (kept, read_pages) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at }, &at, span).await?;
+            let (kept, read_pages) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at, held: walking.held }, &at, span).await?;
             walking.pages.set(walking.pages.get() + read_pages);
-            for landed in self.ordered(kept, step, &at, span).await? {
+            let fetched = kept.len();
+            let ordered = self.ordered(kept, step, &at, span).await?;
+            // What the path's LIMIT dropped the walk no longer holds.
+            walking.held.set(walking.held.get() - (fetched - ordered.len()));
+            for landed in ordered {
                 let mut aliases = aliases.clone();
                 if let Some(alias) = &step.alias {
                     aliases.push((alias.clone(), Binding::Landed(landed.clone())));
@@ -1099,7 +1108,7 @@ impl Run<'_> {
         let span = env::js_of_serialized(&slot.span);
         let binding = scope.resolve(root).ok_or_else(|| Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this")))?;
         let (start, _) = self.walk_start(root, &binding).await?;
-        let paths = self.source_head_paths(start, steps, scope, &span, Walking { pages, reads: &FieldReads::default() }).await?;
+        let paths = self.source_head_paths(start, steps, scope, &span, Walking { pages, reads: &FieldReads::default(), held: &Cell::new(0) }).await?;
         Ok(paths
             .into_iter()
             .map(|(_, landing)| match landing {
@@ -1157,7 +1166,7 @@ impl Run<'_> {
         }
         let pushdown = self.pushdown_args(start, step, &read, scope, &FieldReads::default(), span).await?;
         let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::records));
-        let (kept, _) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
+        let (kept, _) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at, held: &Cell::new(0) }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
 
@@ -1201,7 +1210,7 @@ impl Run<'_> {
     /// when it is a member the hop is about and its WHERE holds. With the
     /// records it kept, how many pages it asked the module for.
     async fn fetch(&self, from: &Landed, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<(Vec<Rc<Landed>>, usize), Failure> {
-        let Fetch { pushdown, paged, stop_at } = how;
+        let Fetch { pushdown, paged, stop_at, held } = how;
         let start = &from.position();
         // What every record the hop reaches is read as: the type its edge
         // lands on off the type `from` is read as, whatever its module
@@ -1246,7 +1255,9 @@ impl Run<'_> {
                 for item in list_items(&get(&page, "items"))? {
                     answered += 1;
                     let answered = Answered { position: get(&item, "position"), item: &item, landing };
-                    self.keep(&mut kept, answered, step, read, gate.as_ref(), scope, span).await?;
+                    if self.keep(&mut kept, answered, step, read, gate.as_ref(), scope, span).await? {
+                        self.hold_one(held, step)?;
+                    }
                 }
                 if next.is_nullish() {
                     cut = matches!(get(&page, "more"), Js::Bool(true));
@@ -1277,7 +1288,9 @@ impl Run<'_> {
             let related = self.related_items(start, step, read, args).await?;
             crate::edge_count::enforce(from, step, related.len())?;
             for (position, item) in related {
-                self.keep(&mut kept, Answered { position, item: &item, landing }, step, read, gate.as_ref(), scope, span).await?;
+                if self.keep(&mut kept, Answered { position, item: &item, landing }, step, read, gate.as_ref(), scope, span).await? {
+                    self.hold_one(held, step)?;
+                }
             }
         }
         Ok((kept, asked))
@@ -1370,8 +1383,19 @@ impl Run<'_> {
         Ok(plan.into_iter().map(|i| kept[i].clone()).collect())
     }
 
+    /// One more record the walk holds (`Walking::held`), failing at the
+    /// first past the limit on a list.
+    fn hold_one(&self, held: &Cell<usize>, step: &EdgeStep) -> Result<(), Failure> {
+        held.set(held.get() + 1);
+        let limit = self.input.limits.max_collection_items;
+        if held.get() > limit {
+            return Err(Failure::Limit(crate::limits::LimitExceeded::kept_records(&step.edge_type_id, limit)));
+        }
+        Ok(())
+    }
+
     /// One record the fetch answered: kept when it is a member the hop is
-    /// about and its WHERE holds.
+    /// about and its WHERE holds. Whether it was kept.
     #[allow(clippy::too_many_arguments)]
     async fn keep(
         &self,
@@ -1382,9 +1406,9 @@ impl Run<'_> {
         gate: Option<&MemberGate>,
         scope: &Rc<Scope>,
         span: &Js,
-    ) -> Result<(), Failure> {
+    ) -> Result<bool, Failure> {
         if gate.is_some_and(|gate| !gate.admits(read.graph.schema.as_ref(), &position)) {
-            return Ok(());
+            return Ok(false);
         }
         let edge_properties = match get(item, "edgeProperties") {
             Js::Undefined => None,
@@ -1396,14 +1420,10 @@ impl Run<'_> {
         if let Some(filter) = step.expression_filter.as_deref()
             && !self.hop_keeps(filter, step, landed.clone(), scope, span).await?
         {
-            return Ok(());
+            return Ok(false);
         }
         kept.push(landed);
-        let limit = self.input.limits.max_collection_items;
-        if kept.len() > limit {
-            return Err(Failure::Limit(crate::limits::LimitExceeded::kept_records(&step.edge_type_id, limit)));
-        }
-        Ok(())
+        Ok(true)
     }
 
     /// `closed_over`: each leaf of the pushed WHERE that names a
@@ -1544,7 +1564,9 @@ impl Run<'_> {
     /// `walkAdapterPositions`: plain edge hops from `start`, each origin's
     /// fetch filtered, ordered and bounded on its own, in the scope of the
     /// hops its path crossed (`hop_paths`). No hops: the start itself.
-    pub(crate) async fn walk_adapter(&self, start: &Rc<Landed>, steps: &[TraversalStep], name: &str, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    /// `held` is the walk statement's one count (`Walking::held`), shared
+    /// by each start record it walks from.
+    pub(crate) async fn walk_adapter(&self, start: &Rc<Landed>, steps: &[TraversalStep], name: &str, scope: &Rc<Scope>, span: &Js, held: &Cell<usize>) -> Result<Vec<Rc<Landed>>, Failure> {
         let read = &start.read;
         let reads = FieldReads::default().with_steps(steps);
         let mut paths: Vec<PathSoFar> = vec![(Vec::new(), start.clone())];
@@ -1561,7 +1583,7 @@ impl Run<'_> {
                     &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                 ));
             }
-            paths = self.hop_paths(&paths, step, read, false, scope, span, Walking { pages: &Cell::new(0), reads: &reads }).await?;
+            paths = self.hop_paths(&paths, step, read, false, scope, span, Walking { pages: &Cell::new(0), reads: &reads, held }).await?;
             if paths.is_empty() {
                 break;
             }
@@ -1827,6 +1849,8 @@ struct Fetch<'a> {
     /// Page no further once it has kept what this waits for; None: every
     /// page.
     stop_at: Option<StopAt<'a>>,
+    /// The walk's one count of the records it holds (`Walking::held`).
+    held: &'a Cell<usize>,
 }
 
 /// A step's own `type`.
@@ -1892,7 +1916,7 @@ mod tests {
             let span = Js::Undefined;
             let probe = Probe::Walk(steps.clone());
             let head = Binding::Extracted { emission: root.clone(), root: true, id: Identity::new() };
-            let paths = settled(run.head_iterations_from(head, "x", &probe, &scope, &span, super::Walking { pages: &std::cell::Cell::new(0), reads: &crate::carried::FieldReads::default() })).unwrap_or_else(|_| panic!("the block head's walk failed"));
+            let paths = settled(run.head_iterations_from(head, "x", &probe, &scope, &span, super::Walking { pages: &std::cell::Cell::new(0), reads: &crate::carried::FieldReads::default(), held: &std::cell::Cell::new(0) })).unwrap_or_else(|_| panic!("the block head's walk failed"));
             let landed: Vec<Option<String>> = paths.iter().map(|(_, landing)| value(landing)).collect();
             assert_eq!(landed, vec![Some("B".to_string()), Some("A".to_string())]);
             let walked = settled(run.walk_extract(&root, &steps, "x", &scope, &span)).unwrap_or_else(|_| panic!("the expression's walk failed"));
@@ -1973,7 +1997,8 @@ mod paging_parity {
             "Gappy":{"target":"GappyItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Refused":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Ceiling":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
-            "Groups":{"target":"Group"}
+            "Groups":{"target":"Group"},
+            "Trio":{"target":"Group"}
         },
         "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
@@ -1992,8 +2017,9 @@ mod paging_parity {
 
     /// What `field` holds off the record `from` (its id; none at the root).
     fn edge(field: &str, from: &str) -> Vec<Js> {
-        if field == "Groups" {
-            return ["g1", "g2"].iter().map(|id| record("Group", id, vec![("Id", Js::str(*id))])).collect();
+        if matches!(field, "Groups" | "Trio") {
+            let groups: &[&str] = if field == "Trio" { &["g1", "g2", "g3"] } else { &["g1", "g2"] };
+            return groups.iter().map(|id| record("Group", id, vec![("Id", Js::str(*id))])).collect();
         }
         let held = if field == "Latest" { 2 } else { 1000 };
         let prefix = if matches!(field, "Members" | "Latest") { format!("{from}-") } else { String::new() };
@@ -2278,6 +2304,36 @@ mod paging_parity {
                 assert_eq!(driven.pages.get("Items"), Some(&1), "the first page held the fourth record");
             }
         }
+    }
+
+    /// One count for the walk: the three groups it holds for its next hop
+    /// and the members it keeps off each, across the groups. The sixth
+    /// record held is the second member of the second group.
+    #[test]
+    fn a_walk_counts_its_kept_records_across_its_start_records_and_hops() {
+        for paged in [true, false] {
+            let mut input = json!({});
+            input["maxCollectionItems"] = json!(5);
+            let driven = drive_with_limits("src-[g:Trio]->-[c:Members WHERE c.N < 2]->", paged, input);
+            let error = &driven.done["failed"]["error"];
+            assert_eq!(error["code"], json!("MOVENG_LIMIT_COLLECTION_SIZE"), "paged {paged}: {}", driven.done);
+            assert!(error["message"].as_str().unwrap().starts_with("the walk over 'Members' kept more than 5 records"), "{}", driven.done);
+            let members: Vec<String> = driven.fetches.iter().filter(|f| get(f, "fieldId").to_js_string() == "Members").map(|f| get(f, "cursor").to_js_string()).collect();
+            if paged {
+                assert_eq!(driven.pages.get("Members"), Some(&11), "every page of the first group's members, the first of the second's: {members:?}");
+            } else {
+                assert_eq!(members.len(), 2, "the third group's members are never asked for");
+            }
+        }
+    }
+
+    /// Exactly the limit held passes: two groups and two members off each.
+    #[test]
+    fn a_walk_holding_exactly_the_limit_passes() {
+        let mut input = json!({});
+        input["maxCollectionItems"] = json!(6);
+        let driven = drive_with_limits("src-[g:Groups]->-[c:Members WHERE c.N < 2]->", true, input);
+        assert_eq!(driven.done["result"]["returned"], json!(["l", ["g1-i0", "g1-i1", "g2-i0", "g2-i1"]]), "{}", driven.done);
     }
 
     fn walk_cut(walk: &str) -> Json {

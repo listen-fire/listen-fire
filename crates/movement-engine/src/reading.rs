@@ -4,6 +4,7 @@
 //! `readBareName`), rooted at any binding — a record a value holds
 //! included, which reads as the record it is.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -383,7 +384,7 @@ impl Run<'_> {
         let (Start::One(start) | Start::Many(start)) = start;
         // No hops: the start itself, the very record, whose stamped surface
         // every read of it shares.
-        let landed = if steps.is_empty() { vec![start.clone()] } else { self.walk_adapter(&start, steps, name, scope, span).await? };
+        let landed = if steps.is_empty() { vec![start.clone()] } else { self.walk_adapter(&start, steps, name, scope, span, &Cell::new(0)).await? };
         // Each hop held its edge to its count as it fetched; this holds the
         // walk to the count it is read by, so no record past the first is
         // dropped, and none is read as absent where the type says it is
@@ -422,12 +423,17 @@ impl Run<'_> {
     /// extraction's children, a list's members — and, from a record in a
     /// graph, the rest of the walk through that graph.
     pub(crate) fn walk_meta<'s>(&'s self, start: Vec<Binding>, steps: &'s [TraversalStep], name: &'s str, scope: &'s Rc<Scope>, span: &'s Js) -> Reads<'s, Vec<Binding>> {
-        self.walk_meta_paths(start.into_iter().map(|binding| (Vec::new(), binding)).collect(), steps, name, scope, span)
+        Box::pin(async move {
+            let held = Cell::new(0);
+            self.walk_meta_paths(start.into_iter().map(|binding| (Vec::new(), binding)).collect(), steps, name, scope, span, &held).await
+        })
     }
 
     /// `walk_meta` over paths: each record in hand with the hops its path
-    /// crossed, which name their own records to the hops after them.
-    fn walk_meta_paths<'s>(&'s self, start: Paths, steps: &'s [TraversalStep], name: &'s str, scope: &'s Rc<Scope>, span: &'s Js) -> Reads<'s, Vec<Binding>> {
+    /// crossed, which name their own records to the hops after them. `held`
+    /// is the walk statement's one count of the records it holds
+    /// (`Walking::held`), shared by every record it walks a graph from.
+    fn walk_meta_paths<'s>(&'s self, start: Paths, steps: &'s [TraversalStep], name: &'s str, scope: &'s Rc<Scope>, span: &'s Js, held: &'s Cell<usize>) -> Reads<'s, Vec<Binding>> {
         Box::pin(async move {
             let Some((step, rest)) = steps.split_first() else { return Ok(start.into_iter().map(|(_, binding)| binding).collect()) };
             let TraversalStep::Edge(step) = step else {
@@ -449,7 +455,7 @@ impl Run<'_> {
                 let at = path_scope(scope, &aliases);
                 match &binding {
                     Binding::Landed(landed) => {
-                        let walked = self.walk_adapter(landed, steps, name, &at, span).await?;
+                        let walked = self.walk_adapter(landed, steps, name, &at, span, held).await?;
                         reached.extend(walked.into_iter().map(Binding::Landed));
                         continue;
                     }
@@ -463,24 +469,24 @@ impl Run<'_> {
                                 kept.push(landed);
                             }
                         }
-                        reached.extend(self.walk_meta_paths(crossed(&aliases, kept), rest, name, scope, span).await?);
+                        reached.extend(self.walk_meta_paths(crossed(&aliases, kept), rest, name, scope, span, held).await?);
                         continue;
                     }
                     Binding::Handle(_) => {
                         let (start, _) = self.walk_start(name, &binding).await?;
-                        let walked = self.walk_adapter(&start, steps, name, &at, span).await?;
+                        let walked = self.walk_adapter(&start, steps, name, &at, span, held).await?;
                         reached.extend(walked.into_iter().map(Binding::Landed));
                         continue;
                     }
                     Binding::Value(value) => {
                         let members = record::walk_starts(&value.value).into_iter().map(|member| (aliases.clone(), member)).collect();
-                        reached.extend(self.walk_meta_paths(members, steps, name, scope, span).await?);
+                        reached.extend(self.walk_meta_paths(members, steps, name, scope, span, held).await?);
                         continue;
                     }
                     Binding::Node(node) => {
                         let landings = node.borrow().landings(&step.edge_type_id);
                         let kept = self.keep_in_memory_hop(landings, step, &at, span).await?;
-                        reached.extend(self.walk_meta_paths(crossed(&aliases, kept), rest, name, scope, span).await?);
+                        reached.extend(self.walk_meta_paths(crossed(&aliases, kept), rest, name, scope, span, held).await?);
                         continue;
                     }
                     Binding::Extracted { emission, .. } => {
@@ -490,7 +496,7 @@ impl Run<'_> {
                             .map(|child| Binding::Extracted { emission: child.clone(), root: false, id: Identity::new() })
                             .collect();
                         let kept = self.keep_in_memory_hop(children, step, &at, span).await?;
-                        reached.extend(self.walk_meta_paths(crossed(&aliases, kept), rest, name, scope, span).await?);
+                        reached.extend(self.walk_meta_paths(crossed(&aliases, kept), rest, name, scope, span, held).await?);
                         continue;
                     }
                     _ => {}
@@ -501,7 +507,7 @@ impl Run<'_> {
                 match binding {
                     Binding::Positions(landings) => {
                         let members = landings.into_iter().map(|member| (aliases.clone(), member)).collect();
-                        reached.extend(self.walk_meta_paths(members, steps, name, scope, span).await?);
+                        reached.extend(self.walk_meta_paths(members, steps, name, scope, span, held).await?);
                     }
                     other => {
                         return Err(unsupported(&format!(
