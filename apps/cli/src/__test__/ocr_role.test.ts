@@ -82,6 +82,10 @@ test('a file past LF_ROLE_FILE_MAX_BYTES is refused before the module is asked, 
   assert.ok(companies(at.dir).includes('none'), `${JSON.stringify(companies(at.dir))}\n${run.out}`);
   assert.equal(reader.received.length, 0, 'the module was never asked');
   assert.deepEqual(spent(at.dir), [0]);
+  const runId = /run ([0-9a-f-]{36})/.exec(run.out)?.[1];
+  const shown = await at.run('runs', 'show', runId ?? '');
+  // The run records the refusal's text on the read's trace line, not its code.
+  assert.ok(shown.out.includes(`unreadable "extraction_failed", detail "no text layer; deck.pdf is ${DECK.length} bytes; a role module is sent at most ${DECK.length - 1} (LF_ROLE_FILE_MAX_BYTES)"`), shown.out);
   // A project of its own: the run above already wrote its row.
   const exact = await readingProject(reader.url);
   withScanner(exact.dir);
