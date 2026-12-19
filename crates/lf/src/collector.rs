@@ -136,6 +136,16 @@ pub enum Holding {
     Session(tokio_postgres::Client),
 }
 
+/// A file's lock lives as long as its open description, which a child process started meanwhile (a module's)
+/// shares until it runs its program: the lock is let go here, not left to the close.
+impl Drop for Holding {
+    fn drop(&mut self) {
+        if let Holding::File(file) = self {
+            let _ = file.unlock();
+        }
+    }
+}
+
 fn another_holds() -> String {
     "another collector holds this database: only one runs at a time".to_string()
 }
@@ -1835,12 +1845,22 @@ mod tests {
         let second = env.database.hold().err().expect("a second collector is refused");
         assert!(second.contains("another collector"), "{second}");
         drop(first);
-        // A test beside this one may start a module process while the lock is held: until that child
-        // runs its program (or exits), it still holds the lock file's open description, so the lock
-        // is released a moment after the drop, never before it.
-        let released = (0..100).any(|_| env.database.hold().is_ok() || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
-        assert!(released, "the lock was not released within two seconds of its holder dropping it");
+        let released = env.database.hold().is_ok();
+        assert!(released, "the lock was not released when its holder dropped it");
     });
+
+    /// A child process started while the lock is held (another test's module process, here) keeps the lock
+    /// file's open description until it runs its program, and a lock lives as long as its description does.
+    #[test]
+    fn a_lock_is_let_go_when_its_holder_drops_it_though_another_process_still_has_the_file_open() {
+        let env = Env::sqlite();
+        let first = env.database.hold().unwrap();
+        let Holding::File(file) = &first else { panic!("a SQLite collector holds a file") };
+        let inherited = file.try_clone().unwrap();
+        drop(first);
+        assert!(env.database.hold().is_ok(), "the lock outlived its holder");
+        drop(inherited);
+    }
 
     both!(a_dry_run_takes_no_lock_and_writes_nothing_while_a_collection_holds_the_lock, |env| {
         let ready = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
