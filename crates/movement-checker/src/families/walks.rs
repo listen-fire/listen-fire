@@ -1503,6 +1503,23 @@ fn written(value: &Expression, held: &dyn Fn(&Expression) -> Option<Sent>, liste
     }
 }
 
+/// Whether a walk's ORDER BY is the edge's declared natural order, its
+/// field and its direction (no direction is ascending): the module pages
+/// the records in that order, so it applied the walk's order itself.
+/// Compared, never parsed, whatever the field's type. The engine's test of
+/// a walk its module cut (`cut_answers`, traverse.rs), its early stop, and
+/// the checker's ORDER BY gate and ceiling warning all ask this one question.
+pub fn module_applies_order(capability: Option<&EdgeCapability>, order_by: &Expression, direction: Option<OrderDirection>) -> bool {
+    use movement_parser::catalog::types::Direction;
+    let Expression::Property { property_type_id: field, .. } = order_by else { return false };
+    let Some(natural) = capability.and_then(|c| c.natural_order.as_ref()) else { return false };
+    let direction = match direction {
+        Some(OrderDirection::Desc) => Direction::Desc,
+        Some(OrderDirection::Asc) | None => Direction::Asc,
+    };
+    natural.field == *field && natural.direction == direction
+}
+
 fn gate_order(
     typing: &mut Typing,
     cap: &EdgeCapability,
@@ -1524,15 +1541,7 @@ fn gate_order(
         }
         return;
     };
-    let natural = cap.natural_order.as_ref().is_some_and(|n| { // the engine's `early_stop` (traverse.rs) must agree with this match
-        n.field == *field
-            && matches!(
-                (n.direction, direction),
-                (movement_parser::catalog::types::Direction::Asc, OrderDirection::Asc)
-                    | (movement_parser::catalog::types::Direction::Desc, OrderDirection::Desc)
-            )
-    });
-    if natural {
+    if module_applies_order(Some(cap), order_by, Some(direction)) {
         return;
     }
     match cap.order {

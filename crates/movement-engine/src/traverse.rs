@@ -43,8 +43,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use movement_parser::ast::{PathHead, PathRoot, TraversalBlock};
-use movement_parser::catalog::types::{Direction, EdgeCapability, FieldType, InstanceSchema, JsMap, Scalar};
-use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, FilterOperator, OrderDirection, TraversalStep};
+use movement_parser::catalog::types::{EdgeCapability, FieldType, InstanceSchema, JsMap, Scalar};
+use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, FilterOperator, TraversalStep};
 use serde_json::Value as Json;
 
 use crate::address::Address;
@@ -593,13 +593,9 @@ fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceS
 /// - the first N records the WHERE keeps, in the order the module pages
 ///   them, are the N the engine would answer after reading everything. With
 ///   no ORDER BY the engine keeps the module's order. With one, it must name
-///   the edge's declared natural order, field and direction (the checker's
-///   `gate_order` decides the same question for its gate and must agree with
-///   this), over a field the module and the engine order alike: a number
-///   that is never absent (the engine puts an empty key last whatever the
-///   direction). Never text: a vendor may sort text by rules the engine does
-///   not share. Never a date: the engine compares one as text, a module by
-///   instant, and the two disagree on `…:00.5Z` against `…:00Z`.
+///   the edge's declared natural order, field and direction
+///   (`pages_in_walk_order`), over a field the module and the engine order
+///   alike (`ordered_alike`).
 /// - the edge declares no count (`holds`): the check that fails a run on a
 ///   second record (`edge_count::enforce`) must see every record.
 fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
@@ -611,27 +607,33 @@ fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
     if crate::edge_count::declared(from.read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_some() {
         return None;
     }
-    pages_in_walk_order(from, step).then_some(limit as usize)
+    (pages_in_walk_order(from, step) && ordered_alike(from, step)).then_some(limit as usize)
 }
 
 /// Whether the module pages the records in the walk's own order, so that
 /// its first records are the walk's first: the walk states no ORDER BY, or
-/// one the module applies itself (`early_stop` names when).
+/// the edge's declared natural order, field and direction, whatever the
+/// field's type (the checker's `module_applies_order`).
 fn pages_in_walk_order(from: &Landed, step: &EdgeStep) -> bool {
     let Some(cardinality) = step.cardinality.as_ref() else { return true };
     let Some(key) = cardinality.order_by.as_deref() else { return true };
-    let module_orders = || {
-        let field = order_limit::order_key_property(Some(key))?;
-        let (schema, capability, target) = declared_edge(from, step)?;
-        let natural = capability?.natural_order.as_ref()?;
-        let direction = match cardinality.order_direction {
-            Some(OrderDirection::Desc) => Direction::Desc,
-            Some(OrderDirection::Asc) | None => Direction::Asc,
-        };
-        let ordered_alike = matches!(schema.positions.get(target)?.properties.get(field)?, FieldType::Scalar(Scalar::Number));
-        Some(natural.field == field && natural.direction == direction && ordered_alike)
-    };
-    module_orders().unwrap_or(false)
+    let capability = declared_edge(from, step).and_then(|(_, capability, _)| capability);
+    movement_checker::families::walks::module_applies_order(capability, key, cardinality.order_direction)
+}
+
+/// Whether the engine sorts the walk's ORDER BY field as the module does, so
+/// that stopping early answers what reading everything answers: no ORDER BY,
+/// or a number that is never absent (the engine puts an empty key last
+/// whatever the direction). Never text: a vendor may sort text by rules the
+/// engine does not share. Never a date: the engine compares one as text, a
+/// module by instant, and the two disagree on `…:00.5Z` against `…:00Z`.
+/// A list the module cut has no other order to agree with, so its test is
+/// `pages_in_walk_order` alone.
+fn ordered_alike(from: &Landed, step: &EdgeStep) -> bool {
+    let Some(cardinality) = step.cardinality.as_ref() else { return true };
+    let Some(field) = order_limit::order_key_property(cardinality.order_by.as_deref()) else { return cardinality.order_by.is_none() };
+    let Some((schema, _, target)) = declared_edge(from, step) else { return false };
+    schema.positions.get(target).and_then(|position| position.properties.get(field)).is_some_and(|ty| matches!(ty, FieldType::Scalar(Scalar::Number)))
 }
 
 /// Whether a walk the module cut at its own ceiling is still the walk the
@@ -2065,6 +2067,8 @@ mod paging_parity {
             "Gappy":{"target":"GappyItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Refused":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Ceiling":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "DatedCeiling":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"asc"}}},
+            "NewestCeiling":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"desc"}}},
             "Groups":{"target":"Group"},
             "Trio":{"target":"Group"}
         },
@@ -2093,7 +2097,7 @@ mod paging_parity {
         let prefix = if matches!(field, "Members" | "Latest") { format!("{from}-") } else { String::new() };
         let target = match field {
             "Exact" => "ExactItem",
-            "Dated" => "DatedItem",
+            "Dated" | "DatedCeiling" | "NewestCeiling" => "DatedItem",
             "Gappy" => "GappyItem",
             _ => "Item",
         };
@@ -2105,6 +2109,12 @@ mod paging_parity {
                     _ => i as f64,
                 };
                 let id = format!("{prefix}i{i}");
+                if matches!(field, "DatedCeiling" | "NewestCeiling") {
+                    // Whole seconds, in the edge's declared order: oldest first, or newest first.
+                    let second = if field == "NewestCeiling" { 999 - i } else { i };
+                    let at = format!("2024-01-05T10:{:02}:{:02}Z", second / 60, second % 60);
+                    return record(target, &id, vec![("Id", Js::str(id.clone())), ("At", Js::str(at))]);
+                }
                 if field == "Dated" {
                     // True order of instants, half a second apart; as text
                     // the half seconds (`:05.5Z`) sort before the whole ones
@@ -2263,7 +2273,7 @@ mod paging_parity {
                         };
                         *pages.borrow_mut().entry(field.clone()).or_default() += 1;
                         let size = page_of(&field);
-                        if field == "Ceiling" {
+                        if matches!(field.as_str(), "Ceiling" | "DatedCeiling" | "NewestCeiling") {
                             // The module's own ceiling: three records, no next page, and its word that there were more.
                             let items = related.into_iter().take(3).map(|p| item(p, &args, carries)).collect();
                             return json!({ "value": { "result": env::encode_plain(&env::object_of(vec![("items", Js::array(items)), ("more", Js::Bool(true))])) } });
@@ -2442,6 +2452,23 @@ mod paging_parity {
     fn a_cut_walk_the_module_sorts_passes_with_its_limit_met() {
         let done = walk_cut("src-[c:Ceiling ORDER BY c.N LIMIT 2]->");
         assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
+    }
+
+    /// A date the edge declares as its natural order is the module's own
+    /// order like any other field: a walk in that order and direction passes
+    /// with its LIMIT met, and one in the other direction fails by name.
+    #[test]
+    fn a_cut_walk_in_a_declared_date_order_passes_and_in_another_fails() {
+        let done = walk_cut("src-[c:DatedCeiling ORDER BY c.At LIMIT 2]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
+        let done = walk_cut("src-[c:NewestCeiling ORDER BY c.At DESC LIMIT 2]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
+        for walk in ["src-[c:DatedCeiling ORDER BY c.At DESC LIMIT 2]->", "src-[c:NewestCeiling ORDER BY c.At LIMIT 2]->"] {
+            let done = walk_cut(walk);
+            let error = &done["failed"]["error"];
+            assert_eq!(error["code"], json!("MOVENG_WALK_CUT"), "{walk}: {done}");
+            assert!(error["message"].as_str().unwrap().ends_with("The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling."), "{walk}: {done}");
+        }
     }
 
     /// The engine's own WHERE left fewer than the LIMIT of the records

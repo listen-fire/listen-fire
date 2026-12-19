@@ -93,6 +93,16 @@ function count_twenty(run: <manual-[:Invocations]->>) {
 
 listen to manual-[:Invocations]-> fire count_twenty
 `,
+  newest_hundred: `${PRELUDE}
+function newest_hundred(run: <manual-[:Invocations]->>) {
+  ones = mail-[m:Messages ORDER BY m.Date DESC LIMIT 100]-> {
+    return 1
+  }
+  return { count: Number.sum(ones) }
+}
+
+listen to manual-[:Invocations]-> fire newest_hundred
+`,
   got: `${PRELUDE}
 function got(m: <mail-[:Messages]->>) {
   return { subject: m.Subject }
@@ -267,6 +277,20 @@ test('LIMIT 20 reads 20 and passes', { timeout: 5 * 60_000 }, async () => {
     const walked = await run(dir, 'run', 'count_twenty');
     assert.equal(walked.code, 0, walked.out);
     assert.deepEqual((await shown(dir, 'count_twenty')).record.value, { count: 20 });
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('the newest n messages of a mailbox with more than the ceiling: Gmail applies that order, so the walk passes', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    await mailboxOf150(fake);
+    const walked = await run(dir, 'run', 'newest_hundred');
+    assert.equal(walked.code, 0, walked.out);
+    assert.deepEqual((await shown(dir, 'newest_hundred')).record.value, { count: 100 });
   } finally {
     await fake.stop();
   }

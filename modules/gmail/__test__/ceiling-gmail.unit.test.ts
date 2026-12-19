@@ -95,6 +95,27 @@ describe('a walk of Messages past the module\'s ceiling', () => {
     expect(pages[0]?.more).toBeUndefined();
   });
 
+  it('says nothing of a LIMIT equal to the ceiling, which is what the program asked for', async () => {
+    const { client } = mailboxOf(150, 40);
+    const pages = await pagesOf(adapterWith(client), 100);
+    expect(pages.map((page) => page.items.length)).toEqual([40, 40, 20]);
+    expect(pages.some((page) => page.more === true)).toBe(false);
+  });
+
+  it('says more when its own ceiling, not the LIMIT, ended a walk whose LIMIT it could not take', async () => {
+    const { client } = mailboxOf(150, 40);
+    const unsent = { ...walk(20), orderBy: { fieldId: 'Subject', direction: 'asc' as const } };
+    const pages = [];
+    for (let cursor: unknown = undefined; ; ) {
+      const page = await adapterWith(client).iterateRelatedPage(unsent, cursor);
+      pages.push(page);
+      if (page.nextCursor === undefined) break;
+      cursor = page.nextCursor;
+    }
+    expect(pages.reduce((sum, page) => sum + page.items.length, 0)).toBe(100);
+    expect(pages.at(-1)?.more).toBe(true);
+  });
+
   it('reads all 150 with search_ceiling 200', async () => {
     const { client } = mailboxOf(150, 40);
     const pages = await pagesOf(adapterWith(client, { search_ceiling: '200' }));

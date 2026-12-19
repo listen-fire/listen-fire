@@ -265,7 +265,8 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
         field: gmailMessageFieldName(input.orderBy.fieldId) ?? input.orderBy.fieldId,
         direction: input.orderBy.direction,
       });
-    const cap = Math.min(inSourceOrder ? (limit ?? searchCeiling) : searchCeiling, searchCeiling);
+    const limitTaken = inSourceOrder && limit !== undefined;
+    const cap = Math.min(limitTaken ? limit : searchCeiling, searchCeiling);
 
     // A page is asked for only while fewer than `cap` are in hand, and never
     // more than `cap` less what is in hand: Gmail may answer fewer than asked
@@ -286,9 +287,10 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
 
     const token = listed.nextPageToken;
     if (token === undefined) return { items };
-    // The walk ends here with Gmail holding more. At the module's own ceiling
-    // that is said; at a LIMIT the program asked for, it is what was asked.
-    if (found >= cap) return { items, more: cap === searchCeiling };
+    // The walk ends here with Gmail holding more. At a LIMIT the program asked
+    // for, even one equal to the ceiling, it is what was asked; at the
+    // module's own ceiling, that is said.
+    if (found >= cap) return { items, ...(limitTaken ? {} : { more: true as const }) };
     // A page can be empty and still carry a token, and a walk must end.
     if (pages >= searchPages) {
       throw new Error(

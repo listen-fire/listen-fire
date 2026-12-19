@@ -6,10 +6,10 @@
 //! is the warning on a walk from a system's root whose WHERE runs here
 //! (`MOV_HOP_FILTER_ENGINE`, `filter_here_message`).
 
-use movement_parser::catalog::types::{Direction, EdgeCapability, FieldType, PositionSchema, PushMode, Scalar};
-use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, OrderDirection};
+use movement_parser::catalog::types::{EdgeCapability, FieldType, PositionSchema, PushMode, Scalar};
+use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression};
 
-use crate::families::walks::{OLD_EDGE, Sent, edge_capability_for, field_tests, is_pure_predicate, membership_on_fields, source_applies_where};
+use crate::families::walks::{OLD_EDGE, Sent, edge_capability_for, field_tests, is_pure_predicate, membership_on_fields, module_applies_order, source_applies_where};
 use crate::types::field::collection_element_of;
 use crate::types::infer::Typing;
 use crate::types::position::Position;
@@ -191,13 +191,8 @@ fn may_stop_early(from: &Position, order: &HopOrder) -> bool {
     }
     let Some(key) = cardinality.order_by.as_deref() else { return true };
     let Expression::Property { property_type_id: field, .. } = key else { return false };
-    let Some(natural) = capability.and_then(|c| c.natural_order.as_ref()) else { return false };
-    let direction = match cardinality.order_direction {
-        Some(OrderDirection::Desc) => Direction::Desc,
-        Some(OrderDirection::Asc) | None => Direction::Asc,
-    };
     let ordered_alike = target.and_then(|t| t.properties.get(field)).is_some_and(|ty| matches!(ty, FieldType::Scalar(Scalar::Number)));
-    natural.field == *field && natural.direction == direction && ordered_alike
+    module_applies_order(capability, key, cardinality.order_direction) && ordered_alike
 }
 
 /// `edge_count::declared` (movement-engine): the edge says how many
