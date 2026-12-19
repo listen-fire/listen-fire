@@ -12,6 +12,7 @@
 // number a message arrived on, which media handles are its own, the download
 // of their bytes, and the stream of a file a write hands it.
 
+import { z } from 'zod';
 import type {
   Adapter,
   EdgesFromResult,
@@ -762,10 +763,12 @@ function coerceMessageScalars(payload: Record<string, unknown>): Partial<Whatsap
   };
 }
 
-/** The message's media: the ready `attachments` array the inbound parse left on the payload. */
+const attachmentsOnPayload = z.array(z.object({ key: z.string(), filename: z.string(), contentType: z.string(), url: z.string().optional() }));
+
+/** The message's media: the ready `attachments` array the inbound parse left on the payload, read as the position's untyped data. */
 function coerceAttachments(payload: Record<string, unknown>): WhatsappAttachment[] {
-  const existing = payload.attachments;
-  return Array.isArray(existing) ? (existing as WhatsappAttachment[]) : [];
+  const parsed = attachmentsOnPayload.safeParse(payload.attachments);
+  return parsed.success ? parsed.data : [];
 }
 
 /**
