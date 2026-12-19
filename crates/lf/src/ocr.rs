@@ -137,7 +137,7 @@ impl OcrModule {
         if let Some(name) = read.name {
             params.insert("name".into(), Js::str(name));
         }
-        let answer = self.client.call_async_coded("ocr.read", params).await.map_err(Refused::Module)?;
+        let answer = self.client.call_async_coded("ocr.read", params).await.map_err(|error| self.refused_with_its_cost(error))?;
         let shape = || {
             Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, format!("{}: ocr.read answered {}, not {{ text, pages, cost }}", self.client.label, answer.to_json()), None))
         };
@@ -160,6 +160,34 @@ impl OcrModule {
         }
         Ok(Answer { text, pages, cost })
     }
+}
+
+impl OcrModule {
+    /// A module's refusal, whose `data.cost` (what the vendor billed for a read that then failed) is checked as an
+    /// answer's cost lines are: a malformed one makes the refusal the module's fault, carrying no cost.
+    fn refused_with_its_cost(&self, error: SlotError) -> Refused {
+        if error.decided() != crate::slot_client::Decided::ByTheModule {
+            return Refused::Module(error);
+        }
+        match crate::remote_slots::checked_cost_lines(error.data.as_ref().and_then(|data| data.get("cost"))) {
+            Ok(_) => Refused::Module(error),
+            Err(why) => Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, format!("{}: ocr.read refused with {why}", self.client.label), None)),
+        }
+    }
+}
+
+/// What a refused read cost, as its refusal carries it (checked when the refusal arrived); nothing for a
+/// refusal of the host's own, a read that ended with no answer among them: its cost cannot be known.
+fn spent(error: &SlotError) -> Vec<(String, i64)> {
+    match error.decided() {
+        crate::slot_client::Decided::ByTheModule => crate::remote_slots::checked_cost_lines(error.data.as_ref().and_then(|data| data.get("cost"))).unwrap_or_default(),
+        crate::slot_client::Decided::Unreached | crate::slot_client::Decided::HostGaveUp | crate::slot_client::Decided::HostRefused => Vec::new(),
+    }
+}
+
+/// Cost lines as the run is charged them.
+fn charged(cost: &[(String, i64)]) -> Js {
+    Js::Arr(cost.iter().map(|(label, micro)| Js::Obj(obj! { "source" => Js::Str(format!("ocr:{label}")), "microdollars" => Js::Num((*micro).into()) })).collect())
 }
 
 /// A file the host's file-to-text hands to OCR.
@@ -221,17 +249,20 @@ pub async fn file_text(module: Option<&OcrModule>, scanned: Scanned, bytes: &[u8
     let read = Read { bytes, content_type, name, label: "file_text" };
     match module.read(&read).await {
         Ok(answer) => {
-            let cost = Js::Arr(
-                answer.cost.iter().map(|(label, micro)| Js::Obj(obj! { "source" => Js::Str(format!("ocr:{label}")), "microdollars" => Js::Num((*micro).into()) })).collect(),
-            );
+            let cost = charged(&answer.cost);
             let text = answer.text.replace('\u{0}', " ");
             if text.trim().is_empty() {
                 return Ok(Js::Obj(obj! { "unreadable" => Js::str("no_text"), "cost" => cost }));
             }
             Ok(Js::Obj(obj! { "text" => Js::Str(text), "cost" => cost }))
         }
-        Err(Refused::Module(error)) if error.code == UNSUPPORTED_TYPE => Ok(unreadable("unsupported_type", error.message, Js::Arr(Vec::new()))),
-        Err(Refused::Module(error)) => Ok(unreadable("extraction_failed", said(&error.message), Js::Arr(Vec::new()))),
+        Err(Refused::Module(error)) => {
+            let cost = charged(&spent(&error));
+            match error.code == UNSUPPORTED_TYPE {
+                true => Ok(unreadable("unsupported_type", error.message, cost)),
+                false => Ok(unreadable("extraction_failed", said(&error.message), cost)),
+            }
+        }
         Err(Refused::Unpriced(message)) => Err(message),
     }
 }
@@ -282,6 +313,8 @@ pub async fn door(module: Option<&OcrModule>, body: &Js) -> (u16, Js) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "serve")]
+    use crate::slot_server::Refusal;
 
     #[test]
     fn an_image_is_known_by_its_content_type_or_else_its_extension() {
@@ -314,8 +347,8 @@ mod tests {
     /// An OCR module on a socket of its own, answering every `ocr.read` with
     /// `answer` (or refusing with `refusal`) and `ocr.prices` with `per_page`
     /// (none: not listed), counting the reads. Run inside a `LocalSet`.
-    async fn ocr_module(answer: Result<Js, (&'static str, &'static str)>, per_page: Option<f64>) -> (OcrModule, Arc<std::sync::atomic::AtomicUsize>) {
-        use crate::slot_server::{Listen, Refusal};
+    async fn ocr_module(answer: Result<Js, Refusal>, per_page: Option<f64>) -> (OcrModule, Arc<std::sync::atomic::AtomicUsize>) {
+        use crate::slot_server::Listen;
         let socket = std::env::temp_dir().join(format!("lf-ocr-{}.sock", uuid::Uuid::new_v4()));
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = reads.clone();
@@ -325,7 +358,7 @@ mod tests {
             let answered = match (method.as_str(), per_page) {
                 ("ocr.read", _) => {
                     counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    answer.clone().map_err(|(code, message)| Refusal::new(code, message))
+                    answer.clone()
                 }
                 ("ocr.prices", Some(price)) => Ok(Js::Obj(obj! { "perPage" => Js::Num(serde_json::Number::from_f64(price).unwrap()) })),
                 (other, _) => Err(Refusal::unknown(other)),
@@ -392,14 +425,54 @@ mod tests {
     async fn a_modules_refusal_reads_as_why_the_file_is_unreadable() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let (picky, _) = ocr_module(Err((UNSUPPORTED_TYPE, "acme reads no GIFs")), None).await;
+                let (picky, _) = ocr_module(Err(Refusal::new(UNSUPPORTED_TYPE, "acme reads no GIFs")), None).await;
                 let answer = file_text(Some(&picky), Scanned::Image, b"gif", "image/gif", None, None).await.unwrap();
                 assert_eq!(answer.get("unreadable"), Some(&Js::str("unsupported_type")));
-                let (down, _) = ocr_module(Err(("module_error", "the backend is down")), None).await;
+                let (down, _) = ocr_module(Err(Refusal::new("module_error", "the backend is down")), None).await;
                 let answer = file_text(Some(&down), Scanned::Pdf { pages: None }, b"%PDF-", "application/pdf", None, None).await.unwrap();
                 assert_eq!(answer.get("detail").and_then(Js::as_str), Some("no text layer; the backend is down"));
                 let (status, body) = door(Some(&picky), &Js::Obj(obj! { "bytes" => Js::str("aGk="), "contentType" => Js::str("image/gif"), "label" => Js::str("web") })).await;
                 assert_eq!((status, body.get("error")), (415, Some(&Js::str(UNSUPPORTED_TYPE))));
+            })
+            .await;
+    }
+
+    #[cfg(feature = "serve")]
+    #[tokio::test]
+    async fn a_refused_read_the_vendor_billed_is_charged_and_the_run_then_cannot_afford_another() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let spent = Js::parse(br#"{"cost":[{"label":"acme/ocr","microdollars":3000}]}"#).unwrap();
+                let refusal = Refusal { data: Some(spent), ..Refusal::new("module_error", "the reply stopped at its token ceiling") };
+                let (module, reads) = ocr_module(Err(refusal), Some(0.0015)).await;
+                let budget = 4_000.0;
+                let answer = file_text(Some(&module), Scanned::Image, b"png", "image/png", None, Some(budget)).await.unwrap();
+                assert_eq!(answer.get("unreadable"), Some(&Js::str("extraction_failed")));
+                let cost = answer.get("cost").unwrap();
+                assert_eq!(cost.to_json(), r#"[{"source":"ocr:acme/ocr","microdollars":3000}]"#);
+                // The run's spend is what its answers' cost lines add up to; a page at $0.0015 is past what is left.
+                let Some(Js::Num(charged)) = cost.as_array().and_then(|lines| lines[0].get("microdollars")) else { panic!("a cost line") };
+                let charged = charged.as_f64().unwrap();
+                let again = file_text(Some(&module), Scanned::Image, b"png", "image/png", None, Some(budget - charged)).await.unwrap();
+                assert_eq!(again.get("error").and_then(|e| e.get("kind")), Some(&Js::str("budget")));
+                assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1, "the second read was refused before it was made");
+            })
+            .await;
+    }
+
+    #[cfg(feature = "serve")]
+    #[tokio::test]
+    async fn a_refusals_cost_lines_are_checked_as_an_answers_are() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for line in [r#"{"label":"acme/ocr","microdollars":-5}"#, r#"{"label":"acme/ocr","microdollars":1e13}"#] {
+                    let spent = Js::parse(format!(r#"{{"cost":[{line}]}}"#).as_bytes()).unwrap();
+                    let (module, _) = ocr_module(Err(Refusal { data: Some(spent), ..Refusal::new("module_error", "stopped") }), None).await;
+                    let answer = file_text(Some(&module), Scanned::Image, b"png", "image/png", None, None).await.unwrap();
+                    assert_eq!(answer.get("cost").unwrap().to_json(), "[]", "{line}");
+                    let detail = answer.get("detail").and_then(Js::as_str).unwrap();
+                    assert!(detail.contains("ocr.read refused with a malformed cost"), "{detail}");
+                }
             })
             .await;
     }

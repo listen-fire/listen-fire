@@ -39,6 +39,8 @@ One request, one answer.
 - **A read reports its cost.** An answer that read pages and whose `cost` sums to zero is refused, and the run fails, unless the module publishes its price as zero (`perPage: 0`, a free module). A cap that counts a read as free no longer holds.
 - **`ocr.prices`** publishes the least one page costs, in dollars. A module offers it by listing it in its manifest's `methods`. With it, the host refuses a read before making it when the file's pages alone cost more than the run has left (an image is one page; a PDF's pages as listen-fire counted them); the run pauses as at its cap. Without it, a read is refused up front only once the budget is spent.
 - **A refusal**: `bad_request` for a request missing `bytes`, `contentType` or `label`; `unsupported_type` for bytes of a type the module does not read (the host reads the file as `unsupported_type`); `module_error` for a backend failure (the host reads the file as `extraction_failed`, naming it).
+- **A refused read that the vendor billed** carries what it cost in the refusal's `data.cost`, lines of the same shape as an answer's `cost`, checked the same way (a negative line, or one past 1000000000000 microdollars, makes the refusal the module's fault and charges nothing); the host charges them to the run before it reads the file as unreadable.
+- **A read that ended with no answer** (the host's deadline, or an answer past the host's cap) is charged nothing: the host cannot know what it cost.
 - Shapes: `packages/engine-contracts/slots/ocr.ts`. A Rust module implements `module_kit::Ocr` and is served with `Host::ocr`.
 
 ## Modules
@@ -57,3 +59,4 @@ The platform keeps its own Document AI reader (`GOOGLE_*` environment) for its o
 ## Changes
 
 - **2026-10-20** (within adapter protocol 2): the ocr slot's methods; listen-fire reads a PDF's own text layer and hands a file without one, and every image, to the slot; the OCR door for the modules listen-fire starts (`ctx.ocr`).
+- **2026-12-19** (within adapter protocol 2): a refusal may carry the cost lines the read already spent (`data.cost`), and the host charges them.

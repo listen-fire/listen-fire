@@ -51,12 +51,22 @@ export interface Transport {
   now(): number;
 }
 
-/** A read that failed: the message is the run's failure, and holds no run of 6 or more characters of the key. */
+/** A read that failed: the message is the run's failure, and holds no run of 6 or more characters of the key. `usage` is
+ *  what the vendor counted, and so billed, over every attempt whose answer carried its token counts. */
 export class ReadFailure extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly usage: TokenCounts,
+  ) {
     super(message);
     this.name = 'ReadFailure';
   }
+}
+
+const NO_TOKENS: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+
+function added(one: TokenCounts, other: TokenCounts): TokenCounts {
+  return { inputTokens: one.inputTokens + other.inputTokens, outputTokens: one.outputTokens + other.outputTokens, cacheReadTokens: one.cacheReadTokens + other.cacheReadTokens };
 }
 
 export interface ReadRequest {
@@ -121,7 +131,8 @@ type RequestError =
   | { kind: 'answer'; message: string }
   | { kind: 'truncated'; message: string };
 
-type Read = { ok: true; reply: ReadReply } | { ok: false; error: RequestError };
+/** One attempt's outcome; a failure carries the token counts its answer carried, if it carried any. */
+type Read = { ok: true; reply: ReadReply } | { ok: false; error: RequestError; usage?: TokenCounts };
 
 function parsed(body: string): { ok: true; value: unknown } | { ok: false } {
   try {
@@ -166,8 +177,16 @@ export function vendorWaitMs(value: string, nowMs: number): number | undefined {
 function answerOf(body: string): Read {
   const json = parsed(body);
   if (!json.ok) return { ok: false, error: { kind: 'connection', message: 'the Gemini API answered with a body that is not JSON', retryable: true } };
+  const meta = field(json.value, 'usageMetadata');
+  const prompt = countOf(field(meta, 'promptTokenCount'));
+  const candidates = countOf(field(meta, 'candidatesTokenCount'));
+  const thoughts = countOf(field(meta, 'thoughtsTokenCount')) ?? 0;
+  const cached = countOf(field(meta, 'cachedContentTokenCount')) ?? 0;
+  // The prompt count includes tokens read from the vendor's cache; they are counted once, at their own price.
+  const usage: TokenCounts | undefined =
+    prompt === undefined && candidates === undefined ? undefined : { inputTokens: Math.max(0, (prompt ?? 0) - cached), outputTokens: (candidates ?? 0) + thoughts, cacheReadTokens: Math.min(cached, prompt ?? cached) };
   const blocked = textOf(field(field(json.value, 'promptFeedback'), 'blockReason'));
-  if (blocked !== undefined) return { ok: false, error: { kind: 'answer', message: `the model refused the file (${blocked})` } };
+  if (blocked !== undefined) return { ok: false, error: { kind: 'answer', message: `the model refused the file (${blocked})` }, usage };
   const candidate = field(json.value, 'candidates');
   const first = Array.isArray(candidate) ? candidate[0] : undefined;
   const parts = field(field(first, 'content'), 'parts');
@@ -179,20 +198,13 @@ function answerOf(body: string): Read {
     }
   }
   const finish = textOf(field(first, 'finishReason'));
-  const meta = field(json.value, 'usageMetadata');
-  const prompt = countOf(field(meta, 'promptTokenCount'));
-  const candidates = countOf(field(meta, 'candidatesTokenCount'));
-  const thoughts = countOf(field(meta, 'thoughtsTokenCount')) ?? 0;
-  const cached = countOf(field(meta, 'cachedContentTokenCount')) ?? 0;
   if (finish === undefined && text === '' && prompt === undefined) return { ok: false, error: { kind: 'connection', message: NO_ANSWER, retryable: true } };
-  if (finish === 'MAX_TOKENS') return { ok: false, error: { kind: 'truncated', message: 'the reply stopped at its token ceiling' } };
+  if (finish === 'MAX_TOKENS') return { ok: false, error: { kind: 'truncated', message: 'the reply stopped at its token ceiling' }, usage };
   if (finish !== undefined && finish !== 'STOP') {
     const why = textOf(field(first, 'finishMessage'));
-    return { ok: false, error: { kind: 'answer', message: `the model stopped on ${finish}${why !== undefined ? ` (${why})` : ''} before the file's text was done` } };
+    return { ok: false, error: { kind: 'answer', message: `the model stopped on ${finish}${why !== undefined ? ` (${why})` : ''} before the file's text was done` }, usage };
   }
-  // The prompt count includes tokens read from the vendor's cache; they are counted once, at their own price.
-  const inputTokens = Math.max(0, (prompt ?? 0) - cached);
-  return { ok: true, reply: { text, usage: { inputTokens, outputTokens: (candidates ?? 0) + thoughts, cacheReadTokens: Math.min(cached, prompt ?? cached) } } };
+  return { ok: true, reply: { text, usage: usage ?? NO_TOKENS } };
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -275,22 +287,25 @@ async function requestOnce(transport: Transport, request: { url: string; body: s
   }
 }
 
-/** One request, retried with the backoff. A 429 waits out the provider's `Retry-After` (else `rateLimitWaitMs`) and starts the retries afresh, at most `attempts` times in all. */
-async function requestWithBackoff(transport: Transport, request: { url: string; body: string }): Promise<Read> {
+/** One request, retried with the backoff. A 429 waits out the provider's `Retry-After` (else `rateLimitWaitMs`) and starts the retries afresh, at most `attempts` times in all.
+ *  The usage is the sum over every attempt whose answer carried token counts: each was billed. */
+async function requestWithBackoff(transport: Transport, request: { url: string; body: string }): Promise<{ ok: true; reply: ReadReply } | { ok: false; error: RequestError; usage: TokenCounts }> {
   const { backoff } = transport;
+  let usage = NO_TOKENS;
   let rateLimits = 1;
   for (;;) {
     let attempt = 1;
     let error: RequestError;
     for (;;) {
       const read = await requestOnce(transport, request);
-      if (read.ok) return read;
+      if (read.ok) return { ok: true, reply: { text: read.reply.text, usage: added(usage, read.reply.usage) } };
+      if (read.usage !== undefined) usage = added(usage, read.usage);
       error = read.error;
       if (rateLimited(error) || !retryable(error) || attempt >= backoff.attempts) break;
       await transport.sleep(backoff.initialDelayMs * backoff.multiple ** (attempt - 1));
       attempt += 1;
     }
-    if (!rateLimited(error) || rateLimits >= backoff.attempts) return { ok: false, error };
+    if (!rateLimited(error) || rateLimits >= backoff.attempts) return { ok: false, error, usage };
     await transport.sleep(error.kind === 'http' && error.retryAfterMs !== undefined ? error.retryAfterMs : backoff.rateLimitWaitMs);
     rateLimits += 1;
   }
@@ -300,9 +315,9 @@ async function requestWithBackoff(transport: Transport, request: { url: string; 
 export async function generate(request: ReadRequest, transport: Transport): Promise<ReadReply> {
   const read = await requestWithBackoff(transport, { url: addressOf(transport, request.model), body: bodyOf(request) });
   if (read.ok) return read.reply;
-  const { error } = read;
+  const { error, usage } = read;
   if (error.kind === 'truncated') {
-    throw new ReadFailure(withoutKey(`${request.model} stopped at the ${request.maxTokens} tokens of the max_output_tokens setting before the file's text was done: a transcription cut short is not returned`, transport.apiKey));
+    throw new ReadFailure(withoutKey(`${request.model} stopped at the ${request.maxTokens} tokens of the max_output_tokens setting before the file's text was done: a transcription cut short is not returned`, transport.apiKey), usage);
   }
-  throw new ReadFailure(withoutKey(error.message, transport.apiKey));
+  throw new ReadFailure(withoutKey(error.message, transport.apiKey), usage);
 }

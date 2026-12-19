@@ -292,6 +292,45 @@ describe('a read that fails', () => {
     expect(api.seen).toHaveLength(BEHAVIOUR_BACKOFF.attempts);
   });
 
+  const costOf = (body: unknown): unknown => {
+    const error = typeof body === 'object' && body !== null ? Reflect.get(body, 'error') : undefined;
+    const data = typeof error === 'object' && error !== null ? Reflect.get(error, 'data') : undefined;
+    return typeof data === 'object' && data !== null ? Reflect.get(data, 'cost') : undefined;
+  };
+  const billed = (usage: { prompt: number; candidates: number }) => {
+    const price = priceOf(DEFAULT_MODEL);
+    return [{ label: `gemini/${DEFAULT_MODEL}`, microdollars: Math.round(usage.prompt * price.input + usage.candidates * price.output) }];
+  };
+
+  test.each([
+    ['the output ceiling', { finish: 'MAX_TOKENS' }],
+    ['a SAFETY stop', { finish: 'SAFETY' }],
+    ['a RECITATION stop', { finish: 'RECITATION' }],
+    ['a file the API refused', { blockReason: 'OTHER', text: undefined }],
+  ])('a read the vendor billed and that failed at %s carries what it cost in its refusal', async (_, reply) => {
+    const usage = { prompt: 1000, candidates: 32000 };
+    const api = await fake([reading({ ...reply, usage })]);
+    const body = await ask(reachingTo(api.url), 'ocr.read', pdfParams);
+    expect(refusalOf(body).code).toBe('module_error');
+    expect(costOf(body)).toEqual(billed(usage));
+  });
+
+  test('the cost of every attempt that carried token counts is in the refusal, and an attempt that carried none adds nothing', async () => {
+    const usage = { prompt: 1000, candidates: 32000 };
+    const api = await fake([{ status: 500, body: '{}' }, reading({ finish: 'MAX_TOKENS', usage })]);
+    const body = await ask(reachingTo(api.url), 'ocr.read', pdfParams);
+    expect(api.seen).toHaveLength(2);
+    expect(costOf(body)).toEqual(billed(usage));
+  });
+
+  test('a failure that carried no token counts carries no cost', async () => {
+    const body = await ask(reachingTo((await fake([{ status: 401, body: '{}' }])).url), 'ocr.read', pdfParams);
+    expect(refusalOf(body).code).toBe('module_error');
+    expect(costOf(body)).toBeUndefined();
+    const notJson = await ask(reachingTo((await fake([{ status: 200, body: 'not json at all' }])).url), 'ocr.read', pdfParams);
+    expect(costOf(notJson)).toBeUndefined();
+  });
+
   test('a connection that cannot be made is a failure by its kind', async () => {
     const refused = refusalOf(await ask(reachingTo('http://127.0.0.1:1'), 'ocr.read', pdfParams));
     expect(refused).toEqual({ code: 'module_error', message: 'could not connect to the Gemini API' });

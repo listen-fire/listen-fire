@@ -54,6 +54,19 @@ test("a scanned PDF's text reaches extract through ocr=@lf/gemini, and the run i
   assert.deepEqual(spent(at.dir), [COST]);
 });
 
+test('a read Gemini billed and then stopped at the output ceiling leaves the file unreadable, and the run is charged what it cost', async () => {
+  const gemini = await fakeGeminiApi([replyOf({ text: 'ACME', finish: 'MAX_TOKENS', usage: { prompt: PROMPT_TOKENS, candidates: ANSWER_TOKENS } })]);
+  opened.push(gemini);
+  const at = await geminiProject(gemini.url);
+  withScanner(at.dir);
+  readDeck(at.dir);
+  const run = await lfRun(at.dir, at.env);
+  assert.equal(run.code, 0, run.out);
+  assert.ok(companies(at.dir).includes('none'), `${JSON.stringify(companies(at.dir))}\n${run.out}`);
+  assert.equal(gemini.seen.length, 1);
+  assert.deepEqual(spent(at.dir), [COST]);
+});
+
 test('a file past the max_file_bytes of the install is refused before any request, and the run goes on without its text', async () => {
   const gemini = await fakeGemini();
   const at = await geminiProject(gemini.url, { max_file_bytes: String(DECK.length - 1) });

@@ -23,7 +23,7 @@ import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_an
 import behaviour from '../../packages/anthropic/behaviour.json';
 import pricing from '../../packages/anthropic/prices.json';
 
-import { ReadFailure, generate, withoutKey, type Transport } from './gemini_read';
+import { ReadFailure, generate, withoutKey, type TokenCounts, type Transport } from './gemini_read';
 
 const PROVIDER = 'gemini';
 /** The model every read goes to when the install names none. */
@@ -238,6 +238,11 @@ export function prices(settings: Record<string, unknown>): OcrPricesAnswerShape 
   return { perPage: (install.tokensPerPage * install.price.input) / 1_000_000 };
 }
 
+/** Whether the vendor counted any token, and so billed the read. */
+function billed(usage: TokenCounts): boolean {
+  return usage.inputTokens + usage.outputTokens + usage.cacheReadTokens > 0;
+}
+
 /** One `ocr.read`. */
 export async function readFile(params: Record<string, unknown>, settings: Record<string, unknown>, reaching: Reaching): Promise<OcrReadAnswerShape> {
   const request = OcrReadRequest.safeParse(params);
@@ -256,6 +261,12 @@ export async function readFile(params: Record<string, unknown>, settings: Record
   }
   const file = decoded(bytes);
   if (file === undefined) throw new SlotRefusal('bad_request', 'ocr.read: bytes: expected the file bytes, base64');
+  const price = install.price;
+  const costOf = (usage: TokenCounts) => {
+    const microdollars = Math.round(usage.inputTokens * price.input + usage.outputTokens * price.output + usage.cacheReadTokens * (price.cacheRead ?? price.input));
+    // The cost line the run is charged: the read's model, as the models role names its lines.
+    return [{ label: withoutKey(`${PROVIDER}/${install.model}`, apiKey), microdollars }];
+  };
   let reply;
   try {
     reply = await generate(
@@ -269,15 +280,11 @@ export async function readFile(params: Record<string, unknown>, settings: Record
       { ...reaching, apiKey, requestTimeoutMs: install.requestTimeoutMs },
     );
   } catch (error) {
-    if (error instanceof ReadFailure) throw new SlotRefusal('module_error', error.message);
+    // A read the vendor billed and that then failed is charged what it cost, so a run's cost limit counts it.
+    if (error instanceof ReadFailure) throw new SlotRefusal('module_error', error.message, billed(error.usage) ? { cost: costOf(error.usage) } : undefined);
     throw error;
   }
-  const { usage } = reply;
-  const price = install.price;
-  const microdollars = Math.round(usage.inputTokens * price.input + usage.outputTokens * price.output + usage.cacheReadTokens * (price.cacheRead ?? price.input));
-  // The cost line the run is charged: the read's model, as the models role names its lines.
-  const label = withoutKey(`${PROVIDER}/${install.model}`, apiKey);
-  return { text: reply.text, pages: isPdf ? pdfPages(file) : 1, cost: [{ label, microdollars }] };
+  return { text: reply.text, pages: isPdf ? pdfPages(file) : 1, cost: costOf(reply.usage) };
 }
 
 /** The role's answers, reaching the vendor through `reaching`. A refusal's or a

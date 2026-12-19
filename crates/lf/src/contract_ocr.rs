@@ -49,7 +49,7 @@ async fn answer(ocr: &OcrModule, method: &str, params: &Js) -> Result<Js, Refusa
             let read = Read { bytes: &bytes, content_type: &content_type, name: name.as_deref(), label: &label };
             match ocr.read(&read).await {
                 Ok(answer) => Ok(answer_js(answer)),
-                Err(Refused::Module(error)) => Err(Refusal::new(&error.code, error.message)),
+                Err(Refused::Module(error)) => Err(Refusal { data: error.data, ..Refusal::new(&error.code, error.message) }),
                 Err(refused @ Refused::Unpriced(_)) => Err(Refusal::failed(refused.message())),
             }
         }
