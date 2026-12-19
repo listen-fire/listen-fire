@@ -277,11 +277,11 @@ test('a 2.6 module stating minor 6 is read; one stating 13 is refused by name', 
   const server = join(dir, 'externals/acme_crm/server.mjs');
   const source = readFileSync(server, 'utf8');
   assert.ok(source.includes('protocolMinor: 6,'), 'the CRM states minor 6');
-  writeFileSync(server, source.replace('protocolMinor: 6,', 'protocolMinor: 13,'));
+  writeFileSync(server, source.replace('protocolMinor: 6,', 'protocolMinor: 14,'));
   const refused = lf(dir, 'check');
   assert.equal(refused.code, 1, refused.out);
   assert.match(
     refused.out,
-    /external "acme_crm" speaks adapter protocol 2\.13; this listen-fire \(\d+\.\d+\.\d+[^)]*\) speaks 2\.0–2\.12\. Upgrade listen-fire to a release that speaks 2\.13/,
+    /external "acme_crm" speaks adapter protocol 2\.14; this listen-fire \(\d+\.\d+\.\d+[^)]*\) speaks 2\.0–2\.13\. Upgrade listen-fire to a release that speaks 2\.14/,
   );
 });
