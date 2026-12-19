@@ -40,7 +40,7 @@ So a Gemini install with `model_map: {"claude-opus-5": "gemini/gemini-3.1-pro-pr
 
 ## Prices
 
-- Every answer's `cost` is its tokens priced from the shared price table (`modules/anthropic/prices.json`) at the vendor model that answered, labelled `<vendor>/<model>` (`gemini/gemini-3.8-flash`). listen-fire adds it to the run's spend, so `maxRunCostUsd` counts it.
+- Every answer's `cost` is its tokens priced from the shared price table (`packages/anthropic/prices.json`) at the vendor model that answered, labelled `<vendor>/<model>` (`gemini/gemini-3.8-flash`). listen-fire adds it to the run's spend, so `maxRunCostUsd` counts it.
 - The module publishes its prices (`models.prices`): every name a call may write, at the price of the vendor model it goes to. listen-fire reads them to refuse, before calling, a call whose prompt alone costs more than the run has left.
 - An install whose map names a model the table has no price for is refused at its first call, naming the model: an answer the module cannot price would count as free.
 

@@ -141,7 +141,7 @@ export function readInstall(settings: Record<string, unknown>): ModelsInstall {
   for (const name of chatModelNames) {
     const key = priceKey(install, name);
     if (priceFor(key) === undefined) {
-      throw new SlotRefusal('bad_setting', `models sends ${name} to ${key}, which has no price: name a priced model (modules/anthropic/prices.json lists them)`);
+      throw new SlotRefusal('bad_setting', `models sends ${name} to ${key}, which has no price: name a priced model (packages/anthropic/prices.json lists them)`);
     }
   }
   return install;
