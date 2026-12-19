@@ -1,12 +1,6 @@
-// WhatsApp adapter — position payload shapes. Defined here (not imported
-// from the v3 `twilio.adapter.ts` inbound handler) per the R4b "mirror;
-// don't import" rule: keeping the TG-side contract local lets it evolve
-// independently of the pre-existing webhook adapter while staying at parity
-// with the inbound payload Twilio produces.
-//
-// The raw Twilio webhook carries `whatsapp:+<phone>` in `From` / `To`; the
-// TG-side payload below strips the `whatsapp:` prefix into a bare phone
-// value (P6 — user-facing fields never carry transport jargon).
+// WhatsApp adapter — position payload shapes. The payload below strips any
+// `whatsapp:` prefix from a phone into a bare phone value (P6 — user-facing
+// fields never carry transport jargon).
 
 /** Stable adapter identifier. Matches `MutationContext.source.adapterType`. */
 export const WHATSAPP_ADAPTER_TYPE = 'whatsapp';
@@ -84,14 +78,12 @@ export const WHATSAPP_INBOUND_LOCATION_TYPE = 'whatsapp:location';
 export const WHATSAPP_TYPING_TYPE = 'whatsapp:typing';
 
 /**
- * Inbound WhatsApp media descriptor. Mirrors what the v3 `twilio.adapter.ts`
- * exposes per `MediaUrl{i}` / `MediaContentType{i}`, extended with `name`
- * for a friendly display filename. `url` is the Twilio media URL — the
- * stable pointer the inbound layer uses to fetch the binary content.
+ * Inbound WhatsApp media descriptor. `key` is the handle the bytes are redeemed
+ * by, `filename` a friendly display name.
  */
 export interface WhatsappAttachment {
-  /** Opaque adapter-internal handle — the Twilio media URL the inbound
-   *  layer uses to fetch the attachment bytes. Surfaces as the resource
+  /** Opaque adapter-internal handle — Meta's media id (`meta-media:<id>`) or the
+   *  URL the host exposed the download at, redeemed for the bytes. Surfaces as the resource
    *  id. */
   key: string;
   /** Display filename, including extension when derivable from the MIME
@@ -99,17 +91,16 @@ export interface WhatsappAttachment {
   filename: string;
   /** MIME content-type, e.g. `image/jpeg`. */
   contentType: string;
-  /** Stable URL — the Twilio media URL (same value as `key`). */
+  /** Stable URL, when the media has one (same value as `key`). */
   url?: string;
 }
 
 /**
  * Inbound WhatsApp message payload. The TG-side shape — narrower and more
- * uniform than the raw Twilio webhook payload, which carries many
- * transport-specific fields the framework doesn't care about.
+ * uniform than Meta's webhook envelope.
  */
 export interface WhatsappPayload {
-  /** Twilio message SID (`MessageSid`) — the stable message identifier. */
+  /** Meta's message id (the wamid) — the stable message identifier. */
   messageId: string;
   /** Sender phone number, `whatsapp:` prefix stripped. */
   from: string;
@@ -121,11 +112,11 @@ export interface WhatsappPayload {
   to: string;
   /** The Meta `phone_number_id` the message was received on — which of our
    *  numbers it arrived at. Selects the number a reply is sent FROM (primary vs
-   *  movements). Absent on the Twilio path and old positions → primary number. */
+   *  movements). Absent on old positions → primary number. */
   businessPhoneNumberId?: string;
   /** Message text body. May be empty for media-only messages. */
   body: string;
-  /** WhatsApp account id (`WaId`) — the sender's WhatsApp identity. */
+  /** WhatsApp account id (`waId`) — the sender's WhatsApp identity. */
   waId: string;
   /** Sender's WhatsApp profile display name, when present. */
   profileName?: string;

@@ -2,7 +2,8 @@
 
 WhatsApp (the Meta Cloud API) as a module: the messages a number receives, the replies, reactions and typing it sends,
 and the documents, images, audio and video that come on a message. `listen-fire connect @lf/whatsapp` takes the Meta
-access token and the number's id.
+access token and the number's id. WhatsApp through Twilio is not read: a credential with a Twilio account in it is
+refused by name.
 
 ## Files
 
@@ -18,10 +19,10 @@ file's bytes as a stream.
   request is made, and a redirect from the link is not followed. The token and the link are left out of every error, log
   line and answer the module makes; the host stays in them.
 - **Media host.** Which host Meta serves its media links from is not written anywhere in this repository, so
-  `lf.reaches` names only `graph.facebook.com` and `api.twilio.com`. A link on another host fails by name until its host
+  `lf.reaches` names only `graph.facebook.com`. A link on another host fails by name until its host
   is added there.
-- **Twilio.** A Twilio media address of the account the install names is fetched with no credential. A redirect is
-  followed once, with no credential.
+- **Exposed media.** A media address the host exposed is fetched with no credential. A redirect is followed once, with
+  no credential.
 - **The size.** The module gives listen-fire the size Meta describes for the media. A download that ends at another
   length fails to store, and listen-fire says the file's name and both lengths.
 - **Sending a file.** A reply with a `File` uploads it to the number's media store as one multipart part, then sends the

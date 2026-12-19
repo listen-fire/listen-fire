@@ -57,7 +57,7 @@ export function whatsappManifest(movementsNumber: string | null): AdapterManifes
         location: arrivingOn(WHATSAPP_ARRIVAL_EDGES.location, 'l', WHATSAPP_LOCATION_DISPLAY_NAME),
       },
     },
-    triggerKinds: ['INBOUND_WHATSAPP', 'TWILIO'],
+    triggerKinds: ['INBOUND_WHATSAPP'],
     triggerExpectation:
       `A listen on Messages runs when a WhatsApp message arrives at the number` +
       `${movementsNumber ? ` (${movementsNumber})` : ''} — each message (text and media; ` +

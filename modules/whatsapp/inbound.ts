@@ -1,7 +1,6 @@
 // WhatsApp's inbound: Meta's `messages` webhook (an envelope,
 // `entry[].changes[].value.messages[]`, per delivery) flattened into the
-// payload the adapter reads (`from`/`body`/`attachments`, with Twilio-raw
-// tolerance), one arrival per message on the root edge of its kind (`Messages`,
+// payload the adapter reads (`from`/`body`/`attachments`), one arrival per message on the root edge of its kind (`Messages`,
 // `Reactions`, `Locations`). Pure: the platform's doors and every other host
 // parse a delivery here.
 //
@@ -221,11 +220,6 @@ function schemaFields(kind: WhatsappEventKind, payload: Record<string, unknown>)
 
 /**
  * Read the first non-empty string value across a set of candidate keys.
- * Underpins the dual-shape tolerance: every reader accepts both the TG-side
- * camelCase field (`from`, `body`, …) and the raw Twilio webhook key
- * (`From`, `Body`, …), since no producer reshapes the webhook before it
- * reaches the adapter — the adapter carries that burden (adapter
- * minimalism).
  */
 export function readString(payload: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const key of keys) {
@@ -236,11 +230,10 @@ export function readString(payload: Record<string, unknown>, ...keys: string[]):
 }
 
 /**
- * Read the sender's WhatsApp profile display name, tolerating both the
- * TG-side `profileName` field and the raw Twilio `ProfileName` key.
+ * Read the sender's WhatsApp profile display name.
  */
 export function readProfileName(payload: Record<string, unknown>): string | null {
-  const name = readString(payload, 'profileName', 'ProfileName');
+  const name = readString(payload, 'profileName');
   return name ? name.trim() : null;
 }
 

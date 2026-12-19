@@ -15,7 +15,7 @@ import { POLICY_REFUSAL_CODE, RetriesExhaustedError } from 'module-kit/retry_fet
 import { fileValue, ownedFileSource } from 'movement-engine/public/adapter';
 
 import { whatsappModule } from '../index';
-import { downloadMetaMedia } from '../media_download';
+import { downloadIssuedMedia, downloadMetaMedia } from '../media_download';
 import { whatsappNumbers } from '../client';
 import packageJson from '../package.json';
 import { maskedError, maskerFor } from '../secret_text';
@@ -221,7 +221,7 @@ function logging(): Logged {
 function moduleOver(options: { base: string; files: ModuleFileStreams; logged: Logged; fetchImpl?: typeof fetch; fields?: Record<string, string> }) {
   return loadedWhatsapp(whatsappModule, {
     tenant: 'team-1',
-    credential: { name: 'whatsapp', fields: async () => ({ accessToken: TOKEN, phoneNumberId: PHONE, twilioAccountSid: 'AC1', ...options.fields }), update: async () => {} },
+    credential: { name: 'whatsapp', fields: async () => ({ accessToken: TOKEN, phoneNumberId: PHONE, ...options.fields }), update: async () => {} },
     fetch: options.fetchImpl ?? sendingFetch,
     log: options.logged.log,
     files: options.files,
@@ -329,16 +329,16 @@ describe('an inbound document', () => {
     expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
   });
 
-  it('is refused when its link is on the host of the Twilio API, which is reachable for Twilio media and is not Meta\'s', async () => {
+  it('is refused when its link is on a host that `lf.reaches` does not name', async () => {
     const requests: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       requests.push(String(input));
-      return new Response(JSON.stringify({ url: 'https://api.twilio.com/2010-04-01/x', file_size: 10 }));
+      return new Response(JSON.stringify({ url: 'https://other-vendor.example/x', file_size: 10 }));
     };
     const host = hostFiles();
     const outcome = await downloadedAndStored(moduleOver({ base: 'https://graph.facebook.com/v19.0', files: host.files, logged: logging(), fetchImpl }), host, 'MEDIA-1');
     expect(requests).toHaveLength(1);
-    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('api.twilio.com');
+    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('other-vendor.example');
   });
 
   it('is not followed through a redirect from the link, which would carry the token', async () => {
@@ -686,48 +686,43 @@ describe('what a failure keeps', () => {
   });
 });
 
-describe('Twilio media', () => {
-  const handle = 'https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1';
-  const twilio = (id: string): FileRef => ({ __brand: 'FileRef', name: id, source: ownedFileSource({ adapterType: 'whatsapp', handle }) });
+describe('Exposed media', () => {
+  const handle = 'https://files.example/blob/ME1';
 
-  it('is fetched with no credential, its redirect followed once with none, and answered as a body with the length the CDN states', async () => {
+  it('is fetched with no credential, its redirect followed once with none, and answered as a body with the length the host states', async () => {
     const requests: Array<{ url: string; authorization: string | null; redirect: string | undefined }> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       requests.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization'), redirect: init?.redirect });
-      if (requests.length === 1) return new Response(null, { status: 307, headers: { location: 'https://media.twilio-cdn.test/ME1' } });
-      return new Response('twilio bytes', { headers: { 'content-type': 'image/png', 'content-length': '12' } });
+      if (requests.length === 1) return new Response(null, { status: 307, headers: { location: 'https://cdn.example/ME1' } });
+      return new Response('exposed bytes', { headers: { 'content-type': 'image/png', 'content-length': '13' } });
     };
     const host = hostFiles();
-    const adapter = moduleOver({ base: 'http://graph.test/v19.0', files: host.files, logged: logging(), fetchImpl });
-    const answer = await adapter.resolveFileRef?.({ ref: twilio('ME1') });
-    if (answer === undefined) throw new Error('the module answers resolveFileRef');
+    const answer = await downloadIssuedMedia({ fetch: fetchImpl }, handle);
     await host.files.put(answer.source, { name: 'ME1', contentType: 'image/png', ...(answer.size === undefined ? {} : { size: answer.size }) });
-    expect(answer.size).toBe(12);
+    expect(answer.size).toBe(13);
     expect(requests).toEqual([
       { url: handle, authorization: null, redirect: 'manual' },
-      { url: 'https://media.twilio-cdn.test/ME1', authorization: null, redirect: 'manual' },
+      { url: 'https://cdn.example/ME1', authorization: null, redirect: 'manual' },
     ]);
-    expect(new TextDecoder().decode(host.stored.get('stored-0')?.[0])).toBe('twilio bytes');
+    expect(new TextDecoder().decode(host.stored.get('stored-0')?.[0])).toBe('exposed bytes');
   });
 
-  it('answered with a 401 says that Twilio asks for a login this module does not hold, and names no address', async () => {
+  it('answered with a 401 says that the host asks for a login this module does not hold, and names no address', async () => {
     const fetchImpl: typeof fetch = async () => new Response('{"message":"Authenticate"}', { status: 401 });
-    const host = hostFiles();
     const logged = logging();
-    const outcome = { error: await moduleOver({ base: 'http://graph.test/v19.0', files: host.files, logged, fetchImpl }).resolveFileRef?.({ ref: twilio('ME1') }).catch((error: unknown) => error) };
-    const message = outcome.error instanceof Error ? outcome.error.message : '';
-    expect(message).toContain('api.twilio.com answered 401: it asks for a login, and this module holds none for media');
-    expect(message).not.toContain('Accounts/AC1');
-    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+    const error = await downloadIssuedMedia({ fetch: fetchImpl, log: logged.log }, handle).catch((failure: unknown) => failure);
+    const message = error instanceof Error ? error.message : '';
+    expect(message).toContain('files.example answered 401: it asks for a login, and this module holds none for media');
+    expect(message).not.toContain('/blob/ME1');
+    expectNoSecrets([...textsOf(error), ...logged.lines]);
   });
 
   it('is not followed through a second redirect, and the failure names the host and no address', async () => {
-    const fetchImpl: typeof fetch = async () => new Response(null, { status: 307, headers: { location: 'https://media.twilio-cdn.test/ME1?sig=SECRET-SIGNATURE-123' } });
-    const host = hostFiles();
+    const fetchImpl: typeof fetch = async () => new Response(null, { status: 307, headers: { location: 'https://cdn.example/ME1?sig=SECRET-SIGNATURE-123' } });
     const logged = logging();
-    const outcome = { error: await moduleOver({ base: 'http://graph.test/v19.0', files: host.files, logged, fetchImpl }).resolveFileRef?.({ ref: twilio('ME1') }).catch((error: unknown) => error) };
-    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('media.twilio-cdn.test answered 307, a second redirect this module does not follow');
-    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+    const error = await downloadIssuedMedia({ fetch: fetchImpl, log: logged.log }, handle).catch((failure: unknown) => failure);
+    expect(error instanceof Error ? error.message : '').toContain('cdn.example answered 307, a second redirect this module does not follow');
+    expectNoSecrets([...textsOf(error), ...logged.lines]);
   });
 });
 
@@ -746,7 +741,7 @@ describe('the module', () => {
     expect(packageJson.lf.capabilities).toEqual(['files']);
     expect(packageJson.lf.component).toBe('dist/whatsapp.wasm');
     // The host Meta serves its media links from is not known from this repository, so none is declared.
-    expect(packageJson.lf.reaches).toEqual(['graph.facebook.com', 'api.twilio.com']);
+    expect(packageJson.lf.reaches).toEqual(['graph.facebook.com']);
   });
 
   const sources = readdirSync(join(__dirname, '..')).filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts'));

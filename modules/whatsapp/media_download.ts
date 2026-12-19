@@ -9,10 +9,9 @@
 // component's fetch follows no redirect, and neither does this: a redirect from
 // the link is refused by name, since the token would go with it.
 //
-// An issued media URL (Twilio's) is fetched with no credential. A redirect is
-// followed once, also with no credential. Twilio's documentation says its media
-// URLs ask for HTTP Basic authentication, and the credential holds only the
-// account id (no auth token), so a 401 is reported as a missing login.
+// A media URL the host exposed is fetched with no credential. A redirect is
+// followed once, also with no credential. A 401 is reported as a login the
+// module does not hold.
 //
 // The token and the media link are left out of every text a failure carries
 // (its message, its causes, the retry lines logged); the link's host stays.
@@ -24,8 +23,6 @@ import type { StreamingFetch } from 'module-kit/request_body';
 import { retryingMetaFetch } from './client';
 import packageJson from './package.json';
 import { maskedError, maskedFailure, maskerFor, type Masker } from './secret_text';
-
-export const TWILIO_MEDIA_HOST = 'api.twilio.com';
 
 /** The answer a download gives the kit: the body, and what the vendor said of it. */
 export interface MediaDownload extends ResolvedFileSource {
@@ -52,10 +49,10 @@ function statedLength(response: Response): number | undefined {
   return header === null ? undefined : wholeNumber(Number(header));
 }
 
-/** The hosts the access token may go to: those `lf.reaches` names for Meta (Twilio's is a different vendor's), and the host of the Graph base URL in use, which is where the token goes first. */
+/** The hosts the access token may go to: those `lf.reaches` names, and the host of the Graph base URL in use, which is where the token goes first. */
 export function tokenHosts(graphBaseUrl: string, reaches: readonly string[] = packageJson.lf.reaches): string[] {
   const own = URL.canParse(graphBaseUrl) ? [new URL(graphBaseUrl).host] : [];
-  return [...reaches.filter((host) => host !== TWILIO_MEDIA_HOST), ...own];
+  return [...reaches, ...own];
 }
 
 /** The token goes over https to an allowed host, or to the exact origin of the Graph base URL in use (a user's own base URL, a fake on loopback). A link with user info never gets it. */
@@ -157,7 +154,7 @@ export interface IssuedMediaConfig {
   log?: ModuleLog;
 }
 
-/** A media URL the adapter issued (Twilio's, or one its host exposed): fetched with no credential, a redirect followed once, also with none. */
+/** A media URL its host exposed: fetched with no credential, a redirect followed once, also with none. */
 export async function downloadIssuedMedia(config: IssuedMediaConfig, address: string): Promise<MediaDownload> {
   const first = new URL(address);
   let link = first;
@@ -182,7 +179,7 @@ export async function downloadIssuedMedia(config: IssuedMediaConfig, address: st
     }
     if (response.status === 401) {
       await discarded(response.body);
-      throw failed(`${link.host} answered 401: it asks for a login, and this module holds none for media (its credential has Twilio's account id and no auth token), so Twilio media cannot be read until it does`);
+      throw failed(`${link.host} answered 401: it asks for a login, and this module holds none for media`);
     }
     if (!response.ok) {
       await discarded(response.body);

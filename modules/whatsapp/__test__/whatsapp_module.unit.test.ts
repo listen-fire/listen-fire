@@ -20,7 +20,7 @@ function credential(fields: CredentialFields): ModuleCredential {
   return { name: 'whatsapp', fields: async () => fields, update: async () => {} };
 }
 
-const OWN = { accessToken: 'TOKEN', phoneNumberId: 'PN-1', movementsPhoneNumberId: 'PN-2', twilioAccountSid: 'AC1' };
+const OWN = { accessToken: 'TOKEN', phoneNumberId: 'PN-1', movementsPhoneNumberId: 'PN-2' };
 
 function load(input: { credential: ModuleCredential; host?: WhatsappHost; baseUrlOverride?: string; files?: ModuleFileStreams }) {
   const calls: Array<{ url: string; authorization: string | null; body: unknown }> = [];
@@ -96,15 +96,29 @@ describe('@lf/whatsapp', () => {
     await expect(adapter.createRecord(reply({ from: '1' }))).rejects.toThrow('no credential is connected');
   });
 
-  it('owns the media its host exposed and its Twilio account’s, and fetches only those', async () => {
+  it('refuses a credential of the Twilio shape by name, and never reads it as a Meta credential', async () => {
+    const refusal = async (fields: CredentialFields) => {
+      const { adapter, calls } = load({ credential: credential(fields) });
+      const error: unknown = await adapter.createRecord(reply({ from: '1' })).catch((failure: unknown) => failure);
+      expect(calls).toEqual([]);
+      return error instanceof Error ? error.message : '';
+    };
+    expect(await refusal({ accountSid: 'AC1', authToken: 'secret-auth', from: 'whatsapp:+14155238886' })).toContain('this module does not take (accountSid, authToken, from)');
+    expect(await refusal({ phoneNumberId: 'PN-1' })).toContain('the credential is not a Meta Cloud API credential');
+    const message = await refusal({ ...OWN, twilioAccountSid: 'AC1' });
+    expect(message).toContain("whatsapp: the credential has a field this module does not take (twilioAccountSid). It reaches WhatsApp through Meta's Cloud API only");
+    expect(message).not.toContain('secret-auth');
+  });
+
+  it('owns the media its host exposed, and fetches only that', async () => {
     const host: WhatsappHost = { exposedFileUrl: (url) => url.startsWith('https://files.example/') };
     const { adapter, calls } = load({ credential: credential(OWN), host });
     const ref = (handle: string) => ({ ref: { __brand: 'FileRef' as const, name: 'x', source: ownedFileSource({ adapterType: 'whatsapp', handle }) } });
     const exposed = await adapter.resolveFileRef!(ref('https://files.example/blob/1'));
     expect(exposed.contentType).toBe('text/plain');
-    await expect(adapter.resolveFileRef!(ref('https://api.twilio.com/2010-04-01/Accounts/AC2/Media/M'))).rejects.toThrow('not one its owner whatsapp issued');
+    await expect(adapter.resolveFileRef!(ref('https://elsewhere.example/blob/2'))).rejects.toThrow('not one its owner whatsapp issued');
     const lf = load({ credential: credential({ accessToken: 'T', phoneNumberId: 'P' }) });
-    await expect(lf.adapter.resolveFileRef!(ref('https://files.example/blob/1'))).rejects.toThrow('TWILIO_ACCOUNT_SID is not configured');
+    await expect(lf.adapter.resolveFileRef!(ref('https://files.example/blob/1'))).rejects.toThrow('not one its owner whatsapp issued');
     expect(calls.map((call) => call.url)).toEqual(['https://files.example/blob/1']);
   });
 
@@ -220,7 +234,7 @@ describe('@lf/whatsapp', () => {
       expect(arrivals.map((arrival) => ('landing' in arrival ? arrival.landing.fields['From'] : undefined))).toEqual(['447700900001', '447700900001', '447700900002']);
     });
 
-    it('a number that is not one has no claim, and a Twilio-form sender is read with its plus', async () => {
+    it('a number that is not one has no claim, and a sender with the `whatsapp:` prefix is read with its plus', async () => {
       const { whatsappE164 } = await import('../phone');
       expect(whatsappE164('whatsapp:+44 7700 900123')).toBe('+447700900123');
       expect(whatsappE164('447700900123')).toBe('+447700900123');

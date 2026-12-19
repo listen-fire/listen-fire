@@ -1,7 +1,6 @@
 // `@lf/whatsapp`: WhatsApp (the Meta Cloud API) as a module. The host hands it
 // the install's credential (a Meta access token, the number it sends from,
-// optionally a second number, Meta's base URL and a Twilio account whose
-// media it owns), a fetch, and its files as streams; the module builds a Meta client per
+// optionally a second number and Meta's base URL), a fetch, and its files as streams; the module builds a Meta client per
 // call from them, so a credential edited between calls is read by the next
 // one. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over the
 // credential's own base URL.
@@ -17,10 +16,11 @@ import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'm
 
 import type { FileRef, InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
-import { WhatsappAdapter, issuedTwilioMedia, type WhatsappSources } from './adapter';
+import { WhatsappAdapter, type WhatsappSources } from './adapter';
 import { META_GRAPH_BASE_URL, whatsappNumbers } from './client';
 import { checkWhatsappInbound, type WhatsappInboundSources } from './inbound_check';
 import { whatsappManifest } from './manifest';
+import { WHATSAPP_ADAPTER_TYPE } from './types';
 import { downloadMetaMedia, downloadIssuedMedia } from './media_download';
 
 /** The credential's fields. */
@@ -29,9 +29,21 @@ const whatsappCredential = z.object({
   phoneNumberId: z.string(),
   movementsPhoneNumberId: z.string().optional(),
   baseUrl: z.string().url().optional(),
-  twilioAccountSid: z.string().optional(),
   webhookVerifyToken: z.string().optional(),
-});
+}).strict();
+
+/** The credential as the module accepts it. A field it does not take (a Twilio account's, say) is refused by name, never read as a Meta credential. */
+export function readWhatsappCredential(fields: unknown): z.infer<typeof whatsappCredential> {
+  const parsed = whatsappCredential.safeParse(fields);
+  if (parsed.success) return parsed.data;
+  const unknown = parsed.error.issues.flatMap((issue) => (issue.code === 'unrecognized_keys' ? issue.keys : []));
+  if (unknown.length > 0) {
+    throw new Error(
+      `whatsapp: the credential has ${unknown.length === 1 ? 'a field' : 'fields'} this module does not take (${unknown.join(', ')}). It reaches WhatsApp through Meta's Cloud API only: connect it with a Meta access token and the phone number id it sends from.`,
+    );
+  }
+  throw new Error(`whatsapp: the credential is not a Meta Cloud API credential (${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'credential'}: ${issue.message}`).join('; ')}): it needs a Meta access token and the phone number id it sends from.`);
+}
 
 /** What a host knows that the module cannot. */
 export interface WhatsappHost {
@@ -49,7 +61,7 @@ export interface WhatsappHost {
 
 /** The adapter's sources over a module context. */
 export function whatsappSourcesWith(ctx: ModuleContext<ModuleFileStreams>, host: WhatsappHost): WhatsappSources {
-  const credential = async () => whatsappCredential.parse(await ctx.credential.fields());
+  const credential = async () => readWhatsappCredential(await ctx.credential.fields());
   return {
     sender: async (phoneNumberId) => {
       const fields = await credential();
@@ -64,13 +76,7 @@ export function whatsappSourcesWith(ctx: ModuleContext<ModuleFileStreams>, host:
     },
     issued: async (handle) => {
       if (host.exposedFileUrl?.(handle) === true) return true;
-      let account: string | undefined;
-      try {
-        account = (await credential()).twilioAccountSid;
-      } catch {
-        // No readable credential: no Twilio account, so no Twilio media is its.
-      }
-      return issuedTwilioMedia(handle, account);
+      return WHATSAPP_ADAPTER_TYPE;
     },
     issuedMedia: (url) => downloadIssuedMedia({ fetch: ctx.fetch, log: ctx.log }, url),
     files: { read: (file) => ctx.files.read(file) },
@@ -117,7 +123,6 @@ export function defineWhatsappModule(host: WhatsappHost) {
           { name: 'phoneNumberId', label: 'Phone number id (the number it sends from)', secret: false },
           { name: 'movementsPhoneNumberId', label: 'A second phone number id, in the same Meta app', secret: false, optional: true },
           { name: 'baseUrl', label: 'Graph API base URL', secret: false, optional: true },
-          { name: 'twilioAccountSid', label: 'Twilio account SID (its media are this install’s)', secret: false, optional: true },
           { name: 'webhookVerifyToken', label: 'Webhook verify token (what Meta presents when the webhook is registered)', optional: true },
         ],
       },
@@ -131,7 +136,7 @@ export function defineWhatsappModule(host: WhatsappHost) {
     create: (ctx) => {
       const adapter = new InboundWhatsappAdapter(whatsappSourcesWith(ctx, host), {
         verifyToken: async () => {
-          const token = (await ctx.credential.fields())['webhookVerifyToken'];
+          const token = readWhatsappCredential(await ctx.credential.fields()).webhookVerifyToken;
           return token !== undefined && token.trim() !== '' ? token : undefined;
         },
         mediaById: host.mediaById === true,

@@ -39,7 +39,7 @@ function described(error: unknown): Record<string, unknown> {
 }
 
 /**
- * The fetch every Meta and Twilio call goes through. A read (describing or
+ * The fetch every Meta call goes through. A read (describing or
  * fetching a media item) is sent again after a 429, a 5xx or a lost answer. A
  * send is a POST that Meta may have acted on, so it is sent again only after a
  * 429 or a connection that was never made; any other failure ends it as "may
@@ -358,7 +358,7 @@ export interface WhatsappNumbersConfig {
 /**
  * The send client for a Meta `phone_number_id`, so a reply goes out FROM the
  * number its message arrived on: the primary when the id is absent (an old
- * position, the Twilio path) or one no configured number has (logged; a
+ * position) or one no configured number has (logged; a
  * client is never made up for an unconfigured number).
  */
 export function whatsappNumbers(config: WhatsappNumbersConfig): (phoneNumberId?: string) => WhatsappCloudClient {

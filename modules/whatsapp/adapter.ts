@@ -6,7 +6,7 @@
 // edge, a single phone-based originator candidate.
 //
 // Position payload shape: `data` matching `WhatsappPayload` (the Meta door's
-// flattened message), tolerating the raw Twilio webhook keys too.
+// flattened message).
 //
 // What it needs of its host comes as `WhatsappSources`: the Meta client for the
 // number a message arrived on, which media handles are its own, the download
@@ -79,7 +79,7 @@ export interface WhatsappSources {
   /** Whether a media handle is one this install issued: true, or the owner
    *  as a refusal names it (with why, where it can say). */
   issued(handle: string): Promise<true | string>;
-  /** The download of a media URL this install issued (a Twilio media URL, or one its host exposed). */
+  /** The download of a media URL this install issued (one its host exposed). */
   issuedMedia(url: string): Promise<MediaDownload>;
   /** The stream of a file a write hands the adapter, opened again for each attempt. */
   files: { read(file: FileRef): AsyncIterable<Uint8Array> };
@@ -96,24 +96,6 @@ export const META_MEDIA_HANDLE_PREFIX = 'meta-media:';
 /** The Meta media id a handle names, or null. */
 export function metaMediaId(handle: string): string | null {
   return handle.startsWith(META_MEDIA_HANDLE_PREFIX) ? handle.slice(META_MEDIA_HANDLE_PREFIX.length) || null : null;
-}
-
-/**
- * Whether `handle` is a Twilio media URL of the deployment's own Twilio
- * account, over https. True, or the owner as the refusal names it — with why,
- * where the account is not configured (then no Twilio media is its).
- */
-export function issuedTwilioMedia(handle: string, account: string | undefined): true | string {
-  if (account === undefined || account === '') {
-    return `${WHATSAPP_ADAPTER_TYPE} (TWILIO_ACCOUNT_SID is not configured, so it issues no Twilio media)`;
-  }
-  try {
-    const url = new URL(handle);
-    if (url.protocol === 'https:' && url.hostname === 'api.twilio.com' && url.pathname.startsWith(`/2010-04-01/Accounts/${account}/`)) return true;
-  } catch {
-    // Not a URL: no handle it issued.
-  }
-  return WHATSAPP_ADAPTER_TYPE;
 }
 
 export class WhatsappAdapter extends BaseAdapter implements Adapter {
@@ -528,7 +510,7 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
     const edgeId = await this.resolveEdgeReadId(input.position.recordType, input.fieldId);
     if (edgeId === WHATSAPP_ATTACHMENTS_FIELD) {
       const data = (positionData(input.position) ?? {}) as Record<string, unknown>;
-      const attachments = await coerceAttachments(data);
+      const attachments = coerceAttachments(data);
       return attachments.map((att) => ({
         position: makeUnstablePosition({
           adapterType: WHATSAPP_ADAPTER_TYPE,
@@ -543,8 +525,8 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
 
   // ── 3c. Byte resolution (owner-side) ─────────────────────────────────────
   // WhatsApp OWNS the FILE resources it emits (P4): the host redeems their
-  // handle here. The handle is Meta's media id (`meta-media:<id>`), the URL the
-  // host exposed the Meta door's download at, or a Twilio media URL. The answer
+  // handle here. The handle is Meta's media id (`meta-media:<id>`) or the URL the
+  // host exposed the Meta door's download at. The answer
   // is the vendor's response body and the length it states; the kit stores it
   // through the host, so nothing here holds the file.
   //
@@ -762,64 +744,28 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 /**
- * Project either payload shape — the TG-side `WhatsappPayload` or the raw
- * Twilio webhook (`From`/`To`/`Body`/`WaId`/`MessageSid`/`ProfileName`) —
- * onto the uniform scalar fields the schema descriptor advertises. Phone
- * fields are run through the canonical normaliser so `from`/`to` are always
- * the bare, prefix-stripped numbers `describe()` promises.
- *
- * Attachments are handled separately (`coerceAttachments`) because deriving
- * a friendly filename from the MIME type needs an async `mime` import.
+ * Project the flattened message payload onto the uniform scalar fields the
+ * schema descriptor advertises. Phone fields are run through the canonical
+ * normaliser so `from`/`to` are always the bare, prefix-stripped numbers
+ * `describe()` promises.
  */
 function coerceMessageScalars(payload: Record<string, unknown>): Partial<WhatsappPayload> {
   return {
-    messageId: readString(payload, 'messageId', 'MessageSid'),
-    from: normalizeWhatsappPhone(readString(payload, 'from', 'From')) ?? undefined,
-    senderPhone: whatsappE164(readString(payload, 'from', 'From')),
-    to: normalizeWhatsappPhone(readString(payload, 'to', 'To')) ?? undefined,
-    body: readString(payload, 'body', 'Body') ?? '',
-    waId: readString(payload, 'waId', 'WaId'),
+    messageId: readString(payload, 'messageId'),
+    from: normalizeWhatsappPhone(readString(payload, 'from')) ?? undefined,
+    senderPhone: whatsappE164(readString(payload, 'from')),
+    to: normalizeWhatsappPhone(readString(payload, 'to')) ?? undefined,
+    body: readString(payload, 'body') ?? '',
+    waId: readString(payload, 'waId'),
     profileName: readProfileName(payload) ?? undefined,
     timestamp: readString(payload, 'timestamp'),
   };
 }
 
-/**
- * Resolve the message's media into the uniform `WhatsappAttachment[]`,
- * tolerating both shapes:
- *   • TG-side — a ready `attachments` array is returned as-is.
- *   • Raw Twilio — `NumMedia` + `MediaUrl{i}` / `MediaContentType{i}` are
- *     expanded into attachments, deriving the filename from the MIME type
- *     exactly as v3 did (`Attachment 1.jpeg`, …). Mirrors
- *     `twilio.adapter.ts:getContent`.
- */
-async function coerceAttachments(payload: Record<string, unknown>): Promise<WhatsappAttachment[]> {
+/** The message's media: the ready `attachments` array the inbound parse left on the payload. */
+function coerceAttachments(payload: Record<string, unknown>): WhatsappAttachment[] {
   const existing = payload.attachments;
-  if (Array.isArray(existing)) return existing as WhatsappAttachment[];
-
-  const numMedia = Number(payload.NumMedia) || 0;
-  const attachments: WhatsappAttachment[] = [];
-  for (let i = 0; i < numMedia; i++) {
-    const url = payload[`MediaUrl${i}`];
-    const contentType = payload[`MediaContentType${i}`];
-    if (typeof url === 'string' && typeof contentType === 'string') {
-      const extension = await getMimeExtension(contentType);
-      attachments.push({
-        key: url,
-        url,
-        contentType,
-        filename: `Attachment ${i + 1}${extension ? `.${extension}` : ''}`,
-      });
-    }
-  }
-  return attachments;
-}
-
-/** Lazily resolve a file extension from a MIME type, matching v3's `mime`
- *  usage. Returns null when the type is unknown. */
-async function getMimeExtension(contentType: string): Promise<string | null> {
-  const { default: mime } = await import('mime');
-  return mime.getExtension(contentType);
+  return Array.isArray(existing) ? (existing as WhatsappAttachment[]) : [];
 }
 
 /**
