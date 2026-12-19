@@ -3,7 +3,7 @@
 //! which @lf/anthropic's `parseJsonReply` calls. The text is walked in
 //! UTF-16 units, as JavaScript indexes a string, so a repair lands where the
 //! TypeScript one does. The replies both are held to:
-//! `modules/anthropic/fixtures/json_replies.json`.
+//! `packages/anthropic/fixtures/json_replies.json`.
 //!
 //! jsonrepair is Copyright (c) 2020-2023 by Jos de Jong, under the ISC
 //! License: permission to use, copy, modify, and/or distribute this software

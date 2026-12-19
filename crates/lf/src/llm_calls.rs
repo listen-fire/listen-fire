@@ -1008,7 +1008,7 @@ pub(crate) mod tests {
     /// (@lf/anthropic's `json_replies.unit.test.ts` holds the fixture to it).
     #[test]
     fn replies_read_as_the_typescript_engine_reads_them() {
-        let cases: Vec<Json> = serde_json::from_str(include_str!("../../../modules/anthropic/fixtures/json_replies.json")).unwrap();
+        let cases: Vec<Json> = serde_json::from_str(include_str!("../../../packages/anthropic/fixtures/json_replies.json")).unwrap();
         // Valid JSON whose value listen-fire cannot hold, so it reads the raw text: a
         // number past a double's range (JavaScript's Infinity) and a lone
         // UTF-16 surrogate (a Rust string is UTF-8).

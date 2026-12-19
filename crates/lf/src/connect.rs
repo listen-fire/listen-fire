@@ -182,7 +182,7 @@ pub fn bundled_packages() -> Vec<BundledModule> {
             let package = Js::parse(&std::fs::read(e.path().join("package.json")).ok()?).ok()?;
             let description = package.get("description")?.as_str()?;
             let first = description.split_once(". ").map_or(description, |(first, _)| first).trim_end_matches('.');
-            // modules/anthropic is the TypeScript model client other modules share, no module `connect`
+            // packages/anthropic is the TypeScript model client other modules share, no module `connect`
             // installs: its name is the installed models module's, models=@lf/anthropic.
             (crate::core::retired(&reference).is_none() && reference != "@lf/anthropic").then(|| BundledModule { reference, description: first.to_string() })
         })
