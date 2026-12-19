@@ -81,12 +81,13 @@ Separate from the bounds above: what keeps a host's calls to modules and models 
   - `LF_MODULE_REQUEST_WAIT_MS` (default 120000): the longest one request waits for a place. A request that cannot get a place within it fails with `connection-limit-reached`.
   - `LF_MODULE_REQUESTS_ASKING` (default 8): how many requests of one call ask the limiter at once. The others wait for one of those.
   - `LF_MODULE_DECLARED_LIMITS` (default 16): the most limits one module may declare. A module that declares more is refused when it starts.
-- The role settings are four, read from the environment when the `listen-fire` command starts and by no other entry (the fragment API and a test harness run on the defaults). A value that is not a positive whole number stops `listen-fire` before it starts, and names the variable.
+- The role settings are listed below, read from the environment when the `listen-fire` command starts and by no other entry (the fragment API and a test harness run on the defaults). A value that is not a positive whole number stops `listen-fire` before it starts, and names the variable.
   - `LF_ROLE_OCR_DEADLINE_MS` (default 600000): how long one call to an installed OCR module may take.
   - `LF_ROLE_WAKE_DEADLINE_MS` (default 30000): how long one call to an installed wake module may take.
   - `LF_ROLE_FILES_DEADLINE_MS` (default 120000): how long one call to an installed files module may take.
   - `LF_ROLE_FILE_MAX_BYTES` (default 16777216): the most bytes of one file the host sends an installed role module. An installed OCR module's answer is held to the same cap as base64 plus 64 KiB; a longer one fails the read as `ROLE_ANSWER_TOO_LARGE`.
-  - `LF_ROLE_CALLS_IN_FLIGHT` (default 8): the most calls one kept copy of an installed role module runs at once. A call past it waits its turn, and its wait counts toward the time listen-fire waits for its answer.
+  - `LF_ROLE_OCR_CALLS_IN_FLIGHT` and `LF_ROLE_FILES_CALLS_IN_FLIGHT` (default 8 each): the most calls one kept copy of an installed scans (OCR) module, or files module, runs at once. These two roles carry file bytes, and a 16 MiB file is about 70 MB inside a module. A call past the bound waits its turn, and its time limit counts from when it was sent, so it waits at most that limit. A call that waited out its whole limit fails without the module being asked, and says `the call waited its turn at the module and the time ran out`; one that waited part of it runs for the time left.
+  - `LF_ROLE_MODELS_CALLS_IN_FLIGHT`, `LF_ROLE_JUDGE_CALLS_IN_FLIGHT`, `LF_ROLE_LIMITER_CALLS_IN_FLIGHT` and `LF_ROLE_WAKE_CALLS_IN_FLIGHT` (no bound by default): the same bound for the other roles, which carry small values and have none unless the operator sets one.
 - Model requests: the models modules (`models=@lf/anthropic`, `models=@lf/openai`, `models=@lf/gemini`) declare 8 in flight at once for each credential.
 
 ## How each is kept
