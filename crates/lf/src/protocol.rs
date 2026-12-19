@@ -224,7 +224,8 @@ pub enum RpcError {
     /// `RemoteResponseShapeError`: an answer that is not the protocol's.
     Shape(String),
     /// An answer longer than lf.yaml's `maxAnswerBytes`: refused without being read, or cut as it came.
-    AnswerTooLarge { module: String, method: String, limit: u64 },
+    /// `sent`: the request had reached the module, so, as with a lost answer, a write may have been applied.
+    AnswerTooLarge { module: String, method: String, limit: u64, sent: bool },
 }
 
 /// The name of the failure of a module's answer past `maxAnswerBytes`.
@@ -245,7 +246,7 @@ impl RpcError {
                 Some(kind) => format!("Remote adapter error for method \"{method}\": {code} ({kind}) — {message}"),
                 None => format!("Remote adapter error for method \"{method}\": {code} — {message}"),
             },
-            RpcError::AnswerTooLarge { module, method, limit } => format!(
+            RpcError::AnswerTooLarge { module, method, limit, .. } => format!(
                 "\"{module}\" answered {method} with more than {limit} bytes, the most one answer may be (lf.yaml's maxAnswerBytes). Read fewer records at a time (a LIMIT, a narrower WHERE), or raise maxAnswerBytes."
             ),
         }
@@ -313,6 +314,11 @@ pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms, requests }
 }
 
+/// An answer past lf.yaml's `maxAnswerBytes`, to a request that was `sent` or not.
+fn answer_too_large(module: &str, method: &str, sent: bool) -> RpcError {
+    RpcError::AnswerTooLarge { module: module.to_owned(), method: method.to_owned(), limit: crate::module_hosts::answer_limit(), sent }
+}
+
 fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration, sent: bool) -> RpcError {
     let message = format!(
         "Remote adapter at {base_url} did not answer \"{method}\" within {} (lf.yaml's `callTimeout` allows longer)",
@@ -343,19 +349,32 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     let body = request_body(&call, carried).to_string();
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
     let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files, limits };
-    let answer = match component.call_with(calling).await {
-        Ok(bytes) if bytes.len() as u64 > crate::module_hosts::answer_limit() => {
-            Err(RpcError::AnswerTooLarge { module: module.package.to_string(), method: call.method.to_string(), limit: crate::module_hosts::answer_limit() })
-        }
-        Ok(bytes) => read_answer(&call, &bytes, &mut beside),
-        Err(module_component::ComponentError::FailedAfterReadCutShort { answer, cut }) => failed_after_cut_short(&module, &call, answer.as_bytes(), &cut, &mut beside),
-        Err(error) => Err(component_fault(&module, call.method, error)),
-    };
+    let answer = component_answer(&module, &call, component.call_with(calling).await, &mut beside);
     for line in component.take_logs() {
         log_line(&module, &line.level, &line.message);
     }
     crate::module_log::call_taken();
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms, requests: 0 }
+}
+
+/// What a component's call ended with, read.
+#[cfg(feature = "wasm")]
+fn component_answer(module: &Module<'_>, call: &Call<'_>, called: Result<Vec<u8>, module_component::ComponentError>, beside: &mut Beside) -> Result<Js, RpcError> {
+    match called {
+        Ok(bytes) => read_component_answer(module, call, &bytes, beside),
+        Err(module_component::ComponentError::FailedAfterReadCutShort { answer, cut }) => failed_after_cut_short(module, call, answer.as_bytes(), &cut, beside),
+        Err(error) => Err(component_fault(module, call.method, error)),
+    }
+}
+
+/// A component's answer, measured against `maxAnswerBytes` before it is read. The component ran the call
+/// whatever it answered, so one past the limit is a write that may have been applied.
+#[cfg(feature = "wasm")]
+fn read_component_answer(module: &Module<'_>, call: &Call<'_>, answer: &[u8], beside: &mut Beside) -> Result<Js, RpcError> {
+    if answer.len() as u64 > crate::module_hosts::answer_limit() {
+        return Err(answer_too_large(module.package, call.method, true));
+    }
+    read_answer(call, answer, beside)
 }
 
 /// As serve-module writes a module's log: one JSON line each, on stderr.
@@ -493,7 +512,7 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
     let posting = crate::module_transport::Posting { base_url: call.base_url, headers: &headers, body: body.to_string().into_bytes(), sent: &mut beside.sent, bound: Some(limit) };
     let answer = match crate::module_transport::post_noting_sent(posting).await {
         Ok(answer) => answer,
-        Err(crate::module_transport::Failure::OverTheBound { .. }) => return Err(RpcError::AnswerTooLarge { module: call.base_url.to_string(), method: call.method.to_string(), limit }),
+        Err(crate::module_transport::Failure::OverTheBound { .. }) => return Err(answer_too_large(call.base_url, call.method, beside.sent)),
         Err(failure) => return Err(unreachable(&String::from(failure))),
     };
     if !(200..300).contains(&answer.status) {
@@ -560,13 +579,54 @@ mod tests {
 
     #[test]
     fn an_answer_past_the_limit_is_named_and_says_what_to_raise() {
-        let error = RpcError::AnswerTooLarge { module: "@lf/airtable".into(), method: "getRelated".into(), limit: 16_777_216 };
+        let error = RpcError::AnswerTooLarge { module: "@lf/airtable".into(), method: "getRelated".into(), limit: 16_777_216, sent: true };
         assert_eq!(error.name(), "ModuleAnswerTooLarge");
         assert_eq!(
             error.message(),
             "\"@lf/airtable\" answered getRelated with more than 16777216 bytes, the most one answer may be (lf.yaml's maxAnswerBytes). Read fewer records at a time (a LIMIT, a narrower WHERE), or raise maxAnswerBytes."
         );
         assert!(matches!(crate::remote::CallFailure::from(error), crate::remote::CallFailure::Adapter { code: None, name: Some(name), .. } if name == "ModuleAnswerTooLarge"));
+    }
+
+    /// How a failed write reads to the run: as the module's code says, or "may have applied" after a lost answer.
+    fn write_outcome(error: RpcError) -> Option<crate::segment::WriteOutcome> {
+        crate::segment::WriteOutcome::of_failed("createRecord", &crate::remote::CallFailure::from(error))
+    }
+
+    /// A served module that declares an answer longer than maxAnswerBytes after its request was sent: the write
+    /// may have been applied, as after a lost answer, and the failure keeps its name and text.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_served_modules_write_answered_past_the_limit_may_have_applied() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let answered = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://127.0.0.1:{}/rpc", listener.local_addr().unwrap().port());
+            tokio::task::spawn_local(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 65536]).await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5000000000\r\n\r\n").await;
+            });
+            let call = Call { base_url: &url, bearer: None, team_id: "local", method: "createRecord", cache_scope_id: "s", params: json!({}), auth: None, kit_label: None };
+            post_rpc_carrying(call, Carried::nothing_but(module_component::RequestLimits::NotCounted)).await
+        });
+        let error = answered.answer.unwrap_err();
+        assert_eq!(error.name(), ANSWER_TOO_LARGE_NAME);
+        assert!(error.message().contains("the most one answer may be (lf.yaml's maxAnswerBytes)"), "{error:?}");
+        assert_eq!(write_outcome(error), Some(crate::segment::WriteOutcome::MayHaveApplied));
+    }
+
+    /// A component's answer past maxAnswerBytes: the component ran the write, so it may have been applied.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_write_answered_past_the_limit_may_have_applied() {
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let call = Call { base_url: "x", bearer: None, team_id: "local", method: "createRecord", cache_scope_id: "s", params: json!({}), auth: None, kit_label: None };
+        let past = vec![b' '; crate::module_hosts::answer_limit() as usize + 1];
+        let error = component_answer(&airtable, &call, Ok(past), &mut Beside::default()).unwrap_err();
+        assert_eq!(error.name(), ANSWER_TOO_LARGE_NAME);
+        assert_eq!(write_outcome(error), Some(crate::segment::WriteOutcome::MayHaveApplied));
     }
 
     /// A served module's call past its limit is `Unanswered` once its request was sent, and `Unreachable`

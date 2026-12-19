@@ -162,7 +162,8 @@ pub enum CallFailure {
     /// own name, the HTTP status it carries, and the module's error code
     /// (which says whether a failed write was applied), and the `refusal` it
     /// sent as the engine's error detail carries it (`refusal_detail`).
-    /// `unanswered`: the call reached the module and ended without its answer (`RpcError::Unanswered`).
+    /// `unanswered`: the call reached the module and ended without an answer the host read
+    /// (`RpcError::Unanswered`, or an answer past `maxAnswerBytes` to a request that was sent).
     Adapter { message: String, name: Option<String>, status: Option<u16>, code: Option<String>, refusal: Option<Js>, unanswered: bool },
 }
 
@@ -262,7 +263,7 @@ impl From<RpcError> for CallFailure {
             RpcError::Protocol { code, message, refusal, .. } => (Some(code.clone()), refusal.as_ref().and_then(|r| refusal_detail(r, message))),
             RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. } | RpcError::Shape(_) | RpcError::AnswerTooLarge { .. } => (None, None),
         };
-        let unanswered = matches!(error, RpcError::Unanswered(_));
+        let unanswered = matches!(error, RpcError::Unanswered(_) | RpcError::AnswerTooLarge { sent: true, .. });
         CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code, refusal, unanswered }
     }
 }
