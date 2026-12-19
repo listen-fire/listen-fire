@@ -41,13 +41,16 @@ impl fmt::Display for Refusal {
 /// Text someone else chose, as it is safe to print: control characters, line and paragraph
 /// separators, bidirectional controls and characters that print as nothing are escaped, so it
 /// cannot forge or hide a line of output. Nothing is cut: a sentence of listen-fire's own that
-/// embeds such text must reach its end.
+/// embeds such text must reach its end. A superset of what `shown` escapes: the characters the
+/// module-lock contract's escape rule leaves as written are escaped here too.
 pub fn escaped(text: &str) -> String {
+    escape_where(text, |c| escaped_by_the_contract(c) || prints_as_nothing(c))
+}
+
+fn escape_where(text: &str, hidden: impl Fn(char) -> bool) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        if c.is_control()
-            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-        {
+        if hidden(c) {
             out.push_str(&format!("\\u{{{:x}}}", c as u32));
         } else {
             out.push(c);
@@ -56,12 +59,35 @@ pub fn escaped(text: &str) -> String {
     out
 }
 
-/// Text a registry chose, escaped as `escaped` does. Cut at 120 characters because a refusal names a value, not the whole of it.
+/// The characters the module-lock contract's escape rule writes as `\u{..}`; the runtime keeps its own copy of it.
+fn escaped_by_the_contract(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Characters the contract leaves as written that still take no place on a line or draw nothing:
+/// the soft hyphen, fillers, variation selectors and tags.
+fn prints_as_nothing(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{34F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// Text a registry chose, escaped as the module-lock contract says. Cut at 120 characters because a refusal names a value, not the whole of it.
 pub fn shown(text: &str) -> String {
     const MOST: usize = 120;
     let mut rest = text.chars();
     let kept: String = rest.by_ref().take(MOST).collect();
-    let mut out = escaped(&kept);
+    let mut out = escape_where(&kept, escaped_by_the_contract);
     if rest.next().is_some() {
         out.push('…');
     }
@@ -2371,6 +2397,33 @@ mod tests {
         let cut = shown(&"x".repeat(500));
         assert_eq!(cut, format!("{}…", "x".repeat(120)));
         assert_eq!(shown(&"y".repeat(120)), "y".repeat(120));
+    }
+
+    #[test]
+    fn escaped_also_escapes_each_character_that_prints_as_nothing() {
+        let ranges: [(u32, u32); 14] = [
+            (0xAD, 0xAD),
+            (0x34F, 0x34F),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180E, 0x180E),
+            (0x206A, 0x206F),
+            (0x3164, 0x3164),
+            (0xFFA0, 0xFFA0),
+            (0xFE00, 0xFE0F),
+            (0xE0000, 0xE007F),
+            (0x61C, 0x61C),
+            (0x200B, 0x200F),
+            (0x2060, 0x2064),
+            (0xFEFF, 0xFEFF),
+        ];
+        for (first, last) in ranges {
+            for code in first..=last {
+                let c = char::from_u32(code).unwrap();
+                assert_eq!(escaped(&format!("a{c}b")), format!("a\\u{{{code:x}}}b"), "U+{code:04X}");
+            }
+        }
+        assert_eq!(escaped("a b-c"), "a b-c", "visible text is left as written");
     }
 
     #[test]
