@@ -191,6 +191,7 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `address` is where the module goes. `checksum` is the sha256 of the module file, and `size` is its length in bytes.
 - `digest` is the checksum of the release: the sha256 of the registry entry, which covers the module file and its manifest. It is the value the modules list records for this version.
 - `reaches` lists the hosts the module may send requests to.
+- `reachesAnyHost` is the module's sentence of why it may send requests to any host, or `null` when it declares none. `listen-fire modules show --json` of a role module carries it too.
 - `protocol` and `protocolMinor` are the adapter protocol the module states when it starts.
 - `published` is `false` with `--dry-run`, which sends nothing.
 - It exits 0 when it published the module, or found nothing to refuse with `--dry-run`.

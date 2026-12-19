@@ -41,6 +41,11 @@ interface ModuleManifest {
   - It is optional. Absent reads as an empty list.
   - Each entry is a lower case host name: the letters `a` to `z`, digits, `-` and `.`. Each label between dots is 1 to 63 characters and neither starts nor ends with `-`. The whole name is at most 253 characters.
   - A reader refuses a manifest whose `reaches` is not a list of such names.
+- **`reachesAnyHost`** is one sentence, in the module's words, of why it cannot name every host it reaches. It is optional. A vendor that hands out links on hosts it does not document is the case it is for.
+  - It is text of 1 to 300 characters, counted as Unicode code points. A reader refuses any other value, `true`, `false` and `null` included, and the manifest is unreadable.
+  - When it is present, the host lets the module's requests go to any host, over https on port 443 only. Plain http and other ports stay refused for a host the module does not name, and no redirect is followed. The host does not check the address a name resolves to, for a named host or any other.
+  - `reaches` still lists the hosts the module can name, and an empty `reaches` without this field means no host.
+  - It is compared with the registry's manifest like every other field. `add`, `update`, `lf.lock` and `listen-fire modules` show the sentence.
 - **`capabilities`** lists what a module is lent beyond the ordinary: `state` ([module-state.md](module-state.md)), `connect` ([lent-connection.md](lent-connection.md)) and `models` ([a judge asks the models role](role-modules.md#a-judge-asks-the-models-role)). It is optional, and written only when the list is not empty. listen-fire refuses a name it does not lend. A module that declares `connect` and fills no role, or `models` and fills any role but the judge, is refused (`MODULE_CAPABILITY_NOT_LENT`), and the package and the file must agree (`MODULE_CAPABILITIES_MISMATCH`).
 - **`role`** is one of `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` or `movements`. A module that fills a role has `name` as its plain name, and is written `role=name` ([Names](#names)).
   - A reader refuses a `role` that is not text, and a word that is not a role: `the manifest's "role" is "x", which is not a role (models, judge, store, files, limiter, browser, wake, ocr, secrets, movements)`.
@@ -198,7 +203,7 @@ interface LockedModule {
     7. `protocolMinor`, when present, is a whole number.
     8. `runs` is text, and one of the three kinds.
     9. `url`, for `remote` and `mcp`, is present and text.
-    10. `reaches`, for `component` and `remote`, is a list of host names.
+    10. `reaches`, for `component` and `remote`, is a list of host names, and `reachesAnyHost`, when present, is text of 1 to 300 characters.
     11. `protocol` is present, for `component` and `remote`.
     12. `name` and `role` joined as the written form are the entry's key (a key with a role needs a manifest `role`, and a manifest `role` needs a key with it), then `version` is the entry's `version`.
   - A number that is not whole is refused in an unknown top level field or an unknown field of an entry as that unknown field (`LOCK_FIELD_UNKNOWN`), because the field itself is refused.
@@ -328,7 +333,7 @@ A host loads the bytes it hashed. It never reads `module.wasm` a second time to 
 
 Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a lower case letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. A module that fills a role has its role and `_` in front: `limiter=@acme/postgres` is connected as `limiter_postgres`, so it does not share a name with the adapter `@acme/postgres` (`postgres`). `add` refuses a module that would take a name another has. A project that is loading refuses the same collision between its own modules under `externals/`, the modules in the lock and the built in parts it fills (`MODULE_NAME_TAKEN`). A module of your own named `postgres` under `externals/` and the installed adapter `@lf/postgres` would both read the secrets entry `postgres`, so rename the module of your own. A host that connects modules by their full package name does not apply this rule. `@listen-fire/embed` is one.
 
-A module's allowed hosts are its manifest's `reaches`, plus whatever the host's own user configuration adds, as for a bundled component.
+A module's allowed hosts are its manifest's `reaches`, plus whatever the host's own user configuration adds, as for a bundled component. A manifest that holds `reachesAnyHost` allows any host over https on port 443. The cases both readers decide alike are `conformance/module-reach.json` (a request's URL, the declared hosts, the flag, the user's hosts and the verdict) and the `reachesAnyHost` cases of `conformance/module-lock.json`.
 
 ## Changes
 

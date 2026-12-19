@@ -27,6 +27,7 @@ You write three files in a folder named `weather`: `package.json`, `component.ts
 - `lf.name` is the name a program connects the module by. Name it under your own scope. It is the plain name, `@scope/name`, and `lf.role` is where a module says which role it fills. `listen-fire modules publish` refuses a name that holds `=` (`MODULE_NAME_INVALID`), and a name under `@builtin/`, which is kept for the parts built into listen-fire.
 - `lf.component` is the file you build.
 - `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
+- `lf.reachesAnyHost` is optional. Use it only when the vendor does not document a host your module must reach, such as the signed download link a vendor answers with. Keep every host you can name in `lf.reaches`, and say why in one sentence of 1 to 300 characters, because it is what a person reads at `add` and `update`, in `lf.lock` and in `listen-fire modules`. With it, listen-fire lets the module's requests go to any host over https on port 443. Plain http, other ports and redirects stay as they are for any module.
 - `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
 
 `component.ts` is the module:
@@ -555,7 +556,7 @@ You list the module with a pull request that adds one file, `list/@acme/weather.
 
 - `name` is the module's name, and the file's path repeats it.
 - `address` is where you published it.
-- `hosts` is the same list as `lf.reaches` in your `package.json`, spelled the same way. `add` compares them letter for letter, so `API.weather.example` does not match `api.weather.example`.
+- `hosts` is the same list as `lf.reaches` in your `package.json`, spelled the same way. `add` compares them letter for letter, so `API.weather.example` does not match `api.weather.example`. A module that declares `lf.reachesAnyHost` needs `"reachesAnyHost"` in its entry with the same sentence, letter for letter, or `add` refuses it.
 - `source` is a link to your code, for the people who review it.
 - `versions` holds the line that `modules publish` printed, one version on each line, the newest first.
 
