@@ -319,8 +319,9 @@ fn a_request_past_its_ceiling_fails_as_connection_limit_reached_and_is_never_sen
     });
 }
 
-/// The WASI case a request refused a place reads, as the fixture reports a failure's code.
-const CONNECTION_LIMIT_REACHED: &str = "connection-limit-reached";
+/// The code module-kit's `fetch` gives the WASI case a request refused a place reads
+/// (`connection-limit-reached`), as the fixture reports a failure's code.
+const CONNECTION_LIMIT_REACHED: &str = "LF_LIMIT_REACHED";
 
 #[test]
 fn a_gate_that_never_answers_fails_the_request_at_its_ceiling_not_at_the_calls_end() {
