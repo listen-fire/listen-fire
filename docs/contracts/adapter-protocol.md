@@ -484,10 +484,12 @@ reads every declaration from it, the listen declarations included.
   - `cardinality` and `neverEmpty` — how many records the edge holds off one record: `"many"` any number (the default), `"one"` at most one, `"one"` with `"neverEmpty": true` exactly one. The checker types a read by it, and since 0.17 the engine fails the run when the module answers otherwise: two records for a `"one"` edge, or none for a `neverEmpty` one. Never derive `neverEmpty` from `required`, which is a rule about writes. A module that reads a vendor's history answers only the current value on a `"one"` edge. `neverEmpty` beside `"many"` is refused, saying why. A host that does not read it treats the edge as many;
   - `ceiling` (optional, a whole number of 1 or more) — the most records one
     walk of the edge answers: the module cuts the list there. A module that
-    declares it says so on the last page when it cut (`more`, under
-    [Paging](#paging)). The checker warns a hop over the edge with no `LIMIT`
-    (`MOV_WALK_CEILING`), and a run fails a walk that was cut and did not
-    reach its `LIMIT`. A module whose ceiling an operator can raise declares
+    declares it says so on the last page when its ceiling, not the walk's
+    `limit`, ended the list (`more`, under [Paging](#paging)). The checker
+    warns a hop over the edge with no `LIMIT` within the ceiling, or with an
+    `orderBy` other than the edge's `naturalOrder` (`MOV_WALK_CEILING`), and
+    a run fails a walk that was cut and did not reach its `LIMIT` in that
+    order. A module whose ceiling an operator can raise declares
     the ceiling its settings give. Gmail's `search_ceiling` is one;
   - `writable` — only an explicit `true` allows creating along the edge;
     absent means read-only;
