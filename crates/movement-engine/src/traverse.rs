@@ -643,6 +643,48 @@ fn cut_answers(from: &Landed, step: &EdgeStep, kept: usize) -> bool {
     limit_met && pages_in_walk_order(from, step)
 }
 
+/// The failure of a walk its module cut at its own ceiling (`cut_answers`
+/// says when).
+fn walk_cut(from: &Landed, step: &EdgeStep, read: &Read) -> Failure {
+    let unsorted = if pages_in_walk_order(from, step) {
+        ""
+    } else {
+        " The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling."
+    };
+    Failure::engine(
+        "MOVENG_WALK_CUT",
+        format!(
+            "The walk over '{}' stopped at \"{}\"'s own ceiling, and there were more records than it answered. Add a LIMIT to take only the first records, narrow the WHERE, or raise the module's ceiling setting (its README names it).{unsorted}",
+            step.edge_type_id, read.adapter_type
+        ),
+    )
+}
+
+/// One hop's records off a module that streams them, a page at a time
+/// (host_adapter.ts `iterateRelated` over `iterateRelatedPage`): through no
+/// read wrapper, as its Proxy forwards the stream untouched. Every walk
+/// over such a module reads through it (a block's head, an expression's
+/// walk, an EXISTS), so the module's word that it cut the list is read
+/// wherever a walk can be cut.
+struct Pages<'p> {
+    start: &'p Js,
+    args: Vec<(&'p str, Js)>,
+    cursor: Option<Js>,
+    /// The pages asked for so far.
+    asked: usize,
+    /// The last page had no next cursor.
+    ended: bool,
+    /// The last page said the module stopped at its own ceiling (`more`):
+    /// the walk is short of what its system holds.
+    cut: bool,
+}
+
+impl<'p> Pages<'p> {
+    fn new(start: &'p Js, args: Vec<(&'p str, Js)>) -> Pages<'p> {
+        Pages { start, args, cursor: None, asked: 0, ended: false, cut: false }
+    }
+}
+
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
 /// lands on — the declared edge's target outgoing (none for a union
 /// target), the type declaring the edge incoming.
@@ -1236,70 +1278,25 @@ impl Run<'_> {
         let mut kept = Vec::new();
         let mut asked = 0;
         if paged {
-            // The instance's stream, a page at a time (host_adapter.ts
-            // `iterateRelated` over `iterateRelatedPage`): through no read
-            // wrapper, as its Proxy forwards the stream untouched.
-            let mut cursor: Option<Js> = None;
+            let mut pages = Pages::new(start, args);
             // What the module answered, before the hop's WHERE: what the
             // edge's declared count is held to.
             let mut answered = 0;
-            // A page with no next cursor that says the module stopped at its
-            // own ceiling (`more`): the walk is short of what its system holds.
-            let mut cut = false;
-            loop {
-                let mut page_args = args.clone();
-                if let Some(cursor) = &cursor {
-                    page_args.push(("cursor", cursor.clone()));
-                }
-                let page = self.call_adapter_at(&read.instance, "iterateRelatedPage", start, page_args).await?;
-                asked += 1;
-                let next = get(&page, "nextCursor");
-                if let Some(previous) = cursor.as_ref().filter(|_| !next.is_nullish())
-                    && js::json_stringify(&next, 0) == js::json_stringify(previous, 0)
-                {
-                    return Err(Failure::Engine {
-                        class: ErrorClass::Error,
-                        message: format!(
-                            "paged traversal: the page for cursor {} answered the same cursor again, so it would never end.",
-                            js::json_stringify(previous, 0)
-                        ),
-                    });
-                }
-                for item in list_items(&get(&page, "items"))? {
+            while let Some(items) = self.next_page(read, &mut pages).await? {
+                for item in items {
                     answered += 1;
                     let answered = Answered { position: get(&item, "position"), item: &item, landing };
                     if self.keep(&mut kept, answered, step, read, gate.as_ref(), scope, span).await? {
                         self.hold_one(held, step)?;
                     }
                 }
-                if next.is_nullish() {
-                    cut = matches!(get(&page, "more"), Js::Bool(true));
-                    break;
-                }
                 if stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
                     break;
                 }
-                if asked >= MAX_RELATED_PAGES {
-                    return Err(Failure::Engine {
-                        class: ErrorClass::Error,
-                        message: format!("paged traversal: still not exhausted after {MAX_RELATED_PAGES} pages; refusing to walk further."),
-                    });
-                }
-                cursor = Some(next);
             }
-            if cut && !cut_answers(from, step, kept.len()) {
-                let unsorted = if pages_in_walk_order(from, step) {
-                    ""
-                } else {
-                    " The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling."
-                };
-                return Err(Failure::engine(
-                    "MOVENG_WALK_CUT",
-                    format!(
-                        "The walk over '{}' stopped at \"{}\"'s own ceiling, and there were more records than it answered. Add a LIMIT to take only the first records, narrow the WHERE, or raise the module's ceiling setting (its README names it).{unsorted}",
-                        step.edge_type_id, read.adapter_type
-                    ),
-                ));
+            asked = pages.asked;
+            if pages.cut && !cut_answers(from, step, kept.len()) {
+                return Err(walk_cut(from, step, read));
             }
             crate::edge_count::enforce(from, step, answered)?;
         } else {
@@ -1312,6 +1309,43 @@ impl Run<'_> {
             }
         }
         Ok((kept, asked))
+    }
+
+    /// The next page of `pages`, None past the last. A module that answers
+    /// the cursor it was sent, or pages on past `MAX_RELATED_PAGES`, fails.
+    async fn next_page(&self, read: &Read, pages: &mut Pages<'_>) -> Result<Option<Vec<Js>>, Failure> {
+        if pages.ended {
+            return Ok(None);
+        }
+        if pages.asked >= MAX_RELATED_PAGES {
+            return Err(Failure::Engine {
+                class: ErrorClass::Error,
+                message: format!("paged traversal: still not exhausted after {MAX_RELATED_PAGES} pages; refusing to walk further."),
+            });
+        }
+        let mut page_args = pages.args.clone();
+        if let Some(cursor) = &pages.cursor {
+            page_args.push(("cursor", cursor.clone()));
+        }
+        let page = self.call_adapter_at(&read.instance, "iterateRelatedPage", pages.start, page_args).await?;
+        pages.asked += 1;
+        let next = get(&page, "nextCursor");
+        if let Some(previous) = pages.cursor.as_ref().filter(|_| !next.is_nullish())
+            && js::json_stringify(&next, 0) == js::json_stringify(previous, 0)
+        {
+            return Err(Failure::Engine {
+                class: ErrorClass::Error,
+                message: format!("paged traversal: the page for cursor {} answered the same cursor again, so it would never end.", js::json_stringify(previous, 0)),
+            });
+        }
+        let items = list_items(&get(&page, "items"))?;
+        if next.is_nullish() {
+            pages.ended = true;
+            pages.cut = matches!(get(&page, "more"), Js::Bool(true));
+        } else {
+            pages.cursor = Some(next);
+        }
+        Ok(Some(items))
     }
 
     /// The read wrapper's `getRelated`, each record answered restamped: a
@@ -1368,7 +1402,23 @@ impl Run<'_> {
         let pushdown = self.pushdown_args(from, step, read, scope, reads, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
-        let related = self.related_items(start, step, read, args).await?;
+        let related = if read.streams {
+            let mut pages = Pages::new(start, args);
+            let mut related = Vec::new();
+            while let Some(items) = self.next_page(read, &mut pages).await? {
+                related.extend(items.into_iter().map(|item| (get(&item, "position"), item)));
+            }
+            // The member gate and the WHERE are the caller's, so how many of
+            // these the hop keeps is not known here: a cut passes only where
+            // every record answered is kept.
+            let all_kept = step.expression_filter.is_none() && member_gate(step, from).is_none();
+            if pages.cut && !(all_kept && cut_answers(from, step, related.len())) {
+                return Err(walk_cut(from, step, read));
+            }
+            related
+        } else {
+            self.related_items(start, step, read, args).await?
+        };
         crate::edge_count::enforce(from, step, related.len())?;
         Ok(related
             .into_iter()
@@ -1601,7 +1651,7 @@ impl Run<'_> {
                     &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                 ));
             }
-            paths = self.hop_paths(&paths, step, read, false, scope, span, Walking { pages: &Cell::new(0), reads: &reads, held }).await?;
+            paths = self.hop_paths(&paths, step, read, read.streams, scope, span, Walking { pages: &Cell::new(0), reads: &reads, held }).await?;
             if paths.is_empty() {
                 break;
             }
@@ -1858,8 +1908,8 @@ pub(crate) fn block_value(returned: Vec<Binding>) -> Binding {
 }
 
 /// How one hop's fetch asks: what it pushes beyond its edge, and whether it
-/// walks the instance's stream a page at a time (a block head's walk) or
-/// asks `getRelated` once (an expression's).
+/// walks the instance's stream a page at a time (any walk over an instance
+/// that streams) or asks `getRelated` once.
 #[derive(Clone, Copy)]
 struct Fetch<'a> {
     pushdown: &'a [(String, Js)],
@@ -2402,6 +2452,29 @@ mod paging_parity {
         assert_eq!(done["failed"]["error"]["code"], json!("MOVENG_WALK_CUT"), "{done}");
         let done = walk_cut("src-[c:Ceiling WHERE c.N >= 1 LIMIT 2]->");
         assert_eq!(done["result"]["returned"], json!(["l", ["i1", "i2"]]), "{done}");
+    }
+
+    /// `body` as the one function's, run against the module that pages.
+    fn run_body(body: &str) -> Json {
+        let source = format!("import {{ crm }} from adapters\nsrc = crm()\nfunction Go() {{\n{body}\n}}");
+        drive_module(&source, Module { paged: true, honours: false, carries: Carries::Nothing }).done
+    }
+
+    /// A walk inside an expression reads the module's pages as a block's
+    /// head does, so a cut there fails by name too.
+    #[test]
+    fn an_expression_walk_the_module_cut_fails_by_name() {
+        let done = run_body("  return src-[c:Ceiling]->.Id");
+        assert_eq!(done["failed"]["error"]["code"], json!("MOVENG_WALK_CUT"), "{done}");
+        let done = run_body("  return src-[c:Ceiling LIMIT 2]->.Id");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
+    }
+
+    /// EXISTS reads every record of its hop: a cut there fails by name.
+    #[test]
+    fn an_exists_over_a_list_the_module_cut_fails_by_name() {
+        let done = run_body("  return EXISTS(src-[c:Ceiling WHERE c.N > 50]->)");
+        assert_eq!(done["failed"]["error"]["code"], json!("MOVENG_WALK_CUT"), "{done}");
     }
 
     #[test]

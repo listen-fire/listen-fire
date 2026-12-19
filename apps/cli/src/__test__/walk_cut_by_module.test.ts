@@ -12,13 +12,12 @@ import { join, resolve } from 'node:path';
 
 import { lfCommand, project } from './example';
 
-function program(clause: string): string {
+function program(clause: string, walk: 'block' | 'expression'): string {
+  const read = walk === 'block' ? `deals-[d:Deals${clause}]-> {\n    return d.Id\n  }` : `deals-[d:Deals${clause}]->.Id`;
   return `deals = connect #deals
 
 function go(run: <manual-[:Invocations]->>) {
-  ids = deals-[d:Deals${clause}]-> {
-    return d.Id
-  }
+  ids = ${read}
   fail("read the deals")
 }
 
@@ -26,14 +25,14 @@ listen to manual-[:Invocations]-> fire go
 `;
 }
 
-function run(clause: string, command = 'run'): { code: number | null; out: string } {
+function run(clause: string, command = 'run', walk: 'block' | 'expression' = 'block'): { code: number | null; out: string } {
   const dir = project();
   rmSync(join(dir, 'movements/companies.mvt'));
   const folder = join(dir, 'externals/deals');
   mkdirSync(folder, { recursive: true });
   copyFileSync(resolve(__dirname, 'ceiling_module/serve.mjs'), join(folder, 'serve.mjs'));
   writeFileSync(join(folder, 'lf-external.yaml'), 'name: deals\nkind: adapter\ncommand: [node, serve.mjs]\n');
-  writeFileSync(join(dir, 'movements/go.mvt'), program(clause));
+  writeFileSync(join(dir, 'movements/go.mvt'), program(clause, walk));
   const result = spawnSync(...lfCommand(command === 'check' ? ['check'] : [command, 'go']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
   return { code: result.status, out: `${result.stdout}${result.stderr}` };
 }
@@ -66,6 +65,16 @@ test('a LIMIT the walk did not reach fails with MOVENG_WALK_CUT', () => {
   const { code, out } = run(' ORDER BY d.Id LIMIT 5');
   assert.equal(code, 1, out);
   assert.ok(out.includes('MOVENG_WALK_CUT'), out);
+});
+
+test('a walk inside an expression the module cut fails with MOVENG_WALK_CUT, and passes with a LIMIT it reached', () => {
+  const cut = run('', 'run', 'expression');
+  assert.equal(cut.code, 1, cut.out);
+  assert.ok(cut.out.includes('MOVENG_WALK_CUT'), cut.out);
+  assert.ok(!cut.out.includes('read the deals'), cut.out);
+  const limited = run(' LIMIT 2', 'run', 'expression');
+  assert.equal(limited.code, 1, limited.out);
+  assert.ok(limited.out.includes('read the deals'), limited.out);
 });
 
 test('listen-fire check warns a walk with no LIMIT over the module\'s ceiling, and not one within it', () => {
