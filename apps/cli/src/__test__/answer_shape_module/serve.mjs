@@ -1,11 +1,13 @@
 // An adapter with one edge whose landing is typed by a node the write names
 // (`answerShapeFrom`): a `Question` written with `Fields: <a node>` is answered
 // on its `Answers`, each answer having that node's fields beside its `Id`.
+// Its readable root `Notes` answers 17 MiB of records (seventeen of 1 MiB each)
+// when a `big` file sits beside this one, and none otherwise.
 // Nothing is served beyond what `listen-fire check` asks. Listens where
 // listen-fire says (`MODULE_SOCKET`, else `PORT`).
 
 import { createServer } from 'node:http';
-import { unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 
 const manifest = {
   protocolVersion: 2,
@@ -18,6 +20,7 @@ const manifest = {
 const entryPoints = [
   { typeId: 'Question', displayName: 'Question', writable: true, readable: false, collectionName: 'Questions' },
   { typeId: 'Answer', displayName: 'Answer', writable: false, readable: false },
+  { typeId: 'Note', displayName: 'Note', writable: false, readable: true, collectionName: 'Notes' },
 ];
 
 const types = {
@@ -30,8 +33,22 @@ const types = {
       { fieldId: 'Answers', name: 'Answers', targetTypeId: 'Answer', cardinality: 'many', direction: 'outgoing', readable: false, listenable: true, identity: 'Id', answerShapeFrom: 'Fields' },
     ],
   },
+  Note: {
+    fields: [
+      { fieldId: 'Id', displayName: 'Id', kind: 'string', writable: false, required: false },
+      { fieldId: 'Body', displayName: 'Body', kind: 'string', writable: false, required: false },
+    ],
+    references: [],
+  },
   Answer: { fields: [{ fieldId: 'Id', displayName: 'Id', kind: 'string', writable: false, required: false }], references: [] },
 };
+
+function notes() {
+  const body = 'x'.repeat(1024 * 1024);
+  return Array.from({ length: 17 }, (_, i) => ({
+    position: { adapterType: 'questions', recordType: 'Note', identity: { kind: 'stable', recordId: `n${i}`, data: { Id: `n${i}`, Body: body } } },
+  }));
+}
 
 function answer(method, params) {
   switch (method) {
@@ -46,7 +63,7 @@ function answer(method, params) {
     case 'getFieldValue':
       return null;
     case 'getRelated':
-      return [];
+      return existsSync(new URL('big', import.meta.url)) ? notes() : [];
     default:
       throw new Error(`${method} is not served`);
   }
