@@ -145,7 +145,7 @@ test('a real module\'s write only edge is described through the address that rea
   const message = described(dir, '@lf/telegram-[:Messages]->');
   assert.match(message, /^Message\n/m);
   assert.match(message, /^ {2}Text! text: /m);
-  assert.match(message, /^ {2}-\[:Replies\]-> Message \[w u\]: Text!, `Reply Markup`, `Chat Id`$/m);
+  assert.match(message, /^ {2}-\[:Replies\]-> Reply \[w u\]: Text!, `Reply Markup`$/m);
   assert.match(refused(dir, '@lf/telegram-[:Messages]->-[:Nope]->'), /'Nope' — it has: Attachments, Replies$/m);
 });
 
