@@ -691,6 +691,13 @@ fn walk_cut(from: &Landed, step: &EdgeStep, read: &Read) -> Failure {
     )
 }
 
+/// What one fetch kept, and whether the module cut the list it answered
+/// (its last page said `more`).
+struct Kept {
+    records: Vec<Rc<Landed>>,
+    cut: bool,
+}
+
 /// One hop's records off a module that streams them, a page at a time
 /// (host_adapter.ts `iterateRelated` over `iterateRelatedPage`): through no
 /// read wrapper, as its Proxy forwards the stream untouched. Every walk
@@ -1032,10 +1039,10 @@ impl Run<'_> {
                 pushdown
             };
             let stop_at = early_stop(cursor, step, paged).map(StopAt::records);
-            let (kept, read_pages) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at, held: walking.held }, &at, span).await?;
+            let (kept, read_pages, cut) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at, held: walking.held }, &at, span).await?;
             walking.pages.set(walking.pages.get() + read_pages);
             let fetched = kept.len();
-            let ordered = self.ordered(cursor, kept, step, &at, span).await?;
+            let ordered = self.ordered(Kept { records: kept, cut }, step, &at, span).await?;
             // What the path's LIMIT dropped the walk no longer holds.
             walking.held.set(walking.held.get() - (fetched - ordered.len()));
             for landed in ordered {
@@ -1252,8 +1259,8 @@ impl Run<'_> {
         }
         let pushdown = self.pushdown_args(start, step, &read, scope, &FieldReads::default(), span).await?;
         let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::records));
-        let (kept, _) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at, held: &Cell::new(0) }, scope, span).await?;
-        self.ordered(start, kept, step, scope, span).await
+        let (kept, _, cut) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at, held: &Cell::new(0) }, scope, span).await?;
+        self.ordered(Kept { records: kept, cut }, step, scope, span).await
     }
 
     /// What one hop's fetch is asked beyond its edge (`hop_pushdown`):
@@ -1295,7 +1302,7 @@ impl Run<'_> {
     /// or, `paged`, the instance's stream a page at a time; each record kept
     /// when it is a member the hop is about and its WHERE holds. With the
     /// records it kept, how many pages it asked the module for.
-    async fn fetch(&self, from: &Landed, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<(Vec<Rc<Landed>>, usize), Failure> {
+    async fn fetch(&self, from: &Landed, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<(Vec<Rc<Landed>>, usize, bool), Failure> {
         let Fetch { pushdown, paged, stop_at, held } = how;
         let start = &from.position();
         // What every record the hop reaches is read as: the type its edge
@@ -1308,6 +1315,7 @@ impl Run<'_> {
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let mut kept = Vec::new();
         let mut asked = 0;
+        let mut cut = false;
         if paged {
             let mut pages = Pages::new(start, args);
             // What the module answered, before the hop's WHERE: what the
@@ -1326,6 +1334,7 @@ impl Run<'_> {
                 }
             }
             asked = pages.asked;
+            cut = pages.cut;
             if pages.cut && !cut_answers(from, step, kept.len()) {
                 return Err(walk_cut(from, step, read));
             }
@@ -1339,7 +1348,7 @@ impl Run<'_> {
                 }
             }
         }
-        Ok((kept, asked))
+        Ok((kept, asked, cut))
     }
 
     /// The next page of `pages`, None past the last. A module that answers
@@ -1511,13 +1520,15 @@ impl Run<'_> {
 
     /// ORDER BY / LIMIT over what one fetch kept (`apply_hop_order_limit`),
     /// each key read off its record (all at once, as `sortByOrderKey`'s
-    /// `Promise.all` reads them). A hop the module pages in the walk's own
-    /// order (`pages_in_walk_order`) is not sorted again: the engine's
-    /// comparison of text or dates can differ from the module's, and the
-    /// module's first N are the walk's.
-    async fn ordered(&self, from: &Landed, kept: Vec<Rc<Landed>>, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    /// `Promise.all` reads them). A list the module cut is the exception:
+    /// the engine does not hold the whole list, so its own sort would pick
+    /// from the records before the cut only; the module's order stands and
+    /// the first N are taken (`cut_answers` has already held that the walk
+    /// states a LIMIT that is met and a module order that is the walk's).
+    async fn ordered(&self, kept: Kept, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let cardinality = step.cardinality.as_ref();
-        if pages_in_walk_order(from, step) {
+        let Kept { records: kept, cut } = kept;
+        if cut {
             let plan = order_limit::apply_hop_limit(kept.len(), cardinality);
             return Ok(plan.into_iter().map(|i| kept[i].clone()).collect());
         }
@@ -2148,6 +2159,7 @@ mod paging_parity {
             "Ceiling":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "DatedCeiling":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"asc"}}},
             "NewestCeiling":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"desc"}}},
+            "HalvesCeiling":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"asc"}}},
             "Groups":{"target":"Group"},
             "Trio":{"target":"Group"}
         },
@@ -2176,7 +2188,7 @@ mod paging_parity {
         let prefix = if matches!(field, "Members" | "Latest") { format!("{from}-") } else { String::new() };
         let target = match field {
             "Exact" => "ExactItem",
-            "Dated" | "DatedCeiling" | "NewestCeiling" => "DatedItem",
+            "Dated" | "DatedCeiling" | "NewestCeiling" | "HalvesCeiling" => "DatedItem",
             "Gappy" => "GappyItem",
             _ => "Item",
         };
@@ -2194,7 +2206,7 @@ mod paging_parity {
                     let at = format!("2024-01-05T10:{:02}:{:02}Z", second / 60, second % 60);
                     return record(target, &id, vec![("Id", Js::str(id.clone())), ("At", Js::str(at))]);
                 }
-                if field == "Dated" {
+                if matches!(field, "Dated" | "HalvesCeiling") {
                     // True order of instants, half a second apart; as text
                     // the half seconds (`:05.5Z`) sort before the whole ones
                     // (`:05Z`), as a `.` sorts before a `Z`.
@@ -2352,7 +2364,7 @@ mod paging_parity {
                         };
                         *pages.borrow_mut().entry(field.clone()).or_default() += 1;
                         let size = page_of(&field);
-                        if matches!(field.as_str(), "Ceiling" | "DatedCeiling" | "NewestCeiling") {
+                        if matches!(field.as_str(), "Ceiling" | "DatedCeiling" | "NewestCeiling" | "HalvesCeiling") {
                             // The module's own ceiling: three records, no next page, and its word that there were more.
                             let items = related.into_iter().take(3).map(|p| item(p, &args, carries)).collect();
                             return json!({ "value": { "result": env::encode_plain(&env::object_of(vec![("items", Js::array(items)), ("more", Js::Bool(true))])) } });
@@ -2677,30 +2689,40 @@ mod paging_parity {
         assert_eq!(run(rows[0].0, true).0, ids(&[0, 10, 20, 30, 40]));
         assert_eq!(run(rows[2].0, true).0, ids(&[990, 980, 970, 960, 950]));
         assert_eq!(run(rows[4].0, true).0, ids(&[990, 980, 970, 960, 950]), "Other runs against N");
-        assert_eq!(run(rows[3].0, true).0, ids(&[0, 10, 20, 30, 40]), "the module's text order is kept, not the engine's, which puts the capitals first");
-        assert_eq!(run(rows[10].0, true).0, ids(&[0]), "the module's date order is kept, not the engine's, which puts a half second before the whole one");
+        assert_eq!(run(rows[3].0, true).0, ids(&[500, 510, 520, 530, 540]), "the engine's text order puts the capitals first");
+        assert_eq!(run(rows[10].0, true).0, ids(&[1]), "the engine's text order puts a half second before the whole one");
         assert_eq!(run(rows[11].0, true).0, ids(&[0, 10, 20, 30, 40]), "the order is descending in N, the module pages it so");
-        assert_eq!(run(rows[13].0, true).0, ids(&[0, 1, 2, 3, 4]), "the module's order is kept, not the engine's, which puts a record with no N last");
+        assert_eq!(run(rows[13].0, true).0, ids(&[0, 1, 2, 4, 5]), "a record with no N sorts last");
         assert!(run(rows[14].0, true).0.is_empty());
     }
 
-    /// A walk in the edge's natural order keeps the order the module
-    /// returned and takes its first N, whatever the field's type: the engine
-    /// does not sort again with a comparison that can differ from the
-    /// module's. The same with a WHERE the engine applies itself.
+    /// A list the engine holds whole is sorted by the engine's own
+    /// comparison, whatever the module's order was: a module's text or dates
+    /// can order differently, and the engine's answer is the one a program
+    /// is written against.
     #[test]
-    fn a_walk_in_the_modules_order_keeps_that_order_and_takes_its_first_records() {
+    fn a_walk_over_a_whole_list_is_sorted_by_the_engine() {
         let rows: [(&str, Vec<usize>); 4] = [
-            ("src-[c:Named ORDER BY c.Name LIMIT 5]->", vec![0, 1, 2, 3, 4]),
-            ("src-[c:Named WHERE c.Keep == true ORDER BY c.Name LIMIT 5]->", vec![0, 10, 20, 30, 40]),
-            ("src-[c:Dated ORDER BY c.At LIMIT 3]->", vec![0, 1, 2]),
-            ("src-[c:Dated WHERE c.Id != \"i1\" ORDER BY c.At LIMIT 3]->", vec![0, 2, 3]),
+            ("src-[c:Named ORDER BY c.Name LIMIT 5]->", vec![500, 501, 502, 503, 504]),
+            ("src-[c:Named WHERE c.Keep == true ORDER BY c.Name LIMIT 5]->", vec![500, 510, 520, 530, 540]),
+            ("src-[c:Dated ORDER BY c.At LIMIT 3]->", vec![1, 0, 3]),
+            ("src-[c:Dated WHERE c.Id != \"i1\" ORDER BY c.At LIMIT 3]->", vec![0, 3, 2]),
         ];
         for (walk, expected) in rows {
             for paged in [true, false] {
                 assert_eq!(run(walk, paged).0, ids(&expected), "paged {paged}: {walk}");
             }
         }
+    }
+
+    /// A list the module cut is not held whole, so the engine's sort would
+    /// pick from the records before the cut only: the module's order stands
+    /// and the first N are taken, though the engine's comparison would put
+    /// the half second before the whole one.
+    #[test]
+    fn a_walk_over_a_list_the_module_cut_keeps_the_modules_order() {
+        let done = walk_cut("src-[c:HalvesCeiling ORDER BY c.At LIMIT 2]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
     }
 
     /// An edge declared to hold one record fails a run that reads two of
