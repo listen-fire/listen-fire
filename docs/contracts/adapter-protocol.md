@@ -2007,6 +2007,9 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
     - At most 8 requests of one call ask the limiter at once
       (`LF_MODULE_REQUESTS_ASKING`); the others wait for one of those to
       finish, within the same longest wait.
+    - A request that names no call is counted under the newest call in flight.
+      When that call answers, the request is cut with it, even if an older call
+      that was running when the request began is still running.
     - A component may make no web request while it answers its `manifest` call.
       This holds for every component, with or without `hostLimits`: the host
       has not yet read what the manifest declares. A request made then fails
