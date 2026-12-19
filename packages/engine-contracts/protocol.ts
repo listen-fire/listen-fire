@@ -1382,6 +1382,7 @@ export type WireManifestResultShape = z.infer<typeof WireManifestResult>;
 export const RelatedPage = z.object({
   items: z.array(WireRelatedResult),
   nextCursor: z.unknown().optional(),
+  more: z.literal(true).optional(),
 });
 export type RelatedPageShape = z.infer<typeof RelatedPage>;
 

@@ -618,6 +618,13 @@ fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
     (natural.field == field && natural.direction == direction && ordered_alike).then_some(limit as usize)
 }
 
+/// Whether the hop's own LIMIT is stated and `kept` records reach it: only
+/// then is a walk the module cut at its ceiling the walk the program asked
+/// for (`first` and `only` state no limit, as neither bounds the walk).
+fn limit_met(step: &EdgeStep, kept: usize) -> bool {
+    step.cardinality.as_ref().and_then(|c| c.limit).is_some_and(|limit| kept as f64 >= limit.0)
+}
+
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
 /// lands on — the declared edge's target outgoing (none for a union
 /// target), the type declaring the edge incoming.
@@ -1214,6 +1221,9 @@ impl Run<'_> {
             // What the module answered, before the hop's WHERE: what the
             // edge's declared count is held to.
             let mut answered = 0;
+            // A page with no next cursor that says the module stopped at its
+            // own ceiling (`more`): the walk is short of what its system holds.
+            let mut cut = false;
             loop {
                 let mut page_args = args.clone();
                 if let Some(cursor) = &cursor {
@@ -1238,7 +1248,11 @@ impl Run<'_> {
                     let answered = Answered { position: get(&item, "position"), item: &item, landing };
                     self.keep(&mut kept, answered, step, read, gate.as_ref(), scope, span).await?;
                 }
-                if next.is_nullish() || stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
+                if next.is_nullish() {
+                    cut = matches!(get(&page, "more"), Js::Bool(true));
+                    break;
+                }
+                if stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
                     break;
                 }
                 if asked >= MAX_RELATED_PAGES {
@@ -1248,6 +1262,15 @@ impl Run<'_> {
                     });
                 }
                 cursor = Some(next);
+            }
+            if cut && !limit_met(step, kept.len()) {
+                return Err(Failure::engine(
+                    "MOVENG_WALK_CUT",
+                    format!(
+                        "The walk over '{}' stopped at \"{}\"'s own ceiling, and there were more records than it answered. Add a LIMIT to take only the first records, narrow the WHERE, or raise the module's ceiling setting (its README names it).",
+                        step.edge_type_id, read.adapter_type
+                    ),
+                ));
             }
             crate::edge_count::enforce(from, step, answered)?;
         } else {
@@ -1949,6 +1972,7 @@ mod paging_parity {
             "Backwards":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"desc"}}},
             "Gappy":{"target":"GappyItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Refused":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Ceiling":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Groups":{"target":"Group"}
         },
         "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
@@ -2145,6 +2169,11 @@ mod paging_parity {
                         };
                         *pages.borrow_mut().entry(field.clone()).or_default() += 1;
                         let size = page_of(&field);
+                        if field == "Ceiling" {
+                            // The module's own ceiling: three records, no next page, and its word that there were more.
+                            let items = related.into_iter().take(3).map(|p| item(p, &args, carries)).collect();
+                            return json!({ "value": { "result": env::encode_plain(&env::object_of(vec![("items", Js::array(items)), ("more", Js::Bool(true))])) } });
+                        }
                         let next = if at + size < related.len() { Js::str((at + size).to_string()) } else { Js::Null };
                         let mut items: Vec<Js> = related.into_iter().skip(at).take(size).collect();
                         if let (true, Js::Number(limit)) = (honours, get(&args, "limit")) {
@@ -2249,6 +2278,33 @@ mod paging_parity {
                 assert_eq!(driven.pages.get("Items"), Some(&1), "the first page held the fourth record");
             }
         }
+    }
+
+    fn walk_cut(walk: &str) -> Json {
+        drive_with_limits(walk, true, json!({})).done
+    }
+
+    #[test]
+    fn a_page_saying_more_fails_a_walk_with_no_limit() {
+        let done = walk_cut("src-[c:Ceiling]->");
+        let error = &done["failed"]["error"];
+        assert_eq!(error["code"], json!("MOVENG_WALK_CUT"), "{done}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with("The walk over 'Ceiling' stopped at \"crm\"'s own ceiling, and there were more records than it answered. Add a LIMIT to take only the first records, narrow the WHERE, or raise the module's ceiling setting (its README names it)."), "{message}");
+    }
+
+    #[test]
+    fn a_limit_met_before_the_cut_passes() {
+        let done = walk_cut("src-[c:Ceiling LIMIT 2]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
+        let done = walk_cut("src-[c:Ceiling LIMIT 3]->");
+        assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1", "i2"]]), "{done}");
+    }
+
+    #[test]
+    fn a_limit_not_met_at_the_cut_fails() {
+        let done = walk_cut("src-[c:Ceiling LIMIT 5]->");
+        assert_eq!(done["failed"]["error"]["code"], json!("MOVENG_WALK_CUT"), "{done}");
     }
 
     #[test]

@@ -699,6 +699,9 @@ impl<'s> SegmentAdapters<'s> {
         let mut out = obj! { "items" => page.get("items").cloned().unwrap_or(Js::Arr(Vec::new())) };
         if let Some(next) = page.get("nextCursor").filter(|c| !matches!(c, Js::Null)) {
             out.insert("nextCursor".into(), next.clone());
+        } else if matches!(page.get("more"), Some(Js::Bool(true))) {
+            // Only a last page can say the module stopped at its own ceiling.
+            out.insert("more".into(), Js::Bool(true));
         }
         Ok(Js::Obj(out))
     }

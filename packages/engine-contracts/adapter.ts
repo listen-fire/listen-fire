@@ -1270,6 +1270,12 @@ export interface RelatedPage {
   items: RelatedResult[];
   /** Absent on the last page. */
   nextCursor?: unknown;
+  /**
+   * On a last page only: the module stopped at its own ceiling and its system
+   * holds records it did not answer. The host fails a walk with no LIMIT that
+   * was cut so (protocol 2.12); a host before that ignores it.
+   */
+  more?: true;
 }
 
 /**

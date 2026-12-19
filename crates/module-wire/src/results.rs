@@ -159,7 +159,7 @@ fn related_result() -> S {
 }
 
 fn related_page() -> S {
-    obj(vec![req("items", arr(related_result())), opt("nextCursor", S::Unknown)])
+    obj(vec![req("items", arr(related_result())), opt("nextCursor", S::Unknown), opt("more", S::Bool)])
 }
 
 fn schema_type_descriptor() -> S {
@@ -602,6 +602,8 @@ mod tests {
         assert_eq!(check("getRelated", "acme", &js(&format!("[{item}]"))).unwrap().to_json(), format!("[{item}]"));
         let page = format!(r#"{{"items":[{item}],"nextCursor":"c2"}}"#);
         assert_eq!(check("iterateRelatedPage", "acme", &js(&page)).unwrap().to_json(), page);
+        let cut = format!(r#"{{"items":[{item}],"more":true}}"#);
+        assert_eq!(check("iterateRelatedPage", "acme", &js(&cut)).unwrap().to_json(), cut, "a last page may say the module stopped at its own ceiling");
         let listed = r#"[{"position":{"adapterType":"a","recordType":"Channel","identity":{"kind":"stable","recordId":"C1"}},"fields":["Name"]}]"#;
         assert!(check("getRelated", "acme", &js(listed)).is_err(), "fields are values by name, not a list");
     }
