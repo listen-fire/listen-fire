@@ -86,6 +86,19 @@ pub const BAD_REQUEST_CODE: &str = "bad_request";
 /// The request's `protocolVersion` is not [`PROTOCOL_VERSION`].
 pub const PROTOCOL_VERSION_CODE: &str = "protocol_version";
 
+/// The member of an answer envelope that states how many web requests the call sent, beside `cost`.
+pub const REQUESTS_MEMBER: &str = "requests";
+
+/// The requests an answer states (`REQUESTS_MEMBER`): a whole number of 0 or more. Anything else
+/// (text, a fraction, a negative, a number above u64) reads as absent, as a cost line that cannot
+/// be read is dropped; a host counts such a call as one.
+pub fn answered_requests(envelope: &Js) -> Option<u64> {
+    match envelope.get(REQUESTS_MEMBER)? {
+        Js::Num(n) => n.as_u64(),
+        _ => None,
+    }
+}
+
 /// What came back, as `RemoteResponseShapeError` describes it.
 pub fn received(value: &Js) -> String {
     match value {
@@ -132,5 +145,17 @@ mod tests {
         assert_eq!(minor_introducing("describe"), None);
         // 2.3 (labelled poll events) is a rule for sources and a host behaviour: no module states it.
         assert!(PROTOCOL_MINORS.iter().map(|e| e.minor).max() <= Some(PROTOCOL_MINOR));
+    }
+
+    #[test]
+    fn an_answer_states_requests_as_a_whole_number_and_anything_else_is_absent() {
+        let read = |text: &str| answered_requests(&Js::parse(text.as_bytes()).unwrap());
+        assert_eq!(read(r#"{"ok":true,"requests":0}"#), Some(0));
+        assert_eq!(read(r#"{"ok":true,"requests":7}"#), Some(7));
+        assert_eq!(read(r#"{"ok":false,"requests":3}"#), Some(3));
+        for unread in ["-1", "1.5", "\"7\"", "null", "true", "[]", "1e30", "18446744073709551616"] {
+            assert_eq!(read(&format!(r#"{{"ok":true,"requests":{unread}}}"#)), None, "{unread}");
+        }
+        assert_eq!(read(r#"{"ok":true}"#), None);
     }
 }
