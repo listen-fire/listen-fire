@@ -217,6 +217,7 @@ mod returned;
 mod prompt;
 mod protocol;
 mod remote;
+mod request_gate;
 mod listen_replay;
 mod listens_cmd;
 mod resolve;
@@ -554,6 +555,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
     }
     let args = parse_args(&argv)?;
     log::install(std::env::var("LF_LOG").ok().as_deref())?;
+    request_gate::configure(&|var| std::env::var(var).ok())?;
     if let Some(code) = serve_contract_bridge(&args).await? {
         return Ok(code);
     }

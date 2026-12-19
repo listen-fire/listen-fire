@@ -90,10 +90,18 @@ pub fn module_limits_of(manifest: &Js) -> Result<ModuleLimits, String> {
     Ok(ModuleLimits { declared: limits_of(manifest)?, per_request })
 }
 
-/// A manifest answer's `limits`, held to `WireDeclaredLimit`.
+/// A manifest answer's `limits`, held to `WireDeclaredLimit` and to the most a module may declare.
 pub fn limits_of(manifest: &Js) -> Result<Vec<DeclaredLimit>, String> {
+    limits_within(manifest, crate::request_gate::settings().most_declared_limits)
+}
+
+/// `limits_of`, refusing more than `most` limits: each is a bucket per credential, install and tenant.
+pub(crate) fn limits_within(manifest: &Js, most: u64) -> Result<Vec<DeclaredLimit>, String> {
     let Some(limits) = manifest.get("limits") else { return Ok(Vec::new()) };
     let limits = limits.as_array().ok_or("limits: expected a list")?;
+    if limits.len() as u64 > most {
+        return Err(format!("limits: {} limits are declared, and a module may declare at most {most} ({})", limits.len(), crate::request_gate::DECLARED_LIMITS_ENV));
+    }
     limits
         .iter()
         .enumerate()
@@ -1325,6 +1333,14 @@ mod tests {
         assert_eq!(at(Some(per(20, 0)), None, 1), format!("limits[0].perMs: {WHOLE_NUMBER}"));
         assert_eq!(at(None, Some(0), 1), format!("limits[0].concurrent: {WHOLE_NUMBER}"));
         assert_eq!(at(Some(per(20, 60_000)), None, 0), format!("cost: {WHOLE_NUMBER}"));
+    }
+
+    #[test]
+    fn seventeen_limits_are_refused_by_name() {
+        let declaring = |n: usize| Js::parse(format!(r#"{{"limits":[{}]}}"#, vec![r#"{"scope":"credential","concurrent":4}"#; n].join(",")).as_bytes()).unwrap();
+        assert_eq!(limits_of(&declaring(16)).unwrap().len(), 16);
+        assert_eq!(limits_of(&declaring(17)).unwrap_err(), "limits: 17 limits are declared, and a module may declare at most 16 (LF_MODULE_DECLARED_LIMITS)");
+        assert!(module_limits_of(&declaring(17)).is_err(), "the manifest's reading refuses it too");
     }
 
     #[test]

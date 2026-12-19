@@ -1226,7 +1226,22 @@ pub(crate) fn segment_wall_clock() -> Result<std::time::Duration, String> {
 /// A deployment's positive whole number, None when unset; a value that is set
 /// but is not one is refused, never read as no limit.
 fn positive_whole(var: &str, what: &str, example: u64) -> Result<Option<u64>, String> {
-    let raw = std::env::var(var).unwrap_or_default();
+    positive_whole_of(DeploymentNumber { var, raw: std::env::var(var).ok().as_deref(), what, example })
+}
+
+/// One number a deployment sets in its environment: the variable, its value if set, what it sets and
+/// an example of it.
+pub(crate) struct DeploymentNumber<'a> {
+    pub var: &'a str,
+    pub raw: Option<&'a str>,
+    pub what: &'a str,
+    pub example: u64,
+}
+
+/// `positive_whole` of a value already read.
+pub(crate) fn positive_whole_of(number: DeploymentNumber<'_>) -> Result<Option<u64>, String> {
+    let DeploymentNumber { var, raw, what, example } = number;
+    let raw = raw.unwrap_or_default();
     if raw.trim().is_empty() {
         return Ok(None);
     }

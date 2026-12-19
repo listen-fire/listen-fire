@@ -459,6 +459,9 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if let Some(module) = manifest.module.as_deref() {
         no_white_space_at_the_edges("module", module)?;
     }
+    if manifest.name.contains('|') {
+        return Err(format!("name: \"{}\" holds \"|\", which separates the parts of the keys a module's limits are counted under", crate::installed::shown(&manifest.name)));
+    }
     if manifest.name.contains('=') {
         return Err(format!("name: \"{}\" holds \"=\", which only a module that fills a role is written with", crate::installed::shown(&manifest.name)));
     }
@@ -959,9 +962,6 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
     let settings = setting_names(name, &raw)?;
     let credential_declarations = with_install_endpoints(declared, install);
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
-    if let Some(refusal) = per_request_limits_refusal(external, &limits) {
-        return Err(refusal);
-    }
     if let Some(refusal) = retired_setting_refusal(&manifest.listen, install) {
         return Err(refusal);
     }
@@ -985,18 +985,6 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
         poll_interval_seconds: manifest.poll_interval_seconds,
         inbound_url: None,
     })
-}
-
-/// Why a component cannot run as its manifest asks: limits counted per
-/// provider request (`hostLimits`) are asked of listen-fire's limits door, a
-/// local address a component may not reach. Counting it per call instead
-/// would quietly change its limits, so it is refused.
-fn per_request_limits_refusal(external: &External, limits: &crate::limiter::ModuleLimits) -> Option<String> {
-    let component = external.manifest.component.as_deref().filter(|_| limits.per_request)?;
-    Some(format!(
-        "external \"{}\": {component} limits each request to its provider (`hostLimits`), which a WebAssembly module cannot ask listen-fire for yet: install it as `module: \"{component}\"`",
-        external.manifest.name
-    ))
 }
 
 /// The package an external serves, for a refusal to name: its built-in
@@ -1394,7 +1382,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         declared: crate::capabilities::declared_per_call(module_name, &capabilities),
         module: module_name.to_owned(),
         sent_limit: module_component::BYTES_PER_CALL,
-        request_bounds: module_component::RequestBounds::default(),
+        request_bounds: crate::request_gate::request_bounds(),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
@@ -1908,6 +1896,21 @@ pub(crate) mod tests {
         assert!(validate(&serde_yaml::from_str("name: pg\ncomponent: \"@lf/pg\"\n").unwrap()).is_ok());
     }
 
+    /// A key is `{module}|{scope}|{value}|{index}`, and only the module's name, written by the project,
+    /// could hold a bar: refused, every key reads back to one module, scope, value and index.
+    #[test]
+    fn a_module_name_with_a_bar_cannot_reach_another_modules_bucket() {
+        let limits = [crate::limiter::DeclaredLimit { scope: crate::limiter::Scope::Credential, rate: None, concurrent: Some(1) }];
+        let key = |module: &'static str, credential: &'static str| crate::limiter::Caller { module, install: None, credential: Some(credential), team: "t" }.request(&limits).limits[0].key.clone();
+        // Were a name with a bar taken, these two would share a bucket.
+        assert_eq!(key("acme|credential|alice", "x"), key("acme", "alice|credential|x"));
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        assert_eq!(refusal("name: \"acme|credential|alice\"\ncomponent: \"@lf/acme\"\n"), "name: \"acme|credential|alice\" holds \"|\", which separates the parts of the keys a module's limits are counted under");
+        assert_eq!(refusal("name: \"acme|x\"\nmodule: ./acme.ts\n"), "name: \"acme|x\" holds \"|\", which separates the parts of the keys a module's limits are counted under");
+        // An installed module's external name is made of letters, digits and underscores only.
+        assert_eq!(crate::connect::external_name_of("@acme/crm|credential|alice"), "crm_credential_alice");
+    }
+
     #[test]
     fn a_settings_file_runs_no_package_under_builtin() {
         let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
@@ -1950,18 +1953,6 @@ pub(crate) mod tests {
         assert!(validate(&serde_yaml::from_str(&core("＠builtin/sqlite")).unwrap()).is_ok(), "a full width at sign is a bare name");
         assert!(validate(&serde_yaml::from_str(&core("acme_store")).unwrap()).is_ok());
         assert!(validate(&serde_yaml::from_str("name: \"@lf/anthropic\"\nkind: adapter\ncommand: [node, serve.mjs]\n").unwrap()).is_ok());
-    }
-
-    #[test]
-    fn a_component_whose_limits_count_each_request_is_refused_by_name() {
-        let limits = crate::limiter::module_limits_of(&Js::parse(br#"{"hostLimits":true}"#).unwrap()).unwrap();
-        assert!(limits.per_request);
-        let as_component = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: acme\ncomponent: \"@lf/acme\"\n").unwrap(), installed: None };
-        assert_eq!(
-            per_request_limits_refusal(&as_component, &limits).unwrap(),
-            "external \"acme\": @lf/acme limits each request to its provider (`hostLimits`), which a WebAssembly module cannot ask listen-fire for yet: install it as `module: \"@lf/acme\"`"
-        );
-        assert_eq!(per_request_limits_refusal(&installed("acme", Declared { kind: "adapter", module: Some("@lf/acme") }), &limits), None);
     }
 
     #[test]

@@ -352,6 +352,64 @@ enum Counted {
     Call(#[allow(dead_code)] Held),
     /// The module asks the limits door before each request to its provider.
     Door(#[allow(dead_code)] Ticket),
+    /// listen-fire asks the limiter before each request it sends for a component (crate::request_gate).
+    #[cfg(feature = "wasm")]
+    Requests(#[allow(dead_code)] crate::request_gate::CallTicket),
+}
+
+/// How one call is counted, and what it carries for that: the door's address for a served module, the
+/// gate its requests ask for a component.
+struct Counting {
+    counted: Counted,
+    host_limits: Option<serde_json::Value>,
+    #[cfg(feature = "wasm")]
+    requests: module_component::RequestLimits,
+}
+
+/// What `counting` counts one call of a module by.
+struct CountingFor<'a> {
+    target: &'a Target<'a>,
+    caller: &'a Caller<'a>,
+    request: &'a crate::limiter::Acquire,
+    limiter: &'a std::sync::Arc<dyn crate::limiter::Limiter>,
+    method: &'a str,
+}
+
+/// A module that declares `hostLimits` has each request to its provider counted, and not the call: a
+/// component by listen-fire as it sends the request, a served module at the limits door when it can reach
+/// one. Any other call is counted whole. A component's `manifest` call at start is lent no web request: it
+/// is made before listen-fire has read whether the module counts its requests.
+async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
+    let CountingFor { target, caller, request, limiter, method } = counting_for;
+    #[cfg(feature = "wasm")]
+    let component = matches!(target.reached, Reached::Component(_));
+    #[cfg(feature = "wasm")]
+    if component && target.limits.per_request {
+        let opening = crate::request_gate::Opening { module: caller.module, credential: caller.credential.or(caller.install), request: request.clone(), limiter: limiter.clone() };
+        let (gate, ticket) = crate::request_gate::HostGate::open(opening)?;
+        return Ok(Counting { counted: Counted::Requests(ticket), host_limits: None, requests: module_component::RequestLimits::Counted(std::sync::Arc::new(gate)) });
+    }
+    #[cfg(not(feature = "wasm"))]
+    let _ = (caller, method);
+    let door = match (target.limits.per_request, target.reached.address()) {
+        (true, Some(address)) => crate::limits_door::offer(caller.module, address, request.clone(), limiter.clone())?,
+        _ => None,
+    };
+    #[cfg(feature = "wasm")]
+    let requests = match component && method == "manifest" {
+        true => module_component::RequestLimits::Counted(std::sync::Arc::new(crate::request_gate::NoRequests)),
+        false => module_component::RequestLimits::NotCounted,
+    };
+    let (counted, host_limits) = match door {
+        Some((ticket, carried)) => (Counted::Door(ticket), Some(carried)),
+        None => (Counted::Call(crate::limiter::acquire(limiter, request).await?), None),
+    };
+    Ok(Counting {
+        counted,
+        host_limits,
+        #[cfg(feature = "wasm")]
+        requests,
+    })
 }
 
 /// One request, once the limiter slot grants it (crate::limiter): the
@@ -367,22 +425,14 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None };
-    // A component reaches no door; one that asks for it is refused at start
-    // (externals::per_request_limits_refusal).
-    let door = match (target.limits.per_request, target.reached.address()) {
-        (true, Some(address)) => match crate::limits_door::offer(name, address, request.clone(), limiter.clone()) {
-            Ok(door) => door,
-            Err(message) => return refused(message),
-        },
-        _ => None,
+    let counted = match counting(CountingFor { target, caller: &caller, request: &request, limiter: &limiter, method: sending.method }).await {
+        Ok(counted) => counted,
+        Err(message) => return refused(message),
     };
-    let (counted, host_limits) = match door {
-        Some((ticket, carried)) => (Counted::Door(ticket), Some(carried)),
-        None => match crate::limiter::acquire(&limiter, &request).await {
-            Ok(held) => (Counted::Call(held), None),
-            Err(message) => return refused(message),
-        },
-    };
+    #[cfg(feature = "wasm")]
+    let Counting { counted, host_limits, requests } = counted;
+    #[cfg(not(feature = "wasm"))]
+    let Counting { counted, host_limits } = counted;
     let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref());
     #[cfg(feature = "wasm")]
     let (files, stored_here) = crate::files_lending::lending_recorded(crate::files_lending::FilesFor { method: sending.method, origin: sending.origin, tenant: sending.tenant, params: &sending.params });
@@ -400,6 +450,8 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         })),
         #[cfg(feature = "wasm")]
         files: Some(files),
+        #[cfg(feature = "wasm")]
+        requests: Some(requests),
     };
     // The platform in front of a served module checks its outgoing auth; a
     // component has nothing in front of it.
@@ -733,5 +785,80 @@ mod tests {
         assert!(!is_credential_channel("http://crm.example.com/"));
         assert!(!is_credential_channel("http://10.0.0.1/"));
         assert!(is_credential_channel("unix:/tmp/lf-1.sock"));
+    }
+}
+
+#[cfg(all(test, feature = "wasm"))]
+mod counting_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use module_component::{NotAdmitted, RequestLimits};
+
+    use super::{Counted, Counting, CountingFor, Target, counting};
+    use crate::externals::{External, ExternalManifest, Reached};
+    use crate::json::Js;
+    use crate::limiter::{Caller, Limiter, ModuleLimits, module_limits_of};
+    use crate::request_gate::tests::{Scripted, hello_component, on_one_thread};
+
+    const DECLARES: &str = r#"{"hostLimits":true,"limits":[{"scope":"credential","concurrent":4}]}"#;
+
+    /// How `post` counts one call of the hello component as the external `crm`, made as `alice_crm`.
+    async fn counted(limits: &ModuleLimits, method: &str, limiter: &Arc<Scripted>) -> Counting {
+        let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("crm", "@acme/crm"), installed: None };
+        let reached = Reached::Component(hello_component());
+        let target = Target { external: &external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits, inbound_url: None };
+        let caller = Caller { module: "crm", install: None, credential: Some("alice_crm"), team: "local" };
+        let request = caller.request(&limits.declared);
+        let limiter: Arc<dyn Limiter> = limiter.clone();
+        counting(CountingFor { target: &target, caller: &caller, request: &request, limiter: &limiter, method }).await.ok().expect("counted")
+    }
+
+    #[test]
+    fn a_component_that_declares_host_limits_starts_and_its_call_is_not_counted() {
+        on_one_thread(async {
+            // Its manifest is read, and nothing at start refuses it any more.
+            let limits = module_limits_of(&Js::parse(DECLARES.as_bytes()).unwrap()).unwrap();
+            assert!(limits.per_request);
+            let limiter = Arc::new(Scripted::default());
+            let Counting { counted, host_limits, requests } = counted(&limits, "records.list", &limiter).await;
+            assert!(matches!(counted, Counted::Requests(_)), "the call was counted whole");
+            assert!(host_limits.is_none(), "a component is handed no door");
+            assert_eq!(limiter.acquired.load(Ordering::SeqCst), 0, "the limiter was asked for the call itself");
+            let RequestLimits::Counted(gate) = requests else { panic!("its requests are not counted") };
+            assert!(gate.admit(Instant::now() + Duration::from_secs(5)).await.is_ok());
+            assert_eq!(limiter.acquired.load(Ordering::SeqCst), 1, "its request was counted");
+        });
+    }
+
+    /// Every call listen-fire makes to an adapter component goes through `post`, so through `counting`: the
+    /// start's manifest call, then the module's methods (describe, a listen's poll, a record read, a file's
+    /// resolve, a credential's refresh, `check`'s own manifest call through the same start). A call made
+    /// to a component that fills a role (`call_role`) is refused by a component loaded as an adapter.
+    #[test]
+    fn every_call_of_a_host_limits_component_is_counted() {
+        on_one_thread(async {
+            let limits = module_limits_of(&Js::parse(DECLARES.as_bytes()).unwrap()).unwrap();
+            for method in ["manifest", "describe", "listen.poll", "records.list", "resolveFileRef", "refreshCredential"] {
+                let limiter = Arc::new(Scripted::default());
+                let Counting { counted, requests, .. } = counted(&limits, method, &limiter).await;
+                assert!(matches!(counted, Counted::Requests(_)), "{method} was counted whole");
+                let RequestLimits::Counted(gate) = requests else { panic!("{method}'s requests are not counted") };
+                assert_eq!(gate.key(), "crm|throttle|alice_crm\ncrm|credential|alice_crm|0", "{method}");
+            }
+            // The start's manifest call, before the host has read `hostLimits`: no request of it goes out.
+            let limiter = Arc::new(Scripted::default());
+            let Counting { requests, .. } = counted(&ModuleLimits::default(), "manifest", &limiter).await;
+            let RequestLimits::Counted(none) = requests else { panic!("the start's manifest call may send requests uncounted") };
+            let Err(NotAdmitted::PastCeiling(refused)) = none.admit(Instant::now() + Duration::from_secs(5)).await else { panic!("a manifest request was let out") };
+            assert_eq!(refused, "listen-fire sends no web request for a module's manifest call");
+            // A component that declares no `hostLimits` is counted per call, as before.
+            let limiter = Arc::new(Scripted::default());
+            let Counting { counted, requests, .. } = counted(&ModuleLimits::default(), "records.list", &limiter).await;
+            assert!(matches!((counted, requests), (Counted::Call(_), RequestLimits::NotCounted)));
+            assert_eq!(limiter.acquired.load(Ordering::SeqCst), 1);
+            assert!(hello_component().call_role(b"{}").await.is_err(), "a component loaded as an adapter took a role's call");
+        });
     }
 }
