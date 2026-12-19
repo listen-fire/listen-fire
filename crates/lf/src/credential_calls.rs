@@ -139,13 +139,20 @@ impl PartialEq for InRun<'_> {
 
 impl Eq for InRun<'_> {}
 
+/// The module state store: only a build with WebAssembly modules has one (`module_state`). Without
+/// that feature the type has no values, so a call is never lent state.
+#[cfg(feature = "wasm")]
+pub use crate::module_state::ModuleStateStore as StateStore;
+#[cfg(not(feature = "wasm"))]
+pub enum StateStore {}
+
 /// The module state store of the command or session that sends a call, if it opened one. A call
 /// that carries none is lent no module state, by name; it never reaches for another's store.
 #[derive(Clone, Copy, Default)]
-pub struct StateOf<'a>(Option<&'a std::sync::Arc<crate::module_state::ModuleStateStore>>);
+pub struct StateOf<'a>(Option<&'a std::sync::Arc<StateStore>>);
 
 impl<'a> StateOf<'a> {
-    pub fn of(store: Option<&'a std::sync::Arc<crate::module_state::ModuleStateStore>>) -> StateOf<'a> {
+    pub fn of(store: Option<&'a std::sync::Arc<StateStore>>) -> StateOf<'a> {
         StateOf(store)
     }
 
@@ -153,7 +160,7 @@ impl<'a> StateOf<'a> {
         StateOf(None)
     }
 
-    pub fn store(self) -> Option<&'a std::sync::Arc<crate::module_state::ModuleStateStore>> {
+    pub fn store(self) -> Option<&'a std::sync::Arc<StateStore>> {
         self.0
     }
 }

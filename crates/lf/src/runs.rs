@@ -273,7 +273,7 @@ pub struct Session {
     pub registrations: crate::subscriptions::Registrations,
     pub documents: std::sync::Arc<Documents>,
     /// The module state store this session opened, which its calls are lent state from; none when the store keeps none.
-    state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
+    state: Option<std::sync::Arc<crate::credential_calls::StateStore>>,
     /// Never borrowed across an await: a refresh may replace it meanwhile.
     file_set: RefCell<Rc<FileSet>>,
     /// `LF_CLOCK_AHEAD_MS`: what is due is judged this far ahead.
@@ -418,6 +418,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     let store = open_store(spec)?;
     // A store that keeps no module state still runs movements: the calls
     // that would be lent state are refused instead.
+    #[cfg(feature = "wasm")]
     let state = match crate::module_state::ModuleStateStore::open(spec) {
         Ok(state) => Some(std::sync::Arc::new(state)),
         Err(why) => {
@@ -425,6 +426,8 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
             None
         }
     };
+    #[cfg(not(feature = "wasm"))]
+    let state: Option<std::sync::Arc<crate::credential_calls::StateStore>> = None;
     let store: std::rc::Rc<dyn RunHostStore> = store.into();
     // Before any module starts: what an earlier listen-fire left running is
     // stopped, and what this one starts is listed in the store.

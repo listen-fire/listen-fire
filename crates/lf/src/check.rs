@@ -131,7 +131,7 @@ pub struct Checking {
     /// `Held` scope goes on past one (a `Used` one fails the check).
     pub undescribed: Vec<Undescribed>,
     /// The module state store the check that opened this opened, for the describes `catalog_with` asks again.
-    state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
+    state: Option<std::sync::Arc<crate::credential_calls::StateStore>>,
     /// The tenant the modules are told while the catalog is read (`crate::backend::tenant_told`).
     tenant: String,
 }
@@ -192,7 +192,7 @@ enum Reading<'a> {
 struct Opening<'a> {
     scope: Scope,
     reading: Reading<'a>,
-    state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
+    state: Option<std::sync::Arc<crate::credential_calls::StateStore>>,
     tenant: &'a str,
 }
 
@@ -711,7 +711,8 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
     // A store that cannot be read lends the modules no state.
-    let state = match store.as_ref().map(crate::module_state::ModuleStateStore::open_reading) {
+    #[cfg(feature = "wasm")]
+    let state = match store.as_ref().map(crate::credential_calls::StateStore::open_reading) {
         Ok(Ok(state)) => Some(std::sync::Arc::new(state)),
         Ok(Err(why)) => {
             eprintln!("listen-fire: module state is not read: {why}");
@@ -719,6 +720,8 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
         Err(_) => None,
     };
+    #[cfg(not(feature = "wasm"))]
+    let state = None;
     let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state, tenant: &crate::backend::tenant_told(&store) }).await? {
         Opened::MissingCredentials(missing) => {
             if json {
