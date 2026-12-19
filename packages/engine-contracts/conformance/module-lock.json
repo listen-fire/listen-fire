@@ -1705,6 +1705,24 @@
       "expect": {"modules": {"@lf/postgres": "ready"}, "capabilities": {"@lf/postgres": []}}
     },
     {
+      "case": "a component manifest declaring capabilities [\"connect\"] is ready, and declares connect",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["connect"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"capabilities": ["connect"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready"}, "capabilities": {"@lf/postgres": ["connect"]}}
+    },
+    {
+      "case": "a component manifest declaring every capability listen-fire lends is ready, and declares each in its order",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["state", "connect", "models", "files"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"capabilities": ["state", "connect", "models", "files"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready"}, "capabilities": {"@lf/postgres": ["state", "connect", "models", "files"]}}
+    },
+    {
       "case": "a component manifest declaring state twice is ready, and declares it once",
       "files": {
         "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["state", "state"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
