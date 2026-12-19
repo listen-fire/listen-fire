@@ -32,9 +32,10 @@ import {
 import { browserContractCases, type ContractSite } from 'movement-engine/services/browser/contract';
 import { fakeBrowser, type FakeSite } from 'movement-engine/services/browser/fake_browser';
 import { fakeGemini, fakeOpenAi } from '../../../../modules/models/__test__/fake_vendors';
+import { fakeGeminiApi, replyOf } from '../../../../role-modules/ocr-gemini/__test__/fake_gemini_api';
 import { lfBinary } from './lf_bin';
 import { RELEASE } from './release';
-import { roleModuleProject, type RoleModuleProject } from './role_module';
+import { geminiOcrModule, roleModuleProject, type RoleModuleProject } from './role_module';
 
 /** A Messages API that streams one text answer to every request, spending
  *  50 output tokens or the request's `max_tokens`, whichever is fewer. */
@@ -151,6 +152,35 @@ for (const { folder, vendor } of installedModels) {
   for (const conformance of [...commonSlotCases('ocr', OCR_METHODS), ...ocrSlotCases]) {
     test(`the installed ocr module of the kit's fixtures, over --contract-ocr-slot: ${conformance.name}`, async () => {
       project ??= reading();
+      const at = await project;
+      const cacheBefore = process.env.LF_CACHE_DIR;
+      process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+      const module = await startModule(lfBinary(), ['--contract-ocr-slot', '--dir', at.dir]);
+      try {
+        await conformance.run(new SlotClient(module.address, {}));
+      } finally {
+        await module.close();
+        if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+        else process.env.LF_CACHE_DIR = cacheBefore;
+      }
+    });
+  }
+}
+
+// The installed ocr module in role-modules/ocr-gemini, reached the same way, behind a fake Gemini API
+// on loopback: the cases hold the module's reads and refusals as the host sees them over the wire.
+{
+  let project: Promise<RoleModuleProject> | undefined;
+  const gemini = async (): Promise<RoleModuleProject> => {
+    const fake = await fakeGeminiApi([replyOf({ text: 'ACME ROBOTICS' })]);
+    installedOpened.push(fake);
+    const made = await roleModuleProject(geminiOcrModule({ baseUrl: fake.url }));
+    installedOpened.push(made);
+    return made;
+  };
+  for (const conformance of [...commonSlotCases('ocr', OCR_METHODS), ...ocrSlotCases]) {
+    test(`the installed ocr module in role-modules/ocr-gemini, over --contract-ocr-slot: ${conformance.name}`, async () => {
+      project ??= gemini();
       const at = await project;
       const cacheBefore = process.env.LF_CACHE_DIR;
       process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;

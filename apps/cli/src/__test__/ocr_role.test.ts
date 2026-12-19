@@ -7,21 +7,17 @@
 // nothing. No request leaves this machine.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { resolve } from 'node:path';
 import { after, test } from 'node:test';
 
-import { scannedPdfOf, textImage } from 'movement-engine/public/module-wire';
-
-import { companies, lfCommand, project } from './example';
+import { companies, project } from './example';
 import { withRoleModules, type RoleModule, type RoleModuleProject } from './role_module';
+import { DECK, lfRun, readDeck, spent, withScanner } from './scanned_deck';
 
 const FIXTURE = resolve(__dirname, '../../../../packages/module-kit/__test__/fixtures/role-echoes/ocr-reading.wasm');
-const DECK = scannedPdfOf([textImage(['ACME ROBOTICS']), textImage(['SERIES A'])]);
 const READ_TEXT = 'ACME ROBOTICS, SERIES A: read by an installed module';
 
 const opened: Array<{ close(): Promise<void> | void }> = [];
@@ -61,67 +57,6 @@ async function readingProject(baseUrl: string | undefined): Promise<RoleModulePr
   const made = await withRoleModules(project(), [readingModule(baseUrl)]);
   opened.push(made);
   return made;
-}
-
-/** A plugin handing the run the scanned deck as a file (`scanner.scan()`). */
-function withScanner(dir: string): void {
-  mkdirSync(join(dir, 'externals/scanner'));
-  writeFileSync(join(dir, 'externals/scanner/deck.pdf'), DECK);
-  writeFileSync(join(dir, 'externals/scanner/lf-external.yaml'), 'name: scanner\nkind: plugin\nmodule: ./scanner.ts\n');
-  const scan = "{ priced: false, signature: { name: 'scan', description: 'scan the deck.', params: [], dataDependency: 'none', additions: {}, effects: {}, output: { kind: 'value', type: { kind: 'file' } } } }";
-  writeFileSync(
-    join(dir, 'externals/scanner/scanner.ts'),
-    `const deck = require('node:fs').readFileSync(require('node:path').join(__dirname, 'deck.pdf'));
-module.exports = {
-  kind: 'plugin',
-  name: '@acme/scanner',
-  credentials: [],
-  plugins: [${scan}],
-  create: () => ({ invokePlugin: async () => ({ files: { value: { name: 'deck.pdf', contentType: 'application/pdf', base64: deck.toString('base64') } } }) }),
-};
-`,
-  );
-}
-
-function readDeck(dir: string): void {
-  rmSync(join(dir, 'movements/companies.mvt'));
-  writeFileSync(
-    join(dir, 'movements/deck.mvt'),
-    [
-      'import { acme_crm } from adapters',
-      'import { `@acme/scanner` as scanner } from plugins',
-      'import { acme } from credentials',
-      '',
-      'crm = connect acme_crm using acme',
-      '',
-      'function read_deck(company: <crm-[:Company]->>) {',
-      '  deck = scanner.scan()',
-      '  write crm-[:Company]-> { Name: coalesce(File.read(deck), "none") }',
-      '}',
-      '',
-      'listen to crm-[:Company]-> fire read_deck',
-      '',
-    ].join('\n'),
-  );
-}
-
-function lfRun(dir: string, env: Record<string, string>): Promise<{ code: number; out: string }> {
-  return new Promise((done) => {
-    const child = spawn(...lfCommand(['run', '--event', 'events/company_created.json']), { cwd: dir, env: { ...process.env, NODE_NO_WARNINGS: '1', ...env } });
-    let out = '';
-    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
-    child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
-    child.on('close', (code) => done({ code: code ?? -1, out }));
-  });
-}
-
-function spent(dir: string): number[] {
-  const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
-  try {
-    return (db.prepare('select spent_microdollars as spent from run').all() as Array<{ spent: number }>).map((r) => r.spent).sort((a, b) => a - b);
-  } finally {
-    db.close();
-  }
 }
 
 test("a scanned PDF's text reaches the run through ocr=@acme/reading, two pages at $0.001 on the run", async () => {

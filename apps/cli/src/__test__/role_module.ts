@@ -146,3 +146,25 @@ export async function withAnthropicModels(dir: string, options: AnthropicModels 
   modelsCache ??= mkdtempSync(join(tmpdir(), 'lf-models-cache-'));
   return withRoleModules(dir, [anthropicModelsModule(options)], { cacheDir: modelsCache });
 }
+
+const OCR_GEMINI = join(REPOSITORY, 'role-modules/ocr-gemini');
+
+export interface GeminiOcr {
+  /** The fake Gemini API the module is pointed at (its install field `base_url_override`). */
+  baseUrl: string;
+  apiKey?: string;
+  /** More install settings, as `listen-fire connect --setting` takes them. */
+  settings?: Record<string, string>;
+}
+
+/** ocr=@lf/gemini (role-modules/ocr-gemini, built before the tests and never by them), as
+ *  `listen-fire add` takes it from the fake registry: its package's `lf` as its manifest, and
+ *  connected with a key that is not real and the fake's address. */
+export function geminiOcrModule(options: GeminiOcr): RoleModule {
+  const { lf: declared } = ModelsPackage.parse(JSON.parse(readFileSync(join(OCR_GEMINI, 'package.json'), 'utf8')));
+  const wasm = join(OCR_GEMINI, declared.component);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/ocr-gemini/build.mjs`);
+  const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, role: declared.role, capabilities: [] };
+  const settings: Record<string, string> = { api_key: options.apiKey ?? 'test-key-not-real', base_url_override: options.baseUrl, ...options.settings };
+  return { wasm, written: `${declared.role}=${declared.name}`, manifest, settings, listed: declared.reaches };
+}
