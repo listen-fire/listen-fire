@@ -82,7 +82,7 @@ mod asking {
     use std::time::{Duration, Instant};
 
     use crate::limiter::{Acquire, LEAST_WAIT_MS, Limiter, NamedWait, ReadingWait, named_wait_or_least_ms, now_ms};
-    use crate::limits_door::{Acquired, Throttling, Ticket, acquire_here, open_here, release_here, throttling_of};
+    use crate::limits_door::{Acquired, Counting, Throttling, Ticket, acquire_here, open_here, release_here, throttling_of, whose_limits};
 
     /// The least time between two asks of one request: a floor under a limiter's fault, an answer for a time already past, so no operator sets it.
     pub(crate) const LEAST_PAUSE_BETWEEN_ASKS: Duration = Duration::from_millis(5);
@@ -143,7 +143,7 @@ mod asking {
         pub fn open(opening: Opening<'_>) -> Result<(Asking, CallTicket), String> {
             let Opening { module, credential, request, limiter } = opening;
             let key = std::iter::once(request.key.as_str()).chain(request.limits.iter().map(|bucket| bucket.key.as_str())).collect::<Vec<_>>().join("\n");
-            let ticket = Arc::new(open_here(module, request, limiter.clone())?);
+            let ticket = Arc::new(open_here(Counting { module, credential, request, limiter: limiter.clone() })?);
             let asking = Asking { ticket: ticket.clone(), limiter, module: module.to_owned(), credential: credential.map(str::to_owned), key };
             Ok((asking, CallTicket(ticket)))
         }
@@ -154,10 +154,7 @@ mod asking {
 
         /// The module and credential entry a refusal names: these and nothing else.
         pub fn whose(&self) -> String {
-            match &self.credential {
-                Some(credential) => format!("\"{}\" declares, for credential \"{credential}\"", self.module),
-                None => format!("\"{}\" declares", self.module),
-            }
+            whose_limits(&self.module, self.credential.as_deref())
         }
 
         /// A place for one request, waited for until `by` at most.

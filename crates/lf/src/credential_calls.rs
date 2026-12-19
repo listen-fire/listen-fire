@@ -399,7 +399,10 @@ async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
     #[cfg(not(feature = "wasm"))]
     let _ = (caller, method);
     let door = match (target.limits.per_request, target.reached.address()) {
-        (true, Some(address)) => crate::limits_door::offer(caller.module, address, request.clone(), limiter.clone())?,
+        (true, Some(address)) => {
+            let counting = crate::limits_door::Counting { module: caller.module, credential: caller.credential.or(caller.install), request: request.clone(), limiter: limiter.clone() };
+            crate::limits_door::offer(counting, address)?
+        }
         _ => None,
     };
     #[cfg(feature = "wasm")]

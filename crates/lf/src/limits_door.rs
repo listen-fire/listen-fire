@@ -28,6 +28,8 @@ pub const DOOR_VERB: &str = "limits";
 
 struct Open {
     module: String,
+    /// The limits the ticket counts against, as a refusal names them: the module and the credential entry.
+    whose: String,
     request: Acquire,
     limiter: Arc<dyn Limiter>,
     permits: Vec<String>,
@@ -86,19 +88,38 @@ fn release_open(which: impl Fn(&Open) -> bool) {
 /// counting under `request`; None where listen-fire serves no door the module can
 /// reach (no listener in this process, or a module on another box), and
 /// listen-fire then counts the call itself.
-pub fn offer(module: &str, base_url: &str, request: Acquire, limiter: Arc<dyn Limiter>) -> Result<Option<(Ticket, serde_json::Value)>, String> {
-    let Some(url) = door_url(crate::serve::externals_host_url(), module, base_url) else { return Ok(None) };
-    let ticket = open_here(module, request, limiter)?;
+pub fn offer(counting: Counting<'_>, base_url: &str) -> Result<Option<(Ticket, serde_json::Value)>, String> {
+    let Some(url) = door_url(crate::serve::externals_host_url(), counting.module, base_url) else { return Ok(None) };
+    let ticket = open_here(counting)?;
     let carried = serde_json::json!({ "url": url, "ticket": ticket.ticket });
     Ok(Some((ticket, carried)))
 }
 
 /// A ticket for one call of `module`, counting under `request`, asked in this process (`acquire_here`)
 /// rather than at the door: a WebAssembly module's requests, which the host sends for it.
-pub fn open_here(module: &str, request: Acquire, limiter: Arc<dyn Limiter>) -> Result<Ticket, String> {
+pub fn open_here(counting: Counting<'_>) -> Result<Ticket, String> {
+    let Counting { module, credential, request, limiter } = counting;
     let ticket = crate::http_out::hex(&crate::http_out::random_bytes(24)?);
-    open().insert(ticket.clone(), Open { module: module.to_string(), request, limiter, permits: Vec::new() });
+    open().insert(ticket.clone(), Open { module: module.to_string(), whose: whose_limits(module, credential), request, limiter, permits: Vec::new() });
     Ok(Ticket { ticket })
+}
+
+/// One call of a module, as a ticket counts it.
+pub struct Counting<'a> {
+    /// The external's name: what every key of the module begins with.
+    pub module: &'a str,
+    /// The credential entry the call is made as, else the install's: what a refusal names.
+    pub credential: Option<&'a str>,
+    pub request: Acquire,
+    pub limiter: Arc<dyn Limiter>,
+}
+
+/// The limits of `module` under `credential`, as a refusal names them: these and nothing else.
+pub fn whose_limits(module: &str, credential: Option<&str>) -> String {
+    match credential {
+        Some(credential) => format!("\"{module}\" declares, for credential \"{credential}\""),
+        None => format!("\"{module}\" declares"),
+    }
 }
 
 /// What one acquire on a ticket came to.
@@ -222,8 +243,9 @@ async fn acquiring(acquiring: Acquiring) {
     let _ = told.send(answer);
 }
 
-/// An acquire's outcome as the door answers it.
-fn door_answer(acquired: Acquired) -> (u16, Js) {
+/// An acquire's outcome as the door answers it. A failure is told as the host's own gate tells it, naming the
+/// limits `whose`; the limiter's error, which can name where the limiter is, goes to `log` alone.
+fn door_answer(acquired: Acquired, whose: &str, log: &(dyn Fn(String) + Sync)) -> (u16, Js) {
     match acquired {
         Acquired::Granted { permit } => (200, Js::Obj(obj! { "outcome" => Js::str("granted"), "permit" => Js::str(&permit) })),
         Acquired::Wait { retry_at_ms } => {
@@ -231,7 +253,10 @@ fn door_answer(acquired: Acquired) -> (u16, Js) {
             (200, Js::Obj(obj! { "outcome" => Js::str("wait"), "retryAfterMs" => Js::Num(wait.into()) }))
         }
         Acquired::Ended => refused(401, "unauthorized", NO_CALL.into()),
-        Acquired::Failed(message) => refused(502, "limiter_failed", message),
+        Acquired::Failed(error) => {
+            log(format!("listen-fire: the limiter failed while counting a request of {whose} at the limits door: {error}"));
+            refused(502, "limiter_failed", format!("listen-fire could not count this request against the limits {whose}: the limiter failed"))
+        }
     }
 }
 
@@ -256,15 +281,15 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
         return refused(401, "unauthorized", "the door takes the call's ticket as its bearer".into());
     };
     // Held only to read the call: a limiter that is a module is not asked under the lock.
-    let (request, limiter) = {
+    let (request, limiter, whose) = {
         let open = open();
         match open.get(ticket) {
-            Some(call) if call.module == module => (call.request.clone(), call.limiter.clone()),
+            Some(call) if call.module == module => (call.request.clone(), call.limiter.clone(), call.whose.clone()),
             Some(call) => return refused(401, "unauthorized", format!("this ticket is for module \"{}\", not \"{module}\"", call.module)),
             None => return refused(401, "unauthorized", NO_CALL.into()),
         }
     };
-    let failed = |message: String| refused(502, "limiter_failed", message);
+    let failed = |what: &str| refused(502, "limiter_failed", format!("listen-fire could not {what} the limits {whose}: the limiter failed"));
     match body.get("op").and_then(Js::as_str) {
         Some("acquire") => {
             // Run to its end in a task of its own: a module that closes its connection while it asks
@@ -272,7 +297,7 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
             // its holdMs lapsed (a module could hold a limit's places that way on purpose).
             let (told, heard) = tokio::sync::oneshot::channel();
             tokio::spawn(acquiring(Acquiring { module: module.to_string(), ticket: ticket.to_string(), limiter, request, told }));
-            heard.await.map_or_else(|_| failed("the acquire ended before it answered".into()), door_answer)
+            heard.await.map_or_else(|_| refused(502, "limiter_failed", "the acquire ended before it answered".into()), |acquired| door_answer(acquired, &whose, log))
         }
         Some("release") => {
             let Some(permit) = body.get("permit").and_then(Js::as_str) else { return bad("release: expected `permit`") };
@@ -285,7 +310,7 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
                 Ok(()) => (200, Js::Obj(obj! {})),
                 Err(error) => {
                     log(format!("listen-fire: the limiter did not release a permit \"{module}\" released at the limits door: {error}"));
-                    failed(error.to_string())
+                    failed("give back this request's place at")
                 }
             }
         }
@@ -300,7 +325,7 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
                 Ok(()) => (200, Js::Obj(obj! {})),
                 Err(error) => {
                     log(format!("listen-fire: the limiter did not take a throttle \"{module}\" sent at the limits door: {error}"));
-                    failed(error.to_string())
+                    failed("hold, for the vendor's wait,")
                 }
             }
         }
@@ -322,7 +347,7 @@ mod tests {
     /// A ticket as `offer` opens one, without the listener `offer` needs.
     fn ticket_for(limits: &[DeclaredLimit], limiter: Arc<dyn Limiter>) -> (Ticket, String) {
         let ticket = crate::http_out::hex(&crate::http_out::random_bytes(24).unwrap());
-        open().insert(ticket.clone(), Open { module: MODULE.into(), request: caller().request(limits), limiter, permits: Vec::new() });
+        open().insert(ticket.clone(), Open { module: MODULE.into(), whose: whose_limits(MODULE, Some("alice_crm")), request: caller().request(limits), limiter, permits: Vec::new() });
         (Ticket { ticket: ticket.clone() }, format!("Bearer {ticket}"))
     }
 
@@ -392,7 +417,7 @@ mod tests {
         let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
         let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
         let as_component = Caller { module: IN_FLIGHT, install: None, credential: None, team: "local" };
-        let ticket = open_here(IN_FLIGHT, as_component.request(&limits), limiter.clone()).unwrap();
+        let ticket = open_here(Counting { module: IN_FLIGHT, credential: None, request: as_component.request(&limits), limiter: limiter.clone() }).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let Acquired::Granted { permit } = runtime.block_on(acquire_here(&ticket)) else { panic!("no place") };
         assert!(matches!(runtime.block_on(acquire_here(&ticket)), Acquired::Wait { .. }), "the one place is held");
@@ -549,6 +574,49 @@ mod tests {
         assert_eq!(logged.len(), 2, "{logged:?}");
         assert!(logged[0].starts_with("listen-fire: the limiter did not release a permit") && logged[0].contains(MODULE) && logged[0].ends_with(NOT_ASKED), "{}", logged[0]);
         assert!(logged[1].starts_with("listen-fire: the limiter did not take a throttle") && logged[1].contains(MODULE) && logged[1].ends_with(NOT_ASKED), "{}", logged[1]);
+    }
+
+    /// A limiter that fails every ask with an error naming where it is.
+    struct Failing;
+
+    const WHERE_IT_IS: &str = "postgres://lf:hunter2@db.internal:5432/limits refused the connection";
+
+    impl Limiter for Failing {
+        fn acquire(&self, _: &Acquire) -> Result<Grant, crate::limiter::LimiterError> {
+            Err(crate::limiter::LimiterError::Failed(WHERE_IT_IS.into()))
+        }
+        fn release(&self, _: &str) -> Result<(), crate::limiter::LimiterError> {
+            Err(crate::limiter::LimiterError::Failed(WHERE_IT_IS.into()))
+        }
+        fn throttle(&self, _: &str, _: i64) -> Result<(), crate::limiter::LimiterError> {
+            Err(crate::limiter::LimiterError::Failed(WHERE_IT_IS.into()))
+        }
+    }
+
+    /// What the door tells a module of a failing limiter names the module and the credential entry and says the
+    /// limiter failed, as the host's own gate tells a WebAssembly module; the limiter's error goes to the log alone.
+    #[test]
+    fn a_failing_limiters_error_reaches_the_log_and_never_the_module() {
+        let (_ticket, bearer) = ticket_for(&[], Arc::new(Failing));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let logged = Mutex::new(Vec::<String>::new());
+        let log = |line: String| logged.lock().unwrap().push(line);
+        let at_the_door = |body: &str| runtime.block_on(answering(Asked { module: MODULE, bearer: Some(&bearer), body: &Js::parse(body.as_bytes()).unwrap() }, &log));
+        let acquired = at_the_door(r#"{"op":"acquire"}"#);
+        assert_eq!(acquired.0, 502);
+        let told = acquired.1.get("message").and_then(Js::as_str).unwrap().to_string();
+        assert_eq!(told, "listen-fire could not count this request against the limits \"@acme/crm\" declares, for credential \"alice_crm\": the limiter failed");
+        let (_ticket, bearer) = ticket_for(&[], Arc::new(Failing));
+        let release = runtime.block_on(answering(Asked { module: MODULE, bearer: Some(&bearer), body: &Js::parse(br#"{"op":"throttle","retryAfterMs":5000}"#).unwrap() }, &log));
+        assert_eq!(release.0, 502);
+        for answer in [&acquired.1, &release.1] {
+            let text = answer.to_json();
+            for absent in ["hunter2", "postgres", "db.internal"] {
+                assert!(!text.contains(absent), "{text} holds {absent}");
+            }
+        }
+        let logged = logged.lock().unwrap();
+        assert!(logged.iter().any(|line| line.contains(WHERE_IT_IS) && line.contains(MODULE)), "{logged:?}");
     }
 
     /// `body` posted to the door on `port` over HTTP: the answer's status, or 0 for none.
