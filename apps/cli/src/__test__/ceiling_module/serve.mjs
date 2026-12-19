@@ -1,5 +1,7 @@
 // An adapter whose readable root `Deals` answers three small records on one
-// page that says `more`: the module stopped at its own ceiling. Nothing is served beyond what
+// page that says `more`: the module stopped at its own ceiling. It pages in
+// its declared natural order, `N` ascending; any other ORDER BY is the
+// engine's. Nothing is served beyond what
 // `listen-fire check` asks. Listens where listen-fire says (`MODULE_SOCKET`,
 // else `PORT`).
 
@@ -14,15 +16,21 @@ const manifest = {
   methods: ['manifest', 'listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'iterateRelatedPage'],
 };
 
-const entryPoints = [{ typeId: 'Deal', displayName: 'Deal', writable: false, readable: true, collectionName: 'Deals', capability: { filter: 'bounded', order: 'bounded', supportsLimit: true, ceiling: 3 } }];
+const entryPoints = [{ typeId: 'Deal', displayName: 'Deal', writable: false, readable: true, collectionName: 'Deals', capability: { filter: 'bounded', order: 'bounded', supportsLimit: true, ceiling: 3, naturalOrder: { field: 'N', direction: 'asc' } } }];
 
 const types = {
-  Deal: { fields: [{ fieldId: 'Id', displayName: 'Id', kind: 'string', writable: false, required: false }], references: [] },
+  Deal: {
+    fields: [
+      { fieldId: 'Id', displayName: 'Id', kind: 'string', writable: false, required: false },
+      { fieldId: 'N', displayName: 'N', kind: 'number', writable: false, required: true },
+    ],
+    references: [],
+  },
 };
 
 function deals() {
   return Array.from({ length: 3 }, (_, i) => ({
-    position: { adapterType: 'deals', recordType: 'Deal', identity: { kind: 'stable', recordId: `d${i}`, data: { Id: `d${i}` } } },
+    position: { adapterType: 'deals', recordType: 'Deal', identity: { kind: 'stable', recordId: `d${i}`, data: { Id: `d${i}`, N: i } } },
   }));
 }
 

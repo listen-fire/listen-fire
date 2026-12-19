@@ -46,13 +46,13 @@ test('a walk the module cut, with no LIMIT, fails with MOVENG_WALK_CUT naming th
 });
 
 test('a LIMIT the walk reached before the cut passes', () => {
-  const { code, out } = run(' LIMIT 2');
+  const { code, out } = run(' ORDER BY d.N LIMIT 2');
   assert.equal(code, 1, out);
   assert.ok(out.includes('read the deals'), out);
 });
 
-// ceiling_module declares no natural order: the engine sorts by `d.Id`, so
-// the top two of the three records before the cut need not be the walk's.
+// ceiling_module pages in `N` order: the engine sorts by `d.Id`, so the top
+// two of the three records before the cut need not be the walk's.
 test('a LIMIT reached before the cut fails when the engine, not the module, sorts the walk', () => {
   const { code, out } = run(' ORDER BY d.Id LIMIT 2');
   assert.equal(code, 1, out);
@@ -72,7 +72,7 @@ test('a walk inside an expression the module cut fails with MOVENG_WALK_CUT, and
   assert.equal(cut.code, 1, cut.out);
   assert.ok(cut.out.includes('MOVENG_WALK_CUT'), cut.out);
   assert.ok(!cut.out.includes('read the deals'), cut.out);
-  const limited = run(' LIMIT 2', 'run', 'expression');
+  const limited = run(' ORDER BY d.N LIMIT 2', 'run', 'expression');
   assert.equal(limited.code, 1, limited.out);
   assert.ok(limited.out.includes('read the deals'), limited.out);
 });
@@ -81,6 +81,6 @@ test('listen-fire check warns a walk with no LIMIT over the module\'s ceiling, a
   const unlimited = run('', 'check');
   assert.ok(unlimited.out.includes('MOV_WALK_CEILING'), unlimited.out);
   assert.ok(unlimited.out.includes("Every run reads at most 3 records of 'Deals', the module's own ceiling"), unlimited.out);
-  const limited = run(' ORDER BY d.Id LIMIT 2', 'check');
+  const limited = run(' ORDER BY d.N LIMIT 2', 'check');
   assert.ok(!limited.out.includes('MOV_WALK_CEILING'), limited.out);
 });
