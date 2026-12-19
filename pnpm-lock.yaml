@@ -98,7 +98,7 @@ importers:
     dependencies:
       '@listen-fire/anthropic':
         specifier: workspace:*
-        version: link:../../modules/anthropic
+        version: link:../../packages/anthropic
       '@listen-fire/authoring-mcp':
         specifier: workspace:*
         version: link:../../packages/authoring-mcp
@@ -222,37 +222,6 @@ importers:
       esbuild:
         specifier: 0.27.4
         version: 0.27.4
-      typescript:
-        specifier: 5.5.4
-        version: 5.5.4
-
-  modules/anthropic:
-    dependencies:
-      '@anthropic-ai/sdk':
-        specifier: ^0.126.0
-        version: 0.126.0(zod@4.6.7)
-      exponential-backoff:
-        specifier: 3.1.1
-        version: 3.1.1
-      jsonrepair:
-        specifier: 3.8.0
-        version: 3.8.0
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@listen-fire/engine':
-        specifier: workspace:^
-        version: link:../../packages/movement-engine
-      '@types/jest':
-        specifier: 29.5.14
-        version: 29.5.14
-      '@types/node':
-        specifier: 20.16.5
-        version: 20.16.5
-      movement-engine:
-        specifier: workspace:@listen-fire/engine@*
-        version: link:../../packages/movement-engine
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -822,7 +791,7 @@ importers:
         version: 2.24.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))
       '@listen-fire/anthropic':
         specifier: workspace:^
-        version: link:../anthropic
+        version: link:../../packages/anthropic
       '@listen-fire/model-providers':
         specifier: workspace:^
         version: link:../../packages/model-providers
@@ -1197,7 +1166,7 @@ importers:
     dependencies:
       '@listen-fire/anthropic':
         specifier: workspace:^
-        version: link:../anthropic
+        version: link:../../packages/anthropic
       '@listen-fire/file-text':
         specifier: workspace:^
         version: link:../../packages/file-text
@@ -1339,6 +1308,37 @@ importers:
       movement-lang:
         specifier: workspace:@listen-fire/movement-lang@*
         version: link:../../packages/movement-lang
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
+  packages/anthropic:
+    dependencies:
+      '@anthropic-ai/sdk':
+        specifier: ^0.126.0
+        version: 0.126.0(zod@4.6.7)
+      exponential-backoff:
+        specifier: 3.1.1
+        version: 3.1.1
+      jsonrepair:
+        specifier: 3.8.0
+        version: 3.8.0
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../movement-engine
+      '@types/jest':
+        specifier: 29.5.14
+        version: 29.5.14
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      movement-engine:
+        specifier: workspace:@listen-fire/engine@*
+        version: link:../movement-engine
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -1578,7 +1578,7 @@ importers:
     dependencies:
       '@listen-fire/anthropic':
         specifier: workspace:^
-        version: link:../../modules/anthropic
+        version: link:../anthropic
       zod:
         specifier: 4.6.7
         version: 4.6.7

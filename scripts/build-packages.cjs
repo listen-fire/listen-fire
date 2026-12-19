@@ -46,7 +46,7 @@ const PACKAGES = [
     ],
   },
   { dir: 'packages/file-text' },
-  { dir: 'modules/anthropic' },
+  { dir: 'packages/anthropic' },
   { dir: 'packages/model-providers' },
   { dir: 'packages/files-s3' },
   { dir: 'packages/ocr-google' },
@@ -59,7 +59,7 @@ const PACKAGES = [
   // packages/handbook joins here once it exists (PLAN-01 Task 4).
   ...fs
     .readdirSync(path.join(ROOT, 'modules'))
-    .filter((name) => !['google-drive', 'anthropic'].includes(name) && fs.existsSync(path.join(ROOT, 'modules', name, 'package.json')))
+    .filter((name) => !['google-drive'].includes(name) && fs.existsSync(path.join(ROOT, 'modules', name, 'package.json')))
     // A module marked private is never published.
     .filter((name) => JSON.parse(fs.readFileSync(path.join(ROOT, 'modules', name, 'package.json'), 'utf8')).private !== true)
     .sort()

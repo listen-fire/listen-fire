@@ -37,7 +37,7 @@ const WORKSPACE = {
   // models (the models slot on any vendor, and models_ocr) speaks through the
   // platform's provider translators and the shared Anthropic client.
   'model-providers': 'packages/model-providers',
-  '@listen-fire/anthropic': 'modules/anthropic',
+  '@listen-fire/anthropic': 'packages/anthropic',
   // document-ai (the ocr slot) is the platform's Document AI reader, served.
   '@listen-fire/ocr-google': 'packages/ocr-google',
   // gmail reuses google-drive's OAuth code by its package name.
