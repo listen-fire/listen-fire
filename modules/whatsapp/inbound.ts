@@ -219,14 +219,11 @@ function schemaFields(kind: WhatsappEventKind, payload: Record<string, unknown>)
 }
 
 /**
- * Read the first non-empty string value across a set of candidate keys.
+ * Read a non-empty string value.
  */
-export function readString(payload: Record<string, unknown>, ...keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = payload[key];
-    if (typeof value === 'string' && value.length > 0) return value;
-  }
-  return undefined;
+export function readString(payload: Record<string, unknown>, key: string): string | undefined {
+  const value = payload[key];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 /**
