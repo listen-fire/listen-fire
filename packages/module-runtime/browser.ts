@@ -19,6 +19,17 @@ import type { Readable } from 'node:stream';
 
 import { Queue } from './queue';
 
+/** The page's element type when the compiling project has the DOM library,
+ *  `unknown` when it has none: a server that embeds listen-fire reaches this
+ *  file through the module types without ever compiling against the DOM, so
+ *  the global names are looked up, not written. */
+export type BrowserElement = typeof globalThis extends {
+  HTMLElement: { prototype: infer H };
+  SVGElement: { prototype: infer S };
+}
+  ? H | S
+  : unknown;
+
 /** Where an element is drawn, in CSS pixels. */
 export interface BrowserBox {
   x: number;
@@ -62,10 +73,10 @@ export interface BrowserLocator {
 
   /** Run `fn` in the page on the first matching element (`E`: the element
    *  type the caller knows the selector finds). */
-  evaluate<R, E extends SVGElement | HTMLElement = SVGElement | HTMLElement>(fn: (element: E) => R | Promise<R>): Promise<R>;
-  evaluate<R, Arg, E extends SVGElement | HTMLElement = SVGElement | HTMLElement>(fn: (element: E, arg: Arg) => R | Promise<R>, arg: Arg): Promise<R>;
+  evaluate<R, E extends BrowserElement = BrowserElement>(fn: (element: E) => R | Promise<R>): Promise<R>;
+  evaluate<R, Arg, E extends BrowserElement = BrowserElement>(fn: (element: E, arg: Arg) => R | Promise<R>, arg: Arg): Promise<R>;
   /** Run `fn` in the page on every matching element. */
-  evaluateAll<R, E extends SVGElement | HTMLElement = SVGElement | HTMLElement>(fn: (elements: E[]) => R | Promise<R>): Promise<R>;
+  evaluateAll<R, E extends BrowserElement = BrowserElement>(fn: (elements: E[]) => R | Promise<R>): Promise<R>;
 }
 
 /** A file the page downloaded. */
