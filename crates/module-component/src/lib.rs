@@ -441,6 +441,31 @@ struct Instances {
     made: std::sync::atomic::AtomicUsize,
     alive: std::sync::atomic::AtomicUsize,
     old: Mutex<std::collections::VecDeque<Old>>,
+    /// The calls waiting for a place on an instance of these modules, held with their envelopes.
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+/// What an instance's loop has counted into `Instances::waiting`, taken back when the loop ends.
+struct WaitingCount<'a> {
+    instances: &'a Instances,
+    shown: usize,
+}
+
+impl WaitingCount<'_> {
+    fn set(&mut self, now: usize) {
+        if now >= self.shown {
+            self.instances.waiting.fetch_add(now - self.shown, Ordering::SeqCst);
+        } else {
+            self.instances.waiting.fetch_sub(self.shown - now, Ordering::SeqCst);
+        }
+        self.shown = now;
+    }
+}
+
+impl Drop for WaitingCount<'_> {
+    fn drop(&mut self) {
+        self.set(0);
+    }
 }
 
 /// An old instance, by the number it was made under, and its own stop.
@@ -1014,6 +1039,11 @@ impl ComponentModule {
         InstanceCount { made: instances.made.load(Ordering::SeqCst), alive: instances.alive.load(Ordering::SeqCst) }
     }
 
+    /// How many calls wait for a place on an instance of this module, or of any module made from its compile.
+    pub fn calls_waiting(&self) -> usize {
+        self.loaded.instances.waiting.load(Ordering::SeqCst)
+    }
+
     /// Calls `handle` once with one adapter-protocol envelope, on the
     /// module's instance (started now if none is running), and answers the
     /// module's answer envelope. Must run inside a `LocalSet`. It lends no
@@ -1213,6 +1243,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     };
     // Dropped with the store as this task ends, or as its task set is dropped.
     let running = Running::start(&loaded.instances);
+    let running_instances = loaded.instances.clone();
     // The answers owed, kept outside the instance's run so a failing run
     // still answers each of them with why.
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
@@ -1343,16 +1374,21 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 // Once every sender is gone, or a call passed its deadline (the queue is closed then), the instance
                 // serves the calls in flight and those already sent, then ends.
                 let mut open = true;
+                let mut counted = WaitingCount { instances: &running_instances, shown: 0 };
                 loop {
+                    sweep(&mut waiting, deadline);
                     while calls_at_once.is_none_or(|most| in_flight.len() < most) {
                         let Some(job) = waiting.pop_front() else { break };
                         if let Some((job, left)) = turn_of(job, deadline) {
                             in_flight.push(call(job, left));
                         }
                     }
+                    counted.set(waiting.len());
                     if !open && in_flight.is_empty() && waiting.is_empty() {
                         return ComponentError::Crashed("the instance stopped".to_owned());
                     }
+                    // A waiting call ends at its own deadline, whether or not a place has freed by then.
+                    let next_expiry = waiting.iter().map(|job| job.sent + deadline).min();
                     tokio::select! {
                         biased;
                         () = stopping.stopped() => {
@@ -1363,6 +1399,12 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             queue.close();
                             return another_ran_past(deadline);
                         }
+                        () = async {
+                            match next_expiry {
+                                Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                                None => std::future::pending().await,
+                            }
+                        } => {}
                         job = queue.recv(), if open => match job {
                             Some(job) => waiting.push_back(job),
                             None => open = false,
@@ -1416,6 +1458,16 @@ fn stopped_by_its_host() -> ComponentError {
 /// taken for a failure.
 fn answers_failure(answer: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(answer).ok().and_then(|envelope| envelope.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)
+}
+
+/// Takes out of the waiting calls each whose caller is gone, and answers each past its deadline as `turn_of` does,
+/// so none holds its envelope until a place frees. The others keep their order.
+fn sweep(waiting: &mut std::collections::VecDeque<Job>, deadline: Duration) {
+    for job in std::mem::take(waiting) {
+        if let Some((job, _)) = turn_of(job, deadline) {
+            waiting.push_back(job);
+        }
+    }
 }
 
 /// A queued call at its turn: its caller is gone, or its deadline (counted from when it was sent) has ended, and

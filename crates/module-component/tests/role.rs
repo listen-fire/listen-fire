@@ -400,6 +400,89 @@ fn a_call_whose_caller_gave_up_while_it_waited_is_never_run() {
     });
 }
 
+/// The call that starts an instance is timed from when the instance is made, so a call sent before that ends its
+/// time before the holder does. Here the instance is made 300 ms late (the thread is held after both calls are sent),
+/// and the queued call is answered "waited its turn" at its own deadline, with the holder still running, and the
+/// module is never asked for it.
+#[test]
+fn a_queued_call_is_answered_at_its_own_deadline_while_the_holder_still_runs() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = limiter(Loading { calls_at_once: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(1)) });
+        let hang = to("127.0.0.1", silent.port, "");
+        let sent = Instant::now();
+        let mut holding = Box::pin(async { (ask(&module, "probe.hang", &hang).await, sent.elapsed()) });
+        let mut queued = Box::pin(async { (ask(&module, "probe.hang", &hang).await, sent.elapsed()) });
+        assert!(futures::poll!(holding.as_mut()).is_pending());
+        assert!(futures::poll!(queued.as_mut()).is_pending());
+        std::thread::sleep(Duration::from_millis(300));
+        let ((holding_answer, holding_at), (queued_answer, queued_at)) = futures::join!(holding, queued);
+        assert_eq!(queued_answer.unwrap_err(), ComponentError::WaitedOut(Duration::from_secs(1)));
+        assert_eq!(holding_answer.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        assert!(queued_at >= Duration::from_millis(990) && queued_at < Duration::from_millis(1200), "answered {queued_at:?} after it was sent");
+        assert!(queued_at + Duration::from_millis(100) < holding_at, "answered at {queued_at:?}, the holder ended at {holding_at:?}: the queued call waited for the holder's end");
+        assert_eq!(silent.accepted(), 1, "the module was asked for the holder only");
+    });
+}
+
+/// A call that waited for a place and ended at its deadline lets the call behind it have the next place that frees:
+/// the third call here is sent while the first waits, and runs when the holder ends.
+#[test]
+fn when_a_queued_call_expires_the_call_behind_it_gets_the_next_free_place() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = limiter(Loading { calls_at_once: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(1)) });
+        let hang = to("127.0.0.1", silent.port, "");
+        let sent = Instant::now();
+        let mut holding = Box::pin(async { (ask(&module, "probe.hang", &hang).await, sent.elapsed()) });
+        let mut expiring = Box::pin(async { (ask(&module, "probe.hang", &hang).await, sent.elapsed()) });
+        assert!(futures::poll!(holding.as_mut()).is_pending());
+        assert!(futures::poll!(expiring.as_mut()).is_pending());
+        std::thread::sleep(Duration::from_millis(300));
+        let behind = async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            (ask(&module, "probe.state", "{}").await, sent.elapsed())
+        };
+        let ((holding_answer, holding_at), (expired_answer, expired_at), (behind_answer, behind_at)) = futures::join!(holding, expiring, behind);
+        assert_eq!(expired_answer.unwrap_err(), ComponentError::WaitedOut(Duration::from_secs(1)));
+        assert!(expired_at >= Duration::from_millis(990) && expired_at < Duration::from_millis(1200), "answered {expired_at:?} after it was sent");
+        assert_eq!(holding_answer.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        assert_eq!(behind_answer.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#);
+        assert!(behind_at >= holding_at, "the call behind ran at {behind_at:?}, before the holder ended at {holding_at:?}");
+        assert_eq!(silent.accepted(), 1);
+    });
+}
+
+/// A call whose caller gave up while it waited leaves the queue when the next call is sent, not when a place frees:
+/// with the holder running for a whole second, one call waits after the abandoned one, and the count says so.
+#[test]
+fn a_caller_that_gave_up_leaves_no_waiting_call_behind_when_the_next_call_is_sent() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = std::rc::Rc::new(limiter(Loading { calls_at_once: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(1)) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let hang = to("127.0.0.1", silent.port, "");
+        let spawn_hang = || {
+            tokio::task::spawn_local({
+                let (module, hang) = (module.clone(), hang.clone());
+                async move { ask(&module, "probe.hang", &hang).await }
+            })
+        };
+        let holding = spawn_hang();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let abandoned = spawn_hang();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(module.calls_waiting(), 1);
+        abandoned.abort();
+        let _ = abandoned.await;
+        let next = spawn_hang();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(module.calls_waiting(), 1, "the abandoned call still waits, holding its envelope");
+        holding.abort();
+        next.abort();
+    });
+}
+
 /// A call that waited half its deadline for its turn gets the other half, not a fresh deadline.
 #[test]
 fn a_call_that_waited_for_its_turn_runs_for_the_time_left_of_its_deadline() {
