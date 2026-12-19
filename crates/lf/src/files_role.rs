@@ -425,6 +425,24 @@ mod tests {
     }
 
     #[test]
+    fn a_put_the_module_stored_whose_row_cannot_then_be_completed_says_the_file_may_have_been_stored_and_keeps_the_row() {
+        let dir = temp_dir();
+        let db = dir.join("state.db");
+        let (documents, _) = installed(&dir, move |method, _| {
+            if method == "files.put" {
+                let conn = rusqlite::Connection::open(&db).unwrap();
+                conn.execute_batch("create trigger if not exists refuse_completion before update on stored_file begin select raise(abort, 'refused by the test'); end;").unwrap();
+            }
+            None
+        });
+        let refused = put(&documents, "local", "kept.txt", b"kept").unwrap_err();
+        assert!(matches!(&refused, StoreError::Failed(text) if text.ends_with(crate::documents::MAY_HAVE_STORED)), "{refused:?}");
+        let [row] = rows(&dir, "local").try_into().unwrap();
+        assert!(row.file_id.starts_with(PENDING_PREFIX) && row.file_id.ends_with("/kept.txt"), "{}", row.file_id);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn a_stored_file_is_deleted_by_its_rows_key_and_a_row_of_another_shape_is_refused() {
         let dir = temp_dir();
         let (documents, asked) = installed(&dir, honest);

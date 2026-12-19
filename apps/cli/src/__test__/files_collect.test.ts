@@ -273,7 +273,10 @@ test('a file stored through the installed files module is read back by a later r
   assert.deepEqual(bucket.asked, [`PUT ${key}`, `GET ${key}`]);
 });
 
-test('a file the bucket holds for another tenant is never read through the installed files module', async () => {
+// Two handles are refused by their shape (another tenant's, and a way out of this tenant's folder); the third has
+// this tenant's shape and no row, so the table refuses it. A row of one tenant asked for by another is proved in
+// the host's unit test (crates/lf/src/files_role.rs), which this run cannot set up.
+test('a file the bucket holds for another tenant is never read through the installed files module, by the handle and the table', async () => {
   const bucket = await fakeBucket();
   closing.push(bucket.close);
   const project = await withKeeping(bucket);

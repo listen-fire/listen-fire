@@ -678,6 +678,8 @@ impl Documents {
                 completed
             }
             Err(StoreError::FilesModule(text)) if module.installed().is_some() => Err(StoreError::FilesModule(format!("{text}; {MAY_HAVE_STORED}"))),
+            // The module stored the file and its row could not be given the id: the row stays pending.
+            Err(StoreError::Failed(text)) if module.installed().is_some() => Err(StoreError::Failed(format!("{text}; {MAY_HAVE_STORED}"))),
             completed => completed,
         }
     }
@@ -1143,8 +1145,7 @@ pub fn served(found: Option<ExposedFile>) -> Response {
 fn stored_key(tenant: &str, id: &str, segment: &str) -> Result<String, String> {
     let key = format!("{}/{id}/{segment}", team_prefix(tenant));
     let parts: Vec<&str> = key.split('/').collect();
-    let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.contains('\0');
-    let inside = parts.len() == 4 && parts.iter().all(|s| plain(s)) && Path::new(&key).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let inside = parts.len() == 4 && parts.iter().all(|s| plain_part(s)) && Path::new(&key).components().all(|c| matches!(c, std::path::Component::Normal(_)));
     if inside {
         Ok(key)
     } else {
@@ -1226,8 +1227,12 @@ pub fn tenant_of(object_uri: &str) -> Option<&str> {
 /// Whether `key` is exactly the shape `stored_key` makes for `tenant`: `movement-files/<tenant>/<uuid>/<name>`,
 /// each part one plain name.
 fn stored_shape(tenant: &str, key: &str) -> bool {
-    let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.chars().any(char::is_control);
-    matches!(key.split('/').collect::<Vec<_>>().as_slice(), [TEAM_FOLDER, owner, id, name] if *owner == tenant && uuid::Uuid::parse_str(id).is_ok() && plain(name))
+    matches!(key.split('/').collect::<Vec<_>>().as_slice(), [TEAM_FOLDER, owner, id, name] if *owner == tenant && uuid::Uuid::parse_str(id).is_ok() && plain_part(name))
+}
+
+/// One part of a stored file's key: a plain name, with no separator and no control character.
+fn plain_part(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.chars().any(char::is_control)
 }
 
 /// The key a handle names: `/`-separated names, never a way out of the folder.
@@ -1262,6 +1267,15 @@ mod tests {
         assert!(!dir.join("files/movement-files").exists(), "nothing was written");
         assert!(put(&"t".repeat(255)).is_ok(), "the cap itself is allowed");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_key_is_built_only_of_parts_its_shape_check_takes() {
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(stored_key("lo\u{1}cal", &id, "a.txt").is_err(), "a control character in any part is refused where the key is built");
+        assert!(stored_key("local", &id, "a\u{7f}.txt").is_err());
+        let key = stored_key("local", &id, "a.txt").unwrap();
+        assert!(stored_shape("local", &key));
     }
 
     #[test]

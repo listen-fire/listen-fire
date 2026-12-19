@@ -36,7 +36,7 @@ type StoredFile = {
 
 ## Conformance
 
-`filesSlotCases` and `commonSlotCases('files', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`); `apps/cli` runs them against `listen-fire --contract-files`.
+`filesSlotCases` and `commonSlotCases('files', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`); `apps/cli` runs them against `listen-fire --contract-files`. Behind `listen-fire --contract-files-slot` the host's file store keeps no table of stored files, so a `files.open` there is not checked against the size a row records, and a tenant is held to its files only by the handle's shape.
 
 ## Changes
 
