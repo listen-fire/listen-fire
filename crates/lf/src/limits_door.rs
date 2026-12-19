@@ -44,10 +44,18 @@ pub struct Ticket {
     ticket: String,
 }
 
-impl Drop for Ticket {
-    fn drop(&mut self) {
+impl Ticket {
+    /// Ends the ticket now, releasing the places its call still holds: at its call's answer, when
+    /// other holders of the ticket (a component's requests still being cut) may outlive the call.
+    pub fn end(&self) {
         let Some(call) = open().remove(&self.ticket) else { return };
         release_held(call);
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -80,10 +88,64 @@ fn release_open(which: impl Fn(&Open) -> bool) {
 /// listen-fire then counts the call itself.
 pub fn offer(module: &str, base_url: &str, request: Acquire, limiter: Arc<dyn Limiter>) -> Result<Option<(Ticket, serde_json::Value)>, String> {
     let Some(url) = door_url(crate::serve::externals_host_url(), module, base_url) else { return Ok(None) };
+    let ticket = open_here(module, request, limiter)?;
+    let carried = serde_json::json!({ "url": url, "ticket": ticket.ticket });
+    Ok(Some((ticket, carried)))
+}
+
+/// A ticket for one call of `module`, counting under `request`, asked in this process (`acquire_here`)
+/// rather than at the door: a WebAssembly module's requests, which the host sends for it.
+pub fn open_here(module: &str, request: Acquire, limiter: Arc<dyn Limiter>) -> Result<Ticket, String> {
     let ticket = crate::http_out::hex(&crate::http_out::random_bytes(24)?);
     open().insert(ticket.clone(), Open { module: module.to_string(), request, limiter, permits: Vec::new() });
-    let carried = serde_json::json!({ "url": url, "ticket": ticket });
-    Ok(Some((Ticket { ticket }, carried)))
+    Ok(Ticket { ticket })
+}
+
+/// What one acquire on a ticket came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Acquired {
+    /// A place, kept on the ticket until it is released or the ticket ends.
+    Granted { permit: String },
+    /// No place now: ask again at this instant (epoch milliseconds).
+    Wait { retry_at_ms: i64 },
+    /// The ticket's call has answered, so nothing holds the ticket.
+    Ended,
+    /// The limiter failed; its error, which may name where the limiter is.
+    Failed(String),
+}
+
+/// `acquire` at the door, asked in this process. The acquire runs to its end in a task of its own, as the
+/// door's does: an asker that stops waiting leaves a place granted after that released at once.
+pub async fn acquire_here(ticket: &Ticket) -> Acquired {
+    let (module, request, limiter) = {
+        let open = open();
+        let Some(call) = open.get(&ticket.ticket) else { return Acquired::Ended };
+        (call.module.clone(), call.request.clone(), call.limiter.clone())
+    };
+    let (told, heard) = tokio::sync::oneshot::channel();
+    tokio::spawn(acquiring(Acquiring { module, ticket: ticket.ticket.clone(), limiter, request, told }));
+    heard.await.unwrap_or_else(|_| Acquired::Failed("the acquire ended before it answered".into()))
+}
+
+/// `release` at the door, asked in this process: the permit leaves the ticket and is released. One
+/// the ticket no longer holds (its call ended, which released it) is left alone.
+pub fn release_here(ticket: &Ticket, permit: &str) {
+    let held = {
+        let mut open = open();
+        open.get_mut(&ticket.ticket).and_then(|call| call.permits.iter().position(|p| p == permit).map(|at| (call.permits.swap_remove(at), call.limiter.clone(), call.module.clone())))
+    };
+    if let Some((permit, limiter, module)) = held {
+        crate::limiter::release_dropped(limiter, permit, move |message| eprintln!("listen-fire: the limiter did not release a permit of \"{module}\": {message}"));
+    }
+}
+
+/// `throttle` at the door, asked in this process: the ticket's throttle key is held until `until_ms`.
+/// A ticket whose call has ended holds nothing more.
+pub async fn throttle_here(ticket: &Ticket, until_ms: i64) {
+    let Some((module, key, limiter)) = open().get(&ticket.ticket).map(|call| (call.module.clone(), call.request.key.clone(), call.limiter.clone())) else { return };
+    if let Err(error) = limiter.throttle_awaited(&key, until_ms).await {
+        eprintln!("listen-fire: the limiter did not take a throttle of \"{module}\": {error}");
+    }
 }
 
 /// Where the module at `base_url` reaches this process's door: listen-fire's
@@ -110,7 +172,7 @@ struct Acquiring {
     ticket: String,
     limiter: Arc<dyn Limiter>,
     request: Acquire,
-    told: tokio::sync::oneshot::Sender<(u16, Js)>,
+    told: tokio::sync::oneshot::Sender<Acquired>,
 }
 
 /// The acquire, and the permit it grants kept on its ticket, or released at once when nobody is
@@ -124,10 +186,10 @@ async fn acquiring(acquiring: Acquiring) {
         Ok(Grant::Granted { permit }) => {
             let kept = !told.is_closed() && open().get_mut(&ticket).map(|call| call.permits.push(permit.clone())).is_some();
             let unheard = match kept {
-                true => told.send((200, Js::Obj(obj! { "outcome" => Js::str("granted"), "permit" => Js::str(&permit) }))).is_err(),
+                true => told.send(Acquired::Granted { permit: permit.clone() }).is_err(),
                 // The asker went away, or the call answered meanwhile: nobody would release it.
                 false => {
-                    let _ = told.send(refused(401, "unauthorized", NO_CALL.into()));
+                    let _ = told.send(Acquired::Ended);
                     true
                 }
             };
@@ -141,13 +203,23 @@ async fn acquiring(acquiring: Acquiring) {
             }
             return;
         }
-        Ok(Grant::Refused { retry_at_ms }) => {
+        Ok(Grant::Refused { retry_at_ms }) => Acquired::Wait { retry_at_ms },
+        Err(error) => Acquired::Failed(error.to_string()),
+    };
+    let _ = told.send(answer);
+}
+
+/// An acquire's outcome as the door answers it.
+fn door_answer(acquired: Acquired) -> (u16, Js) {
+    match acquired {
+        Acquired::Granted { permit } => (200, Js::Obj(obj! { "outcome" => Js::str("granted"), "permit" => Js::str(&permit) })),
+        Acquired::Wait { retry_at_ms } => {
             let wait = u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0);
             (200, Js::Obj(obj! { "outcome" => Js::str("wait"), "retryAfterMs" => Js::Num(wait.into()) }))
         }
-        Err(error) => refused(502, "limiter_failed", error.to_string()),
-    };
-    let _ = told.send(answer);
+        Acquired::Ended => refused(401, "unauthorized", NO_CALL.into()),
+        Acquired::Failed(message) => refused(502, "limiter_failed", message),
+    }
 }
 
 /// The door's answer to `body`, presented with `bearer` at the door of
@@ -187,7 +259,7 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
             // its holdMs lapsed (a module could hold a limit's places that way on purpose).
             let (told, heard) = tokio::sync::oneshot::channel();
             tokio::spawn(acquiring(Acquiring { module: module.to_string(), ticket: ticket.to_string(), limiter, request, told }));
-            heard.await.unwrap_or_else(|_| failed("the acquire ended before it answered".into()))
+            heard.await.map_or_else(|_| failed("the acquire ended before it answered".into()), door_answer)
         }
         Some("release") => {
             let Some(permit) = body.get("permit").and_then(Js::as_str) else { return bad("release: expected `permit`") };
@@ -296,6 +368,25 @@ mod tests {
         assert!(matches!(limiter.acquire(&caller().request(&limits)).unwrap(), Grant::Refused { .. }), "the call holds the one place");
         release_open(|call| call.module == IN_FLIGHT);
         assert!(matches!(limiter.acquire(&caller().request(&limits)).unwrap(), Grant::Granted { .. }), "the place was released at exit");
+        drop(ticket);
+    }
+
+    /// A place taken in this process (a WebAssembly module's request) sits in the same table as one taken
+    /// at the door: the exit releases it, and its request ending later finds nothing to release.
+    #[test]
+    fn places_held_at_exit_are_released() {
+        const IN_FLIGHT: &str = "@acme/component-in-flight-at-exit";
+        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
+        let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
+        let as_component = Caller { module: IN_FLIGHT, install: None, credential: None, team: "local" };
+        let ticket = open_here(IN_FLIGHT, as_component.request(&limits), limiter.clone()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let Acquired::Granted { permit } = runtime.block_on(acquire_here(&ticket)) else { panic!("no place") };
+        assert!(matches!(runtime.block_on(acquire_here(&ticket)), Acquired::Wait { .. }), "the one place is held");
+        release_open(|call| call.module == IN_FLIGHT);
+        assert!(matches!(limiter.acquire(&as_component.request(&limits)).unwrap(), Grant::Granted { .. }), "the place was released at exit");
+        assert_eq!(runtime.block_on(acquire_here(&ticket)), Acquired::Ended, "the ticket ended with the exit");
+        release_here(&ticket, &permit);
         drop(ticket);
     }
 
