@@ -14,13 +14,13 @@ file's bytes as a stream.
   `File.read(attachment.File)`, or passes the file on to another system. The module asks Meta to describe the media by
   its id, then fetches the link Meta gives. listen-fire stores the answer as it arrives, in pieces, and the module never
   holds the whole file.
-- **The access token.** The module sends the token to Meta's Graph API and to the link, and only to a host named in
-  `lf.reaches` or the host of the Graph base URL it was given. A link on any other host is refused by name before any
-  request is made, and a redirect from the link is not followed. The token and the link are left out of every error, log
-  line and answer the module makes; the host stays in them.
-- **Media host.** Which host Meta serves its media links from is not written anywhere in this repository, so
-  `lf.reaches` names only `graph.facebook.com`. A link on another host fails by name until its host
-  is added there.
+- **The access token.** The module sends the token to Meta's Graph API, and to the link Meta's answer names when that
+  link is over https and has no user info in it, on any host. A link over http, or with user info, is refused by name
+  before any request is made, and a redirect from the link is not followed. The token and the link are left out of
+  every error, log line and answer the module makes; the host stays in them.
+- **Media host.** Meta serves its media links from hosts its documentation does not name, so the package declares
+  `lf.reachesAnyHost` beside `lf.reaches` (which names `graph.facebook.com`). listen-fire then lets the module's
+  requests go to any host over https on port 443, and prints the module's sentence of why when you add it.
 - **Exposed media.** A media address the host exposed is fetched with no credential. A redirect is followed once, with
   no credential.
 - **The size.** The module gives listen-fire the size Meta describes for the media. A download that ends at another

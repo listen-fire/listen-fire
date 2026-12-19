@@ -15,7 +15,7 @@ import { POLICY_REFUSAL_CODE, RetriesExhaustedError } from 'module-kit/retry_fet
 import { fileValue, ownedFileSource } from 'movement-engine/public/adapter';
 
 import { whatsappModule } from '../index';
-import { downloadIssuedMedia, downloadMetaMedia } from '../media_download';
+import { downloadIssuedMedia } from '../media_download';
 import { whatsappNumbers } from '../client';
 import packageJson from '../package.json';
 import { maskedError, maskerFor } from '../secret_text';
@@ -313,32 +313,22 @@ describe('an inbound document', () => {
     expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
   });
 
-  it('is refused by name when its link is on a host the module does not send the token to, and no request is made to that host', async () => {
-    const requests: string[] = [];
-    const fetchImpl: typeof fetch = async (input) => {
-      requests.push(String(input));
-      return new Response(JSON.stringify({ url: `https://elsewhere.example/lookaside/MEDIA-1?sig=${SIGNATURE}`, file_size: 10 }));
+  it('the token goes to an https link on a host Meta names, whatever the host', async () => {
+    const seen: Array<{ url: string; authorization: string | null }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      seen.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
+      if (seen.length === 1) return new Response(JSON.stringify({ url: `https://elsewhere.example/lookaside/MEDIA-1?sig=${SIGNATURE}`, file_size: 3 }));
+      return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
     };
     const host = hostFiles();
     const logged = logging();
     const outcome = await downloadedAndStored(moduleOver({ base: 'https://graph.facebook.com/v19.0', files: host.files, logged, fetchImpl }), host, 'MEDIA-1');
-    expect(requests).toEqual(['https://graph.facebook.com/v19.0/MEDIA-1']);
-    const message = outcome.error instanceof Error ? outcome.error.message : '';
-    expect(message).toContain('elsewhere.example');
-    expect(message).toContain('graph.facebook.com');
-    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
-  });
-
-  it('is refused when its link is on a host that `lf.reaches` does not name', async () => {
-    const requests: string[] = [];
-    const fetchImpl: typeof fetch = async (input) => {
-      requests.push(String(input));
-      return new Response(JSON.stringify({ url: 'https://other-vendor.example/x', file_size: 10 }));
-    };
-    const host = hostFiles();
-    const outcome = await downloadedAndStored(moduleOver({ base: 'https://graph.facebook.com/v19.0', files: host.files, logged: logging(), fetchImpl }), host, 'MEDIA-1');
-    expect(requests).toHaveLength(1);
-    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('other-vendor.example');
+    expect(outcome.error).toBeUndefined();
+    expect(seen.map((request) => [request.url.split('?')[0], request.authorization])).toEqual([
+      ['https://graph.facebook.com/v19.0/MEDIA-1', `Bearer ${TOKEN}`],
+      ['https://elsewhere.example/lookaside/MEDIA-1', `Bearer ${TOKEN}`],
+    ]);
+    expectNoSecrets(logged.lines);
   });
 
   it('is not followed through a redirect from the link, which would carry the token', async () => {
@@ -355,13 +345,11 @@ describe('an inbound document', () => {
   });
 
   it.each([
-    ['http on the declared host', 'http://graph.facebook.com/lookaside/MEDIA-1'],
-    ['another port on the declared host', 'https://graph.facebook.com:8443/lookaside/MEDIA-1'],
+    ['http on the Graph host', 'http://graph.facebook.com/lookaside/MEDIA-1'],
+    ['http on another host', 'http://elsewhere.example/lookaside/MEDIA-1'],
     ['user info before another host', 'https://graph.facebook.com@other.example/lookaside/MEDIA-1'],
-    ['user info on the declared host', 'https://user:pw@graph.facebook.com/lookaside/MEDIA-1'],
-    ['a host that only starts with the declared one', 'https://graph.facebook.com.other.example/lookaside/MEDIA-1'],
-    ['the declared host with a trailing dot', 'https://graph.facebook.com./lookaside/MEDIA-1'],
-  ])('is refused when its link is %s, with no request beyond the description and no token in any text', async (_name, link) => {
+    ['user info on the Graph host', 'https://user:pw@graph.facebook.com/lookaside/MEDIA-1'],
+  ])('no token goes to a link that is %s: it is refused with no request beyond the description and no token in any text', async (_name, link) => {
     const requests: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       requests.push(String(input));
@@ -387,25 +375,6 @@ describe('an inbound document', () => {
     expect(requests).toEqual([{ url: 'https://graph.facebook.com/v19.0/MEDIA-1', redirect: 'manual' }]);
     expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('answered 302, a redirect this module does not follow');
     expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
-  });
-
-  it('on a second allowed host gets the token over https, and only on the hosts it is given', async () => {
-    const seen: Array<{ url: string; authorization: string | null }> = [];
-    const fetchImpl: typeof fetch = async (input, init) => {
-      seen.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
-      if (seen.length === 1) return new Response(JSON.stringify({ url: 'https://media.example/MEDIA-1', file_size: 3 }));
-      return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
-    };
-    const config = { graphBaseUrl: 'https://graph.facebook.com/v19.0', accessToken: TOKEN, fetch: fetchImpl };
-    const answer = await downloadMetaMedia({ ...config, reaches: ['graph.facebook.com', 'media.example'] }, 'MEDIA-1');
-    expect(answer.size).toBe(3);
-    expect(seen.map((request) => [request.url, request.authorization])).toEqual([
-      ['https://graph.facebook.com/v19.0/MEDIA-1', `Bearer ${TOKEN}`],
-      ['https://media.example/MEDIA-1', `Bearer ${TOKEN}`],
-    ]);
-    seen.length = 0;
-    await expect(downloadMetaMedia({ ...config, reaches: ['graph.facebook.com'] }, 'MEDIA-1')).rejects.toThrow('media.example');
-    expect(seen).toHaveLength(1);
   });
 });
 
@@ -740,8 +709,9 @@ describe('the module', () => {
     expect(manifest.methods).toContain('resolveFileRef');
     expect(packageJson.lf.capabilities).toEqual(['files']);
     expect(packageJson.lf.component).toBe('dist/whatsapp.wasm');
-    // The host Meta serves its media links from is not known from this repository, so none is declared.
+    // The host Meta serves its media links from is not known from this repository, so the package says so.
     expect(packageJson.lf.reaches).toEqual(['graph.facebook.com']);
+    expect(packageJson.lf.reachesAnyHost).toMatch(/hosts its documentation does not name/);
   });
 
   const sources = readdirSync(join(__dirname, '..')).filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts'));

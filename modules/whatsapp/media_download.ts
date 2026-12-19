@@ -4,10 +4,12 @@
 //
 // Meta: `GET /{media-id}` describes the item (a link, its type and its size),
 // and the link is fetched with the same access token as a Bearer header. The
-// token goes only to a host this module may reach (`lf.reaches`, and the host
-// of the Graph base URL it was given), checked before any request is made. A
-// component's fetch follows no redirect, and neither does this: a redirect from
-// the link is refused by name, since the token would go with it.
+// token goes to the link Meta's answer names, whatever its host (Meta does not
+// document the host, so the package declares `lf.reachesAnyHost`), over https
+// and with no user info in the link, or to a link on the Graph base URL's own
+// origin; checked before any request is made. A component's fetch follows no
+// redirect, and neither does this: a redirect from the link is refused by name,
+// since the token would go with it.
 //
 // A media URL the host exposed is fetched with no credential. A redirect is
 // followed once, also with no credential. A 401 is reported as a login the
@@ -21,7 +23,6 @@ import { isPolicyRefusal } from 'module-kit/retry_fetch';
 import type { StreamingFetch } from 'module-kit/request_body';
 
 import { retryingMetaFetch } from './client';
-import packageJson from './package.json';
 import { maskedError, maskedFailure, maskerFor, type Masker } from './secret_text';
 
 /** The answer a download gives the kit: the body, and what the vendor said of it. */
@@ -49,17 +50,11 @@ function statedLength(response: Response): number | undefined {
   return header === null ? undefined : wholeNumber(Number(header));
 }
 
-/** The hosts the access token may go to: those `lf.reaches` names, and the host of the Graph base URL in use, which is where the token goes first. */
-export function tokenHosts(graphBaseUrl: string, reaches: readonly string[] = packageJson.lf.reaches): string[] {
-  const own = URL.canParse(graphBaseUrl) ? [new URL(graphBaseUrl).host] : [];
-  return [...reaches, ...own];
-}
-
-/** The token goes over https to an allowed host, or to the exact origin of the Graph base URL in use (a user's own base URL, a fake on loopback). A link with user info never gets it. */
-function receivesToken(link: URL, graphBaseUrl: string, hosts: readonly string[]): boolean {
+/** The token goes to the link Meta's answer names over https, with no user info in it, on any host; or to the exact origin of the Graph base URL in use (a user's own base URL, a fake on loopback). */
+function receivesToken(link: URL, graphBaseUrl: string): boolean {
   if (link.username !== '' || link.password !== '') return false;
   if (URL.canParse(graphBaseUrl) && link.origin === new URL(graphBaseUrl).origin) return true;
-  return link.protocol === 'https:' && hosts.includes(link.host);
+  return link.protocol === 'https:';
 }
 
 /** A 401 is Meta refusing the access token; the text names the credential to reconnect. */
@@ -72,8 +67,6 @@ export interface MetaMediaConfig {
   accessToken: string;
   fetch: StreamingFetch;
   log?: ModuleLog;
-  /** The hosts the token may go to over https; `lf.reaches` unless a test names others. */
-  reaches?: readonly string[];
 }
 
 /**
@@ -113,9 +106,8 @@ export async function downloadMetaMedia(config: MetaMediaConfig, mediaId: string
   if (typeof linkText !== 'string' || linkText === '') throw new Error(`whatsapp: ${named} has no download URL.`);
   const link = URL.canParse(linkText) ? new URL(linkText) : undefined;
   if (link === undefined) throw new Error(`whatsapp: ${named} has a download URL that is not a web address.`);
-  const hosts = tokenHosts(graphBaseUrl, config.reaches);
-  if (!receivesToken(link, graphBaseUrl, hosts)) {
-    throw new Error(`whatsapp: ${named} is served from ${link.protocol}//${link.host}, which this module does not send the access token to (it sends it over https to ${hosts.join(', ')}), so nothing was requested from it.`);
+  if (!receivesToken(link, graphBaseUrl)) {
+    throw new Error(`whatsapp: ${named} is served from ${link.protocol}//${link.host}, which this module does not send the access token to (it sends it only over https, to a link with no user info, or to the Graph base URL's own origin), so nothing was requested from it.`);
   }
 
   const masks = maskerFor({ token: accessToken, links: [link] });

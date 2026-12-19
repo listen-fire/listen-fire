@@ -22,6 +22,7 @@
     "reaches": [
       "graph.facebook.com"
     ],
+    "reachesAnyHost": "Meta serves media from links on hosts its documentation does not name, and the download needs the access token.",
     "capabilities": [
       "files"
     ],
