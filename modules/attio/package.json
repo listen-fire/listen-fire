@@ -19,6 +19,7 @@
     "reaches": [
       "api.attio.com"
     ],
+    "reachesAnyHost": "Attio answers a file download with a signed link on a storage host its documentation does not name.",
     "capabilities": [
       "files"
     ],

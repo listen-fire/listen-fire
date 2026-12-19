@@ -39,7 +39,9 @@ file's bytes as a stream.
 - **Read a file.** A record's `Files` hold the files attached to it. A program reads one's text with `File.read(file)`,
   or passes the file to another system. Attio answers the download with a redirect to a link on another host. The module
   asks that link for the file in a second request that does not carry your token, and listen-fire stores the answer as it
-  arrives, in pieces. The link's host has to be one the module may reach.
+  arrives, in pieces. Attio does not document that host, so the package declares `lf.reachesAnyHost` beside `lf.reaches` (which names
+  `api.attio.com`): listen-fire lets the module's requests go to any host over https on port 443, and prints the
+  module's sentence of why when you add it.
 - **Attach a file to a record.** Give a write along `Files` a `File` that holds a file, from Attio or from anywhere
   else, and the module sends it as one multipart part that states its length.
 

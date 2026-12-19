@@ -1910,8 +1910,9 @@ class AttioAPIClient implements AttioConfigurer {
    * with the length it states.
    *
    * The signed link and the token are left out of every text a failure
-   * carries; the link's host stays in it, since a host the module does not
-   * declare in `lf.reaches` is refused by name.
+   * carries; the link's host stays in it. The package declares
+   * `lf.reachesAnyHost`, so the host program lets the second request go to the
+   * link's host over https on port 443.
    */
   async downloadFile({
     fileId,
