@@ -120,6 +120,9 @@ pub enum ComponentError {
     /// The instance asked for more memory than one instance may have, this many bytes: it is dropped,
     /// and the next call starts a fresh one.
     OutOfMemory(usize),
+    /// The call was refused at once, never sent to the instance: this many calls were running on it and this
+    /// many already waiting, the most that may wait (`Loading::calls_waiting`).
+    Busy { running: usize, waiting: usize },
     /// The call answered success after the host ended a file it was reading before the file's end.
     /// The module's stream looked to it like the end of the file, so the answer is not given: the
     /// caller decides what kind of failure this is for the method it called.
@@ -142,6 +145,9 @@ impl fmt::Display for ComponentError {
             Self::Load(message) | Self::Crashed(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
             Self::WaitedOut(deadline) => write!(f, "the call waited its turn at the module and the time ran out: the module did not answer within {}s", deadline.as_secs_f64()),
+            Self::Busy { running, waiting } => {
+                write!(f, "the module is busy: {running} calls are running and {waiting} are waiting, the most that may wait; this call was not sent to it")
+            }
             Self::OutOfMemory(most) => write!(f, "the module asked for more memory than the {most} bytes one copy of it may have; the copy was dropped"),
             Self::ReadCutShort(cut) | Self::FailedAfterReadCutShort { cut, .. } => cut.fmt(f),
         }
@@ -309,6 +315,10 @@ pub struct Loading {
     /// The most calls one instance runs at once; a call past it waits its turn in the order sent, while its
     /// caller's own wait runs on. None: no bound.
     pub calls_at_once: Option<usize>,
+    /// The most calls that may wait for a place at once; a call that arrives with that many already waiting is refused
+    /// at once (`ComponentError::Busy`), so a module that holds its places cannot make the host hold any number of
+    /// envelopes. None: no bound.
+    pub calls_waiting: Option<usize>,
 }
 
 /// Whether a module's package declares one capability the host lends per call. The component's
@@ -347,6 +357,7 @@ impl Loading {
             sent_limit: BYTES_PER_CALL,
             request_bounds: RequestBounds::default(),
             calls_at_once: None,
+            calls_waiting: None,
         }
     }
 }
@@ -376,6 +387,7 @@ struct Loaded {
     sent_limit: u64,
     request_bounds: RequestBounds,
     calls_at_once: Option<usize>,
+    calls_waiting: Option<usize>,
 }
 
 /// A stop asked of a module (by its host) or of one instance (the oldest of too many old ones): read by
@@ -912,7 +924,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once, calls_waiting } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -969,6 +981,7 @@ impl ComponentModule {
             sent_limit,
             request_bounds,
             calls_at_once,
+            calls_waiting,
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -1021,6 +1034,7 @@ impl ComponentModule {
             sent_limit: loaded.sent_limit,
             request_bounds: loaded.request_bounds,
             calls_at_once: loaded.calls_at_once,
+            calls_waiting: loaded.calls_waiting,
         };
         Self { loaded: Rc::new(made), driver: RefCell::new(None) }
     }
@@ -1261,6 +1275,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let memory_limit = loaded.memory_limit;
     let request_bounds = loaded.request_bounds;
     let calls_at_once = loaded.calls_at_once;
+    let calls_waiting = loaded.calls_waiting;
     // Whether the module's own code trapped, which its connections are closed for, whatever else held.
     let trapped = std::cell::Cell::new(false);
     let failed = |trap: &wasmtime::Error| {
@@ -1352,7 +1367,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                                 let why = failed(&trap);
                                 let others = match &why {
                                     ComponentError::TimedOut(_) | ComponentError::WaitedOut(_) => another_ran_past(deadline),
-                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
+                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Busy { .. } | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
                                         ComponentError::Crashed("an earlier call crashed the instance".to_owned())
                                     }
                                 };
@@ -1406,7 +1421,15 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             }
                         } => {}
                         job = queue.recv(), if open => match job {
-                            Some(job) => waiting.push_back(job),
+                            Some(job) => {
+                                sweep(&mut waiting, deadline);
+                                match calls_waiting.filter(|most| waiting.len() >= *most) {
+                                    Some(_) => {
+                                        let _ = job.answer.send(Err(ComponentError::Busy { running: in_flight.len(), waiting: waiting.len() }));
+                                    }
+                                    None => waiting.push_back(job),
+                                }
+                            }
                             None => open = false,
                         },
                         Some(ended) = in_flight.next(), if !in_flight.is_empty() => match ended {

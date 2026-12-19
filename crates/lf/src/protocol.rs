@@ -408,6 +408,9 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
             "module \"{name}\" did not answer \"{method}\": the call waited its turn at the module and the time ran out ({})",
             crate::module_hosts::seconds(limit)
         )),
+        ComponentError::Busy { running, waiting } => {
+            RpcError::Unreachable(format!("module \"{name}\" is busy: {running} calls are running and {waiting} are waiting, the most that may wait; \"{method}\" was not sent to it"))
+        }
         ComponentError::Crashed(trap) => {
             log_line(module, "error", &format!("crashed during \"{method}\": {trap}"));
             RpcError::Unanswered(format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call"))

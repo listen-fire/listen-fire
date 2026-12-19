@@ -18,16 +18,23 @@ pub struct RoleContract {
     /// 16 MiB file is about 70 MB inside a module, and a copy may hold 1 GiB). None: no bound. A call past it waits
     /// its turn, within its deadline.
     pub calls_in_flight: Option<u64>,
+    /// The most calls that may wait for a place on a kept copy at once, each holding its envelope (up to the file cap)
+    /// until it runs, ends at its deadline or its caller goes. A call that arrives past it is refused at once. None: no bound,
+    /// which is what a role with no bound on calls at once has, as nothing waits there.
+    pub calls_waiting: Option<u64>,
 }
 
 /// The bound of a role that carries file bytes.
 const FILE_ROLE_CALLS_IN_FLIGHT: u64 = 8;
 
+/// The bound on calls waiting of a role that carries file bytes: 32 envelopes of up to 16 MiB are about half a gigabyte held at most.
+const FILE_ROLE_CALLS_WAITING: u64 = 32;
+
 /// The limiter role's contract, which a limiter run as a process is held to as well.
-pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30), calls_in_flight: None };
+pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30), calls_in_flight: None, calls_waiting: None };
 
 /// The models role's contract: a model call streams for minutes, and a module's call ends at 600 seconds.
-pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadline: Duration::from_secs(600), calls_in_flight: None };
+pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadline: Duration::from_secs(600), calls_in_flight: None, calls_waiting: None };
 
 /// How much longer than a deadline the other side of a call waits, when that deadline must always
 /// end the call first: the two timers start apart, and one with the same length can fire first.
@@ -49,16 +56,16 @@ impl RoleContract {
 /// The judge role's contract: its one model call is asked of the models role, which the host waits
 /// for up to `MODELS.host_waits()`. The judge's own deadline comes after that wait and its margin, so
 /// the model call has ended, answered or not, before the judge's call does.
-pub const JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: after_deadline(MODELS.host_waits()), calls_in_flight: None };
+pub const JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: after_deadline(MODELS.host_waits()), calls_in_flight: None, calls_waiting: None };
 
 /// The ocr role's contract: a read of a scan may take as long as a model call, and a module's call ends at 600 seconds.
-pub const OCR: RoleContract = RoleContract { slot: Slot::Ocr, call_deadline: Duration::from_secs(600), calls_in_flight: Some(FILE_ROLE_CALLS_IN_FLIGHT) };
+pub const OCR: RoleContract = RoleContract { slot: Slot::Ocr, call_deadline: Duration::from_secs(600), calls_in_flight: Some(FILE_ROLE_CALLS_IN_FLIGHT), calls_waiting: Some(FILE_ROLE_CALLS_WAITING) };
 
 /// The wake role's contract: a wake is one request to a scheduler, and a failed one never fails the work.
-pub const WAKE: RoleContract = RoleContract { slot: Slot::Wake, call_deadline: Duration::from_secs(30), calls_in_flight: None };
+pub const WAKE: RoleContract = RoleContract { slot: Slot::Wake, call_deadline: Duration::from_secs(30), calls_in_flight: None, calls_waiting: None };
 
 /// The files role's contract: a file of up to the role's cap crosses in one call.
-pub const FILES: RoleContract = RoleContract { slot: Slot::Files, call_deadline: Duration::from_secs(120), calls_in_flight: Some(FILE_ROLE_CALLS_IN_FLIGHT) };
+pub const FILES: RoleContract = RoleContract { slot: Slot::Files, call_deadline: Duration::from_secs(120), calls_in_flight: Some(FILE_ROLE_CALLS_IN_FLIGHT), calls_waiting: Some(FILE_ROLE_CALLS_WAITING) };
 
 pub const OCR_DEADLINE_ENV: &str = "LF_ROLE_OCR_DEADLINE_MS";
 pub const WAKE_DEADLINE_ENV: &str = "LF_ROLE_WAKE_DEADLINE_MS";
@@ -72,6 +79,13 @@ pub const MODELS_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_MODELS_CALLS_IN_FLIGHT";
 pub const JUDGE_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_JUDGE_CALLS_IN_FLIGHT";
 pub const LIMITER_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_LIMITER_CALLS_IN_FLIGHT";
 pub const WAKE_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_WAKE_CALLS_IN_FLIGHT";
+
+pub const OCR_CALLS_WAITING_ENV: &str = "LF_ROLE_OCR_CALLS_WAITING";
+pub const FILES_CALLS_WAITING_ENV: &str = "LF_ROLE_FILES_CALLS_WAITING";
+pub const MODELS_CALLS_WAITING_ENV: &str = "LF_ROLE_MODELS_CALLS_WAITING";
+pub const JUDGE_CALLS_WAITING_ENV: &str = "LF_ROLE_JUDGE_CALLS_WAITING";
+pub const LIMITER_CALLS_WAITING_ENV: &str = "LF_ROLE_LIMITER_CALLS_WAITING";
+pub const WAKE_CALLS_WAITING_ENV: &str = "LF_ROLE_WAKE_CALLS_WAITING";
 
 /// The most bytes of one file the host sends an installed role module, or takes from one: 16 MiB.
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -95,6 +109,12 @@ struct Overrides {
     judge_calls: Option<u64>,
     limiter_calls: Option<u64>,
     wake_calls: Option<u64>,
+    ocr_waiting: Option<u64>,
+    files_waiting: Option<u64>,
+    models_waiting: Option<u64>,
+    judge_waiting: Option<u64>,
+    limiter_waiting: Option<u64>,
+    wake_waiting: Option<u64>,
 }
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
@@ -123,6 +143,12 @@ fn overrides_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Overrides, Stri
         judge_calls: number(JUDGE_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed judge module runs at once", 8)?,
         limiter_calls: number(LIMITER_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed limiter module runs at once", 8)?,
         wake_calls: number(WAKE_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed wake module runs at once", 8)?,
+        ocr_waiting: number(OCR_CALLS_WAITING_ENV, "the most calls that may wait for a place on a kept copy of an installed OCR module", 32)?,
+        files_waiting: number(FILES_CALLS_WAITING_ENV, "the most calls that may wait for a place on a kept copy of an installed files module", 32)?,
+        models_waiting: number(MODELS_CALLS_WAITING_ENV, "the most calls that may wait for a place on a kept copy of an installed models module", 32)?,
+        judge_waiting: number(JUDGE_CALLS_WAITING_ENV, "the most calls that may wait for a place on a kept copy of an installed judge module", 32)?,
+        limiter_waiting: number(LIMITER_CALLS_WAITING_ENV, "the most calls that may wait for a place on a kept copy of an installed limiter module", 32)?,
+        wake_waiting: number(WAKE_CALLS_WAITING_ENV, "the most calls that may wait for a place on a kept copy of an installed wake module", 32)?,
     })
 }
 
@@ -153,6 +179,22 @@ impl RoleContract {
             Slot::Store | Slot::Browser | Slot::Secrets | Slot::Movements => None,
         };
         set.or(self.calls_in_flight).map(|most| usize::try_from(most).unwrap_or(usize::MAX))
+    }
+
+    /// The most calls that may wait for a place on a kept copy of a module in this role: the operator's number for the role
+    /// where it was set, else the contract's own. None: no bound.
+    pub fn calls_waiting(&self) -> Option<usize> {
+        let set = OVERRIDES.get().copied().unwrap_or_default();
+        let set = match self.slot {
+            Slot::Ocr => set.ocr_waiting,
+            Slot::Files => set.files_waiting,
+            Slot::Models => set.models_waiting,
+            Slot::Judge => set.judge_waiting,
+            Slot::Limiter => set.limiter_waiting,
+            Slot::Wake => set.wake_waiting,
+            Slot::Store | Slot::Browser | Slot::Secrets | Slot::Movements => None,
+        };
+        set.or(self.calls_waiting).map(|most| usize::try_from(most).unwrap_or(usize::MAX))
     }
 
     /// `host_waits`, at the deadline `deadline` gives.
@@ -579,6 +621,45 @@ mod tests {
         assert_eq!(read(WAKE_CALLS_IN_FLIGHT_ENV), Overrides { wake_calls: Some(3), ..Overrides::default() });
         for var in CALLS_IN_FLIGHT_ENVS {
             assert_eq!(overrides_of(&reading(&[(var, "")])).unwrap(), Overrides::default(), "{var}");
+        }
+    }
+
+    const CALLS_WAITING_ENVS: [&str; 6] = [
+        OCR_CALLS_WAITING_ENV,
+        FILES_CALLS_WAITING_ENV,
+        MODELS_CALLS_WAITING_ENV,
+        JUDGE_CALLS_WAITING_ENV,
+        LIMITER_CALLS_WAITING_ENV,
+        WAKE_CALLS_WAITING_ENV,
+    ];
+
+    #[test]
+    fn only_the_roles_that_carry_file_bytes_have_a_bound_on_calls_waiting_by_default() {
+        assert_eq!((super::OCR.calls_waiting(), super::FILES.calls_waiting()), (Some(32), Some(32)));
+        assert_eq!((super::MODELS.calls_waiting(), super::JUDGE.calls_waiting(), super::LIMITER.calls_waiting(), super::WAKE.calls_waiting()), (None, None, None, None));
+    }
+
+    #[test]
+    fn each_roles_calls_waiting_override_is_read_for_that_role_alone_and_an_unset_or_empty_one_is_left() {
+        let read = |var: &str| overrides_of(&reading(&[(var, " 3 ")])).unwrap();
+        assert_eq!(read(OCR_CALLS_WAITING_ENV), Overrides { ocr_waiting: Some(3), ..Overrides::default() });
+        assert_eq!(read(FILES_CALLS_WAITING_ENV), Overrides { files_waiting: Some(3), ..Overrides::default() });
+        assert_eq!(read(MODELS_CALLS_WAITING_ENV), Overrides { models_waiting: Some(3), ..Overrides::default() });
+        assert_eq!(read(JUDGE_CALLS_WAITING_ENV), Overrides { judge_waiting: Some(3), ..Overrides::default() });
+        assert_eq!(read(LIMITER_CALLS_WAITING_ENV), Overrides { limiter_waiting: Some(3), ..Overrides::default() });
+        assert_eq!(read(WAKE_CALLS_WAITING_ENV), Overrides { wake_waiting: Some(3), ..Overrides::default() });
+        for var in CALLS_WAITING_ENVS {
+            assert_eq!(overrides_of(&reading(&[(var, "")])).unwrap(), Overrides::default(), "{var}");
+        }
+    }
+
+    #[test]
+    fn a_calls_waiting_override_that_is_not_a_positive_whole_number_refuses_the_start_by_its_name() {
+        for var in CALLS_WAITING_ENVS {
+            for bad in ["0", "-5", "ten", "1.5", "30s"] {
+                let refused = overrides_of(&reading(&[(var, bad)])).unwrap_err();
+                assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{refused}");
+            }
         }
     }
 

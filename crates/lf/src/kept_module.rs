@@ -127,6 +127,7 @@ impl KeptModule {
             sent_limit: module_component::BYTES_PER_CALL,
             request_bounds: module_component::RequestBounds::default(),
             calls_at_once: contract.calls_at_once(),
+            calls_waiting: contract.calls_waiting(),
         };
         let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();
@@ -491,7 +492,7 @@ mod tests {
     }
 
     /// The limiter's contract with a deadline short enough for a test to wait it out.
-    static SHORT: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(1), calls_in_flight: None };
+    static SHORT: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(1), calls_in_flight: None, calls_waiting: None };
 
     fn asking(method: &str, params: &str) -> String {
         format!(r#"{{"protocolVersion":"2","method":"{method}","params":{params},"settings":{{}}}}"#)
@@ -920,7 +921,7 @@ data: {"type":"message_stop"}"#,
     }
 
     /// A judge's contract for a test: this release runs no installed judge yet.
-    static ASKING_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(30), calls_in_flight: None };
+    static ASKING_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(30), calls_in_flight: None, calls_waiting: None };
 
     /// The kit's fixture judge that asks the models role (packages/module-kit/__test__/fixtures/models-echo,
     /// `node build.mjs asking`), kept and lent `asking`.
@@ -1808,7 +1809,7 @@ data: {"type":"message_stop"}"#.to_owned(),
     }
 
     /// A judge's contract whose call deadline is far longer than any wait of these tests.
-    static LONG_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(60), calls_in_flight: None };
+    static LONG_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(60), calls_in_flight: None, calls_waiting: None };
 
     /// E17 R4: a retired copy is stopped as it is retired, long before its call's deadline (here a minute),
     /// whether its code spins without ever waiting on the host or waits for a minute. The next judgment is

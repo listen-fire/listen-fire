@@ -1412,6 +1412,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         sent_limit: module_component::BYTES_PER_CALL,
         request_bounds: crate::request_gate::request_bounds(),
         calls_at_once: None,
+        calls_waiting: None,
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
