@@ -4,7 +4,7 @@
 // budget with an error naming both, and never retries what the caller's rule
 // refuses or a status that is not transient.
 
-import { POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, neverConnected, retryingFetch, networkErrorCode } from '../retry_fetch';
+import { LIMIT_REACHED_CODE, POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, neverConnected, retryingFetch, networkErrorCode } from '../retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
 import { ComponentHeaders, ComponentResponse, FetchFailure } from '../component/web';
 
@@ -158,6 +158,21 @@ test('a policy refusal under a wrapping error is not retried either', async () =
   const { impl, sent } = script([{ error: Object.assign(new TypeError('fetch failed'), { cause: refusal }) }]);
   await expect(retryingFetch(impl, { ...clock() })(URL_)).rejects.toThrow('fetch failed');
   expect(sent).toHaveLength(1);
+});
+
+test('retryingFetch_does_not_retry_a_limit_reached_and_a_write_is_not_applied', async () => {
+  const reached = new FetchFailure('the request to api.example.com was not sent: held at the limits', LIMIT_REACHED_CODE);
+  const read = script([{ error: reached }]);
+  const c = clock();
+  await expect(retryingFetch(read.impl, { ...c })(URL_)).rejects.toBe(reached);
+  expect(read.sent).toHaveLength(1);
+  const write = script([{ error: reached }]);
+  const error = await retryingFetch(write.impl, { ...c })(URL_, { method: 'POST' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(WriteNotAppliedError);
+  expect((error as Error).message).toContain('POST /x:');
+  expect((error as Error).message).toContain('the write was not applied');
+  expect(write.sent).toHaveLength(1);
+  expect(c.waits).toEqual([]);
 });
 
 const connectionReset = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });

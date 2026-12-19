@@ -11,7 +11,7 @@
 
 import type { ByteStreamReader, ErrorCode, Fields, FutureReader, Method, Outcome, Request, Response, TrailersOutcome } from 'wasi:http/types@0.3.0';
 import type { FileBytes } from '../define';
-import { POLICY_REFUSAL_CODE } from '../retry_fetch';
+import { LIMIT_REACHED_CODE, POLICY_REFUSAL_CODE } from '../retry_fetch';
 import { inPieces } from './files';
 
 // ── Text ──────────────────────────────────────────────────────────────────
@@ -391,8 +391,9 @@ export class ComponentResponse {
  * build. `code` is the WASI case's tag (`DNS-error`, `forbidden`), a name for
  * a part of the request WASI refused without a tag (`invalid-authority`), or
  * `POLICY_REFUSAL_CODE` when the host denied the request by policy
- * (`HTTP-request-denied`: a host the module may not reach), which
- * `retryingFetch` never retries.
+ * (`HTTP-request-denied`: a host the module may not reach), or
+ * `LIMIT_REACHED_CODE` when the host held it at the module's rate limits and
+ * sent nothing (`connection-limit-reached`); `retryingFetch` retries neither.
  */
 export class FetchFailure extends Error {
   constructor(
@@ -435,6 +436,7 @@ export function failureOf(error: unknown, authority: string): FetchFailure {
   }
   // Named with its port when it has one: a module may be lent one port of a host and not another.
   if (tag === 'HTTP-request-denied') return new FetchFailure(`this module may not reach ${authority.slice(authority.lastIndexOf('@') + 1)}: the host refused the request`, POLICY_REFUSAL_CODE);
+  if (tag === 'connection-limit-reached') return new FetchFailure(`the request to ${host} was not sent: listen-fire held it at this module's rate limits and no place opened in time`, LIMIT_REACHED_CODE);
   const detail = detailOf(field(payload, 'val'));
   return new FetchFailure(`the request to ${host} failed: ${tag}${detail === '' ? '' : ` (${detail})`}`, tag);
 }

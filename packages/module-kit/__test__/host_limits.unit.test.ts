@@ -12,6 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineModule } from '../define';
 import { DEFAULT_THROTTLE_MS, limitedFetch } from '../host_limits';
 import { refusingFiles, refusingKv } from '../in_process';
+import { retryingFetch } from '../retry_fetch';
 import { createModuleProtocolHandler } from '../module_server';
 
 const door = { url: 'http://127.0.0.1:7777/api/public/adapter/%40lf%2Fpaced/limits', ticket: 't-1' };
@@ -179,4 +180,29 @@ test('hostLimits alone, with no limits declared, still says the module asks per 
   const manifest = await post(impl, { method: 'manifest', params: {} }, pacedModule({ hostLimits: true, limits: false }));
   expect(manifest.result).toMatchObject({ hostLimits: true });
   expect(manifest.result).not.toHaveProperty('limits');
+});
+
+// A component run by the Node host gets the same `ctx` as this module: its web requests go through `ctx.fetch`, which `answerCheckedRequest`
+// wraps in the door the call was handed. So a module that retries through `ctx.fetch` shows the design's claim for both.
+test('a_component_under_the_Node_host_with_hostLimits_asks_the_door_per_request', async () => {
+  const { impl, log } = fakeFetch({ statuses: [{ status: 503 }, { status: 503 }, { status: 200 }] });
+  const retrying = defineModule({
+    kind: 'plugin',
+    name: '@lf/retrying',
+    credentials: [],
+    hostLimits: true,
+    plugins: [FETCH_TWICE],
+    create: (ctx) => ({
+      invokePlugin: async () => {
+        const fetching = retryingFetch(ctx.fetch, { sleep: async () => undefined, random: () => 0 });
+        await fetching(PROVIDER);
+        return { text: 'done' };
+      },
+    }),
+  });
+  const body = await post(impl, { ...invoke, hostLimits: door }, retrying);
+  expect(body.ok).toBe(true);
+  expect(log.filter((line) => line === 'door:acquire')).toHaveLength(3);
+  expect(log.filter((line) => line.startsWith('provider:'))).toHaveLength(3);
+  expect(log.filter((line) => line.startsWith('door:release'))).toHaveLength(3);
 });

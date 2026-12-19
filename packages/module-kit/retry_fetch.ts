@@ -20,6 +20,11 @@
 // A request the host cut or ended (`endedByHost`) is never sent again: a read
 // fails once with the host's text, a write may have been applied.
 //
+// An error carrying `LIMIT_REACHED_CODE` is the host's answer that the module's
+// rate limits gave the request no place in time. The host already waited as long
+// as it allows and never sent the request, so it is thrown at once, and a write
+// that met it is reported as not applied.
+//
 // An error carrying `POLICY_REFUSAL_CODE` is a refusal, not a network error,
 // and is thrown at once. So is an error named `AbortError`: an aborted request
 // ends the retries.
@@ -132,6 +137,17 @@ export function networkErrorCode(error: unknown): string | undefined {
  *  request by policy (a non-public address, a disallowed scheme). A refusal is
  *  deterministic, so it is never retried and its own message reaches the caller. */
 export const POLICY_REFUSAL_CODE = 'LF_POLICY_REFUSAL';
+
+/** The `code` of the error a component's fetch throws when the host's gate held
+ *  the request at the module's declared rate limits (`hostLimits`) and no place
+ *  opened within the longest wait, or the limiter failed. The request was never
+ *  sent, and the host has already waited, so it is never retried. */
+export const LIMIT_REACHED_CODE = 'LF_LIMIT_REACHED';
+
+/** Whether `error`, or a cause under it, is the host's gate refusing the request at the module's rate limits. */
+export function isLimitReached(error: unknown): boolean {
+  return networkErrorCode(error) === LIMIT_REACHED_CODE;
+}
 
 /** Whether `error`, or a cause under it, is a host's refusal by policy. */
 export function isPolicyRefusal(error: unknown): boolean {
@@ -333,6 +349,10 @@ export function retryingFetch(fetchImpl: StreamingFetch, options: RetryFetchOpti
       } catch (error) {
         if (typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'AbortError') throw error;
         if (isPolicyRefusal(error)) throw error;
+        if (isLimitReached(error)) {
+          if (request.read) throw error;
+          throw new WriteNotAppliedError(`${request.method} ${request.path}: ${describeNetwork(error)}; the write was not applied`, { cause: error });
+        }
         if (endedByHost(error)) {
           if (request.read) throw error;
           throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: network error (${describeNetwork(error)}); the write may have been applied, so it was not sent again`, { cause: error });

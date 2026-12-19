@@ -20,7 +20,7 @@ import {
   type WaitFor,
 } from '../component/web';
 import { MultipartLengthError, multipartForm } from '../multipart';
-import { POLICY_REFUSAL_CODE } from '../retry_fetch';
+import { LIMIT_REACHED_CODE, POLICY_REFUSAL_CODE } from '../retry_fetch';
 
 /** A deterministic stream of numbers in [0, 1). */
 function seeded(seed: number): () => number {
@@ -403,6 +403,14 @@ describe('fetch', () => {
     expect(failure).toMatchObject({ code: POLICY_REFUSAL_CODE, message: 'this module may not reach evil.example:8443: the host refused the request' });
     const plain = await fetch('https://evil.example/x').catch((error: unknown) => error);
     expect(plain).toMatchObject({ message: 'this module may not reach evil.example: the host refused the request' });
+  });
+
+  test('connection_limit_reached_becomes_LF_LIMIT_REACHED', async () => {
+    const { fetch } = host({ respond: async () => Promise.reject(wasiError({ tag: 'connection-limit-reached' })) });
+    const failure = await fetch('https://user:pw@api.example:8443/x').catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(FetchFailure);
+    expect(failure).toMatchObject({ code: 'LF_LIMIT_REACHED', message: "the request to api.example was not sent: listen-fire held it at this module's rate limits and no place opened in time" });
+    expect(LIMIT_REACHED_CODE).toBe('LF_LIMIT_REACHED');
   });
 
   test('a failure whose case carries a record says what it holds', async () => {
