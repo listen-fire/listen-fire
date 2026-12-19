@@ -72,6 +72,12 @@ export function hostLimitsModule(options: { hostLimits: boolean }) {
         const text = String(input.fields.Text);
         return { adapterType: OWNER, externalId: text, recordType: NOTE, data: { text } };
       },
+      updateRecord: async () => {
+        throw new Error('host-limits updates nothing');
+      },
+      deleteRecord: async () => {
+        throw new Error('host-limits deletes nothing');
+      },
     }),
   });
 }
