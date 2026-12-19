@@ -127,7 +127,7 @@ export function worldFor(capabilities) {
   return together;
 }
 
-const ROLE_WORLDS = { models: 'models-component', judge: 'judge-component' };
+const ROLE_WORLDS = { models: 'models-component', judge: 'judge-component', ocr: 'ocr-component', wake: 'wake-component', files: 'files-component' };
 
 /** The roles that may ask the models role, and the world each is built against when it declares `models`.
  *  The models role itself may not: it would ask itself. */

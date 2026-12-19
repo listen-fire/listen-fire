@@ -1,4 +1,4 @@
-// The entry a WebAssembly component built for a host role exports (`lf.role`):
+// The entry a WebAssembly component built for a host role exports (`lf.role`: models, judge, ocr, wake or files):
 // one slot request in, one answer out, answered by the same rules a served slot
 // module answers by (`module-runtime`'s `answerSlotRequest`), so the answer
 // function of a slot module plugs in unchanged. The module reaches out through

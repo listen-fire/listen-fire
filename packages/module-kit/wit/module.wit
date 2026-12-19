@@ -86,6 +86,21 @@ interface judge {
   handle: async func(envelope: string) -> string;
 }
 
+/// The ocr role's contract: text from a scan (docs/contracts/ocr-slot.md has the methods).
+interface ocr {
+  handle: async func(envelope: string) -> string;
+}
+
+/// The wake role's contract (docs/contracts/wake-slot.md has the methods).
+interface wake {
+  handle: async func(envelope: string) -> string;
+}
+
+/// The files role's contract (docs/contracts/files-slot.md has the methods).
+interface files {
+  handle: async func(envelope: string) -> string;
+}
+
 world adapter-component {
   import host;
   import wasi:http/types@0.3.0;
@@ -164,4 +179,34 @@ world judge-component-models {
   import wasi:random/random@0.3.0;
   import host-models;
   export judge;
+}
+
+/// The ocr, wake and files roles are lent what the models role is: `host`'s log
+/// and the HTTP client, which the host checks against the module's allowed
+/// hosts. Nothing more is lent in this contract.
+world ocr-component {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  export ocr;
+}
+
+world wake-component {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  export wake;
+}
+
+world files-component {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  export files;
 }
