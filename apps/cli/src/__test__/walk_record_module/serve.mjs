@@ -1,0 +1,74 @@
+// An adapter whose readable root `Deals` answers five small records in one
+// getRelated, for a walk held to the engine's list limit
+// (MOVEMENT_MAX_COLLECTION_ITEMS). Nothing is served beyond what
+// `listen-fire check` asks. Listens where listen-fire says (`MODULE_SOCKET`,
+// else `PORT`).
+
+import { createServer } from 'node:http';
+import { unlinkSync } from 'node:fs';
+
+const manifest = {
+  protocolVersion: 2,
+  adapterType: 'deals',
+  supportedTriggers: [],
+  runtimeCapabilities: { traversal: { incoming: false, edgeProperties: false }, resources: false },
+  methods: ['manifest', 'listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated'],
+};
+
+const entryPoints = [{ typeId: 'Deal', displayName: 'Deal', writable: false, readable: true, collectionName: 'Deals' }];
+
+const types = {
+  Deal: { fields: [{ fieldId: 'Id', displayName: 'Id', kind: 'string', writable: false, required: false }], references: [] },
+};
+
+function deals() {
+  return Array.from({ length: 5 }, (_, i) => ({
+    position: { adapterType: 'deals', recordType: 'Deal', identity: { kind: 'stable', recordId: `d${i}`, data: { Id: `d${i}` } } },
+  }));
+}
+
+function answer(method, params) {
+  switch (method) {
+    case 'manifest':
+      return manifest;
+    case 'listEntryPoints':
+      return entryPoints;
+    case 'describe':
+      return { typeId: params.typeId, displayName: params.typeId, ...types[params.typeId] };
+    case 'resolveEntity':
+      return { candidates: [] };
+    case 'getFieldValue':
+      return null;
+    case 'getRelated':
+      return deals();
+    default:
+      throw new Error(`${method} is not served`);
+  }
+}
+
+const server = createServer((req, res) => {
+  let body = '';
+  req.on('data', (chunk) => (body += chunk));
+  req.on('end', () => {
+    const request = JSON.parse(body);
+    let reply;
+    try {
+      reply = { ok: true, result: answer(request.method, request.params ?? {}) };
+    } catch (error) {
+      reply = { ok: false, error: { code: 'adapter_error', message: error.message, retryable: false } };
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(reply));
+  });
+});
+const socket = process.env.MODULE_SOCKET || undefined;
+if (socket !== undefined) {
+  try {
+    unlinkSync(socket);
+  } catch {
+    // No stale socket.
+  }
+  server.listen(socket, () => process.stdout.write(`listening unix:${socket}\n`));
+} else {
+  server.listen(Number(process.env.PORT ?? 0), '127.0.0.1', () => process.stdout.write(`listening ${server.address().port}\n`));
+}
