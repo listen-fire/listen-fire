@@ -110,6 +110,40 @@ test('a set REMOTE_ADAPTER_MAX_CALLS_PER_RUN refuses the run naming maxRunReques
   }
 });
 
+test('a resumed run refuses a set REMOTE_ADAPTER_MAX_CALLS_PER_RUN', () => {
+  const dir = counting({ requests: 1, body: `${WRITES(['1'])}  await sleep(1h)\n${WRITES(['2'])}` });
+  const run = lf(dir, 'run', 'go');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /go parked/);
+  const runId = /^run (\S+) /m.exec(run.out)?.[1] ?? '';
+  const resumed = spawnSync(...lfCommand(['resume', runId]), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', REMOTE_ADAPTER_MAX_CALLS_PER_RUN: '2000' } });
+  const out = `${resumed.stdout}${resumed.stderr}`;
+  assert.ok(
+    out.includes(
+      'REMOTE_ADAPTER_MAX_CALLS_PER_RUN is retired in listen-fire 0.18: a run\'s limit now counts requests to outside systems. Set maxRunRequests in lf.yaml (default 10000) and unset the variable.',
+    ),
+    out,
+  );
+  assert.deepEqual(written(dir), ['1']);
+});
+
+test('a walk with onError warn still fails the run at maxRunRequests', () => {
+  const body = `  names = ["1", "2", "3", "4", "5"]
+  map(names, (name) => {
+    write counter-[:Items]-> { Name: name }
+    return name
+  }, { onError: "warn", concurrency: 1 })
+`;
+  const dir = counting({ requests: 2, limit: '5', body });
+  const run = lf(dir, 'run', 'go');
+  assert.equal(run.code, 1, run.out);
+  assert.deepEqual(written(dir), ['1', '2', '3']);
+  assert.ok(run.out.includes(REACHED(6)), run.out);
+  const runId = /^run (\S+) /m.exec(run.out)?.[1] ?? '';
+  const shown = JSON.parse(lf(dir, 'runs', 'show', runId, '--json').out) as { run: { status: string } };
+  assert.equal(shown.run.status, 'failed');
+});
+
 test('the count carries across a wait', () => {
   const dir = counting({ requests: 2, limit: '5', body: `${WRITES(['1', '2'])}  await sleep(1h)\n${WRITES(['3', '4'])}` });
   const run = lf(dir, 'run', 'go');
