@@ -2495,7 +2495,7 @@ pub(crate) mod tests {
                     let lending = module_component::Lending { state: module_component::StateAccess::ReadWrite(place), run: None };
                     let module = module.clone();
                     async move {
-                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list") };
+                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted };
                         String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
                     }
                 };

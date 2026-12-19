@@ -9,7 +9,8 @@
 // `after` waits that many ms before it fetches its `url`. One with
 // `count` answers how many `count` calls this instance has taken. Its requests
 // name their call when the host lends one (`component/call.ts`), as module-kit's
-// `ctx.fetch` does; `untagged` sends one that does not.
+// `ctx.fetch` does; `untagged` sends one that does not. One with `fan` sends that many requests to its `url`
+// at once and answers their bodies joined.
 //
 // A failure is answered as `{"error", "code", "attempts"}`, as an adapter's
 // error result is: an exception escaping `handle` traps the component, and the
@@ -38,6 +39,7 @@ export const adapter = {
       trap?: boolean;
       count?: boolean;
       after?: number;
+      fan?: number;
     } = JSON.parse(envelope);
     const part = takeHostPart(asked);
     if (asked.count) return String(++counts);
@@ -63,6 +65,12 @@ export const adapter = {
     };
     const send = asked.retrying ? retryingFetch(counted) : counted;
     try {
+      if (asked.fan !== undefined) {
+        // `fan` requests at once, answered together: the call's own concurrency.
+        const url = asked.url;
+        const bodies = await Promise.all(Array.from({ length: asked.fan }, async () => (await send(url)).text()));
+        return bodies.join(',');
+      }
       const response = await send(
         asked.url,
         asked.body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: asked.body },

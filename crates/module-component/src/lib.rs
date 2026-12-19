@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, TypedFunc};
 use wasmtime::error::Context as _;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
@@ -66,8 +66,10 @@ mod files;
 use files::Counted;
 mod host_models;
 mod net;
+mod request_limits;
 mod state;
 
+pub use request_limits::{ASKING_PER_CALL, Admitted, MOST_REQUEST_WAIT, NotAdmitted, RequestGate, RequestLimits};
 pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
@@ -525,6 +527,8 @@ pub struct Calling<'a> {
     /// The files the call's handle reaches, for a component that moves files. No default: every
     /// caller says what it lends.
     pub files: FilesLending,
+    /// What the call's web requests ask before they are sent. No default: every caller says what it counts.
+    pub limits: RequestLimits,
 }
 
 /// What one call asks of the instance.
@@ -534,6 +538,7 @@ struct Asked {
     header: Option<(HeaderName, HeaderValue)>,
     lending: Lending,
     files: FilesLending,
+    limits: RequestLimits,
 }
 
 /// One call waiting for the instance.
@@ -577,6 +582,16 @@ enum Ending {
 struct LiveCall {
     counted: Counted,
     ending: watch::Sender<Ending>,
+    limits: RequestLimits,
+    began: Instant,
+    /// The places of this call that ask its gate at once.
+    asking: Arc<Semaphore>,
+}
+
+impl LiveCall {
+    fn new(counted: Counted, ending: watch::Sender<Ending>, limits: RequestLimits) -> Self {
+        LiveCall { counted, ending, limits, began: Instant::now(), asking: Arc::new(Semaphore::new(ASKING_PER_CALL)) }
+    }
 }
 
 /// The calls a request is charged to, and the signals that end it. A request ends with the call it is
@@ -606,6 +621,61 @@ fn whose_request(live: &Live, named: Option<u64>) -> Belongs {
     match live.len() {
         0 => Belongs::NoCall,
         _ => Belongs::Charged(charged(live.values().collect())),
+    }
+}
+
+/// Why a request that names no call is refused when several calls with different limits are in flight.
+const NAMES_NO_CALL_UNDER_LIMITS: &str = "listen-fire refused this request: it names no call, and calls counted under different limits are in flight";
+
+/// What a request asks before it is sent.
+enum Gating {
+    NotCounted,
+    Counted(Placing),
+    Refused(&'static str),
+}
+
+/// The gate a request asks, the asking places of the call it asks under, and when that call ends.
+struct Placing {
+    gate: Arc<dyn RequestGate>,
+    asking: Arc<Semaphore>,
+    call_ends: Instant,
+}
+
+/// The limits a request is counted under: those of the call it names when that call is in flight, else of the
+/// one call in flight, else of the calls in flight when they all share one gate key (or none is counted).
+/// Calls with different keys, or some counted and some not, leave an unnamed request refused: a guess would
+/// charge another credential's limits.
+fn gating_of(live: &Live, named: Option<u64>, deadline: Duration) -> Gating {
+    let live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let calls: Vec<&LiveCall> = match named.and_then(|id| live.get(&id)) {
+        Some(call) => vec![call],
+        None => live.values().collect(),
+    };
+    let gates: Vec<(&Arc<dyn RequestGate>, &LiveCall)> = calls
+        .iter()
+        .filter_map(|call| match &call.limits {
+            RequestLimits::Counted(gate) => Some((gate, *call)),
+            RequestLimits::NotCounted => None,
+        })
+        .collect();
+    let Some((first, _)) = gates.first() else { return Gating::NotCounted };
+    if gates.len() != calls.len() || gates.iter().any(|(gate, _)| gate.key() != first.key()) {
+        return Gating::Refused(NAMES_NO_CALL_UNDER_LIMITS);
+    }
+    // The request ends with the last of the calls it may belong to, so it asks under that one.
+    let (gate, last) = gates.iter().max_by_key(|(_, call)| call.began).copied().unwrap_or(gates[0]);
+    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline })
+}
+
+impl Placing {
+    /// A place from the gate, waited for until the earlier of `MOST_REQUEST_WAIT` from now and the call's end.
+    /// The request takes one of its call's asking places first, within the same wait.
+    async fn ask(self) -> Result<Box<dyn Admitted>, NotAdmitted> {
+        let by = (Instant::now() + MOST_REQUEST_WAIT).min(self.call_ends);
+        let waited = |text: &str| NotAdmitted::PastCeiling(format!("listen-fire stopped waiting for a place for this request: {text}"));
+        let turn = tokio::time::timeout_at(by.into(), self.asking.acquire()).await.map_err(|_| waited("the module's other requests were still asking"))?;
+        let _asking = turn.map_err(|_| NotAdmitted::LimiterFailed("the call's asking places were closed".to_owned()))?;
+        self.gate.admit(by).await
     }
 }
 
@@ -906,7 +976,7 @@ impl ComponentModule {
     /// module state.
     pub async fn call(&self, tenant: &str, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
         let files = FilesLending::Refused("this call is lent no files".to_owned());
-        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state"), files }).await
+        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state"), files, limits: RequestLimits::NotCounted }).await
     }
 
     /// `call`, whose requests carry `calling.header` when it has one, and
@@ -916,7 +986,7 @@ impl ComponentModule {
             Contract::Adapter => {}
             Contract::Role { .. } => return Err(self.loaded_for_another()),
         }
-        let Calling { tenant, envelope, header, lending, files } = calling;
+        let Calling { tenant, envelope, header, lending, files, limits } = calling;
         let lending = match &self.loaded.declared.state {
             Declaration::NotDeclared(why) => Lending { state: StateAccess::Refused(why.clone()), run: lending.run },
             Declaration::Declared => lending,
@@ -925,7 +995,7 @@ impl ComponentModule {
             Declaration::NotDeclared(why) => FilesLending::Refused(why.clone()),
             Declaration::Declared => files,
         };
-        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending, files }).await
+        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending, files, limits }).await
     }
 
     /// Calls the role's `handle` once with one slot request, on the module's
@@ -938,7 +1008,7 @@ impl ComponentModule {
         }
         let lending = Lending::refusing("a module that fills a role keeps no module state");
         let files = FilesLending::Refused("a module that fills a role is lent no files".to_owned());
-        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending, files }).await
+        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending, files, limits: RequestLimits::NotCounted }).await
     }
 
     fn loaded_for_another(&self) -> ComponentError {
@@ -1140,7 +1210,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
                 let mut call = |job: Job| {
-                    let Job { asked: Asked { tenant, envelope, header, lending, files }, answer } = job;
+                    let Job { asked: Asked { tenant, envelope, header, lending, files, limits }, answer } = job;
                     let id = next_id;
                     next_id += 1;
                     owed.borrow_mut().insert(id, answer);
@@ -1150,7 +1220,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let counted = Counted::default();
                     let ending = watch::channel(Ending::Open).0;
                     let live = live.clone();
-                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall { counted: counted.clone(), ending: ending.clone() });
+                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall::new(counted.clone(), ending.clone(), limits));
                     // Every call is told its id, lent a header or not. The user's base address goes with it, as a
                     // module built before calls were named reads it from here, and only from here, once it is told an id.
                     if let Some(header) = header {
@@ -1317,7 +1387,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
         http: WasiHttpCtx::new(),
-        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit },
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit, deadline: loaded.deadline, logs: loaded.logs.clone() },
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
@@ -1443,6 +1513,10 @@ struct Hooks {
     live: Live,
     module: Arc<str>,
     sent_limit: u64,
+    /// How long a call lasts: its requests ask for a place no later than that.
+    deadline: Duration,
+    /// Where a refusal to place a request is told to the module.
+    logs: Arc<Mutex<Logs>>,
 }
 
 /// Whose a request is, by the `lf-call` header a call's `ctx.fetch` names its id in.
@@ -1532,8 +1606,9 @@ impl WasiHttpHooks for Hooks {
             LengthHeaders::Length(declared) => Some(declared),
             LengthHeaders::Disagree => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(LENGTHS_DISAGREE.to_owned()))) }),
         };
+        let named = named_call(request.headers());
         // What is counted is the body's bytes. The address and the headers are not.
-        let Charged { counted, endings } = match whose_request(&self.live, named_call(request.headers())) {
+        let Charged { counted, endings } = match whose_request(&self.live, named) {
             Belongs::NoCall => {
                 let refused = no_live_call(&host, &self.module);
                 return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refused))) });
@@ -1554,8 +1629,12 @@ impl WasiHttpHooks for Hooks {
             Whose::Ended => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
             Whose::InFlight(past_deadline) => ends.past_deadline = Some(past_deadline),
         }
-        let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
-        Box::new(ending_with_its_calls(sent, ends))
+        let placing = match gating_of(&self.live, named, self.deadline) {
+            Gating::NotCounted => None,
+            Gating::Counted(placing) => Some(placing),
+            Gating::Refused(refused) => return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refused.to_owned()))) }),
+        };
+        Box::new(sent_when_placed(Sending { request, options, processed }, placing, ends, self.logs.clone()))
     }
 }
 
@@ -1584,14 +1663,51 @@ impl Ends {
     }
 }
 
+/// A request ready to go out.
+struct Sending {
+    request: http::Request<WasiBody>,
+    options: Option<RequestOptions>,
+    processed: Io,
+}
+
+/// `sending`, sent once its call's gate has given it a place (when the call is counted). The wait ends with the
+/// calls the request belongs to; a request the gate refuses is never sent and fails as a connection limit
+/// reached, its reason in the module's log. The place is released when the request fails or is dropped, and
+/// is told the answer's status when its head arrives.
+async fn sent_when_placed(sending: Sending, placing: Option<Placing>, mut ends: Ends, logs: Arc<Mutex<Logs>>) -> wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)> {
+    let place = match placing {
+        None => None,
+        Some(placing) => {
+            let placed = tokio::select! {
+                placed = placing.ask() => placed,
+                said = ends.ended() => return Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned()))),
+            };
+            match placed {
+                Ok(place) => Some(place),
+                Err(refused) => {
+                    logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused.text().to_owned());
+                    return Err(wasmtime_wasi_http::Error::ConnectionLimitReached);
+                }
+            }
+        }
+    };
+    let Sending { request, options, processed } = sending;
+    let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
+    ending_with_its_calls(sent, ends, place).await
+}
+
 /// `sent`, and the connection that carries its body and its answer, cut when the calls it belongs to end:
 /// the body stops, the connection is dropped and nothing is counted after.
-async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends) -> wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)> {
+async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Box<dyn Admitted>>) -> wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)> {
     let mut for_io = ends.clone();
     let (response, io) = tokio::select! {
         sent = sent => sent?,
         said = ends.ended() => return Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned()))),
     };
+    if let Some(place) = place {
+        let retry_after = response.headers().get(http::header::RETRY_AFTER).and_then(|value| value.to_str().ok());
+        place.answered(response.status().as_u16(), retry_after);
+    }
     let io = Pin::from(io);
     let io: Io = Box::new(async move {
         tokio::select! {
@@ -1605,7 +1721,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends) -> wasmtime_wasi
 #[cfg(test)]
 mod tests {
     use super::{
-        Belongs, Calls, Counted, Ending, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
+        Belongs, Calls, Counted, Ending, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
         with_host_part,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1626,7 +1742,7 @@ mod tests {
     fn live_ids(ids: &[u64]) -> Live {
         let live = Live::default();
         for id in ids {
-            live.lock().unwrap().insert(*id, LiveCall { counted: Counted::default(), ending: watch::channel(Ending::Open).0 });
+            live.lock().unwrap().insert(*id, LiveCall::new(Counted::default(), watch::channel(Ending::Open).0, RequestLimits::NotCounted));
         }
         live
     }
@@ -1831,7 +1947,7 @@ mod tests {
         let live = Live::default();
         let counted: Vec<Counted> = ids.iter().map(|_| Counted::default()).collect();
         for (id, counted) in ids.iter().zip(&counted) {
-            live.lock().unwrap().insert(*id, LiveCall { counted: counted.clone(), ending: watch::channel(Ending::Open).0 });
+            live.lock().unwrap().insert(*id, LiveCall::new(counted.clone(), watch::channel(Ending::Open).0, RequestLimits::NotCounted));
         }
         (live, counted)
     }
