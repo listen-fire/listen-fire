@@ -432,7 +432,7 @@ fn cut_short_text(module: &str, cut: &module_component::CutShort) -> String {
 /// other method keeps its failure.
 #[cfg(feature = "wasm")]
 fn failed_after_cut_short(module: &Module<'_>, call: &Call<'_>, answer: &[u8], cut: &module_component::CutShort, beside: &mut Beside) -> Result<Js, RpcError> {
-    let read = read_answer(call, answer, beside);
+    let read = read_component_answer(module, call, answer, beside);
     if !crate::remote::WRITE_METHODS.contains(&call.method) {
         return read;
     }
@@ -627,6 +627,25 @@ mod tests {
         let error = component_answer(&airtable, &call, Ok(past), &mut Beside::default()).unwrap_err();
         assert_eq!(error.name(), ANSWER_TOO_LARGE_NAME);
         assert_eq!(write_outcome(error), Some(crate::segment::WriteOutcome::MayHaveApplied));
+    }
+
+    /// A component's failure after a read cut short is measured as its success is: past maxAnswerBytes a
+    /// read fails by the limit's name, and a write may have been applied.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_failure_after_a_read_cut_short_is_measured_too() {
+        use module_component::{ComponentError, CutKind, CutShort};
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let failed = || ComponentError::FailedAfterReadCutShort {
+            answer: " ".repeat(crate::module_hosts::answer_limit() as usize + 1),
+            cut: CutShort { file: "a.csv".into(), reason: "the disk failed".into(), kind: CutKind::StoreFailed },
+        };
+        let call = |method| Call { base_url: "x", bearer: None, team_id: "local", method, cache_scope_id: "s", params: json!({}), auth: None, kit_label: None };
+        let read = component_answer(&airtable, &call("records.list"), Err(failed()), &mut Beside::default()).unwrap_err();
+        assert_eq!(read.name(), ANSWER_TOO_LARGE_NAME, "{read:?}");
+        let write = component_answer(&airtable, &call("createRecord"), Err(failed()), &mut Beside::default()).unwrap_err();
+        assert!(write.message().contains("the most one answer may be (lf.yaml's maxAnswerBytes)"), "{write:?}");
+        assert_eq!(write_outcome(write), Some(crate::segment::WriteOutcome::MayHaveApplied));
     }
 
     /// A served module's call past its limit is `Unanswered` once its request was sent, and `Unreachable`
