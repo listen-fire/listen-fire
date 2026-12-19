@@ -438,12 +438,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         crate::records_door::note_release(&*store, &iso(0))?;
     }
     // The files slot's module: files=@builtin/local (crate::core), or one reached over the wire.
-    // A store module keeps no table of stored files, so it stores them and holds no tenant total. A
-    // table that cannot be opened is an error: a store that cannot record a file does not store it.
-    let stored_files = match spec {
-        StoreSpec::Module { .. } => crate::documents::Rows::NoTable,
-        _ => crate::documents::Rows::Table(crate::stored_files::StoredFiles::open(spec).map_err(|why| format!("the table of stored files cannot be opened: {why}"))?),
-    };
+    let stored_files = stored_files_under(spec, &project.core.files)?;
     let documents = std::sync::Arc::new(Documents::with_files_module(&project.lf_dir, crate::remote_slots::files(&project, credentials)?).with_rows(stored_files));
     // The slots' modules the role starts now, with the externals: a
     // worker's every one, a door's the ones a door calls.
@@ -3405,6 +3400,23 @@ pub fn retired_event_line(external: &str) -> String {
     format!("{external} delivered an event, which only a listen in the settings form heard, retired in 0.13: it runs nothing — a module delivers arrivals on its listenable edges")
 }
 
+/// The table of stored files under `spec`. A store module keeps none, so its files are stored with no row and no
+/// tenant total; an installed files module is refused there, as its puts rely on the rows (a pending row is what
+/// the collector deletes a file by). A table that cannot be opened is an error: a store that cannot record a file
+/// does not store it.
+fn stored_files_under(spec: &StoreSpec, files: &crate::core::CoreModule) -> Result<crate::documents::Rows, String> {
+    match (spec, &files.fills) {
+        (StoreSpec::Module { name, .. }, crate::core::Fills::Installed(_)) => Err(format!(
+            "core.files is the installed module {files}, and core.store is the store module {name}, which keeps no table of stored files: nothing would record what {files} stores, hold a tenant to its total or delete a file whose put ended with no answer. Keep runs in SQLite or Postgres (core.store), or keep files with @builtin/local (core.files).",
+            files = files.name
+        )),
+        (StoreSpec::Module { .. }, crate::core::Fills::BuiltIn | crate::core::Fills::Process(_)) => Ok(crate::documents::Rows::NoTable),
+        (StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. }, _) => {
+            Ok(crate::documents::Rows::Table(crate::stored_files::StoredFiles::open(spec).map_err(|why| format!("the table of stored files cannot be opened: {why}"))?))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Every attempt of one fire names the same run; another fire, or the
@@ -3456,6 +3468,40 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_installed_files_module_under_a_store_module_is_refused_by_name_and_any_other_files_module_keeps_no_table() {
+        let mut lock = crate::installed::Lock::default();
+        let manifest = serde_json::json!({"name": "@lf/s3", "version": "1.0.0", "protocol": 2, "runs": "component", "role": "files"});
+        let entry = crate::installed::Locked {
+            version: "1.0.0".into(),
+            range: crate::module_source::Range::parse("1").unwrap(),
+            source: crate::module_source::Address::parse("ghcr.io/acme/m").unwrap(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            checksum: Some(format!("sha256:{}", "b".repeat(64))),
+            listed: false,
+            manifest,
+        };
+        lock.modules.insert("files=@lf/s3".into(), entry);
+        let [held] = lock.installed(std::path::Path::new("/p")).try_into().unwrap();
+        let installed = crate::core::CoreModule::installed(&held, crate::core::Slot::Files);
+        let process = crate::core::ProcessModule { dir: std::path::PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some("http://127.0.0.1:1".into()), auth_field: None };
+        let store = crate::backend::StoreSpec::Module { name: "@acme/store".into(), process: process.clone(), settings: Default::default() };
+
+        let refused = stored_files_under(&store, &installed).err().expect("refused");
+        assert_eq!(
+            refused,
+            "core.files is the installed module @lf/s3, and core.store is the store module @acme/store, which keeps no table of stored files: nothing would record what @lf/s3 stores, hold a tenant to its total or delete a file whose put ended with no answer. Keep runs in SQLite or Postgres (core.store), or keep files with @builtin/local (core.files)."
+        );
+        let local = crate::core::CoreModule { fills: crate::core::Fills::BuiltIn, ..installed.clone() };
+        assert!(matches!(stored_files_under(&store, &local), Ok(crate::documents::Rows::NoTable)));
+        let process_files = crate::core::CoreModule { fills: crate::core::Fills::Process(process), ..installed.clone() };
+        assert!(matches!(stored_files_under(&store, &process_files), Ok(crate::documents::Rows::NoTable)), "the process form is left as it was");
+        let dir = std::env::temp_dir().join(format!("lf-runs-rows-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(matches!(stored_files_under(&crate::backend::StoreSpec::Sqlite(dir.join("state.db")), &installed), Ok(crate::documents::Rows::Table(_))));
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     /// A project folder with its own empty secrets, never the home directory's.
     fn project_root(name: &str) -> std::path::PathBuf {
