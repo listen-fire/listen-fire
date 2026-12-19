@@ -712,6 +712,9 @@ fn a_put_of_empty_chunks_for_ever_ends_at_the_call_s_time_limit_and_leaves_nothi
 
 /// A vendor on 127.0.0.1 that answers 200 once a request's body is whole, and says how many requests
 /// started and how many bytes of each arrived after its headers (a chunked body counts its framing).
+/// What a vendor waits for before it answers a request.
+type Hold = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
 struct Vendor {
     url: String,
     started: Arc<AtomicU64>,
@@ -724,15 +727,20 @@ struct Vendor {
 
 impl Vendor {
     async fn start() -> Vendor {
-        Vendor::start_with(false).await
+        Vendor::start_with(false, None).await
+    }
+
+    /// A vendor that answers a request only once `hold` is done, so the call that made it stays live until then.
+    async fn start_holding(hold: Hold) -> Vendor {
+        Vendor::start_with(false, Some(hold)).await
     }
 
     /// A vendor that reads a request and never answers it.
     async fn start_silent() -> Vendor {
-        Vendor::start_with(true).await
+        Vendor::start_with(true, None).await
     }
 
-    async fn start_with(silent: bool) -> Vendor {
+    async fn start_with(silent: bool, hold: Option<Hold>) -> Vendor {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/up", listener.local_addr().unwrap());
@@ -743,7 +751,7 @@ impl Vendor {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else { return };
                 counting.fetch_add(1, Ordering::Relaxed);
-                let (kept, ending, said) = (kept.clone(), ending.clone(), said.clone());
+                let (kept, ending, said, hold) = (kept.clone(), ending.clone(), said.clone(), hold.clone());
                 tokio::spawn(async move {
                     let (mut seen, mut buffer) = (Vec::new(), [0u8; 4096]);
                     let (mut at, mut recorded, mut head_said) = (None, false, false);
@@ -781,6 +789,10 @@ impl Vendor {
                         if whole || n == 0 {
                             if !recorded {
                                 kept.lock().unwrap().push((seen.len() - head_end) as u64);
+                            }
+                            if let Some(hold) = &hold {
+                                // A bound, so a hold that never ends fails the test rather than hanging it.
+                                let _ = tokio::time::timeout(Duration::from_secs(20), hold()).await;
                             }
                             if whole && !silent {
                                 let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
@@ -914,17 +926,41 @@ fn a_small_body_is_counted_and_passes_and_a_call_lent_no_files_is_counted_too() 
 #[test]
 fn two_calls_at_once_on_one_instance_cannot_be_told_apart_so_a_body_counts_against_both_and_the_cut_is_both_s() {
     on_listen_fire_runtime(async {
-        let vendor = Vendor::start().await;
         let module = sending_to_loopback(10_000);
         let not_lent = || FilesLending::not_lent("records.list");
-        // Small bodies pass whichever call made them.
-        let small = json!({ "op": "send", "url": vendor.url, "bytes": 100, "waitMs": 200 }).to_string();
+        // Small bodies pass whichever call made them. Neither is answered until both have arrived, so both calls are live while either sends.
+        let both_arrived = Arc::new(tokio::sync::Barrier::new(2));
+        let vendor = Vendor::start_holding(Arc::new(move || {
+            let both_arrived = both_arrived.clone();
+            Box::pin(async move {
+                both_arrived.wait().await;
+            })
+        }))
+        .await;
+        let small = json!({ "op": "send", "url": vendor.url, "bytes": 100 }).to_string();
         let (a, b) = futures::join!(ask_with(&module, &small, not_lent()), ask_with(&module, &small, not_lent()));
         assert_eq!((a.unwrap(), b.unwrap()), ("ok:status 200".to_owned(), "ok:status 200".to_owned()));
         // Each 6,000 byte body is charged to both calls, so the second of the pair is cut. The host cannot
-        // tell which call made it, so both calls are told a body of theirs was cut short.
-        let big = json!({ "op": "send", "url": vendor.url, "bytes": 6_000, "waitMs": 200 }).to_string();
-        let (a, b) = futures::join!(ask_with(&module, &big, not_lent()), ask_with(&module, &big, not_lent()));
+        // tell which call made it, so both calls are told a body of theirs was cut short. The one body that
+        // is sent is answered only once a call has been cut, so the other call is live when it is.
+        let cut_told = Arc::new(tokio::sync::Semaphore::new(0));
+        let waiting = cut_told.clone();
+        let vendor = Vendor::start_holding(Arc::new(move || {
+            let waiting = waiting.clone();
+            Box::pin(async move {
+                waiting.acquire().await.expect("open").forget();
+            })
+        }))
+        .await;
+        let big = json!({ "op": "send", "url": vendor.url, "bytes": 6_000 }).to_string();
+        let asking = || async {
+            let answered = ask_with(&module, &big, not_lent()).await;
+            if answered.is_err() {
+                cut_told.add_permits(2);
+            }
+            answered
+        };
+        let (a, b) = futures::join!(asking(), asking());
         for answered in [a, b] {
             assert!(matches!(answered, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "{answered:?}");
         }
