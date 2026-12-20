@@ -170,6 +170,19 @@ test('MCP as its component: a tool the server refuses fails the run with the ser
   });
 });
 
+test('MCP as its component: a 429 with Retry-After on a write and a 503 on a read are retried by the host, and the run completes', { timeout: 5 * 60_000 }, async () => {
+  await withFake({ kind: 'issues', token: TOKEN }, async (fake) => {
+    const dir = await connected(fake, TOKEN);
+    await writeProgram(dir, 'issues', ISSUES);
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '1' }, { rpc: 'tools/call', tool: 'search_issues', status: 503 });
+    const ran = await run(dir, ['run', 'issues']);
+    assert.equal(ran.code, 0, ran.out);
+    assert.equal(fake.calls.filter((c) => c.tool === 'create_issue').length, 1, 'the write reached the server’s logic once');
+    assert.equal(fake.requests.filter((r) => r === 'tools/call:create_issue').length, 2, 'the 429 was answered, then the write was sent again');
+    assert.equal(fake.requests.filter((r) => r === 'tools/call:search_issues').length, 2);
+  });
+});
+
 test('MCP as its component: a JSON-RPC error reaches the run’s record', { timeout: 5 * 60_000 }, async () => {
   await withScripted(async (fake) => {
     const dir = await connected(fake, SCRIPTED_TOKEN);
