@@ -8,52 +8,14 @@
 // Everything the module needs is the connection's: the API key and base URL
 // (`credential.ts`), the door's `whsec_` secret. It reads no environment.
 
-import { defineModule, type ModuleContext } from 'module-kit/define';
+import { defineResendModule } from './resend_module';
 
-import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
-
-import { EmailAdapter, type EmailSources } from './adapter';
-import { fetchResendAttachment } from './attachments';
-import { RESEND_CREDENTIAL, resendAccessFrom } from './credential';
-import { checkResendInbound, type ResendInboundSources } from './inbound';
-import { EMAIL_MANIFEST } from './manifest';
-
-/** The adapter's sources over a module context. */
-export function resendSourcesFrom(ctx: ModuleContext): EmailSources {
-  return {
-    fetchAttachment: async (handle) => fetchResendAttachment(handle, await resendAccessFrom(ctx)),
-  };
-}
-
-/** The email adapter with Resend's door: each message Resend posts is an
- *  arrival on `Emails`. */
-export class ResendAdapter extends EmailAdapter {
-  constructor(
-    sources: EmailSources,
-    private readonly inbound: ResendInboundSources,
-  ) {
-    super(sources);
-  }
-
-  async checkInbound(input: InboundCheckInput): Promise<InboundCheck> {
-    return checkResendInbound(input, this.inbound);
-  }
-}
-
-export const resendModule = defineModule({
-  kind: 'adapter',
-  name: '@lf/resend',
-  manifest: EMAIL_MANIFEST,
-  credentials: [RESEND_CREDENTIAL],
-  // An arrival on a root edge names no key (adapter protocol 2.6).
-  protocolMinor: 6,
-  // Resend signs by Svix, not a scheme the host knows: the module checks it.
-  inbound: { providerKey: 'resend', scheme: 'module' },
-  create: (ctx) => new ResendAdapter(resendSourcesFrom(ctx), { access: () => resendAccessFrom(ctx) }),
-});
+/** `@lf/resend` on a Node host: the module of `resend_module.ts`. Served as a Node process it moves no file bytes (the kit says so by name); built as a component it does. */
+export const resendModule = defineResendModule();
 
 export default resendModule;
 
+export { ResendAdapter, defineResendModule } from './resend_module';
 export * from './adapter';
 export * from './address';
 export * from './api';

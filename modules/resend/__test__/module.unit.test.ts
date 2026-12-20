@@ -5,10 +5,12 @@
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { FileRef } from 'movement-engine/public/adapter';
 
-import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
+import { loadedModule, moduleManifest, noCredential, refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { EMAIL_MANIFEST, resendModule } from '../index';
 
+const lentNothing = { put: async (): Promise<FileRef> => ({ __brand: 'FileRef' }), read: async function* () {} };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 function credential(fields: CredentialFields): ModuleCredential {
@@ -25,17 +27,17 @@ function load(input: { credential: ModuleCredential; baseUrlOverride?: string })
     }
     return new Response('bytes', { status: 200, headers: { 'content-type': 'text/plain' } });
   };
-  const loaded = adapterInProcess(resendModule, {
+  const context = lentContext({
     tenant: 'team-1',
     credential: input.credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: lentNothing,
     kv: refusingKv('no kv'),
     ...(input.baseUrlOverride !== undefined ? { baseUrlOverride: input.baseUrlOverride } : {}),
     validateResults: true,
   });
-  return { adapter: loaded.adapter, manifest: loaded.manifest, calls };
+  return { adapter: resendModule.create(context), manifest: moduleManifest(loadedModule(resendModule, context)), calls };
 }
 
 const owned = (handle: string): { ref: FileRef } => ({
@@ -79,7 +81,8 @@ describe('@lf/resend', () => {
     const { adapter, calls } = load({ credential: credential({ apiKey: 're_1', baseUrl: 'https://resend.example' }), baseUrlOverride: 'http://fake' });
     await adapter.resolveFileRef?.(owned('resend:e1/a1'));
     expect(calls[0]).toEqual({ url: 'http://fake/emails/receiving/e1/attachments?limit=100', authorization: 'Bearer re_1' });
-    expect(calls[1]?.url).toBe('https://dl.example/f');
+    // The key goes to the API and never to the download link.
+    expect(calls[1]).toEqual({ url: 'https://dl.example/f', authorization: null });
   });
 
   it('mints at the credential’s base URL, else at Resend’s own API', async () => {

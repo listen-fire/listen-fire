@@ -2,7 +2,7 @@
 // and where Resend's API is. Read per call, from the connection's credential
 // and nothing else: a credential edited between calls is seen by the next one.
 
-import type { ModuleContext } from 'module-kit/define';
+import type { LentFiles, ModuleContext } from 'module-kit/define';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
 import { DEFAULT_API_BASE_URL } from './api';
@@ -32,7 +32,7 @@ function present(value: unknown): string | undefined {
 /** The connection's key and API, from the module context. No readable
  *  credential is no key. `ctx.config.baseUrlOverride` (the dev loop's fake)
  *  wins over the credential's `baseUrl`. */
-export async function resendAccessFrom(ctx: ModuleContext): Promise<ResendAccess> {
+export async function resendAccessFrom(ctx: ModuleContext<LentFiles>): Promise<ResendAccess> {
   let fields: Record<string, unknown>;
   try {
     fields = { ...(await ctx.credential.fields()) };

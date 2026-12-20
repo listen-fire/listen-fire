@@ -1,49 +1,65 @@
 // A stored attachment's bytes. Resend's handles are a pair of ids, because
 // the URL it hands out dies after an hour, shorter than the life of a stored
 // trigger event. The URL is minted when the bytes are wanted, with the
-// credential's key, and the download itself takes no auth. A handle that is
-// not such a pair was not issued by Resend, and is refused by name, never
-// fetched.
+// credential's key; the download itself takes no auth, and the key is never
+// sent to it: the link is fetched with no header at all.
 //
-// The bytes reach the host as a Node stream, which is why this module is
-// served by Node today.
+// Resend does not document which host the link is on, so the package declares
+// `lf.reachesAnyHost`. The link is fetched only when it is https with no user
+// info in it, or on the origin of the API base address in use (a user's own
+// base address, a fake on loopback). A redirect from the link is not followed.
+//
+// The answer is the link's response body and the length it states: the kit
+// stores them through the host's file door as they arrive, so nothing here
+// holds the file. A handle that is not such a pair was not issued by Resend,
+// and is refused by name, never fetched.
 
-import { Readable } from 'node:stream';
-
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import type { ResolveFileRefResult } from 'movement-engine/public/adapter';
-
+import type { ResolvedFileSource } from 'module-kit/define';
 import { describeError } from 'movement-engine/public/errors';
 import { FileOutsideTeamError } from 'movement-engine/public/files';
 
 import { mintAttachmentDownloadUrl, parseResendAttachmentHandle } from './api';
 import { resendApiKey, type ResendAccess } from './credential';
 
-/** `url`'s body as a Node `Readable`, the shape `resolveFileRef` returns.
- *  Throws on a non-2xx: a failed fetch is a failed redemption. */
-async function fetchToStream(access: ResendAccess, url: string): Promise<ResolveFileRefResult> {
-  let res: Response;
-  try {
-    res = await access.fetch(url);
-  } catch (err) {
-    throw new Error(`resend: fetch of the attachment at "${url}" failed — ${describeError(err)}`);
-  }
-  if (!res.ok || !res.body) {
-    throw new Error(`resend: fetch of the attachment at "${url}" failed (status ${res.status}).`);
-  }
-  const lengthHeader = res.headers.get('content-length');
-  const size = lengthHeader ? Number(lengthHeader) : undefined;
-  return {
-    stream: Readable.fromWeb(res.body as unknown as WebReadableStream),
-    contentType: res.headers.get('content-type') ?? undefined,
-    size: size != null && Number.isFinite(size) ? size : undefined,
-  };
+/** Whether the link may be fetched: https with no user info, or the API base address's own origin. */
+function fetchable(link: URL, baseUrl: string): boolean {
+  if (link.username !== '' || link.password !== '') return false;
+  if (URL.canParse(baseUrl) && link.origin === new URL(baseUrl).origin) return true;
+  return link.protocol === 'https:';
+}
+
+function wholeNumber(value: number): number | undefined {
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /** The bytes behind a stored attachment handle. */
-export async function fetchResendAttachment(handle: string, access: ResendAccess): Promise<ResolveFileRefResult> {
+export async function fetchResendAttachment(handle: string, access: ResendAccess): Promise<ResolvedFileSource> {
   const ref = parseResendAttachmentHandle(handle);
   if (ref === null) throw new FileOutsideTeamError('handle', 'resend');
+  const named = `Resend attachment ${ref.attachmentId} of email ${ref.emailId}`;
   const apiKey = resendApiKey(access, 'an attachment’s download address is minted with it');
-  return fetchToStream(access, await mintAttachmentDownloadUrl({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch }, ref));
+  const text = await mintAttachmentDownloadUrl({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch }, ref);
+  const link = URL.canParse(text) ? new URL(text) : undefined;
+  if (link === undefined) throw new Error(`resend: ${named} has a download link that is not a web address, so nothing was requested.`);
+  if (!fetchable(link, access.baseUrl)) {
+    throw new Error(
+      `resend: ${named} has a download link on ${link.protocol}//${link.host} that is not https (or has user info in it), so nothing was requested. This module fetches a download link only over https.`,
+    );
+  }
+  let response: Response;
+  try {
+    response = await access.fetch(link, { redirect: 'manual' });
+  } catch (err) {
+    throw new Error(`resend: the download of ${named} from ${link.host} failed — ${describeError(err)}`);
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`resend: the download of ${named} from ${link.host} answered ${response.status}, a redirect this module does not follow.`);
+  }
+  if (!response.ok || response.body === null) {
+    throw new Error(`resend: the download of ${named} from ${link.host} failed (status ${response.status}).`);
+  }
+  const length = response.headers.get('content-length');
+  const size = length === null ? undefined : wholeNumber(Number(length));
+  const contentType = response.headers.get('content-type') ?? undefined;
+  return { source: response.body, ...(size !== undefined ? { size } : {}), ...(contentType !== undefined ? { contentType } : {}) };
 }

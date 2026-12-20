@@ -6,7 +6,8 @@ import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { InboundCheckInput } from 'movement-engine/public/adapter';
 import { arrivalTriggerOf } from 'movement-engine/public/inbound';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { resendModule } from '../index';
 import { svixSignature } from '../svix';
@@ -23,16 +24,16 @@ function load(fields: CredentialFields = {}, message: Record<string, unknown> = 
     return new Response(JSON.stringify(message));
   };
   const credential: ModuleCredential = { name: 'resend', fields: async () => fields, update: async () => {} };
-  const loaded = adapterInProcess(resendModule, {
+  const adapter = resendModule.create(lentContext({
     tenant: 'team-1',
     credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} },
     kv: refusingKv('no kv'),
     validateResults: true,
-  });
-  return { adapter: loaded.adapter, calls };
+  }));
+  return { adapter, calls };
 }
 
 function request(input: { body: string; headers?: Record<string, string>; secret?: string; method?: string }): InboundCheckInput {
