@@ -202,7 +202,9 @@ describe('a credential update answered by a call', () => {
   it('is refused when it names a field the host keeps as its own, the state id among them', () => {
     expect(refusedUpdateFields({ lf_state_id: 'x', access_token: 'y' })).toEqual(['lf_state_id']);
     expect(refusedUpdateFields({ LF_STATE_ID: 'x' })).toEqual(['LF_STATE_ID']);
-    expect(refusedUpdateFields({ baseUrl: 'u', access_token: 'y' })).toEqual(['baseUrl']);
+    // The address field is the one the package names, in any letter case; a field named baseUrl is no other's.
+    expect(refusedUpdateFields({ BaseURL: 'u', access_token: 'y' }, 'baseUrl')).toEqual(['BaseURL']);
+    expect(refusedUpdateFields({ baseUrl: 'u' })).toEqual([]);
     expect(refusedUpdateFields({ access_token: 'y' })).toEqual([]);
   });
 });
