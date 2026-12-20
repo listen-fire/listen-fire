@@ -1489,23 +1489,62 @@ two fields of one credential:
   field, that every field but it is sent to the module, each claim with its
   fixed text or field, the audience (for `none`: that the statement names no
   receiver), the token address and its host on its own line, how the
-  statement is sent, the headers, and what is kept from the answer; for a
+  statement is sent, the headers, and each name kept from the answer; for a
   module served as its own process or reached at a URL, that listen-fire
   holds it to no list of hosts, so the printout is the only check on where
-  the statement goes. The key is asked first, and Google's key file typed
-  there gives the key and `client_email` and nothing else. They then store on
-  the entry `lf_token_declaration` (the SHA-256, in hex, of the declaration
-  as listen-fire holds it, after the install's `oauth_token_url`, written as
-  one canonical JSON text: the wire's names, every object's keys sorted, no
-  white space, each field's `secret` and `optional` written out and its
-  `label` left out), `lf_token_key_field` and `lf_token_kept_fields` (a JSON
-  list). `listen-fire connect <module>` prints the declaration and, for each
-  credential made as it whose pin is another, approves the new one without
-  asking for the key (asked, or by `--yes`).
-  `listen-fire connect <module> --print-pin` prints the declaration and the
-  three values to set for an entry from the environment
-  (`LF_SECRET__<ENTRY>__LF_TOKEN_DECLARATION`, `…__LF_TOKEN_KEY_FIELD`,
-  `…__LF_TOKEN_KEPT_FIELDS`), and asks and writes nothing.
+  the statement goes. Every text the printout takes from the module is
+  printed between quotes, with any character outside printable ASCII written
+  as an escape (`\u{e9}`), so no text can end its line or read as another.
+- Every string of a `jwtBearer` declaration, the names of its members
+  included, is refused when the manifest is read
+  (`CREDENTIAL_DECLARATION_REFUSED`, naming the member and the character's
+  code point) if it holds a control character (below U+0020, U+007F to
+  U+009F), a line or paragraph separator, a direction mark, embedding,
+  override or isolate, or a zero width or invisible character; and if a name
+  is longer than 128 characters or a text (a claim's or an address part's
+  fixed text, a label, a header's value) longer than 2048.
+- The key is asked first. It takes a PEM private key or a Google service
+  account's whole JSON key file, which gives the key and `client_email` and
+  nothing else. An answer whose first line opens a PEM block, or a secret's
+  whose first line opens a JSON object, is read until the block's
+  `-----END … -----` line or until the object parses, from a terminal or from
+  piped input alike, and the command says only how many lines it read; one
+  still open after 200 lines or 64 KiB, or whose input ends first, is refused
+  as `PASTED_VALUE_INCOMPLETE`. A private key typed at any other question is
+  refused as `PRIVATE_KEY_IN_FIELD` at once, before anything typed is printed
+  or the next question asked.
+- The pin. `credential add` and `update` store on the entry
+  `lf_token_declaration` (the SHA-256, in hex, of the declaration as
+  listen-fire holds it, after the install's `oauth_token_url`, written as one
+  canonical JSON text: the wire's names, every object's keys sorted, no white
+  space, each field's `secret` and `optional` written out and its `label`
+  left out, and beside the declaration's own name the module's written name,
+  publisher and name without a version, or for a module served from a command
+  or a URL the name it is installed under), `lf_token_key_field` and
+  `lf_token_kept_fields` (a JSON list). `listen-fire connect <module>` prints
+  each declaration and pins it for the credentials made as it, without asking
+  for the key.
+- Who approves a declaration:
+  - `--yes`, or input that is not a terminal, approves only an entry that
+    holds no pin yet, as a first install by a script does.
+  - An entry whose pin is another declaration's is changed only at a
+    terminal, where the question says the declaration is a change from what
+    was approved before and its default is no, or with
+    `--approve-declaration <digest>`, the new declaration's digest as
+    `--print-pin` prints it (`connect`, `credential add` and `credential
+    update` take it; `connect` takes it more than once). Otherwise the command
+    writes nothing and fails as `TOKEN_DECLARATION_NOT_APPROVED`, with the
+    new declaration's printout and the flag to pass. A digest that is not a
+    declaration's fails as `DECLARATION_DIGEST_DIFFERS` and writes nothing.
+  - For an entry that lives only in the environment, whoever sets the
+    environment approves the declaration, by setting the digest:
+    `listen-fire connect <module> --print-pin` prints the declaration and the
+    three values (`LF_SECRET__<ENTRY>__LF_TOKEN_DECLARATION`,
+    `…__LF_TOKEN_KEY_FIELD`, `…__LF_TOKEN_KEPT_FIELDS`), and asks and writes
+    nothing.
+  - Whatever can write the credential store can write the pin too: a module
+    served as its own process that can write `.lf/secrets.yaml`, or a secrets
+    role module that stores the entries.
 - Before every exchange listen-fire digests the declaration it holds now and
   compares it with the entry's `lf_token_declaration`, and a stored key
   field or kept fields list with the declaration's. A credential with no
@@ -1515,7 +1554,8 @@ two fields of one credential:
   LF_SECRET__{ENTRY}__LF_TOKEN_DECLARATION to what listen-fire connect
   {module} --print-pin prints`. A token already held is used until it ends,
   so a changed declaration is refused at the next exchange, up to one token
-  lifetime later.
+  lifetime later; until then the token made under the declaration approved
+  before is still sent to the module.
 - How listen-fire makes a `jwtBearer` credential's token. Before the first
   call that has no token, and again before a call whose token ends within 30
   seconds or that the module answers `unauthorized`, it:
@@ -1557,15 +1597,19 @@ two fields of one credential:
   field set as `LF_SECRET__<ENTRY>__<FIELD>` is refused by name.
 - A call to an adapter that would carry a value shaped like a private key (a
   PEM private key, or a Google key file) in any of its settings or
-  credential fields fails before it is sent, for every kind of credential:
+  credential fields fails before it is sent, and before any token is made
+  for it, for every kind of credential:
   `PRIVATE_KEY_IN_FIELD: the field {field} holds a private key; {module} is
   sent every field but {key}`. `listen-fire credential add` and `update`
   refuse such a value typed into any field but the key, and `listen-fire
   connect` one typed into an adapter's setting, with the same name. A role
   module's settings are not checked yet.
 - The key field's name stored on an entry (`lf_token_key_field`) withholds
-  that field from every call, as a setting, a credential field and the
-  bearer, the first manifest call included, before any declaration is read.
+  that field from every call to an adapter module, whether a WebAssembly
+  module, one served as its own process or one reached at a URL, as a
+  setting, a credential field and the bearer, the first manifest call
+  included, before any declaration is read. A role module's settings are not
+  covered yet.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 
