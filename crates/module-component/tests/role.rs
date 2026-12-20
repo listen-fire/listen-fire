@@ -477,7 +477,7 @@ fn a_caller_that_gave_up_leaves_no_waiting_call_behind_when_the_next_call_is_sen
         let _ = abandoned.await;
         let next = spawn_hang();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(module.calls_waiting(), 1, "the abandoned call still waits, holding its envelope");
+        assert_eq!(module.calls_waiting(), 1, "the abandoned call left the queue and only the call sent after it waits");
         holding.abort();
         next.abort();
     });
@@ -585,6 +585,30 @@ fn with_no_bound_every_call_runs_at_once() {
             assert_eq!(call.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(2)));
         }
         assert!(started.elapsed() < Duration::from_millis(3500), "ended after {:?}", started.elapsed());
+    });
+}
+
+/// A bound on calls waiting where nothing is bound on calls at once has no effect: every call has a place, so none waits
+/// and none is refused (`docs/contracts/run-limits.md`).
+#[test]
+fn a_bound_on_calls_waiting_does_nothing_where_calls_at_once_are_not_bound() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = std::rc::Rc::new(limiter(Loading { calls_at_once: None, calls_waiting: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(1)) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let hang = to("127.0.0.1", silent.port, "");
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                let (module, hang) = (module.clone(), hang.clone());
+                tokio::task::spawn_local(async move { ask(&module, "probe.hang", &hang).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(module.calls_waiting(), 0, "none waits");
+        for call in calls {
+            assert_eq!(call.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)), "each ran, and none was refused as busy");
+        }
+        assert_eq!(silent.accepted(), 4);
     });
 }
 
