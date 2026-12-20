@@ -50,3 +50,40 @@ describe('writing custom fields when the host ends the call', () => {
     expect(writeFailureUnder(error)?.code).not.toBe(WRITE_MAY_HAVE_APPLIED_CODE);
   });
 });
+
+/** The first field is written; the second is answered with `status`. */
+function operationsRefusingSecondWith(status: number): AffinityOperations {
+  let writes = 0;
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    if (init?.method === 'POST') {
+      if (++writes === 2) return new Response('field two is wrong', { status });
+      return json({ id: 91, field_id: 1, entity_id: 3, value: 'x', list_entry_id: null });
+    }
+    return json([]);
+  };
+  const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: 'https://affinity.test', fetch, retry: { sleep: async () => undefined } });
+  return new AffinityOperations(client);
+}
+
+describe('writing custom fields when a later field is refused', () => {
+  it('after one field was written, a refusal of the next may have been applied, with the vendor message kept', async () => {
+    const error: unknown = await writeCustomFieldValues(operationsRefusingSecondWith(400), checked, { entityId: 3 }).catch((e: unknown) => e);
+    expect(writeFailureUnder(error)?.code).toBe(WRITE_MAY_HAVE_APPLIED_CODE);
+    expect(error).toMatchObject({ message: expect.stringContaining('field two is wrong') });
+  });
+
+  it('after one field was written, a 429 that spends its retries may have been applied', async () => {
+    const error: unknown = await writeCustomFieldValues(operationsRefusingSecondWith(429), checked, { entityId: 3 }).catch((e: unknown) => e);
+    expect(writeFailureUnder(error)?.code).toBe(WRITE_MAY_HAVE_APPLIED_CODE);
+  });
+});
+
+describe('writing custom fields when the first field is refused', () => {
+  it('with nothing written, the failure is not a may-have-applied outcome', async () => {
+    const fetch: typeof globalThis.fetch = async (input, init) => (init?.method === 'POST' ? new Response('no', { status: 400 }) : json([]));
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: 'https://affinity.test', fetch, retry: { sleep: async () => undefined } });
+    const error: unknown = await writeCustomFieldValues(new AffinityOperations(client), checked, { entityId: 3 }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(writeFailureUnder(error)?.code).not.toBe(WRITE_MAY_HAVE_APPLIED_CODE);
+  });
+});

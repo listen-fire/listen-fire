@@ -480,11 +480,13 @@ export async function writeCustomFieldValues(
   // per-field channel back to the run, so the run fails naming the record and
   // every field that did not make it.
   if (failed.length > 0) {
-    throw new Error(
-      `AffinityAdapter: could not write ${failed.length === 1 ? 'field' : 'fields'} ` +
-        `${failed.join(', ')} on ${target}.`,
-      mayHaveApplied === undefined ? undefined : { cause: mayHaveApplied },
-    );
+    const message = `AffinityAdapter: could not write ${failed.length === 1 ? 'field' : 'fields'} ${failed.join(', ')} on ${target}.`;
+    // A field that landed beside one that did not leaves the record half
+    // written, whatever the refusal was: a blind rerun is not the engine's to make.
+    if (mayHaveApplied === undefined && written > 0) {
+      throw new WriteMayHaveAppliedError(`${message} ${written} other ${written === 1 ? 'field was' : 'fields were'} written first.`);
+    }
+    throw new Error(message, mayHaveApplied === undefined ? undefined : { cause: mayHaveApplied });
   }
 }
 
