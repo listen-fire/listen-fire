@@ -30,7 +30,7 @@ export interface GmailSettings {
   resyncPages: number;
   /** The most pages of the listen's own search a poll reads before it checks each id it did not find by itself. */
   narrowPages: number;
-  /** How long a new message the listen's search does not admit yet is checked again before it counts as excluded. */
+  /** How long a new message the listen's query does not admit yet waits for Gmail's search before it is decided. */
   pendingGraceSeconds: number;
   /** How far before the last seen time a resync's search starts, and how long after the resync the recent stretch is searched again. */
   resyncOverlapSeconds: number;
@@ -68,7 +68,7 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   },
   {
     name: 'pending_grace_seconds',
-    label: `How long a new message the listen's search does not admit yet is checked again before it counts as excluded, in seconds (${GMAIL_PENDING_GRACE_SECONDS_DEFAULT})`,
+    label: `How long a new message the listen's query does not admit yet waits for Gmail's search before it is decided, in seconds, ${GMAIL_INDEX_WAIT_LEAST_SECONDS} to ${GMAIL_INDEX_WAIT_MOST_SECONDS} (${GMAIL_PENDING_GRACE_SECONDS_DEFAULT})`,
     optional: true,
   },
   {
@@ -102,7 +102,7 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
     }),
     pendingGraceSeconds: wholeNumber(settings['pending_grace_seconds'], {
       name: 'pending_grace_seconds',
-      range: { least: 1 },
+      range: { least: GMAIL_INDEX_WAIT_LEAST_SECONDS, most: GMAIL_INDEX_WAIT_MOST_SECONDS },
       fallback: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
     }),
     resyncOverlapSeconds: wholeNumber(settings['resync_overlap_seconds'], {

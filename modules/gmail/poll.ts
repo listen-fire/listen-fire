@@ -21,7 +21,7 @@
 // `takenApplied`, and a label named as a person sees it (`"Deals"`) matches
 // the label id the message carries.
 
-import type { PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import type { ModuleLog, PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
 import { holds, takenComparisons, type TakenComparison } from 'module-kit/taken';
 import type { GmailClientSource } from './adapter';
 
@@ -32,6 +32,7 @@ import {
   type GmailHistoryAddition,
   type GmailHistoryType,
   type GmailLabelAddition,
+  type GmailMessage,
   type GmailMessageRef,
 } from './api_client';
 import { LabelNames, isSystemLabel } from './label_names';
@@ -260,12 +261,44 @@ function holdsAll(fields: Record<string, unknown>, rest: readonly TakenCompariso
   return rest.every((comparison) => holds(fields[comparison.field], comparison));
 }
 
+/** Where a poll says what it decided about a message no run will show. */
+const SILENT: ModuleLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+
+/** One poll's messages by id, each fetched at most once (null: deleted). */
+class Fetched {
+  private readonly held = new Map<string, Promise<GmailMessage | null>>();
+  constructor(private readonly client: GmailApiClient) {}
+
+  raw(id: string): Promise<GmailMessage | null> {
+    let message = this.held.get(id);
+    if (message === undefined) {
+      message = messageOrGone(this.client, id);
+      this.held.set(id, message);
+    }
+    return message;
+  }
+
+  async record(id: string): Promise<GmailMessageRecord | null> {
+    const message = await this.raw(id);
+    return message === null ? null : decodeGmailMessage(message);
+  }
+}
+
+/** What the end of the grace decides about a message the query did not admit yet. */
+type Decision = { deliver: true; why: 'admitted' | 'undecided' } | { deliver: false; why: 'excluded' | 'gone' };
+
 /** One mailbox's poll, over the client its host's credential reaches it with. */
 export class GmailPollSource {
+  private readonly settings: GmailSettings;
+  private readonly log: ModuleLog;
+
   constructor(
     private readonly client: GmailClientSource,
-    private readonly settings: GmailSettings = GMAIL_DEFAULT_SETTINGS,
-  ) {}
+    options: { settings?: GmailSettings; log?: ModuleLog } = {},
+  ) {
+    this.settings = options.settings ?? GMAIL_DEFAULT_SETTINGS;
+    this.log = options.log ?? SILENT;
+  }
 
   async poll(input: PollEdgeInput): Promise<PollEdgeAnswer> {
     const watch = watchOf(input.edge, input.filter);
@@ -289,6 +322,7 @@ export class GmailPollSource {
     }
 
     const messages = watch.edge === GMAIL_MESSAGES_COLLECTION;
+    const fetch = new Fetched(client);
     const taken = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
 
     // The stretch around a resync is searched again (`recheck`); a resync in
@@ -314,11 +348,21 @@ export class GmailPollSource {
       const fresh = new Set([...taken.refs, ...found].map((ref) => ref.id));
       const carried = (mark.pending ?? []).filter((entry) => !fresh.has(entry.id));
       const candidates = [...taken.refs, ...carried.map((entry) => ({ id: entry.id }))];
-      const { fetched, unadmitted } = await this.fetchMessages({ client, refs: candidates, found, plan, query: watch.query });
+      const { fetched, unadmitted } = await this.fetchMessages({ client, fetch, refs: candidates, found, plan, query: watch.query });
       const firstSeen = new Map(carried.map((entry) => [entry.id, entry.firstSeenAt]));
       for (const id of unadmitted) {
         const firstSeenAt = firstSeen.get(id) ?? new Date(now).toISOString();
-        if (now - Date.parse(firstSeenAt) < this.settings.pendingGraceSeconds * 1000) pending.push({ id, firstSeenAt });
+        const waited = Math.round((now - Date.parse(firstSeenAt)) / 1000);
+        if (waited < this.settings.pendingGraceSeconds) {
+          pending.push({ id, firstSeenAt });
+          continue;
+        }
+        // `unadmitted` is only ever non-empty under a query.
+        const decision = await this.decide({ client, fetch, plan, query: watch.query ?? '', id, waited });
+        if (decision.deliver) {
+          const message = await fetch.record(id);
+          if (message !== null) fetched.push(message);
+        }
       }
       if (taken.recheck !== undefined && recheck !== undefined) {
         // What the resync fetched inside the stretch is already seen; outside
@@ -338,7 +382,7 @@ export class GmailPollSource {
         .map((message) => messageArrival(message, watch))
         .filter((arrival) => holdsAll(arrival.landing.fields, watch.rest));
     } else {
-      arrivals = await this.labelArrivals({ client, names, labelled: taken.labelled, watch });
+      arrivals = await this.labelArrivals({ client, fetch, names, labelled: taken.labelled, watch });
     }
 
     // `lastSeenAt` is the moment this poll LOOKED, not the newest message's own
@@ -478,7 +522,7 @@ export class GmailPollSource {
    * not admit is excluded, not pending. A message deleted since it was
    * labelled is skipped.
    */
-  private async labelArrivals(input: { client: GmailApiClient; names: LabelNames; labelled: GmailLabelAddition[]; watch: Watch }): Promise<Arrival[]> {
+  private async labelArrivals(input: { client: GmailApiClient; fetch: Fetched; names: LabelNames; labelled: GmailLabelAddition[]; watch: Watch }): Promise<Arrival[]> {
     const { watch } = input;
     // What the addition alone says is judged before a message is fetched.
     const own = new Set([LABEL_FIELD, LABEL_TYPE_FIELD]);
@@ -489,15 +533,13 @@ export class GmailPollSource {
     }
     if (additions.length === 0) return [];
     const plan: WatchPlan = { reads: [], counts: () => true, labelTerms: [], includeSpamTrash: true };
-    const allowed = await this.narrow({ client: input.client, refs: additions.map(({ change }) => change), plan, query: watch.query });
-    const fetched = new Map<string, GmailMessageRecord | null>();
+    const allowed = await this.narrow({ client: input.client, fetch: input.fetch, refs: additions.map(({ change }) => change), plan, query: watch.query });
     const arrivals: Arrival[] = [];
     for (const addition of additions) {
       const { change } = addition;
       if (!allowed.has(change.id)) continue;
-      if (!fetched.has(change.id)) fetched.set(change.id, await messageOrGone(input.client, change.id));
-      const message = fetched.get(change.id);
-      if (message === undefined || message === null) continue;
+      const message = await input.fetch.record(change.id);
+      if (message === null) continue;
       const [named] = await input.names.named([message]);
       const arrival = labelingArrival(named ?? message, addition, watch);
       if (holdsAll(arrival.landing.fields, watch.rest)) arrivals.push(arrival);
@@ -516,6 +558,7 @@ export class GmailPollSource {
    */
   private async fetchMessages(input: {
     client: GmailApiClient;
+    fetch: Fetched;
     refs: GmailMessageRef[];
     /** Found by a search that carried the listen's query: admitted already. */
     found: GmailMessageRef[];
@@ -533,7 +576,7 @@ export class GmailPollSource {
         continue;
       }
       // A message deleted since it was listed is in no mailbox to deliver from.
-      const message = await messageOrGone(input.client, ref.id);
+      const message = await input.fetch.record(ref.id);
       if (message !== null) fetched.push(message);
     }
     return { fetched, unadmitted };
@@ -548,7 +591,7 @@ export class GmailPollSource {
    * out first, the id may simply lie further down a broad search, so each such
    * id is asked about by its own Message-ID instead of being counted excluded.
    */
-  private async narrow(input: { client: GmailApiClient; refs: GmailMessageRef[]; plan: WatchPlan; query: string | undefined }): Promise<Set<string>> {
+  private async narrow(input: { client: GmailApiClient; fetch: Fetched; refs: GmailMessageRef[]; plan: WatchPlan; query: string | undefined }): Promise<Set<string>> {
     const wanted = new Set(input.refs.map((ref) => ref.id));
     if (input.query === undefined) return wanted;
     const admitted = new Set<string>();
@@ -573,21 +616,61 @@ export class GmailPollSource {
     return admitted;
   }
 
-  /** Whether the listen's search admits one message, asked by the message's own Message-ID. */
-  private async searchAdmits(input: { client: GmailApiClient; plan: WatchPlan; query: string; id: string }): Promise<boolean> {
-    const message = await messageOrGone(input.client, input.id);
+  /**
+   * Whether the listen's search admits one message, asked about by the
+   * message's own Message-ID or, with none Gmail's search can take, by a
+   * window of its own time. An answer that cannot be read whole admits
+   * nothing: the id waits, and the end of its grace decides it.
+   */
+  private async searchAdmits(input: { client: GmailApiClient; fetch: Fetched; plan: WatchPlan; query: string; id: string }): Promise<boolean> {
+    const message = await input.fetch.raw(input.id);
     // A message deleted since history saw it is in no search.
     if (message === null) return false;
-    const bare = message.rfcMessageId?.trim().replace(/^<|>$/g, '');
-    if (bare === undefined || bare === '' || /[\s"(){}]/.test(bare)) {
-      throw new Error(
-        `@lf/gmail: message ${input.id} was not among the first ${this.settings.narrowPages} pages of the listen's search, which has more to read, and it has no Message-ID Gmail's search can be asked about, so the poll cannot tell whether the search excludes it. Raise the setting narrow_pages (now ${this.settings.narrowPages}) or narrow the listen's query. The poll's checkpoint did not move.`,
-      );
-    }
+    const own = ownTerms(message);
+    if (own === undefined) return false;
     // Two messages can share a Message-ID (a copy sent to oneself, a list's
     // copy): the answer is read whole and matched on the message's own id.
-    const found = await this.listIds({ client: input.client, search: searchOf(input.plan, [input.query, `rfc822msgid:${bare}`]) });
-    return found.ids.has(input.id);
+    const found = await this.listIds({ client: input.client, search: searchOf(input.plan, [input.query, ...own]) });
+    return found.complete && found.ids.has(input.id);
+  }
+
+  /**
+   * The end of a pending message's grace. The index is asked first whether it
+   * holds the message at all (its own terms, no query); only then does the
+   * query's answer mean anything, since a search the index has not reached
+   * yet admits nothing. A message the index does not show, or that cannot be
+   * asked about, is DELIVERED: a run for a message the query might exclude is
+   * visible, a message dropped is not. Each decision goes to the host's log.
+   */
+  private async decide(input: { client: GmailApiClient; fetch: Fetched; plan: WatchPlan; query: string; id: string; waited: number }): Promise<Decision> {
+    const { id, waited } = input;
+    const grace = `pending_grace_seconds ${this.settings.pendingGraceSeconds}`;
+    const message = await input.fetch.raw(id);
+    if (message === null) {
+      this.log.info(`[gmail] message ${id} was deleted before the listen's query could be decided for it; it is not delivered`);
+      return { deliver: false, why: 'gone' };
+    }
+    const own = ownTerms(message);
+    if (own === undefined) {
+      this.log.warn(`[gmail] message ${id} has neither a Message-ID nor a time Gmail's search can be asked about, so whether the listen's query admits it cannot be told after ${waited} seconds (${grace}); it is delivered, and a run may start for a message the query would exclude`);
+      return { deliver: true, why: 'undecided' };
+    }
+    const indexed = await this.listIds({ client: input.client, search: { query: own.join(' '), includeSpamTrash: true } });
+    if (!indexed.complete || !indexed.ids.has(id)) {
+      this.log.warn(`[gmail] message ${id}: Gmail's search still does not show it ${waited} seconds after it arrived (${grace}), so whether the listen's query admits it cannot be told; it is delivered, and a run may start for a message the query would exclude`);
+      return { deliver: true, why: 'undecided' };
+    }
+    const admitted = await this.listIds({ client: input.client, search: searchOf(input.plan, [input.query, ...own]) });
+    if (!admitted.complete) {
+      this.log.warn(`[gmail] message ${id}: the listen's search by the message's own terms has more than narrow_pages (${this.settings.narrowPages}) pages, so whether the query admits it cannot be told; it is delivered, and a run may start for a message the query would exclude`);
+      return { deliver: true, why: 'undecided' };
+    }
+    if (admitted.ids.has(id)) {
+      this.log.info(`[gmail] message ${id}: the listen's query admits it, ${waited} seconds after it arrived; it is delivered`);
+      return { deliver: true, why: 'admitted' };
+    }
+    this.log.info(`[gmail] message ${id}: Gmail's search shows it and the listen's query excludes it; it is not delivered`);
+    return { deliver: false, why: 'excluded' };
   }
 
   /**
@@ -840,10 +923,25 @@ function takeChanges(
   return { refs, found: [], labelled, ...(resume !== undefined ? { historyId: String(resume) } : {}), complete: false };
 }
 
+/**
+ * Search terms that find one message: its Message-ID, or else the three
+ * seconds around the moment Gmail received it (`after:` and `before:` take
+ * whole seconds; a second either side holds it whether each end counts in or
+ * out). Undefined when it has neither.
+ */
+function ownTerms(message: GmailMessage): string[] | undefined {
+  const bare = decodeGmailMessage(message).rfcMessageId?.trim().replace(/^<|>$/g, '');
+  if (bare !== undefined && bare !== '' && !/[\s"(){}]/.test(bare)) return [`rfc822msgid:${bare}`];
+  const received = Number(message.internalDate ?? '');
+  if (!Number.isFinite(received) || received <= 0) return undefined;
+  const second = Math.floor(received / 1000);
+  return [`after:${second - 1}`, `before:${second + 2}`];
+}
+
 /** A message by id, or null when it has been deleted since history saw it. */
-async function messageOrGone(client: GmailApiClient, id: string): Promise<GmailMessageRecord | null> {
+async function messageOrGone(client: GmailApiClient, id: string): Promise<GmailMessage | null> {
   try {
-    return decodeGmailMessage(await client.getMessage(id));
+    return await client.getMessage(id);
   } catch (error) {
     if (error instanceof GmailApiError && error.status === 404) return null;
     throw error;

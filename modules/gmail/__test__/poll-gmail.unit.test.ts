@@ -416,7 +416,7 @@ describe('an expired change marker', () => {
   it('fails by name past resync_pages, saying how far it got and the setting that raises it', async () => {
     const pages = resyncPages([100, 100, 40]);
     const { client } = fakeClient({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 5 });
-    const twoPages = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_pages: '2' }));
+    const twoPages = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ resync_pages: '2' }) });
     await expect(twoPages.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(
       /reading the messages since 2026-09-20T23:45:00.000Z after Gmail dropped its change marker stopped after 2 pages \(200 messages\) with more still to read. Raise the setting resync_pages \(now 2\)/,
     );
@@ -465,7 +465,7 @@ describe('an expired change marker', () => {
         answer: offsetSearch(list, (asked, l) => (asked % 2 === 0 ? l.splice(0, 1) : undefined)),
         mostLists: 20,
       });
-      const six = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_pages: '6' }));
+      const six = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ resync_pages: '6' }) });
       await expect(six.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(
         /reading the messages since .* after Gmail dropped its change marker read 6 pages in 3 passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before.*Raise the setting resync_pages \(now 6\) to read more passes\. The poll's checkpoint did not move/,
       );
@@ -532,7 +532,7 @@ describe('an expired change marker', () => {
 
     it('takes the overlap from the setting resync_overlap_seconds, and refuses one under 300 or over a day', async () => {
       const { client, calls } = fakeClient({ messages: [], historyExpired: true });
-      const hour = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_overlap_seconds: '3600' }));
+      const hour = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ resync_overlap_seconds: '3600' }) });
       const answer = await hour.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
       expect(calls.list[0]?.query).toBe(`label:INBOX after:${Date.parse(MARK.lastSeenAt) / 1000 - 3600}`);
       expect(answer.cursor).toMatchObject({ recheck: { after: T0 / 1000 - 3600, before: T0 / 1000 + 3600 } });
@@ -593,13 +593,16 @@ describe('an arrival the search has not caught up on', () => {
     expect(answer.cursor).toMatchObject({ pending: [{ id: 'pitch', firstSeenAt }] });
   });
 
-  it('is given up once the grace window has passed — the query excludes it', async () => {
+  it('is decided once the grace window has passed: a message deleted meanwhile is not delivered, and the host\'s log says so', async () => {
     clock = T0 + 15 * 60 * 1000;
-    const { source, calls } = pollWith({ messages: [], search: [] });
+    const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const { client, calls } = fakeClient({ messages: [], search: [] });
+    const source = new GmailPollSource(async () => asClient(client), { log });
     const answer = await source.poll({ edge: 'Messages', filter: QUERY, cursor: { ...MARK, pending: [{ id: 'internal', firstSeenAt: new Date(T0).toISOString() }] } });
     expect(calls.list).toHaveLength(1);
     expect(answer.arrivals).toEqual([]);
     expect(answer.cursor).not.toHaveProperty('pending');
+    expect(log.info).toHaveBeenCalledWith("[gmail] message internal was deleted before the listen's query could be decided for it; it is not delivered");
   });
 
   it('reads further search pages for an id the first page did not hold', async () => {
@@ -625,7 +628,7 @@ describe('an arrival the search has not caught up on', () => {
     const arrival = { INBOX: [{ added: [added('old', '4001')], historyId: '5000' }] };
     const sourceFor = (setup: Parameters<typeof fakeClient>[0], settings = twoPages) => {
       const { client, calls } = fakeClient(setup);
-      return { source: new GmailPollSource(async () => asClient(client), settings), calls };
+      return { source: new GmailPollSource(async () => asClient(client), { settings }), calls };
     };
 
     it('asks the search about the id by its own Message-ID, and delivers it when the search admits it', async () => {
@@ -654,29 +657,90 @@ describe('an arrival the search has not caught up on', () => {
       expect(calls.list[2]).toMatchObject({ query: 'label:INBOX -from:project-a.vc rfc822msgid:old@x', maxResults: 100 });
     });
 
-    it('keeps the id pending when the search by Message-ID excludes it, and gives it up after the grace', async () => {
-      const setup = { messages: [withMessageId('old', 'old@x')], history: arrival, searchPages: busy, mostLists: 4 };
-      const first = await sourceFor(setup).source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK });
+    /** The listen's search is `busy`; a search by one message's own terms answers `index` without the query, `query` with it. */
+    const asked = (own: { index: string[]; query: string[] }) => (input: { query?: string; pageToken?: string }) => {
+      const query = input.query ?? '';
+      if (/rfc822msgid:|before:/.test(query)) return { messages: (query.includes('-from:') ? own.query : own.index).map((id) => ({ id })) };
+      const page = input.pageToken === undefined ? 0 : Number(input.pageToken.split(':')[1]);
+      return { messages: busy[page] ?? [], ...(page + 1 < busy.length ? { nextPageToken: `search:${page + 1}` } : {}) };
+    };
+    const logged = () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() });
+    const decidingSource = (setup: Parameters<typeof fakeClient>[0], log = logged()) => {
+      const { client, calls } = fakeClient(setup);
+      return { source: new GmailPollSource(async () => asClient(client), { settings: twoPages, log }), calls, log };
+    };
+    const graceOver = () => {
+      clock = T0 + 15 * 60 * 1000;
+    };
+    const waiting = { ...MARK, pending: [{ id: 'old', firstSeenAt: new Date(T0).toISOString() }] };
+
+    it('keeps the id pending when the search by Message-ID excludes it, and at the end of the grace drops it only once Gmail\'s search shows the message, saying so', async () => {
+      const setup = { messages: [withMessageId('old', 'old@x')], history: arrival, answer: asked({ index: ['old'], query: [] }), mostLists: 6 };
+      const first = await decidingSource(setup).source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK });
       expect(first.arrivals).toEqual([]);
       expect(first.cursor).toMatchObject({ pending: [{ id: 'old' }] });
 
-      clock = T0 + 15 * 60 * 1000;
-      const later = await sourceFor({ ...setup, history: {} }).source.poll({ edge: 'Messages', filter: QUERY, cursor: { ...MARK, pending: [{ id: 'old', firstSeenAt: new Date(T0).toISOString() }] } });
-      expect(later.cursor).not.toHaveProperty('pending');
+      graceOver();
+      const later = decidingSource({ ...setup, history: {} });
+      const answer = await later.source.poll({ edge: 'Messages', filter: QUERY, cursor: waiting });
+      expect(answer.arrivals).toEqual([]);
+      expect(answer.cursor).not.toHaveProperty('pending');
+      // The index is asked first, without the query; then the query decides.
+      expect(later.calls.list.slice(-2).map((call) => call.query)).toEqual(['rfc822msgid:old@x', 'label:INBOX -from:project-a.vc rfc822msgid:old@x']);
+      expect(later.log.info).toHaveBeenCalledWith("[gmail] message old: Gmail's search shows it and the listen's query excludes it; it is not delivered");
     });
 
-    it('fails by name, and returns no checkpoint, for an id with no Message-ID to ask about', async () => {
-      const { source } = sourceFor({ messages: [withMessageId('old', null)], history: arrival, searchPages: busy, mostLists: 4 });
-      await expect(source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK })).rejects.toThrow(
-        /message old was not among the first 2 pages of the listen's search.*Raise the setting narrow_pages \(now 2\)/,
+    it('delivers, with a warning, a message Gmail\'s search still does not show at the end of the grace (G6)', async () => {
+      graceOver();
+      const { source, log } = decidingSource({ messages: [withMessageId('old', 'old@x')], answer: asked({ index: [], query: [] }), mostLists: 6 });
+      const answer = await source.poll({ edge: 'Messages', filter: QUERY, cursor: waiting });
+      expect(ids(answer)).toEqual(['old']);
+      expect(answer.cursor).not.toHaveProperty('pending');
+      expect(log.warn).toHaveBeenCalledWith(
+        "[gmail] message old: Gmail's search still does not show it 900 seconds after it arrived (pending_grace_seconds 900), so whether the listen's query admits it cannot be told; it is delivered, and a run may start for a message the query would exclude",
       );
+    });
+
+    it('asks about a message with no Message-ID by its own time, and never fails the poll for it (G5)', async () => {
+      const received = Date.UTC(2026, 8, 22, 9, 0) / 1000;
+      const setup = { messages: [withMessageId('old', null)], history: arrival, answer: asked({ index: ['old'], query: [] }), mostLists: 6 };
+      const first = decidingSource(setup);
+      const answer = await first.source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK });
+      expect(answer.arrivals).toEqual([]);
+      expect(answer.cursor).toMatchObject({ historyId: '5000', pending: [{ id: 'old' }] });
+      expect(first.calls.list[2]?.query).toBe(`label:INBOX -from:project-a.vc after:${received - 1} before:${received + 2}`);
+
+      // Admitted by its own time: delivered.
+      const admitted = decidingSource({ ...setup, answer: asked({ index: ['old'], query: ['old'] }) });
+      expect(ids(await admitted.source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK }))).toEqual(['old']);
+
+      // At the end of the grace the same window decides it.
+      graceOver();
+      const later = decidingSource({ ...setup, history: {} });
+      const decided = await later.source.poll({ edge: 'Messages', filter: QUERY, cursor: waiting });
+      expect(decided.arrivals).toEqual([]);
+      expect(decided.cursor).not.toHaveProperty('pending');
+      expect(later.log.info).toHaveBeenCalledWith("[gmail] message old: Gmail's search shows it and the listen's query excludes it; it is not delivered");
+    });
+
+    it('delivers, with a warning, a message with neither a Message-ID nor a time to ask by, once its grace is over (G5)', async () => {
+      const bare = { ...withMessageId('old', null), internalDate: null };
+      const first = await decidingSource({ messages: [bare], history: arrival, answer: asked({ index: [], query: [] }), mostLists: 6 }).source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK });
+      expect(first.cursor).toMatchObject({ pending: [{ id: 'old' }] });
+
+      graceOver();
+      const { source, log } = decidingSource({ messages: [bare], answer: asked({ index: [], query: [] }), mostLists: 6 });
+      expect(ids(await source.poll({ edge: 'Messages', filter: QUERY, cursor: waiting }))).toEqual(['old']);
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('[gmail] message old has neither a Message-ID nor a time Gmail\'s search can be asked about'));
     });
   });
 
-  it('gives an id up after pending_grace_seconds, not after a fixed quarter of an hour', async () => {
-    clock = T0 + 61 * 1000;
+  it('decides an id after pending_grace_seconds, not after a fixed quarter of an hour, and takes no grace under 300 seconds or over a day (G6)', async () => {
+    expect(() => gmailSettingsFrom({ pending_grace_seconds: '60' })).toThrow('Gmail setting pending_grace_seconds: a whole number from 300 to 86400 (default 900), got "60"');
+    expect(() => gmailSettingsFrom({ pending_grace_seconds: '86401' })).toThrow('from 300 to 86400');
+    clock = T0 + 301 * 1000;
     const { client } = fakeClient({ messages: [], search: [] });
-    const source = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ pending_grace_seconds: '60' }));
+    const source = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ pending_grace_seconds: '300' }) });
     const answer = await source.poll({ edge: 'Messages', filter: QUERY, cursor: { ...MARK, pending: [{ id: 'internal', firstSeenAt: new Date(T0).toISOString() }] } });
     expect(answer.cursor).not.toHaveProperty('pending');
   });
