@@ -82,14 +82,20 @@ function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefin
   return failure.status === 429 || (failure.status === 503 && failure.retryAfterMs !== undefined);
 }
 
-/** What a failed exchange with the server says, the server's own words kept. */
+/** The sign-in's value, and the token inside a bearer: what a server that echoes the request's headers in a refusal would hand back. */
+function secretsOf(address: ServerAddress): string[] {
+  const value = address.header.value;
+  return [value, value.replace(/^bearer\s+/i, '')].filter((secret) => secret.length >= 3);
+}
+
+/** What a failed exchange with the server says, the server's own words kept, and the sign-in left out of them. */
 function failure(address: ServerAddress, error: unknown): Error {
   if (error instanceof McpHttpError && (error.status === 401 || error.status === 403)) {
     return new Error(`MCP server ${address.origin} refused the credential (HTTP ${error.status}).`);
   }
   // The kit words a write's failure for a write; here it is any request, so what is said is what failed under it.
   const said = error instanceof WriteNotAppliedError || error instanceof WriteMayHaveAppliedError ? (error.cause ?? error) : error;
-  const message = said instanceof Error ? said.message : String(said);
+  const message = secretsOf(address).reduce((text, secret) => text.split(secret).join('…'), said instanceof Error ? said.message : String(said));
   return new Error(`MCP server ${address.origin}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
 }
 

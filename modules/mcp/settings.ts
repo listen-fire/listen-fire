@@ -16,7 +16,7 @@ const MEBIBYTE = 1024 * 1024;
 const RANGES = {
   request_timeout_ms: { least: 1000, most: 3_600_000, fallback: MCP_REQUEST_TIMEOUT_MS, what: 'How long, in milliseconds, one request to the server may take' },
   answer_bytes: { least: 1024, most: 256 * MEBIBYTE, fallback: MCP_MAX_ANSWER_BYTES, what: 'The most bytes of a JSON body, or of a whole event stream, a server may answer with' },
-  event_bytes: { least: 1024, most: 256 * MEBIBYTE, fallback: MCP_MAX_EVENT_BYTES, what: 'The most bytes of one event of a server\'s event stream' },
+  event_bytes: { least: 1024, most: 256 * MEBIBYTE, fallback: MCP_MAX_EVENT_BYTES, what: 'The most bytes of one event of a server\'s event stream (above answer_bytes it changes nothing)' },
   redirects: { least: 0, most: 20, fallback: MCP_MAX_REDIRECTS, what: 'How many redirects of a request are followed' },
   tool_pages: { least: 1, most: 10_000, fallback: MAX_TOOL_PAGES, what: 'The most pages of tools one listing reads' },
   tools_listed: { least: 1, most: 1_000_000, fallback: MAX_TOOLS, what: 'The most tools one server may list' },

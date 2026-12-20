@@ -5,6 +5,8 @@
 //   rpc_error     answers a JSON-RPC error: "bad arguments from rpc_error"
 //   asks_client   answers an event stream that opens with a request from the server (sampling/createMessage)
 //   holds_open    answers an event stream with the result, then leaves the stream open until the server closes
+//   names_urls    answers a result that names addresses (a resource link, an image, text), none of which the client may fetch
+//   bad_event     answers an event stream of one event that is not JSON, then ends it
 
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 
@@ -17,7 +19,7 @@ export interface ScriptedMcpServer {
   close(): Promise<void>;
 }
 
-const TOOLS = ['rpc_error', 'asks_client', 'holds_open'].map((name) => ({
+const TOOLS = ['rpc_error', 'asks_client', 'holds_open', 'names_urls', 'bad_event'].map((name) => ({
   name,
   description: `Scripted: ${name}.`,
   inputSchema: { type: 'object', properties: { note: { type: 'string' } } },
@@ -54,6 +56,21 @@ function answerCall(res: ServerResponse, id: unknown, tool: string): void {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(event({ jsonrpc: '2.0', id: 'ask-1', method: 'sampling/createMessage', params: { messages: [], maxTokens: 1 } }));
       return void res.end(event(result));
+    case 'names_urls':
+      return json(res, {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [
+            { type: 'resource_link', uri: 'http://127.0.0.1:9/linked', name: 'linked' },
+            { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+            { type: 'text', text: 'see http://127.0.0.1:9/in-text' },
+          ],
+        },
+      });
+    case 'bad_event':
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return void res.end('event: message\ndata: {"jsonrpc":"2.0","id":\n\n');
     case 'holds_open':
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       return void res.write(event(result));

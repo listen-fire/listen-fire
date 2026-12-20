@@ -6,8 +6,9 @@
 // the standing GET stream, resuming a stream, OAuth (the host signs the request
 // in) and the stdio transport.
 //
-// A server is not trusted to behave. Everything it sends is checked where it
-// comes in, and each request is bounded in bytes and in time.
+// A server a person connected is trusted, but it may be broken, slow or cut
+// off. What it sends is checked where it comes in for shape, and each request
+// is bounded in bytes and in time.
 //
 // The same code runs in a WebAssembly component, whose fetch answers a body as
 // an async iterable with no reader, whose TextDecoder decodes a whole input at
@@ -333,7 +334,7 @@ export class McpHttpClient {
       timer = setTimeout(() => {
         controller?.abort();
         void answered?.body?.cancel().catch(() => undefined);
-        // No answer at all by now: in a component that is also what a stream left open after its result looks like, since the host's fetch answers only once the body is whole.
+        // No answer at all by now: in a component that is also what a stream left open after its result looks like, since the host's fetch answers only once the body is whole (or its first megabyte).
         const hint = answered === undefined ? '; a server that answers with an event stream must end the stream after the result' : '';
         reject(new McpHttpError(`the server did not answer ${method} within ${this.timeoutMs} ms${hint} (raise the setting request_timeout_ms)`));
       }, this.timeoutMs);
@@ -429,6 +430,7 @@ export class McpHttpClient {
   private async answerFromStream(response: Response, request: { id: number; method: string }): Promise<unknown> {
     const parser = new EventParser(this.maxEventBytes);
     let read = 0;
+    let unreadable = 0;
     for await (const chunk of chunksOf(response.body, `the server’s event stream broke off before it answered ${request.method}`)) {
       read += chunk.length;
       if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
@@ -440,13 +442,16 @@ export class McpHttpClient {
         try {
           message = JSON.parse(event.data);
         } catch {
+          // Also what a JSON nested too deeply for the parser looks like: said at the end, so the missing answer is not a mystery.
+          unreadable++;
           continue;
         }
         const found = answerIn(message, request);
         if (found !== undefined) return found.result;
       }
     }
-    throw new McpHttpError(`the server ended its event stream without answering ${request.method}`);
+    const skipped = unreadable === 0 ? '' : ` (${unreadable} ${unreadable === 1 ? 'event' : 'events'} could not be read as JSON)`;
+    throw new McpHttpError(`the server ended its event stream without answering ${request.method}${skipped}`);
   }
 }
 

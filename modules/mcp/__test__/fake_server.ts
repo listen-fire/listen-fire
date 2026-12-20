@@ -46,6 +46,8 @@ export interface Fault {
   drop?: true;
   /** ...or start a 200 JSON answer that promises more bytes than it sends, then cut the connection. */
   cut?: true;
+  /** The text a `status` fault answers with (default `fault <status>`). */
+  answer?: string;
   /** ...or answer 200 with this as the JSON body, whatever it is. */
   body?: string;
   /** ...or take the request and never answer it. */
@@ -246,7 +248,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
           return void setTimeout(() => req.socket.destroy(), 20);
         }
         res.writeHead(fault.status ?? 500, { 'content-type': 'text/plain', ...(fault.retryAfter === undefined ? {} : { 'retry-after': fault.retryAfter }) });
-        return void res.end(`fault ${fault.status ?? 500}`);
+        return void res.end(fault.answer ?? `fault ${fault.status ?? 500}`);
       }
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: options.stream !== true });
       const server = mcpServer(fake, options.kind);

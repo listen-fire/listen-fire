@@ -54,7 +54,8 @@ export class McpAdapter extends BaseAdapter {
   /** A record carries its fields inline, named as the tool names them. */
   async getFieldValue(input: GetFieldValueInput): Promise<unknown> {
     const data = positionData(input.position) as Record<string, unknown> | null | undefined;
-    return data?.[input.fieldId] ?? null;
+    // An own property only: a tool may have an argument called `constructor`.
+    return data !== null && data !== undefined && Object.hasOwn(data, input.fieldId) ? (data[input.fieldId] ?? null) : null;
   }
 
   /** A read-only tool, read from the connection's root: one call with the
