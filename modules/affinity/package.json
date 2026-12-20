@@ -19,6 +19,7 @@
   "lf": {
     "name": "@lf/affinity",
     "component": "dist/affinity.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "api.affinity.co"
     ],
