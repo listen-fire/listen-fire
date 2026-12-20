@@ -284,6 +284,8 @@ export function makeAdapter(input?: {
   };
 
   const fakeClient = {
+    // The fake records calls, not requests: a write's failure is its own.
+    asOneWrite: <T>(run: () => Promise<T>): Promise<T> => run(),
     getWhoami: async () => ({ tenant: { id: 1, name: 'Acme', subdomain: 'acme' }, user: { id: 1, firstName: 'A', lastName: 'B', email: 'a@b.co' }, grant: { type: 't', scope: 's', createdAt: '' } }),
     getFields: async ({ type, limitToListId }: { type?: string; limitToListId?: number }) => {
       // No type is the workspace's whole catalog, as Affinity answers it.

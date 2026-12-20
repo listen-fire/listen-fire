@@ -1402,6 +1402,10 @@ export class AffinityAdapter extends BaseAdapter {
   }
 
   async createRecord(rawInput: WriteInput): Promise<WriteResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.createRecordSteps(rawInput));
+  }
+
+  private async createRecordSteps(rawInput: WriteInput): Promise<WriteResult> {
     const input = await this.translateWrite(rawInput);
     // `recordType` is the NATURAL type name — recover its structured id from the
     // cache; an unknown type is a hard error.
@@ -1480,6 +1484,10 @@ export class AffinityAdapter extends BaseAdapter {
   }
 
   async updateRecord(rawInput: UpdateInput): Promise<UpdateResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.updateRecordSteps(rawInput));
+  }
+
+  private async updateRecordSteps(rawInput: UpdateInput): Promise<UpdateResult> {
     const input = await this.translateWrite(rawInput);
     const decoded = await this.requireStructuredId(rawInput.recordType, 'updateRecord');
     const operations = await this.getOperations();
@@ -1517,6 +1525,10 @@ export class AffinityAdapter extends BaseAdapter {
   }
 
   async deleteRecord(input: DeleteInput): Promise<DeleteResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.deleteRecordSteps(input));
+  }
+
+  private async deleteRecordSteps(input: DeleteInput): Promise<DeleteResult> {
     const decoded = await this.structuredIdFor(input.recordType);
     if (!decoded) {
       throw new Error(`AffinityAdapter.deleteRecord: unrecognised recordType "${input.recordType}".`);
@@ -1586,6 +1598,10 @@ export class AffinityAdapter extends BaseAdapter {
    * `created: false` and sends nothing.
    */
   async linkRecords(input: LinkRecordsInput): Promise<LinkRecordsResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.linkRecordsSteps(input));
+  }
+
+  private async linkRecordsSteps(input: LinkRecordsInput): Promise<LinkRecordsResult> {
     const resolved = await this.resolveLink(input, 'linkRecords');
     if (resolved.kind === 'employer') {
       const { operations, personId, orgId } = resolved;
@@ -1609,6 +1625,10 @@ export class AffinityAdapter extends BaseAdapter {
    * `unlink` promises.
    */
   async unlinkRecords(input: UnlinkRecordsInput): Promise<UnlinkRecordsResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.unlinkRecordsSteps(input));
+  }
+
+  private async unlinkRecordsSteps(input: UnlinkRecordsInput): Promise<UnlinkRecordsResult> {
     const resolved = await this.resolveLink(input, 'unlinkRecords');
     if (resolved.kind === 'employer') {
       const { operations, personId, orgId } = resolved;

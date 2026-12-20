@@ -9,6 +9,7 @@ import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type Retr
 
 import { logger } from 'movement-engine/public/log';
 import { CallMemo } from './call_memo';
+import { WriteLedger } from './landed_writes';
 import packageJson from './package.json';
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
@@ -512,6 +513,9 @@ class AffinityAPIClient {
   /** What this client has read; a client lives for one call (call_memo.ts). */
   private readonly memo = new CallMemo();
 
+  /** The write in progress, while one runs (`asOneWrite`). */
+  private ledger: WriteLedger | undefined;
+
   // Transient failures (429, 5xx, network) are sent again here, by the module
   // kit's rule: a read always, a write only when Affinity refused it with a 429
   // or it never reached Affinity. A write that may have reached Affinity fails
@@ -686,6 +690,25 @@ class AffinityAPIClient {
     this.failedSchemaReads.clear();
   }
 
+  /**
+   * Run one write: a failure after any of its data-changing requests landed
+   * is one that may have been applied, and says what landed (landed_writes.ts).
+   * A write inside a write (the fields of a record being created) is part of
+   * the outer one, which decides.
+   */
+  async asOneWrite<T>(run: () => Promise<T>): Promise<T> {
+    if (this.ledger) return run();
+    const ledger = new WriteLedger();
+    this.ledger = ledger;
+    try {
+      return await run();
+    } catch (err) {
+      throw ledger.failure(err);
+    } finally {
+      this.ledger = undefined;
+    }
+  }
+
   async fetch<T = unknown, U = unknown>({
     route,
     method,
@@ -716,6 +739,7 @@ class AffinityAPIClient {
 
     logger.info(url.toString());
     const write = method !== 'GET';
+    if (write && this.ledger) this.ledger.sent += 1;
 
     const response = await this.send(url, {
       method,
@@ -749,11 +773,20 @@ class AffinityAPIClient {
       throw new AffinityWriteRefusedError(response.status, text, response.statusText);
     }
 
+    const onRecord: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'entity_id') : undefined;
+    const landed: { request: string; id?: number } | undefined = write
+      ? { request: `${method} ${route}${typeof onRecord === 'number' ? ` on record ${onRecord}` : ''}` }
+      : undefined;
+    if (landed) this.ledger?.landed.push(landed);
+
     if (responseValidator) {
       try {
         const json = await parseJsonResponse(response, 'Affinity');
         try {
-          return responseValidator.parse(json);
+          const answer = responseValidator.parse(json);
+          const id: unknown = typeof answer === 'object' && answer !== null ? Reflect.get(answer, 'id') : undefined;
+          if (landed && typeof id === 'number') landed.id = id;
+          return answer;
         } catch (e) {
           logger.error(json);
           throw e;

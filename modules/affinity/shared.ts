@@ -404,6 +404,15 @@ export async function writeCustomFieldValues(
   options: { entityId: number; listEntryId?: number },
 ): Promise<void> {
   if (checked.values.length === 0) return;
+  const client = operations.getClient();
+  return client.asOneWrite(() => writeCheckedValues(operations, checked, options));
+}
+
+async function writeCheckedValues(
+  operations: AffinityOperations,
+  checked: CheckedFieldValues,
+  options: { entityId: number; listEntryId?: number },
+): Promise<void> {
   const { entityType, displayNames } = checked;
   const { entityId, listEntryId } = options;
   const client = operations.getClient();
@@ -422,9 +431,9 @@ export async function writeCustomFieldValues(
   const target = listEntryId ? `list entry ${listEntryId}` : `${entityType} ${entityId}`;
   const failed: string[] = [];
   // A field that may have landed makes the whole write one that may have been
-  // applied: the run's failure carries it, so nobody runs it again blind.
+  // applied: the run's failure carries it, so nobody runs it again blind. A
+  // field that did land does the same, by the rule of every write (`asOneWrite`).
   let mayHaveApplied: unknown;
-  let written = 0;
 
   for (const { fieldDef, value, reference } of checked.values) {
     if (fieldDef.list_id && !listEntryId) continue; // list field with no entry to hang it on
@@ -456,12 +465,11 @@ export async function writeCustomFieldValues(
           entity_id: entityId,
         });
       }
-      written++;
     } catch (err) {
       if (endsTheCall(err)) {
-        // A field already written, or one that may have been, makes the stop
-        // part of a write that is half done: "nothing was written" would be a lie.
-        if (written > 0 || mayHaveApplied !== undefined) {
+        // A field that may have been written makes the stop part of a write
+        // that is half done: "nothing was written" would be a lie.
+        if (mayHaveApplied !== undefined) {
           throw new WriteMayHaveAppliedError(`AffinityAdapter: the host ended the call part way through writing fields on ${target}; some fields may have been written`, { cause: err });
         }
         throw err;
@@ -481,11 +489,6 @@ export async function writeCustomFieldValues(
   // every field that did not make it.
   if (failed.length > 0) {
     const message = `AffinityAdapter: could not write ${failed.length === 1 ? 'field' : 'fields'} ${failed.join(', ')} on ${target}.`;
-    // A field that landed beside one that did not leaves the record half
-    // written, whatever the refusal was: a blind rerun is not the engine's to make.
-    if (mayHaveApplied === undefined && written > 0) {
-      throw new WriteMayHaveAppliedError(`${message} ${written} other ${written === 1 ? 'field was' : 'fields were'} written first.`);
-    }
     throw new Error(message, mayHaveApplied === undefined ? undefined : { cause: mayHaveApplied });
   }
 }
