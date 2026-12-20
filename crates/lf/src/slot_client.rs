@@ -424,13 +424,16 @@ fn role_settings_leaving_out(written: &str, fields: &BTreeMap<String, String>, c
         RoleCall::Declaring(declaration) => declaration.and_then(crate::oauth2::Declaration::jwt_bearer),
         RoleCall::Manifest => None,
     };
-    let key = jwt.map(|jwt| jwt.key.as_str()).or(stored_key);
+    // The declaration's key field and the stored name may differ (a declaration changed since the pin): both are withheld.
+    let declared_key = jwt.map(|jwt| jwt.key.as_str());
+    let key = declared_key.or(stored_key);
     // The token reaches the module only as `credential`, pinned or not: an entry with no pin (from the environment,
     // or whose pin was removed) can still hold one.
     let withheld = |name: &str| {
         TOKEN_HOST_FIELDS.iter().any(|host| same_name(host, name))
             || name.get(..9).is_some_and(|prefix| prefix.eq_ignore_ascii_case("lf_token_"))
-            || key.is_some_and(|key| same_name(key, name))
+            || declared_key.is_some_and(|key| same_name(key, name))
+            || stored_key.is_some_and(|key| same_name(key, name))
             || stored_kept.iter().any(|kept| same_name(kept, name))
             || JWT_BEARER_TOKEN_FIELDS.iter().any(|token| same_name(token, name))
             || jwt.is_some_and(|jwt| jwt.answer_fields().any(|answer| same_name(answer, name)))
@@ -1411,6 +1414,23 @@ mod tests {
         ];
         let client = probe_filled(&entry, google_hosts(), crate::core::InstallEntry::BeingWritten);
         assert_eq!(names(client.call("probe.manifest_settings", Obj::new()).unwrap()), ["client_email", "credentials", "other"], "the first call");
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_declared_key_field_and_a_different_stored_one_are_both_withheld_after_the_first_call() {
+        let credentials = format!("[{GOOGLE}]");
+        let entry = [
+            ("credentials", credentials.as_str()),
+            ("client_email", "robot@example.test"),
+            ("private_key", "an-opaque-secret"),
+            ("older_key", "another-opaque-secret"),
+            ("lf_token_key_field", "older_key"),
+            ("other", "plain"),
+        ];
+        let client = probe_filled(&entry, google_hosts(), crate::core::InstallEntry::BeingWritten);
+        client.declared_settings().unwrap();
+        assert_eq!(names(client.call("probe.settings", Obj::new()).unwrap()), ["client_email", "credentials", "other"]);
     }
 
     #[cfg(feature = "wasm")]

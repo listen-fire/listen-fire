@@ -166,6 +166,24 @@ impl From<&str> for RefreshFailure {
 
 type Flight = Rc<RefCell<Option<Result<Record, SecretError>>>>;
 
+/// The marker of a refresh in flight. If the refresh's future is dropped (a call's time limit, a run given up), the
+/// marker is cleared and the callers that wait on it are told it was cut off, rather than polling for ever.
+struct Flying<'a> {
+    flights: &'a RefCell<HashMap<String, Flight>>,
+    reference: &'a str,
+    flight: &'a Flight,
+}
+
+impl Drop for Flying<'_> {
+    fn drop(&mut self) {
+        let mut outcome = self.flight.borrow_mut();
+        if outcome.is_none() {
+            *outcome = Some(Err(SecretError::RefreshFailed { reference: self.reference.to_string(), detail: "the refresh was cut off before it finished".to_string() }));
+        }
+        self.flights.borrow_mut().remove(self.reference);
+    }
+}
+
 pub struct SecretsFamily {
     backend: Box<dyn SecretsBackend>,
     cache: RefCell<HashMap<String, Record>>,
@@ -255,9 +273,10 @@ impl SecretsFamily {
         }
         let flight: Flight = Rc::new(RefCell::new(None));
         self.flights.borrow_mut().insert(reference.to_string(), flight.clone());
+        let flying = Flying { flights: &self.flights, reference, flight: &flight };
         let outcome = self.refresh_now(reference, seen_version, refresher).await;
         *flight.borrow_mut() = Some(outcome.clone());
-        self.flights.borrow_mut().remove(reference);
+        drop(flying);
         outcome
     }
 
@@ -619,6 +638,20 @@ mod tests {
 
     fn block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    #[test]
+    fn a_refresh_cut_off_clears_its_marker_so_the_next_caller_refreshes() {
+        block_on(async {
+            let f = family(false, Rc::default());
+            let seen = f.resolve("acme").unwrap().version;
+            let never: &Refresher<'_> = &|_| Box::pin(std::future::pending());
+            let cut = tokio::time::timeout(Duration::from_millis(50), f.refresh("acme", &seen, never)).await;
+            assert!(cut.is_err(), "the refresh was cut off by the time limit");
+            let again: &Refresher<'_> = &|_| Box::pin(async { Ok(fields(&[("access_token", "a1")])) });
+            let refreshed = tokio::time::timeout(Duration::from_secs(2), f.refresh("acme", &seen, again)).await.expect("no marker is left to wait on").unwrap();
+            assert_eq!(refreshed.fields["access_token"], "a1");
+        });
     }
 
     #[test]

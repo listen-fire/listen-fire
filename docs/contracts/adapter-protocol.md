@@ -1591,7 +1591,7 @@ two fields of one credential:
     later of the two, it makes no other: the call fails with the last
     failure, or uses the token it holds. Another process sees an attempt
     only once it is written: an entry from the environment, or a write that
-    failed, holds the gap in one process only.
+    failed, holds the gap in one thread of one process only.
   - counts the exchange as one of the run's requests. One made outside a run
     counts toward nothing.
 - The module is sent `access_token`, `expires_at` and the kept fields beside

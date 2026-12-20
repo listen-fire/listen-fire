@@ -920,7 +920,7 @@ struct RoleCredentialAsking<'a> {
 /// key before any other; then approved by the one function that asks every approval (crate::token_pin::decision),
 /// so `--yes` or input that is not a terminal pins only an install never pinned. An install not approved keeps the
 /// pin it held, so it makes no token from this declaration and a later `--yes` does not pin it.
-async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<Vec<(String, String)>, EntryError> {
+async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<RoleCredentialFields, EntryError> {
     use crate::token_pin::{Approval, Approver, Step};
     let RoleCredentialAsking { written, entry, token, pin, existing } = asking;
     crate::token_pin::digests_given(written, options.approve_declarations, std::slice::from_ref(pin))?;
@@ -931,40 +931,51 @@ async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mu
     if step == Step::Refuse {
         return Err(crate::token_pin::not_approved(&printing, entry).into());
     }
-    let answers = match approver.at_a_terminal {
-        true => crate::credential_cmd::ask_fields(&printing, true, &held, interview.prompter).await?,
-        false => {
-            for line in crate::token_pin::printout(&printing) {
-                interview.prompter.print(&line);
-            }
-            if let Some(missing) = token.declaration.fields.iter().find(|f| !f.optional.unwrap_or(false) && !held.get(&f.name).is_some_and(|v| !v.is_empty())) {
-                // Nothing is asked here, so a field the entry does not hold would be signed from at the first run.
-                return Err(format!(
-                    "{written} declares the credential field {field}, and the install \"{entry}\" holds none: a script puts it in that entry of the secrets file (the field {field}) or in the environment as LF_SECRET__{}__{}, then runs connect {written} again (nothing was written)",
-                    entry.to_uppercase(),
-                    missing.name.to_uppercase(),
-                    field = missing.name,
-                )
-                .into());
-            }
-            crate::secrets_family::Fields::new()
+    // A changed declaration is approved or not as printed: the key and the other fields are held, and asked again by
+    // nobody who is only approving.
+    let answers = if approver.at_a_terminal && step != Step::AskChanged {
+        crate::credential_cmd::ask_fields(&printing, true, &held, interview.prompter).await?
+    } else {
+        for line in crate::token_pin::printout(&printing) {
+            interview.prompter.print(&line);
         }
+        if !approver.at_a_terminal
+            && let Some(missing) = token.declaration.fields.iter().find(|f| !f.optional.unwrap_or(false) && !held.get(&f.name).is_some_and(|v| !v.is_empty()))
+        {
+            // Nothing is asked here, so a field the entry does not hold would be signed from at the first run.
+            return Err(format!(
+                "{written} declares the credential field {field}, and the install \"{entry}\" holds none: a script puts it in that entry of the secrets file (the field {field}) or in the environment as LF_SECRET__{}__{}, then runs connect {written} again (nothing was written)",
+                entry.to_uppercase(),
+                missing.name.to_uppercase(),
+                field = missing.name,
+            )
+            .into());
+        }
+        crate::secrets_family::Fields::new()
     };
     let mut fields: Vec<(String, String)> =
         token.declaration.fields.iter().filter_map(|f| answers.get(&f.name).or_else(|| held.get(&f.name)).filter(|v| !v.is_empty()).map(|v| (f.name.clone(), v.clone()))).collect();
     let approved = crate::token_pin::decision(step, &printing, entry, interview.prompter).await?;
+    let mut after = Vec::new();
     if approved {
         fields.extend(pin.fields());
         if step != Step::Nothing {
-            interview.prompter.print(&format!("approved for credential \"{entry}\": its next token is made from this declaration"));
+            after.push(format!("approved for credential \"{entry}\": its next token is made from this declaration"));
         }
     } else {
         fields.extend(held.iter().filter(|(name, _)| [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD].iter().any(|pinned| crate::secrets::same_name(pinned, name))).map(|(k, v)| (k.clone(), v.clone())));
         if step != Step::Nothing {
-            interview.prompter.print(&format!("not approved: credential \"{entry}\" makes no token until it is"));
+            after.push(format!("not approved: credential \"{entry}\" makes no token until it is"));
         }
     }
-    Ok(fields)
+    Ok(RoleCredentialFields { fields, after })
+}
+
+/// What a role module's credential questions come to: the fields its entry keeps, and the lines to print once the
+/// entry is written, since a setting refused after them writes nothing.
+struct RoleCredentialFields {
+    fields: Vec<(String, String)>,
+    after: Vec<String>,
 }
 
 /// A built-in core module (crate::core): its settings asked for and written
@@ -997,7 +1008,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
-        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None, entry: crate::core::InstallEntry::Held(existing.clone()) })? {
+        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None, entry: crate::core::InstallEntry::BeingWritten })? {
             interview.prompter.print(&line);
         }
         print_left_out(module, &settings, interview);
@@ -1039,9 +1050,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         return Err(format!("--oauth-token-url: {written} declares no jwtBearer credential, so it has no token address to replace").into());
     }
     // The credential's questions come before the module's settings, as `connect` asks an adapter's.
-    let credential_fields = match &token {
+    let RoleCredentialFields { fields: credential_fields, after: credential_notes } = match &token {
         Some((token, pin)) => role_credential_fields(RoleCredentialAsking { written: &written, entry: &install_name, token, pin, existing }, interview, options).await?,
-        None => Vec::new(),
+        None => RoleCredentialFields { fields: Vec::new(), after: Vec::new() },
     };
     // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
     let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
@@ -1093,6 +1104,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     }
     let content = entry_content(&written, &Binding::Install, &fields);
     secrets.store().replace(&install_name, &|_| Ok(content.clone())).await?;
+    for line in credential_notes {
+        interview.prompter.print(&line);
+    }
     interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
     let filling = match module.slot {
         crate::core::Slot::Store => Some(&project.core.store),
@@ -1236,7 +1250,7 @@ mod tests {
         let mut interview = Interview::new(&mut prompter, yes);
         let options = ConnectOptions { yes, approve_declarations: digests, ..ConnectOptions::default() };
         let asking = RoleCredentialAsking { written: "limiter=@acme/probe", entry: "limiter_probe", token: &token, pin: &pin, existing };
-        let fields = role_credential_fields(asking, &mut interview, &options).await.map_err(|error| error.refusal());
+        let fields = role_credential_fields(asking, &mut interview, &options).await.map(|done| done.fields).map_err(|error| error.refusal());
         (fields, pin)
     }
 
@@ -1317,6 +1331,15 @@ mod tests {
         // Piped input asks nothing either.
         let (refused, _) = role_install(None, "the-key\nrobot@example.test\ny\n", false, false, &[]).await;
         assert!(refused.unwrap_err().contains("the credential field private_key"));
+    }
+
+    #[tokio::test]
+    async fn approving_a_changed_declaration_at_a_terminal_asks_only_the_approval() {
+        let other = install_holding(&[("private_key".into(), "the-key".into()), ("client_email".into(), "robot@example.test".into()), ("lf_token_declaration".into(), "0".repeat(64))]);
+        let (approved, pin) = role_install(Some(&other), "y\n", true, false, &[]).await;
+        let approved = approved.unwrap();
+        assert!(approved.contains(&("lf_token_declaration".to_string(), pin.digest)), "{approved:?}");
+        assert!(approved.contains(&("private_key".to_string(), "the-key".to_string())), "the key held is not asked again, nor replaced by the answer: {approved:?}");
     }
 
     #[tokio::test]
