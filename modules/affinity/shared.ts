@@ -9,11 +9,11 @@ import type { AffinityOperations } from './operations';
 import type { ParentAssociation, ParentLink, WriteInput } from 'movement-engine/public/adapter';
 
 import { z } from 'zod';
+import { WRITE_MAY_HAVE_APPLIED_CODE, writeFailureUnder } from 'engine-contracts';
 
-import { valueType } from './api_client';
+import { isHostStop, valueType } from './api_client';
 import { AffinityAmbiguousMatch } from './common';
 import { logger } from 'movement-engine/public/log';
-import { isAdapterCallCeilingExceeded } from 'movement-engine/public/adapter-support';
 import { writeParentLinks } from 'movement-engine/public/adapter';
 import {
   decodedFixedType,
@@ -42,7 +42,7 @@ export function makeWebBaseUrlResolver(client: AffinityAPIClient): WebUrlSource 
         const whoami = await client.getWhoami();
         cached = `https://${whoami.tenant.subdomain}.affinity.co`;
       } catch (err) {
-        if (isAdapterCallCeilingExceeded(err)) throw err;
+        if (isHostStop(err)) throw err;
         logger.warn('[AffinityAdapter] failed to fetch whoami for web URL — using default', { err });
         cached = 'https://app.affinity.co';
       }
@@ -420,6 +420,9 @@ export async function writeCustomFieldValues(
 
   const target = listEntryId ? `list entry ${listEntryId}` : `${entityType} ${entityId}`;
   const failed: string[] = [];
+  // A field that may have landed makes the whole write one that may have been
+  // applied: the run's failure carries it, so nobody runs it again blind.
+  let mayHaveApplied: unknown;
 
   for (const { fieldDef, value, reference } of checked.values) {
     if (fieldDef.list_id && !listEntryId) continue; // list field with no entry to hang it on
@@ -452,13 +455,14 @@ export async function writeCustomFieldValues(
         });
       }
     } catch (err) {
-      if (isAdapterCallCeilingExceeded(err)) throw err;
+      if (isHostStop(err)) throw err;
       // The value may be keyed by the internal id the adapter resolved the
       // author's name to; the author wrote the field's name, so the failure
       // names that.
       const label = displayNames?.get(fieldDef.id) ?? fieldDef.name;
       logger.warn(`[AffinityAdapter] writeCustomFieldValues: failed to write field "${label}"`, { err });
       failed.push(`"${label}" (${err instanceof Error ? err.message : String(err)})`);
+      if (mayHaveApplied === undefined && writeFailureUnder(err)?.code === WRITE_MAY_HAVE_APPLIED_CODE) mayHaveApplied = err;
     }
   }
 
@@ -469,6 +473,7 @@ export async function writeCustomFieldValues(
     throw new Error(
       `AffinityAdapter: could not write ${failed.length === 1 ? 'field' : 'fields'} ` +
         `${failed.join(', ')} on ${target}.`,
+      mayHaveApplied === undefined ? undefined : { cause: mayHaveApplied },
     );
   }
 }

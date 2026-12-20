@@ -1,8 +1,8 @@
 // `@lf/affinity`: Affinity as a module. The host hands it the install's
 // credential (an API key, optionally a base URL and the account's webhook
-// signature key), a fetch and its files; the module builds one
-// client per key, so the workspace's cached shape is shared by every install
-// on that key. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over
+// signature key), a fetch and its files; every request goes through that
+// fetch. Each call gets its own client, and the workspace's cached shape is
+// shared by every client on that key. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over
 // the credential's own base URL. Deliveries are signed with the account's
 // webhook signature key; the host refuses one with a bad signature, and hands
 // the rest to `preprocessInbound`, whose arrivals land on each changed
@@ -10,7 +10,7 @@
 
 import { defineModule, type ModuleContext } from 'module-kit';
 
-import { AffinityAdapter } from './adapter';
+import { affinityAdapterPerCall } from './adapter';
 import { AFFINITY_LIMITS, affinityCredsParser, getAffinityClient, type AffinityAPIClient } from './api_client';
 import { AFFINITY_MANIFEST } from './manifest';
 
@@ -21,7 +21,7 @@ export function affinityClientFrom(ctx: ModuleContext): () => Promise<AffinityAP
     if (!parsed.success) {
       throw new Error(`Affinity: the connected credential is malformed (${parsed.error.message}). Connect Affinity again.`);
     }
-    return getAffinityClient(parsed.data.apiKey, ctx.config.baseUrlOverride ?? parsed.data.baseUrl);
+    return getAffinityClient(parsed.data.apiKey, ctx.config.baseUrlOverride ?? parsed.data.baseUrl, { fetch: ctx.fetch });
   };
 }
 
@@ -41,9 +41,10 @@ export const affinityModule = defineModule({
       ],
     },
   ],
-  // Four requests in flight per credential, kept by the limiter slot around
-  // each request the client sends (api_client.ts).
+  // Four requests in flight per credential. Every request goes through
+  // `ctx.fetch`, so the host counts and holds each one, retries included.
   limits: AFFINITY_LIMITS,
+  hostLimits: true,
   // Today's provider key and header chain, so every registered webhook URL and
   // every valid signature keeps working.
   inbound: {
@@ -56,7 +57,7 @@ export const affinityModule = defineModule({
   // for an edge (`ensureEventSubscription({ edge })`).
   protocolMinor: 6,
   create: (ctx) =>
-    new AffinityAdapter({
+    affinityAdapterPerCall({
       tenant: ctx.config.tenant,
       client: affinityClientFrom(ctx),
       files: ctx.files,

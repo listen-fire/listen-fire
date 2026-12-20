@@ -18,8 +18,9 @@
 import type { Expression } from 'engine-contracts/expression/expression';
 import type { ResolveEntityInput } from 'movement-engine/public/adapter';
 
-import { AffinityAdapter } from '../adapter';
-import { AffinityAPIClient } from '../api_client';
+import { AffinityAdapter, affinityAdapterPerCall } from '../adapter';
+import { AffinityAPIClient, type AffinityClientOptions } from '../api_client';
+import { globalFetch } from './global_fetch';
 
 export const LIST_ID = 10;
 export const LIST_NAME = 'Master Deals List';
@@ -413,14 +414,17 @@ export function countCalls(requests: readonly string[]): CallCounts {
 
 let tenants = 0;
 
-/** The real adapter, client and operations over the fake. Each one is its own
- *  tenant and credential, so no catalog or schema cache leaks between tests. */
+/** The real adapter, client and operations over the fake, as the module's
+ *  definition builds them: each adapter call gets a fresh client, and the
+ *  clients share one workspace shape. Each adapter is its own tenant and
+ *  credential, so no catalog or schema cache leaks between tests. */
 export function adapterOver(fake: FakeAffinity): AffinityAdapter {
   tenants += 1;
-  const client = new AffinityAPIClient({ apiKey: `key-${tenants}`, baseUrl: 'https://affinity.test' });
-  return new AffinityAdapter({
+  const apiKey = `key-${tenants}`;
+  const shape: AffinityClientOptions['shape'] = new Map();
+  return affinityAdapterPerCall({
     tenant: `team-deal-sync-${tenants}`,
-    client: async () => client,
+    client: async () => new AffinityAPIClient({ apiKey, baseUrl: 'https://affinity.test', fetch: globalFetch, shape }),
     files: {
       put: async () => {
         throw new Error('no files in a deal sync');

@@ -23,9 +23,9 @@ import type {
 import { AFFINITY_ADAPTER_TYPE, listEntityKind, type DecodedTypeId } from './types';
 import { AFFINITY_LIST_ENTRIES_EDGE, AFFINITY_LIST_NAME_FIELD } from './schema_catalog';
 import { logger } from 'movement-engine/public/log';
-import { isAdapterCallCeilingExceeded } from 'movement-engine/public/adapter-support';
 import { readOrgBuiltins, readPersonBuiltins } from './shared';
 import { AffinityAmbiguousMatch } from './common';
+import { isHostStop } from './api_client';
 
 export async function resolveEntity(input: {
   operations: AffinityOperations;
@@ -143,7 +143,7 @@ async function resolveOrganization(input: {
   } catch (err) {
     // A name more than one record has fails the run; finding nothing would
     // let the write create a record of a name that is already there.
-    if (isAdapterCallCeilingExceeded(err) || err instanceof AffinityAmbiguousMatch) throw err;
+    if (isHostStop(err) || err instanceof AffinityAmbiguousMatch) throw err;
     logger.warn('[AffinityAdapter.resolveOrganization] match failed', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -184,7 +184,7 @@ async function resolvePerson(input: {
   } catch (err) {
     // A name more than one record has fails the run; finding nothing would
     // let the write create a record of a name that is already there.
-    if (isAdapterCallCeilingExceeded(err) || err instanceof AffinityAmbiguousMatch) throw err;
+    if (isHostStop(err) || err instanceof AffinityAmbiguousMatch) throw err;
     logger.warn('[AffinityAdapter.resolvePerson] match failed', {
       error: err instanceof Error ? err.message : String(err),
     });

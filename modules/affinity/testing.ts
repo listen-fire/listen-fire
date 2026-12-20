@@ -256,6 +256,8 @@ export function makeAdapter(input?: {
   failFieldValueWrites?: boolean;
   /** Affinity refuses field-value writes to just these fields, with a 422. */
   refuseFieldIds?: number[];
+  /** What every field-value write throws (a write that may have been applied, say). */
+  fieldValueWriteError?: Error;
 }): { adapter: AffinityAdapter; calls: FakeCalls } {
   const adapter = new AffinityAdapter({
     tenant: 'team-aff',
@@ -356,6 +358,7 @@ export function makeAdapter(input?: {
     },
     createFieldValue: async (args: { field_id: number; entity_id?: number; list_entry_id?: number; value: unknown }) => {
       calls.createFieldValue.push(args);
+      if (input?.fieldValueWriteError) throw input.fieldValueWriteError;
       if (input?.failFieldValueWrites) throw new Error('Affinity Error: 422 (Unprocessable Entity)');
       if (input?.refuseFieldIds?.includes(args.field_id)) {
         throw new Error('Affinity Error: 422 (Unprocessable Entity): {"message":"Field is not editable"}');
@@ -364,6 +367,7 @@ export function makeAdapter(input?: {
     },
     updateFieldValue: async (args: { id: number; value: unknown }) => {
       calls.updateFieldValue.push(args);
+      if (input?.fieldValueWriteError) throw input.fieldValueWriteError;
       if (input?.failFieldValueWrites) throw new Error('Affinity Error: 422 (Unprocessable Entity)');
       return {};
     },

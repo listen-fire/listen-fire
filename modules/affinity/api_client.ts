@@ -1,22 +1,12 @@
 import { z } from 'zod';
-import { backOff } from 'exponential-backoff';
-import uniq from 'lodash/uniq';
 import type { WireDeclaredLimitShape } from 'engine-contracts';
-import { sha256, toBase64, toHex, utf8 } from 'module-kit/hashing';
+import { toBase64, utf8 } from 'module-kit/hashing';
+import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
-import { limited, limiterSlot, limitRequest, throttleAfter, vendorWaitMs, type Caller } from 'movement-engine/public/limiter';
 import { logger } from 'movement-engine/public/log';
-import {
-  bindAdapterCallCounter,
-  fillMemoisedRead,
-  forgetMemoisedReads,
-  forgetMemoisedReadsUnder,
-  isAdapterCallCeilingExceeded,
-  memoisedRead,
-} from 'movement-engine/public/adapter-support';
+import { CallMemo } from './call_memo';
+import packageJson from './package.json';
 import { reportAffinityWriteFailure } from './write_failures';
-
-const SECOND = 1000;
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
   const text = await response.text();
@@ -28,15 +18,9 @@ async function parseJsonResponse(response: Response, serviceName: string): Promi
   }
 }
 
-const RETRY_LIMIT = 5;
-const INITIAL_DELAY = 1 * SECOND;
-const TIME_MULTIPLE = 5;
-/** How long a 429 that names no wait closes the credential. */
-const RATE_LIMIT_WAIT = 30 * SECOND;
-
-/** Affinity's limits, declared by the module (index.ts) and kept by the
- *  limiter slot for each request this client sends: four in flight per
- *  credential, as the client's own queue allowed before the limiter. */
+/** Affinity's limits, declared by the module (index.ts) and kept by the host
+ *  for each request the client sends through the call's fetch: four in flight
+ *  per credential. */
 const AFFINITY_LIMITS: readonly WireDeclaredLimitShape[] = [{ scope: 'credential', concurrent: 4 }];
 
 /** Affinity v1 pages every collection endpoint the same way: `page_size` is
@@ -149,6 +133,13 @@ class AffinityRequestError extends Error {
 /** Affinity refusing an organisation's domain as badly formatted. */
 function isDomainRefusal(e: unknown): boolean {
   return e instanceof AffinityRequestError && e.status === 422 && (e.body ?? '').includes('Field domain');
+}
+
+/** The host stopped the request: its limits gave it no place in time, or the
+ *  call is over (past its deadline or the run's request total). Never read as
+ *  "Affinity found nothing": the same request meets the same host again. */
+function isHostStop(e: unknown): boolean {
+  return isLimitReached(e) || endedByHost(e);
 }
 
 const affinityCredsParser = z.object({
@@ -453,76 +444,85 @@ const webhookSubscriptionValidator = z
   })
   .passthrough();
 
+/** The workspace's shape as one credential reaches it, kept across the
+ *  clients made for that credential (`getAffinityClient`). The PROMISE is
+ *  stored, not the payload, so callers that ask at the same moment share one
+ *  request instead of racing into several. */
+type WorkspaceShape = Map<string, { at: number; value: Promise<unknown> }>;
+
+interface AffinityClientOptions {
+  apiKey: string;
+  baseUrl?: string;
+  /** What every request goes through: the call's `ctx.fetch`. */
+  fetch: typeof fetch;
+  /** The shape cache of this credential's workspace; a fresh one when absent. */
+  shape?: WorkspaceShape;
+  retry?: RetryFetchOptions;
+}
+
 class AffinityAPIClient {
   private apiKey: string;
   private baseUrl: string;
-  /** Who each request is made as: the credential is the workspace's key,
-   *  hashed, since a limiter shared by many hosts keeps its keys in a
-   *  database. */
-  private readonly caller: Caller;
 
   /**
-   * The workspace's shape, cached HERE because here is the one place that is
-   * already keyed by the credential: a client is minted per (api key, base
-   * url), so what it caches belongs to exactly one Affinity workspace. The
-   * layer above used to key the same cache by TEAM, which handed a team's
-   * second Affinity connection the first workspace's schema.
-   *
-   * The PROMISE is stored, not the payload, so callers that ask at the same
-   * moment share one flight instead of racing into several.
+   * The workspace's shape, kept by credential: what it caches belongs to
+   * exactly one Affinity workspace. The layer above used to key the same cache
+   * by TEAM, which handed a team's second Affinity connection the first
+   * workspace's schema.
    */
-  private readonly schemaCache = new Map<string, { at: number; value: Promise<unknown> }>();
+  private readonly schemaCache: WorkspaceShape;
 
-  /**
-   * The prefix on every per-run memo key this client writes: the workspace it
-   * speaks to. One run may speak to two Affinity workspaces, and `person 41` is
-   * a different person in each; neither may be answered from the other's reads.
-   * In memory only, and never logged.
-   */
-  private readonly memoScope: string;
+  /** What this client has read; a client lives for one call (call_memo.ts). */
+  private readonly memo = new CallMemo();
 
-  constructor({ apiKey, baseUrl = 'https://api.affinity.co' }: { apiKey: string; baseUrl?: string }) {
+  // Transient failures (429, 5xx, network) are sent again here, by the module
+  // kit's rule: a read always, a write only when Affinity refused it with a 429
+  // or it never reached Affinity. A write that may have reached Affinity fails
+  // with `WriteMayHaveAppliedError`. Through the call's fetch, each request
+  // and each retry asks the host's limits (`hostLimits`).
+  private readonly send: typeof fetch;
+
+  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry }: AffinityClientOptions) {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
-    this.memoScope = `affinity:${baseUrl}:${apiKey}:`;
-    const credential = toHex(sha256(utf8(`${baseUrl}\n${apiKey}`))).slice(0, 32);
-    this.caller = { module: '@lf/affinity', credential, team: '' };
+    this.schemaCache = shape ?? new Map();
+    this.send = retryingFetch(fetch, { ...retry, declared: retry?.declared ?? declaredRequests(packageJson) });
   }
 
-  // ── Per-segment read memo (services/translation_graph/segment_scope.ts) ──
-  // A record read once in a run is read again by the write that follows it,
+  // ── The call's read memo ──
+  // A record read once in a call is read again by the write that follows it,
   // and again by the second write to the same record. The keys below name the
   // QUESTION; the writes further down forget the ones they just answered
   // differently.
 
   private recordKey(kind: 'person' | 'organization', id: number | string): string {
-    return `${this.memoScope}record/${kind}/${id}`;
+    return `record/${kind}/${id}`;
   }
 
   private listEntryKey(listId: number | string, listEntryId: number | string): string {
-    return `${this.memoScope}record/list-entry/${listId}/${listEntryId}`;
+    return `record/list-entry/${listId}/${listEntryId}`;
   }
 
   private fieldValuesKey(kind: 'person' | 'organization' | 'list-entry', id: number): string {
-    return `${this.memoScope}field-values/${kind}/${id}`;
+    return `field-values/${kind}/${id}`;
   }
 
   private searchKey(kind: 'person' | 'organization', page: [term: string, pageSize: number, pageToken: string | null]): string {
-    return `${this.memoScope}search/${kind}/${JSON.stringify(page)}`;
+    return `search/${kind}/${JSON.stringify(page)}`;
   }
 
   /**
-   * Which of this run's remembered answers carry which record — `person:5` to
+   * Which of this call's remembered answers carry which record — `person:5` to
    * the key of every record read and search page that includes person 5,
    * either as itself or in an organization's `person_ids`. An employer is one
    * fact held on both sides (the person's `organization_ids`, the
    * organization's `person_ids`), so a person joining a company makes wrong
    * exactly the answers that carry either of them, and nothing else.
    *
-   * Held in the run's own memo, so it lives and dies with the run.
+   * Held in the call's own memo, so it lives and dies with the call.
    */
   private answersIndex(): Promise<Map<string, Set<string>>> {
-    return memoisedRead(`${this.memoScope}index/answers`, async () => new Map<string, Set<string>>());
+    return this.memo.read(`index/answers`, async () => new Map<string, Set<string>>());
   }
 
   private async noteAnswer(key: string, carried: { organizations?: OrganisationRefs[]; persons?: PersonRefs[] }): Promise<void> {
@@ -541,7 +541,7 @@ class AffinityAPIClient {
   /** Forget every remembered answer that carries one of these records. */
   private async forgetAnswersCarrying(refs: string[]): Promise<void> {
     const index = await this.answersIndex();
-    forgetMemoisedReads(...refs.flatMap((ref) => [...(index.get(ref) ?? [])]));
+    this.memo.forget(...refs.flatMap((ref) => [...(index.get(ref) ?? [])]));
   }
 
   /** File a record we were handed (a write's own answer), and note what it carries. */
@@ -549,7 +549,7 @@ class AffinityAPIClient {
   private async fileRecord(kind: 'person', record: PersonRefs): Promise<void>;
   private async fileRecord(kind: 'organization' | 'person', record: OrganisationRefs | PersonRefs): Promise<void> {
     const key = this.recordKey(kind, record.id);
-    fillMemoisedRead(key, record);
+    this.memo.fill(key, record);
     await this.noteAnswer(key, kind === 'organization' ? { organizations: [record] } : { persons: [record] });
   }
 
@@ -558,7 +558,7 @@ class AffinityAPIClient {
    *  then links owners onto its entry; that read is already answered. */
   private withMembershipsFiled<R extends { list_entries?: z.infer<typeof listEntryValidator>[] | null }>(record: R): R {
     for (const entry of record.list_entries ?? []) {
-      fillMemoisedRead(this.listEntryKey(entry.list_id, entry.id), entry);
+      this.memo.fill(this.listEntryKey(entry.list_id, entry.id), entry);
     }
     return record;
   }
@@ -567,15 +567,15 @@ class AffinityAPIClient {
    *  which record it touched (a delete answers only `success`), or one that
    *  takes a whole record with it. */
   private forgetFieldValues(): void {
-    forgetMemoisedReadsUnder(`${this.memoScope}field-values/`);
+    this.memo.forgetUnder(`field-values/`);
   }
 
   /**
    * The answers a value row is part of, and no others: the record it sits on
    * (whose query also returns the rows on that record's list entries) and,
    * when it is list-scoped, its entry. A deal that fills one field on its entry
-   * otherwise re-reads its owners, its founder and every other record the run
-   * has already read — once per write, for the rest of the run.
+   * otherwise re-reads its owners, its founder and every other record the call
+   * has already read — once per write, for the rest of the call.
    *
    * The row says which KIND of record `entity_id` is only through its field, so
    * both kinds go; the wrong one was never read.
@@ -585,7 +585,7 @@ class AffinityAPIClient {
       this.forgetFieldValues();
       return;
     }
-    forgetMemoisedReads(
+    this.memo.forget(
       this.fieldValuesKey('organization', row.entity_id),
       this.fieldValuesKey('person', row.entity_id),
       ...(row.list_entry_id != null ? [this.fieldValuesKey('list-entry', row.list_entry_id)] : []),
@@ -596,7 +596,7 @@ class AffinityAPIClient {
    *  asked about. Every search of that kind goes: a search answers with a
    *  MATCH, and only the workspace knows which terms the new record matches. */
   private forgetSearches(kind: 'person' | 'organization'): void {
-    forgetMemoisedReadsUnder(`${this.memoScope}search/${kind}`);
+    this.memo.forgetUnder(`search/${kind}`);
   }
 
   private cachedSchema<T>(key: string, load: () => Promise<T>): Promise<T> {
@@ -650,102 +650,41 @@ class AffinityAPIClient {
 
     logger.info(url.toString());
 
-    // Bound HERE, not inside the job: this client is a process-wide singleton,
-    // so a request waiting on the limiter may start in whichever other
-    // request's async context freed its place. Capturing the run at the point
-    // the call was ISSUED charges the segment that asked for it
-    // (segment_scope.ts).
-    const countCall = bindAdapterCallCounter('affinity');
-    const request = limitRequest(this.caller, AFFINITY_LIMITS);
+    const response = await this.send(url, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : formData,
+    });
 
-    return backOff(
-      // Each attempt is its own request to the limiter: a throttle Affinity
-      // asked for holds the retry, and every other request on the key, until
-      // it is over.
-      () =>
-        limited(limiterSlot(), request, async (): Promise<T> => {
-          // Per ATTEMPT, not per request: a retry is another call Affinity
-          // sees, and a run that retries its way through the quota is exactly
-          // what the ceiling is for.
-          countCall();
-          const response = await fetch(url, {
-            method,
-            headers,
-            body: body ? JSON.stringify(body) : formData,
-          });
+    if (response.status >= 400) {
+      let text;
+      try {
+        text = await response.text();
+      } catch {
+        // ignore
+      }
 
-          if (response.status === 429) {
-            // Before the release, so a request waiting on this permit sees the quiet.
-            const asked = vendorWaitMs(response);
-            const wait = asked ?? RATE_LIMIT_WAIT;
-            logger.info(`Hit Affinity rate limit, throttling this credential for ${wait / SECOND}s (${asked === undefined ? 'default' : 'from retry-after'})`);
-            await throttleAfter(limiterSlot(), this.caller, wait);
-          }
+      if (response.status === 422 && text) {
+        const mergeMatch = text.match(MERGED_ENTITY_PATTERN);
+        if (mergeMatch) {
+          throw new AffinityMergedEntityError(mergeMatch[1], mergeMatch[2], mergeMatch[3]);
+        }
+      }
 
-          if (response.status >= 400) {
-            let text;
-            try {
-              text = await response.text();
-            } catch {
-              // ignore
-            }
+      throw new AffinityRequestError(response.status, text, response.statusText);
+    }
 
-            if (response.status === 422 && text) {
-              const mergeMatch = text.match(MERGED_ENTITY_PATTERN);
-              if (mergeMatch) {
-                throw new AffinityMergedEntityError(mergeMatch[1], mergeMatch[2], mergeMatch[3]);
-              }
-            }
+    if (responseValidator) {
+      const json = await parseJsonResponse(response, 'Affinity');
+      try {
+        return responseValidator.parse(json);
+      } catch (e) {
+        logger.error(json);
+        throw e;
+      }
+    }
 
-            throw new AffinityRequestError(response.status, text, response.statusText);
-          }
-
-          if (responseValidator) {
-            const json = await parseJsonResponse(response, 'Affinity');
-            try {
-              return responseValidator.parse(json);
-            } catch (e) {
-              logger.error(json);
-              throw e;
-            }
-          }
-
-          return null as T;
-        }),
-      {
-        jitter: 'none',
-        numOfAttempts: RETRY_LIMIT,
-        startingDelay: INITIAL_DELAY,
-        timeMultiple: TIME_MULTIPLE, // 0s, 1s, 4s, 16s, 64s
-        retry: async (e, attempt) => {
-          if (isAdapterCallCeilingExceeded(e)) {
-            // Retrying the ceiling would spend the very attempts it exists
-            // to stop.
-            return false;
-          } else if (e instanceof AffinityMergedEntityError) {
-            return false;
-          } else if (isDomainRefusal(e)) {
-            // The same domain is refused the same way every time.
-            return false;
-          } else if (e instanceof Error && e.message.includes('401')) {
-            // invalid api key
-            return false;
-          }
-
-          if (attempt < RETRY_LIMIT) {
-            logger.info(
-              `Retrying Affinity query in ${
-                (INITIAL_DELAY / SECOND) * TIME_MULTIPLE ** (attempt - 1)
-              } seconds`,
-              {
-                error: e,
-              },
-            );
-          }
-          return true;
-        },
-      },
-    );
+    return null as T;
   }
 
   /**
@@ -791,13 +730,13 @@ class AffinityAPIClient {
 
   /**
    * One page of Affinity's answer to an organization search, in its own order,
-   * remembered for the run by TERM — so the matcher's domain search and a read
+   * remembered for the call by TERM — so the matcher's domain search and a read
    * narrowed by the same domain are one request, whichever comes first. No
    * term is the workspace itself, which pages the same way.
    */
   private organisationSearchPage(term: string, pageSize: number, pageToken?: string) {
     const key = this.searchKey('organization', [term, pageSize, pageToken ?? null]);
-    return memoisedRead(key, () =>
+    return this.memo.read(key, () =>
       this.fetch({
         route: '/organizations',
         method: 'GET',
@@ -870,7 +809,7 @@ class AffinityAPIClient {
 
   async getOrganisationById(id: number) {
     const key = this.recordKey('organization', id);
-    return memoisedRead(key, async () => {
+    return this.memo.read(key, async () => {
       const org = this.withMembershipsFiled(
         await this.fetch({
           route: `/organizations/${id}`,
@@ -896,7 +835,7 @@ class AffinityAPIClient {
     });
 
     // A company that did not exist a moment ago is precisely what the searches
-    // in this run were asked about, and one of them has already answered "no".
+    // in this call were asked about, and one of them has already answered "no".
     this.forgetSearches('organization');
     await this.fileRecord('organization', org);
 
@@ -911,7 +850,7 @@ class AffinityAPIClient {
 
   async deleteOrganisation(id: number) {
     const result = await this.fetch({ route: `/organizations/${id}`, method: 'DELETE' });
-    forgetMemoisedReads(this.recordKey('organization', id));
+    this.memo.forget(this.recordKey('organization', id));
     this.forgetSearches('organization');
     this.forgetFieldValues();
     return result;
@@ -919,7 +858,7 @@ class AffinityAPIClient {
 
   async deletePerson(id: number) {
     const result = await this.fetch({ route: `/persons/${id}`, method: 'DELETE' });
-    forgetMemoisedReads(this.recordKey('person', id));
+    this.memo.forget(this.recordKey('person', id));
     this.forgetSearches('person');
     this.forgetFieldValues();
     return result;
@@ -932,8 +871,8 @@ class AffinityAPIClient {
     });
     // The entry is gone, and so is the membership row every entity read carries
     // inline — which entity, only the entry knew.
-    forgetMemoisedReads(this.listEntryKey(listId, listEntryId));
-    forgetMemoisedReadsUnder(`${this.memoScope}record/`);
+    this.memo.forget(this.listEntryKey(listId, listEntryId));
+    this.memo.forgetUnder(`record/`);
     this.forgetFieldValues();
     return result;
   }
@@ -966,7 +905,7 @@ class AffinityAPIClient {
    *  that email are one request. */
   private personSearchPage(term: string, pageSize: number, pageToken?: string) {
     const key = this.searchKey('person', [term, pageSize, pageToken ?? null]);
-    return memoisedRead(key, () =>
+    return this.memo.read(key, () =>
       this.fetch({
         route: '/persons',
         method: 'GET',
@@ -996,7 +935,7 @@ class AffinityAPIClient {
 
   async getPersonById(id: number) {
     const key = this.recordKey('person', id);
-    return memoisedRead(key, async () => {
+    return this.memo.read(key, async () => {
       const person = this.withMembershipsFiled(
         await this.fetch({
           route: `/persons/${id}`,
@@ -1077,7 +1016,7 @@ class AffinityAPIClient {
     org: { id: number };
   }) {
     await this.updatePerson(person.id, {
-      organization_ids: uniq([...(person.organization_ids ?? []), org.id]),
+      organization_ids: [...new Set([...(person.organization_ids ?? []), org.id])],
     });
 
     return null;
@@ -1133,11 +1072,11 @@ class AffinityAPIClient {
     // A membership is carried INLINE on the entity, so the entity we read
     // before this now says something untrue. Which kind of entity it is, this
     // call does not know — both go.
-    forgetMemoisedReads(
+    this.memo.forget(
       this.recordKey('organization', org.id),
       this.recordKey('person', org.id),
     );
-    fillMemoisedRead(this.listEntryKey(list.id, listEntry.id), listEntry);
+    this.memo.fill(this.listEntryKey(list.id, listEntry.id), listEntry);
 
     // The confirming read, which the line above just made free.
     const fetchedListEntry = await this.getListEntry({
@@ -1154,7 +1093,7 @@ class AffinityAPIClient {
    * against — the entry alone is not an addressable owner of a value.
    */
   async getListEntry({ listId, listEntryId }: { listId: number; listEntryId: number }) {
-    return memoisedRead(this.listEntryKey(listId, listEntryId), () =>
+    return this.memo.read(this.listEntryKey(listId, listEntryId), () =>
       this.fetch({
         route: `/lists/${listId}/list-entries/${listEntryId}`,
         method: 'GET',
@@ -1191,22 +1130,15 @@ class AffinityAPIClient {
     list,
     entityId,
     entityType,
-    startDate,
   }: {
     list: { id: number };
     entityId: number;
     entityType: 'organization' | 'person';
-    startDate?: Date;
   }) {
     const entries = await this.getEntityListEntries({ entityId, entityType });
 
-    const entriesInThisList = entries
-      .filter((entry) => entry.list_id === list.id)
-      .filter((entry) => {
-        if (!startDate) return true;
-        return new Date(entry.created_at) >= startDate;
-      });
-    logger.info(`[AffinityV3] getExistingListEntryId: entityType=${entityType}, entityId=${entityId}, listId=${list.id}, startDate=${startDate?.toISOString() ?? 'none'}, allEntries=${JSON.stringify(entries.map((e) => ({ id: e.id, list_id: e.list_id, created_at: e.created_at })))}, matched=${entriesInThisList.length}`);
+    const entriesInThisList = entries.filter((entry) => entry.list_id === list.id);
+    logger.info(`[AffinityV3] getExistingListEntryId: entityType=${entityType}, entityId=${entityId}, listId=${list.id}, allEntries=${JSON.stringify(entries.map((e) => ({ id: e.id, list_id: e.list_id, created_at: e.created_at })))}, matched=${entriesInThisList.length}`);
     if (entriesInThisList.length) {
       return entriesInThisList[0].id;
     }
@@ -1376,7 +1308,7 @@ class AffinityAPIClient {
 
     // An unscoped query is every value in the workspace — not a question about
     // one record, and not something to remember.
-    return scope ? memoisedRead(this.fieldValuesKey(scope[0], scope[1]), read) : read();
+    return scope ? this.memo.read(this.fieldValuesKey(scope[0], scope[1]), read) : read();
   }
 
   /** A failed write PROPAGATES. Whether a field that did not land is fatal is
@@ -1461,10 +1393,12 @@ class AffinityAPIClient {
     content: string;
     type?: number;
   }) {
-    const orgIds = uniq([
-      ...(organization_ids ?? []),
-      ...(organization_id != null ? [organization_id] : []),
-    ]);
+    const orgIds = [
+      ...new Set([
+        ...(organization_ids ?? []),
+        ...(organization_id != null ? [organization_id] : []),
+      ]),
+    ];
     try {
       return await this.fetch({
         route: '/notes',
@@ -1695,34 +1629,35 @@ const whoamiValidator = z.object({
   }),
 });
 
-const webClientsByAccessToken: Record<string, AffinityAPIClient> = {};
+const shapesByCredential: Record<string, WorkspaceShape> = {};
 
-const getAffinityClient = (apiKey: string, baseUrl?: string): AffinityAPIClient => {
+/** A client for one call of the module, over that call's fetch. The
+ *  workspace's shape is shared by every client of the same key, so a call pays
+ *  for it once in five minutes; what a client reads otherwise is its own. */
+const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: typeof fetch }): AffinityAPIClient => {
   const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
-  if (!webClientsByAccessToken[cacheKey]) {
-    webClientsByAccessToken[cacheKey] = new AffinityAPIClient({ apiKey, baseUrl });
-  }
-
-  return webClientsByAccessToken[cacheKey];
+  const shape = (shapesByCredential[cacheKey] ??= new Map());
+  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape });
 };
 
 /**
  * Forget what we know about the workspace behind these credentials.
  *
  * A key being (re)connected is a person telling us their Affinity changed —
- * and a reconnect with the SAME key lands on the very client that is holding
- * the old answer. A key we have never used has no client and nothing to
- * forget.
+ * and a reconnect with the SAME key lands on the very shape that is holding
+ * the old answer. A key we have never used has nothing to forget.
  */
 const forgetAffinityWorkspace = (apiKey: string, baseUrl?: string): void => {
   const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
-  webClientsByAccessToken[cacheKey]?.invalidateSchemaCache();
+  shapesByCredential[cacheKey]?.clear();
 };
 
 export {
   AFFINITY_LIMITS,
   AffinityAPIClient,
+  type AffinityClientOptions,
   AffinityMergedEntityError,
+  isHostStop,
   AffinityRequestError,
   isDomainRefusal,
   forgetAffinityWorkspace,

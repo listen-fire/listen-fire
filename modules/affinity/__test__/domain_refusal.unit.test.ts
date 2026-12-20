@@ -11,6 +11,7 @@ jest.mock('movement-engine/public/log', () => ({
 }));
 
 import { AffinityAPIClient } from '../api_client';
+import { globalFetch } from './global_fetch';
 import { AffinityOperations } from '../operations';
 import { reportAffinityWriteFailuresTo, type AffinityWriteFailure } from '../write_failures';
 
@@ -47,7 +48,7 @@ function serve(reply: (sent: Sent) => Reply | undefined) {
 let keyCounter = 0;
 function operationsOnFreshClient() {
   // A client (and its memoised reads) per test, so nothing leaks between them.
-  const client = new AffinityAPIClient({ apiKey: `domain-refusal-${keyCounter++}`, baseUrl: BASE });
+  const client = new AffinityAPIClient({ apiKey: `domain-refusal-${keyCounter++}`, baseUrl: BASE, fetch: globalFetch });
   return new AffinityOperations(client);
 }
 

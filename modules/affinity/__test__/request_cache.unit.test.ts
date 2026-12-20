@@ -1,29 +1,26 @@
 // What the Affinity client refuses to ask twice, and what makes it ask again.
 //
-// Two caches with two different lifetimes, both on the client because the
-// client is the one thing already keyed by the credential:
+// Two caches with two different lifetimes:
 //
 //   - the WORKSPACE SHAPE (fields, lists, whoami) for five minutes, because a
-//     person changes it in the Affinity UI and a run never does;
+//     person changes it in the Affinity UI and a run never does; it is shared
+//     by every client of one credential;
 //   - a RECORD, a record's field values, and a search, for the length of one
-//     run segment, because inside a run the only thing that can have changed
-//     them is the run itself — and the run knows what it wrote.
+//     client, which lives for one call of the module, because inside a call
+//     the only thing that can have changed them is the call itself — and the
+//     call knows what it wrote.
 //
 // The hazard both share is that a stale answer is indistinguishable from a
 // fresh one until it decides something. So the tests below are mostly about
 // what makes a cached answer go away: an explicit refresh for the shape, and
-// the run's own writes for the records.
+// the call's own writes for the records.
 
 jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { AffinityAPIClient } from '../api_client';
-import { withSegment } from 'movement-engine/public/adapter-support';
-
-/** One run segment's host scope, as the engine opens it for a run. */
-const inARun = <T>(fn: () => Promise<T>) =>
-  withSegment({ teamId: '00000000-0000-0000-0000-000000000081' }, fn);
+import { AffinityAPIClient, type AffinityClientOptions } from '../api_client';
+import { globalFetch } from './global_fetch';
 
 const BASE = 'https://affinity.test';
 
@@ -155,7 +152,7 @@ const countOf = (calls: string[], prefix: string) =>
 describe('the workspace shape is asked for once per credential', () => {
   it('serves the field catalog, the lists and whoami from one request each', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
     await client.getFields({ type: 'ORGANIZATION' });
     await client.getFields({ type: 'ORGANIZATION' });
@@ -171,7 +168,7 @@ describe('the workspace shape is asked for once per credential', () => {
 
   it('derives a list-scoped view in memory, with no request of its own', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
     await client.getFields({ type: 'ORGANIZATION' });
     const scoped = await client.getFields({ type: 'ORGANIZATION', limitToListId: 10 });
@@ -187,8 +184,8 @@ describe('the workspace shape is asked for once per credential', () => {
 
   it('two credentials do not read each other’s workspace', async () => {
     const { calls } = serve(workspace());
-    const first = new AffinityAPIClient({ apiKey: 'one', baseUrl: BASE });
-    const second = new AffinityAPIClient({ apiKey: 'two', baseUrl: BASE });
+    const first = new AffinityAPIClient({ apiKey: 'one', baseUrl: BASE, fetch: globalFetch });
+    const second = new AffinityAPIClient({ apiKey: 'two', baseUrl: BASE, fetch: globalFetch });
 
     await first.getFields({ type: 'ORGANIZATION' });
     await second.getFields({ type: 'ORGANIZATION' });
@@ -201,7 +198,7 @@ describe('the workspace shape is asked for once per credential', () => {
   it('a field added after the cache filled appears once the shape is dropped', async () => {
     const live = workspace();
     const { calls } = serve(live);
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
     expect((await client.getFields({ type: 'ORGANIZATION' })).map((f) => f.name)).toEqual([
       'Industry',
@@ -224,23 +221,21 @@ describe('the workspace shape is asked for once per credential', () => {
   });
 });
 
-describe('within one run, a record is read once', () => {
-  it('serves a repeated record read from the run, and asks again in the next run', async () => {
+describe('within one call, a record is read once', () => {
+  it('serves a repeated record read from the call, and asks again in the next call', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const shape: AffinityClientOptions['shape'] = new Map();
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch, shape });
 
-    await inARun(async () => {
-      await client.getPersonById(5);
-      await client.getPersonById(5);
-      await client.getOrganisationById(3);
-      await client.getOrganisationById(3);
-    });
+    await client.getPersonById(5);
+    await client.getPersonById(5);
+    await client.getOrganisationById(3);
+    await client.getOrganisationById(3);
     expect(countOf(calls, 'GET /persons/5')).toBe(1);
     expect(countOf(calls, 'GET /organizations/3')).toBe(1);
 
-    await inARun(async () => {
-      await client.getPersonById(5);
-    });
+    const nextCall = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch, shape });
+    await nextCall.getPersonById(5);
     expect(countOf(calls, 'GET /persons/5')).toBe(2);
   });
 
@@ -254,37 +249,23 @@ describe('within one run, a record is read once', () => {
       list_entries: [{ id: 70, list_id: 10, entity_id: 3, created_at: '2026-01-05T00:00:00.000Z' }],
     };
     const { calls } = serve(live);
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    const entry = await inARun(async () => {
-      await client.getOrganisationById(3);
-      return client.getListEntry({ listId: 10, listEntryId: 70 });
-    });
+    await client.getOrganisationById(3);
+    const entry = await client.getListEntry({ listId: 10, listEntryId: 70 });
 
     expect(entry).toMatchObject({ id: 70, list_id: 10, entity_id: 3 });
     expect(countOf(calls, 'GET /lists/10/list-entries/70')).toBe(0);
   });
 
-  it('is not a cache at all outside a run', async () => {
+  it('a record this call wrote reads back as it now stands, without a request', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
     await client.getPersonById(5);
-    await client.getPersonById(5);
-
-    expect(countOf(calls, 'GET /persons/5')).toBe(2);
-  });
-
-  it('a record this run wrote reads back as it now stands, without a request', async () => {
-    const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
-
-    await inARun(async () => {
-      await client.getPersonById(5);
-      await client.updatePerson(5, { emails: ['ada@x.test', 'ada@y.test'] });
-      const after = await client.getPersonById(5);
-      expect(after.emails).toEqual(['ada@x.test', 'ada@y.test']);
-    });
+    await client.updatePerson(5, { emails: ['ada@x.test', 'ada@y.test'] });
+    const after = await client.getPersonById(5);
+    expect(after.emails).toEqual(['ada@x.test', 'ada@y.test']);
 
     // The read, the write — and no third call to be told what the write said.
     expect(countOf(calls, 'GET /persons/5')).toBe(1);
@@ -297,31 +278,27 @@ describe('within one run, a record is read once', () => {
   // reads that start at the same moment, since the PROMISE is what is shared.
   it('reads three custom fields off one record with one field-values request', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await Promise.all([
-        client.getFieldValues({ organization_id: 3 }),
-        client.getFieldValues({ organization_id: 3 }),
-        client.getFieldValues({ organization_id: 3 }),
-      ]);
-    });
+    await Promise.all([
+      client.getFieldValues({ organization_id: 3 }),
+      client.getFieldValues({ organization_id: 3 }),
+      client.getFieldValues({ organization_id: 3 }),
+    ]);
 
     expect(countOf(calls, 'GET /field-values')).toBe(1);
   });
 
-  it('re-reads a record’s field values after this run writes one', async () => {
+  it('re-reads a record’s field values after this call writes one', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.getFieldValues({ organization_id: 3 });
-      await client.getFieldValues({ organization_id: 3 });
-      expect(countOf(calls, 'GET /field-values')).toBe(1);
+    await client.getFieldValues({ organization_id: 3 });
+    await client.getFieldValues({ organization_id: 3 });
+    expect(countOf(calls, 'GET /field-values')).toBe(1);
 
-      await client.createFieldValue({ field_id: 1, entity_id: 3, value: 'Climate' });
-      await client.getFieldValues({ organization_id: 3 });
-    });
+    await client.createFieldValue({ field_id: 1, entity_id: 3, value: 'Climate' });
+    await client.getFieldValues({ organization_id: 3 });
 
     expect(countOf(calls, 'GET /field-values')).toBe(2);
   });
@@ -329,24 +306,22 @@ describe('within one run, a record is read once', () => {
   // A field value names the record it sits on, so writing one makes only THAT
   // record's answer wrong. Forgetting every record's values made a deal that
   // filled one field re-read its owners, its founder and its organization.
-  it('a value this run creates forgets only the answers that row belongs to', async () => {
+  it('a value this call creates forgets only the answers that row belongs to', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.getFieldValues({ organization_id: 3 });
-      await client.getFieldValues({ list_entry_id: 70 });
-      await client.getFieldValues({ person_id: 5 });
-      await client.getFieldValues({ list_entry_id: 71 });
+    await client.getFieldValues({ organization_id: 3 });
+    await client.getFieldValues({ list_entry_id: 70 });
+    await client.getFieldValues({ person_id: 5 });
+    await client.getFieldValues({ list_entry_id: 71 });
 
-      // A list-scoped value: on entry 70, which stands for organization 3.
-      await client.createFieldValue({ field_id: 2, entity_id: 3, list_entry_id: 70, value: 'Seed' });
+    // A list-scoped value: on entry 70, which stands for organization 3.
+    await client.createFieldValue({ field_id: 2, entity_id: 3, list_entry_id: 70, value: 'Seed' });
 
-      await client.getFieldValues({ organization_id: 3 });
-      await client.getFieldValues({ list_entry_id: 70 });
-      await client.getFieldValues({ person_id: 5 });
-      await client.getFieldValues({ list_entry_id: 71 });
-    });
+    await client.getFieldValues({ organization_id: 3 });
+    await client.getFieldValues({ list_entry_id: 70 });
+    await client.getFieldValues({ person_id: 5 });
+    await client.getFieldValues({ list_entry_id: 71 });
 
     expect(countOf(calls, 'GET /field-values?organization_id=3')).toBe(2);
     expect(countOf(calls, 'GET /field-values?list_entry_id=70')).toBe(2);
@@ -354,19 +329,17 @@ describe('within one run, a record is read once', () => {
     expect(countOf(calls, 'GET /field-values?list_entry_id=71')).toBe(1);
   });
 
-  it('a value this run updates forgets the answers of the record Affinity says it sits on', async () => {
+  it('a value this call updates forgets the answers of the record Affinity says it sits on', async () => {
     const live = workspace();
     live.values = { '40': { id: 40, field_id: 1, entity_id: 5, entity_type: 0, list_entry_id: null, value_type: 6 } };
     const { calls } = serve(live);
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.getFieldValues({ organization_id: 3 });
-      await client.getFieldValues({ person_id: 5 });
-      await client.updateFieldValue({ id: 40, value: 'Climate' });
-      await client.getFieldValues({ organization_id: 3 });
-      await client.getFieldValues({ person_id: 5 });
-    });
+    await client.getFieldValues({ organization_id: 3 });
+    await client.getFieldValues({ person_id: 5 });
+    await client.updateFieldValue({ id: 40, value: 'Climate' });
+    await client.getFieldValues({ organization_id: 3 });
+    await client.getFieldValues({ person_id: 5 });
 
     expect(countOf(calls, 'GET /field-values?organization_id=3')).toBe(1);
     expect(countOf(calls, 'GET /field-values?person_id=5')).toBe(2);
@@ -378,14 +351,12 @@ describe('within one run, a record is read once', () => {
   // who asked.
   it('one search per term, whether the matcher or a read asked it', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      expect((await client.findManyOrganisations({ search: 'acme.test', includeGlobal: true })).map((o) => o.id)).toEqual([3]);
-      expect((await client.listOrganisations({ term: 'acme.test' })).map((o) => o.id)).toEqual([3]);
-      expect((await client.findManyPeople({ search: 'ada@x.test' })).map((p) => p.id)).toEqual([5]);
-      expect((await client.listPersons({ term: 'ada@x.test' })).map((p) => p.id)).toEqual([5]);
-    });
+    expect((await client.findManyOrganisations({ search: 'acme.test', includeGlobal: true })).map((o) => o.id)).toEqual([3]);
+    expect((await client.listOrganisations({ term: 'acme.test' })).map((o) => o.id)).toEqual([3]);
+    expect((await client.findManyPeople({ search: 'ada@x.test' })).map((p) => p.id)).toEqual([5]);
+    expect((await client.listPersons({ term: 'ada@x.test' })).map((p) => p.id)).toEqual([5]);
 
     expect(countOf(calls, 'GET /organizations?term=acme.test')).toBe(1);
     expect(countOf(calls, 'GET /persons?term=ada%40x.test')).toBe(1);
@@ -393,39 +364,35 @@ describe('within one run, a record is read once', () => {
 
   it('a read that came first answers the matcher too', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.listOrganisations({ term: 'Acme' });
-      await client.findManyOrganisations({ search: 'Acme', includeGlobal: false });
-    });
+    await client.listOrganisations({ term: 'Acme' });
+    await client.findManyOrganisations({ search: 'Acme', includeGlobal: false });
 
     expect(countOf(calls, 'GET /organizations?term=Acme')).toBe(1);
   });
 
   // A founder linked to the deal's company is a person joining an
-  // organization: the organization now lists them. A read later in the run
+  // organization: the organization now lists them. A read later in the call
   // must see them there, whether it reads the company by id or finds it by a
   // search.
   it('an organization a person joined reads with that person, by id and by search', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.getOrganisationById(3);
-      await client.findManyOrganisations({ search: 'Acme', includeGlobal: true });
-      await client.listOrganisations({ term: 'acme.test' });
-      await client.getOrganisationById(4);
-      await client.listOrganisations({ term: 'Other' });
+    await client.getOrganisationById(3);
+    await client.findManyOrganisations({ search: 'Acme', includeGlobal: true });
+    await client.listOrganisations({ term: 'acme.test' });
+    await client.getOrganisationById(4);
+    await client.listOrganisations({ term: 'Other' });
 
-      await client.updatePerson(5, { organization_ids: [3] });
+    await client.updatePerson(5, { organization_ids: [3] });
 
-      expect((await client.getOrganisationById(3)).person_ids).toEqual([5]);
-      expect((await client.findManyOrganisations({ search: 'Acme', includeGlobal: true }))[0].person_ids).toEqual([5]);
-      expect((await client.listOrganisations({ term: 'acme.test' }))[0].person_ids).toEqual([5]);
-      await client.getOrganisationById(4);
-      await client.listOrganisations({ term: 'Other' });
-    });
+    expect((await client.getOrganisationById(3)).person_ids).toEqual([5]);
+    expect((await client.findManyOrganisations({ search: 'Acme', includeGlobal: true }))[0].person_ids).toEqual([5]);
+    expect((await client.listOrganisations({ term: 'acme.test' }))[0].person_ids).toEqual([5]);
+    await client.getOrganisationById(4);
+    await client.listOrganisations({ term: 'Other' });
 
     expect(countOf(calls, 'GET /organizations/3')).toBe(2);
     expect(countOf(calls, 'GET /organizations?term=Acme')).toBe(2);
@@ -436,13 +403,11 @@ describe('within one run, a record is read once', () => {
 
   it('an organization a person was created into reads with that person', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.getOrganisationById(3);
-      await client.createPerson({ firstName: 'Cy', lastName: 'N', orgId: 3 });
-      await client.getOrganisationById(3);
-    });
+    await client.getOrganisationById(3);
+    await client.createPerson({ firstName: 'Cy', lastName: 'N', orgId: 3 });
+    await client.getOrganisationById(3);
 
     expect(countOf(calls, 'GET /organizations/3')).toBe(2);
   });
@@ -452,17 +417,15 @@ describe('within one run, a record is read once', () => {
   // them wrong. The team's owners, searched on every deal, stay answered.
   it('a person who only changed employer forgets only the searches that returned them', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.findManyPeople({ search: 'ada@x.test' });
-      await client.findManyPeople({ search: 'bob@y.test' });
+    await client.findManyPeople({ search: 'ada@x.test' });
+    await client.findManyPeople({ search: 'bob@y.test' });
 
-      await client.updatePerson(5, { organization_ids: [3] });
+    await client.updatePerson(5, { organization_ids: [3] });
 
-      expect((await client.findManyPeople({ search: 'ada@x.test' }))[0].organization_ids).toEqual([3]);
-      await client.findManyPeople({ search: 'bob@y.test' });
-    });
+    expect((await client.findManyPeople({ search: 'ada@x.test' }))[0].organization_ids).toEqual([3]);
+    await client.findManyPeople({ search: 'bob@y.test' });
 
     expect(countOf(calls, 'GET /persons?term=ada%40x.test')).toBe(2);
     expect(countOf(calls, 'GET /persons?term=bob%40y.test')).toBe(1);
@@ -470,38 +433,34 @@ describe('within one run, a record is read once', () => {
 
   it('a person whose address changed, or a person created, forgets every person search', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      await client.findManyPeople({ search: 'bob@y.test' });
-      await client.updatePerson(5, { emails: ['ada@x.test', 'ada@z.test'] });
-      await client.findManyPeople({ search: 'bob@y.test' });
-      await client.createPerson({ firstName: 'Cy', lastName: 'N' });
-      await client.findManyPeople({ search: 'bob@y.test' });
-    });
+    await client.findManyPeople({ search: 'bob@y.test' });
+    await client.updatePerson(5, { emails: ['ada@x.test', 'ada@z.test'] });
+    await client.findManyPeople({ search: 'bob@y.test' });
+    await client.createPerson({ firstName: 'Cy', lastName: 'N' });
+    await client.findManyPeople({ search: 'bob@y.test' });
 
     expect(countOf(calls, 'GET /persons?term=bob%40y.test')).toBe(3);
   });
 
-  it('finds what this run created, rather than repeating its own not-found', async () => {
+  it('finds what this call created, rather than repeating its own not-found', async () => {
     const { calls } = serve(workspace());
-    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+    const client = new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 
-    await inARun(async () => {
-      const before = await client.findManyOrganisations({
-        search: 'late-arrival.test',
-        includeGlobal: false,
-      });
-      expect(before).toEqual([]);
-
-      await client.createOrganisation({ name: 'Late Arrival', domain: 'late-arrival.test' });
-
-      const after = await client.findManyOrganisations({
-        search: 'late-arrival.test',
-        includeGlobal: false,
-      });
-      expect(after.map((o) => o.id)).toEqual([99]);
+    const before = await client.findManyOrganisations({
+      search: 'late-arrival.test',
+      includeGlobal: false,
     });
+    expect(before).toEqual([]);
+
+    await client.createOrganisation({ name: 'Late Arrival', domain: 'late-arrival.test' });
+
+    const after = await client.findManyOrganisations({
+      search: 'late-arrival.test',
+      includeGlobal: false,
+    });
+    expect(after.map((o) => o.id)).toEqual([99]);
 
     // Two searches, because the create between them made the first one wrong.
     expect(countOf(calls, 'GET /organizations?term=late-arrival.test')).toBe(2);

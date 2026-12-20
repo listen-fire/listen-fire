@@ -44,11 +44,10 @@ import type {
 import type { Expression } from 'engine-contracts/expression/expression';
 
 import { logger } from 'movement-engine/public/log';
-import { isAdapterCallCeilingExceeded } from 'movement-engine/public/adapter-support';
 import {
   AffinityAPIClient,
-  getAffinityClient,
   INTERACTION_TYPE,
+  isHostStop,
 } from './api_client';
 import { AffinityOperations } from './operations';
 import { AFFINITY_MANIFEST } from './manifest';
@@ -911,7 +910,7 @@ export class AffinityAdapter extends BaseAdapter {
             try {
               results.push(this.noteLanding(await client.getNoteById(id)));
             } catch (err) {
-              if (isAdapterCallCeilingExceeded(err)) throw err;
+              if (isHostStop(err)) throw err;
               logger.warn('[AffinityAdapter.getRelated] failed to fetch interaction note', { id, err });
             }
           }
@@ -983,7 +982,7 @@ export class AffinityAdapter extends BaseAdapter {
       try {
         results.push({ position: await this.personLanding(id, client) });
       } catch (err) {
-        if (isAdapterCallCeilingExceeded(err)) throw err;
+        if (isHostStop(err)) throw err;
         logger.warn('[AffinityAdapter.getRelated] failed to fetch person', { id, err });
       }
     }
@@ -996,7 +995,7 @@ export class AffinityAdapter extends BaseAdapter {
       try {
         results.push({ position: await this.orgLanding(id, client) });
       } catch (err) {
-        if (isAdapterCallCeilingExceeded(err)) throw err;
+        if (isHostStop(err)) throw err;
         logger.warn('[AffinityAdapter.getRelated] failed to fetch organization', { id, err });
       }
     }
@@ -1009,7 +1008,7 @@ export class AffinityAdapter extends BaseAdapter {
       try {
         results.push({ position: await this.opportunityLanding(id, client) });
       } catch (err) {
-        if (isAdapterCallCeilingExceeded(err)) throw err;
+        if (isHostStop(err)) throw err;
         logger.warn('[AffinityAdapter.getRelated] failed to fetch opportunity', { id, err });
       }
     }
@@ -1348,7 +1347,7 @@ export class AffinityAdapter extends BaseAdapter {
       if (edge === 'person') return [{ position: await this.personLanding(id, client) }];
       return [{ position: await this.opportunityLanding(id, client) }];
     } catch (err) {
-      if (isAdapterCallCeilingExceeded(err)) throw err;
+      if (isHostStop(err)) throw err;
       logger.warn('[AffinityAdapter.getRelated] failed to fetch list-entry parent', { edge, id, err });
       return [];
     }
@@ -1753,8 +1752,8 @@ export class AffinityAdapter extends BaseAdapter {
    * A record's custom-field values, decoded.
    *
    * Nothing is memoised HERE any more. Both halves of the answer are already
-   * per-run memos of their own — the field catalog on the client (per
-   * credential, five minutes) and the `/field-values` read in the run scope —
+   * memos of their own — the field catalog (per credential, five minutes) and
+   * the `/field-values` read in the client's call memo —
    * so this decodes what is already in the process. The map this replaced was
    * a third cache over the same two reads, cleared wholesale on any write
    * through this adapter instance, which threw away every OTHER record's
@@ -2051,6 +2050,27 @@ function strField(v: unknown): string | undefined {
 export interface AffinityHost extends Pick<ModuleContext, 'files' | 'fetch'> {
   /** The tenant the install belongs to; the catalog caches by it. */
   tenant: string;
-  /** The client for the install's credential, asked for on first use. */
+  /** A client for the install's credential, asked for once by each adapter: each answer a new client. */
   client(): Promise<AffinityAPIClient>;
+}
+
+/**
+ * The adapter a host holds, answering each method call on a fresh
+ * `AffinityAdapter` over a fresh client, so what one call read (call_memo.ts)
+ * never answers another. A component or a served module builds the adapter for
+ * every call already; a host that loads the module in process keeps one for as
+ * long as it likes, and two runs may call it at once.
+ */
+export function affinityAdapterPerCall(host: AffinityHost): AffinityAdapter {
+  const fresh = () => new AffinityAdapter(host);
+  return new Proxy(fresh(), {
+    get(shape, key) {
+      const member: unknown = Reflect.get(shape, key);
+      if (typeof member !== 'function') return member;
+      return (...args: unknown[]): unknown => {
+        const adapter = fresh();
+        return Reflect.apply(Reflect.get(adapter, key), adapter, args);
+      };
+    },
+  });
 }

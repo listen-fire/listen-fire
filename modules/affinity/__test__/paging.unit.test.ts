@@ -14,6 +14,7 @@ jest.mock('movement-engine/public/log', () => ({
 }));
 
 import { AffinityAPIClient } from '../api_client';
+import { globalFetch } from './global_fetch';
 
 const BASE = 'https://affinity.test';
 
@@ -41,7 +42,7 @@ function serve(route: string, pages: Record<string, unknown>[]): { urls: string[
 }
 
 function client() {
-  return new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE });
+  return new AffinityAPIClient({ apiKey: 'k', baseUrl: BASE, fetch: globalFetch });
 }
 
 describe('AffinityAPIClient root enumerations walk every page', () => {
