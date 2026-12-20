@@ -185,3 +185,43 @@ export function changesSince(tool: McpTool, args: Record<string, unknown>): stri
   ];
   return parts.length === 0 ? undefined : parts.join(' and ');
 }
+
+/** The longest tool name MCP recommends. */
+export const MAX_TOOL_NAME_CHARS = 128;
+
+/** A name as printed: quoted, control characters escaped, and cut when long, so a name can never move a terminal or fill a screen. */
+function shown(name: string): string {
+  return JSON.stringify(name.length > 40 ? `${name.slice(0, 40)}…` : name);
+}
+
+function whyUnusable(name: string): string | undefined {
+  if (name === '') return 'empty';
+  if (name.length > MAX_TOOL_NAME_CHARS) return `longer than ${MAX_TOOL_NAME_CHARS} characters`;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return 'has a control character';
+  return undefined;
+}
+
+/**
+ * The tools a program can use: those whose names can be used, in the order the
+ * server listed them, with a sentence about those left out (a type id and a
+ * display name come from the name). Two usable tools of one name fail by name:
+ * every lookup is by name, so one of them could never be told from the other.
+ */
+export function usableTools(tools: McpTool[]): { tools: McpTool[]; leftOut: string | undefined } {
+  const usable: McpTool[] = [];
+  const leftOut: string[] = [];
+  const names = new Set<string>();
+  for (const tool of tools) {
+    const why = whyUnusable(tool.name);
+    if (why !== undefined) {
+      leftOut.push(`${shown(tool.name)} (${why})`);
+      continue;
+    }
+    if (names.has(tool.name)) throw new Error(`the server lists two tools named ${shown(tool.name)}: a program could call the wrong one`);
+    names.add(tool.name);
+    usable.push(tool);
+  }
+  const some = leftOut.slice(0, 5).join(', ');
+  return { tools: usable, leftOut: leftOut.length === 0 ? undefined : `left out ${leftOut.length} tools whose names cannot be used: ${some}${leftOut.length > 5 ? ', …' : ''}` };
+}

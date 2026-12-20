@@ -9,7 +9,7 @@ import { RetriesExhaustedError, neverConnected, retryingFetch, type AttemptFailu
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
-import { changesSince, isReadOnly, type McpCallResult, type McpTool } from './tools';
+import { changesSince, isReadOnly, usableTools, type McpCallResult, type McpTool } from './tools';
 import { writeFailure, writeOutcomeOf } from './write_failure';
 
 export type { RetryNote };
@@ -118,6 +118,8 @@ export interface ConnectionOptions {
   retry?: Pick<RetryFetchOptions, 'attempts' | 'baseDelayMs' | 'maxDelayMs' | 'budgetMs' | 'sleep' | 'now' | 'random'>;
   /** Told before each retry's wait. */
   onRetry?: (note: RetryNote) => void;
+  /** Told what a person should read: a tool left out of the catalog. */
+  onWarn?: (text: string) => void;
   /** The longest one request may take, the most bytes it may be answered with, and the most one event of an event stream may be; the defaults of `McpHttpClient`. */
   timeoutMs?: number;
   maxAnswerBytes?: number;
@@ -194,7 +196,9 @@ export class McpConnection {
 
   /** The server's tools, asked again: the start of each describe. */
   async listTools(): Promise<McpTool[]> {
-    const tools = await this.session((client) => this.pages(client));
+    const listing = await this.session(async (client) => usableTools(await this.pages(client)));
+    if (listing.leftOut !== undefined) this.options.onWarn?.(`@lf/mcp: ${listing.leftOut}`);
+    const tools = listing.tools;
     const key = keyOf(this.address);
     listed.delete(key);
     listed.set(key, tools);
@@ -220,7 +224,7 @@ export class McpConnection {
    */
   async call(name: string, args: Record<string, unknown>, check?: (tool: McpTool) => void): Promise<{ tool: McpTool; result: McpCallResult }> {
     return this.session(async (client, state) => {
-      const tool = (await this.pages(client, name)).find((t) => t.name === name);
+      const tool = usableTools(await this.pages(client, name)).tools.find((t) => t.name === name);
       if (tool === undefined) throw new Error(`the server no longer has a tool "${name}": its tools changed since the program was checked; run listen-fire check again.`);
       try {
         check?.(tool);

@@ -19,6 +19,7 @@ export function connectionFrom(ctx: ModuleContext): ConnectionSource {
   return async () =>
     new McpConnection(addressOf(ctx.credential.name, await ctx.credential.fields()), ctx.fetch, {
       ...mcpSettingsFrom(ctx.config.constructionArgs),
+      onWarn: (text) => ctx.log.warn(text),
       onRetry: (note) => ctx.log.warn(`@lf/mcp: retrying after ${note.because} (attempt ${note.attempt} of ${note.of}), waiting ${note.waitMs / 1000}s`, { ...note }),
     });
 }
