@@ -3,7 +3,7 @@
 // Resend's API with the credential's key.
 
 import type { CredentialFields, ModuleCredential } from 'module-kit';
-import type { InboundCheckInput } from 'movement-engine/public/adapter';
+import type { FileRef, InboundCheckInput } from 'movement-engine/public/adapter';
 import { arrivalTriggerOf } from 'movement-engine/public/inbound';
 
 import { refusingKv } from 'module-kit';
@@ -197,5 +197,28 @@ describe('@lf/resend keeps an attachment that has no file name', () => {
       { key: 'resend:em_1/a2', filename: 'deck.pdf', contentType: 'application/pdf', size: 7 },
       { key: 'resend:em_1/a3', filename: 'attachment-3', contentType: 'image/gif' },
     ]);
+  });
+});
+
+describe('@lf/resend keeps an attachment entry it cannot read, in its place', () => {
+  it('keeps one with no id, and one that is not an object, numbered by place, and a read of either fails by name with no request', async () => {
+    const listing = [{ id: 'a1', filename: 'one.txt', content_type: 'text/plain', size: 3 }, { filename: 'noid.txt', size: 4 }, 'oops', { id: 'a4', content_type: 'image/gif' }];
+    const { adapter, calls } = load({ apiKey: 're_1' }, MESSAGE, listing);
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    const list = arrival.landing.fields['attachments'];
+    if (!Array.isArray(list)) throw new Error('no attachments list');
+    expect(list).toEqual([
+      { key: 'resend:em_1/a1', filename: 'one.txt', contentType: 'text/plain', size: 3 },
+      { key: 'resend-unreadable:email=em_1&place=2&kind=no-id', filename: 'noid.txt', contentType: 'application/octet-stream', size: 4 },
+      { key: 'resend-unreadable:email=em_1&place=3&kind=not-an-object', filename: 'attachment-3', contentType: 'application/octet-stream' },
+      { key: 'resend:em_1/a4', filename: 'attachment-4', contentType: 'image/gif' },
+    ]);
+    const before = calls.length;
+    const read = (at: number) => adapter.resolveFileRef?.({ ref: { __brand: 'FileRef', name: 'f', source: { kind: 'owned', adapterType: 'resend', handle: list[at].key } } as FileRef });
+    await expect(read(1)).rejects.toThrow('resend: attachment 2 of email em_1 was listed by Resend with no id, so there is no file to fetch and nothing was requested.');
+    await expect(read(2)).rejects.toThrow('resend: attachment 3 of email em_1 was listed by Resend as something that is not an attachment entry, so there is no file to fetch and nothing was requested.');
+    expect(calls).toHaveLength(before);
   });
 });

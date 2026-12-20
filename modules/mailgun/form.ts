@@ -11,6 +11,9 @@ import type { EmailAttachment, EmailPayload } from './types';
 /** The handle of an attachment the post listed with no link. */
 export const NO_ATTACHMENT_LINK = 'mailgun:no-link';
 
+/** The handle of a list entry that is not an object, so has no link to read. */
+export const NOT_AN_ATTACHMENT_ENTRY = 'mailgun:not-an-object';
+
 /** The form fields Mailgun signs a post with. They prove the post; they are not
  *  the email, so no record carries them and a kept request drops them. */
 export const MAILGUN_SIGNING_FIELDS = ['token', 'timestamp', 'signature'] as const;
@@ -107,7 +110,10 @@ export function normaliseInboundEmailPayload(
         : value;
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((entry, at): EmailAttachment[] => {
-      if (entry === null || typeof entry !== 'object') return [];
+      // Kept in its place, never left out: its read says what was wrong with it.
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+        return [{ key: NOT_AN_ATTACHMENT_ENTRY, filename: `attachment-${at + 1}`, contentType: 'application/octet-stream' }];
+      }
       const att = entry as Record<string, unknown>;
       const url = str(att['url']);
       // An attachment with no name is kept under its place in the list, from 1.

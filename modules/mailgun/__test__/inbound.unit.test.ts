@@ -373,4 +373,15 @@ describe('@lf/mailgun keeps an attachment that has no file name or no link', () 
     const hostile = STORED(0);
     expect(await attachmentsOf([{ name: hostile }])).toEqual([{ key: 'mailgun:no-link', filename: hostile, contentType: 'application/octet-stream' }]);
   });
+
+  it('keeps an entry that is not an object, in its place, under a handle that says so', async () => {
+    expect(await attachmentsOf([{ url: STORED(0), name: 'a.pdf' }, 'oops', null, 7, [1], { url: STORED(5), name: 'b.pdf' }])).toEqual([
+      { key: STORED(0), url: STORED(0), filename: 'a.pdf', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-2', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-3', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-4', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-5', contentType: 'application/octet-stream' },
+      { key: STORED(5), url: STORED(5), filename: 'b.pdf', contentType: 'application/octet-stream' },
+    ]);
+  });
 });

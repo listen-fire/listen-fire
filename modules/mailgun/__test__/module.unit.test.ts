@@ -157,3 +157,10 @@ describe('an attachment the post listed with no link', () => {
   });
 });
 
+describe('an attachment the post listed as something that is not an entry', () => {
+  it('fails by name when read, and makes no request', async () => {
+    const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
+    await expect(adapter.resolveFileRef?.(owned('mailgun:not-an-object'))).rejects.toThrow('mailgun: the post listed this attachment as something that is not an attachment entry (an object with a link), so there is nothing to fetch.');
+    expect(calls).toEqual([]);
+  });
+});
