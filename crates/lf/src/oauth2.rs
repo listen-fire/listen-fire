@@ -48,7 +48,8 @@ pub enum DeclarationKind {
 /// address (RFC 7523). Data the host compares and copies, never a template.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JwtBearerDeclaration {
-    /// The declared field that holds the private key: never sent to the module.
+    /// The declared field that holds the private key. A call leaves it out of the
+    /// credential and the settings it sends the module, and never sends it as a bearer.
     pub key: String,
     pub algorithm: SigningAlgorithm,
     /// In the order the manifest lists them.
@@ -645,7 +646,7 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
 
 /// The fields of a stored credential a module that declares it is sent: the
 /// ones it names, and the token fields of an `oauth2` one (`declaredFields`).
-/// A `jwtBearer` one's key stays with the host; its token and kept answer fields go.
+/// A `jwtBearer` one's key is left out; its token and kept answer fields go.
 pub fn declared_fields(declaration: &Declaration, fields: &Fields) -> Fields {
     let mut names: Vec<&str> = declaration.fields.iter().map(|f| f.name.as_str()).collect();
     match &declaration.kind {

@@ -957,8 +957,9 @@ export const WireOAuth2Declaration = z.object({
 const WireTextOrField = z.union([z.object({ text: z.string() }).strict(), z.object({ field: z.string().min(1) }).strict()]);
 
 /** How the host makes a `jwtBearer` credential's token (RFC 7523): it signs a
- *  statement with the `key` field and exchanges it at the token address. The
- *  module is never sent the key. The rules the host holds beyond this shape
+ *  statement with the `key` field and exchanges it at the token address.
+ *  listen-fire leaves the key out of what it sends the module; the Node hosts
+ *  refuse the kind until they make the token. The rules the host holds beyond this shape
  *  (which fields a claim or the address may name, the token address's host
  *  among the package's, the reserved headers and kept names) are listed in
  *  docs/contracts/adapter-protocol.md. */

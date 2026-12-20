@@ -1416,8 +1416,15 @@ two fields of one credential:
     with. The host signs a short statement with the field the `jwtBearer`
     block's `key` names and exchanges it at the block's token address for a
     token (RFC 7523). It holds `access_token`, `expires_at` and the answer
-    fields the block keeps besides its `fields`. The module is sent every
-    field but the key.
+    fields the block keeps besides its `fields`. listen-fire leaves the key
+    out of every credential and setting it sends the module, and never sends
+    it as a served module's bearer. A module served as its own process on
+    the same machine can still read the secrets file, and the secrets role
+    module stores and answers every field, the key included. The engine's
+    remote host and module-kit's component host refuse a `jwtBearer`
+    declaration by name until they make the token; `@listen-fire/embed`
+    still hands an in-process JavaScript module every field, the key
+    included.
 - Each field is `{ name, label?, secret?, optional? }`. A field is secret
   unless it says `"secret": false`: the host keeps secret fields out of logs,
   traces and error text.
@@ -1441,6 +1448,13 @@ two fields of one credential:
     https;
   - a WebAssembly module's package does not list the token address's host
     in `lf.reaches`, or declares `lf.reachesAnyHost`;
+  - the module is reached at a URL that is not this machine (a loopback
+    address or a socket is);
+  - a field is one listen-fire reads as its user's configuration
+    (`oauth_token_url`, `module`, `client_id`, an `outgoing_` field, and the
+    like), `baseUrl` aside, or two fields' names differ only in case;
+  - a setting, a position arg, another credential's field or the settings
+    file's `auth.field` is named as the key;
   - the module answers `refreshCredential`;
   - a kept answer field is a declared field, a name used elsewhere in the
     block or a field listen-fire keeps, or there are more of them than
@@ -1455,6 +1469,12 @@ two fields of one credential:
   name any host, and plain http to this machine.
 - No module may declare a field whose name starts with `lf_`, in any case:
   listen-fire keeps those for itself.
+- No manifest may declare two credentials whose names differ only in case:
+  `` credentials: `gsa` is declared twice ``.
+- listen-fire compares a `jwtBearer` credential's field names ignoring case,
+  as it matches `LF_SECRET__<ENTRY>__<FIELD>` to a field.
+- A module's update to any field listen-fire reads as its user's
+  configuration is refused, however the module is reached.
 - A module's update to a `jwtBearer` credential's key, to a field a claim or
   the token address names, or to a token or kept field is refused, however
   the module is reached: `CREDENTIAL_UPDATE_REFUSED`.
@@ -2742,7 +2762,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
-- **A credential listen-fire makes a token for from a key** (adapter protocol 2.14; listen-fire 0.18.0; additive). A credential may be declared `jwtBearer`: the module's manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads. The module is never sent the key. Why: a vendor that signs in with a private key (a Google service account, a GitHub App, Salesforce) needed the key inside the module. The host refuses a declaration it cannot hold to its rules as `CREDENTIAL_DECLARATION_REFUSED`, and a module's update to a field the signing reads as `CREDENTIAL_UPDATE_REFUSED`. No module may declare a field whose name starts with `lf_`.
+- **A credential listen-fire makes a token for from a key** (adapter protocol 2.14; listen-fire 0.18.0; additive). A credential may be declared `jwtBearer`: the module's manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads. listen-fire leaves the key out of every credential and setting it sends the module, and never sends it as a served module's bearer; the Node hosts refuse the kind until they make the token. Why: a vendor that signs in with a private key (a Google service account, a GitHub App, Salesforce) needed the key inside the module. The host refuses a declaration it cannot hold to its rules as `CREDENTIAL_DECLARATION_REFUSED`, and a module's update to a field the signing reads as `CREDENTIAL_UPDATE_REFUSED`. No module may declare a field whose name starts with `lf_`.
 - **A `resolveEntity` candidate may say it is exact** (adapter protocol 2.13; listen-fire 0.18.0; additive). A candidate may carry `exact`: `true` says the module's own rule found this record and it is taken without the judge, `false` says it is never taken without the judge, and none leaves the comparison of the written fields as before. Two exact candidates go to the judge; one beside near ones is taken. A value that is not a boolean fails the write by name. Why: a module whose rule is richer than "equal, case ignored" (a company found by a host with `www.` removed) could not say so, and a certain match went to the judge. A host behaviour: a module states no minor for it, because an older host ignores the member.
 - **Requests, `more`, `ceiling` and an answer cap** (adapter protocol 2.12; listen-fire 0.18.0; additive). An answer may carry `requests` ([Spend](#kinds-settings-spend-and-the-hosts-models)), the last page of `iterateRelatedPage` may carry `more: true` ([Paging](#paging)), and an edge may declare a `ceiling` ([describe](#describe)). The host refuses an answer above `maxAnswerBytes`, 16 MiB by default. Why: a run's limit counted calls to modules, and a program that reads three fields of each record failed at 334 records; it now counts the requests a module sends, a walk a module cut at its own ceiling no longer ends short in silence, and one answer cannot be read without a bound. A host behaviour: a module states no minor for it, because an older host ignores the three members.
 - **A manifest's setting may declare `address`** (within version 2, no bump; additive; listen-fire 0.18). `{ "defaultPort": 5432 }` marks a setting whose value is a URL that a module that fills a role may connect to ([the lent connection](lent-connection.md)). A setting named `lf_tls_roots` is refused. A host that does not lend connections ignores it.
