@@ -1,5 +1,5 @@
 {
-  "about": "jwtBearer declarations read by listen-fire's Rust host (crates/lf/src/token_pin.rs and oauth2.rs tests) and by the Node hosts (packages/module-runtime/__test__/jwt_bearer.unit.test.ts). Each accepted case gives the pin both must compute; each refused case gives the text both must refuse with (after `CREDENTIAL_DECLARATION_REFUSED: module \"m\": `), or `shape` when the protocol's shape refuses it first. `module` is the name the pin is approved for; `installed` is the install entry the Rust side reads that name from; `override` is the install's oauth_token_url; `reaching` is how the module is reached (absent: a process).",
+  "about": "jwtBearer declarations read by listen-fire's Rust host (crates/lf/src/token_pin.rs and oauth2.rs tests) and by the Node hosts (packages/module-runtime/__test__/jwt_bearer.unit.test.ts). Each accepted case gives the pin both must compute; each refused case gives the text both must refuse with (after `CREDENTIAL_DECLARATION_REFUSED: module \"m\": `), or `shape` when the protocol's shape refuses it first. A case with `unreadable` and `json` is declaration text the Rust host cannot parse at all (a lone surrogate escape): the Rust test checks that it does not parse, the Node test reads it and refuses it with `why`. `module` is the name the pin is approved for; `installed` is the install entry the Rust side reads that name from; `override` is the install's oauth_token_url; `reaching` is how the module is reached (absent: a process).",
   "accepted": [
     {
       "about": "Google, with a label, a kept field and a header",
@@ -26,6 +26,22 @@
           "algorithm": "RS256", "key": "private_key" },
         "fields": [{ "secret": false, "name": "client_email" }, { "name": "private_key", "secret": true }, { "optional": true, "name": "subject", "secret": false }],
         "kind": "jwtBearer", "name": "gsa" },
+      "sameAs": 0,
+      "digest": "9de53476d8bd2e6160046c665af1207240f403722c2050d221e4862f4e2c30c9",
+      "keyField": "private_key",
+      "keptFields": "[\"token_type\"]"
+    },
+    {
+      "about": "the same declaration, its statementSeconds written 300.0: the JSON number 300",
+      "module": "@acme/wake",
+      "declaration": { "name": "gsa", "kind": "jwtBearer",
+        "fields": [{ "name": "client_email", "secret": false, "label": "the account's email" }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }],
+        "jwtBearer": { "key": "private_key", "algorithm": "RS256",
+          "claims": { "iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true } },
+          "audience": "tokenAddress", "statementSeconds": 300.0,
+          "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm",
+          "exchangeHeaders": { "accept": "application/json" },
+          "answer": { "token": "access_token", "expiresIn": "expires_in", "keep": ["token_type"] } } },
       "sameAs": 0,
       "digest": "9de53476d8bd2e6160046c665af1207240f403722c2050d221e4862f4e2c30c9",
       "keyField": "private_key",
@@ -166,7 +182,15 @@
     { "about": "a module at a URL that is not this machine", "reaching": { "url": { "thisMachine": false } },
       "why": "credentials.kind: @acme/wake is reached at a URL that is not this machine, so it cannot declare a jwtBearer credential" },
     { "about": "an algorithm that is not RS256", "change": { "algorithm": "ES256" }, "shape": true },
-    { "about": "a statement of no seconds", "change": { "statementSeconds": 0 }, "shape": true }
+    { "about": "a statement of no seconds", "change": { "statementSeconds": 0 }, "shape": true },
+    { "about": "a statement of 300.5 seconds: a number that is not whole", "change": { "statementSeconds": 300.5 }, "shape": true },
+    { "about": "a claim named __proto__", "change": { "claims.__proto__": { "text": "x" } }, "shape": true },
+    { "about": "a claim named constructor", "change": { "claims.constructor": { "text": "x" } }, "shape": true },
+    { "about": "a claim named prototype", "change": { "claims.prototype": { "text": "x" } }, "shape": true },
+    { "about": "a claim's text holding a lone surrogate: JSON text the Rust host cannot read and a JavaScript host reads as a replacement character",
+      "unreadable": true,
+      "json": "{\"name\":\"gsa\",\"kind\":\"jwtBearer\",\"fields\":[{\"name\":\"client_email\",\"secret\":false},{\"name\":\"private_key\"}],\"jwtBearer\":{\"key\":\"private_key\",\"algorithm\":\"RS256\",\"claims\":{\"iss\":{\"field\":\"client_email\"},\"scope\":{\"text\":\"a\\ud800b\"}},\"audience\":\"tokenAddress\",\"statementSeconds\":300,\"tokenAddress\":[{\"text\":\"https://oauth2.googleapis.com/token\"}],\"statementIn\":\"assertionForm\",\"answer\":{\"token\":\"access_token\",\"expiresIn\":\"expires_in\"}}}",
+      "why": "credentials.jwtBearer.claims.scope.text: holds U+D800, a lone surrogate, which is not a character; listen-fire prints a jwtBearer declaration for a person to approve, so its texts must print as they are" }
   ],
   "refusedBase": { "name": "gsa", "kind": "jwtBearer",
     "fields": [{ "name": "client_email", "secret": false }, { "name": "private_key" }],

@@ -1437,13 +1437,15 @@ two fields of one credential:
   `authorizeParams` (extra query parameters for the authorize page).
 - `jwtBearer`: `key`, `algorithm` (`RS256`), `claims` (each `{ "text": … }`
   or `{ "field": …, "optional"?: true }`), `audience` (`tokenAddress`,
-  `tokenOrigin`, `tokenHost` or `none`), `statementSeconds` (1 to 3600),
+  `tokenOrigin`, `tokenHost` or `none`), `statementSeconds` (a whole number from 1 to 3600, `300.0` being 300),
   `tokenAddress` (a list of parts, each `{ "text": … }` or `{ "field": … }`),
   `statementIn` (`assertionForm` or `bearerHeader`), `exchangeHeaders`, and
   `answer` (`token`, `expiresIn` or `expiresAt`, `keep`). The host refuses a
   declaration as it reads the manifest, as `CREDENTIAL_DECLARATION_REFUSED`,
   naming the member and never a value, when:
   - it declares `aud`, `iat`, `exp` or `nbf`, which listen-fire sets;
+  - a claim is named `__proto__`, `constructor` or `prototype`, which a
+    JavaScript host would drop or shadow, or a text holds a lone surrogate;
   - a claim or the token address names a field that is not declared with
     `"secret": false`, or names the key, or a field listen-fire keeps;
   - the token address's first part is not fixed text that starts with the

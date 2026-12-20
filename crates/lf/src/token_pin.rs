@@ -827,6 +827,10 @@ mod tests {
         }
         for case in shared["refused"].as_array().unwrap() {
             let about = text(case, "about");
+            if case["unreadable"] == json!(true) {
+                assert!(Js::parse(text(case, "json").as_bytes()).is_err(), "{about}: the text parses");
+                continue;
+            }
             let mut raw = shared["refusedBase"].clone();
             if let Some(fields) = case.get("fields") {
                 raw["fields"] = fields.clone();

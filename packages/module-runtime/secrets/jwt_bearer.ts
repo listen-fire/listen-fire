@@ -184,6 +184,12 @@ function printableAsItIs(value: unknown, member: string, held: 'name' | 'text'):
   if (typeof value === 'string') {
     for (const char of value) {
       const code = char.codePointAt(0) ?? 0;
+      // A lone surrogate prints as a replacement character, while the text sent and digested keeps the escape.
+      if (code >= 0xd800 && code <= 0xdfff) {
+        throw new Refused(
+          `${member}: holds U+${code.toString(16).toUpperCase()}, a lone surrogate, which is not a character; listen-fire prints a jwtBearer declaration for a person to approve, so its texts must print as they are`,
+        );
+      }
       if (misleadsWhenPrinted(code)) {
         throw new Refused(
           `${member}: holds U+${code.toString(16).toUpperCase().padStart(4, '0')}, a control, invisible or direction changing character; listen-fire prints a jwtBearer declaration for a person to approve, so its texts must print as they are`,
@@ -641,7 +647,8 @@ const base64url = (bytes: Buffer | string): string => Buffer.from(bytes).toStrin
 /** The signed statement: `iat` backdated, `exp` `statementSeconds` after it, `aud` from the address posted to. */
 export function signedStatement(input: { credential: string; jwt: JwtBearerBlock; fields: SecretFields; address: URL; nowMs: number; backdateSeconds: number; key: KeyObject }): string {
   const { credential, jwt, fields, address, nowMs, backdateSeconds, key } = input;
-  const claims: Record<string, string | number> = {};
+  // No prototype, so a claim's name is only ever a member.
+  const claims: Record<string, string | number> = Object.create(null);
   for (const [claim, value] of Object.entries(jwt.claims)) {
     if ('text' in value) {
       claims[claim] = value.text;
@@ -736,7 +743,7 @@ function readAnswer(input: { origin: string; jwt: JwtBearerBlock; settings: Toke
   if (seconds !== undefined && seconds < 0) throw new Error(`the token from ${origin} lives a negative time`);
   const keptFor = Math.min(seconds === undefined ? settings.mostSeconds : Math.floor(seconds), settings.mostSeconds);
   if (keptFor < settings.shortestSeconds) throw new Error(`the token from ${origin} lives ${keptFor} seconds, under the shortest listen-fire keeps (${settings.shortestSeconds})`);
-  const changed: Record<string, string> = { access_token: token, expires_at: new Date(nowMs + keptFor * 1000).toISOString() };
+  const changed: Record<string, string> = Object.assign(Object.create(null), { access_token: token, expires_at: new Date(nowMs + keptFor * 1000).toISOString() });
   for (const kept of jwt.answer.keep ?? []) {
     const value = member(kept);
     if (typeof value !== 'string') throw new Error(`the answer from ${origin} has no text ${kept}, which the credential keeps`);

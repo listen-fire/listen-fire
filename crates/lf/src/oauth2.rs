@@ -203,6 +203,9 @@ pub const MOST_DECLARED_ITEMS: usize = 16;
 
 /// The claims listen-fire sets from the address and the clock.
 const HOST_CLAIMS: [&str; 4] = ["aud", "iat", "exp", "nbf"];
+/// Names no claim may have: a JavaScript host would drop or shadow a member of one of them, so the two hosts would
+/// not sign the same statement.
+const CLAIM_NAMES_REFUSED: [&str; 3] = ["__proto__", "constructor", "prototype"];
 
 /// `WireCredentialDeclaration`: a credential the module needs.
 #[derive(Debug, Clone, PartialEq)]
@@ -655,6 +658,9 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
     let Some(Js::Obj(raw_claims)) = raw.get("claims") else { return Err("credentials.jwtBearer.claims: expected an object".into()) };
     let mut claims = Vec::new();
     for (claim, value) in raw_claims {
+        if CLAIM_NAMES_REFUSED.contains(&claim.as_str()) {
+            return Err("credentials.jwtBearer.claims: a claim may not be named __proto__, constructor or prototype".into());
+        }
         if HOST_CLAIMS.contains(&claim.as_str()) {
             return refused("credentials.jwtBearer.claims: aud, iat, exp and nbf are set by listen-fire, not declared".to_string());
         }
@@ -677,8 +683,9 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
         "audience",
         &[("tokenAddress", Audience::TokenAddress), ("tokenOrigin", Audience::TokenOrigin), ("tokenHost", Audience::TokenHost), ("none", Audience::None)],
     )?;
+    // `300.0` and `3e2` are the JSON number 300 to the Node hosts, so a whole number written with a fraction part or an exponent reads here too.
     let seconds = match raw.get("statementSeconds") {
-        Some(Js::Num(n)) => n.as_u64(),
+        Some(Js::Num(n)) => n.as_u64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= u32::MAX as f64).map(|f| f as u64)),
         _ => None,
     };
     let statement_seconds = seconds

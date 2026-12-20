@@ -49,6 +49,9 @@ interface Refusal {
   methods?: string[];
   why?: string;
   shape?: boolean;
+  /** Declaration text a Rust host cannot parse and a JavaScript host reads. */
+  unreadable?: boolean;
+  json?: string;
 }
 const shared: { accepted: Accepted[]; refused: Refusal[]; refusedBase: Record<string, unknown> } = JSON.parse(read('declarations.json'));
 
@@ -63,7 +66,8 @@ function refusedDeclaration(refusal: Refusal): unknown {
   const block: Record<string, unknown> = { ...(base.jwtBearer as Record<string, unknown>) };
   const claims: Record<string, unknown> = { ...(block.claims as Record<string, unknown>) };
   for (const [member, value] of Object.entries(refusal.change ?? {})) {
-    if (member.startsWith('claims.')) claims[member.slice('claims.'.length)] = value;
+    // Defined as a member, as JSON.parse does: assigning `__proto__` would set the prototype instead.
+    if (member.startsWith('claims.')) Object.defineProperty(claims, member.slice('claims.'.length), { value, enumerable: true, writable: true, configurable: true });
     else block[member] = value;
   }
   return { ...base, ...(refusal.fields !== undefined ? { fields: refusal.fields } : {}), jwtBearer: { ...block, claims } };
@@ -88,7 +92,7 @@ describe('the declarations listen-fire reads on both hosts', () => {
 
   test.each(shared.refused.map((c, at) => [c.about, at] as const))('%s: refused as listen-fire refuses it', (_about, at) => {
     const refusal = shared.refused[at]!;
-    const parsed = WireCredentialDeclaration.safeParse(refusedDeclaration(refusal));
+    const parsed = WireCredentialDeclaration.safeParse(refusal.json !== undefined ? JSON.parse(refusal.json) : refusedDeclaration(refusal));
     if (refusal.shape === true) {
       expect(parsed.success).toBe(false);
       return;
