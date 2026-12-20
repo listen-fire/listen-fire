@@ -8,6 +8,12 @@
 //
 // A server is not trusted to behave. Everything it sends is checked where it
 // comes in, and each request is bounded in bytes and in time.
+//
+// The same code runs in a WebAssembly component, whose fetch answers a body as
+// an async iterable with no reader, whose TextDecoder decodes a whole input at
+// a time, and which has no Headers and no AbortController: so a body is read
+// as chunks of bytes, text is decoded a whole line or a whole body at a time,
+// and headers are folded here.
 
 /** The most a server's answer may be, in bytes (the size the platform already holds for one value). */
 export const MCP_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
@@ -64,32 +70,39 @@ function mediaType(contentType: string | null): string {
   return (contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
 }
 
-/** The data of each complete event in the text pushed so far (WHATWG server-sent events). */
+/** The data of each complete event in the bytes pushed so far (WHATWG
+ *  server-sent events). It splits bytes into lines and decodes each line
+ *  whole: a line end is one byte that is never part of a longer UTF-8
+ *  character, so a character split across chunks is never decoded in halves. */
 class EventParser {
-  private buffer = '';
-  private event = '';
-  private data: string[] = [];
+  private buffer = new Uint8Array(1024);
+  /** The bytes held are `buffer[start, end)`. */
+  private start = 0;
+  private end = 0;
   /** Where the next search for a line end starts: what is before it has none. */
   private scanned = 0;
+  private event = '';
+  private data: string[] = [];
+  private readonly decoder = new TextDecoder();
 
-  push(text: string): Array<{ event: string; data: string }> {
-    this.buffer += text;
+  push(chunk: Uint8Array): Array<{ event: string; data: string }> {
+    this.hold(chunk);
     const events: Array<{ event: string; data: string }> = [];
     for (;;) {
-      const end = this.lineEnd();
-      if (end < 0) {
-        this.scanned = this.buffer.length;
+      const at = this.lineEnd();
+      if (at < 0) {
+        this.scanned = this.end;
         break;
       }
       // A trailing CR may be the first half of a CRLF the next chunk completes.
-      if (this.buffer[end] === '\r' && end + 1 === this.buffer.length) {
-        this.scanned = end;
+      if (this.buffer[at] === 13 && at + 1 === this.end) {
+        this.scanned = at;
         break;
       }
-      const ends = this.buffer[end] === '\r' && this.buffer[end + 1] === '\n' ? 2 : 1;
-      const line = this.buffer.slice(0, end);
-      this.buffer = this.buffer.slice(end + ends);
-      this.scanned = 0;
+      const ends = this.buffer[at] === 13 && this.buffer[at + 1] === 10 ? 2 : 1;
+      const line = this.decoder.decode(this.buffer.subarray(this.start, at));
+      this.start = at + ends;
+      this.scanned = this.start;
       if (line === '') {
         if (this.data.length > 0) events.push({ event: this.event, data: this.data.join('\n') });
         this.event = '';
@@ -106,39 +119,90 @@ class EventParser {
     return events;
   }
 
+  private hold(chunk: Uint8Array): void {
+    if (this.end + chunk.length > this.buffer.length) {
+      const held = this.end - this.start;
+      if (held + chunk.length > this.buffer.length) {
+        const grown = new Uint8Array(Math.max(this.buffer.length * 2, held + chunk.length));
+        grown.set(this.buffer.subarray(this.start, this.end));
+        this.buffer = grown;
+      } else {
+        this.buffer.copyWithin(0, this.start, this.end);
+      }
+      this.scanned -= this.start;
+      this.end = held;
+      this.start = 0;
+    }
+    this.buffer.set(chunk, this.end);
+    this.end += chunk.length;
+  }
+
   private lineEnd(): number {
-    for (let i = this.scanned; i < this.buffer.length; i++) {
-      const c = this.buffer.charCodeAt(i);
+    for (let i = this.scanned; i < this.end; i++) {
+      const c = this.buffer[i];
       if (c === 10 || c === 13) return i;
     }
     return -1;
   }
 }
 
+/** A body's chunks, from the async iterable a component's fetch answers with
+ *  or a web stream's reader. Leaving the loop early lets the body go. */
+async function* chunksOf(body: ReadableStream<Uint8Array> | null): AsyncGenerator<Uint8Array> {
+  if (body === null) return;
+  if (isAsyncIterable(body)) {
+    for await (const chunk of body) yield bytesOf(chunk);
+    return;
+  }
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      yield bytesOf(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return typeof value === 'object' && value !== null && typeof Reflect.get(value, Symbol.asyncIterator) === 'function';
+}
+
+function bytesOf(chunk: unknown): Uint8Array {
+  if (chunk instanceof Uint8Array) return chunk;
+  throw new McpHttpError('the server’s answer arrived as something other than bytes');
+}
+
+function joined(chunks: Uint8Array[]): Uint8Array {
+  const whole = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, at);
+    at += chunk.length;
+  }
+  return whole;
+}
+
 function tooLarge(max: number): McpHttpError {
   return new McpHttpError(`the server’s answer is larger than the ${max} bytes this client reads`);
 }
 
-/** The first `limit` bytes of a body, as text; the rest is not read. */
+/** About the first `limit` bytes of a body, as text; the rest is not read. */
 async function excerptOf(response: Response, limit: number): Promise<string> {
-  const reader = response.body?.getReader();
-  if (reader === undefined) return '';
-  const decoder = new TextDecoder();
-  let text = '';
+  const chunks: Uint8Array[] = [];
   let read = 0;
   try {
-    while (read < limit) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      read += value.byteLength;
-      text += decoder.decode(value, { stream: true });
+    for await (const chunk of chunksOf(response.body)) {
+      chunks.push(chunk);
+      read += chunk.length;
+      if (read >= limit) break;
     }
   } catch {
     // The excerpt only adds to an error already being raised.
-  } finally {
-    await reader.cancel().catch(() => undefined);
   }
-  return text;
+  return new TextDecoder().decode(joined(chunks));
 }
 
 export class McpHttpClient {
@@ -196,8 +260,8 @@ export class McpHttpClient {
 
   private async request(method: string, params: Record<string, unknown>): Promise<unknown> {
     const id = ++this.nextId;
-    return this.within(method, async (signal) => {
-      const response = await this.send({ jsonrpc: '2.0', id, method, params }, signal);
+    return this.within(method, async (exchange) => {
+      const response = await this.send({ jsonrpc: '2.0', id, method, params }, exchange);
       const type = mediaType(response.headers.get('content-type'));
       if (type === 'text/event-stream') return this.answerFromStream(response, { id, method });
       if (type === 'application/json') return this.answerFromJson(response, { id, method });
@@ -207,47 +271,53 @@ export class McpHttpClient {
   }
 
   private async notify(method: string): Promise<void> {
-    await this.within(method, async (signal) => {
-      const response = await this.send({ jsonrpc: '2.0', method }, signal);
+    await this.within(method, async (exchange) => {
+      const response = await this.send({ jsonrpc: '2.0', method }, exchange);
       await response.body?.cancel();
     });
   }
 
-  /** Runs one exchange within the time limit, whether or not the fetch honours the abort. */
-  private async within<T>(method: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const controller = new AbortController();
+  /** Runs one exchange within the time limit, whether or not the fetch honours
+   *  the abort; a component's fetch has none, so at the limit the body of the
+   *  answer, if one came, is let go too. */
+  private async within<T>(method: string, work: (exchange: Exchange) => Promise<T>): Promise<T> {
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+    let answered: Response | undefined;
+    const exchange: Exchange = { signal: controller?.signal, answered: (response) => void (answered = response) };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        controller.abort();
+        controller?.abort();
+        void answered?.body?.cancel().catch(() => undefined);
         reject(new McpHttpError(`the server did not answer ${method} within ${this.timeoutMs} ms`));
       }, this.timeoutMs);
     });
     try {
-      return await Promise.race([work(controller.signal), expired]);
+      return await Promise.race([work(exchange), expired]);
     } finally {
       clearTimeout(timer);
       // An answer that came with its stream still open: let the stream go.
-      controller.abort();
+      controller?.abort();
     }
   }
 
   /** One POST that succeeded (a 2xx); a refusal is an error naming the status. */
-  private async send(message: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
-    // Headers folds names that differ only in case into one entry. Order of
-    // precedence: the caller's headers beat the session and protocol version,
-    // and this client's own content type and accept beat the caller's.
-    const named = new Headers();
-    if (this.sessionId !== undefined) named.set('mcp-session-id', this.sessionId);
-    if (this.protocolVersion !== undefined) named.set('mcp-protocol-version', this.protocolVersion);
-    for (const [name, value] of Object.entries(this.options.headers)) named.set(name, value);
-    named.set('content-type', 'application/json');
-    named.set('accept', 'application/json, text/event-stream');
+  private async send(message: Record<string, unknown>, exchange: Exchange): Promise<Response> {
+    // Names are folded to lower case, so two that differ only in case are one
+    // entry. Order of precedence: the caller's headers beat the session and
+    // protocol version, and this client's own content type and accept beat the
+    // caller's.
     const headers: Record<string, string> = {};
-    named.forEach((value, name) => {
-      headers[name] = value;
-    });
-    const response = await this.post(this.options.url, { method: 'POST', headers, body: JSON.stringify(message), signal });
+    const set = (name: string, value: string): void => {
+      headers[name.toLowerCase()] = value;
+    };
+    if (this.sessionId !== undefined) set('mcp-session-id', this.sessionId);
+    if (this.protocolVersion !== undefined) set('mcp-protocol-version', this.protocolVersion);
+    for (const [name, value] of Object.entries(this.options.headers)) set(name, value);
+    set('content-type', 'application/json');
+    set('accept', 'application/json, text/event-stream');
+    const response = await this.post(this.options.url, { method: 'POST', headers, body: JSON.stringify(message), ...(exchange.signal === undefined ? {} : { signal: exchange.signal }) });
+    exchange.answered(response);
     const session = response.headers.get('mcp-session-id');
     if (session !== null && session !== '') this.sessionId = session;
     if (response.ok) return response;
@@ -285,20 +355,14 @@ export class McpHttpClient {
       await response.body?.cancel();
       throw tooLarge(this.maxAnswerBytes);
     }
-    const reader = response.body?.getReader();
-    const decoder = new TextDecoder();
-    let text = '';
+    const chunks: Uint8Array[] = [];
     let read = 0;
-    while (reader !== undefined) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      read += value.byteLength;
-      if (read > this.maxAnswerBytes) {
-        await reader.cancel();
-        throw tooLarge(this.maxAnswerBytes);
-      }
-      text += decoder.decode(value, { stream: true });
+    for await (const chunk of chunksOf(response.body)) {
+      read += chunk.length;
+      if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
+      chunks.push(chunk);
     }
+    const text = new TextDecoder().decode(joined(chunks));
     let body: unknown;
     try {
       body = JSON.parse(text);
@@ -313,36 +377,34 @@ export class McpHttpClient {
   }
 
   private async answerFromStream(response: Response, request: { id: number; method: string }): Promise<unknown> {
-    const reader = response.body?.getReader();
-    if (reader === undefined) throw new McpHttpError(`the server ended its event stream without answering ${request.method}`);
-    const decoder = new TextDecoder();
     const parser = new EventParser();
     let read = 0;
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        read += value.byteLength;
-        if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
-        for (const event of parser.push(decoder.decode(value, { stream: true }))) {
-          // An event with no data is a priming or keep-alive event, and one that
-          // is not JSON is not an answer: neither ends the wait for the answer.
-          if ((event.event !== '' && event.event !== 'message') || event.data === '') continue;
-          let message: unknown;
-          try {
-            message = JSON.parse(event.data);
-          } catch {
-            continue;
-          }
-          const found = answerIn(message, request);
-          if (found !== undefined) return found.result;
+    for await (const chunk of chunksOf(response.body)) {
+      read += chunk.length;
+      if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
+      for (const event of parser.push(chunk)) {
+        // An event with no data is a priming or keep-alive event, and one that
+        // is not JSON is not an answer: neither ends the wait for the answer.
+        if ((event.event !== '' && event.event !== 'message') || event.data === '') continue;
+        let message: unknown;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          continue;
         }
+        const found = answerIn(message, request);
+        if (found !== undefined) return found.result;
       }
-    } finally {
-      await reader.cancel().catch(() => undefined);
     }
     throw new McpHttpError(`the server ended its event stream without answering ${request.method}`);
   }
+}
+
+/** One exchange's abort signal, when the platform has one, and where the
+ *  answer is told, so the time limit can let its body go. */
+interface Exchange {
+  signal: AbortSignal | undefined;
+  answered(response: Response): void;
 }
 
 function toolOf(tool: unknown): McpListedTools['tools'][number] {
