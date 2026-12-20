@@ -325,7 +325,9 @@ export class McpHttpClient {
       timer = setTimeout(() => {
         controller?.abort();
         void answered?.body?.cancel().catch(() => undefined);
-        reject(new McpHttpError(`the server did not answer ${method} within ${this.timeoutMs} ms`));
+        // No answer at all by now: in a component that is also what a stream left open after its result looks like, since the host's fetch answers only once the body is whole.
+        const hint = answered === undefined ? '; a server that answers with an event stream must end the stream after the result' : '';
+        reject(new McpHttpError(`the server did not answer ${method} within ${this.timeoutMs} ms${hint}`));
       }, this.timeoutMs);
     });
     try {

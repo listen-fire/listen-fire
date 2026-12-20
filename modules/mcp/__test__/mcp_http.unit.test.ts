@@ -360,6 +360,19 @@ describe('the MCP client over fetch', () => {
       await expect(connected.listTools()).rejects.toThrow('the server did not answer tools/list within 80 ms');
     });
 
+    it('says that a stream must end after the result when no answer had come by the time limit, as a fetch that answers only a whole body leaves it', async () => {
+      const deaf: typeof fetch = () => new Promise<Response>(() => undefined);
+      const connected = client({ timeoutMs: 80, fetch: deaf });
+      await expect(connected.connect()).rejects.toThrow('the server did not answer initialize within 80 ms; a server that answers with an event stream must end the stream after the result');
+    });
+
+    it('does not say so when the answer had come and only its stream stayed open', async () => {
+      server.replies['tools/list'] = (res) => stream(res, [': still working\n\n'], { end: false });
+      const connected = client({ timeoutMs: 80 });
+      await connected.connect();
+      await expect(connected.listTools()).rejects.not.toThrow('must end the stream');
+    });
+
     it('stops a server that sends nothing at all at the time limit', async () => {
       server.replies['tools/list'] = () => undefined;
       const connected = client({ timeoutMs: 80 });
