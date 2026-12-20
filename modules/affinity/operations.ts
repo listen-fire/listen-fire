@@ -1,4 +1,3 @@
-import { sub } from 'date-fns';
 
 import type { ParentAssociation } from 'movement-engine/public/adapter';
 
@@ -323,32 +322,20 @@ export class AffinityOperations {
     listId,
     entityId,
     entityType,
-    deduplicationWindow,
     tracer,
   }: {
     listId: number;
     entityId: number;
     entityType: 'organization' | 'person';
-    deduplicationWindow?: {
-      years?: number;
-      months?: number;
-      weeks?: number;
-      days?: number;
-      hours?: number;
-      minutes?: number;
-      seconds?: number;
-    };
     tracer: OperationsTracer;
   }): Promise<{ id: number; isNew: boolean } | null> {
     const list = await this.client.getListById(listId);
     tracer.add('listName', list.name);
 
-    const startDate = deduplicationWindow ? sub(new Date(), deduplicationWindow) : undefined;
     const existingEntryId = await this.client.getExistingListEntryId({
       list,
       entityId,
       entityType,
-      startDate,
     });
 
     if (existingEntryId) {

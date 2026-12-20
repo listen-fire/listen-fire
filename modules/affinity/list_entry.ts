@@ -5,11 +5,8 @@
 // (`List Entry — <list>`, whose structured id carries the listId); the parent
 // comes from `parentLinks`.
 //
-// The v3 output also took a per-action `deduplicationWindow` from
-// `adapterConfig`; `WriteInput` carries no adapter config, so the TG path
-// dedups against the parent's full membership of the list (window = none),
-// which is the safe default — an entity already on the list is never
-// re-added.
+// It dedups against the parent's full membership of the list: an entity
+// already on the list is never re-added.
 
 import type { AffinityOperations } from './operations';
 import type { UpdateInput, UpdateResult, WriteInput, WriteResult } from 'movement-engine/public/adapter';
@@ -70,7 +67,6 @@ export async function createListEntry(input: {
     listId,
     entityId,
     entityType,
-    deduplicationWindow: undefined,
     tracer: createNoopTracer(),
   });
 
