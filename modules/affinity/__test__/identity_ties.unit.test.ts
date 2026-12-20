@@ -1,0 +1,101 @@
+// Every exact rule (domain, email, name) decides through one function: the
+// user's own records are preferred over ones only on Affinity's global list,
+// one record left is adopted, two of the same standing refuse the write.
+
+jest.mock('movement-engine/public/log', () => ({
+  logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+
+import { AffinityAPIClient } from '../api_client';
+import { AffinityAmbiguousMatch, findMatchingOrganisation } from '../common';
+import { AffinityOperations } from '../operations';
+import { globalFetch } from './global_fetch';
+
+type Org = { id: number; name: string; domain: string; domains: string[]; global: boolean };
+
+const org = (id: number, domain: string, extra: Partial<Org> = {}): Org => ({ id, name: `Acme ${id}`, domain, domains: [domain], global: false, ...extra });
+
+function fakeClient(orgs: Org[]) {
+  return { findManyOrganisations: jest.fn(async () => orgs) } as unknown as AffinityAPIClient;
+}
+
+describe('a domain held by more than one organisation', () => {
+  it('two of the user\'s own companies refuse', async () => {
+    await expect(findMatchingOrganisation(fakeClient([org(1, 'acme.com'), org(2, 'acme.com')]), { name: 'Acme', domain: 'acme.com' })).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+  });
+
+  it('one own and one global: the own is adopted, whichever comes first', async () => {
+    const own = org(2, 'acme.com');
+    const global = org(1, 'acme.com', { global: true });
+    expect(await findMatchingOrganisation(fakeClient([global, own]), { name: 'Acme', domain: 'acme.com' })).toEqual(own);
+  });
+
+  it('two global ones, none of the user\'s own, refuse', async () => {
+    await expect(
+      findMatchingOrganisation(fakeClient([org(1, 'acme.com', { global: true }), org(2, 'acme.com', { global: true })]), { name: 'Acme', domain: 'acme.com' }),
+    ).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+  });
+
+  it('a global company alone, holding the domain, is adopted', async () => {
+    const global = org(1, 'acme.com', { global: true });
+    expect(await findMatchingOrganisation(fakeClient([global]), { name: 'Other', domain: 'acme.com' })).toEqual(global);
+  });
+
+  it('a www difference is the same domain: two companies, one stored with www, refuse', async () => {
+    await expect(
+      findMatchingOrganisation(fakeClient([org(1, 'www.acme.com'), org(2, 'acme.com')]), { name: 'Acme', domain: 'https://www.acme.com/' }),
+    ).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+  });
+
+  it('a www difference alone still adopts the one company', async () => {
+    const stored = org(1, 'www.acme.com');
+    expect(await findMatchingOrganisation(fakeClient([stored]), { name: 'Acme', domain: 'acme.com' })).toEqual(stored);
+  });
+});
+
+describe('two people holding one email', () => {
+  it('refuse the write', async () => {
+    const people = [
+      { id: 1, first_name: 'Jo', last_name: 'A', primary_email: 'jo@x.test', emails: ['jo@x.test'] },
+      { id: 2, first_name: 'Jo', last_name: 'B', primary_email: null, emails: ['JO@x.test'] },
+    ];
+    const client = { findManyPeople: jest.fn(async () => people) } as unknown as AffinityAPIClient;
+    await expect(new AffinityOperations(client).findMatchingPerson({ name: 'Jo C', email: 'jo@x.test' })).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+  });
+});
+
+// The early stop used to answer from the first 50 once it held a record with
+// the host, so a second one further on went unseen.
+describe('a second holder past the first 50 records', () => {
+  function serve(records: Record<string, unknown>[]) {
+    const sizes: string[] = [];
+    global.fetch = jest.fn(async (url: URL | RequestInfo) => {
+      const parsed = new URL(String(url));
+      const size = Number(parsed.searchParams.get('page_size') ?? 500);
+      const start = Number(parsed.searchParams.get('page_token') ?? 0);
+      sizes.push(String(size));
+      const body = {
+        organizations: records.slice(start, start + size),
+        ...(start + size < records.length ? { next_page_token: String(start + size) } : {}),
+      };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    return sizes;
+  }
+  const client = () => new AffinityAPIClient({ apiKey: 'ties', baseUrl: 'https://affinity.test', fetch: globalFetch });
+  const many = (n: number, holders: number[]) =>
+    Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `N${i}`, domain: holders.includes(i) ? 'acme.com' : `s${i}.acme.com.example`, domains: [], global: false }));
+
+  it('is seen: the search reads on past the first page', async () => {
+    const sizes = serve(many(80, [10, 70]));
+    await expect(findMatchingOrganisation(client(), { name: 'Acme', domain: 'acme.com' })).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+    expect(sizes).toEqual(['50', '500']);
+  });
+
+  it('a search cut short at 500 refuses by name, since a tie cannot be ruled out', async () => {
+    serve(many(520, [10]));
+    await expect(findMatchingOrganisation(client(), { name: 'Acme', domain: 'acme.com' })).rejects.toThrow(
+      'AffinityAdapter: Affinity holds more than 500 records for "acme.com", so the write cannot rule out a second one that fits; write a more specific Domain or Email.',
+    );
+  });
+});

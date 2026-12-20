@@ -49,23 +49,33 @@ function searchQuery(term: string, pageSize: number, pageToken: string | undefin
 
 type SearchPage<T> = (pageSize: number, pageToken?: string) => Promise<{ records: T[]; next: string | null }>;
 
+/** A search whose answer must hold EVERY record that fits, since a second
+ *  fitting record decides whether the write refuses, found more than the 500
+ *  the module reads. */
+class AffinitySearchCutShort extends Error {
+  constructor(term: string) {
+    super(
+      `AffinityAdapter: Affinity holds more than ${AFFINITY_PAGE_SIZE} records for "${term}", so the write cannot rule out a second one that fits; write a more specific Domain or Email.`,
+    );
+    this.name = 'AffinitySearchCutShort';
+  }
+}
+
 /**
  * What an identity search shows its caller: the page of 50 when it is all
- * Affinity holds for the term, or when it already holds the record the
- * caller's FIRST rule picks; otherwise the first 500, as the search always
- * answered.
- *
- * Affinity does not document how it orders a search, so 50 is never trusted
- * to hold a match a later rule would have found among 500. The
- * first rule is safe to settle early on because the 50 are the first 50 of
- * the 500, in the same order: the record it picks there is the one it picks
- * there. A page token is only good for the page size that minted it, so the
- * 500 starts from the top.
+ * Affinity holds for the term, otherwise the first 500, from the top. Affinity
+ * does not document how it orders a search, so a page of 50 that holds a hit
+ * is not trusted to hold every record that fits: a second one may follow. A
+ * page token is only good for the page size that minted it, so the 500 starts
+ * from the top. An `exhaustive` search whose 500 is still not everything
+ * refuses by name.
  */
-async function firstPageOrAll<T>(page: SearchPage<T>, enough?: (record: T) => boolean): Promise<T[]> {
+async function firstPageOrAll<T>(page: SearchPage<T>, { term, exhaustive }: { term: string; exhaustive: boolean }): Promise<T[]> {
   const first = await page(SEARCH_PAGE_SIZE);
-  if (!first.next || (enough && first.records.some(enough))) return first.records;
-  return (await page(AFFINITY_PAGE_SIZE)).records;
+  if (!first.next) return first.records;
+  const all = await page(AFFINITY_PAGE_SIZE);
+  if (exhaustive && all.next) throw new AffinitySearchCutShort(term);
+  return all.records;
 }
 
 /** Every record a term names: 50 when that is all of them, else every page at
@@ -826,13 +836,12 @@ class AffinityAPIClient {
   async findManyOrganisations({
     search,
     includeGlobal,
-    enough,
+    exhaustive = false,
   }: {
     search: string;
     includeGlobal: boolean;
-    /** The caller's first rule: a page of 50 holding a record it picks is the
-     *  answer (`firstPageOrAll`). */
-    enough?: (org: AffinityOrganisationRecord) => boolean;
+    /** The caller decides ties among what it finds: more than 500 hits refuse. */
+    exhaustive?: boolean;
   }) {
     // ONE page of 500 at most, deliberately. This is the create path's identity
     // search, and `includeGlobal` points it at Affinity's whole global dataset
@@ -840,7 +849,7 @@ class AffinityAPIClient {
     // would pay an unbounded number of calls for a match that is in the first
     // page or nowhere useful. The ROOT reads (`listOrganisations`) walk every
     // page, because there the count IS the answer.
-    const records = await firstPageOrAll((size, token) => this.organisationSearchPage(search, size, token), enough);
+    const records = await firstPageOrAll((size, token) => this.organisationSearchPage(search, size, token), { term: search, exhaustive });
 
     // The GLOBAL filter is ours, applied to the same answer — so both callers
     // share one search rather than each paying for the term.
@@ -992,8 +1001,8 @@ class AffinityAPIClient {
     );
   }
 
-  async findManyPeople({ search, enough }: { search: string; enough?: (person: AffinityPersonSearchRecord) => boolean }) {
-    return firstPageOrAll((size, token) => this.personSearchPage(search, size, token), enough);
+  async findManyPeople({ search, exhaustive = false }: { search: string; exhaustive?: boolean }) {
+    return firstPageOrAll((size, token) => this.personSearchPage(search, size, token), { term: search, exhaustive });
   }
 
   /** Enumerate the instance's persons — the TG root-collection read

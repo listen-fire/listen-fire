@@ -82,11 +82,13 @@ export class AffinityOperations {
     // matters: `normalizeEmail` returns null for BOTH sides, and a null===null
     // compare would "match" the first person who happens to have no email.
     if (wanted) {
-      const ownsPrimary = (person: AffinityPersonRecord) => normalizeEmail(person.primary_email) === wanted;
-      const people = await this.client.findManyPeople({ search: wanted, enough: ownsPrimary });
-      const person =
-        people.find(ownsPrimary) ??
-        people.find((person) => person.emails?.some((candidate) => normalizeEmail(candidate) === wanted));
+      const holdsEmail = (person: AffinityPersonRecord) =>
+        normalizeEmail(person.primary_email) === wanted || Boolean(person.emails?.some((candidate) => normalizeEmail(candidate) === wanted));
+      const people = await this.client.findManyPeople({ search: wanted, exhaustive: true });
+      const person = theOneFitting({
+        fitting: people.filter(holdsEmail),
+        refusal: (count) => `${count} people in Affinity hold the email "${wanted}", so the write cannot tell which one to change. Merge them in Affinity.`,
+      });
       if (person) return found('email', person);
     }
 
@@ -99,12 +101,12 @@ export class AffinityOperations {
     // No early stop on the first page: a second person of that name further
     // on refuses.
     const people = await this.client.findManyPeople({ search: name });
-    const person = theOneFitting(
-      people.filter(named),
-      (count) =>
+    const person = theOneFitting({
+      fitting: people.filter(named),
+      refusal: (count) =>
         `${count} people in Affinity are named "${name}", so the write cannot tell which one to change. ` +
         "Write the person's Email, and the write finds them by their email.",
-    );
+    });
     return person ? found('exact name', person) : found(null, null);
   }
 

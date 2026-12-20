@@ -104,10 +104,24 @@ class AffinityUnsearchableKey extends Error {
   }
 }
 
-/** The one record in `fitting`, null for none; more than one refuses. */
-function theOneFitting<T>(fitting: T[], refusal: (count: number) => string): T | null {
-  if (fitting.length > 1) throw new AffinityAmbiguousMatch(refusal(fitting.length), fitting.length);
-  return fitting[0] ?? null;
+/** The one record in `fitting`, null for none. Every exact rule decides
+ *  through it: records of the user's own are preferred over ones only on
+ *  Affinity's global list, and more than one left refuses. */
+function theOneFitting<T>({
+  fitting,
+  isGlobal = () => false,
+  refusal,
+}: {
+  fitting: T[];
+  isGlobal?: (record: T) => boolean;
+  refusal: (count: number) => string;
+}): T | null {
+  const own = fitting.filter((record) => !isGlobal(record));
+  const standing = own.length > 0 ? own : fitting;
+  if (standing.length > 1) {
+    throw new AffinityAmbiguousMatch(refusal(standing.length), standing.length);
+  }
+  return standing[0] ?? null;
 }
 
 /** Which rule found an organisation, logged with every match so a run's log
@@ -153,9 +167,15 @@ async function findMatchingOrganisation(
     const orgsByDomain = await client.findManyOrganisations({
       search: parent ?? writtenHost,
       includeGlobal: true,
-      enough: holdsHost,
+      exhaustive: true,
     });
-    const orgByDomain = orgsByDomain.find(holdsHost) ?? orgsByDomain.find(holdsParent);
+    const holders = orgsByDomain.filter(holdsHost);
+    const heldDomain = holders.length > 0 ? writtenHost : (parent ?? writtenHost);
+    const orgByDomain = theOneFitting({
+      fitting: holders.length > 0 ? holders : orgsByDomain.filter(holdsParent),
+      isGlobal: (org) => Boolean(org.global),
+      refusal: (count) => `${count} organisations in Affinity hold the domain "${heldDomain}", so the write cannot tell which one to change. Merge them in Affinity.`,
+    });
     if (orgByDomain) return found('domain', orgByDomain);
   }
 
@@ -166,14 +186,14 @@ async function findMatchingOrganisation(
   // AND its global dataset, each record flagged `global`. No early stop on
   // the first page: a second record of that name further on refuses.
   const orgsByName = await client.findManyOrganisations({ search: name, includeGlobal: true });
-  const orgByName = theOneFitting(
-    orgsByName.filter(named),
-    (count) =>
+  const orgByName = theOneFitting({
+    fitting: orgsByName.filter(named),
+    refusal: (count) =>
       writtenHost
         ? `${count} organisations in Affinity are named "${name}" and none holds the written domain; write a domain one of them holds.`
         : `${count} organisations in Affinity are named "${name}", so the write cannot tell which one to change. ` +
           'Write the Domain of the one you mean, and the write finds it by its domain.',
-  );
+  });
   return orgByName ? found('exact workspace name', orgByName) : found(null, null);
 }
 

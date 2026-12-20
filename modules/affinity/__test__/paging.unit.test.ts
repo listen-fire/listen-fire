@@ -128,10 +128,10 @@ describe('AffinityAPIClient root enumerations walk every page', () => {
 // A search is asked to FIND something, and what it finds is near the top: a
 // page of 50 carries the same request count as a page of 500 and a tenth of
 // the bytes. Affinity does not document how it orders a search, so 50 is only
-// ever the whole answer when Affinity says it is (no `next_page_token`), or
-// when the record the caller's first rule picks is already in it. Anything
-// else asks again exactly as before — 500, from the top, since a page token is
-// only good for the page size that minted it.
+// ever the whole answer when Affinity says it is (no `next_page_token`).
+// Anything else asks again — 500, from the top, since a page token is only
+// good for the page size that minted it — because a second record that fits
+// a rule refuses the write.
 
 import { findMatchingOrganisation } from '../common';
 import { findMatchingPersonWith } from './paging_people';
@@ -169,14 +169,14 @@ describe('an identity search asks for 50', () => {
     expect(sizes(urls)).toEqual(['50']);
   });
 
-  it('a full page that already holds the domain match is enough', async () => {
+  it('a full page that holds the domain match is still not enough: a second holder may follow', async () => {
     const records = orgs(80, (i) => ({ id: i + 1, name: `Veltha ${i}`, domain: i === 10 ? 'veltha.ai' : `v${i}.veltha.ai.example`, global: i % 2 === 0 }));
     const { urls } = serveSearch('/organizations', records);
 
     const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
 
     expect(match?.id).toBe(11);
-    expect(sizes(urls)).toEqual(['50']);
+    expect(sizes(urls)).toEqual(['50', '500']);
   });
 
   it('a domain match past the first 50 is still found, by asking for 500', async () => {
@@ -202,10 +202,10 @@ describe('an identity search asks for 50', () => {
     expect(match).toBeNull();
   });
 
-  it('a person matched by email in the first 50 asks once; past it, asks for 500', async () => {
+  it('a person matched by email asks for 500 once the first 50 are not everything, wherever the match is', async () => {
     const near = serveSearch('/persons', orgs(60, (i) => ({ id: i + 1, first_name: 'Jo', last_name: `${i}`, primary_email: i === 3 ? 'jo@x.test' : `jo${i}@x.test`, emails: [] })));
     expect((await findMatchingPersonWith(client(), { name: 'Jo', email: 'jo@x.test' }))?.id).toBe(4);
-    expect(sizes(near.urls)).toEqual(['50']);
+    expect(sizes(near.urls)).toEqual(['50', '500']);
 
     const far = serveSearch('/persons', orgs(60, (i) => ({ id: i + 1, first_name: 'Jo', last_name: `${i}`, primary_email: i === 55 ? 'jo@x.test' : `jo${i}@x.test`, emails: [] })));
     expect((await findMatchingPersonWith(client(), { name: 'Jo', email: 'jo@x.test' }))?.id).toBe(56);
