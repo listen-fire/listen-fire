@@ -12,6 +12,13 @@ export const GMAIL_SEARCH_PAGES_DEFAULT = 20;
 export const GMAIL_RESYNC_PAGES_DEFAULT = 50;
 export const GMAIL_NARROW_PAGES_DEFAULT = 5;
 export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
+export const GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT = 15 * 60;
+/** Both bound how late Gmail's search may index a message: under five of the
+ *  module's one minute polls, a message the index has not reached yet would
+ *  be decided (or passed by a resync) before the index had a fair chance. */
+export const GMAIL_INDEX_WAIT_LEAST_SECONDS = 5 * 60;
+/** A day: past that, ids wait in the checkpoint and cost requests on every poll for nothing. */
+export const GMAIL_INDEX_WAIT_MOST_SECONDS = 24 * 60 * 60;
 
 export interface GmailSettings {
   /** The most messages one walk of `Messages` answers. */
@@ -24,6 +31,8 @@ export interface GmailSettings {
   narrowPages: number;
   /** How long a new message the listen's search does not admit yet is checked again before it counts as excluded. */
   pendingGraceSeconds: number;
+  /** How far before the last seen time a resync's search starts, and how long after the resync the recent stretch is searched again. */
+  resyncOverlapSeconds: number;
 }
 
 export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
@@ -32,6 +41,7 @@ export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
   resyncPages: GMAIL_RESYNC_PAGES_DEFAULT,
   narrowPages: GMAIL_NARROW_PAGES_DEFAULT,
   pendingGraceSeconds: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
+  resyncOverlapSeconds: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
 };
 
 export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
@@ -58,6 +68,11 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   {
     name: 'pending_grace_seconds',
     label: `How long a new message the listen's search does not admit yet is checked again before it counts as excluded, in seconds (${GMAIL_PENDING_GRACE_SECONDS_DEFAULT})`,
+    optional: true,
+  },
+  {
+    name: 'resync_overlap_seconds',
+    label: `After Gmail dropped its change marker: how far before the last look the search starts, and how long after it the last stretch is searched again, in seconds, ${GMAIL_INDEX_WAIT_LEAST_SECONDS} to ${GMAIL_INDEX_WAIT_MOST_SECONDS} (${GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT})`,
     optional: true,
   },
 ];
@@ -88,6 +103,11 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
       name: 'pending_grace_seconds',
       range: { least: 1 },
       fallback: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
+    }),
+    resyncOverlapSeconds: wholeNumber(settings['resync_overlap_seconds'], {
+      name: 'resync_overlap_seconds',
+      range: { least: GMAIL_INDEX_WAIT_LEAST_SECONDS, most: GMAIL_INDEX_WAIT_MOST_SECONDS },
+      fallback: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
     }),
   };
 }

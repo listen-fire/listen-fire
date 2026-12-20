@@ -104,6 +104,21 @@ export interface GmailCheckpoint {
    * until its grace window runs out, and only then taken to be excluded.
    */
   pending?: GmailPendingArrival[];
+  /**
+   * Written by a resync. Gmail's search may not have indexed a message that
+   * arrived just before the resync read the marker, so the stretch around the
+   * resync is searched again on each poll until one that starts at `before`.
+   */
+  recheck?: GmailRecheck;
+}
+
+export interface GmailRecheck {
+  /** Epoch seconds: the stretch searched again starts here (the resync less the overlap)... */
+  after: number;
+  /** ...and ends here (the resync plus the overlap); the last search is a poll that starts at or after it. */
+  before: number;
+  /** The ids the last search of the stretch showed: a repeat among them is not fetched again. */
+  seen: string[];
 }
 
 export interface GmailPendingArrival {

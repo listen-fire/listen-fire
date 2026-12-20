@@ -47,6 +47,7 @@ import {
   GMAIL_QUERY_FIELD,
   type GmailCheckpoint,
   type GmailPendingArrival,
+  type GmailRecheck,
 } from './types';
 
 /** An arrival that landed (the gone kind is never a poll's). */
@@ -73,11 +74,30 @@ function checkpointOf(value: unknown): GmailCheckpoint {
   const historyId = Reflect.get(value, 'historyId');
   const lastSeenAt = Reflect.get(value, 'lastSeenAt');
   const pending = pendingOf(Reflect.get(value, 'pending'));
+  const recheck = recheckOf(Reflect.get(value, 'recheck'));
   return {
     ...(typeof historyId === 'string' && historyId !== '' ? { historyId } : {}),
     ...(typeof lastSeenAt === 'string' && lastSeenAt !== '' ? { lastSeenAt } : {}),
     ...(pending.length > 0 ? { pending } : {}),
+    ...(recheck !== undefined ? { recheck } : {}),
   };
+}
+
+/** A cursor written before `recheck` existed has none. A `seen` that does not
+ *  parse is read as nothing seen: what that costs is a repeat. */
+function recheckOf(value: unknown): GmailRecheck | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const after = Reflect.get(value, 'after');
+  const before = Reflect.get(value, 'before');
+  const seen = Reflect.get(value, 'seen');
+  if (!Number.isSafeInteger(after) || !Number.isSafeInteger(before) || typeof after !== 'number' || typeof before !== 'number') return undefined;
+  return { after, before, seen: Array.isArray(seen) ? seen.filter((id): id is string => typeof id === 'string' && id !== '') : [] };
+}
+
+/** Two stretches to search again, as one that covers both. */
+function joinRecheck(a: GmailRecheck | undefined, b: GmailRecheck): GmailRecheck {
+  if (a === undefined) return b;
+  return { after: Math.min(a.after, b.after), before: Math.max(a.before, b.before), seen: [...new Set([...a.seen, ...b.seen])] };
 }
 
 /** A cursor written before `pending` existed has none; an entry that does
@@ -269,21 +289,43 @@ export class GmailPollSource {
     }
 
     const messages = watch.edge === GMAIL_MESSAGES_COLLECTION;
-    const { refs, labelled, historyId, complete } = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
+    const taken = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
+
+    // The stretch around a resync is searched again (`recheck`); a resync in
+    // this very poll has just searched it.
+    let recheck = taken.recheck !== undefined ? joinRecheck(mark.recheck, taken.recheck) : mark.recheck;
+    let found = taken.found;
+    if (messages && recheck !== undefined && taken.recheck === undefined) {
+      const listed = await this.readSearch({
+        client,
+        search: searchOf(plan, [`after:${recheck.after}`, `before:${recheck.before}`, watch.query]),
+        what: `the messages from ${new Date(recheck.after * 1000).toISOString()} to ${new Date(recheck.before * 1000).toISOString()}, searched again after Gmail dropped its change marker`,
+      });
+      const seen = new Set(recheck.seen);
+      found = [...found, ...listed.filter((ref) => !seen.has(ref.id))];
+      recheck = now >= recheck.before * 1000 ? undefined : { ...recheck, seen: listed.map((ref) => ref.id) };
+    }
 
     let arrivals: Arrival[];
     let pending: GmailPendingArrival[] = [];
     if (messages) {
       // Arrivals carried over from earlier polls go through the same
       // narrowing as this poll's: one the search now admits arrives now.
-      const fresh = new Set(refs.map((ref) => ref.id));
+      const fresh = new Set([...taken.refs, ...found].map((ref) => ref.id));
       const carried = (mark.pending ?? []).filter((entry) => !fresh.has(entry.id));
-      const candidates = [...refs, ...carried.map((entry) => ({ id: entry.id }))];
-      const { fetched, unadmitted } = await this.fetchMessages({ client, refs: candidates, plan, query: watch.query });
+      const candidates = [...taken.refs, ...carried.map((entry) => ({ id: entry.id }))];
+      const { fetched, unadmitted } = await this.fetchMessages({ client, refs: candidates, found, plan, query: watch.query });
       const firstSeen = new Map(carried.map((entry) => [entry.id, entry.firstSeenAt]));
       for (const id of unadmitted) {
         const firstSeenAt = firstSeen.get(id) ?? new Date(now).toISOString();
         if (now - Date.parse(firstSeenAt) < this.settings.pendingGraceSeconds * 1000) pending.push({ id, firstSeenAt });
+      }
+      if (taken.recheck !== undefined && recheck !== undefined) {
+        // What the resync fetched inside the stretch is already seen; outside
+        // it, keeping the id would only grow the checkpoint.
+        const from = recheck.after * 1000;
+        const inStretch = fetched.filter((message) => message.date === null || Date.parse(message.date) >= from).map((message) => message.id);
+        recheck = { ...recheck, seen: [...new Set([...recheck.seen, ...inStretch])] };
       }
       const held = new Set((named ?? []).map((label) => label.id));
       // Held by id, as history and the message carry them; delivered by name.
@@ -296,7 +338,7 @@ export class GmailPollSource {
         .map((message) => messageArrival(message, watch))
         .filter((arrival) => holdsAll(arrival.landing.fields, watch.rest));
     } else {
-      arrivals = await this.labelArrivals({ client, names, labelled, watch });
+      arrivals = await this.labelArrivals({ client, names, labelled: taken.labelled, watch });
     }
 
     // `lastSeenAt` is the moment this poll LOOKED, not the newest message's own
@@ -305,12 +347,15 @@ export class GmailPollSource {
     // when the poll took everything: past a poll that stopped short it would
     // pass the messages left for the next poll, which a resync would then
     // never ask for. Anything the overlap re-delivers is dropped by its identity.
-    const lastSeenAt = complete ? new Date(now).toISOString() : mark.lastSeenAt;
+    const lastSeenAt = taken.complete ? new Date(now).toISOString() : mark.lastSeenAt;
     const cursor: GmailCheckpoint = {
-      historyId: historyId ?? mark.historyId,
+      historyId: taken.historyId ?? mark.historyId,
       ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
       ...(pending.length > 0 ? { pending } : {}),
+      ...(recheck !== undefined ? { recheck } : {}),
     };
+    // The stretch's last search is due at its end, sooner than the interval may come.
+    if (recheck !== undefined) return { arrivals, cursor, pollAgainAt: new Date(recheck.before * 1000).toISOString() };
     return { arrivals, cursor };
   }
 
@@ -345,23 +390,43 @@ export class GmailPollSource {
       if (!(error instanceof GmailApiError) || error.failure !== 'history_expired') throw error;
     }
 
+    // The marker is read BEFORE the search: whatever Gmail records after it
+    // comes from history on the next poll, so the search need only reach it.
     const profile = await client.getProfile();
-    if (!input.messages) return { refs: [], labelled: [], historyId: profile.historyId, complete: true };
+    if (!input.messages) return { refs: [], found: [], labelled: [], historyId: profile.historyId, complete: true };
+    const resyncedAt = Date.now();
+    const overlap = this.settings.resyncOverlapSeconds;
     const sinceMs = input.lastSeenAt ? Date.parse(input.lastSeenAt) : NaN;
-    const since = Number.isNaN(sinceMs) ? input.now - RESYNC_FALLBACK_MS : sinceMs;
-    const messages = await this.resyncMessages({ client, search: searchOf(plan, [afterTerm(since), input.query]), since });
-    return { refs: dedupe(messages), labelled: [], historyId: profile.historyId, complete: true };
+    // Back by the overlap too: the host's clock and Google's need not agree.
+    const since = (Number.isNaN(sinceMs) ? input.now - RESYNC_FALLBACK_MS : sinceMs) - overlap * 1000;
+    const messages = await this.readSearch({
+      client,
+      search: searchOf(plan, [afterTerm(since), input.query]),
+      what: `the messages since ${new Date(since).toISOString()} after Gmail dropped its change marker`,
+    });
+    // A message that arrived just before the marker was read may not be in
+    // the search's index yet: the stretch around now is searched again.
+    const at = Math.floor(resyncedAt / 1000);
+    return {
+      refs: [],
+      found: dedupe(messages),
+      labelled: [],
+      historyId: profile.historyId,
+      complete: true,
+      recheck: { after: at - overlap, before: at + overlap, seen: [] },
+    };
   }
 
   /**
-   * Every message of the resync search, page by page. The poll's checkpoint is
-   * only written from a poll that returns, so a resync that stops here (the
-   * ceiling, a cursor given twice, a failing page) leaves the checkpoint where
-   * it was and the next poll resyncs from the same place: nothing is skipped.
+   * Every message of a search (a resync's, or the stretch searched again),
+   * page by page. The poll's checkpoint is only written from a poll that
+   * returns, so a search that stops here (the ceiling, a cursor given twice, a
+   * failing page) leaves the checkpoint where it was and the next poll
+   * searches from the same place: nothing is skipped.
    */
-  private async resyncMessages(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true }; since: number }): Promise<GmailMessageRef[]> {
+  private async readSearch(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true }; what: string }): Promise<GmailMessageRef[]> {
     const { resyncPages } = this.settings;
-    const what = `the messages since ${new Date(input.since).toISOString()} after Gmail dropped its change marker`;
+    const { what } = input;
     const messages: GmailMessageRef[] = [];
     let pageToken: string | undefined;
     for (let page = 1; ; page += 1) {
@@ -424,19 +489,24 @@ export class GmailPollSource {
   private async fetchMessages(input: {
     client: GmailApiClient;
     refs: GmailMessageRef[];
+    /** Found by a search that carried the listen's query: admitted already. */
+    found: GmailMessageRef[];
     plan: WatchPlan;
     query: string | undefined;
   }): Promise<{ fetched: GmailMessageRecord[]; unadmitted: string[] }> {
-    if (input.refs.length === 0) return { fetched: [], unadmitted: [] };
-    const allowed = await this.narrow(input);
+    const admitted = new Set(input.found.map((ref) => ref.id));
+    const toNarrow = input.refs.filter((ref) => !admitted.has(ref.id));
+    const allowed = toNarrow.length === 0 ? new Set<string>() : await this.narrow({ ...input, refs: toNarrow });
     const fetched: GmailMessageRecord[] = [];
     const unadmitted: string[] = [];
-    for (const ref of input.refs) {
-      if (!allowed.has(ref.id)) {
+    for (const ref of dedupe([...input.found, ...toNarrow])) {
+      if (!admitted.has(ref.id) && !allowed.has(ref.id)) {
         unadmitted.push(ref.id);
         continue;
       }
-      fetched.push(decodeGmailMessage(await input.client.getMessage(ref.id)));
+      // A message deleted since it was listed is in no mailbox to deliver from.
+      const message = await messageOrGone(input.client, ref.id);
+      if (message !== null) fetched.push(message);
     }
     return { fetched, unadmitted };
   }
@@ -648,10 +718,15 @@ function lastOrder(read: LabelHistory): bigint | undefined {
  */
 /** What one poll took, and whether that was everything there was to take. */
 interface TakenChanges {
+  /** From history: still to be narrowed by the listen's query. */
   refs: GmailMessageRef[];
+  /** From a resync's search, which carried the query: admitted. */
+  found: GmailMessageRef[];
   labelled: GmailLabelAddition[];
   historyId?: string;
   complete: boolean;
+  /** Set by a resync: the stretch to search again. */
+  recheck?: GmailRecheck;
 }
 
 function takeChanges(
@@ -710,11 +785,11 @@ function takeChanges(
   const everything = frontier === undefined && taken.length === ordered.length;
   if (everything) {
     const marker = minOrder(reads.map((read) => historyOrder(read.historyId)));
-    return { refs, labelled, ...(marker !== undefined ? { historyId: String(marker) } : {}), complete: true };
+    return { refs, found: [], labelled, ...(marker !== undefined ? { historyId: String(marker) } : {}), complete: true };
   }
   const next = historyOrder(eligible[taken.length]?.ref.historyId);
   const resume = next !== undefined ? next - 1n : frontier;
-  return { refs, labelled, ...(resume !== undefined ? { historyId: String(resume) } : {}), complete: false };
+  return { refs, found: [], labelled, ...(resume !== undefined ? { historyId: String(resume) } : {}), complete: false };
 }
 
 /** A message by id, or null when it has been deleted since history saw it. */

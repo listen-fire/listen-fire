@@ -66,6 +66,8 @@ function fakeClient(setup: {
   failListAt?: number;
   /** A broken loop fails in seconds: past this many `messages.list` requests the fake throws. */
   mostLists?: number;
+  /** Answers every `messages.list` itself, given the request and how many were asked before it. */
+  answer?: (input: { query?: string; pageToken?: string; maxResults?: number }, asked: number) => { messages: GmailMessageRef[]; nextPageToken?: string };
 }) {
   const calls: Calls = { history: [], list: [], get: [], labels: 0 };
   const byId = new Map(setup.messages.map((m) => [m.id, m]));
@@ -107,6 +109,7 @@ function fakeClient(setup: {
       calls.list.push(input);
       if (calls.list.length > (setup.mostLists ?? 50)) throw new Error('the fake answers no more messages.list requests');
       if (calls.list.length === setup.failListAt) throw new GmailApiError('other', 500, 'users.messages.list', 'boom');
+      if (setup.answer !== undefined) return setup.answer(input, calls.list.length - 1);
       const byMessageId = /rfc822msgid:(\S+)/.exec(input.query ?? '')?.[1];
       if (byMessageId !== undefined) return { messages: setup.byMessageId?.[byMessageId] ?? [] };
       if (setup.searchPages === undefined) return { messages: setup.search ?? [] };
@@ -376,7 +379,7 @@ describe('an expired change marker', () => {
     });
     const answer = await source.poll({ edge: 'Messages', filter: and(INBOX, cmp('Query', 'eq', '-from:project-a.vc')), cursor: MARK });
 
-    const since = Date.parse(MARK.lastSeenAt) / 1000;
+    const since = Date.parse(MARK.lastSeenAt) / 1000 - 900;
     expect(calls.list[0]).toEqual({ query: `label:INBOX after:${since} -from:project-a.vc`, maxResults: 100 });
     expect(ids(answer)).toEqual(['pitch']);
     expect(answer.cursor).toMatchObject({ historyId: '9000' });
@@ -409,7 +412,7 @@ describe('an expired change marker', () => {
     const { client } = fakeClient({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 5 });
     const twoPages = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_pages: '2' }));
     await expect(twoPages.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(
-      /reading the messages since 2026-09-21T00:00:00.000Z after Gmail dropped its change marker stopped after 2 pages \(200 messages\) with more still to read. Raise the setting resync_pages \(now 2\)/,
+      /reading the messages since 2026-09-20T23:45:00.000Z after Gmail dropped its change marker stopped after 2 pages \(200 messages\) with more still to read. Raise the setting resync_pages \(now 2\)/,
     );
   });
 
@@ -417,6 +420,75 @@ describe('an expired change marker', () => {
     const pages = resyncPages([10, 10, 10]);
     const { source } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, repeatToken: true, mostLists: 6 });
     await expect(source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(/was given the same page token twice, after 2 pages and 20 messages/);
+  });
+
+  describe('a message the search had not indexed when the resync read the marker (G1)', () => {
+    const T0 = Date.UTC(2026, 8, 28, 12, 0);
+    let clock = T0;
+    beforeEach(() => {
+      clock = T0;
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    // Gmail's index shows `late` only from the second search on; it arrived before the resync read the marker, so history from that marker never shows it.
+    const indexing = () => {
+      let searches = 0;
+      return (input: { query?: string }) => {
+        searches += 1;
+        const early = [{ id: 'early' }];
+        return { messages: /after:/.test(input.query ?? '') && searches > 1 ? [{ id: 'late' }, ...early] : early };
+      };
+    };
+
+    // Received a minute before the resync: inside the stretch searched again.
+    const justBefore = (id: string): GmailMessage => ({ ...wireMessage(id), internalDate: String(T0 - 60 * 1000) });
+
+    it('searches the stretch around the resync again on the next poll, and delivers what the index shows by then', async () => {
+      const answer = indexing();
+      const resync = pollWith({ messages: [justBefore('early'), justBefore('late')], historyExpired: true, answer });
+      const first = await resync.source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+      expect(ids(first)).toEqual(['early']);
+      // The search starts the overlap (900 seconds) before the last look.
+      expect(resync.calls.list[0]?.query).toBe(`label:INBOX after:${Date.parse(MARK.lastSeenAt) / 1000 - 900}`);
+      const at = T0 / 1000;
+      expect(first.cursor).toEqual({ historyId: '9000', lastSeenAt: new Date(T0).toISOString(), recheck: { after: at - 900, before: at + 900, seen: ['early'] } });
+      expect(first.pollAgainAt).toBe(new Date((at + 900) * 1000).toISOString());
+
+      clock = T0 + 60 * 1000;
+      const next = pollWith({ messages: [justBefore('early'), justBefore('late')], history: { INBOX: [{ added: [], historyId: '9100' }] }, answer });
+      const second = await next.source.poll({ edge: 'Messages', filter: INBOX, cursor: first.cursor });
+      expect(next.calls.list[0]?.query).toBe(`label:INBOX after:${at - 900} before:${at + 900}`);
+      expect(ids(second)).toEqual(['late']);
+      // `early` was seen: listed again, never fetched again.
+      expect(next.calls.get).toEqual(['late']);
+      expect(second.cursor).toMatchObject({ historyId: '9100', recheck: { after: at - 900, before: at + 900, seen: ['late', 'early'] } });
+    });
+
+    it('makes its last search in a poll that starts at the end of the stretch, then stops searching', async () => {
+      const at = T0 / 1000;
+      const cursor = { historyId: '9000', lastSeenAt: new Date(T0).toISOString(), recheck: { after: at - 900, before: at + 900, seen: ['early'] } };
+      clock = T0 + 900 * 1000;
+      const last = pollWith({ messages: [wireMessage('late')], history: { INBOX: [{ added: [], historyId: '9100' }] }, search: [{ id: 'late' }, { id: 'early' }] });
+      const answer = await last.source.poll({ edge: 'Messages', filter: INBOX, cursor });
+      expect(ids(answer)).toEqual(['late']);
+      expect(answer.cursor).not.toHaveProperty('recheck');
+      expect(answer).not.toHaveProperty('pollAgainAt');
+
+      const after = pollWith({ messages: [], history: { INBOX: [{ added: [], historyId: '9200' }] } });
+      await after.source.poll({ edge: 'Messages', filter: INBOX, cursor: answer.cursor });
+      expect(after.calls.list).toEqual([]);
+    });
+
+    it('takes the overlap from the setting resync_overlap_seconds, and refuses one under 300 or over a day', async () => {
+      const { client, calls } = fakeClient({ messages: [], historyExpired: true });
+      const hour = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_overlap_seconds: '3600' }));
+      const answer = await hour.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+      expect(calls.list[0]?.query).toBe(`label:INBOX after:${Date.parse(MARK.lastSeenAt) / 1000 - 3600}`);
+      expect(answer.cursor).toMatchObject({ recheck: { after: T0 / 1000 - 3600, before: T0 / 1000 + 3600 } });
+      expect(() => gmailSettingsFrom({ resync_overlap_seconds: '299' })).toThrow('Gmail setting resync_overlap_seconds: a whole number from 300 to 86400 (default 900), got "299"');
+      expect(() => gmailSettingsFrom({ resync_overlap_seconds: '86401' })).toThrow('from 300 to 86400');
+    });
   });
 
   it('never replays label additions: the resync skips them and marks from now', async () => {
