@@ -499,13 +499,7 @@ async fn token_approvals<'s>(secrets: &'s Secrets, external: &External, facts: &
                 }
                 continue;
             }
-            let approve = match step {
-                Step::Nothing => false,
-                Step::Pin => true,
-                Step::AskFirst => interview.prompter.confirm(&format!("credential \"{}\" holds no approved declaration yet; approve this one for it?", credential.name)).await?,
-                Step::AskChanged => interview.prompter.confirm_no(&crate::token_pin::changed_question(&credential.name)).await?,
-                Step::Refuse => return Err(crate::token_pin::not_approved(&printing, &credential.name).into()),
-            };
+            let approve = crate::token_pin::decision(step, &printing, &credential.name, interview.prompter).await?;
             if !approve {
                 interview.prompter.print(&format!("not approved: credential \"{}\" makes no token until it is", credential.name));
                 continue;

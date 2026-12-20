@@ -76,6 +76,12 @@ impl Prompter {
         Prompter { lines: BufReader::new(input).lines(), terminal }
     }
 
+    /// Piped lines, answered as a person at a terminal would be (or not): the test of a question's default.
+    #[cfg(test)]
+    pub(crate) fn from_lines(input: &str, terminal: bool) -> Prompter {
+        Prompter::reading(Box::new(std::io::Cursor::new(input.as_bytes().to_vec())), terminal)
+    }
+
     pub async fn ask(&mut self, question: &str, ask: Ask<'_>) -> Result<String, String> {
         loop {
             let hint = match (ask.default, ask.optional) {

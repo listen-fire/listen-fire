@@ -434,7 +434,7 @@ async fn changed_declaration_approved(asking: &Asking<'_>, credential: &Credenti
             for line in crate::token_pin::printout(&printing) {
                 prompter.print(&line);
             }
-            match prompter.confirm_no(&crate::token_pin::changed_question(&credential.name)).await? {
+            match crate::token_pin::decision(Step::AskChanged, &printing, &credential.name, prompter).await? {
                 true => Ok(true),
                 false => Err(format!("not approved: credential \"{}\" makes no token until it is; nothing was written", credential.name)),
             }
@@ -857,6 +857,33 @@ async fn credential(line: &Line, rest: &[String]) -> Result<i32, String> {
 #[cfg(all(test, feature = "wasm"))]
 mod tests {
     use super::*;
+
+    const WAKE: &str = r#"{ "name": "gsa", "kind": "jwtBearer",
+      "fields": [{ "name": "client_email", "secret": false }, { "name": "private_key" }],
+      "jwtBearer": { "key": "private_key", "algorithm": "RS256", "claims": { "iss": { "field": "client_email" } },
+        "audience": "tokenAddress", "statementSeconds": 300, "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }],
+        "statementIn": "assertionForm", "answer": { "token": "access_token", "expiresIn": "expires_in" } } }"#;
+
+    /// `credential update` of an entry pinned to another declaration, answered at a terminal by `typed`: what it comes to, and the fields the entry held after.
+    async fn updated_at_a_terminal(typed: &str) -> (Result<bool, String>, std::collections::BTreeMap<String, String>) {
+        let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{WAKE}]}}").as_bytes()).unwrap()).unwrap().remove(0);
+        let other = crate::token_pin::pin_of(&declaration, "@other/wake").unwrap();
+        let fields: BTreeMap<String, String> = other.fields().into_iter().collect();
+        let credential = Credential { name: "gsa".into(), external: "wake".into(), binding: Binding::Credential("gsa".into()), fields: fields.clone(), origin: Default::default() };
+        let asking = Asking { module: "wake", approved_module: "@acme/wake", declaration: &declaration, held_to_its_hosts: true, print_declaration: true };
+        let mut prompter = Prompter::from_lines(typed, true);
+        (changed_declaration_approved(&asking, &credential, &[], &mut prompter).await, credential.fields)
+    }
+
+    #[tokio::test]
+    async fn credential_update_at_a_terminal_is_not_approved_by_enter_or_no_and_writes_nothing_then() {
+        for typed in ["\n", "", "n\n"] {
+            let (approved, fields) = updated_at_a_terminal(typed).await;
+            assert_eq!(approved, Err("not approved: credential \"gsa\" makes no token until it is; nothing was written".to_string()), "{typed:?}");
+            assert!(fields.contains_key(crate::oauth2::TOKEN_DECLARATION_FIELD), "the entry is as it was");
+        }
+        assert_eq!(updated_at_a_terminal("y\n").await.0, Ok(true));
+    }
 
     #[test]
     fn an_installed_component_that_answers_with_plugins_is_told_to_import_its_package_not_to_connect() {

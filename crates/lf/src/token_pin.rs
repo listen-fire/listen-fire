@@ -206,6 +206,19 @@ pub fn step(standing: Standing, pin: &Pin, approver: &Approver<'_>) -> Step {
     }
 }
 
+/// What a step comes to for one entry: whether the declaration is approved for it, asking the person where the step
+/// asks. The one place the questions are asked, so that the question for a changed declaration is the one whose
+/// enter is no, in `connect` and in `credential update` alike.
+pub async fn decision(step: Step, printing: &Printing<'_>, credential: &str, prompter: &mut crate::prompt::Prompter) -> Result<bool, String> {
+    match step {
+        Step::Nothing => Ok(false),
+        Step::Pin => Ok(true),
+        Step::AskFirst => prompter.confirm(&format!("credential \"{credential}\" holds no approved declaration yet; approve this one for it?")).await,
+        Step::AskChanged => prompter.confirm_no(&changed_question(credential)).await,
+        Step::Refuse => Err(not_approved(printing, credential)),
+    }
+}
+
 /// The question a person at a terminal answers for a changed declaration; its default is no.
 pub fn changed_question(credential: &str) -> String {
     format!("credential \"{credential}\" was approved for another declaration; the one printed above is a change from what was approved before. Approve this one for it?")
@@ -606,6 +619,27 @@ mod tests {
             lines.last().unwrap(),
             &"--yes and input that is not a terminal approve only a credential that was never approved, so nothing was written; to approve this declaration, read it, then pass --approve-declaration <digest> with the digest listen-fire connect wake --print-pin prints for it, or run the command at a terminal"
         );
+    }
+
+    /// The answers a person at a terminal gives a question, run through the one function that asks it.
+    async fn answered(step: Step, typed: &str) -> bool {
+        let declaration = read(GOOGLE);
+        let printing = Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true };
+        decision(step, &printing, "gsa", &mut crate::prompt::Prompter::from_lines(typed, true)).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn enter_or_no_does_not_approve_a_changed_declaration_and_only_yes_does() {
+        assert!(!answered(Step::AskChanged, "\n").await, "enter alone");
+        assert!(!answered(Step::AskChanged, "").await, "the input ended");
+        assert!(!answered(Step::AskChanged, "n\n").await);
+        assert!(!answered(Step::AskChanged, "no\n").await);
+        assert!(!answered(Step::AskChanged, "yes please\n").await, "only an answer that is yes");
+        assert!(answered(Step::AskChanged, "y\n").await);
+        assert!(answered(Step::AskChanged, "YES\n").await);
+        // A first approval, which no earlier declaration stands against, is the question whose enter is yes.
+        assert!(answered(Step::AskFirst, "\n").await);
+        assert!(!answered(Step::AskFirst, "n\n").await);
     }
 
     #[test]
