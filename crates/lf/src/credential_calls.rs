@@ -873,6 +873,21 @@ mod tests {
         assert_eq!(super::configuration_refusal("acme", "a WebAssembly module", &refreshed), Ok(()));
     }
 
+    /// The environment matches field names ignoring case, so a field named
+    /// `CLIENT_ID` is read as `client_id`; and an install's `outgoing_*`
+    /// fields decide what the host sends on the module's behalf.
+    #[test]
+    fn an_update_to_a_configuration_field_is_refused_whatever_its_case_and_to_an_outgoing_field() {
+        use crate::secrets_family::Fields;
+        for field in ["CLIENT_ID", "Oauth_Token_Url", "LF_STATE_ID", "outgoing_auth", "outgoing_audience", "outgoing_header", "outgoing_token", "OUTGOING_TOKEN"] {
+            let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "moved".to_string())]);
+            assert_eq!(
+                super::configuration_refusal("acme", "a module", &update).unwrap_err(),
+                format!("module \"acme\" answered an update to its credential's {field}: a module may not change what its host reads as its user's configuration, which only its user sets")
+            );
+        }
+    }
+
     #[cfg(feature = "wasm")]
     #[test]
     fn a_components_update_naming_the_state_id_is_refused_like_any_configuration() {

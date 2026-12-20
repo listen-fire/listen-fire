@@ -83,10 +83,11 @@ pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 17] = [
     (crate::oauth2::TOKEN_LAST_FAILURE_FIELD, ReadAs::HostSetting),
 ];
 
-/// Whether the host reads `field` as its user's configuration.
-#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+/// Whether the host reads `field` as its user's configuration: a name in
+/// `CONFIGURATION_FIELDS`, or an install's outgoing auth (what the host sends
+/// on the module's behalf), compared as the environment matches field names.
 pub fn is_configuration(field: &str) -> bool {
-    CONFIGURATION_FIELDS.iter().any(|(name, _)| *name == field)
+    CONFIGURATION_FIELDS.iter().map(|(name, _)| *name).chain(crate::outgoing_auth::OUTGOING_FIELDS).any(|name| crate::secrets::same_name(name, field))
 }
 
 fn install_field<'c>(install: Option<&'c Credential>, field: &str) -> Option<&'c str> {
