@@ -7,11 +7,12 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 ## Granting
 
 - A run grants a folder, file or spreadsheet by writing it: `write drive-[:Grants]-> { Id: "…" }`. The module asks Google for the id and keeps the grant only if Google shows it to the connection.
-- Google decides what it shows by the Google account that signed in and the app (the OAuth client), not by the connection. Two credentials signed in with one account and one app see the same items, so each can grant what the other created or was given, and a granted folder also lists the files the other made in it.
-- Under Google's narrow `drive.file` permission, Google shows only what the app created or a person picked with Google's picker. A spreadsheet made by hand is refused until it is picked, or you make a new one in a run and copy the data in.
-- A grant is removed by deleting it: `delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`. The item itself is not touched in Drive.
+- Google's documentation says it decides what it shows by the Google account that signed in and the app (the OAuth client), not by the connection. Two credentials signed in with one account and one app see the same items, so each can grant what the other created or was given, and a granted folder also lists the files the other made in it.
+- Under Google's narrow `drive.file` permission, Google's documentation says it shows only what the app created or a person picked with Google's picker. A spreadsheet made by hand is refused until it is picked, or you make a new one in a run and copy the data in.
+- A grant is removed by deleting it: `delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`. The item itself is not touched in Drive. The grant is kept per credential, so every connection that uses this credential stops reading the item.
 - A granted folder or spreadsheet that Google no longer shows the connection (deleted, trashed, or access revoked) fails a read of it by name. Restore it and grant it again, or delete its Grant.
-- Items on a shared drive are not read in this release, and a grant of one is refused.
+- A folder position a run already holds, or a child folder of a granted folder, still lists its children after the grant is deleted: the check against the grants happens when a granted folder is read from the root. It lasts until the run ends.
+- Items on a shared drive are not read in this release, and a grant of one is refused when Google does not answer for it (not tried against Google).
 - Signing in to the credential again (for example after a 401) gives it a new state and forgets every grant kept for the old one. Grant each item again in a run.
 
 ## Reading folders

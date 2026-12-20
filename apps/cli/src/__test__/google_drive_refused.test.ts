@@ -11,8 +11,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { DOC, FOLDER, SPREADSHEET, driveFake, driveFile, driveProgram, driveProject, grantByRun, type DriveFake } from './google_drive_fixture';
-import { lf } from './interactive';
+import { DOC, FOLDER, SPREADSHEET, driveFake, driveFile, driveProgram, driveProject, grantByRun, stateKeys, type DriveFake } from './google_drive_fixture';
+import { freePort, lf, ok } from './interactive';
 import { within } from './step_helpers';
 
 const PROGRAMS: Record<string, string> = {
@@ -80,6 +80,35 @@ test('Google Drive as a component: a token Google refuses reads as the credentia
     assert.equal(written.code, 0, written.out);
     const cells = JSON.stringify(await (await fetch(`${fake.url}/admin/sheets/row/state`)).json());
     assert.match(cells, /"stringValue":"Acme"/, cells);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('Google Drive as a component: signing in to the credential again forgets its grants, and a refreshed token keeps them', { timeout: 4 * 60_000 }, async () => {
+  const fake = await driveFake();
+  try {
+    await fake.seed([driveFile('fold-briefs', 'Briefs', FOLDER)]);
+    const dir = await driveProject(fake);
+    grantByRun(dir, ['fold-briefs']);
+    assert.deepEqual(stateKeys(dir, 'henry_drive'), ['granted/fold-briefs']);
+
+    // A refreshed token: the next run signs in by refresh, and the grant is still there.
+    await control(fake, 'expire', {});
+    writeFileSync(join(dir, 'movements', 'folders.mvt'), driveProgram('folders', '  return { folders: drive-[f:Folders]->.Id }'));
+    const refreshed = await run(dir, 'run', 'folders');
+    assert.equal(refreshed.code, 0, refreshed.out);
+    assert.deepEqual(stateKeys(dir, 'henry_drive'), ['granted/fold-briefs']);
+
+    // A new sign in is a new account's state: nothing is granted.
+    const again = lf(dir, ['credential', 'update', 'henry_drive', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+    const authorize = (await again.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
+    const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
+    assert.ok(location !== null, 'the fake provider redirects back with a code');
+    await again.line(/paste the URL your browser was sent back to/);
+    again.answer(location);
+    await ok(again);
+    assert.deepEqual(stateKeys(dir, 'henry_drive'), []);
   } finally {
     await fake.stop();
   }
