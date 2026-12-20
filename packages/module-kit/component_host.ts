@@ -39,7 +39,7 @@ import {
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
-import { refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
+import { DECLARATION_REFUSED, refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
@@ -613,6 +613,12 @@ async function readManifest(component: LoadedComponent, loading: ComponentLoadin
     },
     manifest.data.credentials ?? [],
   );
+  // As listen-fire refuses the pair: the host makes the token from the credential's key, and would send it to an address a user typed.
+  if (loading.addressField !== undefined && (manifest.data.credentials ?? []).some((declaration) => declaration.kind === 'jwtBearer')) {
+    throw new Error(
+      `${DECLARATION_REFUSED}: module "${component.name}": credentials.kind: ${component.package ?? component.name} may reach the address its user types in its credential field "${loading.addressField}", so it cannot declare a jwtBearer credential, whose token it would be sent`,
+    );
+  }
   return manifest.data;
 }
 

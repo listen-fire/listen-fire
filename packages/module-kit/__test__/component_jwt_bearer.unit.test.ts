@@ -44,6 +44,12 @@ test('a package that may reach any host cannot declare a jwtBearer credential, w
   );
 });
 
+test('a package that names an address field cannot declare a jwtBearer credential, whose token it would be sent to an address its user typed', async () => {
+  await expect(loadComponentModule(declarer, { reaches: ['oauth2.googleapis.com'], addressField: 'url' })).rejects.toThrow(
+    'CREDENTIAL_DECLARATION_REFUSED: module "declarer": credentials.kind: declarer may reach the address its user types in its credential field "url", so it cannot declare a jwtBearer credential, whose token it would be sent',
+  );
+});
+
 // ── One call through the component host ─────────────────────────────────────
 
 const KEY = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n';
