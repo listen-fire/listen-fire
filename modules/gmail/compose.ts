@@ -14,7 +14,7 @@
 
 import { toBase64 } from 'module-kit/hashing';
 
-import { encodeBase64Lines, encodeBase64Url } from './base64';
+import { encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
 
 const CRLF = '\r\n';
 
@@ -112,14 +112,15 @@ function base64Body(value: string): string {
   return encodeBase64Lines(utf8(value));
 }
 
-function base64Bytes(value: Uint8Array): string {
-  return encodeBase64Lines(value);
-}
+/** Text, or ASCII bytes that are already text: a message is put together from
+ *  pieces and written out once, so a file a few MiB long is not copied from one
+ *  string into the next at each part it sits inside. */
+type Piece = string | Uint8Array;
 
 /** One MIME entity: its own headers, then its body. */
 interface Part {
   headers: string[];
-  body: string;
+  body: Piece[];
 }
 
 function textPart(input: { mimeType: string; content: string }): Part {
@@ -130,7 +131,7 @@ function textPart(input: { mimeType: string; content: string }): Part {
     ],
     // base64 throughout, so a body with an emoji, a 300-character line or a
     // line that happens to start with "From " survives the trip intact.
-    body: base64Body(input.content),
+    body: [base64Body(input.content)],
   };
 }
 
@@ -197,20 +198,33 @@ function attachmentPart(attachment: GmailOutboundAttachment): Part {
       'Content-Transfer-Encoding: base64',
       `Content-Disposition: attachment; ${parameter('filename', name)}`,
     ],
-    body: base64Bytes(attachment.content),
+    body: [encodeBase64LineBytes(attachment.content)],
   };
 }
 
-function renderPart(part: Part): string {
-  return `${part.headers.join(CRLF)}${CRLF}${CRLF}${part.body}`;
+function renderPart(part: Part): Piece[] {
+  return [`${part.headers.join(CRLF)}${CRLF}${CRLF}`, ...part.body];
 }
 
 function multipart(input: { subtype: string; parts: Part[]; boundary: string }): Part {
-  const sections = input.parts.map((part) => `--${input.boundary}${CRLF}${renderPart(part)}`);
-  return {
-    headers: [`Content-Type: multipart/${input.subtype}; boundary="${input.boundary}"`],
-    body: `${sections.join(CRLF)}${CRLF}--${input.boundary}--`,
-  };
+  const body: Piece[] = [];
+  input.parts.forEach((part, index) => {
+    body.push(`${index > 0 ? CRLF : ''}--${input.boundary}${CRLF}`, ...renderPart(part));
+  });
+  body.push(`${CRLF}--${input.boundary}--`);
+  return { headers: [`Content-Type: multipart/${input.subtype}; boundary="${input.boundary}"`], body };
+}
+
+/** The pieces as one array of bytes, each written once. */
+function bytesOfPieces(pieces: Piece[]): Uint8Array {
+  const encoded = pieces.map((piece) => (typeof piece === 'string' ? utf8(piece) : piece));
+  const out = new Uint8Array(encoded.reduce((total, piece) => total + piece.length, 0));
+  let at = 0;
+  for (const piece of encoded) {
+    out.set(piece, at);
+    at += piece.length;
+  }
+  return out;
 }
 
 function defaultBoundary(): string {
@@ -248,17 +262,17 @@ function bodyPart(input: {
 }
 
 /**
- * Assemble the whole message. The return is the RFC 2822 text — the caller
- * base64urls it, because that encoding belongs to Gmail's `raw` field rather
- * than to the message.
+ * Assemble the whole message as the bytes of its RFC 2822 text (ASCII, but for
+ * a header a caller gave as it was). The caller base64urls it, because that
+ * encoding belongs to Gmail's `raw` field rather than to the message.
  *
  * No `Message-Id` header: Gmail stamps its own on every message it accepts, and
  * a second one is a message two clients disagree about the identity of.
  */
-export function buildRfc2822(
+export function buildRfc2822Bytes(
   message: GmailOutboundMessage,
   options: ComposeOptions = {},
-): string {
+): Uint8Array {
   const boundary = options.boundary ?? defaultBoundary;
   const attachments = message.attachments ?? [];
 
@@ -290,10 +304,18 @@ export function buildRfc2822(
     ...root.headers,
   ];
 
-  return `${headers.join(CRLF)}${CRLF}${CRLF}${root.body}`;
+  return bytesOfPieces([`${headers.join(CRLF)}${CRLF}${CRLF}`, ...root.body]);
+}
+
+/** The same message as text. */
+export function buildRfc2822(
+  message: GmailOutboundMessage,
+  options: ComposeOptions = {},
+): string {
+  return new TextDecoder().decode(buildRfc2822Bytes(message, options));
 }
 
 /** What Gmail's `raw` field takes. */
-export function toGmailRaw(rfc2822: string): string {
-  return encodeBase64Url(utf8(rfc2822));
+export function toGmailRaw(rfc2822: string | Uint8Array): string {
+  return encodeBase64Url(typeof rfc2822 === 'string' ? utf8(rfc2822) : rfc2822);
 }

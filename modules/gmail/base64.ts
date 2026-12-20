@@ -28,7 +28,7 @@ const SEXTETS = (() => {
   return table;
 })();
 
-function encode(bytes: Uint8Array, options: { alphabet: Uint8Array; padded: boolean; lines: boolean }): string {
+function encode(bytes: Uint8Array, options: { alphabet: Uint8Array; padded: boolean; lines: boolean }): Uint8Array {
   const { alphabet, padded, lines } = options;
   const columns = padded ? Math.ceil(bytes.length / 3) * 4 : Math.ceil((bytes.length * 4) / 3);
   const breaks = lines && columns > 0 ? Math.ceil(columns / LINE_COLUMNS) - 1 : 0;
@@ -49,18 +49,27 @@ function encode(bytes: Uint8Array, options: { alphabet: Uint8Array; padded: bool
     if (i + 2 < bytes.length) out[at++] = alphabet[c & 0x3f];
     else if (padded) out[at++] = PAD;
   }
-  // The output is ASCII, which is the same text in UTF-8.
-  return new TextDecoder().decode(out);
+  return out;
 }
+
+// The output is ASCII, which is the same text in UTF-8.
+const asText = (ascii: Uint8Array): string => new TextDecoder().decode(ascii);
 
 /** Url safe base64, without padding: what Gmail's `raw` field takes. */
 export function encodeBase64Url(bytes: Uint8Array): string {
-  return encode(bytes, { alphabet: URL_SAFE_CODES, padded: false, lines: false });
+  return asText(encode(bytes, { alphabet: URL_SAFE_CODES, padded: false, lines: false }));
 }
 
 /** Standard base64, padded, in lines of 76 columns joined by CRLF with none
  *  at the end: a MIME body (RFC 2045). */
 export function encodeBase64Lines(bytes: Uint8Array): string {
+  return asText(encodeBase64LineBytes(bytes));
+}
+
+/** `encodeBase64Lines` as the ASCII bytes of its text, for a message built from
+ *  bytes: it spares the string a large file would otherwise be turned into and
+ *  copied from part to part. */
+export function encodeBase64LineBytes(bytes: Uint8Array): Uint8Array {
   return encode(bytes, { alphabet: STANDARD_CODES, padded: true, lines: true });
 }
 

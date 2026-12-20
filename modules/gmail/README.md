@@ -47,7 +47,7 @@ write mail-[:Messages]-> { To: ["accounts@example.com"], Subject: "Invoice", Bod
 
 - **Read an attachment.** `File.read` on an attachment's `File`, or passing it to another system, fetches it from Gmail and stores it. Listing a message's attachments (name, type, size) needs no request for the bytes.
 - **Attach a file.** A file listen-fire holds (from another system, from another message, or made with `File.from`) goes on a message or a draft as `Files`, one file or a list. The message is built in the module and sent in the one request Gmail's `messages.send` takes, with the message base64url encoded in `raw`.
-- **Whole in memory.** Gmail answers an attachment as text inside a JSON answer, and the module builds a message as one text, so each is held whole while it is read or sent. This is why each has a limit.
+- **Whole in memory.** Gmail answers an attachment as text inside a JSON answer, and a message goes as one request, so each is held whole while it is read or sent. This is why each has a limit. The host gives the module 1 GiB of memory a call. An attachment of 100 MiB (the most `max_attachment_bytes` allows) is read within it, and a message carrying 18 MiB of files (the default of `max_attached_bytes`, and almost the most a 25 MiB message holds) is sent within it; both are tested through the module as listen-fire runs it. A message is put together from pieces and written out once, so a file is not copied from one text into the next at each part it sits inside.
 - **Which parts are attachments.** A part of a message that has a file name is an attachment, inline images with a file name included. A part with no file name is not listed.
 
 Refusals, each before anything is sent or stored:

@@ -32,7 +32,7 @@ import {
   type GmailConnectMethod,
 } from './api_client';
 import {
-  buildRfc2822,
+  buildRfc2822Bytes,
   holdsControlCharacter,
   toGmailRaw,
   type ComposeOptions,
@@ -151,7 +151,7 @@ async function composeOutbound(
   }
   const attachments = await resolveAttachments(fields['files'], { readFile: input.readFile, limit: input.maxAttachedBytes });
 
-  const raw = buildRfc2822(
+  const raw = buildRfc2822Bytes(
     {
       from: input.client.credentials.mailbox,
       to,
