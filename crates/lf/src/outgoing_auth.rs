@@ -26,6 +26,8 @@ pub const OUTGOING_AUTH_FIELD: &str = "outgoing_auth";
 pub const OUTGOING_AUDIENCE_FIELD: &str = "outgoing_audience";
 pub const OUTGOING_HEADER_FIELD: &str = "outgoing_header";
 pub const OUTGOING_TOKEN_FIELD: &str = "outgoing_token";
+/// Every field of an install the host reads to authenticate its own calls to a served module.
+pub const OUTGOING_FIELDS: [&str; 4] = [OUTGOING_AUTH_FIELD, OUTGOING_AUDIENCE_FIELD, OUTGOING_HEADER_FIELD, OUTGOING_TOKEN_FIELD];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutgoingAuth {

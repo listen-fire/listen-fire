@@ -760,28 +760,30 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
 
 /// The fields of a module's update the host stores: the declaration's own
 /// (`accepted_fields`, which refuses a `jwtBearer` credential's signing and
-/// token fields from a module however it is reached), and never, from a
-/// component, one the host reads as its user's configuration
-/// (`externals::CONFIGURATION_FIELDS`): a base URL would widen what the
-/// component may reach, and the others would redirect what the host does for it.
+/// token fields), and never one the host reads as its user's configuration
+/// (`externals::CONFIGURATION_FIELDS`), from a module however it is reached: a
+/// base URL would widen what a component may reach, a token address would move
+/// where the next statement goes, and the others would redirect what the host
+/// does for it.
 fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
     let adapter_type = &target.external.manifest.name;
-    #[cfg(feature = "wasm")]
-    if let Reached::Component(_) = target.reached {
-        configuration_refusal(adapter_type, &fields)?;
-    }
+    let module = match target.reached {
+        Reached::Served(_) => "a module",
+        #[cfg(feature = "wasm")]
+        Reached::Component(_) => "a WebAssembly module",
+    };
+    configuration_refusal(adapter_type, module, &fields)?;
     accepted_fields(adapter_type, declaration, fields)
 }
 
-/// A component's update refused, by name, when it carries a field the host
+/// A module's update refused, by name, when it carries a field the host
 /// reads as its user's configuration.
-#[cfg(feature = "wasm")]
-fn configuration_refusal(adapter_type: &str, fields: &Fields) -> Result<(), String> {
+fn configuration_refusal(adapter_type: &str, module: &str, fields: &Fields) -> Result<(), String> {
     let carried: Vec<&str> = fields.keys().map(String::as_str).filter(|field| crate::externals::is_configuration(field)).collect();
     match carried.is_empty() {
         true => Ok(()),
         false => Err(format!(
-            "module \"{adapter_type}\" answered an update to its credential's {}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets",
+            "module \"{adapter_type}\" answered an update to its credential's {}: {module} may not change what its host reads as its user's configuration, which only its user sets",
             carried.join(", ")
         )),
     }
@@ -863,12 +865,12 @@ mod tests {
         for (field, _) in crate::externals::CONFIGURATION_FIELDS {
             let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "http://127.0.0.1:1/moved".to_string())]);
             assert_eq!(
-                super::configuration_refusal("acme", &update).unwrap_err(),
+                super::configuration_refusal("acme", "a WebAssembly module", &update).unwrap_err(),
                 format!("module \"acme\" answered an update to its credential's {field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets")
             );
         }
         let refreshed = Fields::from([("access_token".to_string(), "a".to_string()), ("refresh_token".to_string(), "r".to_string())]);
-        assert_eq!(super::configuration_refusal("acme", &refreshed), Ok(()));
+        assert_eq!(super::configuration_refusal("acme", "a WebAssembly module", &refreshed), Ok(()));
     }
 
     #[cfg(feature = "wasm")]
@@ -877,7 +879,7 @@ mod tests {
         use crate::secrets_family::Fields;
         let update = Fields::from([(crate::secrets::STATE_ID_FIELD.to_string(), "other".to_string())]);
         assert_eq!(
-            super::configuration_refusal("acme", &update).unwrap_err(),
+            super::configuration_refusal("acme", "a WebAssembly module", &update).unwrap_err(),
             "module \"acme\" answered an update to its credential's lf_state_id: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets"
         );
     }
@@ -996,6 +998,26 @@ mod counting_tests {
                 "CREDENTIAL_UPDATE_REFUSED: module \"gh\" answered an update to its credential's installation_id: listen-fire signs with them, and only the person who connected the credential sets them"
             );
         }
+    }
+
+    /// A module served as its own process may no longer change what its host reads as its user's
+    /// configuration either: its `oauth_token_url` would move where the next statement goes.
+    #[test]
+    fn a_process_modules_update_to_a_configuration_field_is_refused() {
+        let declaration = crate::oauth2::declarations_of(&Js::parse(br#"{"credentials":[{ "name": "acme", "kind": "static", "fields": [{ "name": "baseUrl" }, { "name": "oauth_token_url" }, { "name": "note" }] }]}"#).unwrap()).unwrap().remove(0);
+        let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("acme", "@acme/acme"), installed: None };
+        let limits = ModuleLimits::default();
+        let process = Reached::Served(crate::module_hosts::Lease::remote("http://127.0.0.1:1/"));
+        let target = Target { external: &external, reached: &process, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None };
+        for field in ["baseUrl", "oauth_token_url"] {
+            let update = crate::secrets_family::Fields::from([(field.to_string(), "https://elsewhere.example/".to_string())]);
+            assert_eq!(
+                super::stored_fields(&target, &declaration, update).unwrap_err(),
+                format!("module \"acme\" answered an update to its credential's {field}: a module may not change what its host reads as its user's configuration, which only its user sets")
+            );
+        }
+        let note = crate::secrets_family::Fields::from([("note".to_string(), "n".to_string())]);
+        assert!(super::stored_fields(&target, &declaration, note).is_ok());
     }
 
     /// How `post` counts one call of the hello component as the external `crm`, made as `alice_crm`.

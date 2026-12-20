@@ -259,3 +259,24 @@ fn the_key_is_never_the_bearer() {
         assert!(started(&external, Reach::Url(url), &pem).await.unwrap_err().contains("holds a private key"), "the start's manifest call");
     });
 }
+
+/// A field the host reads as its own configuration would move where a statement goes (`oauth_token_url`)
+/// or rebind the entry (`module`, `credential`); only the base URL field stays a module's to declare.
+#[test]
+fn a_process_modules_jwt_bearer_credential_cannot_declare_a_configuration_field() {
+    on_one_thread(async {
+        for field in ["oauth_token_url", "module", "credential", "client_id", "Outgoing_Token"] {
+            let fields = format!(r#"[{{ "name": "client_email", "secret": false }}, {{ "name": "private_key" }}, {{ "name": "{field}", "secret": false, "optional": true }}]"#);
+            let credential = GOOGLE.replacen(r#""fields": [{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }]"#, &format!(r#""fields": {fields}"#), 1);
+            let port = served(&declaring(&format!(r#""credentials": [{credential}]"#))).await;
+            assert_eq!(
+                started(&served_external("command: [node]", None), process_at(port), &Vec::new()).await.unwrap_err(),
+                format!("CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": credentials.fields: {field} is read by listen-fire as its user's configuration, so a jwtBearer credential cannot declare it"),
+                "{field}"
+            );
+        }
+        let base_url = GOOGLE.replacen(r#"{ "name": "subject", "secret": false, "optional": true }"#, r#"{ "name": "baseUrl", "secret": false, "optional": true }"#, 1);
+        let port = served(&declaring(&format!(r#""credentials": [{base_url}]"#))).await;
+        assert_eq!(started(&served_external("command: [node]", None), process_at(port), &Vec::new()).await, Ok(()), "the base URL field is the module's to declare");
+    });
+}

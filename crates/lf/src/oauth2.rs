@@ -346,6 +346,13 @@ fn is_host_field(name: &str) -> bool {
     is_lf_name(name) || crate::externals::CONFIGURATION_FIELDS.iter().any(|(field, _)| same_name(field, name)) || is_token_field(name)
 }
 
+/// A field the host reads as its user's configuration, in any case, the base URL field aside: it moves no
+/// token and every module with a base URL declares it.
+fn reads_as_configuration(name: &str) -> bool {
+    let read = crate::externals::CONFIGURATION_FIELDS.iter().map(|(field, _)| *field).chain(crate::outgoing_auth::OUTGOING_FIELDS);
+    !same_name(name, crate::externals::CREDENTIAL_BASE_URL_FIELD) && read.into_iter().any(|field| same_name(field, name))
+}
+
 fn is_token_field(name: &str) -> bool {
     JWT_BEARER_TOKEN_FIELDS.iter().any(|field| same_name(field, name))
 }
@@ -481,6 +488,9 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
         if let Some(earlier) = fields[..at].iter().find(|earlier| same_name(&earlier.name, &field.name)) {
             return refused(format!("credentials.fields: {} and {} are one field to listen-fire, which matches field names ignoring case", earlier.name, field.name));
         }
+    }
+    if let Some(configuration) = fields.iter().find(|f| reads_as_configuration(&f.name)) {
+        return refused(format!("credentials.fields: {} is read by listen-fire as its user's configuration, so a jwtBearer credential cannot declare it", configuration.name));
     }
     if let Some(token_field) = fields.iter().find(|f| is_token_field(&f.name)) {
         return refused(format!("credentials.fields: {} is written by listen-fire on a jwtBearer credential, so it cannot be declared", token_field.name));
@@ -828,15 +838,16 @@ mod tests {
 
     #[test]
     fn a_claim_or_address_field_must_be_declared_and_not_secret() {
-        let fields = r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "client_secret" }, { "name": "marked", "secret": true },
-            { "name": "baseUrl", "secret": false }, { "name": "client_id", "secret": false }]"#;
+        // A configuration field other than the base URL cannot be declared at all (`reads_as_configuration`).
+        let fields = r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "api_secret" }, { "name": "marked", "secret": true },
+            { "name": "baseUrl", "secret": false }]"#;
         let claimed = |field: &str| jwt(fields, GOOGLE, &[("claims", Some(&format!(r#"{{ "sub": {{ "field": "{field}" }} }}"#)))]);
-        for field in ["undeclared", "client_secret", "marked", "baseUrl", "client_id"] {
+        for field in ["undeclared", "api_secret", "marked", "baseUrl"] {
             assert_eq!(claimed(field), not_plain_text("credentials.jwtBearer.claims.sub", field), "{field}");
         }
         assert!(claimed("client_email").is_ok());
         let addressed = |field: &str| jwt(fields, GOOGLE, &[("claims", Some("{}")), ("tokenAddress", Some(&format!(r#"[{{ "text": "https://oauth2.googleapis.com/" }}, {{ "field": "{field}" }}]"#)))]);
-        for field in ["undeclared", "client_secret", "marked", "baseUrl", "client_id"] {
+        for field in ["undeclared", "api_secret", "marked", "baseUrl"] {
             assert_eq!(addressed(field), not_plain_text("credentials.jwtBearer.tokenAddress", field), "{field}");
         }
         assert!(addressed("client_email").is_ok());
