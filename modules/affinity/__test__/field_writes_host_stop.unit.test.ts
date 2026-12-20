@@ -18,8 +18,8 @@ const field = (id: number) => ({ id, name: `F${id}`, list_id: null, enrichment_s
 const checked: CheckedFieldValues = {
   entityType: 'organization',
   values: [
-    { key: 'F1', fieldDef: field(1), value: 'a' },
-    { key: 'F2', fieldDef: field(2), value: 'b' },
+    { key: 'F1', fieldDef: field(1), value: 'a', send: { kind: 'value', value: 'a' } },
+    { key: 'F2', fieldDef: field(2), value: 'b', send: { kind: 'value', value: 'b' } },
   ],
 };
 

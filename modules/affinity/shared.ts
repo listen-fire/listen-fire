@@ -2,14 +2,14 @@
 // files: the whoami-derived web base URL (memoised per adapter instance), the
 // `{ name, url }` display-data builders (lifted from the v3 output), the noop
 // tracer the AffinityOperations layer expects, and the custom-field write path
-// (a copy of the v3 `writeFieldValues`/`resolveFieldValue`).
+// (a copy of the v3 `writeFieldValues`, which now refuses a value it cannot send).
 
 import type { AffinityAPIClient } from './api_client';
 import type { AffinityOperations } from './operations';
 import type { ParentAssociation, ParentLink, WriteInput } from 'movement-engine/public/adapter';
 
 import { z } from 'zod';
-import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { WRITE_MAY_HAVE_APPLIED_CODE, writeFailureUnder } from 'engine-contracts';
 
 import { endsTheCall, valueType } from './api_client';
@@ -314,20 +314,27 @@ export interface CheckedFieldValues {
     key: string;
     fieldDef: AffinityFieldMeta;
     value: unknown;
-    /** For a Person or Organization valued field written by name: the record
-     *  the module's rules found, or null when the write creates one. Found in
-     *  the check, so a name that fits more than one record refuses before
-     *  anything is written. */
-    reference?: { id: number } | null;
+    /** What is sent: the value as Affinity takes it; for a Person or
+     *  Organization valued field written by name, the record the module's
+     *  rules found (null when the write creates one, found in the check so a
+     *  name that fits more than one record refuses first); or a clear, which
+     *  removes the field's values. */
+    send: { kind: 'value'; value: unknown } | { kind: 'reference'; found: { id: number } | null } | { kind: 'clear' };
   }>;
   /** The name each list scoped field is published under, by field id. */
   displayNames?: Map<number, string>;
 }
 
+/** A value written as nothing clears the field. */
+const clears = (value: unknown) => value == null || value === '';
+
 /** Find each custom field value's Affinity field and check the value, so a
  *  write that cannot land fails before the record is created or changed: a
- *  field the workspace does not have, a location given as text, a person or
- *  organisation named by a name more than one record has. */
+ *  field the workspace does not have, a list's field on a write that is not
+ *  on that list, a value the field cannot take (an option it does not have,
+ *  text that is not a number or a date, a location given as text), a person
+ *  or organisation named by a name more than one record has. Each failure
+ *  names the field and the value, and nothing is written. */
 export async function checkCustomFieldValues(
   operations: AffinityOperations,
   options: {
@@ -343,16 +350,12 @@ export async function checkCustomFieldValues(
 ): Promise<CheckedFieldValues> {
   const { entityType, fieldValues, listId, listName } = options;
 
-  const writable = Object.entries(fieldValues).filter(
-    ([, v]) => v != null && v !== '',
-  );
-  if (writable.length === 0) return { entityType, values: [] };
+  const written = Object.entries(fieldValues);
+  if (written.length === 0) return { entityType, values: [] };
 
   const client = operations.getClient();
-  const fields = await client.getFields({
-    type: entityType === 'organization' ? 'ORGANIZATION' : 'PERSON',
-    limitToListId: listId,
-  });
+  const type = entityType === 'organization' ? 'ORGANIZATION' : 'PERSON';
+  const fields = await client.getFields({ type, limitToListId: listId });
   // The write arrives keyed by field id where the engine resolved a name, and
   // by a name where it could not. Both spellings of a list-scoped field's name
   // are accepted: the one the per-list type publishes (the list's prefix
@@ -374,9 +377,20 @@ export async function checkCustomFieldValues(
       fieldById.set(published.toLowerCase(), meta);
     }
   }
+  // An option added in Affinity a moment ago is not in a catalog read up to
+  // five minutes before: the catalog is read again once, then the option decides.
+  let catalogReadAgain = false;
+  const freshOptions = async (fieldDef: ValueField): Promise<ValueField> => {
+    if (!catalogReadAgain) {
+      catalogReadAgain = true;
+      client.forgetFields();
+    }
+    const again = await client.getFields({ type, limitToListId: listId });
+    return again.find((f) => f.id === fieldDef.id) ?? fieldDef;
+  };
 
   const values: CheckedFieldValues['values'] = [];
-  for (const [key, value] of writable) {
+  for (const [key, value] of written) {
     const fieldDef = fieldById.get(key) ?? fieldById.get(key.toLowerCase());
     if (!fieldDef) {
       // The checker guarantees every authored field exists on the variant, so
@@ -387,11 +401,23 @@ export async function checkCustomFieldValues(
           `the published schema and the workspace disagree.`,
       );
     }
-    if (fieldDef.value_type === valueType.LOCATION) locationOf(value);
-    const reference = isReferenceValueType(fieldDef.value_type)
-      ? await findReference(operations, { fieldDef, value, label: `the field "${displayNames?.get(fieldDef.id) ?? fieldDef.name}"` })
-      : undefined;
-    values.push({ key, fieldDef, value, ...(reference !== undefined ? { reference } : {}) });
+    const label = displayNames?.get(fieldDef.id) ?? fieldDef.name;
+    if (fieldDef.list_id && listId == null) {
+      throw new WriteNotAppliedError(
+        `AffinityAdapter: the field "${label}" belongs to an Affinity list, and this write is on the ${entityType}, not on its entry on that list. ` +
+          'Nothing was written. Write the field on the list entry.',
+      );
+    }
+    if (clears(value)) {
+      values.push({ key, fieldDef, value, send: { kind: 'clear' } });
+      continue;
+    }
+    if (isReferenceValueType(fieldDef.value_type)) {
+      const found = await findReference(operations, { fieldDef, value, label: `the field "${label}"` });
+      values.push({ key, fieldDef, value, send: { kind: 'reference', found } });
+      continue;
+    }
+    values.push({ key, fieldDef, value, send: { kind: 'value', value: await valueAffinityTakes({ fieldDef, value, label, freshOptions }) } });
   }
   return { entityType, values, ...(displayNames ? { displayNames } : {}) };
 }
@@ -423,10 +449,12 @@ async function writeCheckedValues(
   const listEntryFieldValues = listEntryId
     ? await client.getFieldValues({ list_entry_id: listEntryId })
     : [];
-  const entityByFieldId = new Map(
-    entityFieldValues.filter((v) => v.list_entry_id == null).map((v) => [v.field_id, v]),
-  );
-  const listEntryByFieldId = new Map(listEntryFieldValues.map((v) => [v.field_id, v]));
+  // A field's rows on the record the value lands on: the list entry's for a
+  // list's field, the record's own otherwise. A multi-valued field has several.
+  const rowsOf = (fieldDef: AffinityFieldMeta) =>
+    fieldDef.list_id
+      ? listEntryFieldValues.filter((v) => v.field_id === fieldDef.id)
+      : entityFieldValues.filter((v) => v.list_entry_id == null && v.field_id === fieldDef.id);
 
   const target = listEntryId ? `list entry ${listEntryId}` : `${entityType} ${entityId}`;
   const failed: string[] = [];
@@ -435,35 +463,37 @@ async function writeCheckedValues(
   // field that did land does the same, by the rule of every write (`asOneWrite`).
   let mayHaveApplied: unknown;
 
-  for (const { fieldDef, value, reference } of checked.values) {
-    if (fieldDef.list_id && !listEntryId) continue; // list field with no entry to hang it on
-
+  for (const { fieldDef, value, send } of checked.values) {
     // An existing value is UPDATED, never skipped: the engine decided what to
     // write (an unchanged value never got this far, and a `?:` on a filled
     // field was dropped upstream), so refusing here would only invert it.
-    const existing = fieldDef.list_id
-      ? listEntryByFieldId.get(fieldDef.id)
-      : entityByFieldId.get(fieldDef.id);
-
-    const resolved =
-      reference !== undefined
-        ? ((reference ?? (await createReference(operations, { fieldDef, value })))?.id ?? null)
-        : await resolveFieldValue(operations, fieldDef, value);
-    if (resolved === null) continue;
+    const existing = rowsOf(fieldDef)[0];
 
     // Every field is attempted before anything is raised: one field Affinity
     // refuses should not decide the fate of the others, and the author wants to
     // hear about all of them at once, not one per re-run.
     try {
-      if (existing) {
-        await client.updateFieldValue({ id: existing.id, value: resolved });
-      } else {
-        await client.createFieldValue({
-          field_id: fieldDef.id,
-          value: resolved,
-          list_entry_id: fieldDef.list_id && listEntryId ? listEntryId : undefined,
-          entity_id: entityId,
-        });
+      switch (send.kind) {
+        case 'clear':
+          // Affinity has no "clear this field" verb: a value row IS the value,
+          // so clearing deletes every row the field has here.
+          for (const row of rowsOf(fieldDef)) await client.deleteFieldValue({ id: row.id });
+          break;
+        case 'reference':
+        case 'value': {
+          const resolved = send.kind === 'value' ? send.value : (send.found ?? (await createReference(operations, { fieldDef, value }))).id;
+          if (existing) {
+            await client.updateFieldValue({ id: existing.id, value: resolved });
+          } else {
+            await client.createFieldValue({
+              field_id: fieldDef.id,
+              value: resolved,
+              list_entry_id: fieldDef.list_id && listEntryId ? listEntryId : undefined,
+              entity_id: entityId,
+            });
+          }
+          break;
+        }
       }
     } catch (err) {
       if (endsTheCall(err)) {
@@ -550,34 +580,65 @@ async function findReference(
 async function createReference(
   operations: AffinityOperations,
   { fieldDef, value }: { fieldDef: { value_type: number }; value: unknown },
-): Promise<{ id: number } | null> {
+): Promise<{ id: number }> {
   const name = String(value);
-  if (fieldDef.value_type === valueType.PERSON) return operations.createPerson({ name });
+  if (fieldDef.value_type === valueType.PERSON) {
+    const person = await operations.createPerson({ name });
+    if (!person) throw new Error(`AffinityAdapter: no person could be made from the name ${JSON.stringify(name)}.`);
+    return person;
+  }
   const created = await operations.getClient().createOrganisation({ name });
-  return created ? { id: created.id } : null;
+  return { id: created.id };
 }
 
-/** Coerce a value into the Affinity field-value API shape, per the field's
- *  value_type. A Person or Organization valued field is not here: its record
- *  is found when the values are checked (`findReference`). */
-export async function resolveFieldValue(
-  operations: AffinityOperations,
-  fieldDef: { value_type: number; dropdown_options?: { id: number; text: string }[] | null },
-  value: unknown,
-): Promise<unknown> {
-  if (fieldDef.value_type === valueType.LOCATION) {
-    return locationOf(value);
-  } else if (fieldDef.value_type === valueType.RANKED_DROPDOWN) {
-    const option = fieldDef.dropdown_options?.find((opt) => opt.text === String(value));
-    return option ? option.id : null;
-  } else if (fieldDef.value_type === valueType.NUMBER) {
-    const num = Number(value);
-    return Number.isNaN(num) ? null : num;
-  } else if (fieldDef.value_type === valueType.DATE) {
-    try {
-      return new Date(String(value)).toISOString();
-    } catch {
-      return null;
+/** How a value reads in a refusal: its kind and itself. */
+function writtenAs(value: unknown): string {
+  const kind = typeof value === 'string' ? 'the text' : typeof value === 'number' ? 'the number' : typeof value === 'boolean' ? 'the truth value' : Array.isArray(value) ? 'the list' : 'the record';
+  return `${kind} ${JSON.stringify(value)}`;
+}
+
+/** A value the field cannot take: the write fails before anything is sent. */
+function cannotTake({ label, takes, value }: { label: string; takes: string; value: unknown }): WriteNotAppliedError {
+  return new WriteNotAppliedError(`AffinityAdapter: the field "${label}" takes ${takes}; the write gave ${writtenAs(value)}. Nothing was written.`);
+}
+
+/** The value as the Affinity field-value API takes it, per the field's
+ *  value_type, or a refusal naming the field and the value. A Person or
+ *  Organization valued field is not here: its record is found when the values
+ *  are checked (`findReference`). */
+type ValueField = Pick<AffinityFieldMeta, 'id' | 'value_type' | 'dropdown_options'>;
+
+export async function valueAffinityTakes({
+  fieldDef,
+  value,
+  label,
+  freshOptions,
+}: {
+  fieldDef: ValueField;
+  value: unknown;
+  label: string;
+  /** The field as a catalog read again now has it, for an option not yet seen. */
+  freshOptions: (fieldDef: ValueField) => Promise<ValueField>;
+}): Promise<unknown> {
+  switch (fieldDef.value_type) {
+    case valueType.LOCATION:
+      return locationOf(value);
+    case valueType.RANKED_DROPDOWN: {
+      const optionOf = (field: ValueField) => field.dropdown_options?.find((opt) => opt.text === String(value));
+      const option = optionOf(fieldDef) ?? optionOf(await freshOptions(fieldDef));
+      if (option) return option.id;
+      const known = (await freshOptions(fieldDef)).dropdown_options ?? [];
+      throw cannotTake({ label, value, takes: `one of its options (${known.map((opt) => JSON.stringify(opt.text)).join(', ') || 'it has none'})` });
+    }
+    case valueType.NUMBER: {
+      const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+      if (!Number.isFinite(number)) throw cannotTake({ label, value, takes: 'a number' });
+      return number;
+    }
+    case valueType.DATE: {
+      const date = new Date(String(value));
+      if (Number.isNaN(date.getTime())) throw cannotTake({ label, value, takes: 'a date' });
+      return date.toISOString();
     }
   }
   // TEXT, DROPDOWN, and other types: pass through as string.
@@ -585,7 +646,7 @@ export async function resolveFieldValue(
 }
 
 /**
- * The READ inverse of `resolveFieldValue`'s dropdown branch: a raw field-value
+ * The READ inverse of `valueAffinityTakes`'s dropdown branch: a raw field-value
  * an option id → the option's TEXT. It lives next to its inverse so the two
  * can't drift — the write turns a label into an id, the read turns that id back
  * into the same label, and `describe` publishes exactly those labels as the

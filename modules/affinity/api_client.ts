@@ -679,6 +679,14 @@ class AffinityAPIClient {
     return value;
   }
 
+  /** Forget the field catalog alone: a write met a value its cached catalog
+   *  does not know (an option added in Affinity since it was read). */
+  forgetFields(): void {
+    const isFields = (key: string) => String(key).startsWith('fields:');
+    for (const key of [...this.schemaCache.keys()]) if (isFields(key)) this.schemaCache.delete(key);
+    for (const key of [...this.failedSchemaReads.keys()]) if (isFields(key)) this.failedSchemaReads.delete(key);
+  }
+
   /** Forget the workspace's shape. Called where a person has just had reason to
    *  change it — the authoring refresh behind `describeConnection`, and a
    *  credential being (re)connected. */

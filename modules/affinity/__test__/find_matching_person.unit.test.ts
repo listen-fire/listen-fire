@@ -298,14 +298,14 @@ describe('a Person valued field written by name', () => {
   it('the exact full name is the person', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect((await checkedFounders(operations, 'Ada Veltha')).values[0].reference).toEqual(expect.objectContaining({ id: 5 }));
+    expect((await checkedFounders(operations, 'Ada Veltha')).values[0].send).toEqual({ kind: 'reference', found: expect.objectContaining({ id: 5 }) });
     expect(createPerson).not.toHaveBeenCalled();
   });
 
   it('a near name finds no person, so the write creates one', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect((await checkedFounders(operations, 'Ada Velt')).values[0].reference).toBeNull();
+    expect((await checkedFounders(operations, 'Ada Velt')).values[0].send).toEqual({ kind: 'reference', found: null });
     expect(createPerson).not.toHaveBeenCalled();
   });
 

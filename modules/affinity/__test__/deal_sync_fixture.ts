@@ -66,7 +66,7 @@ const field = (
   name: string,
   entityType: EntityType,
   valueType: number,
-  options: { listId?: number; multiple?: boolean } = {},
+  options: { listId?: number; multiple?: boolean; dropdown?: string[] } = {},
 ) => ({
   id,
   name,
@@ -76,7 +76,7 @@ const field = (
   enrichment_source: 'none',
   allows_multiple: options.multiple ?? false,
   track_changes: false,
-  dropdown_options: null,
+  dropdown_options: options.dropdown ? options.dropdown.map((text, rank) => ({ id: id * 100 + rank, text, rank, color: 0 })) : null,
 });
 
 const FIELDS = [
@@ -92,6 +92,12 @@ const FIELDS = [
   field(FIELD.linkedin, 'LinkedIn URL', 0, 6),
   // A location: the record Affinity takes for an address.
   field(FIELD.hq, 'HQ', 1, 5),
+];
+/** A company's ranked dropdown, number and date, served only to a fake built with `valueFields`. */
+const VALUE_FIELDS = [
+  field(350, 'Stage', 1, 7, { dropdown: ['Lead', 'Won'] }),
+  field(351, 'Headcount', 1, 3),
+  field(352, 'Founded', 1, 4),
 ];
 /** A person's location, served only to a fake built with it. */
 const PERSON_LOCATION_FIELDS = [field(FIELD.basedIn, 'Based in', 0, 5)];
@@ -203,7 +209,7 @@ export class FakeAffinity {
   private readonly lists: { id: number; name: string; type: number }[];
   private readonly fields: ReturnType<typeof field>[];
 
-  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean; withoutReferenceFields?: boolean; personList?: boolean } = {}) {
+  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean; withoutReferenceFields?: boolean; personList?: boolean; valueFields?: boolean } = {}) {
     this.lists = [
       { id: LIST_ID, name: LIST_NAME, type: 1 },
       ...(options.portfolio ? [{ ...PORTFOLIO_LIST, type: 1 }] : []),
@@ -215,7 +221,15 @@ export class FakeAffinity {
       ...(options.portfolio ? PORTFOLIO_FIELDS : []),
       ...(options.opportunityList ? DEALS_FIELDS : []),
       ...(options.personLocation ? PERSON_LOCATION_FIELDS : []),
+      ...(options.valueFields ? VALUE_FIELDS.map((f) => ({ ...f, dropdown_options: f.dropdown_options && [...f.dropdown_options] })) : []),
     ];
+  }
+
+  /** A person adds an option to a ranked dropdown in Affinity. */
+  addOption(fieldId: number, text: string): void {
+    const options = this.fields.find((f) => f.id === fieldId)?.dropdown_options;
+    if (!options) throw new Error(`field ${fieldId} has no options`);
+    options.push({ id: fieldId * 100 + options.length, text, rank: options.length, color: 0 });
   }
 
   /** How many search results Affinity puts on a page when the request names
@@ -318,7 +332,9 @@ export class FakeAffinity {
 
   private rowBody(row: ValueRow) {
     const fieldDef = this.fields.find((f) => f.id === row.field_id);
-    return { ...row, value_type: fieldDef?.value_type ?? 6 };
+    // A ranked dropdown is written by its option's id and read back as the whole option, as Affinity answers it.
+    const option = fieldDef?.value_type === 7 ? fieldDef.dropdown_options?.find((opt) => opt.id === row.value) : undefined;
+    return { ...row, ...(option ? { value: option } : {}), value_type: fieldDef?.value_type ?? 6 };
   }
 
   /** `term` is a case-insensitive substring of a name, a domain or an address,
