@@ -521,9 +521,11 @@ function pushForwardingHeaders(payload: Record<string, unknown>, push: (raw: str
 export function emailArrival(payload: Record<string, unknown>, deliveryId?: string): Arrival {
   const messageId = typeof payload['messageId'] === 'string' && payload['messageId'].length > 0 ? payload['messageId'] : undefined;
   const recipient = typeof payload['recipient'] === 'string' ? payload['recipient'] : undefined;
+  const identity = messageId ?? deliveryId ?? crypto.randomUUID();
   return {
     edge: EMAILS_EDGE,
-    identity: messageId ?? deliveryId ?? crypto.randomUUID(),
-    landing: { recordType: 'Email', fields: { ...payload, content: normalisedBody(payload), [EMAIL_FORWARDED_THROUGH_FIELD]: forwardedThrough(payload), [EMAIL_KEY_FIELD]: inboxKeyOf(recipient) } },
+    identity,
+    // Naming the record is what makes the host read its edges and files through the catalog's types: a landing that names none is read through the module itself, and an attachment's `File` then arrives as plain data.
+    landing: { recordId: identity, recordType: 'Email', fields: { ...payload, content: normalisedBody(payload), [EMAIL_FORWARDED_THROUGH_FIELD]: forwardedThrough(payload), [EMAIL_KEY_FIELD]: inboxKeyOf(recipient) } },
   };
 }
