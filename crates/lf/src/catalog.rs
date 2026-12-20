@@ -152,6 +152,7 @@ pub fn catalog_of(running: &[Rc<RunningExternal>], schemas: &IndexMap<String, Co
                 declared_credentials: &declared_names(&r.credential_declarations),
                 description,
                 resend_window_seconds,
+                replaces: crate::externals::replaces(&r.manifest_answer),
                 schemas: adapter_schemas,
                 construction_arg_options,
             }),
@@ -179,6 +180,7 @@ fn unit_snapshot(unit: crate::units::Unit) -> Js {
         declared_credentials: &[],
         description: crate::units::description(unit),
         resend_window_seconds: None,
+        replaces: None,
         schemas,
         construction_arg_options: Obj::new(),
     })
@@ -214,6 +216,8 @@ struct AdapterDeclarations<'a> {
     description: Option<String>,
     /// Its manifest's `resendWindowSeconds`.
     resend_window_seconds: Option<u64>,
+    /// Its manifest's `replaces`.
+    replaces: Option<Vec<String>>,
     schemas: Obj,
     construction_arg_options: Obj,
 }
@@ -254,6 +258,9 @@ fn adapter_snapshot_of(adapter: AdapterDeclarations) -> Js {
     }
     if let Some(release) = adapter.listen.get("listensLimitedBefore") {
         snapshot.insert("listensLimitedBefore".into(), release.clone());
+    }
+    if let Some(replaces) = adapter.replaces {
+        snapshot.insert("replaces".into(), Js::strings(replaces));
     }
     snapshot.insert("schemaShape".into(), Js::str("introspected"));
     snapshot.insert("schemas".into(), Js::from(adapter.schemas));
@@ -492,6 +499,7 @@ mod tests {
             declared_credentials: &[],
             description: None,
             resend_window_seconds: None,
+            replaces: None,
             schemas: Obj::new(),
             construction_arg_options: Obj::new(),
         });
@@ -513,6 +521,7 @@ mod tests {
             declared_credentials: &[],
             description: None,
             resend_window_seconds: None,
+            replaces: None,
             schemas: Obj::new(),
             construction_arg_options: Obj::new(),
         });

@@ -626,6 +626,7 @@ function adapterManifestOf(module: string, wire: WireManifestResultShape): Adapt
     ...(wire.description !== undefined ? { description: wire.description } : {}),
     ...(wire.listenSettingsBecome !== undefined ? { listenSettingsBecome: wire.listenSettingsBecome } : {}),
     ...(wire.listensLimitedBefore !== undefined ? { listensLimitedBefore: wire.listensLimitedBefore } : {}),
+    ...(wire.replaces !== undefined ? { replaces: wire.replaces } : {}),
     ...(wire.retiredSettings !== undefined ? { retiredSettings: wire.retiredSettings } : {}),
     ...(wire.positionArgs !== undefined ? { positionArgs: wire.positionArgs } : {}),
     ...(wire.introspectedSchema !== undefined ? { introspectedSchema: wire.introspectedSchema } : {}),

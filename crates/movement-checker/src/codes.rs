@@ -23,6 +23,9 @@ pub const CONSTRUCT_BAD_ARG: &str = "MOV_CONSTRUCT_BAD_ARG";
 pub const CONSTRUCT_UNKNOWN_OPTION: &str = "MOV_CONSTRUCT_UNKNOWN_OPTION";
 pub const CONSTRUCT_MISSING_CRED: &str = "MOV_CONSTRUCT_MISSING_CRED";
 pub const CRED_WRONG_ADAPTER: &str = "MOV_CRED_WRONG_ADAPTER";
+/// An import or `connect` of an adapter name no installed module has, which
+/// an installed module's `replaces` names: the module that took its place.
+pub const ADAPTER_RETIRED: &str = "MOV_ADAPTER_RETIRED";
 pub const CREDENTIAL_NOT_A_VALUE: &str = "MOV_CREDENTIAL_NOT_A_VALUE";
 pub const DUPLICATE_DECL: &str = "MOV_DUPLICATE_DECL";
 pub const SHADOWED_NAME: &str = "MOV_SHADOWED_NAME";

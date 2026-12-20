@@ -1423,6 +1423,8 @@ const WireManifestFields = z.object({
   webhookEventTypeId: z.string().optional(),
   /** What the adapter is, in one or two sentences: shown when an author hovers it. */
   description: z.string().optional(),
+  /** The adapter names this module takes the place of (`AdapterManifest.replaces`). */
+  replaces: z.array(z.string().min(1), { error: 'replaces: expected an array of adapter names' }).optional(),
   /** Construction args that pin an entry position (an Airtable `base`): a host
    *  describes the module once per value a program constructs it with, and
    *  sends the value as the request's `settings`. */

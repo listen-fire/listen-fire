@@ -215,6 +215,13 @@ export interface AdapterManifest {
    */
   listensLimitedBefore?: string;
   /**
+   * The adapter names this module takes the place of (Google Drive:
+   * `['google_sheets']`). A program that still imports or connects one fails
+   * check with `MOV_ADAPTER_RETIRED`, which names this module and how to add
+   * its credential. Omitted: it replaces nothing.
+   */
+  replaces?: readonly string[];
+  /**
    * Connection settings this module no longer reads. A host refuses a
    * connection that still holds one, with `instead` in the message: a
    * setting is kept with the connection, outside any movement, so no

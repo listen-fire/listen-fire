@@ -866,6 +866,11 @@ pub struct AdapterSpec {
     /// (MOV_LISTEN_NOW_OPEN).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listens_limited_before: Option<String>,
+    /// The adapter names this module takes the place of (its manifest's
+    /// `replaces`: Google Drive's `google_sheets`): a program that still names
+    /// one is told to name this module instead (MOV_ADAPTER_RETIRED).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Vec<String>>,
 }
 
 /// A module's mapping from its 0.12 listen settings to the traversal a

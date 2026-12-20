@@ -39,6 +39,7 @@ type CatalogManifest = Pick<
   | 'resendWindowSeconds'
   | 'listenSettingsBecome'
   | 'listensLimitedBefore'
+  | 'replaces'
 >;
 
 /**
@@ -124,6 +125,7 @@ function adapterSnapshotOf(input: CatalogAdapterInput): AdapterSnapshot {
     ...(manifest.resendWindowSeconds !== undefined ? { resendWindowSeconds: manifest.resendWindowSeconds } : {}),
     ...(manifest.listenSettingsBecome !== undefined ? { listenSettingsBecome: manifest.listenSettingsBecome } : {}),
     ...(manifest.listensLimitedBefore !== undefined ? { listensLimitedBefore: manifest.listensLimitedBefore } : {}),
+    ...(manifest.replaces !== undefined && manifest.replaces.length > 0 ? { replaces: [...manifest.replaces] } : {}),
     schemaShape: manifest.introspectedSchema ? 'introspected' : 'static',
     schemas: input.schemas ?? {},
     ...(input.schemaNotes !== undefined ? { schemaNotes: input.schemaNotes } : {}),

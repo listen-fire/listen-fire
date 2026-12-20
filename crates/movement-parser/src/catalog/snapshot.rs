@@ -80,6 +80,12 @@ impl CatalogSnapshot {
         self.adapters.iter().find(|(_, a)| a.spec.package.as_deref() == Some(package)).map(|(key, _)| key.as_str())
     }
 
+    /// The keys of the adapters whose `replaces` names `name`, compared whole,
+    /// in the catalog's order.
+    pub fn adapters_replacing(&self, name: &str) -> Vec<&str> {
+        self.adapters.iter().filter(|(_, a)| a.spec.replaces.iter().flatten().any(|replaced| replaced == name)).map(|(key, _)| key.as_str()).collect()
+    }
+
     /// `credential(name)`, the legacy single-adapter form normalised.
     pub fn credential(&self, name: &str) -> Option<CredentialSpec> {
         Some(match self.credentials.get(name)? {

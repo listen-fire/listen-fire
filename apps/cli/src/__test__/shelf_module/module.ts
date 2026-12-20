@@ -40,7 +40,8 @@ function recordOf(recordType: string, recordId: string, data: Record<string, unk
 export const shelfModule = defineModule({
   kind: 'adapter',
   name: '@lf/shelf',
-  manifest: { adapterType: OWNER, displayName: 'Shelf', supportedTriggers: [], introspectedSchema: true, methods: ['listEntryPoints', 'describe', 'getRelated', 'getFieldValue', 'createRecord'] },
+  // `bookcase` names no module: a program that still names it is told to name this one.
+  manifest: { adapterType: OWNER, displayName: 'Shelf', supportedTriggers: [], introspectedSchema: true, replaces: ['bookcase'], methods: ['listEntryPoints', 'describe', 'getRelated', 'getFieldValue', 'createRecord'] },
   credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
   create: (ctx) => ({
     adapterType: OWNER,

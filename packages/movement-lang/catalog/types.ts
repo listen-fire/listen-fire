@@ -133,6 +133,10 @@ export interface AdapterSpec {
    *  a listen on this module off (Slack's `0.16.0`): an upgrade from an older
    *  key tells each listen whose filter does not limit it. */
   listensLimitedBefore?: string;
+  /** The adapter names this module takes the place of (its manifest's): a
+   *  program that still names one is told to name this module instead
+   *  (MOV_ADAPTER_RETIRED). */
+  replaces?: string[];
 }
 
 /**

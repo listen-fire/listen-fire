@@ -1120,6 +1120,9 @@ impl WireManifest {
         if raw.get("resendWindowSeconds").is_some() && resend_window_seconds(raw).is_none() {
             return Err("resendWindowSeconds: expected a positive whole number".into());
         }
+        if raw.get("replaces").is_some() && replaces(raw).is_none() {
+            return Err("replaces: expected an array of adapter names".into());
+        }
         Ok(WireManifest {
             adapter_type,
             supported_triggers,
@@ -1154,6 +1157,13 @@ pub fn resend_window_seconds(manifest: &Js) -> Option<u64> {
         Some(Js::Num(n)) => n.as_u64().filter(|s| *s > 0),
         _ => None,
     }
+}
+
+/// The adapter names the module takes the place of (`replaces`): a list of
+/// non-empty names, or none.
+pub fn replaces(manifest: &Js) -> Option<Vec<String>> {
+    let names = manifest.get("replaces")?.as_array()?;
+    names.iter().map(|name| name.as_str().filter(|name| !name.is_empty()).map(str::to_string)).collect()
 }
 
 /// `WirePollDeclaration`, paired with the `poll` method as the manifest

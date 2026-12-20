@@ -251,9 +251,41 @@ impl Checker<'_> {
         connection(&Connection { adapter: &name, own, args: &args, credential: Some(&credential) })
     }
 
+    /// What to do instead of naming `old`, an adapter name no entry has, when
+    /// installed modules say they took its place (`replaces`): built from the
+    /// names and the packages alone, so the checker names no vendor.
+    pub(crate) fn retired_adapter_text(&self, old: &str) -> Option<String> {
+        let replacing = self.catalog.adapters_replacing(old);
+        if replacing.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = replacing.iter().map(|key| format!("`{key}`")).collect();
+        let adds: Vec<String> = replacing
+            .iter()
+            .map(|key| {
+                let module = self.catalog.adapter(key).and_then(|a| a.package.clone()).unwrap_or_else(|| key.to_string());
+                format!("`listen-fire credential add --module {module}`")
+            })
+            .collect();
+        Some(match names.as_slice() {
+            [one] => format!("`{old}` is now part of {one}: change the import and the connect to {one}, and add the credential again with {}", adds[0]),
+            _ => format!(
+                "`{old}` is now part of {}: change the import and the connect to the one you mean, and add its credential again with {}",
+                listed(&names, "and"),
+                listed(&adds, "or")
+            ),
+        })
+    }
+
     /// `connect x` where no adapter is called `x`: the adapters there are,
-    /// each as `connect` names it, the closest first.
+    /// each as `connect` names it, the closest first. A name an installed
+    /// module says it replaced is told which module that is.
     fn report_unknown_adapter(&mut self, construct: &ConstructionCall) {
+        if !construct.own
+            && let Some(text) = self.retired_adapter_text(&construct.callee)
+        {
+            return self.report(codes::ADAPTER_RETIRED, text, construct.span);
+        }
         let units = movement_parser::version::RUN_HOST_UNITS;
         let keys: Vec<String> = self.catalog.adapters.keys().filter(|k| !units.contains(&k.as_str())).cloned().collect();
         let spellings: Vec<(String, String)> = keys.iter().map(|k| (self.adapter_spelling(k).0, self.adapter_written(k))).collect();
@@ -332,11 +364,11 @@ impl Checker<'_> {
         if let Some(served) = self.catalog.credential(&imported).map(|c| c.adapters)
             && !served.iter().any(|a| a == adapter)
         {
-            self.report(
-                codes::CRED_WRONG_ADAPTER,
-                format!("'{name}' is a {} credential — '{adapter}' needs a {adapter} credential", served.join(", ")),
-                slot.span,
-            );
+            let mut message = format!("'{name}' is a {} credential — '{adapter}' needs a {adapter} credential", served.join(", "));
+            for retired in served.iter().filter_map(|old| self.retired_adapter_text(old)) {
+                message.push_str(&format!(". {retired}"));
+            }
+            self.report(codes::CRED_WRONG_ADAPTER, message, slot.span);
             return;
         }
         let filled = self.catalog.credential(&imported).and_then(|c| c.credential);
@@ -462,6 +494,15 @@ pub fn is_value_param_type(checker: &Checker<'_>, type_: &ParamTypeRef, scope: S
 
 /// What a module declares, for a credential that fills none of it
 /// (check.ts `declaredCredentialsPhrase`).
+/// `a`, `b` and `c`; `joiner` is the last word.
+fn listed(items: &[String], joiner: &str) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {joiner} {last}", rest.join(", ")),
+    }
+}
+
 fn declared_credentials_phrase(adapter: &str, declared: &[String]) -> String {
     if declared.is_empty() {
         return format!("'{adapter}' takes no credential of its own");

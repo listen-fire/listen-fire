@@ -49,6 +49,7 @@ interface AdapterSpec {
   resendWindowSeconds?: number;                   // how long the provider may re-send an arrival it already sent (its manifest's); a default lf.yaml overrides per connection
   listenSettingsBecome?: SettingsBecome;          // what a 0.12 settings listen on it becomes as a traversal (its manifest's); `listen-fire upgrade` rewrites by it
   listensLimitedBefore?: string;                  // the release before which a host may have let only registered senders set a listen on it off (its manifest's: Slack's `0.16.0`); an upgrade from an older key tells each listen its filter does not limit (MOV_LISTEN_NOW_OPEN)
+  replaces?: string[];                            // the adapter names this module takes the place of (its manifest's: Google Drive's `google_sheets`); an import or `connect` of one that no entry has fails check with MOV_ADAPTER_RETIRED, naming this module
 }
 
 interface SettingsBecome {
@@ -263,6 +264,7 @@ interface FieldCapability {
 
 ## Changes
 
+- **Still version 3, with 0.18:** an `AdapterSpec` gains `replaces?`, the adapter names the module takes the place of (its manifest's `replaces`). The checker reads it when a program imports or connects an adapter name that no entry has: an entry whose `replaces` holds that name turns the error into `MOV_ADAPTER_RETIRED`, which names that entry and its package. It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Still version 3, with the checker's warning on a filtered walk:** a `CollectionSchema` gains `expectedRecords?`. It is optional and additive, so the version stays 3. A negative or fractional number is refused at load. A Rust reader built before it refuses a snapshot that carries it, so a host's cached catalog stays keyed by the release that built it.
 - **Still version 3, with 0.17.1:** an `InstanceSchema` gains `refusals?`, the refusals a write of each record type may be answered with, by type name (a module's type descriptor `refusals`). It is optional and additive, so the version stays 3, and a project whose modules declare no refusal writes a snapshot byte for byte as before. Both readers carry it. A Rust reader built before it (0.17.0) refuses a snapshot that carries it, as it refuses the other optional members added since.
 - **Version 3, with 0.17:** a `WritableRootSchema` gains `fieldFunctions?`, the functions each writable field offers as its value (a module's field `functions`: Slack's `SLACK_MESSAGE` on a message's text), by name. The checker accepts a plain call of such a name only inside the value written to a field that offers it, compared lower cased as the engine runs it, and refuses it elsewhere (`MOV_FUNCTION_UNKNOWN`, saying which field offers it). It is optional and additive, so the version stays 3. A catalog built without it offers no function: such a call is refused by the check, though the run would call it. A Rust reader built before it refuses a snapshot that carries it.
