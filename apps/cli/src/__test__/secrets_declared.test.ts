@@ -34,6 +34,12 @@ async function tokenServer(): Promise<{ url: string; forms: URLSearchParams[]; a
   return { url: `http://127.0.0.1:${address.port}/token`, forms, authorizations, close: () => server.close() };
 }
 
+/** `source` with `target` replaced once; a target that is not there fails at once, naming it, so a change to the example shows here and not as a later, confusing failure. */
+function replaced(source: string, target: string, replacement: string): string {
+  assert.ok(source.includes(target), `the example external changed; update this test patch: it no longer has ${JSON.stringify(target)}`);
+  return source.replace(target, () => replacement);
+}
+
 /** The example, its external declaring an `oauth2` credential and logging the
  *  `credential` each request carries; `answering` replaces how it answers a
  *  call (the source of an expression over `method`, `result` and `calls`, the
@@ -47,24 +53,19 @@ function project(tokenUrl: string, options: { secrets?: string; answering?: stri
   const server = join(dir, 'externals/acme_crm/server.mjs');
   const source = readFileSync(server, 'utf8');
   const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
-  const parse = '      const { method, params } = JSON.parse(body);\n';
+  const parse = '      const { method, params, hostLimits } = JSON.parse(body);\n';
   const answer = '      send(res, 200, { ok: true, result: await handler(params ?? {}) });\n';
-  assert.ok(source.includes(methods) && source.includes(parse) && source.includes(answer), 'the example external changed; update this test patch');
   const declaration = JSON.stringify([
     { name: 'acme', kind: 'oauth2', fields: [{ name: 'webhook_secret' }], oauth2: { authorizeUrl: 'https://acme.example.test/authorize', tokenUrl } },
   ]);
-  writeFileSync(
-    server,
-    source
-      .replace(methods, `${methods}    credentials: ${declaration},\n`)
-      .replace(parse, `${parse}      (await import('node:fs')).appendFileSync(process.env.CREDENTIAL_LOG, JSON.stringify(JSON.parse(body).credential ?? null) + '\\n');\n`)
-      .replace(
-        answer,
-        options.answering === undefined
-          ? answer
-          : `      globalThis.calls ??= {};\n      const calls = (globalThis.calls[method] = (globalThis.calls[method] ?? 0) + 1);\n      const result = await handler(params ?? {});\n      send(res, 200, ${options.answering});\n`,
-      ),
-  );
+  const answeredWith =
+    options.answering === undefined
+      ? answer
+      : `      globalThis.calls ??= {};\n      const calls = (globalThis.calls[method] = (globalThis.calls[method] ?? 0) + 1);\n      const result = await handler(params ?? {});\n      send(res, 200, ${options.answering});\n`;
+  const withCredentials = replaced(source, methods, `${methods}    credentials: ${declaration},\n`);
+  const withLog = replaced(withCredentials, parse, `${parse}      (await import('node:fs')).appendFileSync(process.env.CREDENTIAL_LOG, JSON.stringify(JSON.parse(body).credential ?? null) + '\\n');\n`);
+  const patched = replaced(withLog, answer, answeredWith);
+  writeFileSync(server, patched);
   writeFileSync(
     join(dir, '.lf/secrets.yaml'),
     options.secrets ??
