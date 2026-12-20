@@ -9,7 +9,8 @@ export const GMAIL_SEARCH_CEILING_DEFAULT = 100;
 /** Every message is its own request, so the ceiling stays well under what one list page may hold. */
 export const GMAIL_SEARCH_CEILING_MOST = 500;
 export const GMAIL_SEARCH_PAGES_DEFAULT = 20;
-export const GMAIL_RESYNC_PAGES_DEFAULT = 50;
+/** A listing longer than one page is read at least twice, so 100 pages holds two passes of 5,000 messages. */
+export const GMAIL_RESYNC_PAGES_DEFAULT = 100;
 export const GMAIL_NARROW_PAGES_DEFAULT = 5;
 export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
 export const GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT = 15 * 60;
@@ -57,7 +58,7 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   },
   {
     name: 'resync_pages',
-    label: `The most pages of 100 messages one resync of Messages may read, after Gmail dropped its change marker (${GMAIL_RESYNC_PAGES_DEFAULT})`,
+    label: `The most pages of 100 messages one search of Messages may read in all after Gmail dropped its change marker; a search longer than one page is read at least twice (${GMAIL_RESYNC_PAGES_DEFAULT})`,
     optional: true,
   },
   {

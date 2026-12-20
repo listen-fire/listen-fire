@@ -418,28 +418,56 @@ export class GmailPollSource {
   }
 
   /**
-   * Every message of a search (a resync's, or the stretch searched again),
-   * page by page. The poll's checkpoint is only written from a poll that
-   * returns, so a search that stops here (the ceiling, a cursor given twice, a
-   * failing page) leaves the checkpoint where it was and the next poll
-   * searches from the same place: nothing is skipped.
+   * Every message of a search (a resync's, or the stretch searched again).
+   *
+   * A listing of more than one page is never trusted once: if Gmail's page
+   * token is an offset, a message removed from an earlier page during the
+   * listing shifts the rest up, and one message falls between two pages. The
+   * removed message was listed by that pass and is missing from the next, so
+   * the listing is read again until a pass holds every id of the pass before
+   * (that earlier pass then had no removal on a page it had read, so it skipped
+   * nothing). What every pass found is returned. A one page answer is one
+   * response and is trusted as it is.
+   *
+   * The poll's checkpoint is only written from a poll that returns, so a
+   * search that stops here (the pages run out, a token given twice, a failing
+   * page) leaves the checkpoint where it was and the next poll searches from
+   * the same place: nothing is skipped.
    */
   private async readSearch(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true }; what: string }): Promise<GmailMessageRef[]> {
     const { resyncPages } = this.settings;
     const { what } = input;
-    const messages: GmailMessageRef[] = [];
-    let pageToken: string | undefined;
-    for (let page = 1; ; page += 1) {
-      const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
-      messages.push(...result.messages);
-      if (result.nextPageToken === undefined) return messages;
-      if (result.nextPageToken === pageToken) {
-        throw new Error(`@lf/gmail: reading ${what} was given the same page token twice, after ${page} pages and ${messages.length} messages, so it cannot tell where the rest is. The poll's checkpoint did not move.`);
+    const unmoved = `The poll's checkpoint did not move, so the next poll starts from the same place.`;
+    const found = new Map<string, GmailMessageRef>();
+    let before: Set<string> | undefined;
+    let pages = 0;
+    for (let passes = 1; ; passes += 1) {
+      const pass: GmailMessageRef[] = [];
+      let passPages = 0;
+      let pageToken: string | undefined;
+      for (;;) {
+        if (pages >= resyncPages) {
+          if (passes === 1) {
+            throw new Error(`@lf/gmail: reading ${what} stopped after ${pages} pages (${pass.length} messages) with more still to read. Raise the setting resync_pages (now ${resyncPages}) to read more. ${unmoved}`);
+          }
+          throw new Error(
+            `@lf/gmail: reading ${what} read ${pages} pages in ${passPages === 0 ? passes - 1 : passes} passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before, since a message removed during a pass can make Gmail's pages skip another. Raise the setting resync_pages (now ${resyncPages}) to read more passes. ${unmoved}`,
+          );
+        }
+        const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
+        pages += 1;
+        passPages += 1;
+        pass.push(...result.messages);
+        if (result.nextPageToken === undefined) break;
+        if (result.nextPageToken === pageToken) {
+          throw new Error(`@lf/gmail: reading ${what} was given the same page token twice, after ${passPages} pages and ${pass.length} messages, so it cannot tell where the rest is. The poll's checkpoint did not move.`);
+        }
+        pageToken = result.nextPageToken;
       }
-      if (page >= resyncPages) {
-        throw new Error(`@lf/gmail: reading ${what} stopped after ${page} pages (${messages.length} messages) with more still to read. Raise the setting resync_pages (now ${resyncPages}) to read more. The poll's checkpoint did not move, so the next poll starts from the same place.`);
-      }
-      pageToken = result.nextPageToken;
+      for (const ref of pass) if (!found.has(ref.id)) found.set(ref.id, ref);
+      const ids = new Set(pass.map((ref) => ref.id));
+      if (passPages === 1 || (before !== undefined && [...before].every((id) => ids.has(id)))) return [...found.values()];
+      before = ids;
     }
   }
 

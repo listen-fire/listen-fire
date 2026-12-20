@@ -395,13 +395,14 @@ describe('an expired change marker', () => {
 
   it('reads every page of the resync, delivers each message once, and moves the mark', async () => {
     const pages = resyncPages([100, 100, 40]);
-    const { source, calls } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 5 });
+    const { source, calls } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 7 });
     const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
 
     const delivered = ids(answer);
     expect(delivered).toHaveLength(240);
     expect(new Set(delivered).size).toBe(240);
-    expect(calls.list.map((call) => call.pageToken)).toEqual([undefined, 'search:1', 'search:2']);
+    // Read twice: the second pass holds every id of the first.
+    expect(calls.list.map((call) => call.pageToken)).toEqual([undefined, 'search:1', 'search:2', undefined, 'search:1', 'search:2']);
     expect(calls.get).toHaveLength(240);
     expect(answer.cursor).toMatchObject({ historyId: '9000' });
   });
@@ -425,6 +426,50 @@ describe('an expired change marker', () => {
     const pages = resyncPages([10, 10, 10]);
     const { source } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, repeatToken: true, mostLists: 6 });
     await expect(source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(/was given the same page token twice, after 2 pages and 20 messages/);
+  });
+
+  describe('a message removed while the resync pages, where page tokens are offsets (G3)', () => {
+    /** A search whose page token is an offset into the list as it stands when asked. `remove` runs after each answer. */
+    const offsetSearch = (list: string[], remove: (asked: number, list: string[]) => void) => (input: { pageToken?: string }, asked: number) => {
+      const from = input.pageToken === undefined ? 0 : Number(input.pageToken.split(':')[1]);
+      const page = list.slice(from, from + 100).map((id) => ({ id }));
+      const next = from + 100 < list.length ? `off:${from + 100}` : undefined;
+      remove(asked, list);
+      return { messages: page, ...(next !== undefined ? { nextPageToken: next } : {}) };
+    };
+    const mailbox = () => Array.from({ length: 150 }, (_, n) => `m${n}`);
+
+    it('reads the listing again until a pass holds every id of the one before, and delivers what the first pass skipped', async () => {
+      const list = mailbox();
+      // After page one is answered, m5 (on page one) is deleted: page two starts one later and m100 falls between the pages.
+      const { source, calls } = pollWith({
+        messages: list.filter((id) => id !== 'm5').map((id) => wireMessage(id)),
+        historyExpired: true,
+        answer: offsetSearch(list, (asked, l) => (asked === 0 ? l.splice(5, 1) : undefined)),
+        mostLists: 8,
+      });
+      const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+      const delivered = ids(answer);
+      expect(delivered).toContain('m100');
+      expect(new Set(delivered).size).toBe(149);
+      // Pass one (2 pages) lost m5 by pass two (2 pages); pass three agrees with pass two.
+      expect(calls.list).toHaveLength(6);
+      expect(answer.cursor).toMatchObject({ historyId: '9000' });
+    });
+
+    it('fails by name, with no checkpoint, when the passes never agree within resync_pages pages', async () => {
+      const list = mailbox();
+      const { client } = fakeClient({
+        messages: list.map((id) => wireMessage(id)),
+        historyExpired: true,
+        answer: offsetSearch(list, (asked, l) => (asked % 2 === 0 ? l.splice(0, 1) : undefined)),
+        mostLists: 20,
+      });
+      const six = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_pages: '6' }));
+      await expect(six.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(
+        /reading the messages since .* after Gmail dropped its change marker read 6 pages in 3 passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before.*Raise the setting resync_pages \(now 6\) to read more passes\. The poll's checkpoint did not move/,
+      );
+    });
   });
 
   describe('a message the search had not indexed when the resync read the marker (G1)', () => {
