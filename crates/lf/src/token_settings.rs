@@ -94,6 +94,16 @@ fn settings_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Settings, String
             lease_ms / 1000
         ));
     }
+    // A token is refreshed from the refresh window before its end; inside the gap no attempt is made, so a gap
+    // that outlasts the shortest token's fresh part leaves an ended token to be sent.
+    let window_seconds = crate::secrets_family::REFRESH_WINDOW_MS / 1000;
+    let gap_under = settings.shortest_seconds.saturating_sub(u64::try_from(window_seconds).unwrap_or(0)).saturating_mul(1000);
+    if settings.attempt_gap_ms >= gap_under {
+        return Err(format!(
+            "{ATTEMPT_GAP_ENV}=\"{}\" is {gap_under} or more: a token of the shortest lifetime listen-fire keeps ({SHORTEST_SECONDS_ENV}, {} seconds) is refreshed from {window_seconds} seconds before it ends, so it could end inside the gap and still be sent. Set it under {gap_under}, or leave it unset for the default.",
+            settings.attempt_gap_ms, settings.shortest_seconds
+        ));
+    }
     if settings.shortest_seconds > settings.most_seconds {
         return Err(format!(
             "{SHORTEST_SECONDS_ENV}=\"{}\" is more than {MOST_SECONDS_ENV}=\"{}\", so no token could be kept: set the shortest at or under the most.",
@@ -144,6 +154,17 @@ mod tests {
             assert_eq!(
                 reading(CALL_TIMEOUT_ENV, Some(over)).unwrap_err(),
                 format!("LF_TOKEN_CALL_TIMEOUT_MS=\"{over}\" is 25000 or more. A token call must end well inside the credential lock's 30 second lease, or a second listen-fire makes a token at the same time: set it under 25000, or leave it unset for the default.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_gap_between_attempts_a_token_could_end_inside_stops_the_host() {
+        assert_eq!(reading(ATTEMPT_GAP_ENV, Some("89999")).map(|s| s.attempt_gap_ms), Ok(89_999));
+        for over in ["90000", "120000"] {
+            assert_eq!(
+                reading(ATTEMPT_GAP_ENV, Some(over)).unwrap_err(),
+                format!("LF_TOKEN_ATTEMPT_GAP_MS=\"{over}\" is 90000 or more: a token of the shortest lifetime listen-fire keeps (LF_TOKEN_SHORTEST_SECONDS, 120 seconds) is refreshed from 30 seconds before it ends, so it could end inside the gap and still be sent. Set it under 90000, or leave it unset for the default.")
             );
         }
     }
