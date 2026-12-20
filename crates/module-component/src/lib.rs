@@ -261,8 +261,18 @@ impl Origin {
             None | Some("") => default,
             Some(written) => written.parse::<u16>().ok().filter(|port| *port != 0)?,
         };
-        Some(Origin { host: uri.host()?.to_ascii_lowercase(), port, scheme })
+        Some(Origin { host: normal_host(uri.host()?)?, port, scheme })
     }
+}
+
+/// A host in the one form it is compared in: lower case, and an IPv6 literal written as `std::net::Ipv6Addr`
+/// writes it, so `[0:0:0:0:0:0:0:1]` and `[::1]` are one host. A literal that does not parse (a zone id
+/// included) is None: it lends nothing and reaches nothing. An IPv4 address inside an IPv6 literal stays an
+/// IPv6 host.
+fn normal_host(host: &str) -> Option<String> {
+    let Some(inner) = host.strip_prefix('[') else { return Some(host.to_ascii_lowercase()) };
+    let address: std::net::Ipv6Addr = inner.strip_suffix(']')?.parse().ok()?;
+    Some(format!("[{address}]"))
 }
 
 /// The text an authority writes after its host's colon, if it writes one.
@@ -290,7 +300,7 @@ impl Reaches {
         let Some(origin) = Origin::of_uri(uri) else { return false };
         let https_default = origin.scheme == "https" && origin.port == 443;
         let lent_origin = self.origins.contains(&origin) || call == Some(&origin);
-        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| allowed.eq_ignore_ascii_case(&origin.host))))
+        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| normal_host(allowed).as_deref() == Some(origin.host.as_str()))))
     }
 }
 
@@ -2298,6 +2308,41 @@ mod tests {
         assert_eq!(seen, rows);
         assert_eq!(Origin::of("ftp://127.0.0.1:21/"), None);
         assert_eq!(Origin::of("/v1"), None);
+    }
+
+    /// An IPv6 literal is one host however it is written, on both sides of every comparison.
+    #[test]
+    fn an_ipv6_literal_is_one_host_however_it_is_written() {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (Origin::of(a).unwrap_or_else(|| panic!("{a} is not an origin")), Origin::of(b).unwrap_or_else(|| panic!("{b} is not an origin")));
+            assert_eq!(a, b);
+            assert_eq!(a.to_string(), b.to_string());
+        };
+        same("https://[0:0:0:0:0:0:0:1]:8443", "https://[::1]:8443");
+        same("https://[2001:0db8::1]", "https://[2001:db8::1]");
+        same("https://[2001:DB8::1]/x", "https://[2001:db8:0:0:0:0:0:1]/y");
+        assert_eq!(Origin::of("https://[0:0:0:0:0:0:0:1]:8443").unwrap().to_string(), "https://[::1]:8443");
+        assert_ne!(Origin::of("https://[::1]:8443"), Origin::of("https://[::2]:8443"));
+        // An IPv4 address inside an IPv6 literal is still an IPv6 host.
+        assert_ne!(Origin::of("http://[::ffff:127.0.0.1]:9"), Origin::of("http://127.0.0.1:9"));
+        assert!(Origin::of("http://[::ffff:127.0.0.1]:9").is_some());
+        // A literal that does not parse, a zone id included, lends nothing.
+        assert_eq!(Origin::of("http://[fe80::1%25en0]:9/"), None);
+        assert_eq!(Origin::of("http://[not:an:address]:9/"), None);
+
+        let lent = |url: &str| Reaches { declared: Vec::new(), origins: Origin::of(url).into_iter().collect(), address_field: None, any_host: false };
+        // What a credential lends, typed long, reaches the request the URL libraries write short, and the other way round.
+        assert!(lent("http://[0:0:0:0:0:0:0:1]:9001/mcp").allow(&"http://[::1]:9001/x".parse().unwrap(), None));
+        assert!(lent("http://[::1]:9001/mcp").allow(&"http://[0:0:0:0:0:0:0:1]:9001/x".parse().unwrap(), None));
+        assert!(!lent("http://[::1]:9001/mcp").allow(&"http://[::2]:9001/x".parse().unwrap(), None));
+        assert!(!lent("http://[::ffff:127.0.0.1]:9001/mcp").allow(&"http://127.0.0.1:9001/x".parse().unwrap(), None));
+        let call = Origin::of("http://[0:0:0:0:0:0:0:1]:9001/mcp");
+        assert!(Reaches::default().allow(&"http://[::1]:9001/x".parse().unwrap(), call.as_ref()));
+        // The declared hosts of a package are read the same way.
+        let declared = Reaches { declared: vec!["[0:0:0:0:0:0:0:1]".to_owned()], origins: Vec::new(), address_field: None, any_host: false };
+        assert!(declared.allow(&"https://[::1]/x".parse().unwrap(), None));
+        let unparsed = Reaches { declared: vec!["[fe80::1%25en0]".to_owned()], origins: Vec::new(), address_field: None, any_host: false };
+        assert!(!unparsed.allow(&"https://[fe80::1]/x".parse().unwrap(), None));
     }
 
     /// An address a person types is read by the parser that reads each request, so what is printed as lent
