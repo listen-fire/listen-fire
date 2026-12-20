@@ -13,7 +13,7 @@ import type {
 } from 'movement-engine/public/adapter';
 
 import { AffinityMergedEntityError } from './api_client';
-import { writeParentLinks } from 'movement-engine/public/adapter';
+import { writeParentLinks } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE } from './types';
 import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';

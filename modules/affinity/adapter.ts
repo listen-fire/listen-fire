@@ -74,7 +74,7 @@ import {
   type ChangeArrival,
   type ChangedRecord,
 } from './changes';
-import { singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'engine-contracts/adapter';
 import {
   META_RECORD_TYPE,
   isStablePosition,

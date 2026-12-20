@@ -11,7 +11,7 @@
 import type { AffinityOperations } from './operations';
 import type { UpdateInput, UpdateResult, WriteInput, WriteResult } from 'movement-engine/public/adapter';
 
-import { containerAssociation, singleParentLink } from 'movement-engine/public/adapter';
+import { containerAssociation, singleParentLink } from 'engine-contracts/adapter';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE, type DecodedTypeId } from './types';
 import { checkCustomFieldValues, createNoopTracer, writeCustomFieldValues } from './shared';
 import { AFFINITY_LIST_NAME_FIELD } from './schema_catalog';

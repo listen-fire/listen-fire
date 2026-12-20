@@ -15,7 +15,7 @@ import { WRITE_MAY_HAVE_APPLIED_CODE, writeFailureUnder } from 'engine-contracts
 import { isHostStop, valueType } from './api_client';
 import { AffinityAmbiguousMatch } from './common';
 import { logger } from 'movement-engine/public/log';
-import { writeParentLinks } from 'movement-engine/public/adapter';
+import { writeParentLinks } from 'engine-contracts/adapter';
 import {
   decodedFixedType,
   isReferenceValueType,

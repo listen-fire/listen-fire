@@ -14,7 +14,7 @@ import type { FileRef, WriteInput, WriteResult } from 'movement-engine/public/ad
 import type { ModuleFileStreams } from 'module-kit/define';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE } from './types';
 import { createNoopTracer } from './shared';

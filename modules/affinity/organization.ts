@@ -15,7 +15,7 @@ import type {
 
 import { attachPersonToOrganisation } from './employer_association';
 import { AffinityMergedEntityError } from './api_client';
-import { writeParentLinks } from 'movement-engine/public/adapter';
+import { writeParentLinks } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import {
   applyCustomReferenceParentLinks,
