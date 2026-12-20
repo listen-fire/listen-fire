@@ -6,7 +6,7 @@
 
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
-import { DRIVE_FOLDER_PAGES_DEFAULT } from '../settings';
+import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
 import { GoogleApiError, googleFetch, multipartRelated, queryString } from '../google_fetch';
 
 /** One Drive item as the read surface projects it. */
@@ -24,7 +24,6 @@ export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_DOC_MIME = 'application/vnd.google-apps.document';
 const DRIVE_ROOT = 'https://www.googleapis.com';
 const ITEM_FIELDS = 'id,name,mimeType,webViewLink,size';
-const CHILDREN_PAGE_SIZE = 200;
 
 export interface GoogleDriveClientOptions {
   /** The current access token, asked for per call. */
@@ -36,6 +35,8 @@ export interface GoogleDriveClientOptions {
   retry?: RetryFetchOptions;
   /** The most pages of one folder's children a read takes (`settings.ts`). */
   folderPages?: number;
+  /** The children one page of a folder asks for (`folder_page_size`). */
+  folderPageSize?: number;
 }
 
 /** A text inside a quoted term of a Drive query (`name = '…'`): Drive reads
@@ -221,7 +222,7 @@ export class GoogleDriveClient {
       ...(options.kind === 'file' ? [`mimeType != '${DRIVE_FOLDER_MIME}'`] : []),
     ].join(' and ');
     const maxPages = options.limit === undefined ? (this.options.folderPages ?? DRIVE_FOLDER_PAGES_DEFAULT) : 1;
-    const pageSize = options.limit ?? CHILDREN_PAGE_SIZE;
+    const pageSize = options.limit ?? this.options.folderPageSize ?? DRIVE_FOLDER_PAGE_SIZE_DEFAULT;
     const items: DriveItem[] = [];
     const seenTokens = new Set<string>();
     let pageToken: string | undefined;

@@ -36,8 +36,8 @@ function clientFrom<C>(ctx: ModuleContext, make: (input: { token: string; baseUr
 
 /** The client the context's credential reaches Google Drive with. */
 export function googleDriveClientFrom(ctx: ModuleContext): GoogleDriveClientSource {
-  const { folderPages } = driveSettingsFrom(ctx.config.constructionArgs);
-  return clientFrom(ctx, ({ token, baseUrl }) => new GoogleDriveClient({ accessToken: async () => token, fetch: ctx.fetch, folderPages, ...(baseUrl !== undefined ? { baseUrl } : {}) }));
+  const { folderPages, folderPageSize } = driveSettingsFrom(ctx.config.constructionArgs);
+  return clientFrom(ctx, ({ token, baseUrl }) => new GoogleDriveClient({ accessToken: async () => token, fetch: ctx.fetch, folderPages, folderPageSize, ...(baseUrl !== undefined ? { baseUrl } : {}) }));
 }
 
 /** The client the context's credential reaches Google Sheets with. */

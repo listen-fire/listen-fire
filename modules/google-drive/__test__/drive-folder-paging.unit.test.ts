@@ -76,3 +76,30 @@ describe('the setting folder_pages', () => {
     expect(() => driveSettingsFrom({ folder_pages: raw })).toThrow(/Google Drive setting folder_pages: a whole number of at least 1 \(default 50\)/);
   });
 });
+
+describe('the setting folder_page_size', () => {
+  const asked = async (size?: number) => {
+    const { sent, fetch } = scripted([page(['a'])]);
+    const sized = new GoogleDriveClient({ accessToken: async () => 't', fetch, baseUrl: 'https://drive.test', ...(size !== undefined ? { folderPageSize: size } : {}) });
+    await sized.listChildren({ parentId: 'f' });
+    return sent[0].url.searchParams.get('pageSize');
+  };
+
+  it('is 200 by default, and the request asks for 200', async () => {
+    expect(driveSettingsFrom({}).folderPageSize).toBe(200);
+    expect(await asked()).toBe('200');
+  });
+  it('is read from the install, and the request asks for it', async () => {
+    expect(driveSettingsFrom({ folder_page_size: '1000' }).folderPageSize).toBe(1000);
+    expect(await asked(1000)).toBe('1000');
+  });
+  it('is the size the failure past folder_pages names', async () => {
+    const { fetch } = scripted([page(['a'], 'T1'), page(['b'], 'T2')]);
+    const sized = new GoogleDriveClient({ accessToken: async () => 't', fetch, baseUrl: 'https://drive.test', folderPages: 1, folderPageSize: 50 });
+    await expect(sized.listChildren({ parentId: 'f' })).rejects.toThrow('has more than 1 pages of children (50 each)');
+  });
+  it.each(['0', '1001', '1.5', 'lots', ''])('%j fails naming the setting, never replaced by the default', (raw) => {
+    expect(() => driveSettingsFrom({ folder_page_size: raw })).toThrow(/Google Drive setting folder_page_size: a whole number from 1 to 1000 \(default 200\)/);
+  });
+});
+

@@ -17,7 +17,7 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 
 ## Reading folders
 
-- A folder's children are read page by page, 200 to a page, up to the `folder_pages` setting (50, so 10,000 children). A folder with more fails the read by name, and a page token Google gives twice does too. A short list is never answered.
+- A folder's children are read page by page, 200 to a page (`folder_page_size`, 1 to 1000), up to the `folder_pages` setting (50, so 10,000 children). A folder with more fails the read by name, and a page token Google gives twice does too. A short list is never answered.
 
 ## Files at a url
 
