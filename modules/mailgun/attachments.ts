@@ -6,8 +6,8 @@
 // Mailgun serves storage from a host per region (`storage-<region>.api.mailgun.net`)
 // and a package cannot name a pattern, so the package declares
 // `lf.reachesAnyHost`. The key is therefore kept in this file's own rule, not
-// the host's: it goes only to an https URL on a `mailgun.net` host, under the
-// credential's sending domain, with no user info in it, or to the origin of
+// the host's: it goes only to an https URL on a `mailgun.net` host whose path is that
+// of a stored attachment of the credential's sending domain, with no user info in it, or to the origin of
 // the base address a user lent (a fake on loopback). Another account's URL on
 // the same host is refused, not fetched; a handle that is not a Mailgun
 // storage URL was not issued by Mailgun, and is refused by name. A redirect is
@@ -58,18 +58,31 @@ function named(url: URL): string {
 }
 
 /**
- * Whether `url` is under the sending domain: `/v3/domains/<sendingDomain>/…`,
- * the shape Mailgun's storage URLs have. No domain means no URL qualifies, so
- * the key is never sent.
+ * Whether `url`'s path has the shape of a stored message's attachment of the
+ * sending domain, `/v3/domains/<sendingDomain>/messages/<key>/attachments/<n>`,
+ * compared segment by segment. The post's attachment links are not signed, so
+ * the key goes to nothing else under the domain (its credentials list, for
+ * one). No domain means no URL qualifies, so the key is never sent.
  */
-function isStorageUrlOf(url: URL, sendingDomain: string | undefined): boolean {
+function isStoredAttachmentOf(url: URL, sendingDomain: string | undefined): boolean {
   const domain = sendingDomain?.trim().toLowerCase();
   if (domain === undefined || domain === '') return false;
+  // WHATWG URL leaves `%2f` / `%5c` alone, so `..%2fother` would pass a
+  // segment test yet may be read as a path step upstream.
+  if (/%(2f|5c)/i.test(url.pathname)) return false;
+  const [root, v3, domains, named, messages, key, attachments, index, ...rest] = url.pathname.split('/');
   return (
-    // WHATWG URL leaves `%2f` / `%5c` alone, so `..%2fother` would pass the
-    // prefix check yet may be read as a path step upstream.
-    !/%(2f|5c)/i.test(url.pathname) &&
-    url.pathname.toLowerCase().startsWith(`/v3/domains/${encodeURIComponent(domain)}/`)
+    root === '' &&
+    v3 === 'v3' &&
+    domains === 'domains' &&
+    named?.toLowerCase() === encodeURIComponent(domain) &&
+    messages === 'messages' &&
+    key !== undefined &&
+    key !== '' &&
+    attachments === 'attachments' &&
+    index !== undefined &&
+    /^[0-9]+$/.test(index) &&
+    rest.length === 0
   );
 }
 
@@ -86,8 +99,8 @@ export async function fetchMailgunAttachment(handle: string, access: MailgunAcce
       `mailgun: the attachment at ${named(url)} has a link that is not https (or has user info in it), so nothing was requested. This module fetches an attachment only over https.`,
     );
   }
-  if (!isStorageUrlOf(url, access.sendingDomain)) {
-    throw new Error(`mailgun: refusing to fetch the attachment at ${named(url)}: it is outside the credential’s sending domain (sendingDomain)`);
+  if (!isStoredAttachmentOf(url, access.sendingDomain)) {
+    throw new Error(`mailgun: refusing to fetch the attachment at ${named(url)}: its path is not that of a stored attachment of the credential’s sending domain (sendingDomain), /v3/domains/<sendingDomain>/messages/<key>/attachments/<n>`);
   }
   if (access.apiKey === undefined) {
     throw new Error('mailgun: the credential holds no Mailgun API key (apiKey) to fetch an attachment with');

@@ -128,3 +128,29 @@ describe('an attachment download', () => {
     expect(moved.calls.filter((c) => c.url.includes('elsewhere'))).toEqual([]);
   });
 });
+
+describe('the key goes to a stored attachment of the sending domain, and to no other path', () => {
+  const under = (path: string) => `https://storage.mailgun.net${path}`;
+
+  it.each([
+    ['the credentials list of the domain', '/v3/domains/example.com/credentials'],
+    ['a domain path with no stored message', '/v3/domains/example.com/'],
+    ['another domain with the right shape', '/v3/domains/other.com/messages/m/attachments/0'],
+    ['a message with no attachment index', '/v3/domains/example.com/messages/m/attachments'],
+    ['an attachment index that is not a number', '/v3/domains/example.com/messages/m/attachments/x'],
+    ['a longer path after the index', '/v3/domains/example.com/messages/m/attachments/0/more'],
+    ['an empty message key', '/v3/domains/example.com/messages//attachments/0'],
+    ['a different word where messages stands', '/v3/domains/example.com/events/m/attachments/0'],
+  ])('refuses %s by name, and makes no request', async (_what, path) => {
+    const { adapter, calls } = over(() => new Response('x'));
+    await expect(adapter.resolveFileRef?.({ ref: attachment(under(path)) })).rejects.toThrow(/refusing to fetch the attachment at storage\.mailgun\.net.*stored attachment of the credential’s sending domain/);
+    expect(calls).toEqual([]);
+  });
+
+  it('fetches the right shape of the right domain', async () => {
+    const { adapter, calls } = over(() => new Response('x'));
+    await downloaded(adapter, attachment(under('/v3/domains/EXAMPLE.com/messages/m.k-1/attachments/12')));
+    expect(calls).toHaveLength(1);
+  });
+});
+

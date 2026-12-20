@@ -3,6 +3,8 @@
 // sending domain. Every key comes from the connection's credential; nothing
 // is read from the environment.
 
+import { createHmac } from 'node:crypto';
+
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { FileRef } from 'movement-engine/public/adapter';
 
@@ -119,3 +121,31 @@ describe('@lf/mailgun', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('a replay of one signed delivery with another body', () => {
+  it('cannot make the module send the key to a path that is not a stored attachment', async () => {
+    const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
+    const secret = 'signing-key';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac('sha256', secret).update(`${timestamp}tok-1`).digest('hex');
+    const link = 'https://storage.mailgun.net/v3/domains/example.com/credentials';
+    const body = new URLSearchParams({
+      sender: 'ada@example.com',
+      recipient: 'in+k@lf.test',
+      subject: 'Not what Mailgun sent',
+      'Message-Id': '<m-9@example.com>',
+      attachments: JSON.stringify([{ url: link, name: 'x.txt', 'content-type': 'text/plain', size: 1 }]),
+      timestamp,
+      token: 'tok-1',
+      signature,
+    }).toString();
+    const answer = await adapter.checkInbound!({
+      request: { method: 'POST', path: '/mail', query: '', headers: {}, body: Buffer.from(body).toString('base64') },
+      secret,
+    });
+    expect(answer.outcome).toBe('accepted');
+    await expect(adapter.resolveFileRef?.(owned(link))).rejects.toThrow(/refusing to fetch the attachment at storage\.mailgun\.net\/v3\/domains\/example\.com\/credentials/);
+    expect(calls).toEqual([]);
+  });
+});
+
