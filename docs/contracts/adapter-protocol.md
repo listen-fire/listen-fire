@@ -1481,6 +1481,57 @@ two fields of one credential:
 - A module's update to a `jwtBearer` credential's key, to a field a claim or
   the token address names, or to a token or kept field is refused, however
   the module is reached: `CREDENTIAL_UPDATE_REFUSED`.
+- How listen-fire makes a `jwtBearer` credential's token. Before the first
+  call that has no token, and again before a call whose token ends within 30
+  seconds or that the module answers `unauthorized`, it:
+  - reads the key: PKCS #8 (`BEGIN PRIVATE KEY`) or PKCS #1 (`BEGIN RSA
+    PRIVATE KEY`), 2048 to 4096 bits, its line breaks real or written `\n`;
+    anything else fails as `SIGNING_KEY_INVALID`, saying no part of it;
+  - builds the token address from its parts and parses it once. A field's
+    value there may hold only letters, digits, `-`, `_` and `.`, and may not
+    be empty, `.` or `..`; an address that leaves the first part's origin
+    fails as `TOKEN_ADDRESS_REFUSED`. `aud` and where the statement goes
+    both come from that one address;
+  - signs the statement (RS256), its `iat` set back
+    `LF_TOKEN_BACKDATE_SECONDS` and its `exp` `statementSeconds` from now. A
+    claim's field that holds a private key fails as `PRIVATE_KEY_IN_FIELD`;
+  - posts it once, with `user-agent: listen-fire/<release>`, following no
+    redirect, the whole call cut at `LF_TOKEN_CALL_TIMEOUT_MS`. The OAuth
+    refresh and code exchange are held to the same time. An error body is
+    said with its control characters taken out, every value of the entry and
+    the statement redacted, and cut at 200 characters;
+  - keeps the token if it is visible ASCII, at most `LF_TOKEN_MOST_BYTES`;
+    its lifetime capped at `LF_TOKEN_MOST_SECONDS`, and refused under
+    `LF_TOKEN_SHORTEST_SECONDS` (as a failed refresh, `SecretRefreshFailed`);
+    and each kept field if it is visible ASCII, at most
+    `LF_TOKEN_KEPT_FIELD_BYTES`. A failure names lengths, never the value.
+  - writes the time of the attempt on the entry (`lf_token_attempted_at`),
+    and its failure, redacted (`lf_token_last_failure`). Within
+    `LF_TOKEN_ATTEMPT_GAP_MS` of the last attempt, no process makes another:
+    the call fails with the last failure, or uses the token it holds.
+  - counts the exchange as one of the run's requests. One made outside a run
+    counts toward nothing.
+- The module is sent `access_token`, `expires_at` and the kept fields beside
+  the declared fields but the key. `access_token`, `expires_at` or a kept
+  field set as `LF_SECRET__<ENTRY>__<FIELD>` is refused by name.
+- A call that would carry a value shaped like a private key (a PEM private
+  key, or a Google key file) in any setting or credential field fails
+  before it is sent, for every kind of credential:
+  `PRIVATE_KEY_IN_FIELD: the field {field} holds a private key; {module} is
+  sent every field but {key}`.
+- The numbers an operator may set, each read once at start; a value that is
+  not a positive whole number stops listen-fire by name:
+
+  | Variable | Default | What it bounds |
+  |---|---|---|
+  | `LF_TOKEN_CALL_TIMEOUT_MS` | 10000 | one token call, whole; under 25000, the credential lock's 30 second lease less five |
+  | `LF_TOKEN_MOST_SECONDS` | 3600 | how long a token is kept, whatever the answer says |
+  | `LF_TOKEN_SHORTEST_SECONDS` | 120 | the shortest lifetime accepted; at most `LF_TOKEN_MOST_SECONDS` |
+  | `LF_TOKEN_ATTEMPT_GAP_MS` | 10000 | the shortest time between two attempts for one entry |
+  | `LF_TOKEN_BACKDATE_SECONDS` | 60 | how far back `iat` is set |
+  | `LF_TOKEN_MOST_BYTES` | 16384 | the token's length |
+  | `LF_TOKEN_MOST_KEPT_FIELDS` | 4 | how many answer fields are kept |
+  | `LF_TOKEN_KEPT_FIELD_BYTES` | 2048 | each kept field's length |
 
 Your server's secret belongs to the install; a declared credential belongs to
 the CONNECTION. One install serves many users: a movement connects once per
