@@ -782,15 +782,30 @@ export class GmailApiClient {
 
   /** One attachment's bytes, base64url. Fetched on demand: Gmail serves them
    *  separately from the message, so a movement that never reads a file never
-   *  pays for one. */
-  async getAttachment(input: { messageId: string; attachmentId: string }): Promise<Uint8Array> {
+   *  pays for one. Gmail answers them as text inside JSON, so they pass through
+   *  memory whole: past `maxBytes` the text is not decoded and the call fails. */
+  async getAttachment(input: { messageId: string; attachmentId: string; maxBytes: number }): Promise<Uint8Array> {
     const part = await this.call({
       operation: 'users.messages.attachments.get',
       scope: 'read',
       schema: attachmentSchema,
       path: mePath('messages', input.messageId, 'attachments', input.attachmentId),
     });
-    return decodeBase64(part.data ?? '');
+    const data = part.data ?? '';
+    const bytes = decodedLength(data);
+    if (bytes > input.maxBytes) throw new GmailAttachmentTooLargeError(bytes, input.maxBytes);
+    return decodeBase64(data);
+  }
+}
+
+/** An attachment is longer than the caller allows; nothing was decoded. */
+export class GmailAttachmentTooLargeError extends Error {
+  constructor(
+    readonly bytes: number,
+    readonly limit: number,
+  ) {
+    super(`the attachment is ${bytes} bytes, past the limit of ${limit}`);
+    this.name = 'GmailAttachmentTooLargeError';
   }
 }
 

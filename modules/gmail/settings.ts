@@ -1,5 +1,5 @@
 // The numbers an install may change about how far Gmail is read: one walk of
-// `Messages`, and a poll's resync. Each is read from the install's settings once per call; a value that
+// `Messages`, a poll's resync, and the bytes of an attachment. Each is read from the install's settings once per call; a value that
 // cannot be read fails the call naming the setting, and is never replaced by
 // the default.
 
@@ -18,6 +18,10 @@ export const GMAIL_POLL_BATCH_DEFAULT = 100;
 export const GMAIL_RESYNC_HOURS_DEFAULT = 24;
 /** A month: past that a resync is a mailbox walk. */
 export const GMAIL_RESYNC_HOURS_MOST = 31 * 24;
+/** Gmail's own message limit (25 MB, support.google.com/mail/answer/6584): an attachment cannot be longer. */
+export const GMAIL_ATTACHMENT_BYTES_DEFAULT = 25 * 1024 * 1024;
+/** The host's own limit for one stored file. */
+export const GMAIL_ATTACHMENT_BYTES_MOST = 100 * 1024 * 1024;
 export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
 export const GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT = 15 * 60;
 /** Both bound how late Gmail's search may index a message: under five of the
@@ -42,6 +46,8 @@ export interface GmailSettings {
   pollBatch: number;
   /** How many hours back a resync reaches when the cursor has no last seen time. */
   resyncHours: number;
+  /** The most bytes of one attachment read out of a message into the file store. */
+  maxAttachmentBytes: number;
   /** How far before the last seen time a resync's search starts, and how long after the resync the recent stretch is searched again. */
   resyncOverlapSeconds: number;
 }
@@ -55,6 +61,7 @@ export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
   resyncHours: GMAIL_RESYNC_HOURS_DEFAULT,
   pendingGraceSeconds: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
   resyncOverlapSeconds: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
+  maxAttachmentBytes: GMAIL_ATTACHMENT_BYTES_DEFAULT,
 };
 
 export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
@@ -96,6 +103,11 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   {
     name: 'resync_overlap_seconds',
     label: `After Gmail dropped its change marker: how far before the last look the search starts, and how long after it the last stretch is searched again, in seconds, ${GMAIL_INDEX_WAIT_LEAST_SECONDS} to ${GMAIL_INDEX_WAIT_MOST_SECONDS} (${GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT})`,
+    optional: true,
+  },
+  {
+    name: 'max_attachment_bytes',
+    label: `The most bytes of one attachment read out of a message, 1 to ${GMAIL_ATTACHMENT_BYTES_MOST} (${GMAIL_ATTACHMENT_BYTES_DEFAULT}); the module holds the attachment whole in memory`,
     optional: true,
   },
 ];
@@ -141,6 +153,11 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
       name: 'resync_overlap_seconds',
       range: { least: GMAIL_INDEX_WAIT_LEAST_SECONDS, most: GMAIL_INDEX_WAIT_MOST_SECONDS },
       fallback: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
+    }),
+    maxAttachmentBytes: wholeNumber(settings['max_attachment_bytes'], {
+      name: 'max_attachment_bytes',
+      range: { least: 1, most: GMAIL_ATTACHMENT_BYTES_MOST },
+      fallback: GMAIL_ATTACHMENT_BYTES_DEFAULT,
     }),
   };
 }

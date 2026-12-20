@@ -5,9 +5,10 @@
 // URL. Every request goes through `ctx.fetch`, sent again where the kit's
 // standard says it may be.
 // Arriving mail and labels are its two polled edges (`Messages`,
-// `Labelings`); there is no push route. Attachments are refused by name
-// until the component can move files (`attachments.ts`).
+// `Labelings`); there is no push route. An attachment's bytes are read into
+// the host's file store (`attachments.ts`).
 
+import type { FileRef } from 'movement-engine/public/adapter';
 import { defineFilesModule, type PollEdgeInput } from 'module-kit/define';
 
 import { GmailAdapter } from './adapter';
@@ -36,6 +37,8 @@ export function defineGmailModule() {
       const adapter = new GmailAdapter({ client, readFile: refuseAttachedFile, log: ctx.log, settings });
       const source = new GmailPollSource(client, { settings, log: ctx.log, kv: ctx.kv });
       return Object.assign(adapter, {
+        // The attachment's bytes are answered as a source; the kit stores them through the host.
+        resolveFileRef: (input: { ref: FileRef }) => adapter.download(input),
         poll: async (input: PollEdgeInput) => {
           return source.poll(input);
         },

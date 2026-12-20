@@ -27,9 +27,9 @@ import type {
   WriteResult,
 } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
-import type { ModuleLog } from 'module-kit/define';
+import type { ModuleLog, ResolvedFileSource } from 'module-kit/define';
 
-import { singleParentLink } from 'engine-contracts/adapter';
+import { fileHandle, singleParentLink } from 'engine-contracts/adapter';
 import {
   ADAPTER_META_TYPE_ID,
   META_RECORD_TYPE,
@@ -42,7 +42,7 @@ import { uniformWalk } from 'module-kit/adapter/hop';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
 import { GmailApiError, type GmailApiClient } from './api_client';
-import { GMAIL_ATTACHMENTS_UNSUPPORTED } from './attachments';
+import { readAttachment } from './attachments';
 import { LabelNames } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
 import { appliesWhereExactly, gmailQueryFromWhere, gmailQueryOfWhere } from './filter';
@@ -328,10 +328,17 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
   // Gmail OWNS the files it hands out: they name themselves by the module's
   // handle, the host names them as the install's, and redeems them here.
 
-  // The bytes of an attachment are not moved by the component yet (see
-  // `attachments.ts`); the client's `getAttachment` stays for when they are.
-  async resolveFileRef(_input: { ref: FileRef }): Promise<never> {
-    throw new Error(GMAIL_ATTACHMENTS_UNSUPPORTED);
+  // The attachment's bytes go to the host's file store: the kit stores what is
+  // answered here and hands the host the stored file's value.
+  // The module answers `resolveFileRef` with this (`gmail_module.ts`): its answer is a source the kit stores, not the in-process stream the base type names.
+  async download(input: { ref: FileRef }): Promise<ResolvedFileSource> {
+    const { ref } = input;
+    const handle = fileHandle(ref);
+    if (!handle) throw new Error('Gmail: the file names no attachment of this mailbox, so nothing was requested.');
+    return readAttachment(
+      { handle, name: ref.name, size: ref.size, contentType: ref.contentType },
+      { client: await this.client(), settings: this.settings },
+    );
   }
 
   /** The `File` primitive for an attachment — named by this module's handle

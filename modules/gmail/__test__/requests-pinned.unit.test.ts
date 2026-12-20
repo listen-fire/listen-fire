@@ -88,8 +88,8 @@ it('sends what the googleapis client sent, request for request', async () => {
     ['sendMessage in thread', () => client.sendMessage({ raw, threadId: 'thread-9' })],
     ['createDraft', () => client.createDraft({ raw })],
     ['createDraft in thread', () => client.createDraft({ raw, threadId: 'thread-9' })],
-    ['getAttachment', async () => new TextDecoder().decode(await client.getAttachment({ messageId: 'msg-1', attachmentId: 'msg-1-att-1' }))],
-    ['getAttachment awkward ids', () => client.getAttachment({ messageId: 'a/b', attachmentId: 'c d' })],
+    ['getAttachment', async () => new TextDecoder().decode(await client.getAttachment({ messageId: 'msg-1', attachmentId: 'msg-1-att-1', maxBytes: 1_000_000 }))],
+    ['getAttachment awkward ids', () => client.getAttachment({ messageId: 'a/b', attachmentId: 'c d', maxBytes: 1_000_000 })],
   ];
   const answers: Record<string, unknown> = {};
   for (const [name, step] of steps) {
