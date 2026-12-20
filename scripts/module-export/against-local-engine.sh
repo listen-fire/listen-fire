@@ -32,7 +32,7 @@ lf="${LF_PROGRAMS:-}"
 [ -x "$lf" ] || { echo "Expected LF_PROGRAMS to name a listen-fire program; found $lf, which is not a program." >&2; exit 2; }
 
 # The engine's packages a module installs, packed in dependency order.
-PACKAGES=(movement-lang engine-contracts module-runtime movement-engine module-kit fake-channels)
+PACKAGES=(handbook movement-lang engine-contracts module-runtime movement-engine module-kit fake-channels)
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-proof-XXXXXX")"
 registry_pid=""
@@ -155,7 +155,9 @@ for module in "${modules[@]}"; do
   name="$(read_module "$module" name)"
   version="$(read_module "$module" version)"
   component="modules/$module/$(read_module "$module" component)"
-  # The module's publishTo is its real address; the publish scripts publish here instead, to the fake registry.
+  # The module's publishTo is its real address, read before LF_PUBLISH_TO is set (an earlier module's value is still exported);
+  # the publish scripts publish to the fake registry instead.
+  own_address="$(unset LF_PUBLISH_TO; read_module "$module" publish-to)"
   export LF_PUBLISH_TO="$address/listen-fire/modules/$module"
   read -r tested _ <"$scratch/repo/.checked/$module.sha256"
   step "6. $module: a tag for another version, or for another module, is refused"
@@ -200,7 +202,7 @@ for module in "${modules[@]}"; do
     exit 1
   fi
   grep -qF "Expected no LF_PUBLISH_TO in GitHub Actions" "$scratch/refused.err" || { cat "$scratch/refused.err" >&2; echo "Expected the refusal to say that GitHub Actions takes no LF_PUBLISH_TO; it did not." >&2; exit 1; }
-  grep -qF "Publishing to \"$LF_PUBLISH_TO\" (LF_PUBLISH_TO), not to \"ghcr.io/listen-fire/modules/$module\"" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected a publish with LF_PUBLISH_TO set, outside GitHub Actions, to say where it publishes and what publishTo says; it did not." >&2; exit 1; }
+  grep -qF "Publishing to \"$LF_PUBLISH_TO\" (LF_PUBLISH_TO), not to \"$own_address\"" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected a publish with LF_PUBLISH_TO set, outside GitHub Actions, to say where it publishes and what publishTo says; it did not." >&2; exit 1; }
   echo "a publish with LF_PUBLISH_TO set says where it publishes and what publishTo says"
   step "6. $module: the same tag again, from another build, stops"
   other="$scratch/publish-other-$module"
