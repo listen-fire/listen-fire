@@ -57,6 +57,8 @@ listen to evertrace-[e:`List Entries` WHERE e.`List Name` == "Pipeline"]-> fire 
 | Setting | Default | What it sets |
 |---|---|---|
 | `list_pages` | 20 | The most pages of one list's entries one poll delivers from, 100 entries or fewer each. A list with more new entries than that is read over several polls, oldest first, each poll carrying on where the last one stopped. |
+| `retry_budget_seconds` | 60 | The most seconds all the waiting on one request may add up to (1 to 900). A longer wait that Evertrace asks for fails the call, naming this setting. |
+| `rate_limit_wait_seconds` | 2 | The seconds a request waits after a rate limit that names no wait (1 to 300). |
 
 A listen on `List Entries` reads each list's newest page at every poll, and that page usually holds everything new. A list with more new entries is read oldest first, in pages of 100. Each page after the first is checked by asking again for the page before it, so 10,000 new entries take about 200 requests over five polls at the default. Finding where a list stopped costs up to 40 more pages in a poll. The bound is per list: one poll costs at most 1 + 2 × (`list_pages` + 40) requests for each list it reads.
 

@@ -455,7 +455,7 @@ describe('a checkpoint written by an earlier version', () => {
 
 describe('evertraceSettingsFrom', () => {
   it('defaults list_pages to 20', () => {
-    expect(evertraceSettingsFrom({})).toEqual({ listPages: 20 });
+    expect(evertraceSettingsFrom({})).toMatchObject({ listPages: 20 });
   });
 
   it.each(['0', '-1', 'ten', '1.5', ''])('refuses list_pages %j naming the setting', (raw) => {

@@ -11,9 +11,10 @@
 import { z } from 'zod';
 
 import type { ModuleLog } from 'module-kit/define';
-import { declaredRequests, isRead, retryingFetch, type DeclaredRequests } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, declaredRequests, isRead, retryingFetch, type DeclaredRequests } from 'module-kit/retry_fetch';
 
 import packageJson from './package.json';
+import { EVERTRACE_DEFAULT_SETTINGS, type EvertraceSettings } from './settings';
 
 export const EVERTRACE_DEFAULT_BASE_URL = 'https://api.evertrace.ai';
 
@@ -296,11 +297,6 @@ export class EvertraceApiError extends Error {
   }
 }
 
-/** The wait before sending a rate limited request again when the vendor names none. */
-const RATE_LIMIT_FALLBACK_MS = 2_000;
-/** The most all waiting on one request may add up to; a longer ask from the vendor fails the call. */
-const RETRY_BUDGET_MS = 60_000;
-
 /** Evertrace states the wait of a 429 in its body, `{ "retryAfter": <seconds> }`; its `Retry-After` header is read by the kit. */
 async function retryAfterOfBody(answer: Response): Promise<number | undefined> {
   const body: unknown = await answer.json();
@@ -327,6 +323,8 @@ export interface EvertraceClientOptions extends EvertraceCredentials {
   /** The host's fetch. */
   fetch: typeof fetch;
   log: ModuleLog;
+  /** The install's retry numbers; today's when absent. */
+  settings?: Pick<EvertraceSettings, 'retryBudgetSeconds' | 'rateLimitWaitSeconds'>;
 }
 
 export class EvertraceApiClient {
@@ -340,6 +338,7 @@ export class EvertraceApiClient {
     this.base = (options.baseUrl ?? EVERTRACE_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.apiKey = options.apiKey;
     this.declared = declaredRequests(packageJson);
+    const settings = options.settings ?? EVERTRACE_DEFAULT_SETTINGS;
     // A 429, a 5xx and a lost connection are sent again, as far as the retry
     // budget allows: a read always, a write only where that cannot apply it
     // twice. The wait on a 429 is the vendor's Retry-After header, else the
@@ -347,8 +346,8 @@ export class EvertraceApiClient {
     this.fetchImpl = retryingFetch(options.fetch, {
       declared: this.declared,
       askedWaitSeconds: retryAfterOfBody,
-      rateLimitWaitMs: RATE_LIMIT_FALLBACK_MS,
-      budgetMs: RETRY_BUDGET_MS,
+      rateLimitWaitMs: settings.rateLimitWaitSeconds * 1000,
+      budgetMs: settings.retryBudgetSeconds * 1000,
       onRetry: (note) => options.log.warn(`[evertrace] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
     });
     this.log = options.log;
@@ -378,6 +377,9 @@ export class EvertraceApiClient {
       method: input.method,
       headers,
       ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+    }).catch((error: unknown) => {
+      if (!(error instanceof RetriesExhaustedError)) throw error;
+      throw new RetriesExhaustedError(`${error.message} (raise the setting retry_budget_seconds)`, error.details);
     });
 
     if (response.status >= 400) {
