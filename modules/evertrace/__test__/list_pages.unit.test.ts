@@ -175,6 +175,25 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     const { all } = await pollUntilQuiet(client, first.cursor);
     expectEachOnce([...first.delivered, ...all], range(1, 2500));
   });
+
+  it('E2: 350 entries made in one millisecond, 150 of the delivered ones removed: every one arrives once', async () => {
+    const T = MARK + 1;
+    const group = Array.from({ length: 350 }, (_, i) => entry(i + 1, { at: T }));
+    const { client, store } = listOf([...group, ...older(20)]);
+    const first = await poll(client, { createdAfter: MARK }, 2);
+    expect(first.delivered.length).toBeGreaterThan(0);
+    const delivered = new Set(first.delivered);
+    const gone = group.filter((e) => delivered.has(`lst-1:${e.id}`)).slice(0, 150).map((e) => e.id);
+    store.entries = store.entries.filter((e) => !gone.includes(e.id));
+    const { all } = await pollUntilQuiet(client, first.cursor, { listPages: 2 });
+    expectEachOnce([...first.delivered, ...all], group);
+  });
+
+  it('more entries in one millisecond than the checkpoint keeps apart fail the poll by name', async () => {
+    const T = MARK + 1;
+    const { client } = listOf([...older(10), ...Array.from({ length: 1100 }, (_, i) => entry(i + 1, { at: T }))]);
+    await expect(poll(client, { createdAfter: MARK })).rejects.toThrow(/more than 1000 entries made in the same millisecond/);
+  });
 });
 
 describe('a checkpoint written by an earlier version', () => {
