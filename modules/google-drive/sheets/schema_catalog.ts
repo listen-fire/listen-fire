@@ -193,6 +193,16 @@ export function resolveRange(
     : undefined;
 }
 
+/** The ids of the spreadsheets that hold a table, tab or named cell of this
+ *  name, each once. */
+export function spreadsheetsHolding(c: SheetsTableCatalog, name: string): string[] {
+  const ids = new Set<string>();
+  for (const t of c.tables) if (t.name === name) ids.add(t.spreadsheetId);
+  for (const t of c.tabs) if (t.name === name) ids.add(t.spreadsheetId);
+  for (const r of c.ranges) if (r.name === name) ids.add(r.spreadsheetId);
+  return [...ids];
+}
+
 /** The writable "create a new spreadsheet" meta type. Under drive.file the
  *  app owns files it creates, so an agent/movement can make a report sheet
  *  with NO picker step — the create auto-grants (see index.ts). Also the ONE

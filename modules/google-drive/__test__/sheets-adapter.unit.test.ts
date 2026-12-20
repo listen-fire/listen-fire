@@ -701,10 +701,9 @@ describe('GoogleSheetsAdapter — entry position (spreadsheet: arg)', () => {
     expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
   });
 
-  it('an unknown spreadsheet name leaves the instance unpositioned (falls back to meta root)', async () => {
+  it('an unknown spreadsheet name fails by name: it never falls back to the meta root', async () => {
     const { adapter } = makeAdapter({ spreadsheet: 'No Such Sheet' });
-    const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    await expect(adapter.listEntryPoints()).rejects.toThrow(/no granted spreadsheet has that name/);
   });
 });
 
