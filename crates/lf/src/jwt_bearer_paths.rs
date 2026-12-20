@@ -434,11 +434,10 @@ fn an_adapter_field_holding_a_private_key_fails_the_call_at_send() {
         let credentials = pinned(&declarations, &entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &file)]);
         let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
-        // A key under a field a claim reads is not put in the statement either.
-        let name = entry_name();
-        let credentials = pinned(&declarations, &name, &[("client_email", &key), ("private_key", &key)]);
+        // A key under a field a claim reads is not put in the statement either: the call is refused before.
+        let credentials = pinned(&declarations, &entry_name(), &[("client_email", &key), ("private_key", &key)]);
         let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
-        assert_eq!(refused, format!("refreshing credential \"{name}\" failed: PRIVATE_KEY_IN_FIELD: credential \"{name}\": the field client_email holds a private key, and the claim iss would send it to the token address"));
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field client_email holds a private key; declarer is sent every field but private_key");
         // A setting, for a module that declares no jwtBearer credential at all.
         let credentials = hand_written(&entry_name(), &[("region", &key)]);
         let refused = one_call_as(&[], &["region"], &credentials).await.unwrap_err();
@@ -448,7 +447,7 @@ fn an_adapter_field_holding_a_private_key_fails_the_call_at_send() {
         let credentials = bound(&entry_name(), &[("private_key", &key)]);
         let refused = one_call_as(&plain, &[], &credentials).await.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field private_key holds a private key; declarer is sent every field");
-        assert_eq!(seen.borrow().len(), 2, "a token was made for each of the first two entries, and none for the third");
+        assert_eq!(seen.borrow().len(), 0, "no exchange is made for an entry whose call is then refused");
     });
 }
 

@@ -378,8 +378,12 @@ async fn sent_as(
     let refresher = declared_refresher(target, credentials, credential, declaration, &sending, &bearer_for);
     if let (Some(jwt), Some(refresher)) = (declaration.jwt_bearer(), refresher.as_deref()) {
         crate::secret_stores::refuse_environment_token_fields(credential, jwt).map_err(SendError::Before)?;
-        // A token is made before the first call: an entry holds none until then, and one with no end is never stale by time.
         let record = family.resolve(&credential.name)?;
+        // The call's own check, made before any token is: an entry that holds a private key where the module would
+        // be sent it fails before anything is signed or exchanged, here or in a refresh the call makes later.
+        let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &record.fields) });
+        carrying(&CarryingFor { target, credentials, sending: &sending, presented: &Presented { sent: Some(sent), ..Presented::entry(credential, &record.fields) } }).map_err(SendError::Before)?;
+        // A token is made before the first call: an entry holds none until then, and one with no end is never stale by time.
         if !["access_token", "expires_at"].iter().all(|field| record.fields.get(*field).is_some_and(|value| !value.is_empty())) {
             family.refresh(&credential.name, &record.version, refresher).await?;
         }
@@ -540,17 +544,7 @@ pub fn caller_of(of: CallerOf<'_>) -> Caller<'_> {
 async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Result<Answered, String> {
     let name = &target.external.manifest.name;
     let install = install_of(credentials, name);
-    let install_fields = install.map(current_fields);
-    let stored = crate::oauth2::stored_key_fields(install_fields.iter().chain(presented.credential.map(|c| c.fields)));
-    let withheld = Withheld::of(target.declarations).and_stored(&stored);
-    let settings = settings_sent(target.settings, install_fields.as_ref(), sending.settings.as_ref()).map(|settings| without_keys(&withheld, settings));
-    let credential = presented.sent.map(|mut sent| {
-        if let Some(fields) = sent.get_mut("fields") {
-            *fields = without_keys(&withheld, fields.take());
-        }
-        sent
-    });
-    refuse_private_keys(PrivateKeysIn { module: name, withheld: &withheld, settings: settings.as_ref(), credential: credential.as_ref() })?;
+    let Carrying { settings, credential } = carrying(&CarryingFor { target, credentials, sending, presented: &presented })?;
     let caller = caller_of(CallerOf { module: name, credentials, credential: presented.credential.map(|c| c.name), team: sending.tenant });
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
@@ -627,6 +621,38 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         eprintln!("listen-fire: the limiter did not take \"{name}\"'s throttle: {message}");
     }
     Ok(answered)
+}
+
+/// One call about to be made, for `carrying`.
+struct CarryingFor<'a> {
+    target: &'a Target<'a>,
+    credentials: &'a Credentials,
+    sending: &'a Sending<'a>,
+    presented: &'a Presented<'a>,
+}
+
+/// The settings and the credential a call carries, every key a `jwtBearer` credential signs with left out.
+struct Carrying {
+    settings: Option<serde_json::Value>,
+    credential: Option<serde_json::Value>,
+}
+
+/// What a call would carry, refused by name when a setting or a credential field holds a private key.
+fn carrying(of: &CarryingFor<'_>) -> Result<Carrying, String> {
+    let CarryingFor { target, credentials, sending, presented } = *of;
+    let name = &target.external.manifest.name;
+    let install_fields = install_of(credentials, name).map(current_fields);
+    let stored = crate::oauth2::stored_key_fields(install_fields.iter().chain(presented.credential.map(|c| c.fields)));
+    let withheld = Withheld::of(target.declarations).and_stored(&stored);
+    let settings = settings_sent(target.settings, install_fields.as_ref(), sending.settings.as_ref()).map(|settings| without_keys(&withheld, settings));
+    let credential = presented.sent.clone().map(|mut sent| {
+        if let Some(fields) = sent.get_mut("fields") {
+            *fields = without_keys(&withheld, fields.take());
+        }
+        sent
+    });
+    refuse_private_keys(PrivateKeysIn { module: name, withheld: &withheld, settings: settings.as_ref(), credential: credential.as_ref() })?;
+    Ok(Carrying { settings, credential })
 }
 
 /// What one call would carry, before it is sent.
