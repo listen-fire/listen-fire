@@ -206,17 +206,27 @@ export function refuseUnfitHeaders(message: HeaderValues): void {
 /** RFC 2045's token: what a type and a subtype are made of. */
 const MEDIA_TYPE = /^[A-Za-z0-9!#$%&'*+.^_`{|}~-]+\/[A-Za-z0-9!#$%&'*+.^_`{|}~-]+$/;
 
-/** The type a file goes out as: its `type/subtype`, parameters left off, or
- *  `application/octet-stream` when what was given is not one. */
+/** A charset a mail program can read: RFC 2045's token, the same as a type's. */
+const CHARSET_PARAMETER = /^\s*charset\s*=\s*"?([A-Za-z0-9!#$%&'*+.^_`{|}~-]+)"?\s*$/i;
+
+/** The type a file goes out as: its `type/subtype`, with a text file's charset
+ *  and no other parameter, or `application/octet-stream` when what was given is
+ *  not a type, or is a `multipart` or `message` type, which would need a body of
+ *  parts that a file's bytes are not. */
 export function mediaTypeOf(contentType: string): string {
-  const type = (contentType.split(';')[0] ?? '').trim();
-  return MEDIA_TYPE.test(type) ? type : 'application/octet-stream';
+  const [head = '', ...parameters] = contentType.split(';');
+  const type = head.trim();
+  if (!MEDIA_TYPE.test(type) || /^(?:multipart|message)\//i.test(type)) return 'application/octet-stream';
+  if (!/^text\//i.test(type)) return type;
+  const charset = parameters.map((parameter) => CHARSET_PARAMETER.exec(parameter)?.[1]).find((found) => found !== undefined);
+  return charset === undefined ? type : `${type}; charset=${charset}`;
 }
 
-/** The last segment of a name that is a path; a name with none left is `attachment`. */
+/** The last segment of a name that is a path; a name with none left, or only
+ *  dots or blanks, is `attachment`. */
 export function lastSegmentOf(name: string): string {
   const last = name.slice(name.lastIndexOf('/') + 1);
-  return last === '' ? 'attachment' : last;
+  return /^[\s.]*$/.test(last) ? 'attachment' : last;
 }
 
 function refuseControlCharacter(what: string): never {

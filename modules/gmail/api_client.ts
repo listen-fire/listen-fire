@@ -801,7 +801,7 @@ export class GmailApiClient {
       ...(typeof part.size === 'number' ? [{ size: part.size, from: "Gmail's answer for the attachment gives its size as" }] : []),
       ...(input.listedSize !== undefined ? [{ size: input.listedSize, from: "the message's list of parts gives the size as" }] : []),
     ];
-    if (part.data === undefined || part.data === null) {
+    if (part.data === undefined || part.data === null || part.data === '') {
       if (sizes.length > 0 && sizes.every(({ size }) => size === 0)) return new Uint8Array();
       throw new GmailAttachmentUnreadableError(
         sizes.length === 0 ? 'Gmail answered with no bytes and no size' : `Gmail answered with no bytes, and its size is ${sizes.map(({ size }) => size).join(' or ')}`,

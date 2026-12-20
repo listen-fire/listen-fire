@@ -34,6 +34,7 @@ import {
 import {
   buildRfc2822Bytes,
   holdsControlCharacter,
+  lastSegmentOf,
   refuseUnfitHeaders,
   toGmailRaw,
   type ComposeOptions,
@@ -323,6 +324,10 @@ function asFileValue(raw: unknown): FileValue | null {
   return raw as FileValue;
 }
 
+/** A name is written twice in a header, each time as long as 3 times its bytes when
+ *  it is percent encoded, and a header line may not pass 998 bytes. */
+const FILE_NAME_MOST_BYTES = 200;
+
 /** What is wrong with the files, said before anything is sent. */
 function refuseFiles(text: string): never {
   throw new WriteNotAppliedError(`${text} Nothing was sent.`);
@@ -345,6 +350,9 @@ async function resolveAttachments(
     }
     if (value.contentType !== undefined && holdsControlCharacter(value.contentType)) {
       refuseFiles(`Gmail: the content type of file ${index + 1} holds a line break or control character, so it was not attached.`);
+    }
+    if (value.name !== undefined && new TextEncoder().encode(lastSegmentOf(value.name)).length > FILE_NAME_MOST_BYTES) {
+      refuseFiles(`Gmail: the name of file ${index + 1} is longer than ${FILE_NAME_MOST_BYTES} bytes, so it was not attached.`);
     }
   });
 
@@ -387,6 +395,12 @@ function isServed(value: FileValue): boolean {
   return typeof value.url === 'string' || value.source !== undefined;
 }
 
+/** The type of a file made from text, whose bytes are UTF-8: a text type with no charset says so. */
+function inlineTextType(given: string | undefined): string {
+  const type = given ?? 'text/plain';
+  return /^\s*text\//i.test(type) && !/;\s*charset\s*=/i.test(type) ? `${type.trim()}; charset=utf-8` : type;
+}
+
 async function fileBytes(
   value: FileValue,
   input: { readFile: (ref: FileRef) => Promise<Uint8Array> },
@@ -400,7 +414,7 @@ async function fileBytes(
   if (typeof value.content === 'string') {
     return {
       body: new TextEncoder().encode(value.content),
-      contentType: value.contentType ?? 'text/plain',
+      contentType: inlineTextType(value.contentType),
     };
   }
   return null;

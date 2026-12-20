@@ -146,9 +146,25 @@ describe('a content type that is not type/subtype', () => {
     expect(attachmentHeaders(result.text ?? '')).toContain('Content-Type: application/octet-stream; name="a.txt"');
   });
 
-  it('keeps the type and drops the parameters of one that has them', async () => {
+  it('keeps the type and a text type\'s charset, and drops every other parameter', async () => {
     const result = await sendInline({ name: 'a.txt', contentType: 'text/plain; charset="x"; boundary=y' });
-    expect(attachmentHeaders(result.text ?? '')).toContain('Content-Type: text/plain; name="a.txt"');
+    expect(attachmentHeaders(result.text ?? '')).toContain('Content-Type: text/plain; charset=x; name="a.txt"');
+    const other = await sendInline({ name: 'a.json', contentType: 'application/json; charset=utf-8; boundary=y' });
+    expect(attachmentHeaders(other.text ?? '')).toContain('Content-Type: application/json; name="a.json"');
+  });
+
+  it.each(['multipart/mixed', 'multipart/mixed; boundary=x', 'Message/rfc822'])('%s goes out as application/octet-stream, since a file is not a body of parts', async (contentType) => {
+    const result = await sendInline({ name: 'a.eml', contentType });
+    expect(attachmentHeaders(result.text ?? '')).toContain('Content-Type: application/octet-stream; name="a.eml"');
+  });
+
+  it('says UTF-8 for a file made from text, whose bytes are UTF-8', async () => {
+    const plain = await sendInline({ name: 'a.txt' });
+    expect(attachmentHeaders(plain.text ?? '')).toContain('Content-Type: text/plain; charset=utf-8; name="a.txt"');
+    const csv = await sendInline({ name: 'a.csv', contentType: 'text/csv' });
+    expect(attachmentHeaders(csv.text ?? '')).toContain('Content-Type: text/csv; charset=utf-8; name="a.csv"');
+    const given = await sendInline({ name: 'a.csv', contentType: 'text/csv; charset=iso-8859-1' });
+    expect(attachmentHeaders(given.text ?? '')).toContain('Content-Type: text/csv; charset=iso-8859-1; name="a.csv"');
   });
 });
 
@@ -189,5 +205,31 @@ describe('a file name outside ASCII', () => {
   it('is cut to its last segment before it is encoded', async () => {
     const result = await sendInline({ name: 'Ordner/März.txt', contentType: 'text/plain' });
     expect(attachmentHeaders(result.text ?? '')).toContain(`Content-Disposition: attachment; filename="M_rz.txt"; filename*=UTF-8''M%C3%A4rz.txt`);
+  });
+});
+
+describe('a name with nothing usable left', () => {
+  it.each(['', '.', '..', 'dir/..', 'dir/.', '   ', 'dir/'])('%j goes out as attachment', async (name) => {
+    const result = await sendInline({ name });
+    expect(attachmentHeaders(result.text ?? '')).toContain('Content-Disposition: attachment; filename="attachment"');
+  });
+});
+
+describe('a very long name', () => {
+  it('of 200 bytes goes out with every header line under 998 bytes', async () => {
+    const result = await sendInline({ name: `${'請'.repeat(66)}ab` });
+    expect(result.error).toBeUndefined();
+    for (const line of attachmentHeaders(result.text ?? '')) expect(line.length).toBeLessThan(998);
+  });
+
+  it.each([
+    ['201 ASCII characters', 'a'.repeat(201)],
+    ['67 characters of 3 bytes each', '請'.repeat(67)],
+    ['a path whose last segment is long', `dir/${'a'.repeat(201)}`],
+  ])('of %s is refused by its position, without printing it', async (_label, name) => {
+    const result = await sendInline({ name });
+    expect(result.sent).toBe(0);
+    expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
+    expect(result.error?.message).toBe('Gmail: the name of file 1 is longer than 200 bytes, so it was not attached. Nothing was sent.');
   });
 });
