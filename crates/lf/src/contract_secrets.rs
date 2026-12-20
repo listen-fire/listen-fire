@@ -8,7 +8,7 @@
 //!
 //!   resolve { ref }                            → { fields, version } | null
 //!   writeBack { ref, fields, expectedVersion } → { kind, record | current, why? }
-//!   lock { ref } / unlock { ref }              the store's lease (a file's lock file)
+//!   lock { ref } / unlock { ref }              the store's lease (a file's lock, held until unlock or stdin ends)
 //!   assertWritable { ref }
 //!   env.set { key, value }                     a variable the environment store reads
 //!

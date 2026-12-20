@@ -25,7 +25,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -62,9 +62,10 @@ pub trait SecretsBackend {
     /// Merge `fields` over the stored ones, if the stored version is still `expected`.
     fn write_back(&self, reference: &str, fields: &Fields, expected: &str) -> Result<WriteBack, String>;
     /// Hold `reference` against every other holder of the store, other
-    /// processes included, for at most `ttl_ms` (a holder that died lets go
-    /// then); waits while another holds it. A store only this process holds
-    /// grants at once and holds nothing.
+    /// processes included; waits while another holds it. A module's lease
+    /// lapses `ttl_ms` after it is granted, so a holder that died lets go then;
+    /// a secrets file's lock ends with its holder's handle. A store only this
+    /// process holds grants at once and holds nothing.
     fn lock<'a>(&'a self, _reference: &'a str, _ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
         Box::pin(async { Ok(Lease::none()) })
     }
@@ -82,7 +83,7 @@ pub trait SecretsBackend {
 }
 
 /// A credential held by `lock` until `unlock`: the module's token for it, or
-/// a secrets file's lock file (released when dropped).
+/// a secrets file's lock (released when dropped).
 #[derive(Default)]
 pub struct Lease {
     pub token: String,
@@ -210,24 +211,24 @@ pub struct SecretsFamily {
 pub const WEBHOOK_HOLDERS_FIELD: &str = "webhook_holders";
 
 const POLL: Duration = Duration::from_millis(20);
-/// How long a lock is waited for, and when one left by a process that died is taken over: each follows the
-/// token call's time limit (crate::token_settings), so a caller waiting for an entry outwaits one whole exchange
-/// and a lock is never taken from a holder still inside one.
+/// How long a lock is waited for, and how long a secrets module's lease is asked for: each follows the token
+/// call's time limit (crate::token_settings), so a caller waiting for an entry outwaits one whole exchange and a
+/// module's lease does not lapse inside one. A secrets file's lock has no lease: it ends with its holder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockTiming {
     pub wait: Duration,
-    pub stale: Duration,
+    pub lease: Duration,
 }
 
 /// Beyond the token call itself, the longest a lock is rightly held: the reread, the write, a `sops` run.
 const HOLD_MARGIN: Duration = Duration::from_secs(5);
 const WAIT_FLOOR: Duration = Duration::from_secs(10);
-const STALE_FLOOR: Duration = Duration::from_secs(30);
+const LEASE_FLOOR: Duration = Duration::from_secs(30);
 
 impl LockTiming {
     pub fn for_call_timeout(call_timeout_ms: u64) -> LockTiming {
         let longest_hold = Duration::from_millis(call_timeout_ms) + HOLD_MARGIN;
-        LockTiming { wait: WAIT_FLOOR.max(longest_hold), stale: STALE_FLOOR.max(longest_hold * 2) }
+        LockTiming { wait: WAIT_FLOOR.max(longest_hold), lease: LEASE_FLOOR.max(longest_hold * 2) }
     }
 
     /// As this process's token call time limit sets them.
@@ -235,9 +236,9 @@ impl LockTiming {
         LockTiming::for_call_timeout(crate::token_settings::settings().call_timeout_ms)
     }
 
-    /// The stale age as a lease's ttl: a holder that never lets go loses the lease then.
+    /// The lease as a module's ttl: a holder that never lets go loses the lease then.
     pub fn lease_ttl_ms(self) -> u64 {
-        u64::try_from(self.stale.as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(self.lease.as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -471,10 +472,12 @@ impl Drop for Held<'_> {
     }
 }
 
-/// A lock file beside a secrets file, created exclusively: `<file>.lock` for the whole file, one per entry for
-/// the entry. One left by a process that died is taken over once it is older than its stale age.
+/// A lock on a file beside a secrets file, `<file>.lock` for the whole file and one per entry for the entry: an
+/// advisory lock the operating system holds on this open handle. It ends when the handle closes, so a holder
+/// that died has let go, and a live holder is never taken over. The file itself stays, empty, for the next holder.
 pub struct FileLock {
     lock: PathBuf,
+    held: std::fs::File,
 }
 
 impl FileLock {
@@ -482,34 +485,31 @@ impl FileLock {
     pub async fn whole(path: &Path) -> Result<FileLock, String> {
         let mut name = path.as_os_str().to_owned();
         name.push(".lock");
-        FileLock::at(PathBuf::from(name), LockTiming::now().stale, &|| path.display().to_string()).await
+        FileLock::at(PathBuf::from(name), LockTiming::now().wait, &|| path.display().to_string()).await
     }
 
     /// One entry's lock, `<file>.<digest of the entry's name>.lock`: held for a refresh, its exchange included,
-    /// and around the entry's whole change; one older than `stale` is taken over. The name is a digest because
-    /// an entry's name may hold any character.
-    pub async fn entry(path: &Path, reference: &str, stale: Duration) -> Result<FileLock, String> {
+    /// and around the entry's whole change; waited for up to `wait`. The name is a digest because an entry's
+    /// name may hold any character.
+    pub async fn entry(path: &Path, reference: &str, wait: Duration) -> Result<FileLock, String> {
         let digest = Sha256::digest(reference.as_bytes());
         let short: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{short}.lock"));
-        FileLock::at(PathBuf::from(name), stale, &|| format!("credential \"{reference}\" in {}", path.display())).await
+        FileLock::at(PathBuf::from(name), wait, &|| format!("credential \"{reference}\" in {}", path.display())).await
     }
 
-    async fn at(lock: PathBuf, stale: Duration, held: &dyn Fn() -> String) -> Result<FileLock, String> {
-        let wait = LockTiming::now().wait;
+    async fn at(lock: PathBuf, wait: Duration, held: &dyn Fn() -> String) -> Result<FileLock, String> {
+        let file = open_private(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
         let started = Instant::now();
         loop {
-            match create_exclusive(&lock) {
-                Ok(()) => return Ok(FileLock { lock }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("{}: {e}", lock.display())),
-            }
-            let left = std::fs::metadata(&lock)
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age > stale));
-            if left {
-                let _ = std::fs::remove_file(&lock);
+            match file.try_lock() {
+                Ok(()) => return Ok(FileLock { lock, held: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                // Ruling: refused rather than run unlocked, which could make two exchanges for one entry.
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(format!("{} cannot be locked: the secrets file's folder does not support file locks ({}: {e})", held(), lock.display()));
+                }
             }
             if started.elapsed() > wait {
                 return Err(format!("{} stayed locked by another listen-fire for {}s ({})", held(), wait.as_secs(), lock.display()));
@@ -521,16 +521,17 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.lock);
+        let _ = self.held.unlock();
     }
 }
 
-fn create_exclusive(path: &Path) -> std::io::Result<()> {
+/// Created readable by its owner only, as the secrets file is, so another user cannot open and hold it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    options.write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map(drop)
+    options.open(path)
 }
 
 // ── Using a credential for one call ─────────────────────────────────────────
@@ -690,21 +691,20 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
     }
 
-    /// A caller waiting for the same entry outwaits one whole exchange, and a lock is taken over as left by a
-    /// process that died only once it is older than any exchange could hold it: both follow the token call's
-    /// time limit, the present numbers their floor.
+    /// A caller waiting for the same entry outwaits one whole exchange, and a module's lease outlasts one: both
+    /// follow the token call's time limit, the present numbers their floor.
     #[test]
-    fn the_locks_wait_and_stale_age_follow_the_token_calls_time_limit() {
+    fn the_locks_wait_and_a_modules_lease_follow_the_token_calls_time_limit() {
         let at = |call_timeout_ms: u64| {
             let timing = LockTiming::for_call_timeout(call_timeout_ms);
-            (timing.wait.as_millis(), timing.stale.as_millis())
+            (timing.wait.as_millis(), timing.lease.as_millis())
         };
         assert_eq!(at(1), (10_000, 30_000), "the floors");
         assert_eq!(at(10_000), (15_000, 30_000), "the default time limit: a waiter outwaits the whole exchange");
         assert_eq!(at(60_000), (65_000, 130_000));
         for call_timeout_ms in [1, 10_000, 24_999, 25_000, 60_000, 600_000] {
-            let (wait, stale) = at(call_timeout_ms);
-            assert!(wait > u128::from(call_timeout_ms) && stale > wait, "{call_timeout_ms}: wait {wait}, stale {stale}");
+            let (wait, lease) = at(call_timeout_ms);
+            assert!(wait > u128::from(call_timeout_ms) && lease > wait, "{call_timeout_ms}: wait {wait}, lease {lease}");
         }
     }
 

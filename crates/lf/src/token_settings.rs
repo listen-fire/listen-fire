@@ -137,7 +137,7 @@ mod tests {
         }
     }
 
-    /// The credential lock's wait and stale age follow the time limit (crate::secrets_family::LockTiming), so a
+    /// The credential lock's wait and a module's lease follow the time limit (crate::secrets_family::LockTiming), so a
     /// long one is taken as set.
     #[test]
     fn a_long_token_call_timeout_is_taken_as_set() {
