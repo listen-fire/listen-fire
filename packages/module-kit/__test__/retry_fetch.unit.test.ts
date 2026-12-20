@@ -503,7 +503,15 @@ describe('a request the host cut or ended', () => {
     expect(sent).toHaveLength(1);
   });
 
-  test.each(hostSaid)('a write cut by the host may have been applied and is not sent again, even with a repeat header: %s', async (said) => {
+  test.each(hostSaid.filter((said) => said.startsWith('listen-fire refused this request:')))('a write the host refused before sending was not applied: %s', async (said) => {
+    const failure = new FetchFailure(`the request to api.example.com failed: internal-error (${said})`, 'internal-error');
+    const { impl, sent } = script([{ error: failure }, { status: 200 }]);
+    const error = await retryingFetch(impl, clock())(URL_, { method: 'POST' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(sent).toHaveLength(1);
+  });
+
+  test.each(hostSaid.filter((said) => !said.startsWith('listen-fire refused this request:')))('a write cut by the host may have been applied and is not sent again, even with a repeat header: %s', async (said) => {
     const failure = new FetchFailure(`the request to api.example.com failed: internal-error (${said})`, 'internal-error');
     const { impl, sent } = script([{ error: failure }, { status: 200 }]);
     const error = await retryingFetch(impl, { ...clock(), declared: { repeatHeader: 'idempotency-key' } })(URL_, { method: 'POST', headers: { 'idempotency-key': 'k' } }).catch((e: unknown) => e);

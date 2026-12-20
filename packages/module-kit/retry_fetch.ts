@@ -156,8 +156,9 @@ export function isPolicyRefusal(error: unknown): boolean {
 
 // The host owns these texts (crates/module-component) and sets no code on them: they reach the module as the detail of an
 // internal error, so they are matched as they are said.
+const HOST_REFUSED_TEXT = 'listen-fire refused this request:';
 const HOST_CUT_TEXTS = [
-  'listen-fire refused this request:',
+  HOST_REFUSED_TEXT,
   'listen-fire stopped this request:',
   'this call moved ',
   'was made by work that belongs to no call of',
@@ -167,6 +168,12 @@ const HOST_CUT_TEXTS = [
 export function endedByHost(error: unknown): boolean {
   const message: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'message') : undefined;
   return typeof message === 'string' && HOST_CUT_TEXTS.some((text) => message.includes(text));
+}
+
+/** Whether the host refused the request before sending it, so a write that met it changed nothing. */
+function hostRefusedUnsent(error: unknown): boolean {
+  const message: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'message') : undefined;
+  return typeof message === 'string' && message.includes(HOST_REFUSED_TEXT);
 }
 
 /** The module's declared facts, from its package.json's `lf.kit`; {} when it declares none. */
@@ -355,6 +362,8 @@ export function retryingFetch(fetchImpl: StreamingFetch, options: RetryFetchOpti
         }
         if (endedByHost(error)) {
           if (request.read) throw error;
+          // The host says "refused" only for a request it never sent.
+          if (hostRefusedUnsent(error)) throw new WriteNotAppliedError(`${request.method} ${request.path}: ${describeNetwork(error)}; the write was not applied`, { cause: error });
           throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: network error (${describeNetwork(error)}); the write may have been applied, so it was not sent again`, { cause: error });
         }
         thrown = error;
