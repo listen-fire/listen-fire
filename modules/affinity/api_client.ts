@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { writeFailureUnder, type WireDeclaredLimitShape } from 'engine-contracts';
 import { toBase64, utf8 } from 'module-kit/hashing';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { logger } from 'movement-engine/public/log';
@@ -130,9 +131,23 @@ class AffinityRequestError extends Error {
   }
 }
 
+/** A write Affinity refused with a 4xx: nothing was written, so sending it
+ *  again is safe. It carries the status and body as `AffinityRequestError` does,
+ *  and is the one write failure a note's create reports and walks past. */
+class AffinityWriteRefusedError extends WriteNotAppliedError {
+  constructor(
+    status: number,
+    public readonly body: string | undefined,
+    statusText: string,
+  ) {
+    super(`Affinity Error: ${status} (${statusText}): ${body}`, { status });
+    this.name = 'AffinityWriteRefusedError';
+  }
+}
+
 /** Affinity refusing an organisation's domain as badly formatted. */
 function isDomainRefusal(e: unknown): boolean {
-  return e instanceof AffinityRequestError && e.status === 422 && (e.body ?? '').includes('Field domain');
+  return (e instanceof AffinityRequestError || e instanceof AffinityWriteRefusedError) && e.status === 422 && (e.body ?? '').includes('Field domain');
 }
 
 /** The host stopped the request: its limits gave it no place in time, or the
@@ -649,6 +664,7 @@ class AffinityAPIClient {
     }
 
     logger.info(url.toString());
+    const write = method !== 'GET';
 
     const response = await this.send(url, {
       method,
@@ -671,15 +687,26 @@ class AffinityAPIClient {
         }
       }
 
-      throw new AffinityRequestError(response.status, text, response.statusText);
+      if (!write) throw new AffinityRequestError(response.status, text, response.statusText);
+      // A 408 or a server error says nothing about whether the write landed.
+      if (response.status === 408 || response.status >= 500) {
+        throw new WriteMayHaveAppliedError(`Affinity Error: ${response.status} (${response.statusText}): ${text}`, { status: response.status });
+      }
+      throw new AffinityWriteRefusedError(response.status, text, response.statusText);
     }
 
     if (responseValidator) {
-      const json = await parseJsonResponse(response, 'Affinity');
       try {
-        return responseValidator.parse(json);
+        const json = await parseJsonResponse(response, 'Affinity');
+        try {
+          return responseValidator.parse(json);
+        } catch (e) {
+          logger.error(json);
+          throw e;
+        }
       } catch (e) {
-        logger.error(json);
+        // Affinity took the write and its answer cannot be read, so sending it again could apply it twice.
+        if (write) throw new WriteMayHaveAppliedError(`${method} ${route}: the answer could not be read (${e instanceof Error ? e.message : String(e)}); the write may have been applied`, { cause: e });
         throw e;
       }
     }
@@ -1417,7 +1444,7 @@ class AffinityAPIClient {
       // Only a refusal Affinity gave is reported and walked past: a host stop or
       // a write that may have been applied is the caller's to see, or a retry
       // writes the note twice.
-      if (isHostStop(e) || writeFailureUnder(e) !== undefined) throw e;
+      if (isHostStop(e) || (writeFailureUnder(e) !== undefined && !(e instanceof AffinityWriteRefusedError))) throw e;
       logger.error(e);
 
       await reportAffinityWriteFailure({
@@ -1663,6 +1690,7 @@ export {
   AffinityMergedEntityError,
   isHostStop,
   AffinityRequestError,
+  AffinityWriteRefusedError,
   isDomainRefusal,
   forgetAffinityWorkspace,
   getAffinityClient,

@@ -6,7 +6,7 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { isLimitReached, LIMIT_REACHED_CODE } from 'module-kit/retry_fetch';
 
 import { AffinityAPIClient } from '../api_client';
@@ -50,6 +50,31 @@ describe('creating a note', () => {
     const client = clientOver(async () => new Response('oops', { status: 500 }));
     await expect(client.createNote(note)).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     expect(reported).toHaveLength(0);
+  });
+
+  it('a note whose answer cannot be read reaches the caller as a write that may have been applied', async () => {
+    const client = clientOver(async () => new Response('not json', { status: 200 }));
+    await expect(client.createNote(note)).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(reported).toHaveLength(0);
+  });
+
+  it('a 4xx on a write is a write that was not applied, with the vendor message kept', async () => {
+    const client = clientOver(async () => new Response('field is wrong', { status: 400 }));
+    const error: unknown = await client.createFieldValue({ field_id: 7, entity_id: 3, value: 'x' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toMatchObject({ message: expect.stringContaining('field is wrong'), status: 400 });
+  });
+
+  it('a delete refused with a 4xx is a write that was not applied', async () => {
+    const client = clientOver(async () => new Response('gone', { status: 404 }));
+    await expect(client.deleteNote(5)).rejects.toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it('a read keeps its plain error', async () => {
+    const client = clientOver(async () => new Response('nope', { status: 404 }));
+    const error: unknown = await client.getPersonById(5).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(WriteNotAppliedError);
   });
 
   it('a note created answers the note', async () => {
