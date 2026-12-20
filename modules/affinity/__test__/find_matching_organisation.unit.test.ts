@@ -60,12 +60,12 @@ describe('findMatchingOrganisation searches by the domain Affinity actually stor
     expect(await findMatchingOrganisation(client, { name: 'Veltha Labs', domain: 'veltha.ai' })).toEqual(stored);
   });
 
-  it('falls back to the name search when the domain is not one Affinity holds', async () => {
+  it('falls back to the name search when the domain is not one Affinity holds, and a named company holding another domain is not taken', async () => {
     const { client, findManyOrganisations } = clientWith([VELTHA]);
 
     const match = await findMatchingOrganisation(client, { name: 'Veltha', domain: 'nowhere.example' });
 
-    expect(match).toEqual(VELTHA);
+    expect(match).toBeNull();
     expect(findManyOrganisations).toHaveBeenCalledWith(expect.objectContaining({ search: 'nowhere.example', includeGlobal: true }));
     expect(findManyOrganisations).toHaveBeenCalledWith(expect.objectContaining({ search: 'Veltha', includeGlobal: true }));
   });
@@ -130,9 +130,9 @@ describe('findMatchingOrganisation finds a record only by its rules', () => {
     expect(await findMatchingOrganisation(clientWith([]).client, { name: 'Fyvie' })).toBeNull();
   });
 
-  it('two same named records and a written domain none holds: refused, saying none holds the written domain', async () => {
-    const A: Org = { id: 30, name: 'Fyvie', domain: 'fyvie.com', domains: ['fyvie.com'], global: false };
-    const B: Org = { id: 31, name: 'Fyvie', domain: 'fyvie.io', domains: ['fyvie.io'], global: false };
+  it('two same named records holding no domain and a written domain: refused, saying none holds the written domain', async () => {
+    const A: Org = { id: 30, name: 'Fyvie', domain: '', domains: [], global: false };
+    const B: Org = { id: 31, name: 'Fyvie', domain: '', domains: [], global: false };
     const { client } = clientWith([A, B]);
 
     await expect(findMatchingOrganisation(client, { name: 'Fyvie', domain: 'fyvie.example' })).rejects.toThrow(
@@ -200,5 +200,45 @@ describe('findMatchingOrganisation by a host', () => {
     const { client } = clientWith([ACME, app]);
 
     expect(await findMatchingOrganisation(client, { name: 'Acme', domain: 'app.acme.com' })).toEqual(app);
+  });
+});
+
+// A name hit whose domain contradicts the written one is not exact (ruled
+// 2026-12-20): "Apollo" written with apollo.com is not the "Apollo" Affinity
+// holds with apollo.io. The domain is compared the way the domain rule does.
+describe('findMatchingOrganisation by a name whose domain differs', () => {
+  const APOLLO_IO: Org = { id: 40, name: 'Apollo', domain: 'apollo.io', domains: ['apollo.io'], global: false };
+
+  it('a written domain the named company does not hold is not an exact hit', async () => {
+    expect(await findMatchingOrganisation(clientWith([APOLLO_IO]).client, { name: 'Apollo', domain: 'apollo.com' })).toBeNull();
+  });
+
+  it('no written domain: the exact name adopts', async () => {
+    expect(await findMatchingOrganisation(clientWith([APOLLO_IO]).client, { name: 'Apollo' })).toEqual(APOLLO_IO);
+  });
+
+  it('a named company holding no domain adopts, whatever domain is written', async () => {
+    const bare: Org = { ...APOLLO_IO, domain: '', domains: [] };
+    expect(await findMatchingOrganisation(clientWith([bare]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(bare);
+  });
+
+  it('a www difference is the same domain', async () => {
+    const withWww: Org = { ...APOLLO_IO, domain: 'www.apollo.com', domains: ['www.apollo.com'] };
+    expect(await findMatchingOrganisation(clientWith([withWww]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(withWww);
+  });
+
+  it('a company holding the written domain as a secondary domain is not contradicted', async () => {
+    const both: Org = { ...APOLLO_IO, domains: ['apollo.io', 'apollo.com'] };
+    expect(await findMatchingOrganisation(clientWith([both]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(both);
+  });
+
+  it('two name hits, one contradicting: the other is adopted, with no tie refusal', async () => {
+    const bare: Org = { id: 41, name: 'Apollo', domain: '', domains: [], global: false };
+    expect(await findMatchingOrganisation(clientWith([APOLLO_IO, bare]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(bare);
+  });
+
+  it('two name hits, both contradicting: none is adopted, and they do not tie', async () => {
+    const other: Org = { id: 42, name: 'Apollo', domain: 'apollo.net', domains: ['apollo.net'], global: false };
+    expect(await findMatchingOrganisation(clientWith([APOLLO_IO, other]).client, { name: 'Apollo', domain: 'apollo.com' })).toBeNull();
   });
 });

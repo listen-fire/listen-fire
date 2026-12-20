@@ -169,8 +169,9 @@ function registrableDomain(host: string): string | null {
  *  host on the same parent; then an exact name, case, padding and runs of
  *  white space ignored, of an organisation in the workspace. A global record
  *  is never found by its name alone: it shares that name with every company
- *  of that name. More than one workspace organisation with that exact name
- *  refuses the write. */
+ *  of that name. A name hit that holds a domain, none of them the written one,
+ *  is not found: it is another company of the same name. More than one
+ *  workspace organisation with that exact name refuses the write. */
 async function findMatchingOrganisation(
   client: AffinityAPIClient,
   { name, domain }: { name: string; domain?: string | null },
@@ -183,12 +184,18 @@ async function findMatchingOrganisation(
   const named = (org: AffinityOrganisation) => !org.global && plainName(org.name).toLowerCase() === writtenName.toLowerCase();
 
   const writtenHost = domain ? domainHost(domain) : null;
+  const parent = writtenHost ? registrableDomain(writtenHost) : null;
+  const held = (org: AffinityOrganisation) =>
+    [org.domain, ...(org.domains ?? [])].flatMap((held) => (held ? [domainHost(held)] : []));
+  const holdsHost = (org: AffinityOrganisation) => writtenHost !== null && held(org).includes(writtenHost);
+  const holdsParent = (org: AffinityOrganisation) => parent !== null && held(org).includes(parent);
+  // The same comparison the domain rule uses. A name hit that holds a domain
+  // the write does not is a different company of the same name (Apollo on
+  // apollo.io is not Apollo on apollo.com), so its name does not make it exact.
+  const contradictsWritten = (org: AffinityOrganisation) =>
+    writtenHost !== null && held(org).length > 0 && !holdsHost(org) && !holdsParent(org);
+
   if (writtenHost) {
-    const parent = registrableDomain(writtenHost);
-    const held = (org: AffinityOrganisation) =>
-      [org.domain, ...(org.domains ?? [])].flatMap((held) => (held ? [domainHost(held)] : []));
-    const holdsHost = (org: AffinityOrganisation) => held(org).includes(writtenHost);
-    const holdsParent = (org: AffinityOrganisation) => parent !== null && held(org).includes(parent);
     // Affinity's search is a substring match on the stored domain, so the
     // parent finds both the host and the parent; the host alone misses a
     // company holding only the parent.
@@ -214,8 +221,10 @@ async function findMatchingOrganisation(
   // AND its global dataset, each record flagged `global`. No early stop on
   // the first page: a second record of that name further on refuses.
   const orgsByName = await client.findManyOrganisations({ search: writtenName, includeGlobal: true });
+  // A name hit that contradicts the written domain is not exact, so it takes
+  // no part in the tie either; with FUZZY it reaches the judge as a near name.
   const orgByName = theOneFitting({
-    fitting: orgsByName.filter(named),
+    fitting: orgsByName.filter(named).filter((org) => !contradictsWritten(org)),
     describe: (org) => `id ${org.id} "${org.name}"`,
     refusal: (count) =>
       writtenHost

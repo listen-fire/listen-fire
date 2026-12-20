@@ -132,6 +132,30 @@ describe('near names go to the judge', () => {
   });
 });
 
+describe('a name hit whose domain contradicts the written one', () => {
+  const apollo = org(8001, 'Apollo', { domain: 'apollo.io', domains: ['apollo.io'] });
+  const written = { name: 'Apollo', domain: 'apollo.com' };
+
+  it('with FUZZY Name it goes to the judge, not exact', async () => {
+    const { operations } = over({ orgs: [apollo] });
+    const result = await ask(operations, { decoded: ORG, record: written, constraints: fuzzy('Name') });
+    expect(result.candidates.map((c) => [c.externalId, c.exact])).toEqual([['8001', false]]);
+  });
+
+  it('without FUZZY there is no candidate: the write creates', async () => {
+    const { operations } = over({ orgs: [apollo] });
+    const result = await ask(operations, { decoded: ORG, record: written, constraints: { any: [{ all: [{ field: 'Name' }] }] } });
+    expect(result.candidates).toEqual([]);
+  });
+
+  it('a name hit that does not contradict is exact, and the contradicting one is left out', async () => {
+    const bare = org(8002, 'Apollo');
+    const { operations } = over({ orgs: [apollo, bare] });
+    const result = await ask(operations, { decoded: ORG, record: written, constraints: fuzzy('Name') });
+    expect(result.candidates.map((c) => [c.externalId, c.exact])).toEqual([['8002', true]]);
+  });
+});
+
 describe('a key Affinity cannot search', () => {
   it('unique by (Website) fails by name before any request', async () => {
     const { operations, findManyOrganisations } = over({});

@@ -39,7 +39,10 @@ A write finds the record it changes with Affinity's own rules, in order, and the
 
 - **A company** is found by a domain it holds (compared without scheme, `www.`, trailing slash or case, and through its
   parent domain: `app.acme.com` finds the company holding `acme.com`), then by its exact name in your workspace, case,
-  outer spaces and doubled spaces ignored.
+  outer spaces and doubled spaces ignored. A company of that name that holds other domains and not the written one is
+  another company: `{ Name: "Apollo", Domain: "apollo.com" }` does not find the `Apollo` that holds `apollo.io`. With
+  `FUZZY Name` that company goes to the judge with the near names; without it the write creates a new company. A
+  company with no domain, or a write with no domain, finds by name as before.
 - **A person** is found by an email they hold, primary or not, then by their exact first name and last name, each compared
   on its own, case counted, outer spaces and doubled spaces ignored. A first name alone finds a person with no last name.
 - **A company only on Affinity's global list** is found by its domain and never by its name alone.

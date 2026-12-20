@@ -118,6 +118,54 @@ test('a company only on the global list is not adopted without the judge: a judg
   }
 });
 
+// The workspace holds "Veltha" with veltha.example; the program writes the
+// name with veltha.com, so the name alone does not make it the same company.
+const OTHER_DOMAIN = (unique: string) => `write crm-[:Organization]-> { unique by (${unique}), Name: "Veltha", Domain: "veltha.com" }`;
+
+test('a name hit holding another domain is not adopted without FUZZY: the run creates, and the old record is not touched', async () => {
+  const r = await ran(OTHER_DOMAIN('Name'));
+  try {
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /create affinity Organization \d+/);
+    assert.equal(created(r.fake.requests(), '/organizations'), 1, r.fake.requests().join('\n'));
+    assert.deepEqual(
+      changes(r.fake.requests()).filter((request) => request.includes('/organizations/5003')),
+      [],
+      r.fake.requests().join('\n'),
+    );
+  } finally {
+    await r.fake.stop();
+  }
+});
+
+test('a name hit holding another domain goes to the judge with FUZZY: its pick is updated, none creates', async () => {
+  const picked = await ran(OTHER_DOMAIN('FUZZY Name'), { answer: 0 });
+  try {
+    assert.equal(picked.code, 0, picked.out);
+    assert.match(picked.out, /update affinity Organization 5003/);
+    assert.equal(created(picked.fake.requests(), '/organizations'), 0, picked.fake.requests().join('\n'));
+    const [question, ...more] = picked.asked!();
+    assert.deepEqual(more, []);
+    assert.deepEqual(question!.candidates.map((c) => [c.externalId, c.data.Domain]).slice(0, 1), [['5003', 'veltha.example']]);
+  } finally {
+    await picked.fake.stop();
+  }
+  const none = await ran(OTHER_DOMAIN('FUZZY Name'), { answer: { index: null } });
+  try {
+    assert.equal(none.code, 0, none.out);
+    assert.match(none.out, /create affinity Organization \d+/);
+    assert.equal(created(none.fake.requests(), '/organizations'), 1, none.fake.requests().join('\n'));
+    assert.equal(none.asked!().length, 1);
+    assert.deepEqual(
+      changes(none.fake.requests()).filter((request) => request.includes('/organizations/5003')),
+      [],
+      none.fake.requests().join('\n'),
+    );
+  } finally {
+    await none.fake.stop();
+  }
+});
+
 test('two workspace companies of the written name refuse the write, with FUZZY written: nothing is written and the judge is not asked', async () => {
   const r = await ran('write crm-[:Organization]-> { unique by (FUZZY Name), Name: "Veltha" }', { answer: 0, fake: { organisations: [{ name: 'Veltha' }] } });
   try {
