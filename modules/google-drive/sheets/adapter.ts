@@ -55,8 +55,10 @@ import {
   SPREADSHEET_META_TYPE,
   NAMED_CELL_META_TYPE,
   NAMED_CELLS_EDGE,
+  NAMED_CELLS_EDGE_NAME,
   CELL_META_TYPE,
   CELLS_EDGE,
+  CELLS_EDGE_NAME,
   cellAddressesInWhere,
   describeNamedCellMeta,
   describeCellMeta,
@@ -569,9 +571,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       // name off the unpositioned root is a clean empty — never a fallback.
       const entryId = await this.entrySpreadsheetId();
       if (entryId === undefined) return [];
-      if (input.fieldId === NAMED_CELLS_EDGE) return this.namedCellReads(entryId);
-      if (input.fieldId === CELLS_EDGE) return this.cellReads(entryId, input.where);
-      return this.tableRows(entryId, input.fieldId);
+      return this.leavesOf(entryId, input);
     }
     // A table read from a SPREADSHEET node — `s-[c:`Companies (table)`]-> …`,
     // whichever spelling of the hop landed there: the `Spreadsheet` collection
@@ -591,8 +591,14 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       if (input.position.recordType === SPREADSHEET_META_TYPE) throw notGranted(spreadsheetId);
       return [];
     }
-    if (input.fieldId === NAMED_CELLS_EDGE) return this.namedCellReads(spreadsheetId);
-    if (input.fieldId === CELLS_EDGE) return this.cellReads(spreadsheetId, input.where);
+    return this.leavesOf(spreadsheetId, input);
+  }
+
+  /** A spreadsheet's edge, asked for by its id or by the name a program walks
+   *  it by (`Named Cells`, `Cells`); any other name is a table's. */
+  private leavesOf(spreadsheetId: string, input: GetRelatedInput): Promise<RelatedResult[]> {
+    if (input.fieldId === NAMED_CELLS_EDGE || input.fieldId === NAMED_CELLS_EDGE_NAME) return this.namedCellReads(spreadsheetId);
+    if (input.fieldId === CELLS_EDGE || input.fieldId === CELLS_EDGE_NAME) return this.cellReads(spreadsheetId, input.where);
     return this.tableRows(spreadsheetId, input.fieldId);
   }
 

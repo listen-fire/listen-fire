@@ -202,7 +202,8 @@ describe('GoogleDriveFilesAdapter schema introspection', () => {
     expect(fields.get('name')!.required).toBe(false);
     expect(fields.get('id')!.writable).toBe(false);
     expect(fields.get('mimeType')!.writable).toBe(false);
-    expect(file!.references.map((r) => [r.name, r.targetTypeId, r.writable])).toEqual([['Copies', FILE_TYPE, true]]);
+    // Copies is a create path only: Drive has no read of a file's copies, so a walk of it is refused by the checker rather than answered empty.
+    expect(file!.references.map((r) => [r.name, r.targetTypeId, r.writable, r.readable])).toEqual([['Copies', FILE_TYPE, true, false]]);
   });
 
   it('returns null for a foreign / unknown / retired typeId', async () => {

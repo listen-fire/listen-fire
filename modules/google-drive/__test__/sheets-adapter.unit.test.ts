@@ -828,7 +828,8 @@ describe('GoogleSheetsAdapter.getRelated — table rows from a container', () =>
     expect(rows).toEqual([]);
   });
 
-  it('reads the `named cells` edge — each named cell carries its Name + current Value', async () => {
+  // A program's walk names the edge as it is shown (`Named Cells`); the id is what the catalog publishes.
+  it.each(['named cells', 'Named Cells'])('reads the `named cells` edge (asked as %s) — each named cell carries its Name + current Value', async (fieldId) => {
     // The rule-3 read counterpart: named cells enumerate (`listNamedRanges`),
     // each value read by `values.get` on the range name. `WHERE `Name` == …`
     // narrows engine-side.
@@ -856,7 +857,7 @@ describe('GoogleSheetsAdapter.getRelated — table rows from a container', () =>
         recordId: SPREADSHEET_ID,
         data: { Title: `Sheet ${SPREADSHEET_ID}` },
       }),
-      fieldId: 'named cells',
+      fieldId,
       direction: 'outgoing',
     });
     expect(rows.map((r) => r.position.recordType)).toEqual(['Named cell', 'Named cell']);
@@ -915,14 +916,14 @@ describe('GoogleSheetsAdapter `cells` read', () => {
     expect(cell?.capability?.filterOperators).toEqual(['eq']);
   });
 
-  it('reads the addressed cell — one values.get per `Cell` == … in the WHERE', async () => {
+  it.each(['cells', 'Cells'])('reads the addressed cell (asked as %s) — one values.get per `Cell` == … in the WHERE', async (fieldId) => {
     const { adapter } = makeAdapter();
     const client = cellClient({ 'Dashboard!B2': 1.27, 'Dashboard!C3': 'ok' });
     (adapter as unknown as { getApiClient: () => Promise<typeof client> }).getApiClient =
       async () => client;
     const rows = await adapter.getRelated({
       position: spreadsheetNode(),
-      fieldId: 'cells',
+      fieldId,
       direction: 'outgoing',
       where: { type: 'logical', op: 'or', operands: [eqCell('Dashboard!B2'), eqCell('Dashboard!C3')] },
     });

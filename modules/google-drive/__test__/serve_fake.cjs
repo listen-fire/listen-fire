@@ -31,13 +31,16 @@ process.chdir(own);
 
 // The shared fake seeds a Deals folder holding a memo, and two spreadsheets in
 // its Sheets store only. A spreadsheet is a Drive file too, so Drive is told
-// of both here, for a grant of one to find it; and a template the app may
-// copy. `lf.kit.state` grants the folder and the spreadsheets.
+// of both here, for a grant of one to find it; a template the app may copy;
+// and a folder inside Deals, so a folder's folders have one to read.
+// `lf.kit.state` grants the folder and the spreadsheets.
 const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
+const FOLDER = 'application/vnd.google-apps.folder';
 const FILES = [
   { id: 'test-spreadsheet-001', name: 'Pipeline Sheet', mimeType: SPREADSHEET, parents: ['root'] },
   { id: 'test-spreadsheet-plain', name: 'Dealflow Log', mimeType: SPREADSHEET, parents: ['root'] },
   { id: 'doc-template', name: 'Brief template', mimeType: 'application/vnd.google-apps.document', parents: ['fold-deals'], content: 'Dear {{name}}' },
+  { id: 'fold-term-sheets', name: 'Term sheets', mimeType: FOLDER, parents: ['fold-deals'] },
 ];
 
 async function seed(upstream) {
