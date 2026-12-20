@@ -194,6 +194,32 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     const { client } = listOf([...older(10), ...Array.from({ length: 1100 }, (_, i) => entry(i + 1, { at: T }))]);
     await expect(poll(client, { createdAfter: MARK })).rejects.toThrow(/more than 1000 entries made in the same millisecond/);
   });
+
+  it('E4: an entry removed between two page requests does not let the next one slip between them', async () => {
+    const { client, store } = listOf([...range(1, 250), ...older(300)]);
+    // After the first request, the newest entry goes: every later entry moves up one place.
+    store.afterRequest = (request) => {
+      if (request === 1) store.entries = store.entries.filter((e) => e.id !== 'e250');
+    };
+    const { all } = await pollUntilQuiet(client, { createdAfter: MARK });
+    const left = range(1, 249);
+    for (const e of left) expect(all).toContain(`lst-1:${e.id}`);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('E4: older entries removed while a list that is behind is read oldest first: none of the new ones slips', async () => {
+    const { client, store } = listOf([...range(1, 1200), ...older(300)]);
+    let removed = 0;
+    store.afterRequest = () => {
+      // 30 older entries go after each request, so every page starts 30 places earlier than the last request said.
+      const old = store.entries.filter((e) => e.createdAt < MARK).slice(0, 30).map((e) => e.id);
+      removed += old.length;
+      store.entries = store.entries.filter((e) => !old.includes(e.id));
+    };
+    const { all } = await pollUntilQuiet(client, { createdAfter: MARK }, { listPages: 5 });
+    expect(removed).toBeGreaterThan(0);
+    expectEachOnce(all, range(1, 1200));
+  });
 });
 
 describe('a checkpoint written by an earlier version', () => {
