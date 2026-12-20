@@ -842,10 +842,15 @@ export class GmailAttachmentTooLargeError extends Error {
 
 /** A message past `GMAIL_MAX_MESSAGE_BYTES` is not sent: nothing reached Gmail. */
 function refuseOversize(raw: string, operation: string): void {
-  const bytes = decodedLength(raw);
+  refuseOversizeBytes(decodedLength(raw), operation);
+}
+
+/** The same refusal for a message counted in bytes before it is joined, so that
+ *  a message that is too large is never held whole. */
+export function refuseOversizeBytes(bytes: number, operation?: string): void {
   if (bytes > GMAIL_MAX_MESSAGE_BYTES) {
     throw new WriteNotAppliedError(
-      `Gmail ${operation}: the message is ${bytes} bytes and the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes (Google's 25 MB, counted on the message as sent, files base64 encoded) in one message, so nothing was sent`,
+      `Gmail${operation === undefined ? '' : ` ${operation}`}: the message is ${bytes} bytes and the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes (Google's 25 MB, counted on the message as sent, files base64 encoded) in one message, so nothing was sent`,
     );
   }
 }

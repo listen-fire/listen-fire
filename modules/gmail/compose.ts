@@ -15,7 +15,8 @@
 import { toBase64 } from 'module-kit/hashing';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
+import { refuseOversizeBytes } from './api_client';
+import { base64LinesLength, encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
 
 const CRLF = '\r\n';
 
@@ -278,7 +279,9 @@ function multipart(input: { subtype: string; parts: Part[]; boundary: string }):
 /** The pieces as one array of bytes, each written once. */
 function bytesOfPieces(pieces: Piece[]): Uint8Array {
   const encoded = pieces.map((piece) => (typeof piece === 'string' ? utf8(piece) : piece));
-  const out = new Uint8Array(encoded.reduce((total, piece) => total + piece.length, 0));
+  const total = encoded.reduce((sum, piece) => sum + piece.length, 0);
+  refuseOversizeBytes(total);
+  const out = new Uint8Array(total);
   let at = 0;
   for (const piece of encoded) {
     out.set(piece, at);
@@ -337,6 +340,8 @@ export function buildRfc2822Bytes(
   const attachments = message.attachments ?? [];
 
   refuseUnfitHeaders(message);
+  // Before a file is encoded: the encoded text is the largest thing held.
+  refuseOversizeBytes(attachments.reduce((sum, file) => sum + base64LinesLength(file.content.length), 0));
 
   const body = bodyPart({
     bodyText: message.bodyText,
