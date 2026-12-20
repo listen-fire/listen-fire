@@ -167,23 +167,37 @@ class EventParser {
 }
 
 /** A body's chunks, from the async iterable a component's fetch answers with
- *  or a web stream's reader. Leaving the loop early lets the body go. */
-async function* chunksOf(body: ReadableStream<Uint8Array> | null): AsyncGenerator<Uint8Array> {
+ *  or a web stream's reader. Leaving the loop early lets the body go. A body
+ *  that breaks off while it is read fails as `brokeOff` says. */
+async function* chunksOf(body: ReadableStream<Uint8Array> | null, brokeOff: string): AsyncGenerator<Uint8Array> {
   if (body === null) return;
-  if (isAsyncIterable(body)) {
-    for await (const chunk of body) yield bytesOf(chunk);
-    return;
-  }
-  const reader = body.getReader();
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return;
-      yield bytesOf(value);
+    if (isAsyncIterable(body)) {
+      for await (const chunk of body) yield bytesOf(chunk);
+      return;
     }
-  } finally {
-    await reader.cancel().catch(() => undefined);
+    const reader = body.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        yield bytesOf(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  } catch (error) {
+    // What the loop over the chunks throws ends this generator by `return`, so
+    // what is caught here came from reading the body.
+    if (error instanceof McpHttpError) throw error;
+    throw new McpHttpError(`${brokeOff}: ${reasonOf(error)}`);
   }
+}
+
+/** An error's message, with its cause's: Node's fetch says `terminated`, and why in the cause. */
+function reasonOf(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return error.cause instanceof Error && error.cause.message !== '' ? `${error.message} (${error.cause.message})` : error.message;
 }
 
 function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
@@ -214,7 +228,7 @@ async function excerptOf(response: Response, limit: number): Promise<string> {
   const chunks: Uint8Array[] = [];
   let read = 0;
   try {
-    for await (const chunk of chunksOf(response.body)) {
+    for await (const chunk of chunksOf(response.body, 'the server’s refusal broke off')) {
       chunks.push(chunk);
       read += chunk.length;
       if (read >= limit) break;
@@ -379,7 +393,7 @@ export class McpHttpClient {
     }
     const chunks: Uint8Array[] = [];
     let read = 0;
-    for await (const chunk of chunksOf(response.body)) {
+    for await (const chunk of chunksOf(response.body, `the server’s answer to ${request.method} broke off`)) {
       read += chunk.length;
       if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
       chunks.push(chunk);
@@ -401,7 +415,7 @@ export class McpHttpClient {
   private async answerFromStream(response: Response, request: { id: number; method: string }): Promise<unknown> {
     const parser = new EventParser(this.maxEventBytes);
     let read = 0;
-    for await (const chunk of chunksOf(response.body)) {
+    for await (const chunk of chunksOf(response.body, `the server’s event stream broke off before it answered ${request.method}`)) {
       read += chunk.length;
       if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
       for (const event of parser.push(chunk)) {

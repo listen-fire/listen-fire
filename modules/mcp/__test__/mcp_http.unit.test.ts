@@ -670,3 +670,33 @@ describe('the bound on one event of a stream', () => {
     expect(MCP_MAX_EVENT_BYTES).toBe(MCP_MAX_ANSWER_BYTES);
   });
 });
+
+describe('an answer cut off before it is whole', () => {
+  let server: Scripted;
+  beforeEach(async () => {
+    server = await scripted();
+  });
+  afterEach(() => server.close());
+
+  it('fails an event stream the server breaks off before the answer, naming the request', async () => {
+    server.replies['tools/list'] = (res) => {
+      stream(res, [event({ jsonrpc: '2.0', method: 'notifications/progress', params: {} })], { end: false });
+      setTimeout(() => res.socket?.destroy(), 20);
+    };
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, timeoutMs: 5000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow(/^the server’s event stream broke off before it answered tools\/list: /);
+  });
+
+  it('fails a JSON answer the server breaks off, naming the request', async () => {
+    server.replies['tools/list'] = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+      res.write('{"jsonrpc":"2.0",');
+      setTimeout(() => res.socket?.destroy(), 20);
+    };
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, timeoutMs: 5000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow(/^the server’s answer to tools\/list broke off: /);
+  });
+});
+
