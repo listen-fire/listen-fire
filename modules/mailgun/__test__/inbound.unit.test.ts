@@ -300,6 +300,14 @@ describe('@lf/mailgun names an email by what it says, not by the header its send
     expect(again).toBe(first);
   });
 
+  it('one signed delivery replayed with another body is another email, as the README says', async () => {
+    const signed = new URLSearchParams(delivery(EMAIL, { token: 'tok-a' }));
+    const replayed = new URLSearchParams(signed);
+    replayed.set('subject', 'Something the replayer wrote');
+    expect(replayed.get('signature')).toBe(signed.get('signature'));
+    expect(await identityOf(replayed.toString())).not.toBe(await identityOf(signed.toString()));
+  });
+
   it('a different attachment name or size, or an attachment link that changed, is told apart as the email says', async () => {
     const withFiles = (attachments: unknown) => delivery({ ...EMAIL, attachments: JSON.stringify(attachments) }, { token: 'tok-a' });
     const link = (host: string, size: number, name = 'a.pdf') => [{ url: `https://${host}/v3/domains/lf.test/messages/m/attachments/0`, name, size }];
