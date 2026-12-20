@@ -120,6 +120,31 @@ describe('a write whose search for a match found more records than the judge tak
     expect(String(failure)).toContain('listen-fire connect @lf/attio --setting judge_candidates=20');
   });
 
+  it('fails the write by name, and offers no "no match", when the search for a match fails', async () => {
+    const { adapter } = adapterFinding(0);
+    const client = await Reflect.get(adapter, 'getApiClient').call(adapter);
+    Reflect.set(client, 'queryRecordsWithFilter', async () => {
+      throw new Error('Attio API 503 on POST /v2/objects/deals/records/query: unavailable');
+    });
+    const failure = await resolve(adapter).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WriteNotAppliedError);
+    expect(String(failure)).toContain(
+      'AttioAdapter: the search for a Deals record that already fits the written unique by fields failed, so the write cannot tell whether it would create a second one. Nothing was written. Attio said: Attio API 503 on POST /v2/objects/deals/records/query: unavailable',
+    );
+  });
+
+  it('fails the write by name when the attributes the search is built from cannot be read', async () => {
+    const { adapter, requested } = adapterFinding(0);
+    const client = await Reflect.get(adapter, 'getApiClient').call(adapter);
+    Reflect.set(client, 'listAttributes', async () => {
+      throw new Error('@lf/attio: reading the attributes of the object obj-deals stopped after 20 pages (10000 attributes) with more still to read. Raise the setting attribute_pages (now 20) to read more.');
+    });
+    const failure = await resolve(adapter).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WriteNotAppliedError);
+    expect(String(failure)).toContain('AttioAdapter: the search for a Deals record that already fits the written unique by fields could not be built: reading the attributes of Deals failed. Nothing was written. Attio said: @lf/attio: reading the attributes');
+    expect(requested).toEqual([]);
+  });
+
   it('takes the judge’s number from the setting', async () => {
     const { adapter, requested } = adapterFinding(25, 30);
     const result = await resolve(adapter);

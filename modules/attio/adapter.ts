@@ -1369,15 +1369,14 @@ export class AttioAdapter extends BaseAdapter {
     // wrapper, and multi-value attributes must not be filtered with an
     // array value (Attio rejects with `filter_error`). Cache hit is the
     // common case here; first-time miss falls back to a live fetch.
-    let attrs: AttioAttribute[] = [];
+    // Without them the filter takes the wrong shape and finds nothing, and the
+    // write would then create a record that is already there.
+    let attrs: AttioAttribute[];
     try {
       const client = await this.getApiClient();
       attrs = await client.listAttributes({ objectId: obj.id });
     } catch (err) {
-      logger.warn('[AttioAdapter.resolveByConstraints] attribute fetch failed', {
-        recordType: input.recordType,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      throw matchSearchFailed({ recordType: input.recordType, why: `could not be built: reading the attributes of ${input.recordType} failed`, cause: err });
     }
     const attrBySlug = new Map<string, AttioAttribute>();
     for (const a of attrs) {
@@ -1462,11 +1461,8 @@ export class AttioAdapter extends BaseAdapter {
         limit: judgeCandidates + 1,
       });
     } catch (err) {
-      logger.warn('[AttioAdapter.resolveByConstraints] filter query failed', {
-        recordType: input.recordType,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return { candidates: [] };
+      // "No match" here would create a second record.
+      throw matchSearchFailed({ recordType: input.recordType, why: 'failed, so the write cannot tell whether it would create a second one', cause: err });
     }
 
     if (matches.length === 0) return { candidates: [] };
@@ -4672,6 +4668,17 @@ async function fromTheFirstWrite(done: string, writes: (wrote: () => void) => Pr
     if (!applied) throw error;
     throw mayHaveApplied(done, error);
   }
+}
+
+/** A write's search for a record that already fits its unique by did not
+ *  answer: nothing was written, and the write fails rather than create. */
+function matchSearchFailed(input: { recordType: string; why: string; cause: unknown }): WriteNotAppliedError {
+  const said = input.cause instanceof Error ? input.cause.message : String(input.cause);
+  const status = /Attio Error: (\d{3})/.exec(said)?.[1];
+  return new WriteNotAppliedError(
+    `AttioAdapter: the search for a ${input.recordType} record that already fits the written unique by fields ${input.why}. Nothing was written. Attio said: ${said}`,
+    { cause: input.cause, ...(status !== undefined ? { status: Number(status) } : {}) },
+  );
 }
 
 function mayHaveApplied(done: string, error: unknown): WriteMayHaveAppliedError {
