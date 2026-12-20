@@ -27,9 +27,9 @@ describe('every request starts with the base address', () => {
   ])('through every client method, with %s', async (_label, base, expected) => {
     const { client, urls } = recording(base);
     const anything = { id: 1, listId: 2, listEntryId: 3, orgId: 4, term: 'x', search: 'x', field_id: 5, entity_id: 6, value: 'v' };
-    const methods = Object.getOwnPropertyNames(AffinityAPIClient.prototype).filter((name) => name !== 'constructor' && name !== 'fetch' && name !== 'fetchAllPages' && typeof (client as never)[name] === 'function');
+    const methods = Object.getOwnPropertyNames(AffinityAPIClient.prototype).filter((name) => name !== 'constructor' && name !== 'fetch' && name !== 'fetchAllPages' && typeof Reflect.get(client, name) === 'function');
     for (const name of methods) {
-      await Promise.resolve((client as never)[name](anything)).catch(() => undefined);
+      await Promise.resolve(Reflect.apply(Reflect.get(client, name), client, [anything])).catch(() => undefined);
     }
     expect(urls.length).toBeGreaterThan(20);
     expect(urls.filter((url) => !url.startsWith(expected))).toEqual([]);
