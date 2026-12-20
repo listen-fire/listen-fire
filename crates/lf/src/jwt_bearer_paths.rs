@@ -528,3 +528,31 @@ fn a_pin_mismatch_refuses_the_next_exchange_and_a_held_token_is_used_until_it_en
         assert!(seen.borrow().is_empty());
     });
 }
+
+/// At a module's first call no declaration has been read; the key field's name `credential add` stored on the
+/// entry withholds it all the same, as the bearer and as a setting, whatever the value looks like.
+#[test]
+fn the_stored_key_field_is_withheld_before_any_declaration_is_read() {
+    on_one_thread(async {
+        let port = served("{}").await;
+        let url = format!("http://127.0.0.1:{port}/");
+        let served_module = Reached::Served(crate::module_hosts::Lease::remote(&url));
+        let stored = [("private_key", THE_KEY), ("region", "eu"), ("lf_token_key_field", "private_key")];
+        let credentials = hand_written(&entry_name(), &stored);
+        let as_bearer = served_external(&format!("url: {url}"), Some("private_key"));
+        assert_eq!(
+            started(&as_bearer, Reach::Url(url.clone()), &credentials).await.unwrap_err(),
+            "external \"declarer\" sends its credential's private_key as the bearer, which is the key of a jwtBearer credential; listen-fire does not send it to the module",
+            "the start's manifest call"
+        );
+        let external = served_external(&format!("url: {url}"), None);
+        let settings = ["region".to_string(), "private_key".to_string()];
+        let limits = ModuleLimits::default();
+        let bare = Target { external: &external, reached: &served_module, declarations: &[], methods: &[], settings: &settings, limits: &limits, inbound_url: None };
+        for credentials in [credentials, from_the_environment(&entry_name(), &stored)] {
+            let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
+            let answer = send(&bare, &credentials, None, None, sending).await.unwrap();
+            assert_eq!(answer.get("settings").map(Js::to_json), Some(r#"{"region":"eu"}"#.to_string()));
+        }
+    });
+}

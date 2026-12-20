@@ -267,9 +267,10 @@ pub struct Inputs<'i> {
     pub auth_field: Option<&'i str>,
 }
 
-/// The fields the `jwtBearer` declarations of one module name as their key. A call
-/// hands the module none of them, as a setting or as any credential's field,
-/// whatever else also names them.
+/// The fields the `jwtBearer` declarations of one module name as their key, and
+/// the key fields `credential add` stored on the entries a call reads. A call
+/// hands the module none of them, as a setting, as any credential's field or as
+/// the bearer, whatever else also names them.
 pub struct Withheld<'d> {
     keys: Vec<&'d str>,
 }
@@ -277,6 +278,16 @@ pub struct Withheld<'d> {
 impl<'d> Withheld<'d> {
     pub fn of(declarations: &'d [Declaration]) -> Withheld<'d> {
         Withheld { keys: declarations.iter().filter_map(Declaration::jwt_bearer).map(|jwt| jwt.key.as_str()).collect() }
+    }
+
+    /// With the stored names too: at a module's first call no declaration has been read yet.
+    pub fn and_stored(mut self, stored: &'d [String]) -> Withheld<'d> {
+        for name in stored {
+            if !self.holds(name) {
+                self.keys.push(name);
+            }
+        }
+        self
     }
 
     pub fn holds(&self, name: &str) -> bool {
@@ -287,6 +298,11 @@ impl<'d> Withheld<'d> {
     pub fn keys(&self) -> &[&'d str] {
         &self.keys
     }
+}
+
+/// The key field names stored on `entries` (`lf_token_key_field`), wherever they come from.
+pub fn stored_key_fields<'f>(entries: impl Iterator<Item = &'f Fields>) -> Vec<String> {
+    entries.filter_map(|fields| fields.iter().find(|(name, _)| same_name(name, TOKEN_KEY_FIELD_FIELD)).map(|(_, value)| value.clone())).filter(|name| !name.is_empty()).collect()
 }
 
 /// What a WebAssembly module's package declares it reaches.

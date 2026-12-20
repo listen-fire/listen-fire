@@ -540,8 +540,10 @@ pub fn caller_of(of: CallerOf<'_>) -> Caller<'_> {
 async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Result<Answered, String> {
     let name = &target.external.manifest.name;
     let install = install_of(credentials, name);
-    let withheld = Withheld::of(target.declarations);
-    let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref()).map(|settings| without_keys(&withheld, settings));
+    let install_fields = install.map(current_fields);
+    let stored = crate::oauth2::stored_key_fields(install_fields.iter().chain(presented.credential.map(|c| c.fields)));
+    let withheld = Withheld::of(target.declarations).and_stored(&stored);
+    let settings = settings_sent(target.settings, install_fields.as_ref(), sending.settings.as_ref()).map(|settings| without_keys(&withheld, settings));
     let credential = presented.sent.map(|mut sent| {
         if let Some(fields) = sent.get_mut("fields") {
             *fields = without_keys(&withheld, fields.take());
@@ -692,7 +694,8 @@ fn refuse_unstored(mut answered: Answered, method: &str, module: &str, held: &dy
 }
 
 /// The `Authorization` secret: the named field of the signing entry (externals.ts `callSecret`).
-/// Never a field a `jwtBearer` declaration of the module names as its key, nor,
+/// Never a field a `jwtBearer` declaration of the module names as its key, or the
+/// signing entry stored as its key field, nor,
 /// before any declaration is read (the start's manifest call), a value that holds
 /// a private key.
 fn bearer_of(target: &Target<'_>, signer: Option<(&str, Fields)>) -> Result<Option<String>, String> {
@@ -703,7 +706,8 @@ fn bearer_of(target: &Target<'_>, signer: Option<(&str, Fields)>) -> Result<Opti
         return Err(format!("external \"{name}\" needs a credential (its auth field is \"{}\")", auth.field));
     };
     let field = &auth.field;
-    if Withheld::of(target.declarations).holds(field) {
+    let stored = crate::oauth2::stored_key_fields(std::iter::once(&fields));
+    if Withheld::of(target.declarations).and_stored(&stored).holds(field) {
         return Err(format!("external \"{name}\" sends its credential's {field} as the bearer, which is the key of a jwtBearer credential; listen-fire does not send it to the module"));
     }
     match fields.get(field) {
