@@ -92,6 +92,18 @@ class AffinityAmbiguousMatch extends Error {
   }
 }
 
+/** A `unique by` names a field Affinity has no search for. The write fails
+ *  before any request: finding nothing would let it create a second record of
+ *  what the author meant to match. */
+class AffinityUnsearchableKey extends Error {
+  constructor(readonly field: string) {
+    super(
+      `AffinityAdapter: Affinity finds an organization by Domain and Name, and a person by Email, First name and Last name; 'unique by' names "${field}", which Affinity cannot search. Drop it from 'unique by'.`,
+    );
+    this.name = 'AffinityUnsearchableKey';
+  }
+}
+
 /** The one record in `fitting`, null for none; more than one refuses. */
 function theOneFitting<T>(fitting: T[], refusal: (count: number) => string): T | null {
   if (fitting.length > 1) throw new AffinityAmbiguousMatch(refusal(fitting.length), fitting.length);
@@ -165,4 +177,17 @@ async function findMatchingOrganisation(
   return orgByName ? found('exact workspace name', orgByName) : found(null, null);
 }
 
-export { AffinityAmbiguousMatch, findMatchingOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken, theOneFitting };
+/** The organisations whose name or domain contains `name`, for the judge:
+ *  the workspace's own in Affinity's order, then the global ones, at most
+ *  `limit`. A global record is a candidate here, never a hit of its own: it
+ *  shares its name with every company of that name. */
+async function findNearOrganisations(
+  client: AffinityAPIClient,
+  { name, limit }: { name: string; limit: number },
+): Promise<AffinityOrganisation[]> {
+  if (!name.trim()) return [];
+  const found = await client.findManyOrganisations({ search: name, includeGlobal: true });
+  return [...found.filter((org) => !org.global), ...found.filter((org) => org.global)].slice(0, limit);
+}
+
+export { AffinityAmbiguousMatch, AffinityUnsearchableKey, findMatchingOrganisation, findNearOrganisations, normalizeEmail, ownsEmail, splitNameByLastToken, theOneFitting };

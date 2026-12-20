@@ -106,8 +106,8 @@ describe('AffinityAdapter.describe', () => {
     // Identity is the module's own: no key declared, so the engine takes the
     // one record the module answers.
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
-    expect(descriptor!.supportsFuzzyResolution).toBe(true);
-    expect(descriptor!.uniquenessAuthorable).toBe(false);
+    expect(descriptor!.supportsFuzzyResolution).toEqual(['Name']);
+    expect(descriptor!.uniquenessAuthorable).toBeUndefined();
   });
 
   it('maps person built-ins + the organizations reference, and advertises fuzzy resolution', async () => {
@@ -120,7 +120,8 @@ describe('AffinityAdapter.describe', () => {
     expect(byId.get('200')!.kind).toBe('string'); // custom TEXT
     expect(descriptor!.references[0].fieldId).toBe('organizations');
     expect(descriptor!.references[0].targetTypeId).toBe('Organization');
-    expect(descriptor!.supportsFuzzyResolution).toBe(true);
+    expect(descriptor!.supportsFuzzyResolution).toEqual(['First name', 'Last name']);
+    expect(descriptor!.uniquenessAuthorable).toBeUndefined();
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
     // Read only, so the checker refuses a write or a match that names it.
     expect(byId.get('name')).toMatchObject({ displayName: 'Full name', writable: false });
@@ -1080,7 +1081,7 @@ describe('AffinityAdapter.resolveEntity', () => {
     // The system's values, not the asserted ones: this is the record the write
     // found (its handle's `@old`).
     expect(result.candidates).toEqual([
-      { adapterType: 'affinity', externalId: '42', data: { Name: 'Acme Incorporated', Domain: 'acme.io', Domains: ['acme.io', 'acme.com'] } },
+      { adapterType: 'affinity', externalId: '42', exact: true, data: { Name: 'Acme Incorporated', Domain: 'acme.io', Domains: ['acme.io', 'acme.com'], Global: false } },
     ]);
   });
 

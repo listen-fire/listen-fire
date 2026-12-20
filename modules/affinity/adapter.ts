@@ -133,6 +133,7 @@ function isEmployerEdge(edgeName: string): boolean {
   );
 }
 import { resolveEntity as doResolveEntity } from './resolve';
+import { DEFAULT_JUDGE_CANDIDATES } from './settings';
 import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 import {
   assertCustomReference,
@@ -651,10 +652,10 @@ export class AffinityAdapter extends BaseAdapter {
   // ── 2. Entity resolution ───────────────────────────────────────────────
 
   async resolveEntity(input: ResolveEntityInput): Promise<ResolveEntityResult> {
-    // The engine names the record type / `record` keys / constraint fields by
-    // this adapter's NATURAL names. Two first-line translations: (a) the type
+    // The engine names the record type / `record` keys by this adapter's NATURAL names (the constraints stay
+    // natural: a refused key is named as authored). Two first-line translations: (a) the type
     // NAME → its structured id (`{ entity }`) via the cache, which selects the
-    // org/person identity reader; (b) each `record` key + constraint `field`
+    // org/person identity reader; (b) each `record` key
     // property-first (`tryFieldId`), else edge (`tryEdgeWriteName`), else leave
     // as-is (an edge-valued `{ id }` entry keeps its value). `recordType` itself
     // STAYS the natural name — the bridge stage matches it against the persisted
@@ -676,17 +677,12 @@ export class AffinityAdapter extends BaseAdapter {
     // list's own identity first — the same re-homing the create does.
     const forResolve = await this.narrowedListEntryType(decoded, record);
 
-    const constraints = {
-      any: input.constraints.any.map((branch) => ({
-        all: branch.all.map((entry) => ({ ...entry, field: renameKey(entry.field) })),
-      })),
-    };
-
     const operations = await this.getOperations();
     return doResolveEntity({
       operations,
       decoded: forResolve,
-      resolve: { ...input, record, constraints },
+      judgeCandidates: () => this.host.judgeCandidates?.() ?? DEFAULT_JUDGE_CANDIDATES,
+      resolve: { ...input, record },
     });
   }
 
@@ -2067,6 +2063,8 @@ export interface AffinityHost {
   tenant: string;
   /** A client for the install's credential, asked for once by each adapter: each answer a new client. */
   client(): Promise<AffinityAPIClient>;
+  /** The most near records a fuzzy write sends to the judge; asked only when one does. */
+  judgeCandidates?(): number;
 }
 
 /**

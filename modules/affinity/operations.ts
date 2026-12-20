@@ -4,6 +4,7 @@ import type { ParentAssociation } from 'movement-engine/public/adapter';
 import { AffinityAPIClient, isDomainRefusal } from './api_client';
 import {
   findMatchingOrganisation,
+  findNearOrganisations,
   normalizeEmail,
   ownsEmail,
   splitNameByLastToken,
@@ -18,6 +19,9 @@ import {
 } from './employer_association';
 
 export type { AffinityPersonRecord };
+
+const holdsAnyEmail = (person: AffinityPersonRecord) =>
+  Boolean(normalizeEmail(person.primary_email)) || (person.emails ?? []).some((candidate) => normalizeEmail(candidate));
 
 /** What the write paths record about the decisions they made; the hosted
  *  pipeline passes its trace, the movement path a no-op. */
@@ -35,6 +39,21 @@ export class AffinityOperations {
   /** The organisation one of the module's rules finds, as fetched, or null. */
   async findMatchingOrganisation(query: { name: string; domain?: string | null }): Promise<AffinityOrganisation | null> {
     return findMatchingOrganisation(this.client, query);
+  }
+
+  /** The organisations near `name` for the judge, workspace first. */
+  async findNearOrganisations(query: { name: string; limit: number }): Promise<AffinityOrganisation[]> {
+    return findNearOrganisations(this.client, query);
+  }
+
+  /** The people near `name` for the judge, in Affinity's order, at most
+   *  `limit`. Someone holding only addresses other than the written `email`
+   *  is another person, as for the exact name rule. */
+  async findNearPeople({ name, email, limit }: { name: string; email?: string | null; limit: number }): Promise<AffinityPersonRecord[]> {
+    if (!name.trim()) return [];
+    const people = await this.client.findManyPeople({ search: name });
+    const another = (person: AffinityPersonRecord) => Boolean(normalizeEmail(email)) && holdsAnyEmail(person);
+    return people.filter((person) => !another(person)).slice(0, limit);
   }
 
   /** The person one of the module's rules finds, as fetched, or null, and the
@@ -65,8 +84,7 @@ export class AffinityOperations {
     if (!name.trim()) return found(null, null);
     // Reached with an email only when nobody holds it, so a named person who
     // holds any email holds a different one.
-    const holdsNoEmail = (person: AffinityPersonRecord) =>
-      !normalizeEmail(person.primary_email) && !(person.emails ?? []).some((candidate) => normalizeEmail(candidate));
+    const holdsNoEmail = (person: AffinityPersonRecord) => !holdsAnyEmail(person);
     const named = (person: AffinityPersonRecord) =>
       `${person.first_name} ${person.last_name}` === name && (!wanted || holdsNoEmail(person));
     // No early stop on the first page: a second person of that name further

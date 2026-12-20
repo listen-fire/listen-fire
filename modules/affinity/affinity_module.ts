@@ -13,6 +13,7 @@ import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'm
 import { affinityAdapterPerCall } from './adapter';
 import { AFFINITY_LIMITS, affinityCredsParser, getAffinityClient, type AffinityAPIClient } from './api_client';
 import { AFFINITY_MANIFEST } from './manifest';
+import { AFFINITY_SETTING_DECLARATIONS, judgeCandidatesFrom } from './settings';
 
 /** The client the context's credential reaches Affinity with. */
 export function affinityClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Promise<AffinityAPIClient> {
@@ -45,6 +46,7 @@ export function defineAffinityModule() {
     ],
     // Four requests in flight per credential. Every request goes through
     // `ctx.fetch`, so the host counts and holds each one, retries included.
+    settings: AFFINITY_SETTING_DECLARATIONS,
     limits: AFFINITY_LIMITS,
     hostLimits: true,
     // Today's provider key and header chain, so every registered webhook URL and
@@ -62,6 +64,7 @@ export function defineAffinityModule() {
       affinityAdapterPerCall({
         tenant: ctx.config.tenant,
         client: affinityClientFrom(ctx),
+        judgeCandidates: () => judgeCandidatesFrom(ctx.config.constructionArgs),
         files: ctx.files,
       }),
   });
