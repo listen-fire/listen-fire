@@ -7,7 +7,7 @@
 
 import type { AdapterModuleDefinition } from 'module-kit/define';
 
-import { MAX_TOOL_PAGES, MAX_TOOLS, type ConnectionOptions } from './client';
+import { MAX_KEPT_LISTING_BYTES, MAX_LISTING_BYTES, MAX_TOOL_PAGES, MAX_TOOLS, type ConnectionOptions } from './client';
 import { MCP_MAX_ANSWER_BYTES, MCP_MAX_EVENT_BYTES, MCP_MAX_REDIRECTS, MCP_REQUEST_TIMEOUT_MS } from './mcp_http';
 
 const MEBIBYTE = 1024 * 1024;
@@ -20,6 +20,8 @@ const RANGES = {
   redirects: { least: 0, most: 20, fallback: MCP_MAX_REDIRECTS, what: 'How many redirects of a request are followed' },
   tool_pages: { least: 1, most: 10_000, fallback: MAX_TOOL_PAGES, what: 'The most pages of tools one listing reads' },
   tools_listed: { least: 1, most: 1_000_000, fallback: MAX_TOOLS, what: 'The most tools one server may list' },
+  listing_bytes: { least: 1024, most: 256 * MEBIBYTE, fallback: MAX_LISTING_BYTES, what: 'The most bytes, as JSON, all the pages of one tool listing may total' },
+  listing_cache_bytes: { least: 1024, most: 1024 * MEBIBYTE, fallback: MAX_KEPT_LISTING_BYTES, what: 'The most bytes of tool listings kept between calls, for all servers' },
 } as const;
 
 type SettingName = keyof typeof RANGES;
@@ -31,7 +33,7 @@ export const MCP_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['sett
 }));
 
 /** The connection options the install's settings give. */
-export function mcpSettingsFrom(settings: Readonly<Record<string, string | undefined>>): Required<Pick<ConnectionOptions, 'timeoutMs' | 'maxAnswerBytes' | 'maxEventBytes' | 'maxRedirects' | 'maxToolPages' | 'maxTools'>> {
+export function mcpSettingsFrom(settings: Readonly<Record<string, string | undefined>>): Required<Pick<ConnectionOptions, 'timeoutMs' | 'maxAnswerBytes' | 'maxEventBytes' | 'maxRedirects' | 'maxToolPages' | 'maxTools' | 'maxListingBytes' | 'maxKeptListingBytes'>> {
   const whole = (name: SettingName): number => {
     const raw = settings[name];
     const { least, most, fallback } = RANGES[name];
@@ -49,5 +51,7 @@ export function mcpSettingsFrom(settings: Readonly<Record<string, string | undef
     maxRedirects: whole('redirects'),
     maxToolPages: whole('tool_pages'),
     maxTools: whole('tools_listed'),
+    maxListingBytes: whole('listing_bytes'),
+    maxKeptListingBytes: whole('listing_cache_bytes'),
   };
 }

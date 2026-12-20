@@ -57,6 +57,10 @@ export function addressOf(credential: string, fields: CredentialFields): ServerA
  *  server that pages without end must not grow the list without end. */
 export const MAX_TOOL_PAGES = 100;
 export const MAX_TOOLS = 10_000;
+/** The most bytes (as JSON) one listing of tools may total, whatever its pages: the answer bound is for one page alone. */
+export const MAX_LISTING_BYTES = 16 * 1024 * 1024;
+/** The most bytes of tool listings kept between calls, process wide. */
+export const MAX_KEPT_LISTING_BYTES = 32 * 1024 * 1024;
 
 function isToolCall(init: StreamingRequestInit | undefined): boolean {
   if (typeof init?.body !== 'string') return false;
@@ -129,6 +133,9 @@ export interface ConnectionOptions {
   maxRedirects?: number;
   maxToolPages?: number;
   maxTools?: number;
+  /** The bytes one listing may total, and the bytes of listings kept; the defaults `MAX_LISTING_BYTES`, `MAX_KEPT_LISTING_BYTES`. */
+  maxListingBytes?: number;
+  maxKeptListingBytes?: number;
 }
 
 export class McpConnection {
@@ -177,8 +184,10 @@ export class McpConnection {
   }
 
   /** The pages of tools the server lists, read until `name` is among them when one is given. */
-  private async pages(client: McpHttpClient, name?: string): Promise<McpTool[]> {
+  private async pages(client: McpHttpClient, name?: string): Promise<{ tools: McpTool[]; bytes: number }> {
     const all: McpTool[] = [];
+    let bytes = 0;
+    const mostBytes = this.options.maxListingBytes ?? MAX_LISTING_BYTES;
     const given = new Set<string>();
     const mostPages = this.options.maxToolPages ?? MAX_TOOL_PAGES;
     const mostTools = this.options.maxTools ?? MAX_TOOLS;
@@ -186,9 +195,11 @@ export class McpConnection {
     for (let pages = 1; ; pages++) {
       const page = await client.listTools(cursor);
       all.push(...page.tools);
+      bytes += JSON.stringify(page.tools).length;
+      if (bytes > mostBytes) throw new Error(`the server’s tool list is larger than the ${mostBytes} bytes one listing may hold (raise the setting listing_bytes)`);
       if (all.length > mostTools) throw new Error(`the server listed more than ${mostTools} tools (raise the setting tools_listed)`);
       cursor = page.nextCursor;
-      if (cursor === undefined || (name !== undefined && page.tools.some((t) => t.name === name))) return all;
+      if (cursor === undefined || (name !== undefined && page.tools.some((t) => t.name === name))) return { tools: all, bytes };
       if (given.has(cursor)) throw new Error('the server repeated a page cursor');
       given.add(cursor);
       if (pages === mostPages) throw new Error(`the server listed more than ${mostPages} pages of tools (raise the setting tool_pages)`);
@@ -197,11 +208,13 @@ export class McpConnection {
 
   /** The server's tools, asked again: the start of each describe. */
   async listTools(): Promise<McpTool[]> {
-    const listing = await this.session(async (client) => usableTools(await this.pages(client)));
+    const { listing, bytes } = await this.session(async (client) => {
+      const read = await this.pages(client);
+      return { listing: usableTools(read.tools), bytes: read.bytes };
+    });
     if (listing.leftOut !== undefined) this.options.onWarn?.(`@lf/mcp: ${listing.leftOut}`);
-    const tools = listing.tools;
-    rememberListing(this.address, tools);
-    return tools;
+    rememberListing(this.address, listing.tools, { bytes, most: this.options.maxKeptListingBytes ?? MAX_KEPT_LISTING_BYTES });
+    return listing.tools;
   }
 
   /** The tools last listed, listed now if none were. */
@@ -219,7 +232,7 @@ export class McpConnection {
    */
   async call(name: string, args: Record<string, unknown>, check?: (tool: McpTool) => void): Promise<{ tool: McpTool; result: McpCallResult }> {
     return this.session(async (client, state) => {
-      const tool = usableTools(await this.pages(client, name)).tools.find((t) => t.name === name);
+      const tool = usableTools((await this.pages(client, name)).tools).tools.find((t) => t.name === name);
       if (tool === undefined) throw new Error(`the server no longer has a tool "${name}": its tools changed since the program was checked; run listen-fire check again.`);
       try {
         check?.(tool);
