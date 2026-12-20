@@ -20,6 +20,8 @@ struct Instance {
     opened: bool,
     grants: u64,
     kept: Vec<Rc<net::Connection>>,
+    /// The names of the settings the manifest request carried.
+    manifest_settings: Vec<String>,
 }
 
 thread_local! {
@@ -114,7 +116,10 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             net::connect(host.to_owned(), port).await.map_err(Refused::net)?;
             Err(Refused::bad("the probe connected while its manifest was read"))
         }
-        "manifest" => Ok(json!({
+        "manifest" => {
+            let names = settings.as_object().map(|sent| sent.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+            INSTANCE.with_borrow_mut(|instance| instance.manifest_settings = names);
+            let mut answer = json!({
             "protocolVersion": settings.get("protocol").cloned().unwrap_or(json!(2)),
             "protocolMinor": 0,
             "name": "@acme/probe",
@@ -122,7 +127,13 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             "slot": settings.get("slot").cloned().unwrap_or(json!("limiter")),
             "methods": ["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"],
             "settings": [{ "name": "target", "label": "an address to connect to", "secret": false, "optional": true, "address": { "defaultPort": 9 } }],
-        })),
+            });
+            // A setting `credentials: <JSON list>` is declared as the manifest's credentials, so a test can declare one.
+            if let Some(credentials) = settings["credentials"].as_str() {
+                answer["credentials"] = serde_json::from_str(credentials).map_err(|_| Refused::bad("credentials is not JSON"))?;
+            }
+            Ok(answer)
+        }
         "limiter.open" => {
             INSTANCE.with_borrow_mut(|instance| instance.opened = true);
             Ok(Value::Null)
@@ -147,6 +158,12 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
         }
         "limiter.release" | "limiter.throttle" => Ok(Value::Null),
         "probe.settings" => Ok(json!(settings.as_object().map(|sent| sent.keys().cloned().collect::<Vec<_>>()).unwrap_or_default())),
+        "probe.manifest_settings" => Ok(INSTANCE.with_borrow(|instance| json!(instance.manifest_settings))),
+        // The names of the credential's fields the request carried, and its token, which a test compares.
+        "probe.credential" => Ok(json!({
+            "fields": request["credential"]["fields"].as_object().map(|sent| sent.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "token": request["credential"]["fields"]["access_token"],
+        })),
         "probe.state" => Ok(INSTANCE.with_borrow(|instance| json!({ "opened": instance.opened, "grants": instance.grants }))),
         "probe.connect" => {
             let connection = connect(params).await?;

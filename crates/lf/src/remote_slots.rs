@@ -525,7 +525,7 @@ mod tests {
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@acme/echo").unwrap();
-        let client = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: crate::core::Slot::Models, kept, fields: &BTreeMap::new(), lends: crate::core::Lends::Nothing }).unwrap();
+        let client = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: crate::core::Slot::Models, kept, fields: &BTreeMap::new(), lends: crate::core::Lends::Nothing, hosts: None }).unwrap();
         let client = match host_waits {
             Some(within) => client.answering_within(within),
             None => client,

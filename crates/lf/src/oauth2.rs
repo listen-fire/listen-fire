@@ -317,6 +317,7 @@ pub fn stored_key_fields<'f>(entries: impl Iterator<Item = &'f Fields>) -> Vec<S
 }
 
 /// What a WebAssembly module's package declares it reaches.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PackageHosts {
     /// `lf.reaches`.
     pub hosts: Vec<String>,
