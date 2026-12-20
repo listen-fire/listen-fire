@@ -44,6 +44,14 @@ export interface Fault {
   retryAfter?: string;
   /** ...or drop the connection without an answer. */
   drop?: true;
+  /** ...or start a 200 JSON answer that promises more bytes than it sends, then cut the connection. */
+  cut?: true;
+  /** ...or answer 200 with this as the JSON body, whatever it is. */
+  body?: string;
+  /** ...or take the request and never answer it. */
+  hang?: true;
+  /** A tools/call the server acted on before the fault hit: the call is recorded, as a server that did the work and then failed to say so. */
+  afterActing?: true;
 }
 
 export interface FakeMcpServer {
@@ -58,6 +66,10 @@ export interface FakeMcpServer {
   presented: string[];
   /** The issues created, in order. */
   issues: string[];
+  /** The tools the server lists now, in place of its kind's: change it between a check and a run. */
+  tools: Tool[] | undefined;
+  /** Tools to a page: the listing is paged with cursors when set. */
+  pageSize: number | undefined;
   close(): Promise<void>;
 }
 
@@ -154,7 +166,13 @@ function answer(fake: FakeMcpServer, kind: FakeKind, tool: string, args: Record<
 
 function mcpServer(fake: FakeMcpServer, kind: FakeKind): Server {
   const server = new Server({ name: `fake-${kind}`, version: '1.0.0' }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS[kind] }));
+  server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+    const all = fake.tools ?? TOOLS[kind];
+    if (fake.pageSize === undefined) return { tools: all };
+    const from = Number(request.params?.cursor ?? 0);
+    const next = from + fake.pageSize;
+    return { tools: all.slice(from, next), ...(next < all.length ? { nextCursor: String(next) } : {}) };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     fake.calls.push({ tool: request.params.name, args });
@@ -187,6 +205,8 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     calls: [],
     presented: [],
     issues: ['Login page is slow'],
+    tools: undefined,
+    pageSize: undefined,
     close: () =>
       new Promise((done) => {
         if (http === undefined) return done();
@@ -204,13 +224,27 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         return;
       }
       const body = await bodyOf(req);
-      const rpc = typeof body === 'object' && body !== null ? (body as { method?: string; params?: { name?: string } }) : {};
+      const rpc = typeof body === 'object' && body !== null ? (body as { method?: string; params?: { name?: string; arguments?: unknown } }) : {};
       fake.requests.push(rpc.method === 'tools/call' ? `tools/call:${rpc.params?.name}` : String(rpc.method));
       const fault = fake.faults.find((f) => (f.rpc === undefined || f.rpc === rpc.method) && (f.tool === undefined || f.tool === rpc.params?.name));
       if (fault !== undefined) {
         fault.times = (fault.times ?? 1) - 1;
         if (fault.times <= 0) fake.faults.splice(fake.faults.indexOf(fault), 1);
+        if (fault.afterActing && rpc.method === 'tools/call') {
+          const args = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
+          fake.calls.push({ tool: String(rpc.params?.name), args });
+        }
+        if (fault.hang) return;
+        if (fault.body !== undefined) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return void res.end(fault.body);
+        }
         if (fault.drop) return void req.socket.destroy();
+        if (fault.cut) {
+          res.writeHead(200, { 'content-type': 'application/json', 'content-length': '5000' });
+          res.write('{"jsonrpc":"2.0","id":3,"res');
+          return void setTimeout(() => req.socket.destroy(), 20);
+        }
         res.writeHead(fault.status ?? 500, { 'content-type': 'text/plain', ...(fault.retryAfter === undefined ? {} : { 'retry-after': fault.retryAfter }) });
         return void res.end(`fault ${fault.status ?? 500}`);
       }

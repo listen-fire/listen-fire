@@ -1,0 +1,144 @@
+// What a failed tool call is reported as. A call to a tool that changes things
+// is "may have applied" the moment its request may have reached the server (a
+// 5xx, a cut or dropped answer, a wait that ran out, an answer too large or
+// not JSON), and "not applied" only when it provably did not: no connection,
+// the host's refusal, a 4xx, the server's protocol refusal. A read keeps a plain error.
+
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import { McpAdapter } from '../adapter';
+import { McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
+import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
+import { SCRIPTED_TOKEN, startScriptedMcpServer } from './scripted_server';
+
+const WRITE = { recordType: 'create_issue', fields: { title: 'Export breaks', team: 'ENG' } } as never;
+
+describe('a failed call to a tool that changes things', () => {
+  let fake: FakeMcpServer;
+  beforeAll(async () => {
+    fake = await startFakeMcpServer({ kind: 'issues', token: 't0k' });
+  });
+  afterAll(() => fake.close());
+  beforeEach(() => {
+    fake.faults.length = 0;
+    fake.requests.length = 0;
+    fake.calls.length = 0;
+  });
+
+  const adapter = (options: { fetch?: typeof fetch; url?: string; token?: string; timeoutMs?: number; maxAnswerBytes?: number } = {}): McpAdapter =>
+    new McpAdapter(
+      async () =>
+        new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: options.url ?? fake.url, token: options.token ?? 't0k' }), options.fetch ?? fetch, {
+          retry: { sleep: async () => undefined, random: () => 0 },
+          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+          ...(options.maxAnswerBytes === undefined ? {} : { maxAnswerBytes: options.maxAnswerBytes }),
+        }),
+    );
+  const failureOf = (promise: Promise<unknown>): Promise<unknown> => promise.then(() => undefined, (error: unknown) => error);
+
+  it.each([
+    ['a 500 after the server acted', { status: 500, afterActing: true as const }],
+    ['a dropped connection after the server acted', { drop: true as const, afterActing: true as const }],
+    ['an answer cut off mid body', { cut: true as const, afterActing: true as const }],
+    ['an answer that is not JSON', { body: 'it worked, honest', afterActing: true as const }],
+    ['an answer to another request', { body: '{"jsonrpc":"2.0","id":99,"result":{}}', afterActing: true as const }],
+    ['a 408 request timeout', { status: 408 }],
+  ])('%s may have applied', async (_name, fault) => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', ...fault });
+    const error = await failureOf(adapter().createRecord(WRITE));
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect((error as Error).message).toContain('the write may have been applied');
+  });
+
+  it('a wait that ran out may have applied', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', hang: true, afterActing: true });
+    const error = await failureOf(adapter({ timeoutMs: 300 }).createRecord(WRITE));
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect((error as Error).message).toMatch(/did not answer tools\/call within 300 ms/);
+  });
+
+  it('an answer over answer_bytes may have applied, naming the setting', async () => {
+    const error = await failureOf(adapter({ maxAnswerBytes: 1024 }).createRecord({ recordType: 'create_issue', fields: { title: 'x'.repeat(3000), team: 'ENG' } } as never));
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect((error as Error).message).toContain('raise the setting answer_bytes');
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it('a 503 asking for a wait, never answered otherwise, may have applied', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 503, retryAfter: '1', times: 10 });
+    const error = await failureOf(adapter().createRecord(WRITE));
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+  });
+
+  it('the host cutting the request mid call may have applied', async () => {
+    const cut: typeof fetch = (input, init) => {
+      if (typeof init?.body === 'string' && init.body.includes('"tools/call"')) return Promise.reject(new Error('listen-fire stopped this request: the call is over'));
+      return fetch(input, init);
+    };
+    expect(await failureOf(adapter({ fetch: cut }).createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
+  });
+
+  it('the host refusing the request before sending it was not applied', async () => {
+    const refused: typeof fetch = (input, init) => {
+      if (typeof init?.body === 'string' && init.body.includes('"tools/call"')) return Promise.reject(new Error('listen-fire refused this request: not a public address'));
+      return fetch(input, init);
+    };
+    expect(await failureOf(adapter({ fetch: refused }).createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it.each([
+    ['a 401', 401],
+    ['a 404', 404],
+    ['a 422', 422],
+  ])('%s was not applied', async (_name, status) => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status });
+    const error = await failureOf(adapter().createRecord(WRITE));
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).not.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('a 429 that never cleared was not applied', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '1', times: 10 });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it('a refused credential at the start was not applied', async () => {
+    const error = await failureOf(adapter({ token: 'wrong' }).createRecord(WRITE));
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect((error as Error).message).toContain('refused the credential (HTTP 401)');
+  });
+
+  it('a connection never made was not applied', async () => {
+    const gone = await startFakeMcpServer({ kind: 'issues', token: 't0k' });
+    const url = gone.url;
+    await gone.close();
+    expect(await failureOf(adapter({ url }).createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it('the server answering with a protocol error was not applied', async () => {
+    const scripted = await startScriptedMcpServer();
+    try {
+      const error = await failureOf(adapter({ url: scripted.url, token: SCRIPTED_TOKEN }).createRecord({ recordType: 'rpc_error', fields: {} } as never));
+      expect(error).toBeInstanceOf(WriteNotAppliedError);
+      expect((error as Error).message).toContain('bad arguments from rpc_error');
+    } finally {
+      await scripted.close();
+    }
+  });
+
+  it('the server saying the tool failed (isError) stays its own refusal, a plain error', async () => {
+    const error = await failureOf(adapter().createRecord({ recordType: 'create_issue', fields: { title: 'fail', team: 'ENG' } } as never));
+    expect(error).not.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(error).not.toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it('a read tool that fails keeps a plain error, whatever failed', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'search_issues', status: 500, times: 10 });
+    const connection = new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: fake.url, token: 't0k' }), fetch, { retry: { sleep: async () => undefined } });
+    const error = await failureOf(connection.call('search_issues', { query: 'slow' }));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(error).not.toBeInstanceOf(WriteNotAppliedError);
+  });
+});

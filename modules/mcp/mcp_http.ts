@@ -36,7 +36,10 @@ const EXCERPT_BYTES = 4096;
 export class McpHttpError extends Error {
   constructor(
     message: string,
+    /** The HTTP status, when the server answered with one. */
     readonly status?: number,
+    /** The JSON-RPC error code, when the server answered with one. */
+    readonly rpcCode?: number,
   ) {
     super(message);
     this.name = 'McpHttpError';
@@ -492,7 +495,7 @@ function answerIn(message: unknown, request: { id: number; method: string }): { 
     const error = message.error;
     const code = isRecord(error) && typeof error.code === 'number' ? error.code : 'unknown';
     const text = isRecord(error) && typeof error.message === 'string' ? error.message : 'no message';
-    throw new McpHttpError(`MCP error ${code}: ${text}`);
+    throw new McpHttpError(`MCP error ${code}: ${text}`, undefined, typeof code === 'number' ? code : undefined);
   }
   return { result: message.result };
 }

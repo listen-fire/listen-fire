@@ -220,6 +220,27 @@ test('a 500 on a tool that changes things fails the run without a second try', a
   }
 });
 
+test('a write whose answer is cut off after the server acted fails the run as may have applied, and a rerun is refused', async () => {
+  const { issues, dir, close } = await twoServers();
+  try {
+    assert.equal((await lfAsync(dir, 'check')).code, 0);
+    issues.faults.push({ rpc: 'tools/call', tool: 'create_issue', cut: true, afterActing: true });
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json', '--json');
+    assert.equal(run.code, 1, run.out);
+    const runId = (JSON.parse(run.out) as { runs: Array<{ runId: string; writeFailed: unknown }> }).runs[0]!;
+    assert.equal(runId.writeFailed, 'mayHaveApplied', run.out);
+    const refused = await lfAsync(dir, 'runs', 'rerun', runId.runId);
+    assert.equal(refused.code, 1, refused.out);
+    console.log(refused.out.trim());
+    assert.match(refused.out, new RegExp(`run ${runId.runId}: attempt 1 failed on a write that may have been applied`));
+    assert.match(refused.out, new RegExp(`rerun it anyway with listen-fire runs rerun ${runId.runId} --force`));
+    // The server acted once, and the refused rerun sent nothing.
+    assert.equal(issues.calls.filter((c) => c.tool === 'create_issue').length, 1);
+  } finally {
+    await close();
+  }
+});
+
 test('listen-fire check refuses a read that does not pin a required argument in its WHERE, and accepts the pinned form', async () => {
   const { issues, dir, close } = await twoServers();
   try {

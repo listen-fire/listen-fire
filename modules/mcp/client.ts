@@ -5,10 +5,12 @@
 
 import type { CredentialFields } from 'module-kit/define';
 import type { StreamingRequestInit } from 'module-kit/request_body';
-import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type RetryFetchOptions, type RetryNote } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, neverConnected, retryingFetch, type AttemptFailure, type RetryFetchOptions, type RetryNote } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
 import { isReadOnly, type McpCallResult, type McpTool } from './tools';
+import { writeFailure, writeOutcomeOf } from './write_failure';
 
 export type { RetryNote };
 
@@ -45,11 +47,6 @@ export function addressOf(credential: string, fields: CredentialFields): ServerA
 export const MAX_TOOL_PAGES = 100;
 export const MAX_TOOLS = 10_000;
 
-/** Errors that say the request never reached the server: the only network
- *  failures after which a tool that changes things may be sent again. A reset
- *  or a closed socket may come after the server acted. */
-const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
-
 function isToolCall(init: StreamingRequestInit | undefined): boolean {
   if (typeof init?.body !== 'string') return false;
   try {
@@ -66,7 +63,7 @@ function isToolCall(init: StreamingRequestInit | undefined): boolean {
  *  for the wait (429, 503 with a Retry-After) or was never reached. */
 function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, readOnlyCall: boolean): boolean {
   if (readOnlyCall || !isToolCall(init)) return true;
-  if (failure.kind === 'network') return NEVER_SENT.has(networkErrorCode(failure.error) ?? '');
+  if (failure.kind === 'network') return neverConnected(failure.error);
   return failure.status === 429 || (failure.status === 503 && failure.retryAfterMs !== undefined);
 }
 
@@ -75,7 +72,9 @@ function failure(address: ServerAddress, error: unknown): Error {
   if (error instanceof McpHttpError && (error.status === 401 || error.status === 403)) {
     return new Error(`MCP server ${address.url} refused the credential (HTTP ${error.status}).`);
   }
-  const message = error instanceof Error ? error.message : String(error);
+  // The kit words a write's failure for a write; here it is any request, so what is said is what failed under it.
+  const said = error instanceof WriteNotAppliedError || error instanceof WriteMayHaveAppliedError ? (error.cause ?? error) : error;
+  const message = said instanceof Error ? said.message : String(said);
   return new Error(`MCP server ${address.url}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
 }
 
@@ -119,14 +118,22 @@ export class McpConnection {
   ) {}
 
   /** `readOnlyCall`: the one tool call this session makes (if any) is a
-   *  read-only tool's, so it may be sent again whatever failed. */
-  private async session<T>(work: (client: McpHttpClient) => Promise<T>, readOnlyCall = false): Promise<T> {
+   *  read-only tool's, so it may be sent again whatever failed. `work` says
+   *  when it is about to send the tool call (`sending`): a failure of a call to
+   *  a tool that changes things is reported by what it may have done. */
+  private async session<T>(work: (client: McpHttpClient, sending: () => void) => Promise<T>, readOnlyCall = false, writes = false): Promise<T> {
+    let sent = false;
+    let reached = false;
     const client = new McpHttpClient({
       url: this.address.url,
       headers: { [this.address.header.name]: this.address.header.value },
       fetch: retryingFetch(this.fetch, {
         ...this.options.retry,
-        mayRetry: (failure, init) => mayResend(failure, init, readOnlyCall),
+        mayRetry: (failure, init) => {
+          // A 503 may come from a gateway that already passed the call on.
+          if (isToolCall(init) && failure.kind === 'status' && failure.status !== 429) reached = true;
+          return mayResend(failure, init, readOnlyCall);
+        },
         ...(this.options.onRetry === undefined ? {} : { onRetry: this.options.onRetry }),
       }),
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
@@ -136,9 +143,11 @@ export class McpConnection {
     });
     try {
       await client.connect();
-      return await work(client);
+      return await work(client, () => void (sent = true));
     } catch (error) {
-      throw failure(this.address, error);
+      const failed = failure(this.address, error);
+      if (!writes) throw failed;
+      throw writeFailure(failed.message, sent ? writeOutcomeOf(error, { reached }) : 'not_applied', error);
     } finally {
       await client.close().catch(() => undefined);
     }
@@ -188,6 +197,14 @@ export class McpConnection {
   async call(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
     // A tool not listed (yet) is taken to change things.
     const tool = listed.get(keyOf(this.address))?.find((t) => t.name === name);
-    return this.session((client) => client.callTool(name, args), tool !== undefined && isReadOnly(tool));
+    const readOnly = tool !== undefined && isReadOnly(tool);
+    return this.session(
+      (client, sending) => {
+        sending();
+        return client.callTool(name, args);
+      },
+      readOnly,
+      !readOnly,
+    );
   }
 }

@@ -15,6 +15,7 @@ import type {
 } from 'engine-contracts';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'engine-contracts';
 import { BaseAdapter } from 'module-kit/adapter/base';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import type { McpConnection } from './client';
 import { MCP_ADAPTER_TYPE } from './manifest';
@@ -80,7 +81,10 @@ export class McpAdapter extends BaseAdapter {
    *  its arguments; its result is what the write's handle reads. */
   async createRecord(input: WriteInput): Promise<WriteResult> {
     const connection = await this.connection();
-    const tool = await connection.tool(input.recordType);
+    // Nothing is sent before the tool is found: a failure to find it did nothing.
+    const tool = await connection.tool(input.recordType).catch((error: unknown) => {
+      throw new WriteNotAppliedError(error instanceof Error ? error.message : String(error), { cause: error });
+    });
     const args = Object.fromEntries(Object.entries(input.fields ?? {}).filter(([, value]) => value !== undefined && value !== null));
     const data = resultFieldsOf(tool, await connection.call(tool.name, args));
     return { adapterType: MCP_ADAPTER_TYPE, externalId: `${tool.name}:${crypto.randomUUID()}`, recordType: tool.name, data };
