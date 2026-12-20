@@ -7,7 +7,9 @@
 // a connection that was never made, since a write answered 500 may have been
 // applied. A 429 or 503 waits the `Retry-After` Google states; any other wait
 // is exponential with full jitter. Four tries in all, at most 20 s of waiting.
+// A 401 is the token refused: the host is told, so it can sign in again.
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 /** Google answered a request with a status that is not a success. */
@@ -21,9 +23,17 @@ export class GoogleApiError extends Error {
   }
 }
 
-/** The host's fetch, sent again where the kit's standard says it may be. */
+/** The host's fetch, sent again where the kit's standard says it may be; a
+ *  token Google refuses throws `CredentialRefusedError`. */
 export function googleFetch(fetchImpl: typeof fetch, retry?: RetryFetchOptions): typeof fetch {
-  return retryingFetch(fetchImpl, retry);
+  const send = retryingFetch(fetchImpl, retry);
+  return async (input, init) => {
+    const response = await send(input, init);
+    if (response.status === 401) {
+      throw new CredentialRefusedError('Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential.');
+    }
+    return response;
+  };
 }
 
 /** `?name=value&…` with every name and value through `encodeURIComponent`;
