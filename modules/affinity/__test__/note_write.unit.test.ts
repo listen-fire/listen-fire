@@ -7,7 +7,7 @@ jest.mock('movement-engine/public/log', () => ({
 }));
 
 import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
-import { LIMIT_REACHED_CODE } from 'module-kit/retry_fetch';
+import { isLimitReached, LIMIT_REACHED_CODE } from 'module-kit/retry_fetch';
 
 import { AffinityAPIClient } from '../api_client';
 import { reportAffinityWriteFailuresTo, type AffinityWriteFailure } from '../write_failures';
@@ -41,7 +41,8 @@ describe('creating a note', () => {
     const client = clientOver(async () => {
       throw stop;
     });
-    await expect(client.createNote(note)).rejects.toBe(stop);
+    const error: unknown = await client.createNote(note).catch((e: unknown) => e);
+    expect(isLimitReached(error)).toBe(true);
     expect(reported).toHaveLength(0);
   });
 
