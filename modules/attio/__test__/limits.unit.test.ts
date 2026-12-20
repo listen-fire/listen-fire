@@ -160,6 +160,22 @@ describe('a write whose search for a match found more records than the judge tak
     expect(fits.requested).toEqual([500, 101]);
   });
 
+  it('counts at judge_candidates 500 and 1,000: exactly the number passes, one more refuses (I7)', async () => {
+    const at500 = adapterFinding(500, 500);
+    expect((await resolve(at500.adapter)).candidates).toHaveLength(500);
+    expect(at500.requested).toEqual([500, 1]);
+    const past500 = adapterFinding(501, 500);
+    expect(await resolve(past500.adapter).catch((error: unknown) => error)).toBeInstanceOf(WriteNotAppliedError);
+    expect(past500.requested).toEqual([500, 1]);
+
+    const at1000 = adapterFinding(1000, 1000);
+    expect((await resolve(at1000.adapter)).candidates).toHaveLength(1000);
+    expect(at1000.requested).toEqual([500, 500, 1]);
+    const past1000 = adapterFinding(1001, 1000);
+    expect(String(await resolve(past1000.adapter).catch((error: unknown) => error))).toContain('more than 1000 Deals records in Attio fit the written unique by fields');
+    expect(past1000.requested).toEqual([500, 500, 1]);
+  });
+
   it('bounds judge_candidates at 1000', () => {
     expect(judgeCandidatesFrom({ judge_candidates: '1000' })).toBe(1000);
     expect(() => judgeCandidatesFrom({ judge_candidates: '1001' })).toThrow('the setting judge_candidates must be a whole number from 1 to 1000; it is "1001"');

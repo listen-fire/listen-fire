@@ -95,10 +95,19 @@ function recheckOf(value: unknown): GmailRecheck | undefined {
   return { after, before, seen: Array.isArray(seen) ? seen.filter((id): id is string => typeof id === 'string' && id !== '') : [] };
 }
 
+/** The most ids of the stretch a cursor keeps as already seen (about 20 KB).
+ *  One past it is fetched again by the next search of the stretch, and its
+ *  repeat is dropped by the message's id: a second fetch, never a loss. */
+const RECHECK_SEEN_MOST = 1000;
+
+function seenOf(ids: readonly string[]): string[] {
+  return [...new Set(ids)].slice(0, RECHECK_SEEN_MOST);
+}
+
 /** Two stretches to search again, as one that covers both. */
 function joinRecheck(a: GmailRecheck | undefined, b: GmailRecheck): GmailRecheck {
   if (a === undefined) return b;
-  return { after: Math.min(a.after, b.after), before: Math.max(a.before, b.before), seen: [...new Set([...a.seen, ...b.seen])] };
+  return { after: Math.min(a.after, b.after), before: Math.max(a.before, b.before), seen: seenOf([...a.seen, ...b.seen]) };
 }
 
 /** A cursor written before `pending` existed has none; an entry that does
@@ -384,7 +393,7 @@ export class GmailPollSource {
         // it, keeping the id would only grow the checkpoint.
         const from = recheck.after * 1000;
         const inStretch = fetched.filter((message) => message.date === null || Date.parse(message.date) >= from).map((message) => message.id);
-        recheck = { ...recheck, seen: [...new Set([...recheck.seen, ...inStretch])] };
+        recheck = { ...recheck, seen: seenOf([...recheck.seen, ...inStretch]) };
       }
       const held = new Set((named ?? []).map((label) => label.id));
       // Held by id, as history and the message carry them; delivered by name.
@@ -526,7 +535,7 @@ export class GmailPollSource {
       await this.kv.set(reported, new Date(now).toISOString());
       throw new Error(failure, { cause: error });
     }
-    return { listed, recheck: ended ? undefined : { ...recheck, seen: listed.map((ref) => ref.id) } };
+    return { listed, recheck: ended ? undefined : { ...recheck, seen: seenOf(listed.map((ref) => ref.id)) } };
   }
 
   /**

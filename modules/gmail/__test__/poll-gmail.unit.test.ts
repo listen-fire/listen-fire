@@ -530,6 +530,71 @@ describe('an expired change marker', () => {
       expect(after.calls.list).toEqual([]);
     });
 
+    describe('the stretch searched again, in more cases (I7)', () => {
+      const at = T0 / 1000;
+      const open = { historyId: '9000', lastSeenAt: new Date(T0).toISOString(), recheck: { after: at - 900, before: at + 900, seen: ['early'] } };
+      const quiet = { INBOX: [{ added: [], historyId: '9100' }] };
+
+      it('joins a second resync while the first stretch is still open, and searches both on the next poll', async () => {
+        clock = T0 + 60 * 1000;
+        const again = pollWith({ messages: [justBefore('early')], historyExpired: true, search: [{ id: 'early' }] });
+        const answer = await again.source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        const later = (T0 + 60 * 1000) / 1000;
+        expect(answer.cursor).toMatchObject({ recheck: { after: at - 900, before: later + 900, seen: ['early'] } });
+
+        clock = T0 + 120 * 1000;
+        const next = pollWith({ messages: [justBefore('late')], history: quiet, search: [{ id: 'late' }, { id: 'early' }] });
+        const searched = await next.source.poll({ edge: 'Messages', filter: INBOX, cursor: answer.cursor });
+        expect(next.calls.list[0]?.query).toBe(`label:INBOX after:${at - 900} before:${later + 900}`);
+        expect(ids(searched)).toEqual(['late']);
+      });
+
+      it('searches the stretch once, and closes it, on the first poll after an outage longer than the stretch', async () => {
+        clock = T0 + 6 * 60 * 60 * 1000;
+        const { source, calls } = pollWith({ messages: [justBefore('late')], history: quiet, search: [{ id: 'late' }, { id: 'early' }] });
+        const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        expect(calls.list).toHaveLength(1);
+        expect(ids(answer)).toEqual(['late']);
+        expect(answer.cursor).not.toHaveProperty('recheck');
+        expect(answer).not.toHaveProperty('pollAgainAt');
+      });
+
+      it('reads a stretch longer than one page until two readings agree, and delivers every message of it', async () => {
+        clock = T0 + 60 * 1000;
+        const pages = [Array.from({ length: 100 }, (_, n) => ({ id: `s${n}` })), [{ id: 's100' }, { id: 'early' }]];
+        const { source, calls } = pollWith({ messages: pages.flat().map((ref) => justBefore(ref.id)), history: quiet, searchPages: pages });
+        const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        expect(calls.list.map((call) => call.pageToken)).toEqual([undefined, 'search:1', undefined, 'search:1']);
+        expect(new Set(ids(answer)).size).toBe(101);
+        expect(ids(answer)).not.toContain('early');
+      });
+
+      it('reads a checkpoint with no second search field as one with none open: no search, none written', async () => {
+        clock = T0 + 60 * 1000;
+        const { source, calls } = pollWith({ messages: [], history: quiet });
+        const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: { historyId: '9000', lastSeenAt: new Date(T0).toISOString() } });
+        expect(calls.list).toEqual([]);
+        expect(answer.cursor).toEqual({ historyId: '9100', lastSeenAt: new Date(clock).toISOString() });
+      });
+
+      it('keeps at most 1,000 ids as seen; one past that is fetched again by the next search, never lost', async () => {
+        clock = T0 + 60 * 1000;
+        const pages = Array.from({ length: 12 }, (_, page) => Array.from({ length: 100 }, (_, n) => ({ id: `s${page * 100 + n}` })));
+        const messages = pages.flat().map((ref) => justBefore(ref.id));
+        const first = pollWith({ messages, history: quiet, searchPages: pages });
+        const answer = await first.source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        expect(new Set(ids(answer)).size).toBe(1200);
+        const seen = (answer.cursor as { recheck: { seen: string[] } }).recheck.seen;
+        expect(seen).toHaveLength(1000);
+
+        clock = T0 + 120 * 1000;
+        const next = pollWith({ messages, history: { INBOX: [{ added: [], historyId: '9200' }] }, searchPages: pages });
+        const again = await next.source.poll({ edge: 'Messages', filter: INBOX, cursor: answer.cursor });
+        expect(next.calls.get).toHaveLength(200);
+        expect(ids(again)).toEqual(expect.arrayContaining(['s1199']));
+      });
+    });
+
     describe('when the second search of the stretch fails (I1)', () => {
       const at = T0 / 1000;
       const open = { historyId: '9000', lastSeenAt: new Date(T0).toISOString(), recheck: { after: at - 900, before: at + 900, seen: ['early'] } };
