@@ -15,7 +15,8 @@
 // and is refused by name, never fetched.
 
 import type { ResolvedFileSource } from 'module-kit/define';
-import { mintAttachmentDownloadUrl, parseResendAttachmentHandle } from './api';
+import { mintAttachmentDownloadUrl, parseResendAttachmentHandle, parseResendUnreadableHandle } from './api';
+import type { ResendUnreadableRef } from './api';
 import { resendApiKey, type ResendAccess } from './credential';
 
 /** A handle Resend did not issue is not fetched. The text and the code are the engine's own for a handle outside the team (`FileOutsideTeamError`), which this module cannot import: the engine's file code loads Node. */
@@ -42,8 +43,27 @@ function wholeNumber(value: number): number | undefined {
   return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+/** What a read of a listed attachment with no file says. No request was made. */
+function unreadableText(ref: ResendUnreadableRef): string {
+  const which = `attachment ${ref.place} of email ${ref.emailId}`;
+  switch (ref.reason.kind) {
+    case 'over-limit':
+      return `resend: ${which} is past the ${ref.reason.limit} attachments this module reads for one email (the setting max_attachments_per_email), so nothing was requested.`;
+    case 'no-id':
+      return `resend: ${which} was listed by Resend with no id, so there is no file to fetch and nothing was requested.`;
+    case 'not-an-object':
+      return `resend: ${which} was listed by Resend as something that is not an attachment entry, so there is no file to fetch and nothing was requested.`;
+    default: {
+      const unreachable: never = ref.reason;
+      return unreachable;
+    }
+  }
+}
+
 /** The bytes behind a stored attachment handle. */
 export async function fetchResendAttachment(handle: string, access: ResendAccess): Promise<ResolvedFileSource> {
+  const unreadable = parseResendUnreadableHandle(handle);
+  if (unreadable !== null) throw new Error(unreadableText(unreadable));
   const ref = parseResendAttachmentHandle(handle);
   if (ref === null) throw new HandleNotIssuedError('resend');
   const named = `Resend attachment ${ref.attachmentId} of email ${ref.emailId}`;

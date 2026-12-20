@@ -8,12 +8,12 @@
 // run. Each message arrives on the connection's `Emails` with the plus-suffix
 // it was sent to as its `Key`; the host fires the listens whose `e.Key` it is.
 
-import { accepted, inboundRequest, refused, reply } from 'module-kit/inbound';
+import { accepted, inboundRequest, refused } from 'module-kit/inbound';
 
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
 import { emailArrival } from './adapter';
-import { RESEND_RECEIVED_EVENT_TYPE, TooManyAttachmentsError, fetchResendEmailPayload, readResendEnvelope } from './api';
+import { RESEND_RECEIVED_EVENT_TYPE, fetchResendEmailPayload, readResendEnvelope } from './api';
 import { resendApiKey, type ResendAccess } from './credential';
 import { verifySvixSignature } from './svix';
 
@@ -54,13 +54,6 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
   // throws, which the host answers 500, so Resend retries.
   const access = await sources.access();
   const apiKey = resendApiKey(access, 'a Resend notification carries only ids, and the message is fetched with it');
-  let payload: Record<string, unknown>;
-  try {
-    payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments }, envelope.email_id);
-  } catch (err) {
-    // Fetching it again would list the same attachments: a 406 says so, and is not retried.
-    if (err instanceof TooManyAttachmentsError) return reply(406, { text: err.message });
-    throw err;
-  }
+  const payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments }, envelope.email_id);
   return accepted([], { arrivals: [emailArrival(payload, envelope.email_id)] });
 }

@@ -25,19 +25,19 @@ interface ResendApi {
   apiKey: string;
   baseUrl: string;
   fetch: typeof fetch;
-  /** The most attachments one email may list. */
+  /** The most attachments of one email whose files this module reads. */
   maxAttachments: number;
 }
 
 /** Resend paginates the attachment listing; this is its ceiling. */
 const ATTACHMENT_PAGE_LIMIT = 100;
 
-/** `max_attachments_per_email`: how many attachments one email may list before the module refuses it by name (50). An attachment is fetched by listing the email's attachments again, so the number of calls grows with the square of this count. */
+/** `max_attachments_per_email`: how many of an email's attachments, from the first, can be read as files (50). Every attachment Resend lists arrives in the record; reading one past this count fails by name and makes no request. Reading one of the first lists the email's attachments again, up to that count, so the calls a read makes are bounded by it. */
 const DEFAULT_MAX_ATTACHMENTS_PER_EMAIL = 50;
 
 /** The settings an install may give, all optional. */
 const RESEND_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
-  { name: 'max_attachments_per_email', label: 'Most attachments one email may list (50)', optional: true },
+  { name: 'max_attachments_per_email', label: 'Most attachments of one email whose files can be read (50)', optional: true },
 ];
 
 /** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
@@ -51,13 +51,6 @@ function maxAttachmentsFrom(settings: Readonly<Record<string, string | undefined
   return count;
 }
 
-/** An email that lists more attachments than the install allows. The text names the email and the setting. */
-class TooManyAttachmentsError extends Error {
-  constructor(emailId: string, limit: number) {
-    super(`resend: email ${emailId} lists more than ${limit} attachments, the most this module keeps for one email (the setting max_attachments_per_email), so it started no run.`);
-  }
-}
-
 interface ResendAttachment {
   id: string;
   filename: string;
@@ -66,6 +59,25 @@ interface ResendAttachment {
   content_id?: string;
   size?: number;
   download_url?: string;
+}
+
+/** An entry of Resend's list that has no file to fetch. It stays in the record, under its place, and fails by name when read. */
+interface ResendUnreadableAttachment {
+  /** The entry's place in the email's list, from 1. */
+  place: number;
+  filename: string;
+  content_type?: string;
+  size?: number;
+  problem: UnreadableProblem;
+}
+
+type UnreadableProblem = 'no-id' | 'not-an-object';
+
+/** What the list gives for one entry. */
+type ResendListEntry = ResendAttachment | ResendUnreadableAttachment;
+
+function isUnreadable(entry: ResendListEntry): entry is ResendUnreadableAttachment {
+  return 'problem' in entry;
 }
 
 interface ResendReceivedEmail {
@@ -81,7 +93,7 @@ interface ResendReceivedEmail {
   text?: string;
   headers?: Record<string, string>;
   message_id?: string;
-  attachments?: ResendAttachment[];
+  attachments?: ResendListEntry[];
 }
 
 async function getJson(api: ResendApi, path: string): Promise<unknown> {
@@ -118,21 +130,27 @@ function headerMap(value: unknown): Record<string, string> | undefined {
   return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
-/** `position` is the attachment's place in the email's list, from 1: an attachment with no file name is called `attachment-<position>`, never dropped. */
-function readAttachment(value: unknown, position: number): ResendAttachment | null {
+/** `position` is the entry's place in the email's list, from 1: an attachment with no file name is called `attachment-<position>`. An entry with no id, or that is not an object, is kept as an unreadable one, never dropped. */
+function readAttachment(value: unknown, position: number): ResendListEntry {
   const raw = asRecord(value);
   const id = str(raw.id);
-  if (id === undefined) return null;
   const filename = str(raw.filename) ?? `attachment-${position}`;
+  const rest = {
+    ...(str(raw.content_type) !== undefined ? { content_type: str(raw.content_type) } : {}),
+    ...(typeof raw.size === 'number' ? { size: raw.size } : {}),
+  };
+  if (id === undefined) {
+    const isObject = value !== null && typeof value === 'object' && !Array.isArray(value);
+    return { place: position, filename, ...rest, problem: isObject ? 'no-id' : 'not-an-object' };
+  }
   return {
     id,
     filename,
-    ...(str(raw.content_type) !== undefined ? { content_type: str(raw.content_type) } : {}),
+    ...rest,
     ...(str(raw.content_disposition) !== undefined
       ? { content_disposition: str(raw.content_disposition) }
       : {}),
     ...(str(raw.content_id) !== undefined ? { content_id: str(raw.content_id) } : {}),
-    ...(typeof raw.size === 'number' ? { size: raw.size } : {}),
     ...(str(raw.download_url) !== undefined ? { download_url: str(raw.download_url) } : {}),
   };
 }
@@ -158,16 +176,15 @@ async function fetchReceivedEmail(api: ResendApi, emailId: string): Promise<Rese
     ...(str(raw.text) !== undefined ? { text: str(raw.text) } : {}),
     ...(headerMap(raw.headers) !== undefined ? { headers: headerMap(raw.headers) } : {}),
     ...(str(raw.message_id) !== undefined ? { message_id: str(raw.message_id) } : {}),
-    attachments: (Array.isArray(raw.attachments) ? raw.attachments : []).flatMap((entry, at) => {
-      const attachment = readAttachment(entry, at + 1);
-      return attachment === null ? [] : [attachment];
-    }),
+    attachments: (Array.isArray(raw.attachments) ? raw.attachments : []).map((entry, at) => readAttachment(entry, at + 1)),
   };
 }
 
-/** Every attachment on a received message, following the pages to the end. An email that lists more than the install allows fails by name, as does a listing that is still going after the page ceiling. */
-async function listReceivedAttachments(api: ResendApi, emailId: string): Promise<ResendAttachment[]> {
-  const attachments: ResendAttachment[] = [];
+/**
+ * Visits the entries of a received message's attachment listing in order, each with its place from 1, following the pages until `visit` answers true or the listing ends. A listing that is still going after the page ceiling, or says more follows when its last entry has no id to continue from, fails by name: a list that stops short is never returned.
+ */
+async function eachListedAttachment(api: ResendApi, emailId: string, visit: (entry: ResendListEntry, place: number) => boolean): Promise<void> {
+  let place = 0;
   let after: string | undefined;
   // Bounded by the page ceiling so a provider that never stops handing back a
   // cursor cannot spin here forever.
@@ -181,16 +198,29 @@ async function listReceivedAttachments(api: ResendApi, emailId: string): Promise
       ),
     );
     const data = Array.isArray(body.data) ? body.data : [];
-    for (const entry of data) {
-      const attachment = readAttachment(entry, attachments.length + 1);
-      if (attachment !== null) attachments.push(attachment);
+    let last: ResendListEntry | undefined;
+    for (const raw of data) {
+      place += 1;
+      last = readAttachment(raw, place);
+      if (visit(last, place)) return;
     }
-    if (attachments.length > api.maxAttachments) throw new TooManyAttachmentsError(emailId, api.maxAttachments);
-    const cursor = attachments[attachments.length - 1]?.id;
-    if (body.has_more !== true || cursor === undefined) return attachments;
-    after = cursor;
+    if (body.has_more !== true) return;
+    if (last === undefined || isUnreadable(last)) {
+      throw new Error(`resend: the attachment listing of email ${emailId} says more follows, but its last entry has no id to continue from, so it was cut off rather than kept short.`);
+    }
+    after = last.id;
   }
   throw new Error(`resend: the attachment listing of email ${emailId} was still going after ${ATTACHMENT_PAGE_LIMIT} pages, so it was cut off rather than kept short.`);
+}
+
+/** Every entry of a received message's attachment list, in order. */
+async function listReceivedAttachments(api: ResendApi, emailId: string): Promise<ResendListEntry[]> {
+  const entries: ResendListEntry[] = [];
+  await eachListedAttachment(api, emailId, (entry) => {
+    entries.push(entry);
+    return false;
+  });
+  return entries;
 }
 
 /** The handle an email attachment is stored under. Not a URL — Resend's URLs
@@ -211,16 +241,54 @@ function parseResendAttachmentHandle(handle: string): ResendAttachmentRef | null
   return { emailId: match[1], attachmentId: match[2] };
 }
 
-/** A LIVE download URL for a stored handle, minted now. */
+/** Why a listed attachment has no file to read: it is past the limit, or its entry is not one that can be fetched. */
+type UnreadableReason = { kind: 'over-limit'; limit: number } | { kind: UnreadableProblem };
+
+interface ResendUnreadableRef {
+  emailId: string;
+  place: number;
+  reason: UnreadableReason;
+}
+
+const UNREADABLE_PREFIX = 'resend-unreadable:';
+
+/** The handle of a listed attachment that cannot be read. It names the email and the place, so a read fails by name without a request. */
+function resendUnreadableHandle(ref: ResendUnreadableRef): string {
+  const fields = new URLSearchParams({ email: ref.emailId, place: String(ref.place), kind: ref.reason.kind });
+  if (ref.reason.kind === 'over-limit') fields.set('limit', String(ref.reason.limit));
+  return `${UNREADABLE_PREFIX}${fields.toString()}`;
+}
+
+/** Read an unreadable handle back, or null when the handle is not one this module made. */
+function parseResendUnreadableHandle(handle: string): ResendUnreadableRef | null {
+  if (!handle.startsWith(UNREADABLE_PREFIX)) return null;
+  const fields = new URLSearchParams(handle.slice(UNREADABLE_PREFIX.length));
+  const emailId = fields.get('email');
+  const place = Number(fields.get('place'));
+  const kind = fields.get('kind');
+  if (emailId === null || !Number.isSafeInteger(place) || place < 1) return null;
+  if (kind === 'no-id' || kind === 'not-an-object') return { emailId, place, reason: { kind } };
+  const limit = Number(fields.get('limit'));
+  if (kind === 'over-limit' && Number.isSafeInteger(limit) && limit >= 1) return { emailId, place, reason: { kind, limit } };
+  return null;
+}
+
+/** A LIVE download URL for a stored handle, minted now. Only the first `maxAttachments` entries are read, so a read lists at most that many entries' worth of pages. */
 async function mintAttachmentDownloadUrl(api: ResendApi, ref: ResendAttachmentRef): Promise<string> {
-  const attachments = await listReceivedAttachments(api, ref.emailId);
-  const match = attachments.find((a) => a.id === ref.attachmentId);
-  if (match?.download_url === undefined) {
+  let found: ResendAttachment | undefined;
+  await eachListedAttachment(api, ref.emailId, (entry, place) => {
+    if (!isUnreadable(entry) && entry.id === ref.attachmentId) {
+      found = entry;
+      return true;
+    }
+    return place >= api.maxAttachments;
+  });
+  if (found?.download_url === undefined) {
     throw new Error(
       `Resend no longer lists attachment ${ref.attachmentId} on email ${ref.emailId}.`,
     );
   }
-  return match.download_url;
+  return found.download_url;
 }
 
 // ── The notification ───────────────────────────────────────────────────────
@@ -294,17 +362,19 @@ async function resendAttachments(
 ): Promise<EmailAttachment[]> {
   const listed = await listReceivedAttachments(api, emailId);
   const source = listed.length > 0 ? listed : (email.attachments ?? []);
-  if (source.length > api.maxAttachments) throw new TooManyAttachmentsError(emailId, api.maxAttachments);
-  return source.flatMap((attachment): EmailAttachment[] => {
-    if (typeof attachment.id !== 'string' || typeof attachment.filename !== 'string') return [];
-    return [
-      {
-        key: resendAttachmentHandle(emailId, attachment.id),
-        filename: attachment.filename,
-        contentType: attachment.content_type ?? 'application/octet-stream',
-        ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
-      },
-    ];
+  return source.map((entry, at): EmailAttachment => {
+    const place = at + 1;
+    const key = isUnreadable(entry)
+      ? resendUnreadableHandle({ emailId, place, reason: { kind: entry.problem } })
+      : place > api.maxAttachments
+        ? resendUnreadableHandle({ emailId, place, reason: { kind: 'over-limit', limit: api.maxAttachments } })
+        : resendAttachmentHandle(emailId, entry.id);
+    return {
+      key,
+      filename: entry.filename,
+      contentType: entry.content_type ?? 'application/octet-stream',
+      ...(typeof entry.size === 'number' ? { size: entry.size } : {}),
+    };
   });
 }
 
@@ -316,16 +386,19 @@ export {
   DEFAULT_API_BASE_URL,
   DEFAULT_MAX_ATTACHMENTS_PER_EMAIL,
   RESEND_SETTING_DECLARATIONS,
-  TooManyAttachmentsError,
   maxAttachmentsFrom,
   fetchReceivedEmail,
   listReceivedAttachments,
   mintAttachmentDownloadUrl,
   parseResendAttachmentHandle,
   resendAttachmentHandle,
+  parseResendUnreadableHandle,
   type ResendAttachment,
+  type ResendUnreadableAttachment,
+  type ResendListEntry,
   type ResendApi,
   type ResendReceivedEnvelope,
   type ResendAttachmentRef,
+  type ResendUnreadableRef,
   type ResendReceivedEmail,
 };
