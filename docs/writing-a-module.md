@@ -28,6 +28,7 @@ You write three files in a folder named `weather`: `package.json`, `component.ts
 - `lf.component` is the file you build.
 - `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
 - `lf.reachesAnyHost` is optional. Use it only when the vendor does not document a host your module must reach, such as the signed download link a vendor answers with. Keep every host you can name in `lf.reaches`, and say why in one sentence of 1 to 300 characters, because it is what a person reads at `add`, in `lf.lock` and in `listen-fire modules`, and at `update` when it changed. `update` refuses a version that moves from named hosts to any host (`UPDATE_NEW_HOSTS`); the person runs `add` for it. With it, listen-fire lets the module's requests go to any host over https on port 443. Plain http, other ports and redirects stay as they are for any module.
+- `lf.addressField` is optional. Name the credential field that holds your server's address with `lf.addressField`. listen-fire then lets your module reach that address, and shows it to the person who types it. It lends the address's scheme, host and port to the calls made with that credential. A host that embeds listen-fire in Node lends it over https on port 443 unless the embedding program sets `lendAnyAddress`.
 - `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
 
 `component.ts` is the module:
