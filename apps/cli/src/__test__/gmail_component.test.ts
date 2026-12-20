@@ -1,11 +1,12 @@
 // `@lf/gmail` built as a WebAssembly component, through the built listen-fire, against the fake Gmail in
 // packages/fake-channels (the fake sign in too): a walk of the mailbox, a send, a draft, and a poll that fires one run, each
-// read back with `listen-fire runs show --json`. Then what the component refuses: an attachment read out of a message and a
-// file attached to a send (one forwarded from a message, or made from text in the program) are refused by name.
+// read back with `listen-fire runs show --json`. Then attachments: one read out of a message into the file store, one
+// forwarded from a message or made from text in the program and attached to a send, and what each setting refuses.
 
 import './no_module_process';
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,8 +14,6 @@ import { test } from 'node:test';
 import { fakeChannels, gmailProject } from './gmail_fixture';
 import { lf } from './interactive';
 import { ok, within } from './step_helpers';
-
-const REFUSED = /The Gmail component does not support attachments yet/;
 
 const PRELUDE = `import { gmail } from adapters
 import { henry_mail } from credentials
@@ -328,7 +327,25 @@ test('Gmail as a component: a draft is kept unsent, signed in with drafts enable
   }
 });
 
-test('Gmail as a component: an attachment read out of a message, and a file attached to a send, are refused by name', { timeout: 5 * 60_000 }, async () => {
+/** The bytes of the first attachment of a message the fake holds, as Gmail's own attachment endpoint serves them. */
+async function attachmentOf(fake: Awaited<ReturnType<typeof fakeChannels>>, messageId: string): Promise<Buffer> {
+  const answer = await fetch(`${fake.url}/gmail/v1/users/me/messages/${messageId}/attachments/${messageId}-att-1`);
+  assert.equal(answer.status, 200, await answer.clone().text());
+  const body: unknown = await answer.json();
+  assert.ok(isObject(body) && typeof Reflect.get(body, 'data') === 'string', JSON.stringify(body));
+  return Buffer.from(String(Reflect.get(body, 'data')), 'base64url');
+}
+
+async function sentId(fake: Awaited<ReturnType<typeof fakeChannels>>): Promise<string> {
+  const { outbox } = await fake.state();
+  assert.equal(outbox.length, 1, JSON.stringify(outbox));
+  const first = outbox[0];
+  const id = isObject(first) ? Reflect.get(first, 'id') : undefined;
+  assert.equal(typeof id, 'string', JSON.stringify(first));
+  return String(id);
+}
+
+test('Gmail as a component: an attachment is read into the file store, and a stored file is attached to a send', { timeout: 5 * 60_000 }, async () => {
   const fake = await fakeChannels();
   try {
     const { dir } = await gmailProject(fake, 'gmail');
@@ -336,18 +353,54 @@ test('Gmail as a component: an attachment read out of a message, and a file atta
     await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'figures.csv', contentType: 'text/csv', content: 'a,b\n1,2\n' }] });
 
     const read = await run(dir, 'run', 'read_attachment');
-    assert.notEqual(read.code, 0, read.out);
-    assert.match(read.out, REFUSED);
+    assert.equal(read.code, 0, read.out);
+    assert.deepEqual((await shown(dir, 'read_attachment')).record.value, { text: 'a,b\n1,2\n' });
 
-    // A file a program makes from text is a stored file too: the component cannot read it for a send either.
+    // A file a program makes from text is a stored file: it is attached to a send as its bytes.
     const made = await run(dir, 'run', 'inline');
-    assert.notEqual(made.code, 0, made.out);
-    assert.match(made.out, REFUSED);
+    assert.equal(made.code, 0, made.out);
+    assert.equal((await attachmentOf(fake, await sentId(fake))).toString('utf8'), 'a,b\n1,2\n');
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('Gmail as a component: an attachment of 2 MiB is read into the store and sent on as a new email with the same bytes', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    for (let at = 0; at < bytes.length; at += 1) bytes[at] = (at * 31 + (at >> 8)) & 0xff;
+    await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'scan.bin', contentType: 'application/octet-stream', contentBase64: bytes.toString('base64') }] });
 
     const forwarded = await run(dir, 'run', 'forward_attachment');
+    assert.equal(forwarded.code, 0, forwarded.out);
+    const arrived = await attachmentOf(fake, await sentId(fake));
+    assert.equal(arrived.length, bytes.length);
+    assert.equal(createHash('sha256').update(arrived).digest('hex'), createHash('sha256').update(bytes).digest('hex'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('Gmail as a component: the two attachment settings refuse by name, and nothing is sent', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const small = await gmailProject(fake, 'gmail', 'henry_mail', { max_attachment_bytes: '100', max_attached_bytes: '100' });
+    written(small.dir);
+    await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'figures.csv', contentType: 'text/csv', content: 'x'.repeat(500) }] });
+
+    const read = await run(small.dir, 'run', 'read_attachment');
+    assert.notEqual(read.code, 0, read.out);
+    assert.match(read.out, /500 bytes, past the 100 bytes this module reads for one attachment \(the setting max_attachment_bytes\)/);
+
+    const made = await run(small.dir, 'run', 'inline');
+    assert.equal(made.code, 0, made.out);
+    const forwarded = await run(small.dir, 'run', 'forward_attachment');
     assert.notEqual(forwarded.code, 0, forwarded.out);
-    assert.match(forwarded.out, REFUSED);
-    assert.equal((await fake.state()).outbox.length, 0, 'nothing was sent');
+    assert.match(forwarded.out, /max_attachment_bytes|max_attached_bytes/);
+    assert.equal((await fake.state()).outbox.length, 1, 'only the small inline file was sent');
   } finally {
     await fake.stop();
   }
