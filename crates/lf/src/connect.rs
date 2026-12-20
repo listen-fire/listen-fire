@@ -937,6 +937,16 @@ async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mu
             for line in crate::token_pin::printout(&printing) {
                 interview.prompter.print(&line);
             }
+            if let Some(missing) = token.declaration.fields.iter().find(|f| !f.optional.unwrap_or(false) && !held.get(&f.name).is_some_and(|v| !v.is_empty())) {
+                // Nothing is asked here, so a field the entry does not hold would be signed from at the first run.
+                return Err(format!(
+                    "{written} declares the credential field {field}, and the install \"{entry}\" holds none: a script puts it in that entry of the secrets file (the field {field}) or in the environment as LF_SECRET__{}__{}, then runs connect {written} again (nothing was written)",
+                    entry.to_uppercase(),
+                    missing.name.to_uppercase(),
+                    field = missing.name,
+                )
+                .into());
+            }
             crate::secrets_family::Fields::new()
         }
     };
@@ -1242,10 +1252,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_role_modules_install_is_printed_and_pinned_under_the_rules_connect_has() {
-        // A first install by a script: nothing asked, the declaration printed and pinned.
-        let (fields, pin) = role_install(None, "", false, true, &[]).await;
+        // A first install by a script, its entry holding the credential's fields: nothing asked, the declaration printed and pinned.
+        let scripted = install_holding(&[("private_key".into(), "the-key".into()), ("client_email".into(), "robot@example.test".into())]);
+        let (fields, pin) = role_install(Some(&scripted), "", false, true, &[]).await;
         let fields = fields.unwrap();
-        assert_eq!(names(&fields), ["lf_token_declaration", "lf_token_kept_fields", "lf_token_key_field"]);
+        assert_eq!(names(&fields), ["client_email", "lf_token_declaration", "lf_token_kept_fields", "lf_token_key_field", "private_key"]);
         assert!(fields.contains(&("lf_token_declaration".to_string(), pin.digest.clone())));
 
         // At a terminal: the key asked first, then the email, then the approval of a first declaration.
@@ -1267,7 +1278,7 @@ mod tests {
         assert!(kept.contains(&("private_key".to_string(), "the-key".to_string())), "the key is kept, never asked again");
 
         // The digest someone read approves it under --yes, asking nothing.
-        let (approved, pin) = role_install(Some(&other), "", false, true, &[role_install(None, "", false, true, &[]).await.1.digest]).await;
+        let (approved, pin) = role_install(Some(&other), "", false, true, &[role_install(Some(&scripted), "", false, true, &[]).await.1.digest]).await;
         assert!(approved.unwrap().contains(&("lf_token_declaration".to_string(), pin.digest)));
     }
 
@@ -1290,6 +1301,22 @@ mod tests {
         let mut interview = Interview::new(&mut prompter, false);
         let refused = token_approvals(&credentials, &external, &facts, &mut interview, &options).await.map_err(|error| error.refusal()).unwrap_err();
         assert!(refused.starts_with("TOKEN_DECLARATION_NOT_APPROVED: "), "piped input never approves a changed declaration: {refused}");
+    }
+
+    #[tokio::test]
+    async fn a_scripted_first_install_of_a_role_that_holds_no_key_is_refused_by_name_with_where_to_put_it() {
+        let (refused, _) = role_install(None, "", false, true, &[]).await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "limiter=@acme/probe declares the credential field private_key, and the install \"limiter_probe\" holds none: a script puts it in that entry of the secrets file (the field private_key) or in the environment as LF_SECRET__LIMITER_PROBE__PRIVATE_KEY, then runs connect limiter=@acme/probe again (nothing was written)"
+        );
+        // The key held and the email not: the email is named.
+        let keyed = install_holding(&[("private_key".into(), "the-key".into())]);
+        let (refused, _) = role_install(Some(&keyed), "", false, true, &[]).await;
+        assert!(refused.unwrap_err().contains("the credential field client_email"));
+        // Piped input asks nothing either.
+        let (refused, _) = role_install(None, "the-key\nrobot@example.test\ny\n", false, false, &[]).await;
+        assert!(refused.unwrap_err().contains("the credential field private_key"));
     }
 
     #[tokio::test]

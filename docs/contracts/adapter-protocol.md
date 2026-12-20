@@ -1626,7 +1626,12 @@ two fields of one credential:
   `listen-fire connect role=@publisher/name` prints its declaration, with the
   line that one copy of the module serves every tenant of the host so the
   identity its key gives is used for every tenant's calls to that role, and
-  pins its install by the rules above.
+  pins its install by the rules above. A script, which `--yes` and input that
+  is not a terminal ask nothing of, puts the credential's fields in the
+  install's entry of the secrets file or in `LF_SECRET__<ENTRY>__<FIELD>`
+  before it runs `connect`; one that holds no value for a field the
+  declaration does not mark optional is refused by name, and nothing is
+  written.
 - Every call after the first to a role module that declares a `jwtBearer`
   credential carries `credential` beside `settings`: the credential's name
   and its declared fields without the key, the token the host made from the
