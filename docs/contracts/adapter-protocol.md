@@ -1451,8 +1451,10 @@ two fields of one credential:
   - the token address's first part is not fixed text that starts with the
     whole origin and `/` (`https://oauth2.googleapis.com/token`), names a
     port, is not https, or names this machine (`localhost`, a name ending
-    in `.localhost`, a loopback or unspecified address in any spelling,
-    such as `127.0.0.1`, `[::1]`, `0.0.0.0` or `[::ffff:127.0.0.1]`);
+    in `.localhost`, a loopback or unspecified address in the spellings the
+    URL parser leaves, such as `127.0.0.1`, `[::1]`, `0.0.0.0` or
+    `[::ffff:127.0.0.1]`; a short or numeric form such as `127.1` is refused
+    one step earlier, as not starting with the whole origin);
   - a WebAssembly module's package does not list the token address's host
     in `lf.reaches`, or declares `lf.reachesAnyHost`;
   - the module is reached at a URL that is not this machine (a loopback
@@ -2339,8 +2341,14 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
       that was running when the request began is still running.
     - The Node host (`loadComponentModule`, an embedder) differs from `listen-fire` in
       three ways. It counts no request itself: each goes through the call's
-      `ctx.fetch`, so the longest wait of 120 seconds and the cap of 8 asking
-      requests are the embedder's own, not the host's. It refuses a request
+      `ctx.fetch`, so the longest wait of 120 seconds, the cap of 8 asking
+      requests and the cap of 256 waiting requests are the embedder's own,
+      not the host's. The Node host has no option for them, because it cannot
+      tell a wait for a place from the provider taking its time: one
+      `ctx.fetch` does both, and a time limit on it would cut a slow provider
+      and report a write that may have been sent as one that was not. An
+      embedder that wants these limits keeps them in its `ctx.fetch`. It
+      refuses a request
       that names no call, where `listen-fire` counts it under the newest call
       in flight. And it refuses a request that names a call that has answered,
       as `listen-fire` does.

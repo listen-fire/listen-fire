@@ -13,6 +13,7 @@ import {
   DEFAULT_TOKEN_SETTINGS,
   approvedModuleName,
   fromKeyFile,
+  heldDeclaration,
   jwtBearerRefresher,
   pinFields,
   refuseDeclarations,
@@ -385,6 +386,14 @@ describe('the token settings', () => {
     // Any positive value, as listen-fire's own tool takes: a vault with no lease has nothing to outlast, and the secrets module client's lease follows it (`SecretsSlotBackend.leaseFor`).
     expect(tokenSettingsOf((name) => (name === 'LF_TOKEN_CALL_TIMEOUT_MS' ? '25000' : undefined)).callTimeoutMs).toBe(25000);
     expect(tokenSettingsOf((name) => (name === 'LF_TOKEN_CALL_TIMEOUT_MS' ? '600000' : undefined)).callTimeoutMs).toBe(600000);
+  });
+});
+
+describe('an oauth_token_url the credential holds', () => {
+  test('an empty one is no override, and one of white space only is refused: off by name, on because it is no origin', () => {
+    expect(heldDeclaration(MODULE, GOOGLE, { oauth_token_url: '' })).toBe(GOOGLE);
+    expect(() => heldDeclaration(MODULE, GOOGLE, { oauth_token_url: '   ' })).toThrow('is not accepted on this host');
+    expect(() => heldDeclaration(MODULE, GOOGLE, { oauth_token_url: '   ' }, { allowOverride: true })).toThrow('must start with the whole origin');
   });
 });
 
