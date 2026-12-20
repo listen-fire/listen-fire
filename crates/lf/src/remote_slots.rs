@@ -513,7 +513,7 @@ mod tests {
     fn echo(which: &str, counted_as: &str, host_waits: Option<Duration>, lent: &str) -> ModelsModule {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../packages/module-kit/__test__/fixtures/models-echo/echo-{which}.wasm"));
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs {which}): {e}", path.display()));
-        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, address_field: None, capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } };
         let kept = KeptModule::start(Keeping {
             written: "models=@acme/echo",
             ready,

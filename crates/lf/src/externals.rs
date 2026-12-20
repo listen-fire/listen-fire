@@ -1433,10 +1433,10 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();
-    let DeclaredComponent { path, reaches, reaches_any_host, capabilities, checked } = declared;
+    let DeclaredComponent { path, reaches, reaches_any_host, address_field, capabilities, checked } = declared;
     let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
     let any_host = reaches_any_host.is_some();
-    let key = LoadKey { path: &path, declared: &reaches, any_host, capabilities: &capabilities, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
+    let key = LoadKey { path: &path, declared: &reaches, any_host, address_field: address_field.as_deref(), capabilities: &capabilities, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
@@ -1477,6 +1477,8 @@ struct LoadKey<'k> {
     declared: &'k [String],
     /// Whether the module declares `reachesAnyHost`: like its hosts, read from `lf.lock` for an installed module.
     any_host: bool,
+    /// Its `addressField`, read from `lf.lock` for an installed module: the field a call may not update.
+    address_field: Option<&'k str>,
     /// What the package declares: the load is only good for the declaration it was compared with.
     capabilities: &'k [crate::capabilities::Capability],
     /// An installed module's checksum, of the bytes that were checked and are loaded.
@@ -1489,7 +1491,17 @@ struct LoadKey<'k> {
 #[cfg(feature = "wasm")]
 impl LoadKey<'_> {
     fn text(&self) -> String {
-        let shared = format!("{}\0{}\0{}\0{:?}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.any_host, self.capabilities, self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
+        let shared = format!(
+            "{}\0{}\0{}\0{:?}\0{:?}\0{}\0{}\0{:?}",
+            self.path.display(),
+            self.declared.join(","),
+            self.any_host,
+            self.address_field,
+            self.capabilities,
+            self.base_url_override.unwrap_or_default(),
+            self.user.join(","),
+            self.call_deadline
+        );
         // `install` and `update` replace an installed file at the same path,
         // so the checksum tells the new file from the loaded one.
         match self.checksum {
@@ -1537,6 +1549,8 @@ struct DeclaredComponent {
     reaches: Vec<String>,
     /// Why the module cannot name its hosts (`lf.reachesAnyHost`), when it says so.
     reaches_any_host: Option<String>,
+    /// The credential field whose address its user lends it (`lf.addressField`).
+    address_field: Option<String>,
     capabilities: Vec<crate::capabilities::Capability>,
     /// An installed module's file as it was checked, loaded in place of reading `path` again.
     checked: Option<crate::installed::Checked>,
@@ -1546,7 +1560,7 @@ struct DeclaredComponent {
 impl DeclaredComponent {
     /// An installed module's file, once its folder matches `lf.lock`.
     fn installed(ready: crate::installed::Ready) -> DeclaredComponent {
-        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, reaches_any_host: ready.reaches_any_host, capabilities: ready.capabilities, checked: Some(ready.checked) }
+        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, reaches_any_host: ready.reaches_any_host, address_field: ready.address_field, capabilities: ready.capabilities, checked: Some(ready.checked) }
     }
 
     /// Why `component` names no module of the release's, nor the kit's in its own project.
@@ -1576,13 +1590,18 @@ impl DeclaredComponent {
             .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
             .transpose()
             .map_err(|why| refuse(format!("{component}: {why}")))?;
+        let address_field = declared
+            .and_then(|lf| lf.get("addressField"))
+            .map(|value| crate::installed::address_field_name(value.as_str()))
+            .transpose()
+            .map_err(|why| refuse(format!("{component}: {why}")))?;
         let capabilities = crate::capabilities::declared(declared).map_err(|why| refuse(format!("{component}: {why}")))?;
         let path = folder.join(file);
         if !path.is_file() {
             let package = manifest.get("name").and_then(Js::as_str).unwrap_or(component);
             return Err(refuse(format!("its component {} is not built: build it with `pnpm --filter {package} build:component`", path.display())));
         }
-        Ok(DeclaredComponent { path, reaches, reaches_any_host, capabilities, checked: None })
+        Ok(DeclaredComponent { path, reaches, reaches_any_host, address_field, capabilities, checked: None })
     }
 }
 
@@ -1971,6 +1990,31 @@ pub(crate) mod tests {
             assert_eq!(read(&format!(r#","reachesAnyHost":{value}"#)), Err(refused.clone()), "{value}");
         }
         assert!(read(&format!(r#","reachesAnyHost":"{}""#, "é".repeat(300))).is_ok(), "300 characters, counted as characters and not bytes");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_project_folder_names_its_address_field_strictly() {
+        let folder = std::env::temp_dir().join(format!("lf-address-field-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("dist")).unwrap();
+        std::fs::write(folder.join("dist/mcp.wasm"), b"not read here").unwrap();
+        let read = |address_field: &str| {
+            let package = format!(r#"{{"name":"@listen-fire/mcp","lf":{{"component":"dist/mcp.wasm"{address_field}}}}}"#);
+            std::fs::write(folder.join("package.json"), package).unwrap();
+            DeclaredComponent::in_folder("mcp", "@lf/mcp", &folder).map(|declared| declared.address_field)
+        };
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read(r#","addressField":"url""#), Ok(Some("url".to_owned())));
+        assert_eq!(read(r#","addressfield":"url""#), Ok(None), "a misspelled field is not the field");
+        let not_a_name = format!("external \"mcp\": @lf/mcp: {}", crate::installed::ADDRESS_FIELD_NOT_A_NAME);
+        for value in ["true", r#""""#, "null", r#"["url"]"#, r#""the url""#] {
+            assert_eq!(read(&format!(r#","addressField":{value}"#)), Err(not_a_name.clone()), "{value}");
+        }
+        assert_eq!(
+            read(r#","addressField":"Oauth_Token_Url""#),
+            Err("external \"mcp\": @lf/mcp: lf.addressField must name a credential field of the module's own, not \"Oauth_Token_Url\", which listen-fire reads".to_owned())
+        );
         std::fs::remove_dir_all(&folder).ok();
     }
 
@@ -2444,7 +2488,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, Placed { locked: &first, wasm: b"the first file" });
@@ -2463,7 +2507,7 @@ pub(crate) mod tests {
             let project = test_project(&root);
             let ready_now = || scan_externals(&project).unwrap()[0].installed.as_ref().unwrap().verify().unwrap();
             let key_of = |ready: &crate::installed::Ready| {
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
@@ -2489,7 +2533,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });

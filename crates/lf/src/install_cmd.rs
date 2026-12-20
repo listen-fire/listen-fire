@@ -498,6 +498,22 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
             ),
         });
     }
+    // A credential's address is reached once its field is named, so another field, or one newly named, is what `add` shows.
+    let (held_field, new_field) = (address_field_of(&held_manifest.runs), address_field_of(&entry.manifest.runs));
+    if let Some(new) = new_field
+        && Some(new) != held_field
+    {
+        let could = match held_field {
+            None => format!("{} lent it none", locked.version),
+            Some(field) => format!("{} was lent the one in \"{field}\"", locked.version),
+        };
+        return Err(Refusal {
+            code: "UPDATE_NEW_HOSTS",
+            message: format!(
+                "{name} {version} may send requests to the address in its credential field \"{new}\"; {could}. It was not updated. To take it, run listen-fire add {asked}@{version}, which shows what it may reach and asks."
+            ),
+        });
+    }
     let known = reaches_of(&held_manifest.runs);
     let new_hosts: Vec<&str> = reaches_of(&entry.manifest.runs).iter().map(String::as_str).filter(|host| !known.iter().any(|k| k == host)).collect();
     if !new_hosts.is_empty() {
@@ -612,6 +628,14 @@ fn reaches_of(runs: &Runs) -> &[String] {
     }
 }
 
+/// The credential field whose address the module's user lends it, when its manifest names one.
+fn address_field_of(runs: &Runs) -> Option<&str> {
+    match runs {
+        Runs::Component { address_field, .. } => address_field.as_deref(),
+        Runs::Remote { .. } | Runs::Mcp { .. } => None,
+    }
+}
+
 /// The module's sentence of why it cannot name its hosts, when its manifest says so.
 fn reaches_any_host_of(runs: &Runs) -> Option<&str> {
     match runs {
@@ -641,7 +665,7 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
         "It runs inside listen-fire as a WebAssembly module.".to_string(),
     ]);
     lines.extend(hosts);
-    lines.push("It may also send requests to any address you give it when you connect it.".to_string());
+    lines.push(installed::address_line(address_field_of(&manifest.runs)));
     if connects {
         lines.push("It may open connections, only to addresses you give it in its settings.".to_string());
     }
@@ -1030,6 +1054,21 @@ mod tests {
     }
 
     #[test]
+    fn add_shows_the_credential_field_whose_address_a_module_may_reach() {
+        let named = entry_of(manifest_of(serde_json::json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component", "addressField": "url"})));
+        let lines = reach_lines(&named, &Found::Given(address()));
+        assert_eq!(
+            lines[3..],
+            [
+                "It may send requests to no host of its own.".to_string(),
+                "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port.".to_string()
+            ]
+        );
+        let none = entry_of(manifest_of(serde_json::json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        assert_eq!(reach_lines(&none, &Found::Given(address())).last().unwrap(), "It may also send requests to an address you give at listen-fire connect --base-url.");
+    }
+
+    #[test]
     fn a_listed_module_reaches_any_host_only_when_its_entry_holds_the_same_sentence() {
         let why = "Its files are on hosts its documentation does not name.";
         let manifest = |extra: serde_json::Value| {
@@ -1059,7 +1098,7 @@ mod tests {
         let named_elsewhere = manifest(serde_json::json!({"reachesAnyHost": why, "reaches": ["api.crm.example", "other.example"]}));
         assert_eq!(check(&named_elsewhere, &listing(Some(why))).unwrap_err().code, "MODULE_HOST_NOT_LISTED", "a host it names is still held to the entry's hosts");
         let lines = reach_lines(&entry_of(any), &Found::Given(address()));
-        assert_eq!(lines[3..6], [format!("It may send requests to any host. The module says why: {why}"), "It names: api.crm.example".to_string(), "It may also send requests to any address you give it when you connect it.".to_string()]);
+        assert_eq!(lines[3..6], [format!("It may send requests to any host. The module says why: {why}"), "It names: api.crm.example".to_string(), "It may also send requests to an address you give at listen-fire connect --base-url.".to_string()]);
     }
 
     #[test]

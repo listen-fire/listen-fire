@@ -32,6 +32,8 @@ pub struct ModuleFolder {
     pub reaches: Vec<String>,
     /// Why the module cannot name its hosts (`lf.reachesAnyHost`), copied into the manifest unchanged.
     pub reaches_any_host: Option<String>,
+    /// The credential field that holds its address (`lf.addressField`), copied into the manifest unchanged.
+    pub address_field: Option<String>,
     pub capabilities: Vec<Capability>,
     pub source_url: Option<String>,
 }
@@ -455,8 +457,9 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
         .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
         .transpose()
         .map_err(|why| not_valid(name, &why))?;
+    let address_field = lf.and_then(|lf| lf.get("addressField")).map(|value| crate::installed::address_field_name(value.as_str())).transpose().map_err(|why| not_valid(name, &why))?;
     let capabilities = declared_capabilities(name, lf)?;
-    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), role, version, wasm, reaches, reaches_any_host, capabilities, source_url: source_url_of(folder, &package)? })
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), role, version, wasm, reaches, reaches_any_host, address_field, capabilities, source_url: source_url_of(folder, &package)? })
 }
 
 /// The capabilities a package's `lf` object declares.
@@ -563,6 +566,9 @@ pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
     }
     if let Some(why) = &module.reaches_any_host {
         manifest["reachesAnyHost"] = json!(why);
+    }
+    if let Some(field) = &module.address_field {
+        manifest["addressField"] = json!(field);
     }
     ModuleManifest::parse(&manifest).map_err(|why| not_valid(&module.name, &why))?;
     Ok(manifest.to_string())
@@ -797,7 +803,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     fn airtable() -> ModuleFolder {
-        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), role: None, version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], reaches_any_host: None, capabilities: vec![], source_url: None }
+        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), role: None, version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], reaches_any_host: None, address_field: None, capabilities: vec![], source_url: None }
     }
     fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, named: Named::AdapterType("airtable".into()) } }
 
@@ -950,7 +956,7 @@ mod tests {
         let bytes = std::fs::read(&wasm).unwrap_or_else(|e| {
             panic!("{} is not built ({e}). Build it: cd test-modules/pipedrive && corepack pnpm build:component", wasm.display())
         });
-        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), role: None, version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], reaches_any_host: None, capabilities: vec![], source_url: None };
+        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), role: None, version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], reaches_any_host: None, address_field: None, capabilities: vec![], source_url: None };
         (module, bytes)
     }
 
@@ -977,6 +983,7 @@ mod tests {
             wasm,
             reaches: vec![],
             reaches_any_host: None,
+            address_field: None,
             capabilities: vec![Capability::Connect],
             source_url: None,
         };

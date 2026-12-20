@@ -420,6 +420,7 @@ mod tests {
             wasm: PathBuf::from("role-probe.wasm"),
             reaches: Vec::new(),
             reaches_any_host: None,
+            address_field: None,
             capabilities: vec![crate::capabilities::Capability::Connect],
             checked: crate::installed::Checked { bytes, checksum: String::new() },
         }
@@ -816,7 +817,7 @@ mod tests {
     fn models_anthropic(reaches: &[&str]) -> crate::installed::Ready {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/models-anthropic/models-anthropic.wasm");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node role-modules/models-anthropic/build.mjs): {e}", path.display()));
-        crate::installed::Ready { wasm: path, reaches: reaches.iter().map(|host| host.to_string()).collect(), reaches_any_host: None, capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } }
+        crate::installed::Ready { wasm: path, reaches: reaches.iter().map(|host| host.to_string()).collect(), reaches_any_host: None, address_field: None, capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } }
     }
 
     /// A fake Messages API on loopback that answers every request after `delay` with one streamed
@@ -977,7 +978,7 @@ data: {"type":"message_stop"}"#,
     fn asking_judge_under(contract: &'static RoleContract, asking_models: AskingModels, settings: &[(&str, &str)]) -> SlotClient {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/asker.wasm");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs asking): {e}", path.display()));
-        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, address_field: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
         let kept = KeptModule::start(Keeping {
             written: "judge=@acme/asker",
             ready,
@@ -1298,7 +1299,7 @@ data: {"type":"message_stop"}"#.to_owned(),
     fn judge_model(asking_models: AskingModels, within: Duration) -> SlotClient {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/judge-model.wasm");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node role-modules/judge-model/build.mjs): {e}", path.display()));
-        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, address_field: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
         let kept = KeptModule::start(Keeping {
             written: "judge=@lf/model",
             ready,
@@ -1328,7 +1329,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             });
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/judge-model.wasm");
             let bytes = std::fs::read(&path).unwrap();
-            let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+            let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, address_field: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
             let kept = KeptModule::start(Keeping {
                 written: "judge=@lf/model",
                 ready,

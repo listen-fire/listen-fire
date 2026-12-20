@@ -435,6 +435,12 @@ fn reads_as_configuration(name: &str) -> bool {
     !same_name(name, crate::externals::CREDENTIAL_BASE_URL_FIELD) && read.into_iter().any(|field| same_name(field, name))
 }
 
+/// A field the host reads or writes as its own on a credential, in any case: a host field, an install's outgoing
+/// auth, or another token an OAuth sign-in keeps. A module's address field may name none of them.
+pub(crate) fn is_read_by_the_host(name: &str) -> bool {
+    is_host_field(name) || crate::outgoing_auth::OUTGOING_FIELDS.iter().chain(&OTHER_TOKEN_FIELDS).any(|field| same_name(field, name))
+}
+
 fn is_token_field(name: &str) -> bool {
     JWT_BEARER_TOKEN_FIELDS.iter().any(|field| same_name(field, name))
 }

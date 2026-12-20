@@ -100,6 +100,7 @@ fn kept_postgres(url: &str, schema: &str) -> SlotClient {
         wasm: PathBuf::from("limiter-postgres.wasm"),
         reaches: Vec::new(),
         reaches_any_host: None,
+        address_field: None,
         capabilities: vec![crate::capabilities::Capability::Connect],
         checked: crate::installed::Checked { bytes, checksum: String::new() },
     };

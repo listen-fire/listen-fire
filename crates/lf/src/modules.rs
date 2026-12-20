@@ -303,7 +303,7 @@ fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleM
     let Some(role) = name.role else { return Ok(None) };
     let Some(held) = crate::installed::installed_modules(&project.root)?.into_iter().find(|held| held.module == name) else { return Ok(None) };
     let (reaches, reaches_any_host, capabilities) = match crate::installed::ModuleManifest::parse(&held.locked.manifest)?.runs {
-        crate::installed::Runs::Component { reaches, reaches_any_host, capabilities } => (reaches, reaches_any_host, capabilities),
+        crate::installed::Runs::Component { reaches, reaches_any_host, capabilities, .. } => (reaches, reaches_any_host, capabilities),
         crate::installed::Runs::Remote { reaches, .. } => (reaches, None, Vec::new()),
         crate::installed::Runs::Mcp { .. } => (Vec::new(), None, Vec::new()),
     };

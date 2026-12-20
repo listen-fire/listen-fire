@@ -505,7 +505,7 @@ $ listen-fire add ghcr.io/acme/weather@0.1
 You gave its address, so it is not from the modules list.
 It runs inside listen-fire as a WebAssembly module.
 It may send requests to: api.weather.example
-It may also send requests to any address you give it when you connect it.
+It may also send requests to an address you give at listen-fire connect --base-url.
 Add it? [y/N]: y
 added @acme/weather 0.1.0 in lf-modules/@acme/weather (lf.lock pins it)
 next: listen-fire connect @acme/weather
@@ -593,7 +593,7 @@ $ listen-fire add @acme/weather
 @acme/weather is in the modules list, published at ghcr.io/acme/weather.
 It runs inside listen-fire as a WebAssembly module.
 It may send requests to: api.weather.example
-It may also send requests to any address you give it when you connect it.
+It may also send requests to an address you give at listen-fire connect --base-url.
 Add it? [y/N]: y
 added @acme/weather 0.1.0 in lf-modules/@acme/weather (lf.lock pins it)
 next: listen-fire connect @acme/weather
