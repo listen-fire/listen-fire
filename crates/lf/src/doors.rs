@@ -718,6 +718,7 @@ impl SessionReader<'_> {
             settings: &running.settings,
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
+            served_address_field: running.served_address_field.as_deref(),
         };
         let sending = Sending { tenant: self.session.store.tenant(), method, cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label(method), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(install), sending).await.map_err(Unanswered::of)?;
@@ -791,6 +792,7 @@ impl Reader for SessionReader<'_> {
             settings: &running.settings,
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
+            served_address_field: running.served_address_field.as_deref(),
         };
         let sending = Sending { tenant: self.session.store.tenant(), method: "checkInbound", cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label("checkInbound"), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(Some(install)), sending).await.map_err(Unanswered::of)?;

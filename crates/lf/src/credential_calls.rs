@@ -45,6 +45,8 @@ pub struct Target<'a> {
     /// Where the install's inbound requests reach the module, when it takes
     /// any and the host has a door for them (`RunningExternal::inbound_url`).
     pub inbound_url: Option<&'a str>,
+    /// A served module's `lf.addressField` (`RunningExternal::served_address_field`): a component's is its reach's.
+    pub served_address_field: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -891,14 +893,14 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
 /// The fields of a module's update the host stores: the declaration's own
 /// (`accepted_fields`, which refuses a `jwtBearer` credential's signing and
 /// token fields), and never one the host reads as its user's configuration
-/// (`externals::CONFIGURATION_FIELDS`, and a component's own address field), from a
+/// (`externals::CONFIGURATION_FIELDS`, and the module's own address field), from a
 /// module however it is reached: a base URL or an address would widen what a
 /// component may reach, a token address would move where the next statement
 /// goes, and the others would redirect what the host does for it.
 fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
     let adapter_type = &target.external.manifest.name;
     let (module, address_field) = match target.reached {
-        Reached::Served(_) => ("a module", None),
+        Reached::Served(_) => ("a module", target.served_address_field),
         #[cfg(feature = "wasm")]
         Reached::Component(component) => ("a WebAssembly module", component.reaches().address_field.as_deref()),
     };
@@ -1195,7 +1197,7 @@ mod counting_tests {
         let component = Reached::Component(hello_component());
         let process = Reached::Served(crate::module_hosts::Lease::remote("http://127.0.0.1:1/"));
         for reached in [&component, &process] {
-            let target = Target { external: &external, reached, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None };
+            let target = Target { external: &external, reached, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None, served_address_field: None };
             let update = crate::secrets_family::Fields::from([("installation_id".to_string(), "another".to_string())]);
             assert_eq!(
                 super::stored_fields(&target, &declaration, update).unwrap_err(),
@@ -1213,10 +1215,30 @@ mod counting_tests {
         let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("acme", "@acme/acme"), installed: None };
         let limits = ModuleLimits::default();
         let process = Reached::Served(crate::module_hosts::Lease::remote("http://127.0.0.1:1/"));
-        let target = Target { external: &external, reached: &process, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None };
+        let target = Target { external: &external, reached: &process, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None, served_address_field: None };
         let own = crate::secrets_family::Fields::from([("baseUrl".to_string(), "https://elsewhere.example/".to_string())]);
         assert!(super::stored_fields(&target, &declaration, own).is_ok());
         for field in ["base_url_override", "oauth_token_url"] {
+            let update = crate::secrets_family::Fields::from([(field.to_string(), "https://elsewhere.example/".to_string())]);
+            assert_eq!(
+                super::stored_fields(&target, &declaration, update).unwrap_err(),
+                format!("module \"acme\" answered an update to its credential's {field}: a module may not change what its host reads as its user's configuration, which only its user sets")
+            );
+        }
+        let note = crate::secrets_family::Fields::from([("note".to_string(), "n".to_string())]);
+        assert!(super::stored_fields(&target, &declaration, note).is_ok());
+    }
+
+    /// A served module's update to its own address field (its package's `lf.addressField`) is refused in any
+    /// letter case, as a component's is; another field of its own is stored.
+    #[test]
+    fn a_served_modules_update_to_its_own_address_field_is_refused_in_any_case() {
+        let declaration = crate::oauth2::declarations_of(&Js::parse(br#"{"credentials":[{ "name": "acme", "kind": "static", "fields": [{ "name": "baseUrl" }, { "name": "note" }] }]}"#).unwrap()).unwrap().remove(0);
+        let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("acme", "@acme/acme"), installed: None };
+        let limits = ModuleLimits::default();
+        let process = Reached::Served(crate::module_hosts::Lease::remote("http://127.0.0.1:1/"));
+        let target = Target { external: &external, reached: &process, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None, served_address_field: Some("baseUrl") };
+        for field in ["baseUrl", "BASEURL", "baseurl"] {
             let update = crate::secrets_family::Fields::from([(field.to_string(), "https://elsewhere.example/".to_string())]);
             assert_eq!(
                 super::stored_fields(&target, &declaration, update).unwrap_err(),
@@ -1237,7 +1259,7 @@ mod counting_tests {
         let (run, call) = (in_run.map(|(run, _)| run), in_run.map(|(_, call)| call));
         let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("crm", "@acme/crm"), installed: None };
         let reached = Reached::Component(hello_component());
-        let target = Target { external: &external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits, inbound_url: None };
+        let target = Target { external: &external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits, inbound_url: None, served_address_field: None };
         let caller = Caller { module: "crm", install: None, credential: Some("alice_crm"), team: "local" };
         let request = caller.request(&limits.declared);
         let limiter: Arc<dyn Limiter> = limiter.clone();
