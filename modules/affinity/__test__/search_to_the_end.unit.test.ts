@@ -124,6 +124,28 @@ describe('a search for a match reads to its end', () => {
   });
 });
 
+describe('the search by email past search_records (I7)', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  it('refuses by name as not applied and creates nothing', async () => {
+    const fake = new FakeAffinity();
+    for (let i = 0; i < 1200; i++) fake.person({ first: 'Jo', last: `${i}`, email: `${i}jo@x.ai` });
+    const adapter = adapterOn(fake, 600);
+
+    const failure: unknown = await run(adapter, 'Person', { 'First name': 'Jo', Email: 'jo@x.ai' }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+
+    expect(writeFailureUnder(failure)?.code).toBe(WRITE_NOT_APPLIED_CODE);
+    expect(failure).toMatchObject({ message: expect.stringContaining('the search of Affinity for "jo@x.ai" could not be read to its end: it stopped after 1000 records') });
+    expect(posts(fake, '/persons')).toEqual([]);
+  });
+});
+
 describe('the setting search_records', () => {
   it('is 5000 when not given', () => {
     expect(searchRecordsFrom({})).toBe(DEFAULT_SEARCH_RECORDS);
