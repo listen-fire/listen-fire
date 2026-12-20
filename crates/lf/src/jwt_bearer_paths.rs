@@ -613,3 +613,33 @@ fn the_pin_connect_decides_on_is_the_pin_a_call_checks_for_a_module_installed_un
         assert_eq!(seen.borrow().len(), 1, "no second exchange");
     });
 }
+
+/// Two entries of one module are each approved on their own: the pin is stored on the entry, so one entry's pin
+/// makes no token for another that holds none.
+#[test]
+fn two_entries_of_one_module_each_need_their_own_approval() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.first", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let external = installed_under_another_name();
+        let key = test_key();
+        let (approved, unapproved) = (entry_name(), entry_name());
+        let entry = |name: &str, pin: Option<&crate::token_pin::Pin>| {
+            let mut credential = bound(name, &[("client_email", "wake@p.example"), ("private_key", &key)]).remove(0);
+            credential.external = "crm_wake".into();
+            credential.fields.extend(pin.map(crate::token_pin::Pin::fields).unwrap_or_default());
+            credential
+        };
+        let pin = crate::token_pin::pin_for(&declarations[0], &external).unwrap();
+        let credentials: Credentials = vec![entry(&approved, Some(&pin)), entry(&unapproved, None)];
+        // The one that was approved makes its token.
+        let made = one_call_of(&external, &declarations, &credentials).await.unwrap();
+        assert_eq!(made.get("credential").and_then(|c| c.get("fields")).and_then(|f| f.get("access_token")).and_then(Js::as_str), Some("ya29.first"));
+        // The other, next to it in the same secrets, is refused by name and makes none.
+        let other: Credentials = vec![entry(&approved, Some(&pin)), entry(&unapproved, None)].into_iter().rev().collect();
+        let refused = one_call_of(&external, &declarations, &other).await.unwrap_err();
+        assert!(refused.contains("TOKEN_DECLARATION_CHANGED") && refused.contains(&unapproved), "{refused}");
+        assert_eq!(seen.borrow().len(), 1, "one exchange, for the entry that was approved");
+    });
+}
