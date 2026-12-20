@@ -519,6 +519,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   const build = async (tenant: string, connection: StoredConnection): Promise<Built> => {
     const module = moduleOf(connection.adapterType);
+    // This host hands an in process module every stored field, so it would hand over the key: refused until it makes the token itself.
+    const jwtBearer = module.credentials.find((credential) => credential.kind === 'jwtBearer');
+    if (jwtBearer !== undefined) throw new Error(`module "${module.name}" declares credential "${jwtBearer.name}" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet`);
     const idStep = await ensureStateId(tenant, connection, module);
     const { hasStateId } = idStep;
     // After the id step, which may store the record again; before the family reads it.
