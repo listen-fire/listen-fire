@@ -94,7 +94,7 @@ export async function fetchMailgunAttachment(handle: string, access: MailgunAcce
   }
   let response: Response;
   try {
-    // Basic auth over the key's UTF-8 bytes, as Node's Buffer spelled it.
+    // Basic auth over the key's UTF-8 bytes, the same header the Node build sent.
     response = await access.fetch(url, { headers: { Authorization: `Basic ${toBase64(utf8(`api:${access.apiKey}`))}` }, redirect: 'manual' });
   } catch (err) {
     throw new Error(`mailgun: the download of the attachment at ${named(url)} failed — ${describeError(err)}`);
