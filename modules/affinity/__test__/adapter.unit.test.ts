@@ -106,7 +106,7 @@ describe('AffinityAdapter.describe', () => {
     // Identity is the module's own: no key declared, so the engine takes the
     // one record the module answers.
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
-    expect(descriptor!.supportsFuzzyResolution).toEqual(['Name']);
+    expect(descriptor!.supportsFuzzyResolution).toEqual(['name']);
     expect(descriptor!.uniquenessAuthorable).toBeUndefined();
   });
 
@@ -120,7 +120,7 @@ describe('AffinityAdapter.describe', () => {
     expect(byId.get('200')!.kind).toBe('string'); // custom TEXT
     expect(descriptor!.references[0].fieldId).toBe('organizations');
     expect(descriptor!.references[0].targetTypeId).toBe('Organization');
-    expect(descriptor!.supportsFuzzyResolution).toEqual(['First name', 'Last name']);
+    expect(descriptor!.supportsFuzzyResolution).toEqual(['firstName', 'lastName']);
     expect(descriptor!.uniquenessAuthorable).toBeUndefined();
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
     // Read only, so the checker refuses a write or a match that names it.

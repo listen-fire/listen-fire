@@ -1143,12 +1143,12 @@ export async function describe(input: {
     // organization (Domain, Name) or a person (Email, First name, Last name);
     // any other key fails the write by name.
     uniquenessConstraints: undefined,
-    // Only a name has a near match: Affinity's `term` search is a substring
+    // Field ids, as the host projects them. Only a name has a near match: Affinity's `term` search is a substring
     // match, and a `FUZZY` entry sends the near records (workspace first, at
     // most `judge_candidates`) to the judge when no rule finds one. A domain or
     // an email is found exactly or not at all. The attached entities
     // (list-entry/note/file) have no identity resolution.
-    supportsFuzzyResolution: entity === 'organization' ? ['Name'] : entity === 'person' ? ['First name', 'Last name'] : false,
+    supportsFuzzyResolution: entity === 'organization' ? ['name'] : entity === 'person' ? ['firstName', 'lastName'] : false,
   };
 }
 
