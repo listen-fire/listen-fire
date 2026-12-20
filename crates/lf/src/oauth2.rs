@@ -227,8 +227,8 @@ pub struct DeclaredBy<'d> {
     pub module: &'d str,
     /// The package a refusal names (`@lf/cloud-tasks`), else the external's name.
     pub package: &'d str,
-    /// The hosts a WebAssembly module's package lists. None for a module served as a process or at a URL.
-    pub component: Option<PackageHosts<'d>>,
+    /// How the module is reached.
+    pub reaching: Reaching,
     /// The methods the manifest lists.
     pub methods: &'d [String],
     /// What else the module is handed by name.
@@ -264,11 +264,21 @@ impl<'d> Withheld<'d> {
 }
 
 /// What a WebAssembly module's package declares it reaches.
-pub struct PackageHosts<'h> {
+pub struct PackageHosts {
     /// `lf.reaches`.
-    pub hosts: &'h [String],
+    pub hosts: Vec<String>,
     /// `lf.reachesAnyHost`.
     pub any_host: bool,
+}
+
+/// How a module is reached, as far as what its credentials may declare.
+pub enum Reaching {
+    /// A WebAssembly module, held to the hosts its package lists.
+    Component(PackageHosts),
+    /// Served as its own process on this machine, which can read the secrets file anyway.
+    Process,
+    /// Reached at its URL: on this machine (a loopback address or a socket), or not.
+    Url { this_machine: bool },
 }
 
 /// The token fields every OAuth 2 credential holds (`OAUTH2_TOKEN_FIELDS`).
@@ -293,7 +303,7 @@ pub fn declarations_of(manifest: &Js) -> Result<Vec<Declaration>, DeclarationErr
 /// `jwtBearer` credential only from a module whose token address its package
 /// lists and that cannot send the token anywhere it likes.
 pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declaration]) -> Result<(), String> {
-    let DeclaredBy { module, package, component, methods, inputs } = declaring;
+    let DeclaredBy { module, package, reaching, methods, inputs } = declaring;
     if let Some(field) = declarations.iter().flat_map(|d| &d.fields).find(|f| is_lf_name(&f.name)) {
         let named = field.name.to_ascii_lowercase();
         return Err(format!("{DECLARATION_REFUSED}: module \"{module}\" declares a credential field named {named}, which listen-fire keeps for itself"));
@@ -324,7 +334,13 @@ pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declarati
         if methods.iter().any(|m| m == "refreshCredential") {
             return Err(refused(format!("credentials.kind: {package} answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes")));
         }
-        let Some(hosts) = component else { continue };
+        let hosts = match reaching {
+            Reaching::Component(hosts) => hosts,
+            Reaching::Process | Reaching::Url { this_machine: true } => continue,
+            Reaching::Url { this_machine: false } => {
+                return Err(refused(format!("credentials.kind: {package} is reached at a URL that is not this machine, so it cannot declare a jwtBearer credential")));
+            }
+        };
         if hosts.any_host {
             return Err(refused(format!("credentials.kind: {package} may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent")));
         }
@@ -706,13 +722,13 @@ mod tests {
         assert!(declared(r#"[{ "name": "x", "kind": "oauth2", "fields": [], "oauth2": { "authorizeUrl": "nope", "tokenUrl": "https://a.test/t" } }]"#).is_err());
     }
 
-    fn declaring<'d>(methods: &'d [String], component: Option<PackageHosts<'d>>) -> DeclaredBy<'d> {
-        DeclaredBy { module: "wake", package: "@lf/cloud-tasks", component, methods, inputs: super::Inputs::default() }
+    fn declaring(methods: &[String], reaching: Reaching) -> DeclaredBy<'_> {
+        DeclaredBy { module: "wake", package: "@lf/cloud-tasks", reaching, methods, inputs: super::Inputs::default() }
     }
 
     #[test]
     fn a_module_cannot_declare_the_field_the_host_keeps_for_itself() {
-        let refused = |name: &str| refuse_declarations(&declaring(&[], None), &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
+        let refused = |name: &str| refuse_declarations(&declaring(&[], Reaching::Process), &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
         for name in ["lf_state_id", "LF_State_Id"] {
             assert_eq!(refused(name).unwrap_err(), "CREDENTIAL_DECLARATION_REFUSED: module \"wake\" declares a credential field named lf_state_id, which listen-fire keeps for itself");
         }
@@ -722,7 +738,7 @@ mod tests {
 
     #[test]
     fn a_process_module_cannot_declare_a_host_field() {
-        let refused = |name: &str| refuse_declarations(&declaring(&[], None), &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
+        let refused = |name: &str| refuse_declarations(&declaring(&[], Reaching::Process), &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
         for name in [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD, TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD, "LF_Token_Declaration", "lf_anything"] {
             let lower = name.to_ascii_lowercase();
             assert_eq!(refused(name).unwrap_err(), format!("CREDENTIAL_DECLARATION_REFUSED: module \"wake\" declares a credential field named {lower}, which listen-fire keeps for itself"));
@@ -883,10 +899,10 @@ mod tests {
         let read = vec![google(&[]).unwrap()];
         let listed = ["cloudtasks.googleapis.com".to_string(), "OAuth2.googleapis.com".to_string()];
         let unlisted = ["cloudtasks.googleapis.com".to_string()];
-        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Some(PackageHosts { hosts, any_host: false })), &read);
+        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Reaching::Component(PackageHosts { hosts: hosts.to_vec(), any_host: false })), &read);
         assert_eq!(check(&listed), Ok(()));
         assert_eq!(check(&unlisted).unwrap_err(), "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @lf/cloud-tasks lists");
-        assert_eq!(refuse_declarations(&declaring(&[], None), &read), Ok(()), "a module served as its own process names no hosts");
+        assert_eq!(refuse_declarations(&declaring(&[], Reaching::Process), &read), Ok(()), "a module served as its own process names no hosts");
 
         let mut held = google(&[]).unwrap().jwt_bearer().unwrap().clone();
         assert_eq!(token_address_override("wake", &mut held, "http://127.0.0.1:9000/fake/token"), Ok(()), "the operator's own, to a fake on this machine");
@@ -909,11 +925,11 @@ mod tests {
         let read = vec![google(&[]).unwrap()];
         let hosts = ["oauth2.googleapis.com".to_string()];
         assert_eq!(
-            refuse_declarations(&declaring(&[], Some(PackageHosts { hosts: &hosts, any_host: true })), &read).unwrap_err(),
+            refuse_declarations(&declaring(&[], Reaching::Component(PackageHosts { hosts: hosts.to_vec(), any_host: true })), &read).unwrap_err(),
             "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent"
         );
         let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "token" }] }]"#).unwrap();
-        assert_eq!(refuse_declarations(&declaring(&[], Some(PackageHosts { hosts: &[], any_host: true })), &static_only), Ok(()));
+        assert_eq!(refuse_declarations(&declaring(&[], Reaching::Component(PackageHosts { hosts: Vec::new(), any_host: true })), &static_only), Ok(()));
     }
 
     #[test]
@@ -954,7 +970,7 @@ mod tests {
         let read = vec![google(&[]).unwrap()];
         let methods = ["manifest".to_string(), "refreshCredential".to_string()];
         assert_eq!(
-            refuse_declarations(&declaring(&methods, None), &read).unwrap_err(),
+            refuse_declarations(&declaring(&methods, Reaching::Process), &read).unwrap_err(),
             "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes"
         );
     }
@@ -1019,7 +1035,7 @@ mod tests {
 
         let read = vec![google(&[]).unwrap()];
         let settings = ["PRIVATE_KEY".to_string()];
-        let declaring = DeclaredBy { module: "wake", package: "@lf/cloud-tasks", component: None, methods: &[], inputs: Inputs { settings: &settings, ..Inputs::default() } };
+        let declaring = DeclaredBy { module: "wake", package: "@lf/cloud-tasks", reaching: Reaching::Process, methods: &[], inputs: Inputs { settings: &settings, ..Inputs::default() } };
         assert_eq!(
             refuse_declarations(&declaring, &read).unwrap_err(),
             "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": settings: PRIVATE_KEY names the key of the jwtBearer credential \"google_service_account\"; listen-fire signs with that field and does not send it to the module"
@@ -1043,5 +1059,20 @@ mod tests {
             let twice = declared(&format!(r#"[{{ "name": "{first}", "kind": "static", "fields": [{{ "name": "private_key" }}] }}, {jwt}]"#));
             assert_eq!(twice, Err(DeclarationError::Shape("credentials: `gsa` is declared twice".into())), "{first}");
         }
+    }
+
+    /// Nothing bounds where a module on another machine sends a statement: it is held to no package's
+    /// hosts and cannot read the secrets file (the coordinator's ruling, for the owner to confirm).
+    #[test]
+    fn a_module_at_a_url_not_on_this_machine_cannot_declare_jwt_bearer() {
+        let read = vec![google(&[]).unwrap()];
+        let at = |this_machine| refuse_declarations(&DeclaredBy { reaching: Reaching::Url { this_machine }, ..declaring(&[], Reaching::Process) }, &read);
+        assert_eq!(
+            at(false).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks is reached at a URL that is not this machine, so it cannot declare a jwtBearer credential"
+        );
+        assert_eq!(at(true), Ok(()), "a module at a URL on this machine is held as a process is");
+        let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "k" }] }]"#).unwrap();
+        assert_eq!(refuse_declarations(&DeclaredBy { reaching: Reaching::Url { this_machine: false }, ..declaring(&[], Reaching::Process) }, &static_only), Ok(()));
     }
 }

@@ -29,7 +29,7 @@ use crate::project::Project;
 use crate::sources::Parsed;
 use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::installed::{Installed, Refusal, installed_modules};
-use crate::oauth2::{Declaration, DeclaredBy, Inputs, PackageHosts, declarations_of, refuse_declarations};
+use crate::oauth2::{Declaration, DeclaredBy, Inputs, Reaching, declarations_of, refuse_declarations};
 use crate::protocol::{Package, Speaker, shape_error};
 use crate::secrets::{Credential, Credentials, credential_for, install_of, signer_of};
 
@@ -583,13 +583,14 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// What a WebAssembly module's package lists of the hosts it reaches (`lf.reaches`), and whether it
-    /// declares `lf.reachesAnyHost`; None for a module served as a process or at a URL.
-    pub fn package_hosts(&self) -> Option<(Vec<String>, bool)> {
+    /// How it is reached, as far as what its credentials may declare: a WebAssembly module with the hosts
+    /// its package lists (`lf.reaches`, `lf.reachesAnyHost`), a process, or a URL on this machine or not.
+    pub fn reaching(&self) -> Reaching {
         match self {
-            Reach::Url(_) | Reach::Process(_) => None,
+            Reach::Url(url) => Reaching::Url { this_machine: on_this_machine(url) },
+            Reach::Process(_) => Reaching::Process,
             #[cfg(feature = "wasm")]
-            Reach::Component(module) => Some((module.reaches().declared.clone(), module.reaches().any_host)),
+            Reach::Component(module) => Reaching::Component(crate::oauth2::PackageHosts { hosts: module.reaches().declared.clone(), any_host: module.reaches().any_host }),
         }
     }
 
@@ -602,6 +603,15 @@ impl Reach {
             #[cfg(feature = "wasm")]
             Reach::Component(module) => Ok(Reached::Component(module.clone())),
         }
+    }
+}
+
+/// Whether a module's URL is on this machine: a socket, or a loopback address over either scheme.
+fn on_this_machine(url: &str) -> bool {
+    match crate::module_transport::Address::parse(url) {
+        Ok(crate::module_transport::Address::Unix { .. }) => true,
+        Ok(crate::module_transport::Address::Tcp { host, .. }) => host == "localhost" || host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+        Err(_) => false,
     }
 }
 
@@ -988,12 +998,10 @@ pub(crate) async fn start_external(starting: Starting<'_>, credentials: &Credent
         return Err(format!("external folder \"{name}\" serves \"{}\"; the names must agree", manifest.adapter_type));
     }
     let declared = declarations_of(&raw).map_err(|error| error.text(name, |expected| shape_error("manifest", name, &raw, expected)))?;
-    let hosts = reach.package_hosts();
-    let component = hosts.as_ref().map(|(hosts, any_host)| PackageHosts { hosts, any_host: *any_host });
     let settings = setting_names(name, &raw)?;
     let position_args = position_arg_names(&raw);
     let inputs = Inputs { settings: &settings, position_args: &position_args, auth_field: external.manifest.auth.as_ref().map(|auth| auth.field.as_str()) };
-    refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), component, methods: &manifest.methods, inputs }, &declared)?;
+    refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), reaching: reach.reaching(), methods: &manifest.methods, inputs }, &declared)?;
     let credential_declarations = with_install_endpoints(name, declared, install)?;
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if let Some(refusal) = retired_setting_refusal(&manifest.listen, install) {

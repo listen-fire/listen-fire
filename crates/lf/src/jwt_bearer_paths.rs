@@ -280,3 +280,19 @@ fn a_process_modules_jwt_bearer_credential_cannot_declare_a_configuration_field(
         assert_eq!(started(&served_external("command: [node]", None), process_at(port), &Vec::new()).await, Ok(()), "the base URL field is the module's to declare");
     });
 }
+
+#[test]
+fn a_module_reached_at_a_url_is_on_this_machine_only_at_a_loopback_address_or_socket() {
+    use crate::oauth2::Reaching;
+    for url in ["http://127.0.0.1:4100/", "http://localhost:4100/", "http://[::1]:4100/", "https://127.0.0.1/", "unix:/tmp/lf-module.sock"] {
+        assert!(matches!(Reach::Url(url.into()).reaching(), Reaching::Url { this_machine: true }), "{url}");
+    }
+    for url in ["https://modules.example/", "http://10.0.0.1:4100/", "https://127.0.0.1.example/"] {
+        assert!(matches!(Reach::Url(url.into()).reaching(), Reaching::Url { this_machine: false }), "{url}");
+    }
+    on_one_thread(async {
+        let port = served(&declaring(&format!(r#""credentials": [{GOOGLE}]"#))).await;
+        let url = format!("http://127.0.0.1:{port}/");
+        assert_eq!(started(&served_external(&format!("url: {url}"), None), Reach::Url(url), &Vec::new()).await, Ok(()));
+    });
+}
