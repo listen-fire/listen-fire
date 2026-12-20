@@ -354,8 +354,9 @@ test('a role module: a second run inside the token\'s life makes no exchange, a 
   const at = await roleProject();
   await ok(connectRole(at, vendor, ['--oauth-token-url', token.url]));
   declares(at);
-  await runRole(at, EVENT);
+  const first = await runRole(at, EVENT);
   assert.equal(token.exchanges.length, 1);
+  assert.ok(!first.includes('has no secrets file'), first);
   assert.ok(secretsOf(at.dir)[ENTRY]?.access_token, 'the token is kept on the install entry');
   assert.ok(secretsOf(at.dir)[ENTRY]?.expires_at, 'its end is kept on the install entry');
   await runRole(at, arrival(at.dir, 2));
@@ -365,6 +366,64 @@ test('a role module: a second run inside the token\'s life makes no exchange, a 
   await runRole(at, arrival(at.dir, 3));
   assert.equal(token.exchanges.length, 2, 'the token that had ended was made again, once');
   assertStatement(token.exchanges[1], { url: token.url });
+});
+
+test('a role module whose key the vendor revoked: the run fails by name with the vendor\'s reason, no token is kept, and the next attempt waits out the gap', async () => {
+  const { token, vendor } = await withFakes();
+  const at = await roleProject();
+  await ok(connectRole(at, vendor, ['--oauth-token-url', token.url]));
+  declares(at);
+  // A gap the second run surely starts inside of, however slowly the machine starts it.
+  at.env.LF_TOKEN_ATTEMPT_GAP_MS = '50000';
+  const reason = 'Invalid JWT Signature.';
+  token.revoked = reason;
+
+  const refused = await at.run('run', '--event', EVENT);
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.match(refused.out, /refreshing credential "limiter_probe" failed: HTTP 400 from http:\/\/127\.0\.0\.1:\d+: /, refused.out);
+  assert.ok(refused.out.includes(reason), refused.out);
+  assert.equal(token.exchanges.length, 1);
+  const held = secretsOf(at.dir)[ENTRY];
+  assert.equal(held?.access_token, undefined, 'no token is kept');
+  assert.equal(held?.expires_at, undefined, 'no end is kept');
+  assert.ok(held?.lf_token_attempted_at, 'the attempt is kept on the install entry');
+  assert.ok(String(held?.lf_token_last_failure).includes(reason), String(held?.lf_token_last_failure));
+
+  const inTheGap = await at.run('run', '--event', arrival(at.dir, 2));
+  assert.notEqual(inTheGap.code, 0, inTheGap.out);
+  assert.ok(inTheGap.out.includes(reason), inTheGap.out);
+  assert.match(inTheGap.out, /listen-fire makes no other within 50000 ms, LF_TOKEN_ATTEMPT_GAP_MS/, inTheGap.out);
+  assert.equal(token.exchanges.length, 1, 'no attempt inside the gap');
+
+  // The vendor takes the key again, and the gap has passed.
+  token.revoked = undefined;
+  const entries = secretsOf(at.dir);
+  const entry = entries[ENTRY];
+  assert.ok(entry !== undefined);
+  entry.lf_token_attempted_at = THE_END;
+  writeSecrets(at.dir, entries);
+  await runRole(at, arrival(at.dir, 3));
+  assert.equal(token.exchanges.length, 2, 'one attempt once the gap has passed');
+  assert.ok(secretsOf(at.dir)[ENTRY]?.access_token, 'the token made is kept');
+  assertNoKey({ 'the refused run': refused.out, 'the run in the gap': inTheGap.out, 'the failure kept': String(held?.lf_token_last_failure) });
+});
+
+// Two `listen-fire run`s in one project cannot run at once (the second finds the run state's database locked), so the
+// second process is the limiter bridge, which asks the same kept module for a permit while the run asks it for its own.
+test('a role module: a run and a bridge call started at once, each its own process, make one exchange between them, and both are given its token', async () => {
+  const { token, vendor } = await withFakes();
+  const at = await roleProject();
+  await ok(connectRole(at, vendor, ['--oauth-token-url', token.url]));
+  declares(at);
+  const [ran, echoed] = await Promise.all([
+    at.run('run', '--event', EVENT),
+    overTheBridge(at, async (limiter) => JSON.parse(await permit(limiter, 'probe.echo')) as { token: string }),
+  ]);
+  assert.equal(ran.code, 0, ran.out);
+  assert.equal(token.exchanges.length, 1, 'the second process waited for the first one\'s exchange and used its token');
+  assert.equal(echoed.token, 'ya29.minted-1', 'the bridge was handed the one token made');
+  assert.equal(secretsOf(at.dir)[ENTRY]?.access_token, 'ya29.minted-1');
+  assert.ok(!ran.out.includes('has no secrets file'), ran.out);
 });
 
 test('a role module connected again without --oauth-token-url keeps the address, and a real call still passes the pin check', async () => {

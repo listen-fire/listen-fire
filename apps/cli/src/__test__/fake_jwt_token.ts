@@ -69,6 +69,8 @@ export interface Exchange {
 export interface FakeTokenAddress {
   url: string;
   exchanges: Exchange[];
+  /** While set, every statement is refused as a vendor refuses a key it has revoked, with this reason; unset, statements are answered again. */
+  revoked: string | undefined;
   close(): Promise<void>;
 }
 
@@ -85,11 +87,17 @@ export async function fakeTokenAddress(options: { lifetimeSeconds?: number } = {
       const [header = '', payload = '', signature = ''] = assertion.split('.');
       const verified = verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, 'base64url'));
       exchanges.push({ path: req.url ?? '', claims: JSON.parse(Buffer.from(payload, 'base64url').toString('utf8') || '{}') as Record<string, unknown>, body, verified });
+      if (made.revoked !== undefined) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant', error_description: made.revoked }));
+        return;
+      }
       res.writeHead(verified ? 200 : 401, { 'content-type': 'application/json' });
       res.end(JSON.stringify(verified ? { access_token: `ya29.minted-${exchanges.length}`, expires_in: options.lifetimeSeconds ?? 3599 } : { error: 'invalid_grant' }));
     });
   });
-  return { url: `http://127.0.0.1:${await listening(server)}/token`, exchanges, close: () => closing(server) };
+  const made: FakeTokenAddress = { url: `http://127.0.0.1:${await listening(server)}/token`, exchanges, revoked: undefined, close: () => closing(server) };
+  return made;
 }
 
 export interface FakeVendor {
