@@ -423,6 +423,25 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// A get or a delete that failed before the module was asked is a plain failure that says it was not sent: the
+    /// get is not taken for a missing file, and the delete is not taken as done, so its row stays for the next collect.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_get_or_a_delete_never_sent_to_the_module_fails_saying_it_was_not_sent() {
+        use module_component::ComponentError;
+        let (url, asked) = fake(honest);
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        let client = SlotClient::start("files", "acme_keeping", &process, &Default::default()).unwrap();
+        for failed in [ComponentError::Busy { running: 8, waiting: 32 }, ComponentError::WaitedOut(std::time::Duration::from_secs(3)), ComponentError::NotSent("listen-fire stopped this copy of the module".into())] {
+            let never = || Err(crate::slot_client::component_failure("the files module acme_keeping", failed.clone()));
+            let read = crate::documents::open_answered(&client, never()).unwrap_err();
+            assert!(matches!(&read, StoreError::Failed(text) if text.contains("not sent")), "{failed:?}: {read:?}");
+            let deleted = crate::documents::delete_answered(&client, never()).unwrap_err();
+            assert!(matches!(&deleted, StoreError::Failed(text) if text.contains("not sent")), "{failed:?}: {deleted:?}");
+        }
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
     /// A put that was sent and then lost still keeps its row, as before.
     #[cfg(feature = "wasm")]
     #[test]
