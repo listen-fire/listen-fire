@@ -132,8 +132,8 @@ class AffinityRequestError extends Error {
 }
 
 /** A write Affinity refused with a 4xx: nothing was written, so sending it
- *  again is safe. It carries the status and body as `AffinityRequestError` does,
- *  and is the one write failure a note's create reports and walks past. */
+ *  again does not apply it twice. It carries the status and body as `AffinityRequestError` does,
+ *  and, for a 400 or 422, is what a note's create reports and walks past. */
 class AffinityWriteRefusedError extends WriteNotAppliedError {
   constructor(
     status: number,
@@ -148,6 +148,13 @@ class AffinityWriteRefusedError extends WriteNotAppliedError {
 /** Affinity refusing an organisation's domain as badly formatted. */
 function isDomainRefusal(e: unknown): boolean {
   return (e instanceof AffinityRequestError || e instanceof AffinityWriteRefusedError) && e.status === 422 && (e.body ?? '').includes('Field domain');
+}
+
+/** Affinity refusing a note's own content: a rejected body, or a parent that
+ *  was merged away (its 422). Nothing else is a note to give up on. */
+function refusesNoteContent(e: unknown): boolean {
+  if (e instanceof AffinityMergedEntityError) return true;
+  return e instanceof AffinityWriteRefusedError && (e.status === 400 || e.status === 422);
 }
 
 /** The host stopped the request: its limits gave it no place in time, or the
@@ -1450,10 +1457,11 @@ class AffinityAPIClient {
         responseValidator: noteValidator.passthrough(),
       });
     } catch (e) {
-      // Only a refusal Affinity gave is reported and walked past: a host stop or
-      // a write that may have been applied is the caller's to see, or a retry
-      // writes the note twice.
-      if (isHostStop(e) || (writeFailureUnder(e) !== undefined && !(e instanceof AffinityWriteRefusedError))) throw e;
+      // Only Affinity refusing this note's own content (400, 422) is reported and
+      // walked past. Every other failure is the caller's to see: a lost note must
+      // not hide a revoked key (401, 403), and a write that may have been applied
+      // would be written twice by a retry.
+      if (!refusesNoteContent(e)) throw e;
       logger.error(e);
 
       await reportAffinityWriteFailure({

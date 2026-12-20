@@ -30,10 +30,24 @@ describe('creating a note', () => {
     });
   });
 
-  it('a note Affinity refuses with a 4xx is reported and answers null', async () => {
-    const client = clientOver(async () => new Response('bad', { status: 400 }));
+  it.each([400, 422])('a note whose own content Affinity refuses with %i is reported and answers null', async (status) => {
+    const client = clientOver(async () => new Response('bad', { status }));
     await expect(client.createNote(note)).resolves.toBeNull();
     expect(reported).toHaveLength(1);
+  });
+
+  it.each([401, 403, 404, 409])('a note refused with %i fails the write and is not reported as a lost note', async (status) => {
+    const client = clientOver(async () => new Response('no', { status }));
+    const error: unknown = await client.createNote(note).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toMatchObject({ status });
+    expect(reported).toHaveLength(0);
+  });
+
+  it('a note answered 429 until its retries are spent fails the write', async () => {
+    const client = clientOver(async () => new Response('slow down', { status: 429 }));
+    await expect(client.createNote(note)).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect(reported).toHaveLength(0);
   });
 
   it('the host ending the call reaches the caller and is not reported as a refusal', async () => {
