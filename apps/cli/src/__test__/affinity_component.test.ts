@@ -82,3 +82,34 @@ test('a file is sent as one POST /entity-files whose part is as long as the file
     await fake.stop();
   }
 });
+
+test('check refuses a read of a custom reference field, and a write of one lands', async () => {
+  const fake = await fakeAffinity(fakeDir());
+  try {
+    const read = affinityProject(
+      fake,
+      movement(`  company = match crm-[:Organization]-> { unique by (Domain), Domain: "veltha.example" }
+  if (company == null) { fail("no company") }
+  return count(company-[:Founders]->)`),
+    );
+    const checked = lf(read, 'check');
+    assert.notEqual(checked.code, 0, checked.out);
+    assert.match(checked.out, /MOV_WRITE_ONLY_EDGE/);
+    assert.match(checked.out, /write-only/);
+
+    const write = affinityProject(
+      fake,
+      movement(`  company = match crm-[:Organization]-> { unique by (Domain), Domain: "veltha.example" }
+  if (company == null) { fail("no company") }
+  write company-[:Founders]-> { \`First name\`: "Grace", \`Last name\`: "Hopper" }`),
+    );
+    const written = lf(write, 'check');
+    assert.equal(written.code, 0, written.out);
+    const ran = lf(write, 'run', 'Deal Date');
+    assert.equal(ran.code, 0, ran.out);
+    assert.equal(posts(fake.requests(), '/persons'), 1, fake.requests().join('\n'));
+    assert.ok(fake.requests().some((r) => r.startsWith('POST /field-values')), fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
