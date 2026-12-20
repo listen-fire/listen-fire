@@ -19,6 +19,15 @@ The credential asks for:
 
 The module reaches `slack.com` and `files.slack.com`.
 
+## A first program
+
+```
+chat = connect `@lf/slack` using team_slack
+general = only(chat-[c:Channels WHERE c.Name == "general"]->)
+```
+
+The walk finds the channel named `general`. A write along its `Messages` edge posts there.
+
 ## Settings
 
 Each Slack delivery (a message, a reaction, a press) may need two lookups the delivery does not carry: the channel's name (`conversations.info`, kept a minute) and the app's bot user (`auth.test`, kept an hour), which `Mentions App` compares. Slack wants an answer to a delivery within three seconds, so these lookups are bounded. A lookup that fails is not retried and does not hold the delivery: the arrival goes on without what it could not read, and a listen that needed it cannot be judged.
@@ -58,3 +67,7 @@ Every call goes through the host's fetch. Calls a run makes (everything except a
 - One call's worst case is 3 waits of 120 seconds plus those 20 seconds, under the 600 seconds a host gives one module call by default (`callTimeout` in `lf.yaml`). A call that reads many pages of history can still pass that limit.
 
 A delivery's lookups never wait on a rate limit: they fail at once.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the programs in `kit-writes/` against a fake Slack.

@@ -33,6 +33,15 @@ A refused API key (Affinity answers 401) is remembered for 10 seconds for that k
 those 10 seconds fail at once with `Affinity refused the API key: reconnect the @lf/affinity credential.` and send no request.
 Connecting again with the same key waits out those 10 seconds.
 
+## A first program
+
+```
+crm = connect `@lf/affinity` using my_affinity
+write crm-[:Organization]-> { Name: "Acme", Domain: "acme.com" }
+```
+
+The write finds the company by its domain and creates it only when Affinity holds none.
+
 ## Finding a company or a person
 
 A write finds the record it changes with Affinity's own rules, in order, and the first that finds one decides.

@@ -11,7 +11,7 @@ and webhooks, then:
 
 ```
 listen-fire connect @lf/attio                       # answers the OAuth app questions; leave them empty if you only use tokens
-listen-fire credential add --module attio henry_attio --credential attio_token
+listen-fire credential add --module attio my_attio --credential attio_token
 #   Access token: <the token>      Base URL: <enter, unless you proxy Attio>
 ```
 
@@ -26,10 +26,10 @@ For a user who signs in through Attio's authorize page, with your own OAuth app
 
 ```
 listen-fire connect @lf/attio
-listen-fire credential add --module attio henry_attio --credential attio
+listen-fire credential add --module attio my_attio --credential attio
 ```
 
-Either way the movement says ``connect `@lf/attio` using henry_attio``; Attio receives the
+Either way the movement says ``connect `@lf/attio` using my_attio``; Attio receives the
 same bearer header from both.
 
 ## Files
