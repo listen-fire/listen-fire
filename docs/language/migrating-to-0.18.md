@@ -303,17 +303,22 @@ Why: a module that asks a model cannot be an installed WebAssembly module, and a
 
 ### Which record a write lands on
 
-A write still names no `unique by`. The module finds the record by its own rules, in this order:
+A write that names no `unique by` finds the record by the module's own rules, in this order. A `match` on a company or a person must name a `unique by`, and a write may:
+
+- A company: `unique by (Name)` or `unique by (Domain)`.
+- A person: `unique by (Email)` or `unique by (`First name`, `Last name`)`.
+- `unique by (FUZZY Name)` on a company, or `FUZZY` before a person's first or last name, sends near names to the judge when no rule finds a record (below).
+
+The rules use the Name, Domain, Email and names the write carries, whichever of them `unique by` lists. A `unique by` that names a field Affinity cannot search, such as `HQ`, fails the run by name before a request is sent.
 
 - A domain finds the company that holds it, or the company that holds its parent domain, compared without scheme, `www.`, trailing slash or case. So `https://www.acme.com/` and `app.acme.com` find the company holding `acme.com`.
 - A domain never finds a company through another site on the same host. So `acme.substack.com` does not find the company holding `other.substack.com`, and `x.github.io` does not find the one holding `y.github.io`.
 - A name finds a company in the workspace whose name is exactly the written one, case ignored, spaces and punctuation counted. So `acme` finds `Acme`, and `Acme Ltd` does not find `Acme Ltd.`.
 - An email finds the person who holds it, case ignored.
 - A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`, and the write creates.
-- More than one record fitting the rule that decides refuses the write, saying how many records have that name and what to add. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email.
-- A `match` by a name that more than one record has fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
-- When two companies hold the same domain, the write lands on whichever one Affinity's search returns first.
-- The name search reads the first 500 results Affinity returns for a name.
+- More than one record fitting the rule that decides refuses the write, and the text names up to five of the records. A record in your workspace is preferred over one only on the global list, and a person who holds the email as their primary email over one who holds it as another email. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email. Two companies that hold the same domain refuse the write too: before, it landed on whichever one Affinity's search returned first. Merge them in Affinity.
+- A `match` that finds more than one record fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
+- A search reads 50 records, and when Affinity has more, the first 500. A search by domain or email that cannot read every record Affinity holds for it refuses the write by name. A search by name stops at the first 500.
 - Anything else creates a new record.
 
 A Person or Organization valued field written by name follows the same rules.
@@ -330,14 +335,20 @@ An email is compared with each address the person holds, case ignored. So `ADA@v
 founder = write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", Email: "ADA@veltha.example" }
 ```
 
-A company's name finds only a company in the workspace. A company of that name in Affinity's global data is not used, so the write creates the workspace's own.
+A company's name finds only a company in the workspace. A company of that name in Affinity's global data is not used, so the write creates the workspace's own. A company only on the global list is found by its domain, or when the judge picks it.
 
-A name that only comes near makes a new record. Say the workspace holds `Acme Limited`. A write of `{ Name: "Acme Ltd" }` now creates a second company, `Acme Ltd`, where a model used to pick `Acme Limited`.
-
-A program that holds a messy name cleans it with extraction before the write (below). A program that must not create a record reads first and decides:
+A name that only comes near makes a new record. Say the workspace holds `Acme Limited`. A write of `{ Name: "Acme Ltd" }` now creates a second company, `Acme Ltd`, where a model used to pick `Acme Limited`. To have a model choose, write `unique by (FUZZY Name)`: Affinity is searched for names that contain the written one, at most 10 of them (the setting `judge_candidates`) go to the host's judge, and the judge picks one, which the write updates, or none, which creates:
 
 ```
-company = match crm-[:Organization]-> { Name: lead.company }
+company = write crm-[:Organization]-> { unique by (FUZZY Name), Name: "Acme" }
+```
+
+A name that contains the written one is found, so `Acme` finds `Acme Limited`, and `Acme Ltd` does not find `Acme`.
+
+A program that holds a messy name cleans it with extraction before the write (below). A program that must not create a record reads first and decides. A `match` on a company or a person with no `unique by` now fails `listen-fire check` (`MOV_MATCH_NO_IDENTITY`), so name one:
+
+```
+company = match crm-[:Organization]-> { unique by (Name), Name: lead.company }
 if (company != null) {
   write company-[:Notes]-> { Content: lead.summary }
 }
@@ -362,7 +373,7 @@ After:
 
 ```
 write crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
-person = match crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
+person = match crm-[:Person]-> { unique by (`First name`, `Last name`), `First name`: "Jane", `Last name`: "Doe" }
 ```
 
 A program that holds one text splits it with extraction first (below). The module compares the two names joined by one space with the exact name of a person Affinity holds, so the write above updates the existing Jane Doe when no email finds another person.
