@@ -866,6 +866,34 @@ mod tests {
         });
     }
 
+    /// An entry's change (`credential update`) made while an exchange of the same entry runs waits for it, then
+    /// changes the entry as the exchange left it.
+    #[test]
+    fn an_entrys_change_waits_for_its_running_exchange_then_changes_what_it_wrote() {
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  key: old\n  token: t\n");
+        let file = secrets_file_of(&path).unwrap();
+        let seen: RefCell<Option<Entry>> = RefCell::default();
+        let next = |stored: Option<Entry>| -> Result<Entry, String> {
+            *seen.borrow_mut() = stored.clone();
+            let mut entry = stored.ok_or("gone")?;
+            entry.iter_mut().filter(|(k, _)| k == "key").for_each(|(_, v)| *v = "new".to_string());
+            Ok(entry)
+        };
+        block_on(async {
+            let exchange = module.lock("acme", 60_000).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(300), change_entry(&file, "acme", EntryChange::Replace(&next))).await.is_err(), "the change waits");
+            let version = module.resolve("acme").unwrap().unwrap().version;
+            let whole = module.lock_whole().await.unwrap();
+            module.write_back("acme", &Fields::from([("token".to_string(), "t2".to_string())]), &version).unwrap();
+            drop(whole);
+            module.unlock("acme", exchange);
+            change_entry(&file, "acme", EntryChange::Replace(&next)).await.unwrap();
+        });
+        let pairs = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        assert_eq!(seen.into_inner(), Some(pairs(&[("external", "acme_crm"), ("key", "old"), ("token", "t2")])), "the change read the exchange's token");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "acme:\n  external: acme_crm\n  key: new\n  token: t2\n");
+    }
+
     /// A store whose entry lock is waited for briefly, so a test sees the wait run out.
     struct Impatient {
         file: FileSecretsModule,
