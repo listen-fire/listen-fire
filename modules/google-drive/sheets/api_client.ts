@@ -518,8 +518,9 @@ class GoogleSheetsApiClient {
     const width = Math.max(0, ...[...placed.keys()].map((i) => i + 1));
     const values = Array.from({ length: width }, (_, i) => cells[i] ?? '');
 
-    // Append row
-    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetName}'`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+    // RAW: a text is stored as the text it is. USER_ENTERED would make a text
+    // that starts with `=` a formula, and a formula can send the tab's contents to any host.
+    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetName}'`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
     const appendResp = await this.fetchWithRetry(appendUrl, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },

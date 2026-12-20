@@ -8,6 +8,7 @@ Signing in is unchanged for you: listen-fire holds the refresh token and hands t
 
 ### Breaking
 
+- A row appended to a plain tab now stores a text as the text it is: a value that starts with `=` is not a formula, and a date written as text stays text, where Sheets turned it into a formula or a date before. A number written as a number stays a number. Table and cell writes already worked this way.
 - The module has no Node form any more: `serve-module` does not serve it, and `MODULE_STATE_DIR` is not read. Grants kept in a served module's state folder are not carried over; grant the items again by writing them to `Grants`.
 - The module does not move a file's bytes yet. A read of a Drive file's bytes (`File.read(file.File)`) and an upload of a file listen-fire holds (one another module read, or one a program made) are refused with "The Google Drive module does not move file bytes yet: it cannot read the bytes of a Drive file, and it cannot upload a file listen-fire holds. Upload text as Content (a Google Doc) or as File given as text, or give the file at its url." An upload that is refused sends nothing. Text given as `Content` or as `File`, and a file given at a url, are uploaded as before; a file at a url is fetched through listen-fire, which sends a request only to the hosts above.
 - `listen-fire modules test` does not pass for this module yet: `listen-fire catalog` lends a module no state, and the module lists its granted spreadsheets when it is described.

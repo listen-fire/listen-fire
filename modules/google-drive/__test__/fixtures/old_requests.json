@@ -419,7 +419,7 @@
    "query": [
     [
      "valueInputOption",
-     "USER_ENTERED"
+     "RAW"
     ],
     [
      "insertDataOption",

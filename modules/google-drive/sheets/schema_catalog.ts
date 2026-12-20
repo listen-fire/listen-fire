@@ -541,8 +541,8 @@ export async function loadTableCatalog(input: {
 }
 
 /** A plain tab's writable fields — its header row (row 1) as string columns.
- *  Appended values are text/USER_ENTERED (a bare sheet declares no column
- *  types), so every field is a string; the header IS the schema. An empty
+ *  Appended values are stored RAW, as the text they are (a bare sheet declares
+ *  no column types), so every field is a string; the header IS the schema. An empty
  *  header yields a field-less descriptor — the editor still renders the append,
  *  it just has nothing to map. */
 export async function describeSheetTab(input: {
@@ -559,7 +559,9 @@ export async function describeSheetTab(input: {
     description:
       'A bare sheet tab. Write to a column by its LETTER (`A`, `B`, `C`…) or, ' +
       'where row 1 names one, by that header. Rows append only — no ' +
-      'addressable row to overwrite, so no `unique by`.' +
+      'addressable row to overwrite, so no `unique by`. A text is stored as the ' +
+      'text it is: a value starting with `=` is not a formula, and a date written ' +
+      'as text stays text.' +
       (hasHeaders ? '' : ' Row 1 is blank here, so the columns are letters only.'),
     fields: columns.map((name) => ({
       fieldId: name,
