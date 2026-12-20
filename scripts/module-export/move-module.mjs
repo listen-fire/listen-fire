@@ -68,7 +68,7 @@ export const PACKAGE_RULES = {
   workspaceRanges: { '^': '^', '~': '~', '*': '' },
   // pnpm's `name: workspace:@scope/package@*` alias form is deleted.
   aliasDependency: /^workspace:@[^@]+\/[^@]+@\*$/,
-  fromTemplate: ['files', 'publishConfig'],
+  fromTemplate: ['publishConfig'],
 };
 
 // Steps 2 and 3. Files of the template repository.

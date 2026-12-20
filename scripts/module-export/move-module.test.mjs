@@ -214,9 +214,13 @@ test('workspace ranges become the caret of the version at the commit, and aliase
   assert.equal(pkg.scripts['build:npm'], 'node ../../scripts/build-npm-package.mjs .');
   assert.deepEqual(pkg.peerDependencies, MODULE_PACKAGE.peerDependencies);
   assert.deepEqual(pkg.repository, { type: 'git', url: 'https://github.com/listen-fire/foo.git', directory: 'modules/foo' });
-  assert.deepEqual(pkg.files, ['dist']);
   assert.deepEqual(pkg.publishConfig, { access: 'public' });
   assert.ok(!('publishTo' in pkg));
+});
+
+test('the module\'s own files list is kept, not the template\'s', () => {
+  const { pkg } = rewrite({ ...MODULE_PACKAGE, files: ['dist', 'CHANGELOG.md'] });
+  assert.deepEqual(pkg.files, ['dist', 'CHANGELOG.md']);
 });
 
 test('a dependency on an internal name with a plain range is refused, naming the published package', () => {
@@ -248,7 +252,8 @@ test('a template block is kept or dropped by its key, and a missing value is ref
 // A moved repository's scripts come from the folder beside the script, not from the template.
 const scriptsBesideTheScript = fs.readdirSync(here, { withFileTypes: true })
   .filter((entry) => entry.isFile() && !/^move-module(\.test)?\.mjs$/.test(entry.name))
-  .map((entry) => `scripts/${entry.name}`);
+  .map((entry) => `scripts/${entry.name}`)
+  .sort();
 
 test('the move writes the recipe\'s folder, from the commit, with one commit and no remote', () => {
   const fixture = makeMainCheckout();
