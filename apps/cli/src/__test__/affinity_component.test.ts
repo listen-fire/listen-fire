@@ -67,7 +67,7 @@ test('a file is sent as one POST /entity-files whose part is as long as the file
   const fake = await fakeAffinity(fakeDir());
   try {
     const text = 'Quarterly notes, with a dash – and é.\n';
-    const dir = affinityProject(fake, movement(`  company = match crm-[:Organization]-> { Domain: "veltha.example" }
+    const dir = affinityProject(fake, movement(`  company = match crm-[:Organization]-> { unique by (Domain), Domain: "veltha.example" }
   if (company == null) { fail("no company") }
   write company-[:Files]-> { File: File.from("${text.replace(/\n/g, '\\n')}", "text") }`));
     const ran = lf(dir, 'run', 'Deal Date');
