@@ -19,7 +19,37 @@
   "lf": {
     "name": "@lf/webhook",
     "component": "dist/webhook.wasm",
-    "reaches": []
+    "reaches": [],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "hmac-sha256",
+          "kit-webhook-secret",
+          "x-signature",
+          "hex",
+          "id"
+        ]
+      },
+      "writes": "kit-writes",
+      "deliveries": {
+        "webhookSecret": "kit-webhook-secret",
+        "programs": {
+          "accept_payment": {
+            "fakeMakes": "signed"
+          }
+        },
+        "refused": {
+          "bad_signature": {
+            "fakeMakes": "bad_signature",
+            "expect": "signature_invalid"
+          }
+        }
+      }
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^"

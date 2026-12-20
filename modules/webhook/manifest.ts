@@ -54,6 +54,8 @@ export const WEBHOOK_MANIFEST: AdapterManifest = {
     'Incoming webhooks from any sender. Each connection is one signed URL; its credential holds the signing scheme (Stripe, an HMAC-SHA256 header, or none) and secret. Each delivery arrives on its `Requests` edge, and the listen states the type its body is.',
   handbookSection: { title: 'Incoming webhooks', content: HANDBOOK },
   supportedTriggers: ['webhook'],
+  // Describing it reads the connection's credential (its signing), so `modules show` cannot describe it alone.
+  introspectedSchema: true,
   methods: ['listEntryPoints', 'describe', 'getFieldValue', 'checkInbound'],
   // A 0.12 `listen to stripe { payload: <Payment> }` is
   // `listen to stripe-[:Requests]-><Payment>` (`listen-fire upgrade`).
