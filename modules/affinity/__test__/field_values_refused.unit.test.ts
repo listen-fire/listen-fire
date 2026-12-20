@@ -140,3 +140,28 @@ describe('a value written as nothing clears the field', () => {
     expect(sent(fake)).toEqual([]);
   });
 });
+
+describe("a list entry's own field written as nothing clears it", () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  const STATUS = 310;
+
+  it.each([null, ''])('%j deletes the value the entry holds', async (cleared) => {
+    const fake = new FakeAffinity({ valueFields: true });
+    const acme = fake.org({ name: 'Acme' });
+    const entry = fake.entry(acme.id);
+    const row = fake.value({ fieldId: STATUS, entityId: acme.id, entityType: 1, listEntryId: entry.id, value: 'Current Dealflow' });
+    await adapterOn(fake).updateRecord({
+      recordType: 'List Entry — Master Deals List',
+      externalId: String(entry.id),
+      fields: { Status: cleared },
+      parentLinks: [],
+      mutationContext: MUTATION,
+    });
+    expect(sent(fake)).toEqual([`DELETE /field-values/${row.id}`]);
+    expect(fake.values.has(row.id)).toBe(false);
+  });
+});
