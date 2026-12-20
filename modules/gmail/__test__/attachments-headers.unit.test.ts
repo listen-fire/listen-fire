@@ -118,7 +118,7 @@ describe('a quote or a backslash in a file name', () => {
   it('is escaped inside the quoted parameter, so the parameter ends where the name ends', async () => {
     const result = await sendInline({ name: 'a"; filename="evil.exe', contentType: 'text/plain' });
     const headers = attachmentHeaders(result.text ?? '');
-    expect(headers).toContain('Content-Type: text/plain; name="a\\"; filename=\\"evil.exe"');
+    expect(headers).toContain('Content-Type: text/plain; charset=utf-8; name="a\\"; filename=\\"evil.exe"');
     expect(headers).toContain('Content-Disposition: attachment; filename="a\\"; filename=\\"evil.exe"');
   });
 
