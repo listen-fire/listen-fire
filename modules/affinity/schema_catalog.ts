@@ -9,7 +9,7 @@
 // constraints (adapter-minimalism). `describe` therefore leaves
 // `uniquenessConstraints` unset.
 
-import { isHostStop, type AffinityAPIClient } from './api_client';
+import { endsTheCall, type AffinityAPIClient } from './api_client';
 import type {
   SchemaEntryPoint,
   SchemaFieldDescriptor,
@@ -805,7 +805,7 @@ export async function listEntryPoints(input: {
   try {
     lists = await cachedLists({ client: input.client, teamId: input.teamId });
   } catch (err) {
-    if (isHostStop(err)) throw err;
+    if (endsTheCall(err)) throw err;
     // A whoami/list failure shouldn't blank the whole picker — the generic
     // list-entry type above still lets the user author with an explicit listId.
     lists = [];
@@ -871,7 +871,7 @@ export async function loadPerListTypes(input: {
   try {
     lists = await cachedLists({ client: input.client, teamId: input.teamId });
   } catch (err) {
-    if (isHostStop(err)) throw err;
+    if (endsTheCall(err)) throw err;
     lists = [];
   }
   for (const list of lists) {
@@ -930,7 +930,7 @@ async function describeListEntryCollection(input: {
   try {
     lists = await cachedLists({ client: input.client, teamId: input.teamId });
   } catch (err) {
-    if (isHostStop(err)) throw err;
+    if (endsTheCall(err)) throw err;
     lists = [];
   }
   const ownLists = lists.filter((l) => listEntityKind(l.type) === input.listsFor);

@@ -8,6 +8,8 @@ jest.mock('movement-engine/public/log', () => ({
 
 import { makeStablePosition } from 'movement-engine/public/catalog';
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+
 import { AffinityAdapter } from '../adapter';
 import { AffinityAPIClient } from '../api_client';
 import { loadPerListTypes } from '../schema_catalog';
@@ -84,6 +86,11 @@ describe('the catalog of lists and the host ending the call', () => {
 
   it('a list read the host ended is not an empty list', async () => {
     await expect(loadPerListTypes({ client, teamId: 't' })).rejects.toBeDefined();
+  });
+
+  it('a list read Affinity refuses the key for is not an empty list', async () => {
+    const refusedKey = new AffinityAPIClient({ apiKey: 'k', baseUrl: 'https://affinity.test', fetch: async () => new Response('no', { status: 401 }), retry: { sleep: async () => undefined } });
+    await expect(loadPerListTypes({ client: refusedKey, teamId: 't' })).rejects.toBeInstanceOf(CredentialRefusedError);
   });
 
   it('a list read that fails otherwise is an empty list', async () => {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { writeFailureUnder, type WireDeclaredLimitShape } from 'engine-contracts';
 import { toBase64, utf8 } from 'module-kit/hashing';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { multipartForm, type MultipartFile, type MultipartForm } from 'module-kit/multipart';
 import type { StreamingFetch } from 'module-kit/request_body';
@@ -106,6 +107,9 @@ async function everyPage<T>(page: (pageToken?: string) => Promise<{ records: T[]
  */
 const SCHEMA_TTL = 5 * 60 * 1000;
 
+/** How long Affinity's refusal of an API key answers the calls that follow it. */
+const REFUSED_KEY_TTL = 10 * 1000;
+
 const MERGED_ENTITY_PATTERN = /(\w+_id): (\d+) no longer exists as it has been merged into (\d+)/;
 
 class AffinityMergedEntityError extends Error {
@@ -152,10 +156,16 @@ function isDomainRefusal(e: unknown): boolean {
 }
 
 /** The host stopped the request: its limits gave it no place in time, or the
- *  call is over (past its deadline or the run's request total). Never read as
- *  "Affinity found nothing": the same request meets the same host again. */
+ *  call is over (past its deadline or the run's request total). */
 function isHostStop(e: unknown): boolean {
   return isLimitReached(e) || endedByHost(e);
+}
+
+/** The call cannot go on: the host stopped it, or Affinity refused the API key.
+ *  Never read as "Affinity found nothing": the same request meets the same host
+ *  and the same key again. */
+function endsTheCall(e: unknown): boolean {
+  return isHostStop(e) || e instanceof CredentialRefusedError;
 }
 
 const affinityCredsParser = z.object({
@@ -464,7 +474,8 @@ const webhookSubscriptionValidator = z
  *  clients made for that credential (`getAffinityClient`). The PROMISE is
  *  stored, not the payload, so callers that ask at the same moment share one
  *  request instead of racing into several. */
-type WorkspaceShape = Map<string, { at: number; value: Promise<unknown>; owner: object }>;
+/** `ttl` is how long an entry answers; absent, the shape's own five minutes. */
+type WorkspaceShape = Map<string, { at: number; value: Promise<unknown>; owner: object; ttl?: number }>;
 
 interface AffinityClientOptions {
   apiKey: string;
@@ -615,9 +626,24 @@ class AffinityAPIClient {
     this.memo.forgetUnder(`search/${kind}`);
   }
 
+  /** What each schema read of this call failed with: the catalog reads the lists
+   *  and fields from several places, and a server that is down answers each of
+   *  them its own retries' worth. The next call asks again. */
+  private readonly failedSchemaReads = new Map<string, unknown>();
+
+  /** A key Affinity refused stays refused: the next calls on it, which the host
+   *  makes at once when it reads the schema, are answered with the refusal
+   *  instead of each sending it again. */
+  private keepRefusal(key: string, refusal: CredentialRefusedError): void {
+    const kept = Promise.reject(refusal);
+    kept.catch(() => undefined);
+    this.schemaCache.set(key, { at: Date.now(), value: kept, owner: this, ttl: REFUSED_KEY_TTL });
+  }
+
   private cachedSchema<T>(key: string, load: () => Promise<T>): Promise<T> {
+    if (this.failedSchemaReads.has(key)) return Promise.reject(this.failedSchemaReads.get(key));
     const hit = this.schemaCache.get(key);
-    if (hit && Date.now() - hit.at < SCHEMA_TTL) {
+    if (hit && Date.now() - hit.at < (hit.ttl ?? SCHEMA_TTL)) {
       const shared = hit.value as Promise<T>;
       if (hit.owner === this) return shared;
       // The load was started under another call's fetch: the host ending THAT
@@ -633,6 +659,8 @@ class AffinityAPIClient {
     let value: Promise<T>;
     value = load().catch((err) => {
       if (this.schemaCache.get(key)?.value === value) this.schemaCache.delete(key);
+      this.failedSchemaReads.set(key, err);
+      if (err instanceof CredentialRefusedError) this.keepRefusal(key, err);
       throw err;
     });
     this.schemaCache.set(key, { at: Date.now(), value, owner: this });
@@ -644,6 +672,7 @@ class AffinityAPIClient {
    *  credential being (re)connected. */
   invalidateSchemaCache(): void {
     this.schemaCache.clear();
+    this.failedSchemaReads.clear();
   }
 
   async fetch<T = unknown, U = unknown>({
@@ -698,6 +727,8 @@ class AffinityAPIClient {
         }
       }
 
+      // The host asks the credential's owner to reconnect; nothing was applied.
+      if (response.status === 401) throw new CredentialRefusedError(`Affinity Error: 401 (${response.statusText}): ${text}. Affinity refused the API key: reconnect the @lf/affinity credential.`);
       if (!write) throw new AffinityRequestError(response.status, text, response.statusText);
       // A 408 or a server error says nothing about whether the write landed. The kit
       // ends 500, 502, 503 and 504 itself before this point; 408 and 501 are what reach it.
@@ -1674,7 +1705,7 @@ function dropSpentShapes(): void {
   for (const [credential, shape] of shapesByCredential) {
     // A shape with nothing in it yet is a client about to load: dropping it would split the clients that share it.
     if (shape.size === 0) continue;
-    for (const [name, entry] of shape) if (now - entry.at >= SCHEMA_TTL) shape.delete(name);
+    for (const [name, entry] of shape) if (now - entry.at >= (entry.ttl ?? SCHEMA_TTL)) shape.delete(name);
     if (shape.size === 0) shapesByCredential.delete(credential);
   }
 }
@@ -1722,6 +1753,7 @@ export {
   AffinityAPIClient,
   type AffinityClientOptions,
   AffinityMergedEntityError,
+  endsTheCall,
   isHostStop,
   AffinityRequestError,
   AffinityWriteRefusedError,

@@ -45,7 +45,7 @@ describe('creating a note', () => {
     expect(reported).toHaveLength(0);
   });
 
-  it.each([401, 403, 404, 409])('a note refused with %i fails the write and is not reported as a lost note', async (status) => {
+  it.each([403, 404, 409])('a note refused with %i fails the write and is not reported as a lost note', async (status) => {
     const client = clientOver(async () => new Response('no', { status }));
     const error: unknown = await client.createNote(note).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(WriteNotAppliedError);

@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
 import { WRITE_MAY_HAVE_APPLIED_CODE, writeFailureUnder } from 'engine-contracts';
 
-import { isHostStop, valueType } from './api_client';
+import { endsTheCall, valueType } from './api_client';
 import { AffinityAmbiguousMatch } from './common';
 import { logger } from 'movement-engine/public/log';
 import { writeParentLinks } from 'engine-contracts/adapter';
@@ -43,7 +43,7 @@ export function makeWebBaseUrlResolver(client: AffinityAPIClient): WebUrlSource 
         const whoami = await client.getWhoami();
         cached = `https://${whoami.tenant.subdomain}.affinity.co`;
       } catch (err) {
-        if (isHostStop(err)) throw err;
+        if (endsTheCall(err)) throw err;
         logger.warn('[AffinityAdapter] failed to fetch whoami for web URL — using default', { err });
         cached = 'https://app.affinity.co';
       }
@@ -458,7 +458,7 @@ export async function writeCustomFieldValues(
       }
       written++;
     } catch (err) {
-      if (isHostStop(err)) {
+      if (endsTheCall(err)) {
         // A field already written, or one that may have been, makes the stop
         // part of a write that is half done: "nothing was written" would be a lie.
         if (written > 0 || mayHaveApplied !== undefined) {
