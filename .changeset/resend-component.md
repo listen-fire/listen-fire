@@ -6,7 +6,11 @@
 
 Resend does not document which host an attachment's download link is on, so the package declares `lf.reachesAnyHost`: listen-fire lets the module's requests go to any host over https on port 443, and shows the sentence of why when you run `listen-fire add @lf/resend`. The API key goes to the API base address in use (Resend's, unless the credential's `baseUrl` or `--base-url` names another); the download link is fetched with no header. A link that is not https, or has user info in it, fails that file by name before any request, unless it is on the origin of the API base address in use. A redirect from the link is not followed.
 
-An email now arrives as a record that names itself (its message id), so its attachments' `File` fields are files a program can read. Before, they were plain data, and `File.read` on one failed.
+An email now arrives as a record that names itself, so its attachments' `File` fields are files a program can read. Before, they were plain data, and `File.read` on one failed.
+
+An email's identity, which listen-fire uses to run an email once, is Resend's own id of it (`email_id`), not the `Message-ID` header its sender writes. Before, two different emails that carried the same `Message-ID` on one listen were one email, and the second never ran. A notification delivered again is still one email. After this upgrade, an email Resend delivers again that was recorded under its `Message-ID` makes one new record.
+
+An attachment with no file name is kept as `attachment-<n>` (its place in the email's list, from 1); before, it was left out. A file's name is cut to 1,024 bytes and its type to 255, with control characters removed. One email may list at most 50 attachments, because reading one attachment lists the email's attachments again: a longer one is refused with a 406 that names the setting `max_attachments_per_email`, which sets the limit (`listen-fire connect @lf/resend --setting max_attachments_per_email=100`). An attachment listing still going after 100 pages fails by name instead of being cut short.
 
 The `Body` of an email that has only an HTML part is now made by the converter `@lf/gmail` uses, not the `html-to-text` package, which cannot be built into a component. The text matches the package's on the inputs `@lf/gmail`'s changeset recorded, except where that changeset lists a difference (only HTML 4's entity names decode, and an HTML body over 16 MiB is cut with a line saying so). `html-to-text` is no longer a dependency.
 

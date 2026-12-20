@@ -21,6 +21,8 @@ In Resend, add a webhook for the `email.received` event. Its address is the one 
 
 The module checks each notification's Svix signature. It refuses one signed with another secret, or stamped more than five minutes from now. It answers an event that is not mail arriving and runs nothing. The module reads nothing from the process environment.
 
+Each email is identified by Resend's own id of it (the `email_id` in the notification), never by the `Message-ID` header, which the sender writes. A notification delivered again is one email and starts no second run, and two different emails that carry the same `Message-ID` are two runs.
+
 ## What a movement sees
 
 ```
@@ -44,6 +46,7 @@ The module is built as a WebAssembly component and declares `files`, so listen-f
 - **Read a file.** A program reads an attachment's text with `File.read(attachment.File)`, or passes the file on to another system. The module asks Resend for the message's attachment list with the API key, takes the download link Resend gives, and hands the link's response body to listen-fire, which stores it as it arrives. The module never holds the whole file.
 - **The download link.** Resend does not document which host the link is on, so the package declares `lf.reachesAnyHost` beside `lf.reaches`, and listen-fire shows the sentence of why when you add the module. The API key goes to the API base address in use (Resend's, unless the credential's `baseUrl` or `--base-url` names another), never to the download link, which is fetched with no header. The module fetches a link only over https with no user info in it, or on the origin of the API base address in use. A link that is not https fails that file by name, with no request made. A redirect from the link is not followed.
 - **A failed download.** A link that answers an error, or a redirect, fails with the attachment's id, the email's id and the link's host. The query part of the link, which carries its signature, is left out of every text.
+- **File names and types.** A file's name is cut to 1,024 bytes and its type to 255 bytes, and control characters are removed from both, because that is what listen-fire takes of them.
 - **An attachment with no file name** is kept and called `attachment-<n>`, where n is its place in the email's list, from 1.
 - **How many attachments one email may list.** Reading one attachment lists the email's attachments again, so the calls to Resend grow with the square of the count, and the sender chooses the count. An email that lists more than 50 is refused by name with a 406 and starts no run; a read of such an email fails by name. The limit is the setting `max_attachments_per_email` (a whole number of at least 1): `listen-fire connect @lf/resend --setting max_attachments_per_email=100`. A value that is not one fails by name; it is not replaced by the default. A listing still going after 100 pages of 100 also fails by name, and is never kept short.
 - **The size.** The module gives listen-fire the length the link states (the length the attachment list gave when the link states none). A download that ends at another length fails to store, and listen-fire names the file and both lengths. A file over listen-fire's limit for one stored file (104,857,600 bytes) fails by name; no setting of this module changes that limit.
