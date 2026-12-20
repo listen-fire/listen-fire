@@ -4,13 +4,15 @@
 import { createHmac } from 'node:crypto';
 
 import type { ModuleCredential } from 'module-kit';
-import type { InboundCheckInput } from 'movement-engine/public/adapter';
+import type { FileRef, InboundCheckInput } from 'movement-engine/public/adapter';
 import { arrivalTriggerOf } from 'movement-engine/public/inbound';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { mailgunModule } from '../index';
 
+const lentNothing = { put: async (): Promise<FileRef> => ({ __brand: 'FileRef' }), read: async function* () {} };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 const NOW_SECONDS = 1760000000;
@@ -22,17 +24,17 @@ function load(settings: Record<string, string> = {}) {
     return new Response('{}');
   };
   const credential: ModuleCredential = { name: 'mailgun', fields: async () => ({}), update: async () => {} };
-  const loaded = adapterInProcess(mailgunModule, {
+  const context = lentContext({
     tenant: 'team-1',
     credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: lentNothing,
     kv: refusingKv('no kv'),
     validateResults: true,
     constructionArgs: settings,
   });
-  return { adapter: loaded.adapter, calls };
+  return { adapter: mailgunModule.create(context), calls };
 }
 
 function request(input: { body: string; headers?: Record<string, string>; secret?: string; method?: string }): InboundCheckInput {

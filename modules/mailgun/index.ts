@@ -8,60 +8,14 @@
 // and for attachments the API key and sending domain (`credential.ts`). It
 // reads no environment.
 
-import { defineModule, type ModuleContext } from 'module-kit/define';
+import { defineMailgunModule } from './mailgun_module';
 
-import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
-
-import { EmailAdapter, type EmailSources } from './adapter';
-import { fetchMailgunAttachment } from './attachments';
-import { MAILGUN_CREDENTIAL, mailgunAccessFrom } from './credential';
-import { MAILGUN_SETTING_DECLARATIONS, MAILGUN_SIGNING_FIELDS, signatureMaxAgeFrom } from './form';
-import { checkMailgunInbound, type MailgunInboundSources } from './inbound';
-import { EMAIL_MANIFEST } from './manifest';
-
-/** The adapter's sources over a module context. */
-export function mailgunSourcesFrom(ctx: ModuleContext): EmailSources {
-  return {
-    fetchAttachment: async (handle) => fetchMailgunAttachment(handle, await mailgunAccessFrom(ctx)),
-  };
-}
-
-/** The email adapter with Mailgun's door: each message Mailgun posts is an
- *  arrival on `Emails`. */
-export class MailgunAdapter extends EmailAdapter {
-  constructor(
-    sources: EmailSources,
-    private readonly inbound: MailgunInboundSources,
-  ) {
-    super(sources);
-  }
-
-  async checkInbound(input: InboundCheckInput): Promise<InboundCheck> {
-    return checkMailgunInbound(input, this.inbound);
-  }
-}
-
-export const mailgunModule = defineModule({
-  kind: 'adapter',
-  name: '@lf/mailgun',
-  manifest: EMAIL_MANIFEST,
-  // How old a post's signature may be: an operator sets it at connect (`--setting`).
-  settings: MAILGUN_SETTING_DECLARATIONS,
-  credentials: [MAILGUN_CREDENTIAL],
-  // An arrival on a root edge names no key (adapter protocol 2.6).
-  protocolMinor: 6,
-  // Mailgun signs by form fields, not a scheme the host knows: the module
-  // checks it. A kept request holds none of the signing fields.
-  inbound: { providerKey: 'mailgun', scheme: 'module', redactFields: [...MAILGUN_SIGNING_FIELDS] },
-  create: (ctx) =>
-    new MailgunAdapter(mailgunSourcesFrom(ctx), {
-      nowSeconds: () => Math.floor(Date.now() / 1000),
-      maxAgeSeconds: () => signatureMaxAgeFrom(ctx.config.constructionArgs),
-    }),
-});
+/** `@lf/mailgun` on a Node host: the module of `mailgun_module.ts`. Served as a Node process it moves no file bytes (the kit says so by name); built as a component it does. */
+export const mailgunModule = defineMailgunModule();
 
 export default mailgunModule;
 
+export { MailgunAdapter, defineMailgunModule } from './mailgun_module';
 export * from './adapter';
 export * from './address';
 export * from './attachments';

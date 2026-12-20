@@ -23,7 +23,6 @@ import type {
   FileRef,
   GetRelatedInput,
   RelatedResult,
-  ResolveFileRefResult,
 } from 'movement-engine/public/adapter';
 import type {
   SchemaEntryPoint,
@@ -31,6 +30,7 @@ import type {
   SourcePosition,
 } from 'movement-engine/public/catalog';
 import type { Arrival } from 'engine-contracts';
+import type { ResolvedFileSource } from 'module-kit/define';
 
 import { fileHandle, ownedFileSource } from 'engine-contracts/adapter';
 import { uniformWalk } from 'module-kit/adapter/hop';
@@ -54,8 +54,9 @@ import {
 /** What the adapter needs from its host. */
 export interface EmailSources {
   /** The bytes behind a stored attachment handle, from the provider that
-   *  stored it (`attachments.ts`). */
-  fetchAttachment(handle: string): Promise<ResolveFileRefResult>;
+   *  stored it (`attachments.ts`): the provider's response body and the size
+   *  it states, which the kit stores through the host's file door. */
+  fetchAttachment(handle: string): Promise<ResolvedFileSource>;
 }
 
 // ── Adapter ────────────────────────────────────────────────────────────────
@@ -341,15 +342,19 @@ export class EmailAdapter extends BaseAdapter implements Adapter {
   // (Mailgun's storage URL, Resend's id pair); one the module's provider did
   // not issue is refused by name, never fetched (`attachments.ts`).
   //
-  // owners serve bytes
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  // owners serve bytes. The module's `resolveFileRef` is this method
+  // (`Object.assign` in the module's own file): the kit stores the answer's
+  // body through the host, so this adapter holds no file.
+  async download(input: { ref: FileRef }): Promise<ResolvedFileSource> {
     const handle = fileHandle(input.ref);
     if (!handle) {
       throw new Error(
         `${this.adapterType}.resolveFileRef: FileRef has no source handle to resolve.`,
       );
     }
-    return this.sources.fetchAttachment(handle);
+    const answer = await this.sources.fetchAttachment(handle);
+    const size = answer.size ?? input.ref.size;
+    return { ...answer, ...(size !== undefined ? { size } : {}) };
   }
 
   // ── 4. Writes ────────────────────────────────────────────────────────────

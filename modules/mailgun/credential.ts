@@ -4,7 +4,7 @@
 // attachment's bytes are refused by name when one is missing. Read per call,
 // from the connection's credential and nothing else.
 
-import type { ModuleContext } from 'module-kit/define';
+import type { LentFiles, ModuleContext } from 'module-kit/define';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
 export const MAILGUN_CREDENTIAL: WireCredentialDeclarationShape = {
@@ -31,7 +31,7 @@ function present(value: unknown): string | undefined {
 
 /** The connection's key and domain, from the module context. No readable
  *  credential is neither. */
-export async function mailgunAccessFrom(ctx: ModuleContext): Promise<MailgunAccess> {
+export async function mailgunAccessFrom(ctx: ModuleContext<LentFiles>): Promise<MailgunAccess> {
   let fields: Record<string, unknown>;
   try {
     fields = { ...(await ctx.credential.fields()) };

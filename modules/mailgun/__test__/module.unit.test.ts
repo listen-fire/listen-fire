@@ -6,10 +6,12 @@
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { FileRef } from 'movement-engine/public/adapter';
 
-import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
+import { loadedModule, moduleManifest, noCredential, refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { EMAIL_MANIFEST, mailgunModule } from '../index';
 
+const lentNothing = { put: async (): Promise<FileRef> => ({ __brand: 'FileRef' }), read: async function* () {} };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 function credential(fields: CredentialFields): ModuleCredential {
@@ -23,16 +25,16 @@ function load(input: { credential: ModuleCredential }) {
     calls.push({ url: String(url), authorization: headers.get('authorization') });
     return new Response('bytes', { status: 200, headers: { 'content-type': 'text/plain' } });
   };
-  const loaded = adapterInProcess(mailgunModule, {
+  const context = lentContext({
     tenant: 'team-1',
     credential: input.credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: lentNothing,
     kv: refusingKv('no kv'),
     validateResults: true,
   });
-  return { adapter: loaded.adapter, manifest: loaded.manifest, calls };
+  return { adapter: mailgunModule.create(context), manifest: moduleManifest(loadedModule(mailgunModule, context)), calls };
 }
 
 const owned = (handle: string): { ref: FileRef } => ({

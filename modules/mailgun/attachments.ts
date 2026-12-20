@@ -7,24 +7,30 @@
 // account's URL on the same host is refused, not fetched; a handle that is
 // not a Mailgun storage URL was not issued by Mailgun, and is refused by name.
 //
-// The bytes reach the host as a Node stream, which is why this module is
-// served by Node today.
+// The answer is the response body and the length it states: the kit stores
+// them through the host's file door as they arrive, so nothing here holds the
+// file.
 
-import { Readable } from 'node:stream';
-
+import type { ResolvedFileSource } from 'module-kit/define';
 import { toBase64, utf8 } from 'module-kit/hashing';
-
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import type { ResolveFileRefResult } from 'movement-engine/public/adapter';
-
-import { describeError } from 'movement-engine/public/errors';
-import { FileOutsideTeamError } from 'movement-engine/public/files';
 
 import type { MailgunAccess } from './credential';
 
-/** `url`'s body as a Node `Readable`, the shape `resolveFileRef` returns.
- *  Throws on a non-2xx: a failed fetch is a failed redemption. */
-async function fetchToStream(access: MailgunAccess, url: string, init: RequestInit): Promise<ResolveFileRefResult> {
+/** A handle Mailgun did not issue is not fetched. The text and the code are the engine's own for a handle outside the team (`FileOutsideTeamError`), which this module cannot import: the engine's file code loads Node. */
+export class HandleNotIssuedError extends Error {
+  readonly code = 'FILE_OUTSIDE_TEAM';
+
+  constructor(readonly named: string) {
+    super(`the file's handle is not one its owner ${named} issued, so it is not fetched`);
+  }
+}
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** `url`'s body, as the kit stores it. Throws on a non-2xx: a failed fetch is a failed redemption. */
+async function fetchToSource(access: MailgunAccess, url: string, init: RequestInit): Promise<ResolvedFileSource> {
   let res: Response;
   try {
     res = await access.fetch(url, init);
@@ -36,10 +42,11 @@ async function fetchToStream(access: MailgunAccess, url: string, init: RequestIn
   }
   const lengthHeader = res.headers.get('content-length');
   const size = lengthHeader ? Number(lengthHeader) : undefined;
+  const contentType = res.headers.get('content-type') ?? undefined;
   return {
-    stream: Readable.fromWeb(res.body as unknown as WebReadableStream),
-    contentType: res.headers.get('content-type') ?? undefined,
-    size: size != null && Number.isFinite(size) ? size : undefined,
+    source: res.body,
+    ...(size !== undefined && Number.isSafeInteger(size) && size >= 0 ? { size } : {}),
+    ...(contentType !== undefined ? { contentType } : {}),
   };
 }
 
@@ -86,8 +93,8 @@ function isStorageUrlOf(handle: string, sendingDomain: string | undefined): bool
 }
 
 /** The bytes behind a stored attachment handle. */
-export async function fetchMailgunAttachment(handle: string, access: MailgunAccess): Promise<ResolveFileRefResult> {
-  if (!isMailgunUrl(handle)) throw new FileOutsideTeamError('handle', 'mailgun');
+export async function fetchMailgunAttachment(handle: string, access: MailgunAccess): Promise<ResolvedFileSource> {
+  if (!isMailgunUrl(handle)) throw new HandleNotIssuedError('mailgun');
   if (!isStorageUrlOf(handle, access.sendingDomain)) {
     throw new Error('mailgun: refusing to fetch an attachment outside the credential’s sending domain (sendingDomain)');
   }
@@ -95,5 +102,5 @@ export async function fetchMailgunAttachment(handle: string, access: MailgunAcce
     throw new Error('mailgun: the credential holds no Mailgun API key (apiKey) to fetch an attachment with');
   }
   // Basic auth over the key's UTF-8 bytes, as Node's Buffer spelled it.
-  return fetchToStream(access, handle, { headers: { Authorization: `Basic ${toBase64(utf8(`api:${access.apiKey}`))}` } });
+  return fetchToSource(access, handle, { headers: { Authorization: `Basic ${toBase64(utf8(`api:${access.apiKey}`))}` } });
 }

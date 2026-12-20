@@ -5,7 +5,6 @@
 // answered with the download's response body, which the kit stores.
 
 import { defineFilesModule } from 'module-kit/define';
-import { fileHandle } from 'engine-contracts/adapter';
 
 import type { FileRef, InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
@@ -14,13 +13,6 @@ import { fetchResendAttachment } from './attachments';
 import { RESEND_CREDENTIAL, resendAccessFrom } from './credential';
 import { checkResendInbound, type ResendInboundSources } from './inbound';
 import { EMAIL_MANIFEST } from './manifest';
-
-/** The shared adapter's `resolveFileRef` answers a Node stream; this module answers the body itself (`defineResendModule`), so the shared door is never taken. */
-const SOURCES: EmailSources = {
-  fetchAttachment: async () => {
-    throw new Error('resend: an attachment is read through the host’s file door, not through the shared adapter’s stream.');
-  },
-};
 
 /** The email adapter with Resend's door: each message Resend posts is an
  *  arrival on `Emails`. */
@@ -49,17 +41,12 @@ export function defineResendModule() {
     // Resend signs by Svix, not a scheme the host knows: the module checks it.
     inbound: { providerKey: 'resend', scheme: 'module' },
     create: (ctx) => {
-      const adapter = new ResendAdapter(SOURCES, { access: () => resendAccessFrom(ctx) });
+      const adapter = new ResendAdapter(
+        { fetchAttachment: async (handle) => fetchResendAttachment(handle, await resendAccessFrom(ctx)) },
+        { access: () => resendAccessFrom(ctx) },
+      );
       // A download is answered with the response body, which the kit stores through the host.
-      return Object.assign(adapter, {
-        resolveFileRef: async (input: { ref: FileRef }) => {
-          const handle = fileHandle(input.ref);
-          if (!handle) throw new Error('resend.resolveFileRef: FileRef has no source handle to resolve.');
-          const answer = await fetchResendAttachment(handle, await resendAccessFrom(ctx));
-          const size = answer.size ?? input.ref.size;
-          return { ...answer, ...(size !== undefined ? { size } : {}) };
-        },
-      });
+      return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
     },
   });
 }
