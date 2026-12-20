@@ -10,6 +10,7 @@ import { DEALROOM_MANIFEST } from '../../../modules/dealroom/manifest';
 import { EVERTRACE_MANIFEST } from '../../../modules/evertrace/manifest';
 import { GITHUB_MANIFEST } from '../../../modules/github/manifest';
 import { GMAIL_MANIFEST } from '../../../modules/gmail/manifest';
+import { GOOGLE_DRIVE_MANIFEST } from '../../../modules/google-drive/manifest';
 import { MCP_MANIFEST } from '../../../modules/mcp/manifest';
 import { SLACK_MANIFEST } from '../../../modules/slack/manifest';
 import { STRIPE_MANIFEST } from '../../../modules/stripe/manifest';
@@ -25,6 +26,7 @@ export const MODULES: Record<string, AdapterManifest> = {
   evertrace: EVERTRACE_MANIFEST,
   github: GITHUB_MANIFEST,
   gmail: GMAIL_MANIFEST,
+  google_drive: GOOGLE_DRIVE_MANIFEST,
   mcp: MCP_MANIFEST,
   slack: SLACK_MANIFEST,
   stripe: STRIPE_MANIFEST,
