@@ -141,9 +141,9 @@ describe('@lf/resend checks its own inbound', () => {
     expect(calls).toEqual([]);
   });
 
-  it('refuses mail arriving with no email id (406)', async () => {
+  it.each([['no email id', {}], ['an empty email id', { email_id: '' }]])('refuses mail arriving with %s (406)', async (_name, data) => {
     const { adapter, calls } = load({ apiKey: 're_1' });
-    const body = JSON.stringify({ type: 'email.received', data: {} });
+    const body = JSON.stringify({ type: 'email.received', data });
     expect(await adapter.checkInbound!(request({ body, headers: delivery(body), secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
     expect(calls).toEqual([]);
   });

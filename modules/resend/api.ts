@@ -314,7 +314,7 @@ function readResendEnvelope(body: string): ResendReceivedEnvelope | null {
   const event = asRecord(delivery);
   if (event.type !== RESEND_RECEIVED_EVENT_TYPE) return null;
   const data = asRecord(event.data);
-  return typeof data.email_id === 'string' ? { email_id: data.email_id } : null;
+  return typeof data.email_id === 'string' && data.email_id.length > 0 ? { email_id: data.email_id } : null;
 }
 
 // ── The message itself ─────────────────────────────────────────────────────
