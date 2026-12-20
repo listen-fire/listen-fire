@@ -308,7 +308,7 @@ test('OAuth: listen-fire connect with the provider’s endpoints, a headless sig
     );
     assert.match(connected, /installed @lf\/mcp as externals\/mcp/);
 
-    const adding = lf(dir, ['credential', 'add', '--module', '@lf/mcp', 'linear', '--credential', 'mcp', '--headless', '--redirect-port', String(await freePort())], { answers: [server.url] });
+    const adding = lf(dir, ['credential', 'add', '--module', '@lf/mcp', 'linear', '--credential', 'mcp', '--headless', '--redirect-port', String(await freePort())], { answers: [server.url], more: true });
     const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
     assert.equal(new URL(authorize).searchParams.get('code_challenge_method'), 'S256');
     const consent = await fetch(authorize, { redirect: 'manual' });

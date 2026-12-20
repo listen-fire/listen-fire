@@ -41,7 +41,7 @@ async function fakeChannels(): Promise<{ url: string; post(path: string, body: u
 
 /** Sign `name` in to the module installed against the fake, as a person types it. */
 async function signIn(dir: string, module: string, name: string, credential: string, answers: string[]): Promise<void> {
-  const adding = lf(dir, ['credential', 'add', '--module', module, name, '--credential', credential, '--headless', '--redirect-port', String(await freePort())], { answers });
+  const adding = lf(dir, ['credential', 'add', '--module', module, name, '--credential', credential, '--headless', '--redirect-port', String(await freePort())], { answers, more: true });
   const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
   const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
   assert.ok(location !== null, 'the fake provider redirects back with a code');

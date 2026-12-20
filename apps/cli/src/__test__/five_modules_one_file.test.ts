@@ -176,7 +176,7 @@ async function world(options: { cutAt?: number } = {}): Promise<World> {
     await succeeded(lf(dir, ['credential', 'add', '--module', '@lf/slack', 'team_slack'], { answers: [SLACK_TOKEN, '', '', `${channels.url}/slack/`] }));
 
     await ok('connect dropbox', lf(dir, ['connect', '@lf/dropbox', '--yes', '--base-url', dropbox.url, '--oauth-authorize-url', `${channels.url}/oauth/authorize`, '--oauth-token-url', `${channels.url}/oauth/token`, '--client-id', 'lf-dropbox-app', '--client-secret', DROPBOX_SECRET, '--redirect-port', '0']));
-    const adding = lf(dir, ['credential', 'add', '--module', '@lf/dropbox', 'my_dropbox', '--credential', 'dropbox', '--headless', '--redirect-port', String(await freePort())], { answers: [''] });
+    const adding = lf(dir, ['credential', 'add', '--module', '@lf/dropbox', 'my_dropbox', '--credential', 'dropbox', '--headless', '--redirect-port', String(await freePort())], { answers: [''], more: true });
     const authorize = (await within('authorize address', adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/))).trim();
     const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
     assert.ok(location !== null);

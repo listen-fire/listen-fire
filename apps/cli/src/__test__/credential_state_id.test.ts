@@ -123,7 +123,7 @@ test('signing in again gets a new id, and an update that signs nobody in keeps i
     assert.equal(lfSync(join(dir, '..'), 'init', 'proj').code, 0);
     await ok(lf(dir, ['connect', '@lf/airtable', '--yes', '--base-url', `${fake.url}/airtable`, '--oauth-authorize-url', `${fake.url}/oauth/authorize`, '--oauth-token-url', `${fake.url}/oauth/token`, '--client-id', 'lf-airtable-app', '--client-secret', 'lf-airtable-secret', '--redirect-port', '0']));
 
-    const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'my_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+    const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'my_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true });
     await signIn(adding);
     await ok(adding);
     const first = entries(dir).my_airtable.lf_state_id;
@@ -132,7 +132,7 @@ test('signing in again gets a new id, and an update that signs nobody in keeps i
     await ok(lf(dir, ['credential', 'update', 'my_airtable', '--no-reauthorize'], { answers: ['', ''] }));
     assert.equal(entries(dir).my_airtable.lf_state_id, first);
 
-    const again = lf(dir, ['credential', 'update', 'my_airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+    const again = lf(dir, ['credential', 'update', 'my_airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true });
     await signIn(again);
     await ok(again);
     const second = entries(dir).my_airtable.lf_state_id;

@@ -102,7 +102,7 @@ test('airtable from the registry: publish, add, install --frozen in a clean copy
       'connect',
       lf(dir, ['connect', '@lf/airtable', '--yes', '--base-url', `${fake.url}/airtable`, '--oauth-authorize-url', `${fake.url}/oauth/authorize`, '--oauth-token-url', `${fake.url}/oauth/token`, '--client-id', 'lf-airtable-app', '--client-secret', 'lf-airtable-secret', '--redirect-port', '0'], { env }),
     );
-    const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'henry_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], env });
+    const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'henry_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true, env });
     const authorize = (await line('credential add: authorize URL', adding, /^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
     const location = (await fetch(authorize, { redirect: 'manual', signal: AbortSignal.timeout(60_000) })).headers.get('location');
     assert.ok(location !== null);

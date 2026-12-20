@@ -60,7 +60,7 @@ export function driveFile(id: string, name: string, mimeType: string, options: {
 
 /** Signs `name` in to the project's Google Drive connection, through the fake's sign in. */
 export async function addDriveCredential(dir: string, name: string): Promise<void> {
-  const adding = lf(dir, ['credential', 'add', '--module', '@lf/google-drive', name, '--credential', 'google', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+  const adding = lf(dir, ['credential', 'add', '--module', '@lf/google-drive', name, '--credential', 'google', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true });
   const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
   const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
   assert.ok(location !== null, 'the fake provider redirects back with a code');

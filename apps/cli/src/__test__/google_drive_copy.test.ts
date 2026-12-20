@@ -60,7 +60,7 @@ async function driveProject(fake: Awaited<ReturnType<typeof fakeChannels>>): Pro
     lf(dir, ['connect', '@lf/google-drive', '--yes', '--base-url', F, '--oauth-authorize-url', `${F}/oauth/authorize`, '--oauth-token-url', `${F}/oauth/token`, '--client-id', 'lf-drive-app', '--client-secret', 'lf-drive-secret', '--redirect-port', '0']),
   );
   assert.match(connected, /installed @lf\/google-drive as externals\/google_drive/);
-  const adding = lf(dir, ['credential', 'add', '--module', '@lf/google-drive', 'henry_drive', '--credential', 'google', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+  const adding = lf(dir, ['credential', 'add', '--module', '@lf/google-drive', 'henry_drive', '--credential', 'google', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true });
   const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
   const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
   assert.ok(location !== null, 'the fake provider redirects back with a code');
