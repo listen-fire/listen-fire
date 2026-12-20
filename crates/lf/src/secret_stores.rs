@@ -258,6 +258,22 @@ pub fn secrets_of(credential: &Credential) -> Rc<SecretsFamily> {
     })
 }
 
+/// A `jwtBearer` credential's token, its end and its kept fields are the host's to make: one set in the
+/// environment would lie over every token it makes, so it is refused by its variable's name.
+pub fn refuse_environment_token_fields(credential: &Credential, jwt: &crate::oauth2::JwtBearerDeclaration) -> Result<(), String> {
+    let set = jwt.answer_fields().find(|field| credential.origin.env_fields.iter().any(|from_env| crate::secrets::same_name(from_env, field)));
+    match set {
+        None => Ok(()),
+        Some(field) => Err(format!(
+            "credential \"{name}\" is a jwtBearer credential; listen-fire makes its token, so {prefix}{entry}__{field} is refused",
+            name = credential.name,
+            prefix = crate::secrets::ENV_PREFIX,
+            entry = credential.name.to_uppercase(),
+            field = field.to_uppercase()
+        )),
+    }
+}
+
 /// The credential's fields as they stand now: as this process last read or
 /// wrote them through its secrets family, else as loaded.
 pub fn current_fields(credential: &Credential) -> Fields {

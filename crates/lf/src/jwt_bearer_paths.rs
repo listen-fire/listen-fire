@@ -354,3 +354,127 @@ fn a_served_modules_token_address_is_held_to_every_rule_when_its_manifest_is_rea
         }
     });
 }
+
+/// GOOGLE, its token address the operator's override `address` (a fake on loopback), and one more
+/// declared field, `project`, which no claim reads.
+fn google_posting_at(address: &str) -> Vec<crate::oauth2::Declaration> {
+    let google = GOOGLE.replacen(r#"{ "name": "private_key" },"#, r#"{ "name": "private_key" }, { "name": "project", "secret": false, "optional": true },"#, 1);
+    let mut declarations = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{google}]}}").as_bytes()).unwrap()).unwrap();
+    let crate::oauth2::DeclarationKind::JwtBearer(jwt) = &mut declarations[0].kind else { panic!("GOOGLE is a jwtBearer credential") };
+    crate::oauth2::token_address_override("declarer", jwt, address).unwrap();
+    declarations
+}
+
+/// One `describe` of a served declarer as `credentials[0]`, the credential bound to `gsa`: what it was sent,
+/// or why the call failed.
+async fn one_call_as(declarations: &[crate::oauth2::Declaration], settings: &[&str], credentials: &Credentials) -> Result<Js, String> {
+    let port = served("{}").await;
+    let url = format!("http://127.0.0.1:{port}/");
+    let reached = Reached::Served(crate::module_hosts::Lease::remote(&url));
+    let external = served_external(&format!("url: {url}"), None);
+    let settings: Vec<String> = settings.iter().map(|s| s.to_string()).collect();
+    let limits = ModuleLimits::default();
+    let target = Target { external: &external, reached: &reached, declarations, methods: &[], settings: &settings, limits: &limits, inbound_url: None };
+    let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
+    send(&target, credentials, credentials.first(), None, sending).await.map_err(String::from)
+}
+
+/// A hand written entry bound to the declared credential `gsa`.
+fn bound(name: &str, fields: &[(&str, &str)]) -> Credentials {
+    let mut credentials = hand_written(name, fields);
+    credentials[0].binding = Binding::Credential("gsa".into());
+    credentials
+}
+
+fn test_key() -> String {
+    crate::jwt_bearer::fake::key("pkcs8_2048.pem")
+}
+
+#[test]
+fn a_call_is_sent_the_token_the_host_made_and_never_the_key() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let key = test_key();
+        let credentials = bound(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key)]);
+        let answer = one_call_as(&declarations, &[], &credentials).await.unwrap();
+        let credential = answer.get("credential").unwrap();
+        assert_eq!(credential.get("fields").and_then(|f| f.get("access_token")).and_then(Js::as_str), Some("ya29.made"));
+        assert!(credential.get("fields").and_then(|f| f.get("private_key")).is_none());
+        assert!(!answer.to_json().contains("PRIVATE KEY"));
+        assert_eq!(seen.borrow().len(), 1);
+        // The token made is kept: the next call makes no other.
+        one_call_as(&declarations, &[], &credentials).await.unwrap();
+        assert_eq!(seen.borrow().len(), 1);
+    });
+}
+
+#[test]
+fn an_adapter_field_holding_a_private_key_fails_the_call_at_send() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let key = test_key();
+        // A key under another declared field, which the module is sent.
+        let credentials = bound(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key)]);
+        let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
+        assert!(!refused.contains("BEGIN"));
+        // A Google key file there.
+        let file = json!({ "type": "service_account", "client_email": "a@b.example", "private_key": "elided" }).to_string();
+        let credentials = bound(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &file)]);
+        let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
+        // A key under a field a claim reads is not put in the statement either.
+        let name = entry_name();
+        let credentials = bound(&name, &[("client_email", &key), ("private_key", &key)]);
+        let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
+        assert_eq!(refused, format!("refreshing credential \"{name}\" failed: PRIVATE_KEY_IN_FIELD: credential \"{name}\": the field client_email holds a private key, and the claim iss would send it to the token address"));
+        // A setting, for a module that declares no jwtBearer credential at all.
+        let credentials = hand_written(&entry_name(), &[("region", &key)]);
+        let refused = one_call_as(&[], &["region"], &credentials).await.unwrap_err();
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the setting region holds a private key; declarer is sent every setting it declares");
+        // A static credential's field, as a declaration changed to another kind would leave it.
+        let plain = crate::oauth2::declarations_of(&Js::parse(br#"{"credentials": [{ "name": "gsa", "kind": "static", "fields": [{ "name": "private_key" }] }]}"#).unwrap()).unwrap();
+        let credentials = bound(&entry_name(), &[("private_key", &key)]);
+        let refused = one_call_as(&plain, &[], &credentials).await.unwrap_err();
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field private_key holds a private key; declarer is sent every field");
+        assert_eq!(seen.borrow().len(), 2, "a token was made for each of the first two entries, and none for the third");
+    });
+}
+
+#[test]
+fn an_environment_entry_never_connected_with_a_private_key_in_a_field_fails_the_call() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let (port, _) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let key = test_key();
+        let mut credentials = from_the_environment(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key)]);
+        credentials[0].binding = Binding::Credential("gsa".into());
+        let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
+    });
+}
+
+#[test]
+fn an_environment_access_token_is_refused() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let key = test_key();
+        for field in ["access_token", "expires_at"] {
+            let name = entry_name();
+            let mut credentials = from_the_environment(&name, &[("client_email", "wake@p.example"), ("private_key", &key), (field, "set-by-hand")]);
+            credentials[0].binding = Binding::Credential("gsa".into());
+            assert_eq!(
+                one_call_as(&declarations, &[], &credentials).await.unwrap_err(),
+                format!("credential \"{name}\" is a jwtBearer credential; listen-fire makes its token, so LF_SECRET__{}__{} is refused", name.to_uppercase(), field.to_uppercase())
+            );
+        }
+        assert!(seen.borrow().is_empty());
+    });
+}

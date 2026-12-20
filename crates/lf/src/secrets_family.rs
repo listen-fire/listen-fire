@@ -141,7 +141,28 @@ impl From<SecretError> for String {
 pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Computes the fields a refresh changes from the credential as stored.
-pub type Refresher<'a> = dyn Fn(Record) -> LocalFuture<'a, Result<Fields, String>> + 'a;
+pub type Refresher<'a> = dyn Fn(Record) -> LocalFuture<'a, Result<Fields, RefreshFailure>> + 'a;
+
+/// Why a refresh failed, and the fields to write on the entry all the same: a
+/// `jwtBearer` credential's attempt and its failure, which every process reads
+/// before it makes another (crate::jwt_bearer).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefreshFailure {
+    pub why: String,
+    pub written: Fields,
+}
+
+impl From<String> for RefreshFailure {
+    fn from(why: String) -> RefreshFailure {
+        RefreshFailure { why, written: Fields::new() }
+    }
+}
+
+impl From<&str> for RefreshFailure {
+    fn from(why: &str) -> RefreshFailure {
+        RefreshFailure::from(why.to_string())
+    }
+}
 
 type Flight = Rc<RefCell<Option<Result<Record, SecretError>>>>;
 
@@ -247,10 +268,22 @@ impl SecretsFamily {
         if current.version != seen_version && !seen.is_some_and(|seen| differs_only_in_holders(&seen.fields, &current.fields)) {
             return Ok(current);
         }
-        let changed = refresher(current.clone()).await.map_err(|why| SecretError::RefreshFailed {
-            reference: reference.to_string(),
-            detail: redact_secrets(&why, current.fields.values()),
-        })?;
+        let changed = match refresher(current.clone()).await {
+            Ok(changed) => changed,
+            Err(RefreshFailure { why, written }) => {
+                let detail = redact_secrets(&why, secret_values(&current.fields));
+                if !written.is_empty() {
+                    let marked: Fields = written.into_iter().map(|(field, value)| (field, redact_secrets(&value, secret_values(&current.fields)))).collect();
+                    match self.backend.write_back(reference, &marked, &current.version) {
+                        Ok(outcome) => {
+                            let _ = self.settle(reference, outcome, secret_values(&current.fields));
+                        }
+                        Err(why) => (self.warn)(&redact_secrets(&why, secret_values(&current.fields))),
+                    }
+                }
+                return Err(SecretError::RefreshFailed { reference: reference.to_string(), detail });
+            }
+        };
         // The token call may outlast the lease, and the provider has rotated the
         // token by now: a renewal that moved the version meanwhile must not cost
         // the only refresh token it still takes.
@@ -316,6 +349,13 @@ impl SecretsFamily {
         held.lease = Some(self.backend.lock(reference, LEASE_TTL_MS).await.map_err(SecretError::Store)?);
         Ok(held)
     }
+}
+
+/// The values a refresh's texts are redacted of: every field's but the attempt marker's, which the host
+/// writes itself, already redacted, and which a failure inside the gap repeats.
+fn secret_values(fields: &Fields) -> impl Iterator<Item = &String> {
+    const MARKER: [&str; 2] = [crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, crate::oauth2::TOKEN_LAST_FAILURE_FIELD];
+    fields.iter().filter(|(field, _)| !MARKER.contains(&field.as_str())).map(|(_, value)| value)
 }
 
 fn differs_only_in_holders(seen: &Fields, current: &Fields) -> bool {
@@ -613,7 +653,7 @@ mod tests {
         block_on(async {
             let f = family(false, Rc::default());
             let calls = Cell::new(0);
-            let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, String>> {
+            let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
                 calls.set(calls.get() + 1);
                 Box::pin(async {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -633,7 +673,7 @@ mod tests {
         block_on(async {
             let f = family(false, Rc::default());
             let calls = Cell::new(0);
-            let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, String>> {
+            let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
                 calls.set(calls.get() + 1);
                 Box::pin(async { Ok(fields(&[("access_token", "a1")])) })
             };
@@ -659,7 +699,7 @@ mod tests {
     fn a_write_back_conflicting_only_on_the_holders_keeps_the_rotated_token() {
         block_on(async {
             let f = family(false, Rc::default());
-            let refresher = |current: Record| -> LocalFuture<'_, Result<Fields, String>> {
+            let refresher = |current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
                 let renewed = fields(&[(WEBHOOK_HOLDERS_FIELD, "{\"edge\":{}}")]);
                 assert!(matches!(f.backend.write_back("acme", &renewed, &current.version).unwrap(), WriteBack::Written(_)));
                 Box::pin(async { Ok(fields(&[("refresh_token", "r1")])) })
@@ -676,7 +716,7 @@ mod tests {
     fn a_write_back_conflicting_on_anything_else_is_still_refused() {
         block_on(async {
             let f = family(false, Rc::default());
-            let refresher = |current: Record| -> LocalFuture<'_, Result<Fields, String>> {
+            let refresher = |current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
                 let theirs = fields(&[("refresh_token", "theirs")]);
                 assert!(matches!(f.backend.write_back("acme", &theirs, &current.version).unwrap(), WriteBack::Written(_)));
                 Box::pin(async { Ok(fields(&[("refresh_token", "mine")])) })
@@ -692,8 +732,8 @@ mod tests {
         block_on(async {
             let warnings: Rc<RefCell<Vec<String>>> = Rc::default();
             let f = family(true, warnings.clone());
-            let echo = |current: Record| -> LocalFuture<'_, Result<Fields, String>> {
-                Box::pin(async move { Err(format!("invalid_grant for {}", current.fields["refresh_token"])) })
+            let echo = |current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
+                Box::pin(async move { Err(format!("invalid_grant for {}", current.fields["refresh_token"]).into()) })
             };
             let seen = f.resolve("acme").unwrap().version;
             let failed = f.refresh("acme", &seen, &echo).await.unwrap_err();

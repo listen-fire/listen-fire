@@ -276,6 +276,11 @@ impl<'d> Withheld<'d> {
     pub fn holds(&self, name: &str) -> bool {
         self.keys.iter().any(|key| same_name(key, name))
     }
+
+    /// The key fields' names, as declared.
+    pub fn keys(&self) -> &[&'d str] {
+        &self.keys
+    }
 }
 
 /// What a WebAssembly module's package declares it reaches.
@@ -699,9 +704,12 @@ pub fn accepted_fields(adapter_type: &str, declaration: &Declaration, fields: Fi
     Ok(fields)
 }
 
-/// Whether `value` holds a PEM private key: `-----BEGIN` followed by `PRIVATE KEY-----`.
+/// Whether `value` holds a PEM private key (`-----BEGIN` followed by `PRIVATE KEY-----`), or is a Google
+/// key file: a JSON object with `"type": "service_account"` and a `private_key` member.
 pub fn holds_private_key(value: &str) -> bool {
-    value.find("-----BEGIN").is_some_and(|at| value[at..].contains("PRIVATE KEY-----"))
+    let pem = value.find("-----BEGIN").is_some_and(|at| value[at..].contains("PRIVATE KEY-----"));
+    let key_file = || value.trim_start().starts_with('{') && Js::parse(value.as_bytes()).is_ok_and(|file| file.get("type").and_then(Js::as_str) == Some("service_account") && file.get("private_key").is_some());
+    pem || key_file()
 }
 
 /// The host's own registered app at the provider.

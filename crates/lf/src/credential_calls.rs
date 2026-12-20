@@ -29,7 +29,7 @@ use crate::protocol::{Answered, CREDENTIAL_REFUSED_CODE, Call, Carried, RpcError
 use crate::remote::CallFailure;
 use crate::secret_stores::{current_fields, secrets_of};
 use crate::secrets::{Binding, Credential, Credentials, install_of};
-use crate::secrets_family::{Fields, LocalFuture, Record, Refresher, SecretError, SecretsFamily, with_secret};
+use crate::secrets_family::{Fields, LocalFuture, Record, RefreshFailure, Refresher, SecretError, SecretsFamily, with_secret};
 
 /// Where a call goes, and what the external's manifest declared (nothing yet
 /// for the manifest call itself).
@@ -315,7 +315,7 @@ async fn sent_as(
 ) -> Result<Js, SendError> {
     let Some(credential) = credential else {
         let bearer = bearer_of(target, signer.map(|s| (s.name.as_str(), current_fields(s)))).map_err(SendError::Before)?;
-        return post(target, credentials, &sending, bearer.as_deref(), Presented::default()).await.answer.map_err(SendError::Rpc);
+        return post(target, credentials, &sending, bearer.as_deref(), Presented::default()).await.map_err(SendError::Before)?.answer.map_err(SendError::Rpc);
     };
     let family = secrets_of(credential);
     let bearer_for = |record: &Record| -> Result<Option<String>, SendError> {
@@ -354,14 +354,14 @@ async fn sent_as(
         let Some(refresher) = fields_refresher(credential, sending.origin.run_requests()) else {
             let record = Record::of(current_fields(credential));
             let bearer = bearer_for(&record)?;
-            return post(target, credentials, &sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.answer.map_err(SendError::Rpc);
+            return post(target, credentials, &sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.map_err(SendError::Before)?.answer.map_err(SendError::Rpc);
         };
         let refresher = Some(refresher);
         return with_secret(&family, &credential.name, refresher.as_deref(), unauthorized, |record| {
             let sending = &sending;
             async move {
                 let bearer = bearer_for(&record)?;
-                post(target, credentials, sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.answer.map_err(SendError::Rpc)
+                post(target, credentials, sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.map_err(SendError::Before)?.answer.map_err(SendError::Rpc)
             }
         })
         .await;
@@ -376,12 +376,20 @@ async fn sent_as(
         )));
     }
     let refresher = declared_refresher(target, credentials, credential, declaration, &sending, &bearer_for);
+    if let (Some(jwt), Some(refresher)) = (declaration.jwt_bearer(), refresher.as_deref()) {
+        crate::secret_stores::refuse_environment_token_fields(credential, jwt).map_err(SendError::Before)?;
+        // A token is made before the first call: an entry holds none until then, and one with no end is never stale by time.
+        let record = family.resolve(&credential.name)?;
+        if !["access_token", "expires_at"].iter().all(|field| record.fields.get(*field).is_some_and(|value| !value.is_empty())) {
+            family.refresh(&credential.name, &record.version, refresher).await?;
+        }
+    }
     with_secret(&family, &credential.name, refresher.as_deref(), unauthorized, |record| {
         let (sending, family) = (&sending, &family);
         async move {
             let bearer = bearer_for(&record)?;
             let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &record.fields) });
-            let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential, &record.fields) }).await;
+            let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential, &record.fields) }).await.map_err(SendError::Before)?;
             if let Some(update) = update {
                 store_update(target, family, &credential.name, declaration, &update, &record).await?;
             }
@@ -527,23 +535,11 @@ pub fn caller_of(of: CallerOf<'_>) -> Caller<'_> {
 /// until then. A module that asks per provider request (`hostLimits`) is
 /// handed the limits door instead, and the call itself is not counted, so no
 /// request counts twice. A throttle it answers is reported back for the calls
-/// after it.
-async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Answered {
+/// after it. Refused before anything is counted or sent when a setting or a
+/// credential field it would carry holds a private key.
+async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Result<Answered, String> {
     let name = &target.external.manifest.name;
     let install = install_of(credentials, name);
-    let caller = caller_of(CallerOf { module: name, credentials, credential: presented.credential.map(|c| c.name), team: sending.tenant });
-    let request = caller.request(&target.limits.declared);
-    let limiter = crate::limiter::slot();
-    let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None, requests: 0 };
-    let (run, call) = (sending.origin.run_requests(), sending.origin.call_requests());
-    let counted = match counting(CountingFor { target, caller: &caller, request: &request, limiter: &limiter, method: sending.method, run, call }).await {
-        Ok(counted) => counted,
-        Err(message) => return refused(message),
-    };
-    #[cfg(feature = "wasm")]
-    let Counting { counted, host_limits, requests } = counted;
-    #[cfg(not(feature = "wasm"))]
-    let Counting { counted, host_limits } = counted;
     let withheld = Withheld::of(target.declarations);
     let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref()).map(|settings| without_keys(&withheld, settings));
     let credential = presented.sent.map(|mut sent| {
@@ -552,6 +548,20 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         }
         sent
     });
+    refuse_private_keys(PrivateKeysIn { module: name, withheld: &withheld, settings: settings.as_ref(), credential: credential.as_ref() })?;
+    let caller = caller_of(CallerOf { module: name, credentials, credential: presented.credential.map(|c| c.name), team: sending.tenant });
+    let request = caller.request(&target.limits.declared);
+    let limiter = crate::limiter::slot();
+    let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None, requests: 0 };
+    let (run, call) = (sending.origin.run_requests(), sending.origin.call_requests());
+    let counted = match counting(CountingFor { target, caller: &caller, request: &request, limiter: &limiter, method: sending.method, run, call }).await {
+        Ok(counted) => counted,
+        Err(message) => return Ok(refused(message)),
+    };
+    #[cfg(feature = "wasm")]
+    let Counting { counted, host_limits, requests } = counted;
+    #[cfg(not(feature = "wasm"))]
+    let Counting { counted, host_limits } = counted;
     #[cfg(feature = "wasm")]
     let (files, stored_here) = crate::files_lending::lending_recorded(crate::files_lending::FilesFor { method: sending.method, origin: sending.origin, tenant: sending.tenant, params: &sending.params });
     let carried = Carried {
@@ -578,7 +588,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         Ok(auth) => auth,
         Err(message) => {
             drop(counted);
-            return Answered { answer: Err(RpcError::Unreachable(format!("external \"{name}\": {message}"))), update: None, retry_after_ms: None, requests: 0 };
+            return Ok(Answered { answer: Err(RpcError::Unreachable(format!("external \"{name}\": {message}"))), update: None, retry_after_ms: None, requests: 0 });
         }
     };
     let call = Call {
@@ -614,7 +624,50 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     {
         eprintln!("listen-fire: the limiter did not take \"{name}\"'s throttle: {message}");
     }
-    answered
+    Ok(answered)
+}
+
+/// What one call would carry, before it is sent.
+struct PrivateKeysIn<'a> {
+    module: &'a str,
+    withheld: &'a Withheld<'a>,
+    settings: Option<&'a serde_json::Value>,
+    credential: Option<&'a serde_json::Value>,
+}
+
+/// A value shaped like a private key in any setting or credential field a call would carry fails the call
+/// by name, never saying the value: the key of a `jwtBearer` credential is already left out, so this
+/// holds for an entry no `connect` checked (from the environment or the platform), a key stored under
+/// another field's name, and a declaration that was changed to another kind.
+fn refuse_private_keys(sent: PrivateKeysIn<'_>) -> Result<(), String> {
+    let PrivateKeysIn { module, withheld, settings, credential } = sent;
+    let holding = |value: Option<&serde_json::Value>| -> Option<String> {
+        let serde_json::Value::Object(members) = value? else { return None };
+        members.iter().find(|(_, value)| holds_private_key_anywhere(value)).map(|(name, _)| name.clone())
+    };
+    if let Some(setting) = holding(settings) {
+        return Err(format!("{PRIVATE_KEY_IN_FIELD}: the setting {setting} holds a private key; {module} is sent every setting it declares"));
+    }
+    if let Some(field) = holding(credential.and_then(|sent| sent.get("fields"))) {
+        let but = match withheld.keys() {
+            keys if keys.is_empty() => String::new(),
+            keys => format!(" but {}", keys.join(" and ")),
+        };
+        return Err(format!("{PRIVATE_KEY_IN_FIELD}: the field {field} holds a private key; {module} is sent every field{but}"));
+    }
+    Ok(())
+}
+
+/// The error a call fails with when it would carry a private key outside a `jwtBearer` credential's key.
+pub const PRIVATE_KEY_IN_FIELD: &str = "PRIVATE_KEY_IN_FIELD";
+
+fn holds_private_key_anywhere(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => crate::oauth2::holds_private_key(text),
+        serde_json::Value::Array(items) => items.iter().any(holds_private_key_anywhere),
+        serde_json::Value::Object(members) => members.values().any(holds_private_key_anywhere),
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => false,
+    }
 }
 
 /// A `resolveFileRef` answer `{ stored }` names a file in the host's store, so it stands only for a
@@ -678,19 +731,20 @@ fn fields_refresher<'a>(credential: &Credential, run: Option<&std::sync::Arc<cra
     let token_url = fields.get(TOKEN_URL_FIELD)?.clone();
     fields.get("refresh_token")?;
     let run = run.cloned();
-    Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
+    Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
         let (token_url, run) = (token_url.clone(), run.clone());
         Box::pin(async move {
             count_refresh(run.as_deref());
-            refresh_grant(&current, &token_url, Some(ClientAuth::Body), None).await
+            refresh_grant(&current, &token_url, Some(ClientAuth::Body), None).await.map_err(RefreshFailure::from)
         })
     }))
 }
 
-/// The host's refresher for a declared credential: the module's own
-/// `refreshCredential` when it lists one, else the generic grant for an
-/// `oauth2` one (the app: the credential's own client fields, else its
-/// install's), none for a `static` one.
+/// The host's refresher for a declared credential: the token listen-fire makes
+/// for a `jwtBearer` one (crate::jwt_bearer), whatever methods the module lists;
+/// else the module's own `refreshCredential` when it lists one, else the
+/// generic grant for an `oauth2` one (the app: the credential's own client
+/// fields, else its install's), none for a `static` one.
 fn declared_refresher<'a>(
     target: &'a Target<'a>,
     credentials: &'a Credentials,
@@ -699,14 +753,17 @@ fn declared_refresher<'a>(
     sending: &'a Sending<'a>,
     bearer_for: &'a (dyn Fn(&Record) -> Result<Option<String>, SendError> + 'a),
 ) -> Option<Box<Refresher<'a>>> {
+    if let Some(jwt) = declaration.jwt_bearer() {
+        return Some(jwt_bearer_refresher(&credential.name, jwt, sending.origin.run_requests()));
+    }
     if target.methods.iter().any(|m| m == "refreshCredential") {
-        return Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
+        return Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
             Box::pin(async move {
                 let bearer = bearer_for(&current).map_err(String::from)?;
                 let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &current.fields) });
                 let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None, kit_label: crate::protocol::kit_call_label("refreshCredential"), origin: sending.origin };
                 let presented = Presented { sent: Some(sent), ..Presented::entry(credential, &current.fields) };
-                let Answered { answer, update, .. } = post(target, credentials, &refreshing, bearer.as_deref(), presented).await;
+                let Answered { answer, update, .. } = post(target, credentials, &refreshing, bearer.as_deref(), presented).await?;
                 let result = answer.map_err(|e| e.message())?;
                 let mut changed = match update {
                     Some(update) => update_of(&target.external.manifest.name, &update)?.1,
@@ -716,7 +773,7 @@ fn declared_refresher<'a>(
                     crate::protocol::shape_error("refreshCredential", &target.external.manifest.name, &result, "fields: expected a record of strings")
                 })?;
                 changed.extend(fields);
-                stored_fields(target, declaration, changed)
+                stored_fields(target, declaration, changed).map_err(RefreshFailure::from)
             })
         }));
     }
@@ -724,13 +781,39 @@ fn declared_refresher<'a>(
     let run = sending.origin.run_requests().cloned();
     let own = client_from_fields(&current_fields(credential));
     let client: Option<ClientApp> = own.or_else(|| install_of(credentials, &credential.external).and_then(|i| client_from_fields(&current_fields(i))));
-    Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
+    Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
         let (oauth2, client, run) = (oauth2.clone(), client.clone(), run.clone());
         Box::pin(async move {
             count_refresh(run.as_deref());
-            refresh_grant(&current, &oauth2.token_url, oauth2.client_auth, client.as_ref()).await
+            refresh_grant(&current, &oauth2.token_url, oauth2.client_auth, client.as_ref()).await.map_err(RefreshFailure::from)
         })
     }))
+}
+
+/// A `jwtBearer` credential's token, made by the host: each exchange it attempts is one of the run's requests.
+#[cfg(feature = "oauth")]
+fn jwt_bearer_refresher<'a>(name: &str, jwt: &crate::oauth2::JwtBearerDeclaration, run: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
+    let (name, jwt, run) = (name.to_string(), jwt.clone(), run.cloned());
+    Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
+        let (name, jwt, run) = (name.clone(), jwt.clone(), run.clone());
+        Box::pin(async move {
+            let on_attempt = || count_refresh(run.as_deref());
+            let minting = crate::jwt_bearer::Minting {
+                credential: &name,
+                declaration: &jwt,
+                settings: crate::token_settings::settings(),
+                now_ms: crate::secrets_family::now_ms(),
+                on_attempt: &on_attempt,
+            };
+            crate::jwt_bearer::refreshed(minting, &current).await
+        })
+    })
+}
+
+/// Without the `oauth` feature this listen-fire makes no token: a `jwtBearer` credential fails by name.
+#[cfg(not(feature = "oauth"))]
+fn jwt_bearer_refresher<'a>(_: &str, _: &crate::oauth2::JwtBearerDeclaration, _: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
+    Box::new(|_: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> { Box::pin(async { Err(crate::core::NO_OAUTH.into()) }) })
 }
 
 /// The request the host sends to a token endpoint is one of the run's requests. It is counted, not held to the
@@ -911,7 +994,7 @@ mod tests {
         use super::{AsRead, Presented};
         use crate::protocol::RpcError;
         use crate::secrets::{Binding, Credential, Origin};
-        use crate::secrets_family::{Fields, LocalFuture, Refresher, with_secret};
+        use crate::secrets_family::{Fields, LocalFuture, RefreshFailure, Refresher, with_secret};
 
         let (old_id, new_id) = ("9b1f0c2e-0000-4000-8000-00000000000a", "9b1f0c2e-0000-4000-8000-00000000000b");
         let dir = std::env::temp_dir().join(format!("lf-lent-by-{}", uuid::Uuid::new_v4()));
@@ -925,7 +1008,7 @@ mod tests {
         family.resolve("k1").unwrap();
         crate::secret_stores::write_staged(&path, "k1", &format!("k1:\n  external: keeper\n  access_token: new\n  lf_state_id: {new_id}\n")).unwrap();
 
-        let refresher: Box<Refresher<'_>> = Box::new(|_| -> LocalFuture<'_, Result<Fields, String>> { Box::pin(async { Err("the stored entry moved on, so nothing is refreshed".to_string()) }) });
+        let refresher: Box<Refresher<'_>> = Box::new(|_| -> LocalFuture<'_, Result<Fields, RefreshFailure>> { Box::pin(async { Err("the stored entry moved on, so nothing is refreshed".into()) }) });
         let sent: RefCell<Vec<(String, Option<String>)>> = RefCell::new(Vec::new());
         let refused = |error: &SendError| matches!(error, SendError::Rpc(RpcError::Protocol { code, .. }) if code == "unauthorized").then(|| "refused".to_string());
         with_secret(&family, "k1", Some(&*refresher), refused, |record| {
