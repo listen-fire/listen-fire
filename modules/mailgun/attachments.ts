@@ -1,11 +1,18 @@
-// A stored attachment's bytes. Mailgun keeps inbound attachments behind its
-// own API, and a bare GET is refused: fetching one takes HTTP Basic auth with
-// the API key. The handle IS the storage URL.
+// A stored attachment's bytes. Mailgun's store route posts each attachment as
+// a link to Mailgun's storage (the form's `attachments` field), and a bare GET
+// of it is refused: fetching one takes HTTP Basic auth with the API key. The
+// handle IS the storage URL.
 //
-// One Mailgun key reads any domain's storage on Mailgun's side, so the key
-// goes only to a URL under the credential's sending domain. Another
-// account's URL on the same host is refused, not fetched; a handle that is
-// not a Mailgun storage URL was not issued by Mailgun, and is refused by name.
+// Mailgun serves storage from a host per region (`storage-<region>.api.mailgun.net`)
+// and a package cannot name a pattern, so the package declares
+// `lf.reachesAnyHost`. The key is therefore kept in this file's own rule, not
+// the host's: it goes only to an https URL on a `mailgun.net` host, under the
+// credential's sending domain, with no user info in it, or to the origin of
+// the base address a user lent (a fake on loopback). Another account's URL on
+// the same host is refused, not fetched; a handle that is not a Mailgun
+// storage URL was not issued by Mailgun, and is refused by name. A redirect is
+// not followed: the request carries the key, so where it would go is not
+// known.
 //
 // The answer is the response body and the length it states: the kit stores
 // them through the host's file door as they arrive, so nothing here holds the
@@ -29,78 +36,77 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** `url`'s body, as the kit stores it. Throws on a non-2xx: a failed fetch is a failed redemption. */
-async function fetchToSource(access: MailgunAccess, url: string, init: RequestInit): Promise<ResolvedFileSource> {
-  let res: Response;
-  try {
-    res = await access.fetch(url, init);
-  } catch (err) {
-    throw new Error(`mailgun: fetch of the attachment at "${url}" failed — ${describeError(err)}`);
-  }
-  if (!res.ok || !res.body) {
-    throw new Error(`mailgun: fetch of the attachment at "${url}" failed (status ${res.status}).`);
-  }
-  const lengthHeader = res.headers.get('content-length');
-  const size = lengthHeader ? Number(lengthHeader) : undefined;
-  const contentType = res.headers.get('content-type') ?? undefined;
-  return {
-    source: res.body,
-    ...(size !== undefined && Number.isSafeInteger(size) && size >= 0 ? { size } : {}),
-    ...(contentType !== undefined ? { contentType } : {}),
-  };
-}
-
 /** `mailgun.net` or a host under it (a bare `endsWith` also took `evilmailgun.net`). */
 function isMailgunHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return host === 'mailgun.net' || host.endsWith('.mailgun.net');
 }
 
-/** Whether `handle` is an https URL on a Mailgun host: one Mailgun issued. */
-function isMailgunUrl(handle: string): boolean {
-  try {
-    const url = new URL(handle);
-    return url.protocol === 'https:' && isMailgunHost(url.hostname);
-  } catch {
-    return false;
-  }
+/** The origin of the base address a user lent this module, when there is one. */
+function lentOrigin(access: MailgunAccess): string | undefined {
+  return access.baseUrl !== undefined && URL.canParse(access.baseUrl) ? new URL(access.baseUrl).origin : undefined;
+}
+
+/** Whether `url` is on Mailgun's storage hosts, or on the origin a user lent. */
+function onAKeyHost(url: URL, access: MailgunAccess): boolean {
+  return isMailgunHost(url.hostname) || url.origin === lentOrigin(access);
+}
+
+/** What a text says about one attachment: its host and path, never its query. */
+function named(url: URL): string {
+  return `${url.host}${url.pathname}`;
 }
 
 /**
- * Whether `handle` is an https Mailgun storage URL of the sending domain:
- * `/v3/domains/<sendingDomain>/…` on a mailgun.net host, which is the shape
- * Mailgun's storage URLs have. No domain means no URL qualifies, so the key
- * is never sent.
+ * Whether `url` is under the sending domain: `/v3/domains/<sendingDomain>/…`,
+ * the shape Mailgun's storage URLs have. No domain means no URL qualifies, so
+ * the key is never sent.
  */
-function isStorageUrlOf(handle: string, sendingDomain: string | undefined): boolean {
+function isStorageUrlOf(url: URL, sendingDomain: string | undefined): boolean {
   const domain = sendingDomain?.trim().toLowerCase();
   if (domain === undefined || domain === '') return false;
-  try {
-    const url = new URL(handle);
-    return (
-      url.protocol === 'https:' &&
-      isMailgunHost(url.hostname) &&
-      url.username === '' &&
-      url.password === '' &&
-      // WHATWG URL leaves `%2f` / `%5c` alone, so `..%2fother` would pass the
-      // prefix check yet may be read as a path step upstream.
-      !/%(2f|5c)/i.test(url.pathname) &&
-      url.pathname.toLowerCase().startsWith(`/v3/domains/${encodeURIComponent(domain)}/`)
-    );
-  } catch {
-    return false;
-  }
+  return (
+    // WHATWG URL leaves `%2f` / `%5c` alone, so `..%2fother` would pass the
+    // prefix check yet may be read as a path step upstream.
+    !/%(2f|5c)/i.test(url.pathname) &&
+    url.pathname.toLowerCase().startsWith(`/v3/domains/${encodeURIComponent(domain)}/`)
+  );
+}
+
+function wholeNumber(value: number): number | undefined {
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /** The bytes behind a stored attachment handle. */
 export async function fetchMailgunAttachment(handle: string, access: MailgunAccess): Promise<ResolvedFileSource> {
-  if (!isMailgunUrl(handle)) throw new HandleNotIssuedError('mailgun');
-  if (!isStorageUrlOf(handle, access.sendingDomain)) {
-    throw new Error('mailgun: refusing to fetch an attachment outside the credential’s sending domain (sendingDomain)');
+  const url = URL.canParse(handle) ? new URL(handle) : undefined;
+  if (url === undefined || !onAKeyHost(url, access)) throw new HandleNotIssuedError('mailgun');
+  if (url.username !== '' || url.password !== '' || (url.protocol !== 'https:' && url.origin !== lentOrigin(access))) {
+    throw new Error(
+      `mailgun: the attachment at ${named(url)} has a link that is not https (or has user info in it), so nothing was requested. This module fetches an attachment only over https.`,
+    );
+  }
+  if (!isStorageUrlOf(url, access.sendingDomain)) {
+    throw new Error(`mailgun: refusing to fetch the attachment at ${named(url)}: it is outside the credential’s sending domain (sendingDomain)`);
   }
   if (access.apiKey === undefined) {
     throw new Error('mailgun: the credential holds no Mailgun API key (apiKey) to fetch an attachment with');
   }
-  // Basic auth over the key's UTF-8 bytes, as Node's Buffer spelled it.
-  return fetchToSource(access, handle, { headers: { Authorization: `Basic ${toBase64(utf8(`api:${access.apiKey}`))}` } });
+  let response: Response;
+  try {
+    // Basic auth over the key's UTF-8 bytes, as Node's Buffer spelled it.
+    response = await access.fetch(url, { headers: { Authorization: `Basic ${toBase64(utf8(`api:${access.apiKey}`))}` }, redirect: 'manual' });
+  } catch (err) {
+    throw new Error(`mailgun: the download of the attachment at ${named(url)} failed — ${describeError(err)}`);
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`mailgun: the download of the attachment at ${named(url)} answered ${response.status}, a redirect this module does not follow.`);
+  }
+  if (!response.ok || response.body === null) {
+    throw new Error(`mailgun: the download of the attachment at ${named(url)} failed (status ${response.status}).`);
+  }
+  const length = response.headers.get('content-length');
+  const size = length === null ? undefined : wholeNumber(Number(length));
+  const contentType = response.headers.get('content-type') ?? undefined;
+  return { source: response.body, ...(size !== undefined ? { size } : {}), ...(contentType !== undefined ? { contentType } : {}) };
 }
