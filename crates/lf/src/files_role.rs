@@ -401,6 +401,42 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// A put that failed before the module was asked (refused as busy, out of time waiting for its turn, waiting when its
+    /// copy stopped) stored nothing, so its row goes and the text does not say the file may have been stored.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_put_that_was_never_sent_to_the_module_forgets_its_row_and_says_nothing_was_stored() {
+        use module_component::ComponentError;
+        let dir = temp_dir();
+        let (documents, asked) = installed(&dir, honest);
+        for (name, failed) in [
+            ("busy.txt", ComponentError::Busy { running: 8, waiting: 32 }),
+            ("waited.txt", ComponentError::WaitedOut(std::time::Duration::from_secs(3))),
+            ("stopped.txt", ComponentError::NotSent("listen-fire stopped this copy of the module".into())),
+        ] {
+            let put = PutBytes { tenant: "local", name, content_type: "text/plain", run: None, bytes: b"hello" };
+            let refused = documents.put_ended_with(put, Err(crate::slot_client::component_failure("the files module acme_keeping", failed.clone()))).unwrap_err();
+            assert!(matches!(&refused, StoreError::FilesModule(text) if text.contains("not sent") && !text.contains("may have been stored") && text.ends_with("nothing was stored")), "{failed:?}: {refused:?}");
+            assert!(rows(&dir, "local").is_empty(), "{failed:?}: the row was forgotten");
+        }
+        assert!(asked.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A put that was sent and then lost still keeps its row, as before.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_put_that_was_sent_and_then_lost_keeps_its_row() {
+        use module_component::ComponentError;
+        let dir = temp_dir();
+        let (documents, _) = installed(&dir, honest);
+        let put = PutBytes { tenant: "local", name: "lost.txt", content_type: "text/plain", run: None, bytes: b"hello" };
+        let lost = documents.put_ended_with(put, Err(crate::slot_client::component_failure("the files module acme_keeping", ComponentError::TimedOut(std::time::Duration::from_secs(3))))).unwrap_err();
+        assert!(matches!(&lost, StoreError::FilesModule(text) if text.ends_with(crate::documents::MAY_HAVE_STORED)), "{lost:?}");
+        assert_eq!(rows(&dir, "local").len(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn a_put_the_module_answers_may_have_stored_keeps_its_row_and_says_so_and_any_other_code_forgets_it() {
         let dir = temp_dir();

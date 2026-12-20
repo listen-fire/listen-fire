@@ -308,6 +308,9 @@ struct ModulePut<'a> {
     bytes: &'a [u8],
 }
 
+/// Said of a put that failed before the module was asked: it stored nothing.
+const NOTHING_STORED: &str = "nothing was stored";
+
 /// Said of a put to an installed files module that failed after the module was asked, unless the module
 /// answered the failure itself.
 pub(crate) const MAY_HAVE_STORED: &str = "the file may have been stored, so its row is kept and `listen-fire files collect` deletes it";
@@ -588,6 +591,18 @@ impl Documents {
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// A put to the files module that ends with `answer` instead of the module's own, for the failures only the host
+    /// can make (a call never sent to it).
+    #[cfg(test)]
+    pub(crate) fn put_ended_with(&self, put: PutBytes<'_>, answer: Result<Js, crate::slot_client::SlotError>) -> Result<Obj, StoreError> {
+        let PutBytes { tenant, name, content_type, run, bytes } = put;
+        let making = Making { tenant, name, content_type, run, declared: Some(bytes.len() as u64), place: Place::Stored };
+        let key = stored_key(tenant, &uuid::Uuid::new_v4().to_string(), &path_segment(name)).map_err(StoreError::Refused)?;
+        let put = ModulePut { making: &making, key: &key, size: bytes.len() as u64, bytes };
+        let (_, pending, _) = self.begin_module_put(&put)?;
+        self.end_module_put(&put, &pending, answer).map(|(descriptor, _)| descriptor)
+    }
+
     /// A file a module holds cannot be taken back, so the table accepts the size first, under a pending
     /// id, and the module is asked only then. A put the module answered with a failure forgets the row; one that ends without its answer,
     /// or that an installed module answered `may_have_stored` for, keeps it pending, since the module may hold the file; one that
@@ -633,9 +648,11 @@ impl Documents {
         let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
         let client = module.client();
         let name = client.module_name();
-        let answered_a_failure = answer.as_ref().err().is_some_and(|e| {
-            e.decided() == crate::slot_client::Decided::ByTheModule && !(module.installed().is_some() && e.code == crate::files_role::MAY_HAVE_STORED_CODE)
-        });
+        let never_sent = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::NotSent);
+        let answered_a_failure = never_sent
+            || answer.as_ref().err().is_some_and(|e| {
+                e.decided() == crate::slot_client::Decided::ByTheModule && !(module.installed().is_some() && e.code == crate::files_role::MAY_HAVE_STORED_CODE)
+            });
         let put = match module {
             FilesModule::Installed(_) => (|| {
                 let answer = answer.map_err(|e| StoreError::FilesModule(client.text("files.put", e)))?;
@@ -673,6 +690,10 @@ impl Documents {
         // one an installed module answered `may_have_stored` for, may have left the file in the module, so
         // its row stays pending, counted, for the collector to remove.
         match completed {
+            Err(StoreError::FilesModule(text)) if never_sent => {
+                let _ = self.forget(making.tenant, pending);
+                Err(StoreError::FilesModule(format!("{text}; {NOTHING_STORED}")))
+            }
             Err(_) if answered_a_failure => {
                 let _ = self.forget(making.tenant, pending);
                 completed
