@@ -157,6 +157,21 @@ describe('a file handed to a module', () => {
     );
   });
 
+  it('refuses a url with a user name or password before the fetch, naming the origin only', async () => {
+    const fetched: string[] = [];
+    const ctx = {
+      fetch: (async (input: string | URL | Request) => {
+        fetched.push(String(input));
+        return new Response('x');
+      }) as typeof fetch,
+      files: { put: async () => Promise.reject(new Error('no')), expose: async () => Promise.reject(new Error('no')), read: async () => Promise.reject(new Error('no')) },
+    };
+    const refused = readHandedFile(ctx, { __brand: 'FileRef', url: 'https://ann:hunter2@files.test/1?sig=k' });
+    await expect(refused).rejects.toThrow('the file at https://files.test has a user name or password in its url, so it is not fetched');
+    await expect(refused).rejects.not.toThrow(/hunter2|sig=k/);
+    expect(fetched).toEqual([]);
+  });
+
   it('in process, without a url, is read through the host’s files', async () => {
     const read: FileRef[] = [];
     const adapter = inProcess({

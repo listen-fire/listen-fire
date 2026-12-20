@@ -7,6 +7,7 @@
 
 import type { FileRef } from 'engine-contracts';
 import type { ModuleFiles, ModuleContext } from './define';
+import { authorityOf, originShown } from './lent_address';
 
 /** A file this module reads out, named by its own `handle`. */
 export function moduleFileRef(input: {
@@ -29,6 +30,8 @@ export function moduleFileRef(input: {
 /** The bytes of a file the module was handed. */
 export async function readHandedFile(ctx: Pick<ModuleContext<ModuleFiles>, 'fetch' | 'files'>, ref: FileRef): Promise<Uint8Array> {
   if (typeof ref.url === 'string') {
+    // The platform's fetch refuses a URL that holds credentials with a message that repeats it, so it never gets one.
+    if (authorityOf(ref.url).includes('@')) throw new Error(`the file at ${originShown(ref.url)} has a user name or password in its url, so it is not fetched`);
     const response = await ctx.fetch(ref.url);
     if (!response.ok) {
       throw new Error(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} could not be fetched from its url (status ${response.status})`);
