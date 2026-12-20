@@ -115,7 +115,7 @@ function pinnedCredential(host: ReturnType<typeof createEmbeddedHost>, module: R
 test('an embedded adapter is handed the token the host made from the key, never the key or a host field', async () => {
   const seen: CredentialFields[] = [];
   const signer = signerModule(seen);
-  const host = createEmbeddedHost({ modules: [signer] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
   await host.connect('acme', { name: 'gsa', module: signer, credential: pinnedCredential(host, signer) });
   await host.catalog('acme');
   expect(tokens.statements).toHaveLength(1);
@@ -187,7 +187,7 @@ test("a module that declares the kit's Google credential puts the host's token o
     },
   });
   try {
-    const host = createEmbeddedHost({ modules: [caller] });
+    const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [caller] });
     const [declared] = host.tokenDeclarationOf(caller, { oauthTokenUrl: tokens.url });
     await host.connect('acme', {
       name: declaration.name,
@@ -207,7 +207,7 @@ test("a module that declares the kit's Google credential puts the host's token o
 
 test('a credential with no pin, made before the pin existed, is refused by name and nothing is signed', async () => {
   const signer = signerModule([]);
-  const host = createEmbeddedHost({ modules: [signer] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
   await host.connect('acme', { name: 'gsa', module: signer, credential: { client_email: 'robot@example.test', private_key: KEY, oauth_token_url: tokens.url } });
   const refused = await host.catalog('acme').then(() => 'answered', (error: unknown) => String(error));
   expect(refused).toContain('TOKEN_DECLARATION_CHANGED: credential "gsa" has no pinned token declaration; store the digest tokenDeclarationOf(@test/signer) answers in its lf_token_declaration field');
@@ -218,7 +218,7 @@ test('a credential with no pin, made before the pin existed, is refused by name 
 test('two tenants with credentials of one name mint two tokens', async () => {
   const seen: CredentialFields[] = [];
   const signer = signerModule(seen);
-  const host = createEmbeddedHost({ modules: [signer] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
   for (const tenant of ['acme', 'globex']) await host.connect(tenant, { name: 'gsa', module: signer, credential: pinnedCredential(host, signer, { client_email: `robot@${tenant}.test` }) });
   await host.catalog('acme');
   await host.catalog('globex');
@@ -230,7 +230,7 @@ test('the token is written back to the vault and used until its end: a second ca
   const seen: CredentialFields[] = [];
   const signer = signerModule(seen);
   const vault = createMemoryVault();
-  const host = createEmbeddedHost({ modules: [signer], secrets: vault });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer], secrets: vault });
   await host.connect('acme', { name: 'gsa', module: signer, credential: pinnedCredential(host, signer) });
   await host.catalog('acme');
   host.schemaChanged('acme');
@@ -242,7 +242,7 @@ test('the token is written back to the vault and used until its end: a second ca
 
 test('a private key in another field is refused at connect, naming the field and not the value', async () => {
   const signer = signerModule([]);
-  const host = createEmbeddedHost({ modules: [signer] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
   const refused = await host.connect('acme', { name: 'gsa', module: signer, credential: pinnedCredential(host, signer, { client_email: KEY }) }).then(() => 'stored', (error: unknown) => String(error));
   expect(refused).toBe('Error: PRIVATE_KEY_IN_FIELD: the field client_email holds a private key; @test/signer is sent every field but private_key');
 });
@@ -251,7 +251,7 @@ test("Google's whole JSON key file in the key field keeps only the key and the e
   const seen: CredentialFields[] = [];
   const signer = signerModule(seen);
   const vault = createMemoryVault();
-  const host = createEmbeddedHost({ modules: [signer], secrets: vault });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer], secrets: vault });
   const file = JSON.stringify({ type: 'service_account', project_id: 'p', private_key_id: 'k', private_key: KEY, client_email: 'robot@example.test' });
   const { client_email: _email, ...rest } = pinnedCredential(host, signer);
   await host.connect('acme', { name: 'gsa', module: signer, credential: { ...rest, private_key: file } });
@@ -265,7 +265,7 @@ test("Google's whole JSON key file in the key field keeps only the key and the e
 
 test('a module cannot update a claim or address field', async () => {
   const signer = signerModule([], { update: { client_email: 'ceo@example.test' } });
-  const host = createEmbeddedHost({ modules: [signer] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
   await host.connect('acme', { name: 'gsa', module: signer, credential: pinnedCredential(host, signer) });
   await expect(host.catalog('acme')).rejects.toThrow(
     `CREDENTIAL_UPDATE_REFUSED: module "@test/signer" answered an update to its credential's client_email: listen-fire signs with them, and only the person who connected the credential sets them`,
@@ -276,7 +276,7 @@ test('a claim naming the key is refused when the connection is built, and the mo
   const declaration = structuredClone(shared.accepted[2].declaration);
   declaration.jwtBearer.claims = { iss: { field: 'private_key' } };
   const signer = signerModule([], { declaration });
-  const host = createEmbeddedHost({ modules: [signer] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
   await host.connect('acme', { name: 'gsa', module: signer, credential: { client_email: 'robot@example.test', private_key: KEY } });
   await expect(host.catalog('acme')).rejects.toThrow(
     'CREDENTIAL_DECLARATION_REFUSED: module "@test/signer": credentials.jwtBearer.claims.iss: names private_key, which is secret, the key or a field listen-fire keeps',
@@ -286,7 +286,7 @@ test('a claim naming the key is refused when the connection is built, and the mo
 
 test('a digest the Rust host pins for a package is the digest this host asks for', () => {
   const signer = signerModule([]);
-  const host = createEmbeddedHost({ modules: [{ module: signer, package: PINNED_BY_RUST.module }] });
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [{ module: signer, package: PINNED_BY_RUST.module }] });
   const [declared] = host.tokenDeclarationOf(signer, { oauthTokenUrl: PINNED_BY_RUST.override });
   expect(declared!.digest).toBe(PINNED_BY_RUST.digest);
   expect(declared!.fields).toEqual({ lf_token_declaration: PINNED_BY_RUST.digest, lf_token_key_field: 'private_key', lf_token_kept_fields: '[]' });

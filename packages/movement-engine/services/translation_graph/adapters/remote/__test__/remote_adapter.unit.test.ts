@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { LANGUAGE_VERSION } from 'movement-lang';
-import { createMemoryVault, createSecretsFamily, pinFields, tokenPinOf, withTokenAddressOverride } from 'module-runtime';
+import { createMemoryVault, createSecretsFamily, DEFAULT_TOKEN_SETTINGS, pinFields, tokenPinOf, withTokenAddressOverride } from 'module-runtime';
 import { postRpc } from '../../../protocol/client';
 import { RemoteAdapter, createRemoteAdapter, fetchRemoteManifest } from '..';
 import { limitRequest, MemoryLimiter } from '../../../../limiter/limiter';
@@ -653,9 +653,9 @@ describe('a jwtBearer credential: the host makes its token, and a module on this
   });
 
   it('is sent the token made before its first call, and an update to a claim field is refused', async () => {
-    const pin = pinFields(tokenPinOf(withTokenAddressOverride('remote-email', gsa, 'http://127.0.0.1:9/token'), 'remote-email'));
+    const pin = pinFields(tokenPinOf(withTokenAddressOverride('remote-email', gsa, 'http://127.0.0.1:9/token', { allowLocal: true }), 'remote-email'));
     const vault = createMemoryVault({ gsa: { client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:9/token', ...pin } });
-    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: vault }), ref: 'gsa' };
+    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: vault }), ref: 'gsa', tokenSettings: { ...DEFAULT_TOKEN_SETTINGS, allowLocalTokenAddress: true } };
     const realFetch = global.fetch;
     const exchanges: string[] = [];
     global.fetch = (async (url: string | URL | Request) => {

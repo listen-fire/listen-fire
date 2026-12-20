@@ -111,7 +111,7 @@ The embedder (`@listen-fire/embed`), a WebAssembly module the module kit loads, 
   ```
 
 - A credential without the fields, or with another declaration's, makes no token: `TOKEN_DECLARATION_CHANGED: credential "{name}" has no pinned token declaration; store the digest tokenDeclarationOf({module}) answers in its lf_token_declaration field`.
-- On a Node host the override of the token address is the credential's `oauth_token_url` field; it must be an https address unless the embedding program allows a local one. A module cannot update it.
+- On a Node host the override of the token address is the credential's `oauth_token_url` field, which a tenant may be the one to set. It must be an https address with no port that is not this machine, unless the embedding program sets `allowLocalTokenAddress` (for example `createEmbeddedHost({ allowLocalTokenAddress: true })`). A module cannot update it.
 - A module the embedder runs as code in its own process is handed the token and never the key, and it can still read anything its process can.
 - The token is written back to the embedder's secrets store. An install whose key lives only in the environment keeps its token in memory, and each thread of the host may make its own exchange.
 
