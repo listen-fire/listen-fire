@@ -8,7 +8,7 @@
 //!
 //!   resolve { ref }                            → { fields, version } | null
 //!   writeBack { ref, fields, expectedVersion } → { kind, record | current, why? }
-//!   lock { ref } / unlock { ref }              the store's lease (a file's lock file)
+//!   lock { ref } / unlock { ref }              the store's lease (a file's lock, held until unlock or stdin ends)
 //!   assertWritable { ref }
 //!   env.set { key, value }                     a variable the environment store reads
 //!
@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::secret_stores::EnvSecrets;
-use crate::secrets_family::{Fields, LEASE_TTL_MS, Lease, SecretsBackend};
+use crate::secrets_family::{Fields, Lease, LockTiming, SecretsBackend};
 use crate::secrets_slot::{FileSecretsModule, record_js, write_back_js};
 
 const INVALID_PARAMS: i64 = -32602;
@@ -124,12 +124,14 @@ async fn dispatch(store: &Store, held: &mut HashMap<String, Lease>, method: &str
             Ok(found.as_ref().map(record_js).unwrap_or(Js::Null))
         }
         "writeBack" => {
+            // A client's lock is its own entry's; the write rewrites the whole file.
+            let _whole = backend.lock_whole().await.map_err(Failure::Store)?;
             let outcome = backend.write_back(text(params, "ref")?, &fields_of(params)?, text(params, "expectedVersion")?).map_err(Failure::Store)?;
             Ok(write_back_js(&outcome))
         }
         "lock" => {
             let reference = text(params, "ref")?.to_string();
-            let lease = backend.lock(&reference, LEASE_TTL_MS).await.map_err(Failure::Store)?;
+            let lease = backend.lock(&reference, LockTiming::now().lease_ttl_ms()).await.map_err(Failure::Store)?;
             held.insert(reference, lease);
             Ok(Js::Null)
         }
@@ -150,5 +152,33 @@ async fn dispatch(store: &Store, held: &mut HashMap<String, Lease>, method: &str
             Store::File(_) => Err(Failure::Params("env.set: this is a file store".into())),
         },
         _ => Err(Failure::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write back rewrites the whole file, so it waits while another holds the whole file's lock.
+    #[test]
+    fn a_write_back_waits_for_the_whole_files_lock() {
+        let dir = std::env::temp_dir().join(format!("lf-contract-secrets-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        crate::secret_stores::write_staged(&path, "secrets", "acme:\n  external: acme_crm\n  token: t\n").unwrap();
+        let store = Store::File(FileSecretsModule::at(&path).unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let version = store.backend().resolve("acme").unwrap().unwrap().version;
+            let whole = crate::secrets_family::FileLock::whole(&path).await.unwrap();
+            let params = Js::from(obj! { "ref" => Js::str("acme"), "fields" => Js::from(obj! { "token" => Js::str("t2") }), "expectedVersion" => Js::str(version) });
+            let mut held = HashMap::new();
+            let written = tokio::time::timeout(std::time::Duration::from_millis(300), dispatch(&store, &mut held, "writeBack", &params)).await;
+            assert!(written.is_err(), "the write back waits");
+            drop(whole);
+            assert!(dispatch(&store, &mut held, "writeBack", &params).await.is_ok());
+        });
+        assert!(std::fs::read_to_string(&path).unwrap().contains("token: t2"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

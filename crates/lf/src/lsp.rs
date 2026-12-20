@@ -90,7 +90,7 @@ fn uri_of_path(path: &Path) -> String {
 /// the files alone.
 async fn catalog_of_project(project: Option<&Project>, log: &mut Vec<String>) -> CatalogSnapshot {
     let built = match project {
-        Some(project) => match open_checking(project, &crate::backend::tenant_of_project(project)).await {
+        Some(project) => match open_checking(project, &crate::backend::StoreSpec::of_command(None, project, None, &crate::connect::process_env())).await {
             Ok(Opened::Ready(checking)) => Some(checking.catalog),
             Ok(Opened::MissingCredentials(lines)) => {
                 let lines: Vec<&str> = lines.iter().map(|missing| missing.message.as_str()).collect();

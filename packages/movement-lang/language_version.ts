@@ -84,6 +84,9 @@ export function languageVersionDiagnostic(pin: string, own: LanguageVersion = LA
 /** The run host's units (Henry 2026-10-16): every file has these names in
  *  scope, each already connected — `listen to manual-[:Invocations]-> fire hello`,
  *  `listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1"]-> fire digest` — with no import
- *  and no `connect`. A file's own binding of the name replaces it.
- *  (`RUN_HOST_UNITS` in crates/movement-parser/src/version.rs.) */
-export const RUN_HOST_UNITS: readonly string[] = ['cron', 'manual'];
+ *  and no `connect`. `system` (Henry 2026-12-20) is the host's own events,
+ *  `listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report`.
+ *  A file's own binding of the name replaces it.
+ *  (`RUN_HOST_UNITS` in crates/movement-parser/src/version.rs, held equal by
+ *  __test__/language_version.unit.test.ts.) */
+export const RUN_HOST_UNITS: readonly string[] = ['cron', 'manual', 'system'];

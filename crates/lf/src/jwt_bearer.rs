@@ -215,11 +215,13 @@ fn signed(key: &RsaKeyPair, unsigned: &str) -> Result<String, String> {
     Ok(format!("{unsigned}.{}", crate::http_out::base64url(&signature)))
 }
 
-/// What a vendor's error body is said as: control characters taken out, then every hidden value
-/// redacted, then cut.
+/// What a vendor's error body is said as: every hidden value redacted, control characters taken out, every
+/// hidden value redacted again, then cut. The first pass matches a value of several lines (a key) whole,
+/// before the line ends that hold it together are gone.
 fn echoed(body: &[u8], hidden: &[String]) -> String {
     const MOST_CHARS: usize = 200;
-    let plain: String = String::from_utf8_lossy(body).chars().filter(|c| !c.is_control()).collect();
+    let redacted = redact_secrets(&String::from_utf8_lossy(body), hidden.iter());
+    let plain: String = redacted.chars().filter(|c| !c.is_control()).collect();
     redact_secrets(&plain, hidden.iter()).chars().take(MOST_CHARS).collect()
 }
 
@@ -345,6 +347,10 @@ pub mod fake {
         Echo { status: u16, with: String },
         /// Accept, read the request, and say nothing for `seconds`.
         Hang { seconds: u64 },
+        /// `Answer`, `ms` after the request was read: long enough for another caller to ask meanwhile.
+        Later { ms: u64, status: u16, body: String },
+        /// Answer `status` with a `Location` and no body.
+        Redirect { status: u16, to: String },
     }
 
     /// Must run inside a LocalSet. Each connection takes the next reply; the last repeats.
@@ -402,6 +408,15 @@ pub mod fake {
                             let _ = stream.write_all(text.as_bytes()).await;
                         }
                         Reply::Hang { seconds } => tokio::time::sleep(std::time::Duration::from_secs(seconds)).await,
+                        Reply::Later { ms, status, body } => {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            let text = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                            let _ = stream.write_all(text.as_bytes()).await;
+                        }
+                        Reply::Redirect { status, to } => {
+                            let text = format!("HTTP/1.1 {status} X\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                            let _ = stream.write_all(text.as_bytes()).await;
+                        }
                     }
                 });
             }
@@ -712,6 +727,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_names_the_token_address_without_its_query() {
+        on_one_thread(async {
+            let (port, _) = fake_address(vec![Reply::Hang { seconds: 30 }]).await;
+            let address = format!("http://127.0.0.1:{port}/token");
+            let refused = mint(&google(&format!("{address}?api_key=hunter2")), &google_entry(), Settings { call_timeout_ms: 300, ..Settings::default() }).await.unwrap_err();
+            assert_eq!(refused, format!("{address}: no whole answer within 300 ms (LF_TOKEN_CALL_TIMEOUT_MS)"));
+        });
+    }
+
+    #[test]
     fn an_echoed_assertion_is_redacted_and_control_characters_stripped() {
         on_one_thread(async {
             let fields = google_entry();
@@ -725,6 +750,34 @@ mod tests {
                 assert!(!refused.chars().any(char::is_control), "{refused:?}");
                 assert!(!statement.split('.').any(|part| refused.contains(part)), "{refused}");
                 assert!(!refused.contains(&fields["client_email"]), "{refused}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_vendor_echoing_the_whole_key_over_several_lines_is_printed_without_its_body() {
+        on_one_thread(async {
+            let fields = google_entry();
+            let (port, _) = fake_address(vec![Reply::Answer { status: 400, body: format!("bad key:\n{}\ndone", fields["private_key"]) }]).await;
+            let address = format!("http://127.0.0.1:{port}/token");
+            let refused = mint(&google(&address), &fields, quick()).await.unwrap_err();
+            for line in fields["private_key"].lines().filter(|line| !line.starts_with("-----")) {
+                assert!(!refused.contains(line), "{refused}");
+            }
+            assert!(refused.contains("[redacted]"), "{refused}");
+        });
+    }
+
+    #[test]
+    fn a_redirect_from_the_token_address_is_not_followed() {
+        on_one_thread(async {
+            for status in [307u16, 308] {
+                let (second, reached) = fake_address(answering(json!({ "access_token": "ya29.elsewhere", "expires_in": 3599 }))).await;
+                let (first, asked) = fake_address(vec![Reply::Redirect { status, to: format!("http://127.0.0.1:{second}/token") }]).await;
+                let refused = mint(&google(&format!("http://127.0.0.1:{first}/token")), &google_entry(), quick()).await.unwrap_err();
+                assert!(refused.starts_with(&format!("HTTP {status} from http://127.0.0.1:{first}:")), "{refused}");
+                assert_eq!(asked.borrow().len(), 1);
+                assert!(reached.borrow().is_empty(), "the statement was sent to the address a redirect named");
             }
         });
     }

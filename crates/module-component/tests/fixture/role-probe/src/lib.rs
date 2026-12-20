@@ -149,8 +149,27 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             let read = connection.read(65_536).await.map_err(Refused::net)?;
             Ok(json!({ "granted": true, "permit": String::from_utf8_lossy(&read) }))
         }
+        // A key `probe.vendor:<host>:<port>` is a request to a vendor, made as a role module makes one:
+        // over the connection the host lends, carrying the token the host handed it.
+        "limiter.acquire" if params["key"].as_str().is_some_and(|key| key.starts_with("probe.vendor:")) => {
+            let at = params["key"].as_str().unwrap_or_default().trim_start_matches("probe.vendor:");
+            let (host, port) = at.rsplit_once(':').ok_or_else(|| Refused::bad("the key is not probe.vendor:<host>:<port>"))?;
+            let port = port.parse::<u16>().map_err(|_| Refused::bad("the key's port is not a port"))?;
+            let token = request["credential"]["fields"]["access_token"].as_str().ok_or_else(|| Refused::bad("the request carried no access_token"))?;
+            let connection = net::connect(host.to_owned(), port).await.map_err(Refused::net)?;
+            let asking = format!("GET /v1/ping HTTP/1.1\r\nhost: {host}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n");
+            connection.write(asking.into_bytes()).await.map_err(Refused::net)?;
+            let read = connection.read(65_536).await.map_err(Refused::net)?;
+            Ok(json!({ "granted": true, "permit": String::from_utf8_lossy(&read) }))
+        }
+        // The names of the credential's fields and settings the request carried, and its token, as the permit.
+        "limiter.acquire" if params["key"].as_str() == Some("probe.echo") => {
+            let names = |value: &Value| value.as_object().map(|sent| sent.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+            let seen = json!({ "fields": names(&request["credential"]["fields"]), "settings": names(settings), "token": request["credential"]["fields"]["access_token"] });
+            Ok(json!({ "granted": true, "permit": seen.to_string() }))
+        }
         "limiter.acquire" => {
-            let n = INSTANCE.with_borrow_mut(|instance| {
+            let n =INSTANCE.with_borrow_mut(|instance| {
                 instance.grants += 1;
                 instance.grants
             });

@@ -227,6 +227,55 @@ test('an update to a version that reaches any host is refused', async () => {
   assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.reachesAnyHost, why);
 });
 
+test('an update to a version that names a credential field for its address, or another one, is refused until it is added again', async () => {
+  const fake = await registry();
+  const at = await added(fake, '0.14.3');
+  list.follow('@lf/airtable', fake, ['api.airtable.com']);
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { addressField: 'url' }));
+  const before = lockText(at.dir);
+  const run = await update(at);
+  assert.equal(run.code, 1, run.out);
+  assert.ok(
+    run.out.includes(
+      '@lf/airtable 0.14.4 may send requests to the address in its credential field "url"; 0.14.3 lent it none. It was not updated. To take it, run listen-fire add @lf/airtable@0.14.4, which shows what it may reach and asks. (UPDATE_NEW_HOSTS)',
+    ),
+    run.out,
+  );
+  assert.equal(lockText(at.dir), before);
+  assert.deepEqual(fileRequests(fake).filter((path) => path.includes('0.14.4')), []);
+  const taken = await runAdvice(at, run.out);
+  assert.ok(taken.out.includes('It may also send requests to the address you give in its credential field "url", over that address\'s own scheme and port, in the calls made with that credential, and to an address you give at listen-fire connect --base-url.'), taken.out);
+  assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.addressField, 'url');
+
+});
+
+test('an update to a version that names another credential field for its address is refused until it is added again', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { addressField: 'url' }));
+  const at = project(fake);
+  list.follow('@lf/airtable', fake, ['api.airtable.com']);
+  await add(at, '@lf/airtable');
+  fake.push(REPOSITORY, '0.14.5', component('0.14.5', { addressField: 'server' }));
+  const moved = await update(at);
+  assert.equal(moved.code, 1, moved.out);
+  assert.ok(moved.out.includes('@lf/airtable 0.14.5 may send requests to the address in its credential field "server"; 0.14.4 was lent the one in "url". It was not updated.'), moved.out);
+  assert.equal(lockedVersion(at.dir), '0.14.4');
+});
+
+test('an update to a version that no longer names an address field goes ahead and says the address is no longer lent', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { addressField: 'url' }));
+  const at = project(fake);
+  list.follow('@lf/airtable', fake, ['api.airtable.com']);
+  await add(at, '@lf/airtable');
+  fake.push(REPOSITORY, '0.14.5', component('0.14.5'));
+  const moved = await update(at);
+  assert.equal(moved.code, 0, moved.out);
+  assert.ok(moved.out.includes('@lf/airtable 0.14.5 no longer reaches the address in its credential field "url"; 0.14.4 did.'), moved.out);
+  assert.equal(lockedVersion(at.dir), '0.14.5');
+  assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.addressField, undefined);
+});
+
 test('an update whose reason for reaching any host changed goes ahead and prints both sentences escaped', async () => {
   const fake = await registry();
   const held = 'Airtable answers an attachment with a link on a host its documentation does not name.';

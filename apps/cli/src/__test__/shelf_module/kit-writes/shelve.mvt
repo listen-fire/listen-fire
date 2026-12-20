@@ -1,0 +1,7 @@
+far = connect `@lf/shelf` using kit_test
+
+function shelve(run: <manual-[:Invocations]->>) {
+  write far-[:Shelves]-> { Name: "Letters" }
+}
+
+listen to manual-[:Invocations]-> fire shelve

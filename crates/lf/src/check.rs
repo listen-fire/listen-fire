@@ -154,31 +154,57 @@ pub enum Opened {
     MissingCredentials(Vec<MissingCredential>),
 }
 
-pub async fn open_checking(project: &Project, tenant: &str) -> Result<Opened, String> {
-    open_checking_in(project, CheckingIn { scope: Scope::Used, tenant }).await
+pub async fn open_checking(project: &Project, store: &StoreOf) -> Result<Opened, String> {
+    open_checking_in(project, CheckingIn { scope: Scope::Used, store }).await
 }
 
-/// How far a check reads, and the tenant its modules are told (`crate::backend::tenant_told`).
+/// The project's store as the command that reads names it (`--store`, `--team`), or why it has none.
+pub type StoreOf = Result<crate::backend::StoreSpec, String>;
+
+/// How far a check reads, and the store whose tenant its modules are told (`crate::backend::tenant_told`)
+/// and whose module state they may read.
 pub struct CheckingIn<'a> {
     pub scope: Scope,
-    pub tenant: &'a str,
+    pub store: &'a StoreOf,
 }
 
 pub async fn open_checking_in(project: &Project, reading: CheckingIn<'_>) -> Result<Opened, String> {
-    let CheckingIn { scope, tenant } = reading;
-    open_reading(project, Opening { scope, reading: Reading::Scanned(scan_movements(project)?), state: None, tenant }).await
+    let CheckingIn { scope, store } = reading;
+    let tenant = crate::backend::tenant_told(store);
+    open_reading(project, Opening { scope, reading: Reading::Scanned(scan_movements(project)?), state: state_to_read(store), tenant: &tenant }).await
+}
+
+/// The module state the modules a command describes may read, never write: `check`'s, and every command that
+/// describes modules for a catalog, so a module whose description reads its state is described alike by each.
+/// A store that cannot be read lends the modules no state.
+#[cfg(feature = "wasm")]
+pub fn state_to_read(store: &StoreOf) -> Option<std::sync::Arc<crate::credential_calls::StateStore>> {
+    match store.as_ref().map(crate::credential_calls::StateStore::open_reading) {
+        Ok(Ok(state)) => Some(std::sync::Arc::new(state)),
+        Ok(Err(why)) => {
+            eprintln!("listen-fire: module state is not read: {why}");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(not(feature = "wasm"))]
+pub fn state_to_read(_store: &StoreOf) -> Option<std::sync::Arc<crate::credential_calls::StateStore>> {
+    None
 }
 
 /// What one program alone needs, whatever the project's files name: the
 /// connection it makes, described and narrowed by the hops it walks, by the
 /// step every check uses. A module not installed is refused by naming the
 /// ones that are, so then each of those is read too.
-pub async fn open_checking_of(project: &Project, program: &MovementFile, tenant: &str) -> Result<Opened, String> {
+pub async fn open_checking_of(project: &Project, program: &MovementFile, store: &StoreOf) -> Result<Opened, String> {
     let parsed = Parsed::of(program);
     let externals = scan_externals(project)?;
     let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module_name() == Some(module)));
     let all_installed = parsed.program.as_ref().is_ok_and(|program| crate::secrets::Named::of(program).adapters().all(|module| installed(&module)));
-    open_reading(project, Opening { scope: if all_installed { Scope::Used } else { Scope::Held }, reading: Reading::One(program), state: None, tenant }).await
+    let tenant = crate::backend::tenant_told(store);
+    open_reading(project, Opening { scope: if all_installed { Scope::Used } else { Scope::Held }, reading: Reading::One(program), state: state_to_read(store), tenant: &tenant }).await
 }
 
 /// The files a check reads: the project's, already scanned once, or one program alone.
@@ -681,7 +707,7 @@ fn installed_line(f: &Finding) -> String {
 /// Then the waiting runs whose `fire` would fail against these files, as
 /// warnings (never an error: the exit code is the files'). `store` is the
 /// project's store as the other commands name it; it is read, never created.
-pub async fn run(project: &Project, json: bool, store: Result<crate::backend::StoreSpec, String>, out: &mut impl Write) -> Result<i32, String> {
+pub async fn run(project: &Project, json: bool, store: StoreOf, out: &mut impl Write) -> Result<i32, String> {
     // Read before anything scans the project's modules, which stops on a lock it cannot read.
     let installed = check_installed(&project.root);
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
@@ -711,19 +737,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
-    // A store that cannot be read lends the modules no state.
-    #[cfg(feature = "wasm")]
-    let state = match store.as_ref().map(crate::credential_calls::StateStore::open_reading) {
-        Ok(Ok(state)) => Some(std::sync::Arc::new(state)),
-        Ok(Err(why)) => {
-            eprintln!("listen-fire: module state is not read: {why}");
-            None
-        }
-        Err(_) => None,
-    };
-    #[cfg(not(feature = "wasm"))]
-    let state = None;
-    let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state, tenant: &crate::backend::tenant_told(&store) }).await? {
+    let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state: state_to_read(&store), tenant: &crate::backend::tenant_told(&store) }).await? {
         Opened::MissingCredentials(missing) => {
             if json {
                 return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);

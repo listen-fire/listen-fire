@@ -84,16 +84,6 @@ fn settings_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Settings, String
         most_bytes: number(MOST_BYTES_ENV, "the most bytes a token made from a key may hold", MOST_BYTES)?,
         kept_field_bytes: number(KEPT_FIELD_BYTES_ENV, "the most bytes each kept answer field may hold", KEPT_FIELD_BYTES)?,
     };
-    // The lock's lease lapses after it, and a second process would then make a token at the same time.
-    let lease_ms = crate::secrets_family::LEASE_TTL_MS;
-    let under_the_lease = lease_ms - 5_000;
-    if settings.call_timeout_ms >= under_the_lease {
-        return Err(format!(
-            "{CALL_TIMEOUT_ENV}=\"{}\" is {under_the_lease} or more. A token call must end well inside the credential lock's {} second lease, or a second listen-fire makes a token at the same time: set it under {under_the_lease}, or leave it unset for the default.",
-            settings.call_timeout_ms,
-            lease_ms / 1000
-        ));
-    }
     // A token is refreshed from the refresh window before its end; inside the gap no attempt is made, so a gap
     // that outlasts the shortest token's fresh part leaves an ended token to be sent.
     let window_seconds = crate::secrets_family::REFRESH_WINDOW_MS / 1000;
@@ -147,14 +137,12 @@ mod tests {
         }
     }
 
+    /// The credential lock's wait and a module's lease follow the time limit (crate::secrets_family::LockTiming), so a
+    /// long one is taken as set.
     #[test]
-    fn a_timeout_at_or_over_the_lease_stops_the_host() {
-        assert_eq!(reading(CALL_TIMEOUT_ENV, Some("24999")).map(|s| s.call_timeout_ms), Ok(24_999));
-        for over in ["25000", "30000", "600000"] {
-            assert_eq!(
-                reading(CALL_TIMEOUT_ENV, Some(over)).unwrap_err(),
-                format!("LF_TOKEN_CALL_TIMEOUT_MS=\"{over}\" is 25000 or more. A token call must end well inside the credential lock's 30 second lease, or a second listen-fire makes a token at the same time: set it under 25000, or leave it unset for the default.")
-            );
+    fn a_long_token_call_timeout_is_taken_as_set() {
+        for long in ["25000", "30000", "600000"] {
+            assert_eq!(reading(CALL_TIMEOUT_ENV, Some(long)).map(|s| s.call_timeout_ms.to_string()), Ok(long.to_string()));
         }
     }
 

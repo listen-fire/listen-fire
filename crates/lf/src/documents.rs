@@ -133,6 +133,17 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// The same refusal, its text followed by `more`.
+    fn followed_by(self, more: &str) -> StoreError {
+        match self {
+            StoreError::Refused(message) => StoreError::Refused(format!("{message}; {more}")),
+            StoreError::FilesModule(message) => StoreError::FilesModule(format!("{message}; {more}")),
+            StoreError::TooLarge(message) => StoreError::TooLarge(format!("{message}; {more}")),
+            StoreError::Missing(message) => StoreError::Missing(format!("{message}; {more}")),
+            StoreError::Failed(message) => StoreError::Failed(format!("{message}; {more}")),
+        }
+    }
+
     pub fn message(&self) -> &str {
         match self {
             StoreError::Refused(message) | StoreError::FilesModule(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
@@ -592,15 +603,15 @@ impl Documents {
     }
 
     /// A put to the files module that ends with `answer` instead of the module's own, for the failures only the host
-    /// can make (a call never sent to it).
+    /// can make (a call never sent to it); `answer` runs once the put's pending row is written.
     #[cfg(test)]
-    pub(crate) fn put_ended_with(&self, put: PutBytes<'_>, answer: Result<Js, crate::slot_client::SlotError>) -> Result<Obj, StoreError> {
+    pub(crate) fn put_ended_with(&self, put: PutBytes<'_>, answer: impl FnOnce() -> Result<Js, crate::slot_client::SlotError>) -> Result<Obj, StoreError> {
         let PutBytes { tenant, name, content_type, run, bytes } = put;
         let making = Making { tenant, name, content_type, run, declared: Some(bytes.len() as u64), place: Place::Stored };
         let key = stored_key(tenant, &uuid::Uuid::new_v4().to_string(), &path_segment(name)).map_err(StoreError::Refused)?;
         let put = ModulePut { making: &making, key: &key, size: bytes.len() as u64, bytes };
         let (_, pending, _) = self.begin_module_put(&put)?;
-        self.end_module_put(&put, &pending, answer).map(|(descriptor, _)| descriptor)
+        self.end_module_put(&put, &pending, answer()).map(|(descriptor, _)| descriptor)
     }
 
     /// A file a module holds cannot be taken back, so the table accepts the size first, under a pending
@@ -690,14 +701,8 @@ impl Documents {
         // one an installed module answered `may_have_stored` for, may have left the file in the module, so
         // its row stays pending, counted, for the collector to remove.
         match completed {
-            Err(StoreError::FilesModule(text)) if never_sent => {
-                let _ = self.forget(making.tenant, pending);
-                Err(StoreError::FilesModule(format!("{text}; {NOTHING_STORED}")))
-            }
-            Err(_) if answered_a_failure => {
-                let _ = self.forget(making.tenant, pending);
-                completed
-            }
+            Err(StoreError::FilesModule(text)) if never_sent => Err(told_unforgotten(StoreError::FilesModule(format!("{text}; {NOTHING_STORED}")), self.forget(making.tenant, pending))),
+            Err(error) if answered_a_failure => Err(told_unforgotten(error, self.forget(making.tenant, pending))),
             Err(StoreError::FilesModule(text)) if module.installed().is_some() => Err(StoreError::FilesModule(format!("{text}; {MAY_HAVE_STORED}"))),
             // The module stored the file and its row could not be given the id: the row stays pending.
             Err(StoreError::Failed(text)) if module.installed().is_some() => Err(StoreError::Failed(format!("{text}; {MAY_HAVE_STORED}"))),
@@ -835,7 +840,7 @@ impl Documents {
 
     /// `files.delete` of the host's key; a file already gone is taken as done.
     fn delete_in_installed(&self, client: &crate::slot_client::SlotClient, key: &str) -> Result<(), StoreError> {
-        crate::files_role::deleted(client.call("files.delete", crate::files_role::key_params(key))).map_err(|e| StoreError::Failed(client.text("files.delete", e)))
+        delete_answered(client, client.call("files.delete", crate::files_role::key_params(key)))
     }
 
     /// Removes the file at `key` in this store's folder and its type file, never following a link: every folder
@@ -1032,12 +1037,8 @@ impl Documents {
     /// answer checked after (crate::files_role::checked_open).
     fn open_installed(&self, client: &crate::slot_client::SlotClient, tenant: &str, object_uri: &str) -> Result<Vec<u8>, StoreError> {
         let (key, recorded) = self.tenants_key(tenant, object_uri)?;
-        let answer = match client.call("files.open", crate::files_role::key_params(key)) {
-            Ok(answer) => answer,
-            Err(e) if e.code == "not_found" && e.decided() == crate::slot_client::Decided::ByTheModule => {
-                return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", client.label)));
-            }
-            Err(e) => return Err(StoreError::Failed(client.text("files.open", e))),
+        let Some(answer) = open_answered(client, client.call("files.open", crate::files_role::key_params(key)))? else {
+            return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", client.label)));
         };
         let opening = crate::files_role::Opening { client, key, max: crate::role_contract::file_max_bytes(), recorded };
         crate::files_role::checked_open(&opening, &answer).map_err(|refused| match refused {
@@ -1260,6 +1261,31 @@ fn plain_part(s: &str) -> bool {
 fn key_of(object_uri: &str) -> Option<&str> {
     let key = object_uri.strip_prefix(HANDLE_PREFIX)?;
     key.split('/').all(|s| !s.is_empty() && s != "." && s != "..").then_some(key)
+}
+
+/// `error`, and when the pending row of a put that stored nothing could not be removed, that too: the caller is told
+/// both, and the row stays, counted, for the collector.
+fn told_unforgotten(error: StoreError, forgot: Result<(), StoreError>) -> StoreError {
+    match forgot {
+        Ok(()) => error,
+        Err(why) => error.followed_by(&format!("its row could not be removed: {}", why.message())),
+    }
+}
+
+/// `files.open`'s answer: the module's own `not_found` is no document (None); any other failure, a call never sent
+/// to the module included, fails the read and says what the module or the host said.
+pub(crate) fn open_answered(client: &crate::slot_client::SlotClient, answer: Result<Js, crate::slot_client::SlotError>) -> Result<Option<Js>, StoreError> {
+    match answer {
+        Ok(answer) => Ok(Some(answer)),
+        Err(e) if e.code == "not_found" && e.decided() == crate::slot_client::Decided::ByTheModule => Ok(None),
+        Err(e) => Err(StoreError::Failed(client.text("files.open", e))),
+    }
+}
+
+/// `files.delete`'s answer: a file already gone is taken as done; any other failure, a call never sent to the module
+/// included, fails the delete, so its row stays for the next collect.
+pub(crate) fn delete_answered(client: &crate::slot_client::SlotClient, answer: Result<Js, crate::slot_client::SlotError>) -> Result<(), StoreError> {
+    crate::files_role::deleted(answer).map_err(|e| StoreError::Failed(client.text("files.delete", e)))
 }
 
 #[cfg(test)]

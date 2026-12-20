@@ -53,6 +53,8 @@ pub fn find_external(project: &Project, reference: &str) -> Result<Option<Extern
 pub struct ManifestFacts {
     pub declarations: Vec<Declaration>,
     pub answer: Js,
+    /// The credential field whose address the module's package lends it (`lf.addressField`).
+    pub address_field: Option<String>,
 }
 
 /// Start one external long enough to read its manifest answer.
@@ -60,7 +62,7 @@ pub async fn read_manifest(project: &Project, external: &External, install: Opti
     let credentials: Credentials = install.into_iter().cloned().collect();
     let running = start_externals(project, std::slice::from_ref(external), &credentials, &crate::backend::tenant_of_project(project)).await?;
     let started = running.into_iter().next().ok_or_else(|| format!("external \"{}\" did not answer its manifest", external.manifest.name))?;
-    Ok(ManifestFacts { declarations: started.credential_declarations.clone(), answer: started.manifest_answer.clone() })
+    Ok(ManifestFacts { declarations: started.credential_declarations.clone(), answer: started.manifest_answer.clone(), address_field: started.reach.address_field().map(str::to_string) })
 }
 
 /// One module `listen-fire connect` lists: the line it prints, and the same facts as JSON.
@@ -392,7 +394,7 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
         let Some(external) = find_external(project, reference)? else {
             return Err(format!("module \"{reference}\" is not installed here; set it up first: listen-fire connect {reference}").into());
         };
-        return print_pin(project, &external, &secrets, interview.prompter).await;
+        return print_pin(project, &external, &secrets, interview.prompter, options.oauth_token_url).await;
     }
     let (external, created) = match find_external(project, reference)? {
         Some(found) => (found, false),
@@ -423,10 +425,11 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
 
 /// `connect <module> --print-pin`: each `jwtBearer` credential the module declares, as the host holds it (after
 /// the install's token address override), and the three values that pin it, one set for each entry bound to it.
-async fn print_pin(project: &Project, external: &External, secrets: &Secrets, prompter: &mut Prompter) -> Result<(), EntryError> {
+async fn print_pin(project: &Project, external: &External, secrets: &Secrets, prompter: &mut Prompter, token_url: Option<&str>) -> Result<(), EntryError> {
     let credentials = secrets.credentials();
     let name = &external.manifest.name;
-    let facts = read_manifest(project, external, install_of(credentials, name)).await?;
+    let install = with_token_address_on(install_of(credentials, name), name, token_url)?;
+    let facts = read_manifest(project, external, install.as_ref()).await?;
     let pinned: Vec<&Declaration> = facts.declarations.iter().filter(|d| d.jwt_bearer().is_some()).collect();
     if pinned.is_empty() {
         return Err(format!("{name} declares no jwtBearer credential, so there is no token declaration to pin").into());
@@ -669,12 +672,14 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
                 fields.retain(|(k, _)| k != field);
                 cleared.insert(field.to_string());
             }
-            Some(url) if url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") => put(&mut fields, field, url.to_string()),
-            Some(url) => return Err(format!("{flag} must be an http(s) URL, not \"{url}\"").into()),
+            Some(url) => {
+                http_url_given(flag, url)?;
+                put(&mut fields, field, url.to_string());
+            }
         }
     }
-    if let Some(url) = current(&fields, BASE_URL_OVERRIDE_FIELD) {
-        interview.prompter.print(&format!("{name} reaches its provider at {url} (listen-fire connect {name} --base-url '' goes back to the provider's own)"));
+    if let Some(origin) = current(&fields, BASE_URL_OVERRIDE_FIELD).as_deref().and_then(crate::externals::lent_origin) {
+        interview.prompter.print(&base_url_line(name, &origin));
     }
     let install_name = match existing {
         Some(existing) => existing.name.clone(),
@@ -842,6 +847,51 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     Ok(facts)
 }
 
+/// What `connect` says a `--base-url` lends: its origin only, to every call of the install.
+fn base_url_line(name: &str, origin: &str) -> String {
+    let origin = crate::installed::escaped(origin);
+    format!("{name} may reach {origin}, the address given at --base-url (listen-fire connect {name} --base-url '' goes back to the provider's own)")
+}
+
+/// An address lends what the request check reads of it (crate::externals::typed_address_origin), so one it cannot
+/// read is refused, saying why and not what was given.
+fn http_url_given(flag: &str, url: &str) -> Result<(), String> {
+    crate::externals::typed_address_origin(url).map(drop).map_err(|why| format!("{flag} {why}"))
+}
+
+/// A role module's install settings with the operator's token address: the one the entry holds, unless
+/// `--oauth-token-url` gives another (an empty one goes back to the declaration's own). The module is read under
+/// these, so the pin is of the declaration with the address, and the entry is written with it.
+fn with_token_address(mut settings: BTreeMap<String, String>, flag: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    match flag {
+        None => {}
+        Some("") => {
+            settings.remove(TOKEN_URL_OVERRIDE_FIELD);
+        }
+        Some(url) => {
+            http_url_given("--oauth-token-url", url)?;
+            settings.insert(TOKEN_URL_OVERRIDE_FIELD.to_string(), url.to_string());
+        }
+    }
+    Ok(settings)
+}
+
+/// The install a manifest is read with: the one the secrets hold, with `--oauth-token-url` laid over its token
+/// address when given (an install is made for it when the module has none), and nothing written.
+fn with_token_address_on(install: Option<&Credential>, module: &str, flag: Option<&str>) -> Result<Option<Credential>, String> {
+    let Some(flag) = flag else { return Ok(install.cloned()) };
+    let mut install = install.cloned().unwrap_or_else(|| Credential { name: module.to_string(), external: module.to_string(), binding: Binding::Install, fields: BTreeMap::new(), origin: Origin::default() });
+    install.fields = with_token_address(install.fields, Some(flag))?;
+    Ok(Some(install))
+}
+
+/// The pin was made over the declaration with the install's token address, so the entry rewritten keeps it.
+fn keep_token_address(fields: &mut Vec<(String, String)>, settings: &BTreeMap<String, String>) {
+    if let Some(url) = settings.get(TOKEN_URL_OVERRIDE_FIELD) {
+        fields.push((TOKEN_URL_OVERRIDE_FIELD.to_string(), url.clone()));
+    }
+}
+
 /// The `jwtBearer` credential a module that fills a role declares, which its install entry fills.
 struct RoleToken {
     declaration: Declaration,
@@ -887,7 +937,7 @@ struct RoleCredentialAsking<'a> {
 /// key before any other; then approved by the one function that asks every approval (crate::token_pin::decision),
 /// so `--yes` or input that is not a terminal pins only an install never pinned. An install not approved keeps the
 /// pin it held, so it makes no token from this declaration and a later `--yes` does not pin it.
-async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<Vec<(String, String)>, EntryError> {
+async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<RoleCredentialFields, EntryError> {
     use crate::token_pin::{Approval, Approver, Step};
     let RoleCredentialAsking { written, entry, token, pin, existing } = asking;
     crate::token_pin::digests_given(written, options.approve_declarations, std::slice::from_ref(pin))?;
@@ -898,30 +948,51 @@ async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mu
     if step == Step::Refuse {
         return Err(crate::token_pin::not_approved(&printing, entry).into());
     }
-    let answers = match approver.at_a_terminal {
-        true => crate::credential_cmd::ask_fields(&printing, true, &held, interview.prompter).await?,
-        false => {
-            for line in crate::token_pin::printout(&printing) {
-                interview.prompter.print(&line);
-            }
-            crate::secrets_family::Fields::new()
+    // A changed declaration is approved or not as printed: the key and the other fields are held, and asked again by
+    // nobody who is only approving.
+    let answers = if approver.at_a_terminal && step != Step::AskChanged {
+        crate::credential_cmd::ask_fields(&printing, true, &held, interview.prompter).await?
+    } else {
+        for line in crate::token_pin::printout(&printing) {
+            interview.prompter.print(&line);
         }
+        if !approver.at_a_terminal
+            && let Some(missing) = token.declaration.fields.iter().find(|f| !f.optional.unwrap_or(false) && !held.get(&f.name).is_some_and(|v| !v.is_empty()))
+        {
+            // Nothing is asked here, so a field the entry does not hold would be signed from at the first run.
+            return Err(format!(
+                "{written} declares the credential field {field}, and the install \"{entry}\" holds none: a script puts it in that entry of the secrets file (the field {field}) or in the environment as LF_SECRET__{upper}__{} (with LF_SECRET__{upper}__MODULE={written}), then runs connect {written} again (nothing was written)",
+                missing.name.to_uppercase(),
+                upper = entry.to_uppercase(),
+                field = missing.name,
+            )
+            .into());
+        }
+        crate::secrets_family::Fields::new()
     };
     let mut fields: Vec<(String, String)> =
         token.declaration.fields.iter().filter_map(|f| answers.get(&f.name).or_else(|| held.get(&f.name)).filter(|v| !v.is_empty()).map(|v| (f.name.clone(), v.clone()))).collect();
     let approved = crate::token_pin::decision(step, &printing, entry, interview.prompter).await?;
+    let mut after = Vec::new();
     if approved {
         fields.extend(pin.fields());
         if step != Step::Nothing {
-            interview.prompter.print(&format!("approved for credential \"{entry}\": its next token is made from this declaration"));
+            after.push(format!("approved for credential \"{entry}\": its next token is made from this declaration"));
         }
     } else {
         fields.extend(held.iter().filter(|(name, _)| [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD].iter().any(|pinned| crate::secrets::same_name(pinned, name))).map(|(k, v)| (k.clone(), v.clone())));
         if step != Step::Nothing {
-            interview.prompter.print(&format!("not approved: credential \"{entry}\" makes no token until it is"));
+            after.push(format!("not approved: credential \"{entry}\" makes no token until it is"));
         }
     }
-    Ok(fields)
+    Ok(RoleCredentialFields { fields, after })
+}
+
+/// What a role module's credential questions come to: the fields its entry keeps, and the lines to print once the
+/// entry is written, since a setting refused after them writes nothing.
+struct RoleCredentialFields {
+    fields: Vec<(String, String)>,
+    after: Vec<String>,
 }
 
 /// A built-in core module (crate::core): its settings asked for and written
@@ -941,6 +1012,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     let settings = crate::core::settings_of(credentials, module)?;
     let entry_name = existing.map(|e| e.name.clone()).unwrap_or_else(|| core_entry_name(module));
     if options.print_pin {
+        let settings = with_token_address(settings, options.oauth_token_url)?;
         let Some((printing, pin)) = role_token_declaration(module, &settings)? else {
             return Err(format!("{written} declares no jwtBearer credential, so there is no token declaration to pin").into());
         };
@@ -954,10 +1026,11 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
-        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None, entry: crate::core::InstallEntry::Held(existing.clone()) })? {
+        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None, entry: crate::core::InstallEntry::BeingWritten })? {
             interview.prompter.print(&line);
         }
         print_left_out(module, &settings, interview);
+        let settings = with_token_address(settings, options.oauth_token_url)?;
         if let Some((printing, pin)) = role_token_declaration(module, &settings)?
             && crate::token_pin::standing(&crate::token_pin::Approval { module: &written, credential: &existing.name, pin: &pin }, &existing.fields) != crate::token_pin::Standing::Approved
         {
@@ -979,6 +1052,10 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // An installed module declares its settings in its manifest answer, asked with what its entry holds now and
     // lent no connection; they are kept with the module. Nothing is fetched: one the lock does not hold was
     // refused before this. Its operator may also name the roots its TLS connections are checked against.
+    let settings = match &module.fills {
+        crate::core::Fills::Installed(_) => with_token_address(settings, options.oauth_token_url)?,
+        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => settings,
+    };
     let (module, reading, token) = match &module.fills {
         crate::core::Fills::Installed(role) => {
             let reading = crate::core::reach_installed(role, crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::BeingWritten, lends: crate::core::Lends::Nothing })?;
@@ -988,10 +1065,13 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         }
         crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None, None),
     };
+    if options.oauth_token_url.is_some() && token.is_none() {
+        return Err(format!("--oauth-token-url: {written} declares no jwtBearer credential, so it has no token address to replace").into());
+    }
     // The credential's questions come before the module's settings, as `connect` asks an adapter's.
-    let credential_fields = match &token {
+    let RoleCredentialFields { fields: credential_fields, after: credential_notes } = match &token {
         Some((token, pin)) => role_credential_fields(RoleCredentialAsking { written: &written, entry: &install_name, token, pin, existing }, interview, options).await?,
-        None => Vec::new(),
+        None => RoleCredentialFields { fields: Vec::new(), after: Vec::new() },
     };
     // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
     let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
@@ -1020,10 +1100,13 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         return Err(interview.prompter.refused(refused).into());
     }
     fields.extend(credential_fields);
+    if token.is_some() {
+        keep_token_address(&mut fields, &settings);
+    }
     if let Some((_, url)) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD)
-        && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
+        && let Err(why) = crate::externals::typed_address_origin(url)
     {
-        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} must be an http(s) URL, not \"{}\"", crate::installed::shown(url)).into());
+        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} {why}").into());
     }
     let settings = fields.iter().cloned().collect();
     print_left_out(&module, &settings, interview);
@@ -1040,6 +1123,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     }
     let content = entry_content(&written, &Binding::Install, &fields);
     secrets.store().replace(&install_name, &|_| Ok(content.clone())).await?;
+    for line in credential_notes {
+        interview.prompter.print(&line);
+    }
     interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
     let filling = match module.slot {
         crate::core::Slot::Store => Some(&project.core.store),
@@ -1063,7 +1149,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
 fn base_url_override_setting() -> crate::core::Setting {
     crate::core::Setting {
         name: std::borrow::Cow::Borrowed(BASE_URL_OVERRIDE_FIELD),
-        label: std::borrow::Cow::Borrowed("the base URL this module reaches its provider at, in place of the provider's own (a proxy, a test fake; empty: the provider's own). The module may reach its host besides the hosts it declares"),
+        label: std::borrow::Cow::Borrowed("the base URL this module reaches its provider at, in place of the provider's own (a proxy, a test fake; empty: the provider's own). The module may reach this address's scheme, host and port besides the hosts it declares"),
         secret: false,
         optional: true,
         address: None,
@@ -1164,6 +1250,34 @@ fn resolves_from(root: &Path, reference: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_base_url_line_says_the_origin_lent() {
+        assert_eq!(base_url_line("airtable", "http://127.0.0.1:9"), "airtable may reach http://127.0.0.1:9, the address given at --base-url (listen-fire connect airtable --base-url '' goes back to the provider's own)");
+        assert_eq!(base_url_line("airtable", "http://a\u{7}b"), "airtable may reach http://a\\u{7}b, the address given at --base-url (listen-fire connect airtable --base-url '' goes back to the provider's own)");
+    }
+
+    /// M8: a role's base URL question says what is lent: the address's origin, not its whole host.
+    #[test]
+    fn a_roles_base_url_question_says_only_its_origin_is_lent() {
+        let label = base_url_override_setting().label;
+        assert!(label.ends_with("The module may reach this address's scheme, host and port besides the hosts it declares"), "{label}");
+    }
+
+    /// I5: `connect --base-url` and `credential add` refuse an address by the one reading, for the same reasons.
+    #[test]
+    fn a_base_url_is_refused_as_a_typed_address_is() {
+        for (url, why) in [
+            ("http://10.0.0.5:99999", crate::externals::ADDRESS_PORT_NOT_READ),
+            ("http://10.0.0.5:0", crate::externals::ADDRESS_PORT_NOT_READ),
+            ("http://me:pw@10.0.0.5", crate::externals::ADDRESS_HOLDS_USER_INFO),
+            ("ftp://10.0.0.5", crate::externals::ADDRESS_NOT_READ),
+        ] {
+            assert_eq!(http_url_given("--base-url", url), Err(format!("--base-url {why}")), "{url}");
+            assert_eq!(crate::externals::typed_address_origin(url), Err(why), "{url}");
+        }
+        assert_eq!(http_url_given("--base-url", "http://10.0.0.5:65535/v1"), Ok(()));
+    }
+
     /// The design's Google service account, its key `private_key`.
     const ROLE_GOOGLE: &str = r#"[{ "name": "gsa", "kind": "jwtBearer",
       "fields": [{ "name": "private_key" }, { "name": "client_email", "secret": false }],
@@ -1183,7 +1297,7 @@ mod tests {
         let mut interview = Interview::new(&mut prompter, yes);
         let options = ConnectOptions { yes, approve_declarations: digests, ..ConnectOptions::default() };
         let asking = RoleCredentialAsking { written: "limiter=@acme/probe", entry: "limiter_probe", token: &token, pin: &pin, existing };
-        let fields = role_credential_fields(asking, &mut interview, &options).await.map_err(|error| error.refusal());
+        let fields = role_credential_fields(asking, &mut interview, &options).await.map(|done| done.fields).map_err(|error| error.refusal());
         (fields, pin)
     }
 
@@ -1199,10 +1313,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_role_modules_install_is_printed_and_pinned_under_the_rules_connect_has() {
-        // A first install by a script: nothing asked, the declaration printed and pinned.
-        let (fields, pin) = role_install(None, "", false, true, &[]).await;
+        // A first install by a script, its entry holding the credential's fields: nothing asked, the declaration printed and pinned.
+        let scripted = install_holding(&[("private_key".into(), "the-key".into()), ("client_email".into(), "robot@example.test".into())]);
+        let (fields, pin) = role_install(Some(&scripted), "", false, true, &[]).await;
         let fields = fields.unwrap();
-        assert_eq!(names(&fields), ["lf_token_declaration", "lf_token_kept_fields", "lf_token_key_field"]);
+        assert_eq!(names(&fields), ["client_email", "lf_token_declaration", "lf_token_kept_fields", "lf_token_key_field", "private_key"]);
         assert!(fields.contains(&("lf_token_declaration".to_string(), pin.digest.clone())));
 
         // At a terminal: the key asked first, then the email, then the approval of a first declaration.
@@ -1224,7 +1339,7 @@ mod tests {
         assert!(kept.contains(&("private_key".to_string(), "the-key".to_string())), "the key is kept, never asked again");
 
         // The digest someone read approves it under --yes, asking nothing.
-        let (approved, pin) = role_install(Some(&other), "", false, true, &[role_install(None, "", false, true, &[]).await.1.digest]).await;
+        let (approved, pin) = role_install(Some(&other), "", false, true, &[role_install(Some(&scripted), "", false, true, &[]).await.1.digest]).await;
         assert!(approved.unwrap().contains(&("lf_token_declaration".to_string(), pin.digest)));
     }
 
@@ -1235,7 +1350,7 @@ mod tests {
         let other = crate::token_pin::pin_of(&declaration, "@other/wake").unwrap();
         let origin = Origin { slot_ref: Some("gsa".into()), ..Origin::default() };
         let credentials = vec![Credential { name: "gsa".into(), external: "wake".into(), binding: Binding::Credential("gsa".into()), fields: other.fields().into_iter().collect(), origin }];
-        let facts = ManifestFacts { declarations: vec![declaration], answer: Js::Null };
+        let facts = ManifestFacts { declarations: vec![declaration], answer: Js::Null, address_field: None };
         let options = ConnectOptions::default();
         for (typed, approved) in [("\n", 0), ("", 0), ("n\n", 0), ("y\n", 1)] {
             let mut prompter = Prompter::from_lines(typed, true);
@@ -1250,11 +1365,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_scripted_first_install_of_a_role_that_holds_no_key_is_refused_by_name_with_where_to_put_it() {
+        let (refused, _) = role_install(None, "", false, true, &[]).await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "limiter=@acme/probe declares the credential field private_key, and the install \"limiter_probe\" holds none: a script puts it in that entry of the secrets file (the field private_key) or in the environment as LF_SECRET__LIMITER_PROBE__PRIVATE_KEY (with LF_SECRET__LIMITER_PROBE__MODULE=limiter=@acme/probe), then runs connect limiter=@acme/probe again (nothing was written)"
+        );
+        // The key held and the email not: the email is named.
+        let keyed = install_holding(&[("private_key".into(), "the-key".into())]);
+        let (refused, _) = role_install(Some(&keyed), "", false, true, &[]).await;
+        assert!(refused.unwrap_err().contains("the credential field client_email"));
+        // Piped input asks nothing either.
+        let (refused, _) = role_install(None, "the-key\nrobot@example.test\ny\n", false, false, &[]).await;
+        assert!(refused.unwrap_err().contains("the credential field private_key"));
+    }
+
+    #[tokio::test]
+    async fn approving_a_changed_declaration_at_a_terminal_asks_only_the_approval() {
+        let other = install_holding(&[("private_key".into(), "the-key".into()), ("client_email".into(), "robot@example.test".into()), ("lf_token_declaration".into(), "0".repeat(64))]);
+        let (approved, pin) = role_install(Some(&other), "y\n", true, false, &[]).await;
+        let approved = approved.unwrap();
+        assert!(approved.contains(&("lf_token_declaration".to_string(), pin.digest)), "{approved:?}");
+        assert!(approved.contains(&("private_key".to_string(), "the-key".to_string())), "the key held is not asked again, nor replaced by the answer: {approved:?}");
+    }
+
+    #[tokio::test]
     async fn a_role_modules_install_refuses_a_private_key_typed_into_another_field() {
         let typed = "the-key\n-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
         let (refused, _) = role_install(None, typed, true, false, &[]).await;
         let refused = refused.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field client_email holds a private key; limiter=@acme/probe is sent every field but private_key");
+    }
+
+    #[test]
+    fn a_role_modules_token_address_is_kept_across_connects_and_given_by_the_flag() {
+        let entry = |fields: &[(&str, &str)]| -> BTreeMap<String, String> { fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let rewritten = |settings: BTreeMap<String, String>| {
+            let mut fields = vec![("private_key".to_string(), "k".to_string())];
+            keep_token_address(&mut fields, &settings);
+            fields
+        };
+        let held = entry(&[("oauth_token_url", "http://127.0.0.1:9/token"), ("private_key", "k")]);
+        // A later connect without the flag keeps what the entry holds.
+        let kept = rewritten(with_token_address(held.clone(), None).unwrap());
+        assert!(kept.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())), "{kept:?}");
+        // The flag replaces it, as an adapter's connect does; an empty one goes back to the declaration's own.
+        let given = rewritten(with_token_address(held.clone(), Some("http://127.0.0.1:10/token")).unwrap());
+        assert!(given.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:10/token".to_string())), "{given:?}");
+        let cleared = rewritten(with_token_address(held.clone(), Some("")).unwrap());
+        assert!(!cleared.iter().any(|(name, _)| name == "oauth_token_url"), "{cleared:?}");
+        // A first connect with the flag writes it; one that is no address is refused by the flag's name.
+        let first = rewritten(with_token_address(BTreeMap::new(), Some("http://127.0.0.1:9/token")).unwrap());
+        assert!(first.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())), "{first:?}");
+        assert_eq!(with_token_address(held, Some("ftp://x")).unwrap_err(), "--oauth-token-url must be an http or https URL with a host");
+    }
+
+    #[test]
+    fn the_install_a_manifest_is_read_with_takes_the_flags_token_address_and_nothing_is_written() {
+        let held = Credential { name: "acme".into(), external: "acme_crm".into(), binding: Binding::Install, fields: [("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())].into(), origin: Origin::default() };
+        let address = |install: Option<Credential>| install.and_then(|i| i.fields.get("oauth_token_url").cloned());
+        assert_eq!(address(with_token_address_on(Some(&held), "acme_crm", None).unwrap()), Some("http://127.0.0.1:9/token".to_string()));
+        assert_eq!(address(with_token_address_on(Some(&held), "acme_crm", Some("http://127.0.0.1:10/token")).unwrap()), Some("http://127.0.0.1:10/token".to_string()));
+        assert_eq!(address(with_token_address_on(Some(&held), "acme_crm", Some("")).unwrap()), None);
+        assert_eq!(address(with_token_address_on(None, "acme_crm", Some("http://127.0.0.1:10/token")).unwrap()), Some("http://127.0.0.1:10/token".to_string()));
+        assert!(with_token_address_on(None, "acme_crm", None).unwrap().is_none());
     }
 
     #[test]

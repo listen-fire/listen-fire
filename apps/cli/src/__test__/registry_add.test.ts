@@ -118,7 +118,7 @@ test('add fetches the newest version and pins it', async () => {
     `@lf/airtable is in the modules list, published at ${fake.address}/listen-fire/modules/airtable.`,
     'It runs inside listen-fire as a WebAssembly module.',
     'It may send requests to: api.airtable.com',
-    'It may also send requests to any address you give it when you connect it.',
+    'It may also send requests to an address you give at listen-fire connect --base-url.',
   ];
   assert.ok(run.out.includes(lines.join('\n')), run.out);
   assert.match(run.out, /^added @lf\/airtable 0\.14\.1 in lf-modules\/@lf\/airtable \(lf\.lock pins it\)$/m);

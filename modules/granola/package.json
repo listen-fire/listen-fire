@@ -20,6 +20,7 @@
   "lf": {
     "name": "@lf/granola",
     "component": "dist/granola.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "public-api.granola.ai"
     ],

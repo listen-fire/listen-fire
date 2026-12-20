@@ -60,6 +60,29 @@ export interface SecretsBackend {
  *  rotated `refresh_token`, …) from the credential as stored. */
 export type Refresher = (current: SecretRecord) => Promise<SecretFields>;
 
+/** A refresh that failed, with the fields to write on the credential all the same (the time of an attempt
+ *  and its failure, which every process reads). */
+export class RefreshFailure extends Error {
+  constructor(
+    message: string,
+    readonly written: SecretFields,
+  ) {
+    super(message);
+    this.name = 'RefreshFailure';
+  }
+}
+
+/** The fields a refresh writes that say when it last tried: kept in memory too, for a store that cannot keep them. */
+const ATTEMPT_MARKER: readonly string[] = ['lf_token_attempted_at', 'lf_token_last_failure'];
+
+/** The values a failure is redacted of: every field's but those the host writes itself (a pin, a field's name,
+ *  an attempt) and the token address override, which hold no secret and would hide the names a failure says. */
+function secretValues(fields: SecretFields): string[] {
+  return Object.entries(fields)
+    .filter(([field]) => !field.toLowerCase().startsWith('lf_token_') && field.toLowerCase() !== 'oauth_token_url')
+    .map(([, value]) => value);
+}
+
 export class SecretMissing extends Error {
   constructor(readonly ref: string) {
     super(`credential "${ref}" is not stored`);
@@ -110,6 +133,20 @@ export function createSecretsFamily(input: {
   const cache = new Map<string, SecretRecord>();
   const refreshing = new Map<string, Promise<SecretRecord>>();
   const warned = new Set<string>();
+  const attempts = new Map<string, SecretFields>();
+
+  const rememberAttempt = (ref: string, written: SecretFields) => {
+    const marker = Object.fromEntries(Object.entries(written).filter(([field]) => ATTEMPT_MARKER.includes(field)));
+    if (Object.keys(marker).length > 0) attempts.set(ref, marker);
+  };
+
+  /** `current` with this process's own last attempt in place of the stored one, when that is the later. */
+  const withLaterAttempt = (ref: string, current: SecretRecord): SecretRecord => {
+    const remembered = attempts.get(ref);
+    const at = (fields: SecretFields | undefined) => Date.parse(fields?.lf_token_attempted_at ?? '');
+    if (remembered === undefined || !(at(remembered) > (Number.isNaN(at(current.fields)) ? -Infinity : at(current.fields)))) return current;
+    return { ...current, fields: { ...current.fields, ...remembered } };
+  };
 
   const exclusive = <T>(ref: string, body: (store: SecretsBackend) => Promise<T>): Promise<T> =>
     backend.exclusive !== undefined ? backend.exclusive(ref, body) : body(backend);
@@ -171,11 +208,29 @@ export function createSecretsFamily(input: {
         if (current.version !== seenVersion) return current;
         let changed: SecretFields;
         try {
-          changed = await refresher(current);
+          changed = await refresher(withLaterAttempt(ref, current));
         } catch (error) {
-          throw new SecretRefreshFailed(ref, redactSecrets(error instanceof Error ? error.message : String(error), Object.values(current.fields)));
+          const values = secretValues(current.fields);
+          if (error instanceof RefreshFailure && Object.keys(error.written).length > 0) {
+            const marked = Object.fromEntries(Object.entries(error.written).map(([field, value]) => [field, redactSecrets(value, values)]));
+            rememberAttempt(ref, marked);
+            // The failure is what the caller is told; a store that refuses the marker only loses it from other processes.
+            await store.writeBack(ref, marked, current.version).then(
+              (outcome) => settle(ref, outcome, values),
+              (why: unknown) => input.warn?.(redactSecrets(why instanceof Error ? why.message : String(why), values)),
+            ).catch(() => undefined);
+          }
+          throw new SecretRefreshFailed(ref, redactSecrets(error instanceof Error ? error.message : String(error), values));
         }
-        return settle(ref, await store.writeBack(ref, changed, current.version), [...Object.values(current.fields), ...Object.values(changed)]);
+        rememberAttempt(ref, changed);
+        // Nothing to change (an attempt inside the gap with no failure): the credential as it stands is the answer.
+        if (Object.keys(changed).length === 0) return current;
+        const values = [...Object.values(current.fields), ...Object.values(changed)];
+        // A store's own error may quote what it was asked to write, the new token among it.
+        const written = await store.writeBack(ref, changed, current.version).catch((why: unknown) => {
+          throw new Error(redactSecrets(why instanceof Error ? why.message : String(why), values));
+        });
+        return settle(ref, written, values);
       }).finally(() => refreshing.delete(ref));
       refreshing.set(ref, run);
       return run;
@@ -209,13 +264,16 @@ export async function withSecret<T>(
     refresher?: Refresher;
     isUnauthorized?: (error: unknown) => boolean;
     windowMs?: number;
+    /** Whether the credential must be refreshed before the call whatever its expiry says: a `jwtBearer` one
+     *  holds no token until the host makes one. Default: never. */
+    needsRefresh?: (fields: SecretFields) => boolean;
   },
   call: (record: SecretRecord) => Promise<T>,
 ): Promise<T> {
   const { refresher } = options;
   let record = await family.resolve(ref);
   if (refresher === undefined) return call(record);
-  if (expiresWithin(record.fields, options.windowMs ?? DEFAULT_REFRESH_WINDOW_MS)) {
+  if (options.needsRefresh?.(record.fields) === true || expiresWithin(record.fields, options.windowMs ?? DEFAULT_REFRESH_WINDOW_MS)) {
     record = await family.refresh(ref, { seenVersion: record.version, refresher });
   }
   try {

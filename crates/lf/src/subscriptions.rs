@@ -1214,7 +1214,7 @@ fn other_holders(credential: &Credential, key: &str, instance: &str, now_ms: i64
 /// credential's own lease, which a token's refresh takes during the very calls
 /// made under this one; the module grants a lease on any `ref`.
 struct Held {
-    store: std::rc::Rc<dyn SecretsStore>,
+    store: std::sync::Arc<dyn SecretsStore>,
     lease_ref: String,
     lease: Option<Lease>,
     credential: Credential,
@@ -1272,7 +1272,7 @@ fn with_scoped(stored: Vec<(String, String)>, field: &str, key: &str, record: Op
 }
 
 /// The secrets module holding the credential's entry, as written by listen-fire.
-fn writable(credential: &Credential) -> Result<std::rc::Rc<dyn SecretsStore>, String> {
+fn writable(credential: &Credential) -> Result<std::sync::Arc<dyn SecretsStore>, String> {
     let held = credential.origin.slot_ref.is_some() && credential.origin.env_fields.is_empty();
     match crate::secrets_slot::installed() {
         Some(store) if held => Ok(store),

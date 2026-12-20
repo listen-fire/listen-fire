@@ -99,7 +99,7 @@ fn env_var<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
 /// The project's secrets: its secrets slot's module, and the credentials it
 /// held when they were read, the environment's over them.
 pub struct Secrets {
-    store: Rc<dyn SecretsStore>,
+    store: std::sync::Arc<dyn SecretsStore>,
     credentials: Credentials,
 }
 
@@ -118,7 +118,7 @@ impl Secrets {
     /// A variable naming a credential the module holds is no part of these,
     /// and is left for the module's credentials.
     pub fn local(project: &Project, env: &[(String, String)]) -> Result<Secrets, String> {
-        let store: Rc<dyn SecretsStore> = Rc::new(crate::secrets_slot::FileSecretsModule::of_project(project, env));
+        let store: std::sync::Arc<dyn SecretsStore> = std::sync::Arc::new(crate::secrets_slot::FileSecretsModule::of_project(project, env));
         let mut credentials = held_by(store.as_ref())?;
         overlay_environment(&mut credentials, env)?;
         credentials.retain(|c| !c.external.is_empty());
@@ -138,7 +138,7 @@ impl Secrets {
     }
 
     /// The store itself, to be held beyond these credentials (`listen-fire --contract-secrets-slot`).
-    pub fn store_handle(&self) -> Rc<dyn SecretsStore> {
+    pub fn store_handle(&self) -> std::sync::Arc<dyn SecretsStore> {
         self.store.clone()
     }
 }

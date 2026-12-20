@@ -81,9 +81,12 @@ fn sops_refusal(reference: &str, path: &Path, why: &str) -> String {
     )
 }
 
-/// Through a staging file beside it, readable by its owner only.
+/// Through a staging file beside it, readable by its owner only. The staging file is named by a digest of
+/// `name`, because an entry's name may hold any character, `/` and `..` included.
 pub fn write_staged(path: &Path, name: &str, text: &str) -> Result<(), String> {
-    let staging = path.parent().unwrap_or(Path::new(".")).join(format!(".{name}.secrets.tmp"));
+    use sha2::{Digest, Sha256};
+    let short: String = Sha256::digest(name.as_bytes()).iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+    let staging = path.parent().unwrap_or(Path::new(".")).join(format!(".{short}.secrets.tmp"));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -143,7 +146,7 @@ impl SecretsBackend for EnvSecrets {
 struct CredentialSecrets {
     name: String,
     /// The module holding it; None for one made wholly from the environment.
-    store: Option<Rc<dyn SecretsStore>>,
+    store: Option<std::sync::Arc<dyn SecretsStore>>,
     env_fields: BTreeSet<String>,
     /// The credential's fields as last read or written.
     fields: RefCell<Fields>,
@@ -220,6 +223,15 @@ impl SecretsBackend for CredentialSecrets {
         }
     }
 
+    fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+        Box::pin(async move {
+            match &self.store {
+                Some(store) => store.lock_whole().await,
+                None => Ok(Lease::none()),
+            }
+        })
+    }
+
     fn assert_writable(&self, reference: &str) -> Result<(), String> {
         match &self.store {
             Some(store) => store.assert_writable(reference),
@@ -239,7 +251,13 @@ thread_local! {
 /// The secrets family a loaded credential is refreshed and written back
 /// through: the secrets slot's module (crate::secrets_slot) for one it holds.
 pub fn secrets_of(credential: &Credential) -> Rc<SecretsFamily> {
-    let store = credential.origin.slot_ref.as_ref().and_then(|_| crate::secrets_slot::installed());
+    secrets_in(credential, crate::secrets_slot::installed())
+}
+
+/// `secrets_of`, through `store` rather than this thread's: for a thread that calls on behalf of the thread that
+/// opened the secrets (a slot client's own, crate::slot_client).
+pub fn secrets_in(credential: &Credential, store: Option<std::sync::Arc<dyn SecretsStore>>) -> Rc<SecretsFamily> {
+    let store = credential.origin.slot_ref.as_ref().and(store);
     let key = (credential.name.clone(), store.as_ref().map(|s| s.label()));
     FAMILIES.with(|families| {
         families
@@ -293,14 +311,15 @@ pub enum EntryChange<'a> {
     Delete,
 }
 
-/// Change one whole entry of a secrets file, under its lock (secrets.ts
+/// Change one whole entry of a secrets file, under the entry's lock and then the whole file's (secrets.ts
 /// `changeEntry`): secrets=@builtin/file' entry methods (crate::secrets_slot).
 pub async fn change_entry(file: &SecretsFile, name: &str, change: EntryChange<'_>) -> Result<(), String> {
     let path = &file.path;
     if name == "sops" {
         return Err("\"sops\" is the SOPS metadata of a secrets file, not an entry name".into());
     }
-    let _lock = FileLock::acquire(path).await?;
+    let _entry = FileLock::entry(path, name, crate::secrets_family::LockTiming::now().wait).await?;
+    let _whole = FileLock::whole(path).await?;
     if file.encrypted {
         assert_sops_runs(name, file)?;
     }
@@ -634,6 +653,19 @@ mod tests {
         write_staged(&path, "secrets", "a:\n  b: d\n").unwrap();
         assert_eq!(mode(&path), 0o600);
         assert!(crate::secrets::read_secrets_file(&path).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An entry's name may hold any character: its staging file stays beside the secrets file whatever it is.
+    #[test]
+    fn an_entry_named_with_a_slash_is_staged_beside_the_secrets_file() {
+        let dir = std::env::temp_dir().join(format!("lf-secrets-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        for name in ["a/b", "/../c", ".."] {
+            write_staged(&path, name, "a:\n  b: c\n").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the secrets file is left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

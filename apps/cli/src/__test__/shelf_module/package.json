@@ -1,0 +1,17 @@
+{
+  "name": "@lf/shelf",
+  "version": "0.0.0",
+  "private": true,
+  "lf": {
+    "name": "@lf/shelf",
+    "component": "shelf.wasm",
+    "reaches": [],
+    "capabilities": ["state"],
+    "kit": {
+      "fake": ["node", "fake.cjs"],
+      "credential": { "answers": ["test-token"] },
+      "writes": "kit-writes",
+      "state": { "shelves": ["Poems"] }
+    }
+  }
+}

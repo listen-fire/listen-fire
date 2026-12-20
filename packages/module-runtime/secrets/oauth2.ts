@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 import type { Refresher, SecretFields } from './family';
+import { jwtBearerRefresher, type TokenSettings } from './jwt_bearer';
 
 /** The host's own registered app at the provider. */
 export interface OAuth2ClientApp {
@@ -98,7 +99,14 @@ export function clientFromFields(fields: SecretFields): OAuth2ClientApp | undefi
  *  `oauth2` one, none for a `static` one. */
 export function declaredRefresher(
   declaration: WireCredentialDeclarationShape,
-  options: { client?: OAuth2ClientApp; fetch?: typeof fetch; now?: () => number } = {},
+  options: {
+    client?: OAuth2ClientApp;
+    fetch?: typeof fetch;
+    now?: () => number;
+    /** For a `jwtBearer` declaration: the module the declaration is approved for (its pin names it), and the
+     *  host's token settings. */
+    jwtBearer?: { module: string; settings?: TokenSettings; onAttempt?: () => void; userAgent?: string };
+  } = {},
 ): Refresher | undefined {
   switch (declaration.kind) {
     case 'static':
@@ -107,11 +115,24 @@ export function declaredRefresher(
       return oauth2Refresher({
         tokenUrl: declaration.oauth2.tokenUrl,
         ...(declaration.oauth2.clientAuth !== undefined ? { clientAuth: declaration.oauth2.clientAuth } : {}),
-        ...options,
+        ...(options.client !== undefined ? { client: options.client } : {}),
+        ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        ...(options.now !== undefined ? { now: options.now } : {}),
       });
-    case 'jwtBearer':
-      // The Node host does not make a token from a key yet; refused by name rather than sent as fields.
-      throw new Error(`credential "${declaration.name}" is a jwtBearer credential, whose token this host does not make`);
+    case 'jwtBearer': {
+      // Its pin names the module, so a host that cannot say which module it calls makes no token.
+      if (options.jwtBearer === undefined) throw new Error(`credential "${declaration.name}" is a jwtBearer credential, and this host was not told which module it is approved for`);
+      const { module, settings, onAttempt, userAgent } = options.jwtBearer;
+      return jwtBearerRefresher({
+        module,
+        declaration,
+        ...(userAgent !== undefined ? { userAgent } : {}),
+        ...(settings !== undefined ? { settings } : {}),
+        ...(onAttempt !== undefined ? { onAttempt } : {}),
+        ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        ...(options.now !== undefined ? { now: options.now } : {}),
+      });
+    }
   }
 }
 

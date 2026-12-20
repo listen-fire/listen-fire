@@ -378,7 +378,10 @@ impl Checker<'_> {
                         } else {
                             Vec::new()
                         };
-                        if let Some(first) = served_by.first() {
+                        let retired = if what == "adapter" { self.retired_adapter_text(&imported.name) } else { None };
+                        if let Some(text) = retired {
+                            self.report(codes::ADAPTER_RETIRED, text, statement.span);
+                        } else if let Some(first) = served_by.first() {
                             let line = format!("import {{ `{first}` as {} }} from plugins", movement_parser::stmt::local_name_for_tag(first));
                             self.report(
                                 codes::IMPORT_UNKNOWN,

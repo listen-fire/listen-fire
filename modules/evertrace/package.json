@@ -20,6 +20,7 @@
   "lf": {
     "name": "@lf/evertrace",
     "component": "dist/evertrace.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "api.evertrace.ai"
     ],

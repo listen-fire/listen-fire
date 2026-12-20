@@ -7,11 +7,14 @@
 //! - A write-back names the version it was computed from, and is refused when
 //!   the stored credential has moved on (compare-and-swap).
 //! - A refresh runs at most once at a time per credential: in this process by
-//!   sharing the one in flight, across processes by the store's lease (a
-//!   secrets file's is its lock file `<secrets file>.lock`; a secrets
-//!   module's is `secrets.lock`, so two listen-fire processes never refresh at once).
-//!   The refresher runs only if the stored credential is still the one the
-//!   caller found stale.
+//!   sharing the one in flight, across processes by the store's lease on that
+//!   credential (a secrets file's is the entry's own lock file beside it; a
+//!   secrets module's is `secrets.lock`, so two listen-fire processes never
+//!   refresh one credential at once). The refresher runs only if the stored
+//!   credential is still the one the caller found stale.
+//! - A store whose write rewrites every entry (a secrets file) is also held
+//!   whole, but only for a reread or a write, never across the exchange: a
+//!   refresh of one credential does not hold up another's.
 //! - A store that could not keep a rotated token refuses before the token is
 //!   spent.
 //! - No secret value reaches a warning or an error message.
@@ -22,7 +25,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -59,13 +62,20 @@ pub trait SecretsBackend {
     /// Merge `fields` over the stored ones, if the stored version is still `expected`.
     fn write_back(&self, reference: &str, fields: &Fields, expected: &str) -> Result<WriteBack, String>;
     /// Hold `reference` against every other holder of the store, other
-    /// processes included, for at most `ttl_ms` (a holder that died lets go
-    /// then); waits while another holds it. A store only this process holds
-    /// grants at once and holds nothing.
+    /// processes included; waits while another holds it. A module's lease
+    /// lapses `ttl_ms` after it is granted, so a holder that died lets go then;
+    /// a secrets file's lock ends with its holder's handle. A store only this
+    /// process holds grants at once and holds nothing.
     fn lock<'a>(&'a self, _reference: &'a str, _ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
         Box::pin(async { Ok(Lease::none()) })
     }
     fn unlock(&self, _reference: &str, _lease: Lease) {}
+    /// Hold the whole store for one reread or write of a credential `lock` holds, released when the lease is
+    /// dropped: a store whose write rewrites every credential holds it so no other credential's write is lost.
+    /// One that writes each credential apart holds nothing.
+    fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+        Box::pin(async { Ok(Lease::none()) })
+    }
     /// Refuse, before a refresh spends a refresh token, when a write-back could not be stored.
     fn assert_writable(&self, _reference: &str) -> Result<(), String> {
         Ok(())
@@ -73,7 +83,7 @@ pub trait SecretsBackend {
 }
 
 /// A credential held by `lock` until `unlock`: the module's token for it, or
-/// a secrets file's lock file (released when dropped).
+/// a secrets file's lock (released when dropped).
 #[derive(Default)]
 pub struct Lease {
     pub token: String,
@@ -166,6 +176,24 @@ impl From<&str> for RefreshFailure {
 
 type Flight = Rc<RefCell<Option<Result<Record, SecretError>>>>;
 
+/// The marker of a refresh in flight. If the refresh's future is dropped (a call's time limit, a run given up), the
+/// marker is cleared and the callers that wait on it are told it was cut off, rather than polling for ever.
+struct Flying<'a> {
+    flights: &'a RefCell<HashMap<String, Flight>>,
+    reference: &'a str,
+    flight: &'a Flight,
+}
+
+impl Drop for Flying<'_> {
+    fn drop(&mut self) {
+        let mut outcome = self.flight.borrow_mut();
+        if outcome.is_none() {
+            *outcome = Some(Err(SecretError::RefreshFailed { reference: self.reference.to_string(), detail: "the refresh was cut off before it finished".to_string() }));
+        }
+        self.flights.borrow_mut().remove(self.reference);
+    }
+}
+
 pub struct SecretsFamily {
     backend: Box<dyn SecretsBackend>,
     cache: RefCell<HashMap<String, Record>>,
@@ -183,12 +211,37 @@ pub struct SecretsFamily {
 pub const WEBHOOK_HOLDERS_FIELD: &str = "webhook_holders";
 
 const POLL: Duration = Duration::from_millis(20);
-/// How long a lock is waited for, and when one left by a process that died
-/// is taken over.
-pub const LOCK_WAIT: Duration = Duration::from_secs(10);
-const LOCK_STALE: Duration = Duration::from_secs(30);
-/// How long a lease lasts when its holder never lets go: a lock file's stale age.
-pub const LEASE_TTL_MS: u64 = LOCK_STALE.as_millis() as u64;
+/// How long a lock is waited for, and how long a secrets module's lease is asked for: each follows the token
+/// call's time limit (crate::token_settings), so a caller waiting for an entry outwaits one whole exchange and a
+/// module's lease does not lapse inside one. A secrets file's lock has no lease: it ends with its holder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockTiming {
+    pub wait: Duration,
+    pub lease: Duration,
+}
+
+/// Beyond the token call itself, the longest a lock is rightly held: the reread, the write, a `sops` run.
+const HOLD_MARGIN: Duration = Duration::from_secs(5);
+const WAIT_FLOOR: Duration = Duration::from_secs(10);
+const LEASE_FLOOR: Duration = Duration::from_secs(30);
+
+impl LockTiming {
+    pub fn for_call_timeout(call_timeout_ms: u64) -> LockTiming {
+        let longest_hold = Duration::from_millis(call_timeout_ms) + HOLD_MARGIN;
+        LockTiming { wait: WAIT_FLOOR.max(longest_hold), lease: LEASE_FLOOR.max(longest_hold * 2) }
+    }
+
+    /// As this process's token call time limit sets them.
+    pub fn now() -> LockTiming {
+        LockTiming::for_call_timeout(crate::token_settings::settings().call_timeout_ms)
+    }
+
+    /// The lease as a module's ttl: a holder that never lets go loses the lease then.
+    pub fn lease_ttl_ms(self) -> u64 {
+        u64::try_from(self.lease.as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
 pub const POLL_EVERY: Duration = POLL;
 
 impl SecretsFamily {
@@ -221,6 +274,7 @@ impl SecretsFamily {
     /// Store `fields` over the credential at `expected`; a conflict when it has moved on.
     pub async fn write_back(&self, reference: &str, fields: &Fields, expected: &str) -> Result<Record, SecretError> {
         let _held = self.lock(reference).await?;
+        let _whole = self.lock_whole().await?;
         let outcome = self.backend.write_back(reference, fields, expected).map_err(SecretError::Store)?;
         self.settle(reference, outcome, fields.values())
     }
@@ -233,6 +287,7 @@ impl SecretsFamily {
     /// dropped update is said as a warning.
     pub async fn update_same_sign_in(&self, reference: &str, fields: &Fields, sent: &Record) -> Result<bool, SecretError> {
         let _held = self.lock(reference).await?;
+        let _whole = self.lock_whole().await?;
         let current = self.fresh(reference)?;
         if another_sign_in(sent, &current) {
             (self.warn)(&format!("credential \"{reference}\" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written"));
@@ -255,17 +310,20 @@ impl SecretsFamily {
         }
         let flight: Flight = Rc::new(RefCell::new(None));
         self.flights.borrow_mut().insert(reference.to_string(), flight.clone());
+        let flying = Flying { flights: &self.flights, reference, flight: &flight };
         let outcome = self.refresh_now(reference, seen_version, refresher).await;
         *flight.borrow_mut() = Some(outcome.clone());
-        self.flights.borrow_mut().remove(reference);
+        drop(flying);
         outcome
     }
 
     async fn refresh_now(&self, reference: &str, seen_version: &str, refresher: &Refresher<'_>) -> Result<Record, SecretError> {
         let _held = self.lock(reference).await?;
-        self.backend.assert_writable(reference).map_err(SecretError::Store)?;
-        let seen = self.cached(reference).filter(|record| record.version == seen_version);
-        let current = self.fresh(reference)?;
+        let (seen, current) = {
+            let _whole = self.lock_whole().await?;
+            self.backend.assert_writable(reference).map_err(SecretError::Store)?;
+            (self.cached(reference).filter(|record| record.version == seen_version), self.fresh(reference)?)
+        };
         // Somebody refreshed it since the caller read it: theirs is the answer.
         // A runner renewing its hold on a webhook moves the version every few
         // minutes and refreshes nothing, so its token is still to be refreshed.
@@ -282,6 +340,7 @@ impl SecretsFamily {
                 if !written.is_empty() {
                     let marked: Fields = written.into_iter().map(|(field, value)| (field, redact_secrets(&value, secret_values(&current.fields)))).collect();
                     self.remember_attempt(reference, &marked);
+                    let _whole = self.lock_whole().await?;
                     match self.backend.write_back(reference, &marked, &current.version) {
                         Ok(outcome) => {
                             let _ = self.settle(reference, outcome, secret_values(&current.fields));
@@ -297,6 +356,7 @@ impl SecretsFamily {
         // the only refresh token it still takes.
         let mut against = current.version.clone();
         let mut read = current.fields.clone();
+        let _whole = self.lock_whole().await?;
         let outcome = loop {
             match self.backend.write_back(reference, &changed, &against).map_err(SecretError::Store)? {
                 WriteBack::Conflict(now) if differs_only_in_holders(&read, &now.fields) => {
@@ -364,6 +424,10 @@ impl SecretsFamily {
         }
     }
 
+    async fn lock_whole(&self) -> Result<Lease, SecretError> {
+        self.backend.lock_whole().await.map_err(SecretError::Store)
+    }
+
     /// This credential's lock: against this process's other callers, then
     /// against every other process through the store's lease.
     async fn lock(&self, reference: &str) -> Result<Held<'_>, SecretError> {
@@ -372,7 +436,7 @@ impl SecretsFamily {
         }
         self.held.borrow_mut().insert(reference.to_string());
         let mut held = Held { reference: reference.to_string(), set: self.held.clone(), lease: None, backend: self.backend.as_ref() };
-        held.lease = Some(self.backend.lock(reference, LEASE_TTL_MS).await.map_err(SecretError::Store)?);
+        held.lease = Some(self.backend.lock(reference, LockTiming::now().lease_ttl_ms()).await.map_err(SecretError::Store)?);
         Ok(held)
     }
 }
@@ -408,42 +472,47 @@ impl Drop for Held<'_> {
     }
 }
 
-/// A secrets file's lock: `<file>.lock`, created exclusively beside it. One left by a process that died is taken
-/// over once it is older than LOCK_STALE.
+/// A lock on a file beside a secrets file, `<file>.lock` for the whole file and one per entry for the entry: an
+/// advisory lock the operating system holds on this open handle. It ends when the handle closes, so a holder
+/// that died has let go, and a live holder is never taken over. The file itself stays, empty, for the next holder.
 pub struct FileLock {
     lock: PathBuf,
+    held: std::fs::File,
 }
 
 impl FileLock {
-    pub async fn acquire(path: &Path) -> Result<FileLock, String> {
-        FileLock::acquire_for(path, LOCK_STALE).await
-    }
-
-    /// The lock, one older than `stale` taken over.
-    pub async fn acquire_for(path: &Path, stale: Duration) -> Result<FileLock, String> {
+    /// The whole file's lock: held for one reread or write, and around an entry's whole change.
+    pub async fn whole(path: &Path) -> Result<FileLock, String> {
         let mut name = path.as_os_str().to_owned();
         name.push(".lock");
-        let lock = PathBuf::from(name);
+        FileLock::at(PathBuf::from(name), LockTiming::now().wait, &|| path.display().to_string()).await
+    }
+
+    /// One entry's lock, `<file>.<digest of the entry's name>.lock`: held for a refresh, its exchange included,
+    /// and around the entry's whole change; waited for up to `wait`. The name is a digest because an entry's
+    /// name may hold any character.
+    pub async fn entry(path: &Path, reference: &str, wait: Duration) -> Result<FileLock, String> {
+        let digest = Sha256::digest(reference.as_bytes());
+        let short: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{short}.lock"));
+        FileLock::at(PathBuf::from(name), wait, &|| format!("credential \"{reference}\" in {}", path.display())).await
+    }
+
+    async fn at(lock: PathBuf, wait: Duration, held: &dyn Fn() -> String) -> Result<FileLock, String> {
+        let file = open_private(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
         let started = Instant::now();
         loop {
-            match create_exclusive(&lock) {
-                Ok(()) => return Ok(FileLock { lock }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("{}: {e}", lock.display())),
+            match file.try_lock() {
+                Ok(()) => return Ok(FileLock { lock, held: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                // Ruling: refused rather than run unlocked, which could make two exchanges for one entry.
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(format!("{} cannot be locked: the secrets file's folder does not support file locks ({}: {e})", held(), lock.display()));
+                }
             }
-            let left = std::fs::metadata(&lock)
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age > stale));
-            if left {
-                let _ = std::fs::remove_file(&lock);
-            }
-            if started.elapsed() > LOCK_WAIT {
-                return Err(format!(
-                    "{} stayed locked by another listen-fire for {}s ({})",
-                    path.display(),
-                    LOCK_WAIT.as_secs(),
-                    lock.display()
-                ));
+            if started.elapsed() > wait {
+                return Err(format!("{} stayed locked by another listen-fire for {}s ({})", held(), wait.as_secs(), lock.display()));
             }
             tokio::time::sleep(POLL).await;
         }
@@ -452,16 +521,17 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.lock);
+        let _ = self.held.unlock();
     }
 }
 
-fn create_exclusive(path: &Path) -> std::io::Result<()> {
+/// Created readable by its owner only, as the secrets file is, so another user cannot open and hold it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    options.write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map(drop)
+    options.open(path)
 }
 
 // ── Using a credential for one call ─────────────────────────────────────────
@@ -619,6 +689,37 @@ mod tests {
 
     fn block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    /// A caller waiting for the same entry outwaits one whole exchange, and a module's lease outlasts one: both
+    /// follow the token call's time limit, the present numbers their floor.
+    #[test]
+    fn the_locks_wait_and_a_modules_lease_follow_the_token_calls_time_limit() {
+        let at = |call_timeout_ms: u64| {
+            let timing = LockTiming::for_call_timeout(call_timeout_ms);
+            (timing.wait.as_millis(), timing.lease.as_millis())
+        };
+        assert_eq!(at(1), (10_000, 30_000), "the floors");
+        assert_eq!(at(10_000), (15_000, 30_000), "the default time limit: a waiter outwaits the whole exchange");
+        assert_eq!(at(60_000), (65_000, 130_000));
+        for call_timeout_ms in [1, 10_000, 24_999, 25_000, 60_000, 600_000] {
+            let (wait, lease) = at(call_timeout_ms);
+            assert!(wait > u128::from(call_timeout_ms) && lease > wait, "{call_timeout_ms}: wait {wait}, lease {lease}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_cut_off_clears_its_marker_so_the_next_caller_refreshes() {
+        block_on(async {
+            let f = family(false, Rc::default());
+            let seen = f.resolve("acme").unwrap().version;
+            let never: &Refresher<'_> = &|_| Box::pin(std::future::pending());
+            let cut = tokio::time::timeout(Duration::from_millis(50), f.refresh("acme", &seen, never)).await;
+            assert!(cut.is_err(), "the refresh was cut off by the time limit");
+            let again: &Refresher<'_> = &|_| Box::pin(async { Ok(fields(&[("access_token", "a1")])) });
+            let refreshed = tokio::time::timeout(Duration::from_secs(2), f.refresh("acme", &seen, again)).await.expect("no marker is left to wait on").unwrap();
+            assert_eq!(refreshed.fields["access_token"], "a1");
+        });
     }
 
     #[test]

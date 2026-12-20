@@ -45,9 +45,13 @@ mod request {
         let mut headers = headers.to_vec();
         headers.push(("user-agent".to_string(), format!("listen-fire/{}", env!("CARGO_PKG_VERSION"))));
         let outgoing = Outgoing { method: "POST", url, headers: &headers, body: body.into_bytes(), most_answer_bytes: MOST_TOKEN_ANSWER_BYTES };
-        match tokio::time::timeout(within, send(outgoing)).await {
-            Ok(answered) => answered,
-            Err(_) => Err(format!("{url}: no whole answer within {} ms ({})", within.as_millis(), crate::token_settings::CALL_TIMEOUT_ENV)),
+        // A token address may carry a query, which names a secret in some vendors' setups: a failure names the rest.
+        let shown = url.split(['?', '#']).next().unwrap_or(url);
+        match tokio::time::timeout(within, sent_as_host(outgoing, None)).await {
+            Ok(Ok(answered)) => Ok(answered),
+            Ok(Err(Failure::TooLong { .. })) => Err(format!("{shown}: the answer was longer than {} MiB", MOST_TOKEN_ANSWER_BYTES >> 20)),
+            Ok(Err(Failure::Failed(why))) => Err(format!("{shown}: {why}")),
+            Err(_) => Err(format!("{shown}: no whole answer within {} ms ({})", within.as_millis(), crate::token_settings::CALL_TIMEOUT_ENV)),
         }
     }
 

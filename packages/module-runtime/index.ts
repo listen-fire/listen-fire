@@ -12,6 +12,7 @@ export * from './documents';
 export * from './queue';
 export * from './secrets/connect';
 export * from './secrets/family';
+export * from './secrets/jwt_bearer';
 export * from './secrets/memory';
 export * from './secrets/oauth2';
 export * from './vendor_wait';

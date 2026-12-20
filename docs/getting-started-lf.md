@@ -135,7 +135,7 @@ $ listen-fire add @lf/airtable@0.14
 @lf/airtable is in the modules list, published at ghcr.io/listen-fire/modules/airtable.
 It runs inside listen-fire as a WebAssembly module.
 It may send requests to: api.airtable.com
-It may also send requests to any address you give it when you connect it.
+It may also send requests to an address you give at listen-fire connect --base-url.
 Add it? [y/N]: y
 added @lf/airtable 0.14.3 in lf-modules/@lf/airtable (lf.lock pins it)
 next: listen-fire connect @lf/airtable

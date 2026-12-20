@@ -258,6 +258,8 @@ struct Summary {
     keeps_state: bool,
     /// Whether the module moves files through a call's handle (its package declares `files`).
     keeps_files: bool,
+    /// The credential field whose address its user lends it (`lf.addressField`).
+    address_field: Option<String>,
 }
 
 /// A module that fills a role, as the lock holds it. One whose role this release runs is started
@@ -303,7 +305,7 @@ fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleM
     let Some(role) = name.role else { return Ok(None) };
     let Some(held) = crate::installed::installed_modules(&project.root)?.into_iter().find(|held| held.module == name) else { return Ok(None) };
     let (reaches, reaches_any_host, capabilities) = match crate::installed::ModuleManifest::parse(&held.locked.manifest)?.runs {
-        crate::installed::Runs::Component { reaches, reaches_any_host, capabilities } => (reaches, reaches_any_host, capabilities),
+        crate::installed::Runs::Component { reaches, reaches_any_host, capabilities, .. } => (reaches, reaches_any_host, capabilities),
         crate::installed::Runs::Remote { reaches, .. } => (reaches, None, Vec::new()),
         crate::installed::Runs::Mcp { .. } => (Vec::new(), None, Vec::new()),
     };
@@ -519,6 +521,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
         protocol_minor: Some(module_wire::envelope::protocol_minor_of(answer)),
         keeps_state: keeps_state(&running.reach),
         keeps_files: keeps_files(&running.reach),
+        address_field: running.reach.address_field().map(str::to_string),
     };
     if summary.kind == "plugin" {
         return Ok(summary);
@@ -580,6 +583,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
         protocol_minor: None,
         keeps_state: false,
         keeps_files: false,
+        address_field: None,
     }
 }
 
@@ -886,6 +890,9 @@ impl Summary {
         for credential in &self.credentials {
             line(format!("credential: {credential}"));
         }
+        if let Some(field) = &self.address_field {
+            line(format!("reaches: the address you give in its credential field \"{field}\", over that address's own scheme and port, in the calls made with that credential"));
+        }
         for setting in &self.settings {
             line(format!("setting: {setting}"));
         }
@@ -940,6 +947,7 @@ impl Summary {
                 "pollSeconds" => self.poll_seconds.map_or(Js::Null, |s| Js::Num(s.into())),
             }),
             "credentials" => Js::strings(&self.credentials),
+            "addressField" => self.address_field.as_deref().map_or(Js::Null, Js::str),
             "settings" => Js::strings(&self.settings),
             "plugins" => Js::Arr(self.plugins.iter().map(|p| Js::Obj(obj! {
                 "call" => Js::str(&p.call),
@@ -1080,7 +1088,7 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/weather/dist/weather.wasm");
         let component = crate::publish_cmd::unreaching_component(&std::fs::read(&file).expect("test-modules/weather is built")).unwrap();
         let declared: hyper::http::Uri = "https://api.weather.example/cities".parse().unwrap();
-        assert!(!component.may_reach(&declared));
+        assert!(!component.may_reach(&declared, None));
     }
 
     #[test]

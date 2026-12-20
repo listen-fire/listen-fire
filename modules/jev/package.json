@@ -19,6 +19,7 @@
   "lf": {
     "name": "@lf/jev",
     "component": "dist/jev.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "api.typesafe.ai"
     ],

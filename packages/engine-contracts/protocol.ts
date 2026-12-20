@@ -956,10 +956,24 @@ export const WireOAuth2Declaration = z.object({
  *  or a declared field's value. Data the host compares and copies. */
 const WireTextOrField = z.union([z.object({ text: z.string() }).strict(), z.object({ field: z.string().min(1) }).strict()]);
 
+/** Names no claim may have: a JavaScript host would drop or shadow a member of one of them, and a host that
+ *  signs it would not send what the others sign. */
+const CLAIM_NAMES_REFUSED: readonly string[] = ['__proto__', 'constructor', 'prototype'];
+
+/** `claims`, refused before it is read when one of its members has such a name: a record would drop `__proto__`
+ *  without a word, and the claim would be neither sent nor pinned. */
+function withoutSpecialClaimNames<T extends z.ZodType>(claims: T) {
+  return z.preprocess((value, ctx) => {
+    const named = typeof value === 'object' && value !== null ? Reflect.ownKeys(value).find((name) => typeof name === 'string' && CLAIM_NAMES_REFUSED.includes(name)) : undefined;
+    if (named !== undefined) ctx.issues.push({ code: 'custom', message: 'a claim may not be named __proto__, constructor or prototype', input: value });
+    return value;
+  }, claims);
+}
+
 /** How the host makes a `jwtBearer` credential's token (RFC 7523): it signs a
  *  statement with the `key` field and exchanges it at the token address.
- *  listen-fire leaves the key out of what it sends the module; the Node hosts
- *  refuse the kind until they make the token. The rules the host holds beyond this shape
+ *  Every host leaves the key out of what it sends the module, listen-fire and
+ *  the Node hosts alike (module-runtime/secrets/jwt_bearer.ts). The rules the host holds beyond this shape
  *  (which fields a claim or the address may name, the token address's host
  *  among the package's, the reserved headers and kept names) are listed in
  *  docs/contracts/adapter-protocol.md. */
@@ -968,7 +982,7 @@ export const WireJwtBearerDeclaration = z.object({
   key: z.string().min(1),
   algorithm: z.literal('RS256'),
   /** `aud`, `iat`, `exp` and `nbf` are the host's, never declared. */
-  claims: z.record(z.string(), z.union([z.object({ text: z.string() }).strict(), z.object({ field: z.string().min(1), optional: z.boolean().optional() }).strict()])),
+  claims: withoutSpecialClaimNames(z.record(z.string(), z.union([z.object({ text: z.string() }).strict(), z.object({ field: z.string().min(1), optional: z.boolean().optional() }).strict()]))),
   /** What `aud` is set to, from the one address the statement is posted to. */
   audience: z.enum(['tokenAddress', 'tokenOrigin', 'tokenHost', 'none']),
   statementSeconds: z.number().int().min(1).max(3600),
@@ -1409,6 +1423,8 @@ const WireManifestFields = z.object({
   webhookEventTypeId: z.string().optional(),
   /** What the adapter is, in one or two sentences: shown when an author hovers it. */
   description: z.string().optional(),
+  /** The adapter names this module takes the place of (`AdapterManifest.replaces`). */
+  replaces: z.array(z.string().min(1), { error: 'replaces: expected an array of adapter names' }).optional(),
   /** Construction args that pin an entry position (an Airtable `base`): a host
    *  describes the module once per value a program constructs it with, and
    *  sends the value as the request's `settings`. */

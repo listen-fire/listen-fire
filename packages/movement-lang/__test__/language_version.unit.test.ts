@@ -3,6 +3,7 @@ import * as path from 'node:path';
 
 import {
   LANGUAGE_VERSION,
+  RUN_HOST_UNITS,
   compatibilityKey,
   compatible,
   languageVersionDiagnostic,
@@ -58,5 +59,14 @@ describe('the language version is the package\'s', () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')) as { version: string };
     expect(LANGUAGE_VERSION).toBe(manifest.version);
     expect(compatible(LANGUAGE_VERSION, LANGUAGE_VERSION)).toBe(true);
+  });
+});
+
+describe('the run host units are the parser\'s', () => {
+  it('lists the names crates/movement-parser/src/version.rs lists, in its order', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../../crates/movement-parser/src/version.rs'), 'utf8');
+    const listed = /pub const RUN_HOST_UNITS: &\[&str\] = &\[([^\]]*)\];/.exec(source)?.[1];
+    expect(listed).toBeDefined();
+    expect(RUN_HOST_UNITS).toEqual([...(listed ?? '').matchAll(/"([^"]+)"/g)].map((name) => name[1]));
   });
 });

@@ -1,5 +1,6 @@
-//! The run host's units (Henry 2026-10-16): `cron` and `manual`, in every
-//! file's scope in this language with no import
+//! The run host's units (Henry 2026-10-16): `cron`, `manual` and `system`
+//! (Henry 2026-12-20, crate::system_unit), in every file's scope in this
+//! language with no import
 //! (movement_parser::version::RUN_HOST_UNITS). listen-fire builds them in, as the
 //! platform does (lf-platform's apps/api translation_graph/adapters/{cron,manual}): their
 //! catalog entries and the in-process adapter a run reads its landing through.
@@ -8,6 +9,8 @@
 //! is polled (crate::edge_polls): one clock per schedule and zone a shared
 //! poll's filter names, which the unit answers itself (`poll_ticks`).
 //! `manual-[:Invocations]->` is pushed by `listen-fire run <movement>`.
+//! `system-[e:Events WHERE e.Kind == "Run Failed"]->` is the host's own
+//! events, described in data/system_unit.json.
 //!
 //! A project external of the same name replaces the unit.
 
@@ -29,18 +32,42 @@ pub const INVOCATIONS: &str = "Invocations";
 /// The zone a schedule is read in when a listen names none.
 const DEFAULT_ZONE: &str = "UTC";
 
+/// A run host unit listen-fire builds in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Cron,
+    Manual,
+    System,
+}
+
+impl Unit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Cron => CRON,
+            Unit::Manual => MANUAL,
+            Unit::System => crate::system_unit::SYSTEM,
+        }
+    }
+
+    /// The unit a name in RUN_HOST_UNITS is; `each_unit_answers_its_own_entry_points`
+    /// holds every name there to one.
+    fn of(name: &str) -> Option<Unit> {
+        [Unit::Cron, Unit::Manual, Unit::System].into_iter().find(|u| u.name() == name)
+    }
+}
+
 /// The unit `name` is, when no external of the project takes the name.
-pub fn unit_named<'a>(name: &str, externals: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
-    let unit = movement_parser::version::RUN_HOST_UNITS.iter().copied().find(|u| *u == name)?;
-    (!externals.into_iter().any(|e| e == unit)).then_some(unit)
+pub fn unit_named<'a>(name: &str, externals: impl IntoIterator<Item = &'a str>) -> Option<Unit> {
+    let unit = Unit::of(name).filter(|_| movement_parser::version::RUN_HOST_UNITS.contains(&name))?;
+    (!externals.into_iter().any(|e| e == name)).then_some(unit)
 }
 
 /// What the unit's manifest says of its listens: how a 0.12 settings listen
 /// on it is written as a traversal (`listenSettingsBecome`). A cron listen
 /// always named its schedule; a manual one named nothing.
-pub fn listen_vocabulary(unit: &str) -> Obj {
+pub fn listen_vocabulary(unit: Unit) -> Obj {
     js_obj(match unit {
-        CRON => json!({
+        Unit::Cron => json!({
             "listenSettingsBecome": {
                 "path": [TICKS],
                 "aliases": ["t"],
@@ -51,16 +78,26 @@ pub fn listen_vocabulary(unit: &str) -> Obj {
                 },
             },
         }),
-        _ => json!({ "listenSettingsBecome": { "path": [INVOCATIONS], "aliases": ["i"], "paramFrom": "Invocation", "keys": {} } }),
+        Unit::Manual => json!({ "listenSettingsBecome": { "path": [INVOCATIONS], "aliases": ["i"], "paramFrom": "Invocation", "keys": {} } }),
+        Unit::System => return crate::system_unit::listen_vocabulary(),
     })
+}
+
+/// What the unit's catalog entry says it is; only the system unit's
+/// description says more than its name and its chapter.
+pub fn description(unit: Unit) -> Option<String> {
+    match unit {
+        Unit::Cron | Unit::Manual => None,
+        Unit::System => Some(crate::system_unit::description()),
+    }
 }
 
 /// `listEntryPoints`. A cron's ticks are polled at its next tick (`poll_ticks`'s
 /// `pollAgainAt`) or every `pollEverySeconds`, whichever is sooner,
 /// unless lf.yaml's `pollEvery` names another interval for `cron`.
-pub fn entry_points(unit: &str) -> Vec<Js> {
+pub fn entry_points(unit: Unit) -> Vec<Js> {
     let entries = match unit {
-        CRON => json!([{
+        Unit::Cron => json!([{
             "typeId": "tick",
             "displayName": "Tick",
             "collectionName": TICKS,
@@ -74,7 +111,8 @@ pub fn entry_points(unit: &str) -> Vec<Js> {
             "cursor": true,
             "capability": { "filter": "native", "supportsLimit": false },
         }]),
-        _ => json!([
+        Unit::System => return crate::system_unit::entry_points(),
+        Unit::Manual => json!([
             { "typeId": "invocation", "displayName": "Invocation", "collectionName": INVOCATIONS, "writable": false, "readable": false, "listenable": true, "delivery": "connection" },
             { "typeId": "file", "displayName": "File", "writable": false, "readable": false },
         ]),
@@ -83,26 +121,27 @@ pub fn entry_points(unit: &str) -> Vec<Js> {
 }
 
 /// `describe`, by type id or display name; `None` for a type the unit lacks.
-pub fn describe(unit: &str, type_ref: &str) -> Option<Js> {
+pub fn describe(unit: Unit, type_ref: &str) -> Option<Js> {
     descriptors(unit).into_iter().find(|d| [d.get("typeId"), d.get("displayName")].iter().any(|v| v.and_then(Js::as_str) == Some(type_ref)))
 }
 
 /// Every type the unit describes, by type id (the catalog's projection input).
-pub fn descriptors(unit: &str) -> Vec<Js> {
+pub fn descriptors(unit: Unit) -> Vec<Js> {
     let field = |id: &str, name: &str, kind: &str, required: bool| json!({ "fieldId": id, "displayName": name, "kind": kind, "writable": false, "required": required });
     // A scalar only the cron unit reads, compared by `==` or `IN`.
     let owned = |id: &str, name: &str, scalar: &str, format: &str| {
         json!({ "fieldId": id, "displayName": name, "kind": "owned", "owned": { "name": scalar, "format": format }, "writable": false, "required": true, "capability": { "filterOperators": ["eq", "in"] } })
     };
     let list = match unit {
-        CRON => vec![json!({
+        Unit::Cron => vec![json!({
             "typeId": "tick",
             "displayName": "Tick",
             "description": "One scheduled firing: when it was due, on which schedule, in which zone.",
             "fields": [field("firedAt", "Fired at", "date", true), owned("schedule", "Schedule", "Cron", "cron"), owned("zone", "Zone", "Zone", "timeZone")],
             "references": [],
         })],
-        _ => vec![
+        Unit::System => return crate::system_unit::descriptors(),
+        Unit::Manual => vec![
             json!({
                 "typeId": "invocation",
                 "displayName": "Invocation",
@@ -132,8 +171,12 @@ pub fn descriptors(unit: &str) -> Vec<Js> {
 }
 
 /// The type a position naming none is read as: what lands on the unit's edge.
-fn landing_type_id(unit: &str) -> &'static str {
-    if unit == CRON { "tick" } else { "invocation" }
+fn landing_type_id(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Cron => "tick",
+        Unit::Manual => "invocation",
+        Unit::System => crate::system_unit::EVENT,
+    }
 }
 
 /// The methods the unit's in-process adapter answers.
@@ -143,7 +186,7 @@ pub const METHODS: &[&str] = &["listEntryPoints", "describe", "getFieldValue", "
 /// landing's fields read off its position's data, by id or by name; nothing
 /// is related (a file supplied to a manual run is the platform's;
 /// listen-fire supplies none).
-pub fn call(unit: &str, method: &str, args: &Hv) -> Result<Js, String> {
+pub fn call(unit: Unit, method: &str, args: &Hv) -> Result<Js, String> {
     match method {
         "listEntryPoints" => Ok(Js::Arr(entry_points(unit))),
         "describe" => Ok(describe(unit, args.get("typeId").and_then(Hv::as_str).unwrap_or_default()).unwrap_or(Js::Null)),
@@ -161,12 +204,12 @@ pub fn call(unit: &str, method: &str, args: &Hv) -> Result<Js, String> {
             Ok(match (unit, id) {
                 // A run started with no text reads `""`, never absent: the
                 // schema types both as text, which is always present.
-                (MANUAL, "text" | "content") => held("Text").or_else(|| held("text")).unwrap_or(Js::str("")),
+                (Unit::Manual, "text" | "content") => held("Text").or_else(|| held("text")).unwrap_or(Js::str("")),
                 _ => held(id).or_else(|| held(name)).unwrap_or(Js::Null),
             })
         }
         "getRelated" => Ok(Js::Arr(Vec::new())),
-        other => Err(format!("the '{unit}' unit does not implement {other}")),
+        other => Err(format!("the '{}' unit does not implement {other}", unit.name())),
     }
 }
 
@@ -465,13 +508,26 @@ mod tests {
             position.insert("recordType".into(), Js::str("Invocation"));
             position.insert("identity".into(), Js::Obj(identity));
             let args = Hv::Obj(vec![("position".into(), Hv::of_js(&Js::Obj(position))), ("fieldId".into(), Hv::Str(field.into()))]);
-            call(MANUAL, "getFieldValue", &args).unwrap()
+            call(Unit::Manual, "getFieldValue", &args).unwrap()
         };
         for field in ["text", "Text", "content", "Content"] {
             assert_eq!(read(None, field), Js::str(""), "{field}");
             assert_eq!(read(Some("hi there"), field), Js::str("hi there"), "{field}");
         }
         assert_eq!(read(None, "Fired at"), Js::str("2026-10-22T00:00:00.000Z"));
+    }
+
+    /// Each unit's one listenable edge is its own: a unit whose arms are
+    /// missing would answer another unit's entry points.
+    #[test]
+    fn each_unit_answers_its_own_entry_points() {
+        let listened = |name: &str| -> Vec<String> {
+            let unit = Unit::of(name).unwrap_or_else(|| panic!("'{name}' is in RUN_HOST_UNITS and is no unit listen-fire builds in"));
+            assert_eq!(unit_named(name, []), Some(unit));
+            entry_points(unit).iter().filter(|e| Js::is_true(e.get("listenable"))).filter_map(|e| e.get("collectionName").and_then(Js::as_str).map(str::to_string)).collect()
+        };
+        let each: Vec<(&str, Vec<String>)> = movement_parser::version::RUN_HOST_UNITS.iter().map(|unit| (*unit, listened(unit))).collect();
+        assert_eq!(each, [(CRON, vec![TICKS.to_string()]), (MANUAL, vec![INVOCATIONS.to_string()]), ("system", vec!["Events".to_string()])]);
     }
 
     fn filter(text: &str) -> serde_json::Value {

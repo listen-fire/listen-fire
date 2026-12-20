@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use listeners::on_listen_fires_runtime;
-use module_component::{ComponentError, ComponentModule, Contract, Loading, Reaches, exports_of};
+use module_component::{ComponentError, ComponentModule, Contract, Loading, Origin, Reaches, exports_of};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MODELS: &str = "lf:module/models@0.1.0";
@@ -111,7 +111,7 @@ async fn fake_anthropic(script: Vec<String>) -> (String, Rc<RefCell<Vec<String>>
 fn the_module_fills_the_models_role_and_declares_its_key_and_its_limit() {
     assert!(exports_of(&models_anthropic(), None).unwrap().contains(&MODELS.to_string()));
     on_listen_fires_runtime(async {
-        let module = load(Reaches { declared: declared(), user: vec![], origins: Vec::new(), any_host: false }, None);
+        let module = load(Reaches { declared: declared(), origins: Vec::new(), address_field: None, any_host: false }, None);
         let manifest = ask(&module, "manifest", "{}").await.unwrap();
         assert!(manifest.starts_with(r#"{"ok":true,"result":{"#), "{manifest}");
         for part in [r#""slot":"models""#, r#""methods":["models.call","models.prices"]"#, r#""name":"api_key""#, r#""secret":true"#, r#""limits":[{"scope":"credential","concurrent":8}]"#] {
@@ -126,7 +126,7 @@ fn the_module_fills_the_models_role_and_declares_its_key_and_its_limit() {
 fn a_call_is_answered_through_the_messages_api_at_the_hosts_base_url() {
     on_listen_fires_runtime(async {
         let (url, seen) = fake_anthropic(vec![stream_of("{\\\"a\\\":", "max_tokens", 10, 100), stream_of("1}", "end_turn", 30, 2)]).await;
-        let module = load(Reaches { declared: declared(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false }, Some(url));
+        let module = load(Reaches { declared: declared(), origins: Origin::of(&url).into_iter().collect(), address_field: None, any_host: false }, Some(url));
         let call = r#"{"label":"extract","system":"sys","userMessage":"hi","blocks":[{"text":"hi","cacheBreakpoint":true}],"model":"sonnet","maxTokens":100,"maxContinuations":5}"#;
         let answer = ask(&module, "models.call", call).await.unwrap();
         assert_eq!(
@@ -147,7 +147,7 @@ fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
     on_listen_fires_runtime(async {
         let (url, seen) = fake_anthropic(vec![stream_of("ok", "end_turn", 1, 1)]).await;
         let refused = format!("the host did not let this module reach {} (the Anthropic API)", url.trim_start_matches("http://"));
-        let module = load(Reaches { declared: declared(), user: vec![], origins: Vec::new(), any_host: false }, Some(url));
+        let module = load(Reaches { declared: declared(), origins: Vec::new(), address_field: None, any_host: false }, Some(url));
         // Instantiating takes its own time; the call is what is timed.
         ask(&module, "manifest", "{}").await.unwrap();
         let started = std::time::Instant::now();

@@ -43,51 +43,36 @@ pub const BASE_URL_OVERRIDE_FIELD: &str = "base_url_override";
 pub const AUTHORIZE_URL_OVERRIDE_FIELD: &str = "oauth_authorize_url";
 pub const TOKEN_URL_OVERRIDE_FIELD: &str = "oauth_token_url";
 
-/// The credential field that points a module at another API root.
-pub const CREDENTIAL_BASE_URL_FIELD: &str = "baseUrl";
-
-/// What the host reads one of an entry's fields as, when that field is its
-/// user's configuration rather than a secret a module may refresh.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadAs {
-    /// A URL whose host a component may reach, on any scheme and port.
-    ReachableBaseUrl,
-    /// What the host itself acts on: where it signs in and refreshes a token,
-    /// as which app, and which module the entry belongs to.
-    HostSetting,
-}
-
 /// Every field of a secrets entry the host reads as its user's
 /// configuration. A component may not answer an update to any of them
 /// (credential_calls): each would widen what it may reach, or redirect what
-/// the host does on its behalf. The allowed-hosts union reads its base URLs
-/// from this list, so the two cannot drift apart.
+/// the host does on its behalf. Its own address field (`lf.addressField`) is
+/// refused beside them.
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 17] = [
-    (CREDENTIAL_BASE_URL_FIELD, ReadAs::ReachableBaseUrl),
-    (BASE_URL_OVERRIDE_FIELD, ReadAs::ReachableBaseUrl),
-    (AUTHORIZE_URL_OVERRIDE_FIELD, ReadAs::HostSetting),
-    (TOKEN_URL_OVERRIDE_FIELD, ReadAs::HostSetting),
-    (crate::credential_calls::TOKEN_URL_FIELD, ReadAs::HostSetting),
-    (crate::connect::CLIENT_ID_FIELD, ReadAs::HostSetting),
-    (crate::connect::CLIENT_SECRET_FIELD, ReadAs::HostSetting),
-    (crate::connect::REDIRECT_PORT_FIELD, ReadAs::HostSetting),
-    (crate::secrets::EXTERNAL_KEY, ReadAs::HostSetting),
-    (crate::secrets::MODULE_KEY, ReadAs::HostSetting),
-    (crate::secrets::CREDENTIAL_KEY, ReadAs::HostSetting),
-    (crate::secrets::STATE_ID_FIELD, ReadAs::HostSetting),
-    (crate::oauth2::TOKEN_DECLARATION_FIELD, ReadAs::HostSetting),
-    (crate::oauth2::TOKEN_KEY_FIELD_FIELD, ReadAs::HostSetting),
-    (crate::oauth2::TOKEN_KEPT_FIELDS_FIELD, ReadAs::HostSetting),
-    (crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, ReadAs::HostSetting),
-    (crate::oauth2::TOKEN_LAST_FAILURE_FIELD, ReadAs::HostSetting),
+pub const CONFIGURATION_FIELDS: [&str; 16] = [
+    BASE_URL_OVERRIDE_FIELD,
+    AUTHORIZE_URL_OVERRIDE_FIELD,
+    TOKEN_URL_OVERRIDE_FIELD,
+    crate::credential_calls::TOKEN_URL_FIELD,
+    crate::connect::CLIENT_ID_FIELD,
+    crate::connect::CLIENT_SECRET_FIELD,
+    crate::connect::REDIRECT_PORT_FIELD,
+    crate::secrets::EXTERNAL_KEY,
+    crate::secrets::MODULE_KEY,
+    crate::secrets::CREDENTIAL_KEY,
+    crate::secrets::STATE_ID_FIELD,
+    crate::oauth2::TOKEN_DECLARATION_FIELD,
+    crate::oauth2::TOKEN_KEY_FIELD_FIELD,
+    crate::oauth2::TOKEN_KEPT_FIELDS_FIELD,
+    crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD,
+    crate::oauth2::TOKEN_LAST_FAILURE_FIELD,
 ];
 
 /// Whether the host reads `field` as its user's configuration: a name in
 /// `CONFIGURATION_FIELDS`, or an install's outgoing auth (what the host sends
 /// on the module's behalf), compared as the environment matches field names.
 pub fn is_configuration(field: &str) -> bool {
-    CONFIGURATION_FIELDS.iter().map(|(name, _)| *name).chain(crate::outgoing_auth::OUTGOING_FIELDS).any(|name| crate::secrets::same_name(name, field))
+    CONFIGURATION_FIELDS.into_iter().chain(crate::outgoing_auth::OUTGOING_FIELDS).any(|name| crate::secrets::same_name(name, field))
 }
 
 fn install_field<'c>(install: Option<&'c Credential>, field: &str) -> Option<&'c str> {
@@ -591,7 +576,21 @@ impl Reach {
             Reach::Url(url) => Reaching::Url { this_machine: on_this_machine(url) },
             Reach::Process(_) => Reaching::Process,
             #[cfg(feature = "wasm")]
-            Reach::Component(module) => Reaching::Component(Some(crate::oauth2::PackageHosts { hosts: module.reaches().declared.clone(), any_host: module.reaches().any_host })),
+            Reach::Component(module) => Reaching::Component(Some(crate::oauth2::PackageHosts {
+                hosts: module.reaches().declared.clone(),
+                any_host: module.reaches().any_host,
+                address_field: module.reaches().address_field.clone(),
+            })),
+        }
+    }
+
+    /// The credential field whose address its user lends it (`lf.addressField`): a component's only, since only
+    /// a component's requests are held to what it may reach.
+    pub fn address_field(&self) -> Option<&str> {
+        match self {
+            Reach::Url(_) | Reach::Process(_) => None,
+            #[cfg(feature = "wasm")]
+            Reach::Component(module) => module.reaches().address_field.as_deref(),
         }
     }
 
@@ -1121,6 +1120,9 @@ impl WireManifest {
         if raw.get("resendWindowSeconds").is_some() && resend_window_seconds(raw).is_none() {
             return Err("resendWindowSeconds: expected a positive whole number".into());
         }
+        if raw.get("replaces").is_some() && replaces(raw).is_none() {
+            return Err("replaces: expected an array of adapter names".into());
+        }
         Ok(WireManifest {
             adapter_type,
             supported_triggers,
@@ -1155,6 +1157,13 @@ pub fn resend_window_seconds(manifest: &Js) -> Option<u64> {
         Some(Js::Num(n)) => n.as_u64().filter(|s| *s > 0),
         _ => None,
     }
+}
+
+/// The adapter names the module takes the place of (`replaces`): a list of
+/// non-empty names, or none.
+pub fn replaces(manifest: &Js) -> Option<Vec<String>> {
+    let names = manifest.get("replaces")?.as_array()?;
+    names.iter().map(|name| name.as_str().filter(|name| !name.is_empty()).map(str::to_string)).collect()
 }
 
 /// `WirePollDeclaration`, paired with the `poll` method as the manifest
@@ -1328,7 +1337,7 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
         let cache_dir = cache_dir();
         #[cfg(not(feature = "wasm"))]
         let cache_dir = None;
-        return component_reach(external, component, ComponentConfig { project_root: &project.root, base_url_override, credentials, call_deadline: project.call_timeout, cache_dir });
+        return component_reach(external, component, ComponentConfig { project_root: &project.root, base_url_override, call_deadline: project.call_timeout, cache_dir });
     }
     let state_dir = project.lf_dir.join("externals").join(name);
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
@@ -1377,9 +1386,6 @@ struct ComponentConfig<'c> {
     /// The install's `--base-url`, lent to the module as a served one's
     /// MODULE_BASE_URL_OVERRIDE is.
     base_url_override: Option<&'c str>,
-    /// Every base URL among its entries' fields (`CONFIGURATION_FIELDS`) is
-    /// reachable too.
-    credentials: &'c Credentials,
     call_deadline: std::time::Duration,
     /// Where compiled components are kept; a test points it at a folder of its own.
     cache_dir: Option<PathBuf>,
@@ -1425,24 +1431,17 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     }
     let Declaring { external, declared, config } = declaring;
     let name = &external.manifest.name;
-    let base_url_fields: Vec<&str> = CONFIGURATION_FIELDS.iter().filter(|(_, read_as)| *read_as == ReadAs::ReachableBaseUrl).map(|(field, _)| *field).collect();
-    let own_base_urls = config.credentials.iter().filter(|credential| credential.external == *name).flat_map(|credential| {
-        let mut fields = crate::secret_stores::current_fields(credential);
-        base_url_fields.iter().filter_map(move |field| fields.remove(*field)).collect::<Vec<_>>()
-    });
-    let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
-    user.sort();
-    user.dedup();
-    let DeclaredComponent { path, reaches, reaches_any_host, capabilities, checked } = declared;
+    let DeclaredComponent { path, reaches, reaches_any_host, address_field, capabilities, checked } = declared;
+    let origins: Vec<module_component::Origin> = config.base_url_override.and_then(module_component::Origin::of).into_iter().collect();
     let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
     let any_host = reaches_any_host.is_some();
-    let key = LoadKey { path: &path, declared: &reaches, any_host, capabilities: &capabilities, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
+    let key = LoadKey { path: &path, declared: &reaches, any_host, address_field: address_field.as_deref(), capabilities: &capabilities, checksum, base_url_override: config.base_url_override, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
     let module_name = external.package().unwrap_or(name);
     let loading = module_component::Loading {
-        reaches: module_component::Reaches { declared: reaches, user, origins: Vec::new(), any_host },
+        reaches: module_component::Reaches { declared: reaches, origins, address_field, any_host },
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
         cache_dir: config.cache_dir.map(|dir| dir.join("components")),
@@ -1468,8 +1467,64 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     Ok(Reach::Component(module))
 }
 
-/// What a loaded component is shared under: one load per file, hosts, base
-/// URL and deadline.
+/// The origin a call made with a credential whose fields are `fields` is lent: the scheme, host and port of
+/// the address in the field the module's package names (`lf.addressField`, compared as `same_name` compares),
+/// read as the call reads the credential. One instance serves every credential of the module, so each call
+/// carries its own and no other call's; an address changed since the module loaded is lent at the next call.
+/// An address that is no http or https URL with a host lends nothing; `credential add` refuses one as it is typed.
+#[cfg(feature = "wasm")]
+pub fn lent_to_a_call(address_field: Option<&str>, fields: &crate::secrets_family::Fields) -> Option<module_component::Origin> {
+    let field = address_field?;
+    fields.iter().find(|(name, _)| crate::secrets::same_name(name, field)).and_then(|(_, address)| module_component::Origin::of(address))
+}
+
+/// What an address a person types (a credential's address field, `--base-url`) lends: its origin, or why it
+/// lends nothing. The reason never quotes the address, which may hold a password or a key in its query.
+pub fn typed_address_origin(address: &str) -> Result<String, &'static str> {
+    if holds_user_info(address) {
+        return Err(ADDRESS_HOLDS_USER_INFO);
+    }
+    lent_origin(address).ok_or_else(|| if writes_a_port_that_is_none(address) { ADDRESS_PORT_NOT_READ } else { ADDRESS_NOT_READ })
+}
+
+/// Why a typed address whose port is not a number from 1 to 65535 is refused, rather than lent its scheme's own port.
+pub const ADDRESS_PORT_NOT_READ: &str = "must write its port as a number from 1 to 65535";
+
+/// Why a typed address with a user name or password is refused: the request check reads past them, and they are secrets.
+pub const ADDRESS_HOLDS_USER_INFO: &str = "may not hold a user name or password: put them in the credential's own fields";
+
+/// Why a typed address the request check cannot read is refused.
+pub const ADDRESS_NOT_READ: &str = "must be an http or https URL with a host";
+
+/// The authority of `address`: between `//` and the path, query or fragment.
+fn authority_of(address: &str) -> &str {
+    let after_scheme = address.split_once("//").map_or("", |(_, rest)| rest);
+    after_scheme.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
+fn holds_user_info(address: &str) -> bool {
+    authority_of(address).contains('@')
+}
+
+/// Whether `address` writes, after its host, a port that is not a number from 1 to 65535: only to say why it lends nothing.
+fn writes_a_port_that_is_none(address: &str) -> bool {
+    let after_host = authority_of(address).rsplit_once(']').map_or(authority_of(address), |(_, rest)| rest);
+    after_host.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().ok().is_none_or(|port| port == 0))
+}
+
+/// The origin an address lends a component (its scheme, host and port, the port written only when it is not the
+/// scheme's own), read as the request check reads a request; None for an address that check cannot read. A build
+/// without WebAssembly runs no component, and reads it as a browser does.
+pub fn lent_origin(address: &str) -> Option<String> {
+    #[cfg(feature = "wasm")]
+    let origin = module_component::Origin::of(address).map(|origin| origin.to_string());
+    #[cfg(not(feature = "wasm"))]
+    let origin = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.port() != Some(0)).map(|url| url.origin().ascii_serialization());
+    origin
+}
+
+/// What a loaded component is shared under: one load per file, hosts, base URL
+/// and deadline. A credential's address is no part of it: each call carries its own.
 #[cfg(feature = "wasm")]
 struct LoadKey<'k> {
     path: &'k Path,
@@ -1477,19 +1532,29 @@ struct LoadKey<'k> {
     declared: &'k [String],
     /// Whether the module declares `reachesAnyHost`: like its hosts, read from `lf.lock` for an installed module.
     any_host: bool,
+    /// Its `addressField`, read from `lf.lock` for an installed module: the field a call may not update.
+    address_field: Option<&'k str>,
     /// What the package declares: the load is only good for the declaration it was compared with.
     capabilities: &'k [crate::capabilities::Capability],
     /// An installed module's checksum, of the bytes that were checked and are loaded.
     checksum: Option<&'k str>,
     base_url_override: Option<&'k str>,
-    user: &'k [String],
     call_deadline: std::time::Duration,
 }
 
 #[cfg(feature = "wasm")]
 impl LoadKey<'_> {
     fn text(&self) -> String {
-        let shared = format!("{}\0{}\0{}\0{:?}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.any_host, self.capabilities, self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
+        let shared = format!(
+            "{}\0{}\0{}\0{:?}\0{:?}\0{}\0{:?}",
+            self.path.display(),
+            self.declared.join(","),
+            self.any_host,
+            self.address_field,
+            self.capabilities,
+            self.base_url_override.unwrap_or_default(),
+            self.call_deadline
+        );
         // `install` and `update` replace an installed file at the same path,
         // so the checksum tells the new file from the loaded one.
         match self.checksum {
@@ -1537,6 +1602,8 @@ struct DeclaredComponent {
     reaches: Vec<String>,
     /// Why the module cannot name its hosts (`lf.reachesAnyHost`), when it says so.
     reaches_any_host: Option<String>,
+    /// The credential field whose address its user lends it (`lf.addressField`).
+    address_field: Option<String>,
     capabilities: Vec<crate::capabilities::Capability>,
     /// An installed module's file as it was checked, loaded in place of reading `path` again.
     checked: Option<crate::installed::Checked>,
@@ -1546,7 +1613,7 @@ struct DeclaredComponent {
 impl DeclaredComponent {
     /// An installed module's file, once its folder matches `lf.lock`.
     fn installed(ready: crate::installed::Ready) -> DeclaredComponent {
-        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, reaches_any_host: ready.reaches_any_host, capabilities: ready.capabilities, checked: Some(ready.checked) }
+        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, reaches_any_host: ready.reaches_any_host, address_field: ready.address_field, capabilities: ready.capabilities, checked: Some(ready.checked) }
     }
 
     /// Why `component` names no module of the release's, nor the kit's in its own project.
@@ -1576,13 +1643,18 @@ impl DeclaredComponent {
             .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
             .transpose()
             .map_err(|why| refuse(format!("{component}: {why}")))?;
+        let address_field = declared
+            .and_then(|lf| lf.get("addressField"))
+            .map(|value| crate::installed::address_field_name(value.as_str()))
+            .transpose()
+            .map_err(|why| refuse(format!("{component}: {why}")))?;
         let capabilities = crate::capabilities::declared(declared).map_err(|why| refuse(format!("{component}: {why}")))?;
         let path = folder.join(file);
         if !path.is_file() {
             let package = manifest.get("name").and_then(Js::as_str).unwrap_or(component);
             return Err(refuse(format!("its component {} is not built: build it with `pnpm --filter {package} build:component`", path.display())));
         }
-        Ok(DeclaredComponent { path, reaches, reaches_any_host, capabilities, checked: None })
+        Ok(DeclaredComponent { path, reaches, reaches_any_host, address_field, capabilities, checked: None })
     }
 }
 
@@ -1764,6 +1836,16 @@ fn serve_module_command(project: &Project, external: &str) -> Result<Vec<String>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// I6: the field a package names is found in a credential whatever its letter case, as every field name is.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_call_is_lent_the_address_field_its_package_names_in_any_letter_case() {
+        let fields: crate::secrets_family::Fields = [("BASEURL".to_owned(), "http://127.0.0.1:9001/v1".to_owned()), ("other".to_owned(), "http://127.0.0.1:9002".to_owned())].into();
+        assert_eq!(lent_to_a_call(Some("baseUrl"), &fields).map(|origin| origin.to_string()).as_deref(), Some("http://127.0.0.1:9001"));
+        assert_eq!(lent_to_a_call(Some("base_url"), &fields), None, "another name is another field");
+        assert_eq!(lent_to_a_call(None, &fields), None, "a package that names no field lends nothing");
+    }
 
     #[test]
     fn a_module_cannot_declare_a_setting_named_after_the_state_id() {
@@ -1974,11 +2056,36 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&folder).ok();
     }
 
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_project_folder_names_its_address_field_strictly() {
+        let folder = std::env::temp_dir().join(format!("lf-address-field-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("dist")).unwrap();
+        std::fs::write(folder.join("dist/mcp.wasm"), b"not read here").unwrap();
+        let read = |address_field: &str| {
+            let package = format!(r#"{{"name":"@listen-fire/mcp","lf":{{"component":"dist/mcp.wasm"{address_field}}}}}"#);
+            std::fs::write(folder.join("package.json"), package).unwrap();
+            DeclaredComponent::in_folder("mcp", "@lf/mcp", &folder).map(|declared| declared.address_field)
+        };
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read(r#","addressField":"url""#), Ok(Some("url".to_owned())));
+        assert_eq!(read(r#","addressfield":"url""#), Ok(None), "a misspelled field is not the field");
+        let not_a_name = format!("external \"mcp\": @lf/mcp: {}", crate::installed::ADDRESS_FIELD_NOT_A_NAME);
+        for value in ["true", r#""""#, "null", r#"["url"]"#, r#""the url""#] {
+            assert_eq!(read(&format!(r#","addressField":{value}"#)), Err(not_a_name.clone()), "{value}");
+        }
+        assert_eq!(
+            read(r#","addressField":"Oauth_Token_Url""#),
+            Err("external \"mcp\": @lf/mcp: lf.addressField must name a credential field of the module's own, not \"Oauth_Token_Url\", which listen-fire reads".to_owned())
+        );
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
     #[cfg(not(feature = "wasm"))]
     #[test]
     fn a_build_without_wasm_refuses_a_component_by_name() {
         let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap(), installed: None };
-        let config = ComponentConfig { project_root: Path::new("/x"), base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
+        let config = ComponentConfig { project_root: Path::new("/x"), base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
         let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
         assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
     }
@@ -2444,7 +2551,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, Placed { locked: &first, wasm: b"the first file" });
@@ -2463,7 +2570,7 @@ pub(crate) mod tests {
             let project = test_project(&root);
             let ready_now = || scan_externals(&project).unwrap()[0].installed.as_ref().unwrap().verify().unwrap();
             let key_of = |ready: &crate::installed::Ready| {
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
@@ -2489,7 +2596,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
@@ -2518,9 +2625,8 @@ pub(crate) mod tests {
             let found = scan_externals(&project).unwrap();
             let declared = DeclaredComponent::installed(found[0].installed.as_ref().unwrap().verify().unwrap());
             std::fs::write(root.join("lf-modules/@lf/airtable/module.wasm"), b"not the checked module").unwrap();
-            let credentials = Vec::new();
             let cache = temp_root();
-            let config = ComponentConfig { project_root: &root, base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
+            let config = ComponentConfig { project_root: &root, base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
             match load_component(Declaring { external: &found[0], declared, config }) {
                 Ok(Reach::Component(_)) => {}
                 Ok(_) => panic!("expected a component"),
@@ -2547,9 +2653,8 @@ pub(crate) mod tests {
             let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
             let checked = crate::role_contract::component_agrees(&ready.checked.bytes, crate::role_contract::Declaring { written: "@lf/airtable", role: None, declared: &ready.capabilities }).unwrap_err();
             let declared = DeclaredComponent::installed(ready);
-            let credentials = Vec::new();
             let cache = temp_root();
-            let config = ComponentConfig { project_root: &root, base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
+            let config = ComponentConfig { project_root: &root, base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
             let refused = match load_component(Declaring { external: &found[0], declared, config }) {
                 Ok(_) => panic!("an adapter that declares models was loaded"),
                 Err(refusal) => refusal,
@@ -2618,7 +2723,7 @@ pub(crate) mod tests {
                     let lending = module_component::Lending { state: module_component::StateAccess::ReadWrite(place), run: None };
                     let module = module.clone();
                     async move {
-                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted };
+                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted, lent: None };
                         String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
                     }
                 };

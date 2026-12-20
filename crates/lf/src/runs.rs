@@ -1552,6 +1552,11 @@ impl Session {
                 }
                 (ticked.answer, None, Js::Null)
             }
+            // Until the system unit's poll is built in, a listen on it fails
+            // by name rather than never firing.
+            None if key.adapter == crate::system_unit::SYSTEM && key.edge == crate::system_unit::EVENTS => {
+                return Err(format!("{}: the unit's events are not built into this build yet, so its edge '{}' is not polled", key.adapter, key.edge));
+            }
             None => return Err(format!("{}: not running, so its polled edge '{}' is not polled", key.adapter, key.edge)),
             Some(running) => {
                 if !running.methods.iter().any(|m| m == "poll") {

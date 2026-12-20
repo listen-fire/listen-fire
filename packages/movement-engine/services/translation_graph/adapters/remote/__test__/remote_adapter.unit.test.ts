@@ -17,7 +17,11 @@ jest.mock('../../../protocol/client', () => {
   return { ...actual, postRpc: jest.fn() };
 });
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { LANGUAGE_VERSION } from 'movement-lang';
+import { createMemoryVault, createSecretsFamily, DEFAULT_TOKEN_SETTINGS, pinFields, tokenPinOf, withTokenAddressOverride } from 'module-runtime';
 import { postRpc } from '../../../protocol/client';
 import { RemoteAdapter, createRemoteAdapter, fetchRemoteManifest } from '..';
 import { limitRequest, MemoryLimiter } from '../../../../limiter/limiter';
@@ -615,7 +619,7 @@ describe('fetchRemoteManifest refuses an older server', () => {
   });
 });
 
-describe('a jwtBearer credential, whose token this host does not make yet', () => {
+describe('a jwtBearer credential: the host makes its token, and a module on this machine is sent the token, never the key', () => {
   const gsa = {
     name: 'gsa',
     kind: 'jwtBearer' as const,
@@ -628,22 +632,78 @@ describe('a jwtBearer credential, whose token this host does not make yet', () =
       statementSeconds: 300,
       tokenAddress: [{ text: 'https://oauth2.googleapis.com/token' }],
       statementIn: 'assertionForm' as const,
-      answer: { token: 'access_token' },
+      answer: { token: 'access_token', expiresIn: 'expires_in' },
     },
   };
-  const refusal = 'declares credential "gsa" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet';
+  const here: RemoteAdapterConfig = { ...config, baseUrl: 'http://127.0.0.1:9/rpc' };
+  const KEY = readFileSync(join(__dirname, '../../../../../../../crates/lf/testdata/jwt_bearer/pkcs8_2048.pem'), 'utf8');
 
-  it('is refused by name when the manifest is read', async () => {
+  it('is refused by name for a module reached at a URL that is not this machine', async () => {
     postRpcMock.mockResolvedValueOnce({ protocolVersion: 2, protocolMinor: 14, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [], credentials: [gsa] });
-    await expect(fetchRemoteManifest(config, 's3cr3t')).rejects.toThrow(`Remote adapter "remote-email" at ${config.baseUrl} ${refusal}`);
+    await expect(fetchRemoteManifest(config, 's3cr3t')).rejects.toThrow(
+      'CREDENTIAL_DECLARATION_REFUSED: module "remote-email": credentials.kind: remote-email is reached at a URL that is not this machine, so it cannot declare a jwtBearer credential',
+    );
   });
 
-  it('is refused when bound, whatever methods the module lists', () => {
-    for (const methods of [ALL_METHODS, [...ALL_METHODS, 'refreshCredential']]) {
-      const binding = { name: 'gsa', secrets: {} as never, ref: 'gsa' };
-      expect(() =>
-        createRemoteAdapter({ documents, config, secret: 's3cr3t', cacheScopeId: CACHE_SCOPE, manifest: { ...manifest(methods), credentials: [gsa] }, credential: binding }),
-      ).toThrow(`Remote adapter "remote-email" ${refusal}`);
+  it.each(['http://[::1]:9/rpc', 'http://localhost:9/rpc', 'http://127.0.0.2:9/rpc'])('is held as a module on this machine when reached at %s', async (baseUrl) => {
+    postRpcMock.mockResolvedValueOnce({ protocolVersion: 2, protocolMinor: 14, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [], credentials: [gsa] });
+    await expect(fetchRemoteManifest({ ...config, baseUrl }, 's3cr3t')).resolves.toBeDefined();
+  });
+
+  it.each([
+    ['settings', { settings: [{ name: 'private_key' }] }, 'settings: private_key'],
+    ['positionArgs', { positionArgs: [{ name: 'PRIVATE_KEY', optionsFrom: 'Spreadsheet' }] }, 'positionArgs: PRIVATE_KEY'],
+  ])('is refused by name when its %s names the key, as its manifest is read', async (_member, extra, said) => {
+    postRpcMock.mockResolvedValueOnce({ protocolVersion: 2, protocolMinor: 14, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [], credentials: [gsa], ...extra });
+    await expect(fetchRemoteManifest(here, 's3cr3t')).rejects.toThrow(`CREDENTIAL_DECLARATION_REFUSED: module "remote-email": ${said} names the key of the jwtBearer credential "gsa"`);
+  });
+
+  it.each([
+    ['settingNames', { settingNames: ['Private_Key'] }, 'settings: Private_Key'],
+    ['positionArgNames', { positionArgNames: ['PRIVATE_KEY'] }, 'positionArgs: PRIVATE_KEY'],
+  ])('is refused by name when a manifest given to it carries %s that name the key', (_member, extra, said) => {
+    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: createMemoryVault() }), ref: 'gsa' };
+    expect(() => createRemoteAdapter({ documents, config: here, secret: 's3cr3t', cacheScopeId: CACHE_SCOPE, manifest: { ...manifest(), credentials: [gsa], ...extra }, credential: binding })).toThrow(
+      `CREDENTIAL_DECLARATION_REFUSED: module "remote-email": ${said} names the key of the jwtBearer credential "gsa"`,
+    );
+  });
+
+  it('is refused for a module that answers refreshCredential, however its manifest arrived', () => {
+    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: createMemoryVault() }), ref: 'gsa' };
+    expect(() =>
+      createRemoteAdapter({ documents, config: here, secret: 's3cr3t', cacheScopeId: CACHE_SCOPE, manifest: { ...manifest([...ALL_METHODS, 'refreshCredential']), credentials: [gsa] }, credential: binding }),
+    ).toThrow('CREDENTIAL_DECLARATION_REFUSED: module "remote-email": credentials.kind: remote-email answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes');
+  });
+
+  it('is sent the token made before its first call, and an update to a claim field is refused', async () => {
+    const pin = pinFields(tokenPinOf(withTokenAddressOverride('remote-email', gsa, 'http://127.0.0.1:9/token', { allowOverride: true }), 'remote-email'));
+    const vault = createMemoryVault({ gsa: { client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:9/token', ...pin } });
+    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: vault }), ref: 'gsa', tokenSettings: { ...DEFAULT_TOKEN_SETTINGS, allowTokenAddressOverride: true } };
+    const realFetch = global.fetch;
+    const exchanges: string[] = [];
+    global.fetch = (async (url: string | URL | Request) => {
+      exchanges.push(String(url));
+      return new Response(JSON.stringify({ access_token: 'ya29.minted', expires_in: 3599 }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const adapter = createRemoteAdapter({ documents, config: here, secret: 's3cr3t', cacheScopeId: CACHE_SCOPE, manifest: { ...manifest(), credentials: [gsa] }, credential: binding });
+      postRpcMock.mockResolvedValueOnce([]);
+      await adapter.listEntryPoints();
+      expect(exchanges).toEqual(['http://127.0.0.1:9/token']);
+      const sent = postRpcMock.mock.calls[0]?.[0].credential;
+      expect(sent?.fields).toEqual({ client_email: 'robot@example.test', access_token: 'ya29.minted', expires_at: expect.any(String) });
+      expect(JSON.stringify(postRpcMock.mock.calls)).not.toContain('PRIVATE KEY');
+
+      postRpcMock.mockImplementationOnce(async (call) => {
+        await call.onCredentialUpdate?.({ name: 'gsa', fields: { client_email: 'ceo@example.test' } });
+        return [];
+      });
+      await expect(adapter.listEntryPoints()).rejects.toThrow(
+        `CREDENTIAL_UPDATE_REFUSED: module "remote-email" answered an update to its credential's client_email: listen-fire signs with them, and only the person who connected the credential sets them`,
+      );
+      expect((await vault.resolve('gsa'))?.fields.client_email).toBe('robot@example.test');
+    } finally {
+      global.fetch = realFetch;
     }
   });
 });

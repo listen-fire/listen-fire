@@ -39,6 +39,7 @@ import {
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
+import { refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
@@ -567,7 +568,7 @@ function loadingContext(): ModuleContext {
 }
 
 /** The component's own manifest, checked as a served module's is. */
-async function readManifest(component: LoadedComponent): Promise<WireManifestResultShape> {
+async function readManifest(component: LoadedComponent, loading: ComponentLoading): Promise<WireManifestResultShape> {
   const envelope = { protocolVersion: PROTOCOL_VERSION, method: 'manifest', cacheScopeId: '<manifest>', params: {} };
   const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest', lending: refusing('module state is not lent to a "manifest" call') }));
   if (!body.ok) throw new Error(`module "${component.name}" refused its manifest: ${body.error.code} — ${body.error.message}`);
@@ -576,9 +577,19 @@ async function readManifest(component: LoadedComponent): Promise<WireManifestRes
   const manifest = METHODS.manifest.result.safeParse(body.result);
   if (!manifest.success) throw new ModuleAnswerInvalid(component.name, 'manifest', issueOf(manifest.error));
   if (manifest.data.plugins !== undefined) throw new Error(`module "${component.name}" offers functions (a plugin module), and this loader loads adapters only: run it in listen-fire, which runs a plugin module's component`);
-  // This host sends a component every stored field, so it would hand over the key: refused until it makes the token itself.
-  const jwtBearer = manifest.data.credentials?.find((credential) => credential.kind === 'jwtBearer');
-  if (jwtBearer !== undefined) throw new Error(`module "${component.name}" declares credential "${jwtBearer.name}" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet`);
+  // As listen-fire reads a WebAssembly module's: a jwtBearer token address among the hosts its package lists.
+  const hosts = loading.reaches === undefined ? undefined : { hosts: loading.reaches, anyHost: loading.reachesAnyHost === true };
+  refuseDeclarations(
+    {
+      module: component.name,
+      package: component.package ?? component.name,
+      reaching: { kind: 'component', hosts },
+      methods: manifest.data.methods,
+      settings: (manifest.data.settings ?? []).map((setting) => setting.name),
+      positionArgs: (manifest.data.positionArgs ?? []).map((arg) => arg.name),
+    },
+    manifest.data.credentials ?? [],
+  );
   return manifest.data;
 }
 
@@ -615,6 +626,7 @@ function adapterManifestOf(module: string, wire: WireManifestResultShape): Adapt
     ...(wire.description !== undefined ? { description: wire.description } : {}),
     ...(wire.listenSettingsBecome !== undefined ? { listenSettingsBecome: wire.listenSettingsBecome } : {}),
     ...(wire.listensLimitedBefore !== undefined ? { listensLimitedBefore: wire.listensLimitedBefore } : {}),
+    ...(wire.replaces !== undefined ? { replaces: wire.replaces } : {}),
     ...(wire.retiredSettings !== undefined ? { retiredSettings: wire.retiredSettings } : {}),
     ...(wire.positionArgs !== undefined ? { positionArgs: wire.positionArgs } : {}),
     ...(wire.introspectedSchema !== undefined ? { introspectedSchema: wire.introspectedSchema } : {}),
@@ -649,7 +661,7 @@ function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Pro
   }
   return once(modules, loadingKey(source, options), async () => {
     const component = await loadComponentFrom(source, options);
-    return adapterDefinition(component, await readManifest(component));
+    return adapterDefinition(component, await readManifest(component, options));
   });
 }
 
@@ -806,6 +818,8 @@ function componentAdapter(input: {
   /** A module's update to its credential, refused when it carries a field
    *  this host reads as its user's configuration. */
   const ownFields = <F extends Record<string, string>>(fields: F): F => {
+    const declared = manifest.credentials?.find((credential) => credential.name === ctx.credential.name);
+    if (declared !== undefined) refuseTokenUpdate(module, declared, fields);
     const carried = refusedUpdateFields(fields);
     if (carried.length > 0) {
       throw new Error(
@@ -820,8 +834,10 @@ function componentAdapter(input: {
     if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
     const stored = ctx.credential.name === '' ? undefined : await ctx.credential.fields();
     const stateId = stateIdOf(stored);
-    const credential = stored === undefined ? undefined : { name: ctx.credential.name, fields: withoutStateIdField(stored) };
+    // Never a jwtBearer key, by its declaration or by its name stored on the credential, nor a host's token field.
+    const credential = stored === undefined ? undefined : { name: ctx.credential.name, fields: sentFields(module, manifest.credentials ?? [], withoutStateIdField(stored)) };
     const settings = ctx.config.constructionArgs;
+    refuseKeyInSettings(module, manifest.credentials ?? [], settings);
     const envelope = {
       protocolVersion: PROTOCOL_VERSION,
       method,

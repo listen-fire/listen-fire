@@ -20,6 +20,7 @@
   "lf": {
     "name": "@lf/slack",
     "component": "dist/slack.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "slack.com",
       "files.slack.com"

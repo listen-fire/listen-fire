@@ -41,6 +41,7 @@ function adapterManifest(definition: AdapterModuleDefinition, instance: AnyAdapt
     ...(manifest.description !== undefined ? { description: manifest.description } : {}),
     ...(manifest.listenSettingsBecome !== undefined ? { listenSettingsBecome: manifest.listenSettingsBecome } : {}),
     ...(manifest.listensLimitedBefore !== undefined ? { listensLimitedBefore: manifest.listensLimitedBefore } : {}),
+    ...(manifest.replaces !== undefined && manifest.replaces.length > 0 ? { replaces: [...manifest.replaces] } : {}),
     ...(manifest.retiredSettings !== undefined ? { retiredSettings: manifest.retiredSettings.map((setting) => ({ ...setting })) } : {}),
     ...(manifest.positionArgs !== undefined && manifest.positionArgs.length > 0 ? { positionArgs: manifest.positionArgs.map((arg) => ({ ...arg })) } : {}),
     ...(manifest.introspectedSchema === true ? { introspectedSchema: true } : {}),

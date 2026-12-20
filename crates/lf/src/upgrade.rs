@@ -293,7 +293,7 @@ fn pin_step(lf_yaml: &str, remaining: usize, unchecked: usize) -> Result<PinStep
 
 pub async fn run(project: &Project, options: UpgradeOptions<'_>, out: &mut impl Write) -> Result<i32, String> {
     let io = |e: std::io::Error| e.to_string();
-    let mut checking = match open_checking(project, options.tenant).await? {
+    let mut checking = match open_checking(project, options.store).await? {
         Opened::MissingCredentials(missing) => {
             for m in &missing {
                 writeln!(out, "{}", crate::check::missing_line(m)).map_err(io)?;
@@ -430,8 +430,9 @@ pub async fn run(project: &Project, options: UpgradeOptions<'_>, out: &mut impl 
 pub struct UpgradeOptions<'a> {
     pub check_only: bool,
     pub all: bool,
-    /// The tenant the modules are told while the project is read (`crate::backend::tenant_told`).
-    pub tenant: &'a str,
+    /// The project's store: the tenant the modules are told while the project is read, and the module state
+    /// they may read (`crate::check::CheckingIn`).
+    pub store: &'a crate::check::StoreOf,
 }
 
 /// What a round over the whole project says, given the project's texts

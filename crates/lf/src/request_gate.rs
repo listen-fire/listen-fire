@@ -467,7 +467,8 @@ pub(crate) mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
         });
-        let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false };
+        // Its servers bind a port each, after it is loaded: every port of 127.0.0.1 is lent.
+        let reaches = Reaches { declared: Vec::new(), origins: (1..=u16::MAX).filter_map(|port| module_component::Origin::of(&format!("http://127.0.0.1:{port}"))).collect(), address_field: None, any_host: false };
         Rc::new(ComponentModule::load(wasm, Loading::new(reaches, Declared { state: Declaration::Declared, files: Declaration::Declared })).unwrap())
     }
 
@@ -526,7 +527,7 @@ pub(crate) mod tests {
     }
 
     async fn call(module: &ComponentModule, envelope: &str, limits: RequestLimits) -> String {
-        let calling = Calling { tenant: "local", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits };
+        let calling = Calling { tenant: "local", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits, lent: None };
         String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
     }
 

@@ -47,7 +47,7 @@ fn declarer(declared: &str, hosts: &[&str], any_host: bool) -> Rc<module_compone
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
     });
-    let reaches = Reaches { declared: hosts.iter().map(|h| h.to_string()).collect(), user: Vec::new(), origins: Vec::new(), any_host };
+    let reaches = Reaches { declared: hosts.iter().map(|h| h.to_string()).collect(), origins: Vec::new(), address_field: None, any_host };
     let mut loading = Loading::new(reaches, Declared { state: Declaration::Declared, files: Declaration::Declared });
     loading.base_url_override = Some(declared.to_string());
     Rc::new(ComponentModule::load(wasm, loading).unwrap())
@@ -592,7 +592,7 @@ fn the_pin_connect_decides_on_is_the_pin_a_call_checks_for_a_module_installed_un
             credentials
         };
         let before = held(&name, None);
-        let facts = crate::connect::ManifestFacts { declarations: declarations.clone(), answer: Js::Null };
+        let facts = crate::connect::ManifestFacts { declarations: declarations.clone(), answer: Js::Null, address_field: None };
         let mut prompter = crate::prompt::Prompter::from_lines("", false);
         let mut interview = crate::connect::Interview::new(&mut prompter, true);
         let options = crate::connect::ConnectOptions { yes: true, ..Default::default() };

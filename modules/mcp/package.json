@@ -19,7 +19,7 @@
   "lf": {
     "name": "@lf/mcp",
     "component": "dist/mcp.wasm",
-    "reachesAnyHost": "An MCP server's address is the one you give when you connect it, so this module cannot name its hosts ahead of time."
+    "addressField": "url"
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^"

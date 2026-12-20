@@ -12,11 +12,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use module_component::{Admitted, ComponentError, ComponentModule, Declared, Declaration, FilesLending, HeaderName, HeaderValue, Lending, Loading, NotAdmitted, Reaches, RequestBounds, RequestGate, RequestLimits};
+use module_component::{Admitted, ComponentError, ComponentModule, Declared, Declaration, FilesLending, HeaderName, HeaderValue, Lending, Loading, NotAdmitted, Origin, Reaches, RequestBounds, RequestGate, RequestLimits};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, oneshot};
 
+
+/// Every port of 127.0.0.1 over http, lent as origins are: what these tests are about is what a reached
+/// server answers, and each binds a port of its own after the module is loaded or beside another.
+fn every_port_of_loopback() -> Vec<Origin> {
+    (1..=u16::MAX).filter_map(|port| Origin::of(&format!("http://127.0.0.1:{port}"))).collect()
+}
 fn hello_wasm() -> PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT
@@ -231,7 +237,7 @@ const LABEL: &str = "x-listen-fire-kit-call";
 
 async fn call_limited(module: &ComponentModule, envelope: &str, label: &'static str, limits: RequestLimits) -> Result<String, ComponentError> {
     let header = (HeaderName::from_static(LABEL), HeaderValue::from_static(label));
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 
@@ -240,7 +246,7 @@ fn fetch(address: SocketAddr) -> String {
 }
 
 fn the_users_host() -> Reaches {
-    Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false }
+    Reaches { declared: vec![], origins: every_port_of_loopback(), address_field: None, any_host: false }
 }
 
 fn declares_state_and_files() -> Declared {
@@ -289,7 +295,7 @@ fn a_request_refused_by_reaches_never_asks_the_gate() {
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(200, Duration::ZERO).await;
         let gate = Arc::new(Fake::new("k"));
-        let airtable_only = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new(), any_host: false };
+        let airtable_only = Reaches { declared: vec!["api.airtable.com".to_owned()], origins: Vec::new(), address_field: None, any_host: false };
         let module = load(Loading::new(airtable_only, declares_state_and_files()));
         let answer = call_limited(&module, &fetch(address), "1 getRelated", counted(&gate)).await.unwrap();
         assert!(answer.contains("LF_POLICY_REFUSAL"), "{answer}");

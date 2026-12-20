@@ -24,6 +24,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [10. The Anthropic client is a module you add](#10-the-anthropic-client-is-a-module-you-add)
 - [11. A write that timed out needs `--force` to run again](#11-a-write-that-timed-out-needs---force-to-run-again)
 - [12. A run's limits count requests, and a cut walk fails](#12-a-runs-limits-count-requests-and-a-cut-walk-fails)
+- [13. A private key in an ordinary credential field is refused](#13-a-private-key-in-an-ordinary-credential-field-is-refused)
 
 ## 1. How the pin moves
 
@@ -141,7 +142,17 @@ A connection given `spreadsheet:` offers only that spreadsheet's tables, tabs an
 - Set `spreadsheet:` to the granted name exactly. A spreadsheet is granted by a run that writes `drive-[:Grants]-> { Id }` through a connection that does not set `spreadsheet:`.
 - A write that names no spreadsheet used to go to the first spreadsheet that held the table. When two granted spreadsheets hold a table of the same name, it now fails by name and writes nothing. Set `spreadsheet:` on the connection, or write through a `Spreadsheet` node.
 
-A program that still names `google_sheets` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the rename above.
+### A program that still names `google_sheets`
+
+Add the Google Drive module first (`listen-fire add @lf/google-drive`). With it added, a program that still imports or connects `google_sheets` fails `listen-fire check` with `MOV_ADAPTER_RETIRED`:
+
+```
+error MOV_ADAPTER_RETIRED `google_sheets` is now part of `google_drive`: change the import and the connect to `google_drive`, and add the credential again with `listen-fire credential add --module @lf/google-drive`
+```
+
+- The checker knows `google_sheets` is replaced only because the Google Drive module says so. A project that has not added that module sees the ordinary error for a module that is not installed instead: `MOV_IMPORT_UNKNOWN Unknown adapter 'google_sheets' in 'adapters'`.
+- `check` reads only the modules some program imports. So the message appears once one program in the project imports `google_drive`; until then the ordinary error above is shown.
+- The fix is the rename above.
 
 ### Connecting the module and signing in again
 
@@ -546,3 +557,11 @@ One limit used to stand for three costs: a run failed after 2,000 calls to modul
 - **A walk's kept records count while it fetches.** A walk that keeps more than `MOVEMENT_MAX_COLLECTION_ITEMS` records (1,000,000 by default) fails while it fetches, naming the walk, instead of after every record is in memory.
 
 The embed host and the fragment API have no request limit in 0.18.
+
+## 13. A private key in an ordinary credential field is refused
+
+A value shaped like a private key (a PEM block, or Google's key file) in any field of a credential other than the key field of a `jwtBearer` credential, or in a setting of an adapter, now fails the call before it is sent, in listen-fire, `@listen-fire/embed`, `@listen-fire/module-kit` and `@listen-fire/engine`. The failure reads `PRIVATE_KEY_IN_FIELD: the field service_account_json holds a private key; acme is sent every field but private_key`.
+
+- **Who is affected.** An operator or an embedder that keeps a PEM in an ordinary credential field, such as a `static` credential's `service_account_json`.
+- **What to do.** Use a module that declares a `jwtBearer` credential and put the key in its key field: the host then signs, and the module is sent the token and never the key. [Signing in with a key](../contracts/signing-in-with-a-key.md) says how.
+- **Not affected.** A role module that declares no credential (the three older Google role modules) still reads a Google key as a setting.

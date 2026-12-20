@@ -4,7 +4,9 @@
 // manifest read needs. With no override it declares a Google service account
 // as a `jwtBearer` credential. Any other call answers the settings and the
 // credential it was handed, as they arrived, so a test reads what the host
-// sent it.
+// sent it. A setting named `update` holds the JSON of the fields the call
+// answers as an update to its credential; one named `echo` answers the credential it was sent as the
+// update's `seen` field. Either answers an empty list.
 
 import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import { takeHostPart } from '../../../../../packages/module-kit/component/call';
@@ -48,6 +50,14 @@ export const adapter = {
     if (asked.method === 'manifest') {
       const declared = part !== undefined ? part.baseUrlOverride : baseUrlOverride();
       return JSON.stringify({ ok: true, result: { ...MANIFEST, ...(declared ? JSON.parse(declared) : GOOGLE_SERVICE_ACCOUNT) } });
+    }
+    const setting = (name: string): unknown => (asked.settings !== undefined && typeof asked.settings === 'object' ? Reflect.get(asked.settings, name) : undefined);
+    const credential = asked.credential !== undefined && typeof asked.credential === 'object' ? asked.credential : undefined;
+    const update = setting('update');
+    const echo = setting('echo');
+    if (credential !== undefined && (typeof update === 'string' || typeof echo === 'string')) {
+      const fields = typeof update === 'string' ? JSON.parse(update) : { seen: JSON.stringify(credential) };
+      return JSON.stringify({ ok: true, result: [], credentialUpdate: { name: Reflect.get(credential, 'name'), fields } });
     }
     return JSON.stringify({ ok: true, result: { settings: asked.settings ?? null, credential: asked.credential ?? null } });
   },

@@ -114,8 +114,9 @@ pub struct ModuleManifest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Runs {
     /// `reaches_any_host`: the module's sentence of why it cannot name the hosts it reaches; when
-    /// present, its requests may go to any host over HTTPS on the default port.
-    Component { reaches: Vec<String>, reaches_any_host: Option<String>, capabilities: Vec<Capability> },
+    /// present, its requests may go to any host over HTTPS on the default port. `address_field`: the
+    /// credential field whose address (its scheme, host and port) its user lends it (`addressField`).
+    Component { reaches: Vec<String>, reaches_any_host: Option<String>, address_field: Option<String>, capabilities: Vec<Capability> },
     Remote { url: String, reaches: Vec<String> },
     Mcp { url: String },
 }
@@ -209,6 +210,40 @@ pub(crate) fn reaches_text(reaching: Reaching<'_>) -> String {
     }
 }
 
+/// Why a package's or a manifest's `addressField` is refused when it is not a field name at all.
+pub(crate) const ADDRESS_FIELD_NOT_A_NAME: &str = "lf.addressField must be the name of one of the module's credential fields: letters, digits and _";
+
+/// The one rule for `addressField`, in every reader: `text` is the field's value when it is text, None
+/// when it is any other value. A field the host reads as its own is refused, so that what a person
+/// types there cannot also move a token or a host setting.
+pub(crate) fn address_field_name(text: Option<&str>) -> Result<String, String> {
+    let Some(name) = text.filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) else {
+        return Err(ADDRESS_FIELD_NOT_A_NAME.to_owned());
+    };
+    if crate::oauth2::is_read_by_the_host(name) {
+        return Err(format!("lf.addressField must name a credential field of the module's own, not \"{name}\", which listen-fire reads"));
+    }
+    Ok(name.to_owned())
+}
+
+/// Why a module that fills a role is refused an `addressField`: its address is its install's.
+pub(crate) const ADDRESS_FIELD_OF_A_ROLE: &str = "lf.addressField names an adapter's credential field; a module that fills a role is lent the address given at listen-fire connect --base-url";
+
+/// What the line `add` prints says the module may reach beyond its hosts: the address in its
+/// credential field, or the one given at `connect --base-url`.
+pub(crate) fn address_line(address_field: Option<&str>) -> String {
+    match address_field {
+        Some(field) => format!("It may also send requests to the address you give in its credential field \"{field}\", over that address's own scheme and port, in the calls made with that credential, and to an address you give at listen-fire connect --base-url."),
+        None => "It may also send requests to an address you give at listen-fire connect --base-url.".to_string(),
+    }
+}
+
+fn address_field_field(raw: &Map<String, Value>) -> Result<Option<String>, String> {
+    raw.get("addressField")
+        .map(|value| address_field_name(value.as_str()).map_err(|why| format!("the manifest's {}", why.strip_prefix("lf.").unwrap_or(&why))))
+        .transpose()
+}
+
 fn reaches_any_host_field(raw: &Map<String, Value>) -> Result<Option<String>, String> {
     raw.get("reachesAnyHost")
         .map(|value| reaches_any_host_sentence(value.as_str()).map_err(|why| format!("the manifest's {}", why.strip_prefix("lf.").unwrap_or(&why))))
@@ -282,7 +317,12 @@ impl ModuleManifest {
                 .ok_or("the manifest's \"protocolMinor\" must be a whole number")?,
         };
         let runs = match string_field(raw, "runs")?.as_str() {
-            "component" => Runs::Component { reaches: reaches_field(raw)?, reaches_any_host: reaches_any_host_field(raw)?, capabilities: capabilities_field(raw)? },
+            "component" => Runs::Component {
+                reaches: reaches_field(raw)?,
+                reaches_any_host: reaches_any_host_field(raw)?,
+                address_field: address_field_field(raw)?,
+                capabilities: capabilities_field(raw)?,
+            },
             "remote" => Runs::Remote {
                 url: string_field(raw, "url")?,
                 reaches: reaches_field(raw)?,
@@ -300,6 +340,9 @@ impl ModuleManifest {
                 return Err("the manifest has no \"protocol\", which a component or remote module needs".into());
             }
             _ => {}
+        }
+        if let (Some(_), Runs::Component { address_field: Some(_), .. }) = (role, &runs) {
+            return Err(format!("the manifest's {}", ADDRESS_FIELD_OF_A_ROLE.strip_prefix("lf.").unwrap_or(ADDRESS_FIELD_OF_A_ROLE)));
         }
         Ok(ModuleManifest { name, role, version, protocol, protocol_minor, runs })
     }
@@ -612,6 +655,8 @@ pub struct Ready {
     pub reaches: Vec<String>,
     /// Why the module cannot name its hosts, when its manifest says so (`reachesAnyHost`).
     pub reaches_any_host: Option<String>,
+    /// The credential field whose address its user lends it (`addressField`).
+    pub address_field: Option<String>,
     pub capabilities: Vec<Capability>,
     pub checked: Checked,
 }
@@ -632,7 +677,7 @@ impl fmt::Debug for Checked {
 
 impl fmt::Debug for Ready {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("reaches_any_host", &self.reaches_any_host).field("capabilities", &self.capabilities).field("checked", &self.checked).finish()
+        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("reaches_any_host", &self.reaches_any_host).field("address_field", &self.address_field).field("capabilities", &self.capabilities).field("checked", &self.checked).finish()
     }
 }
 
@@ -796,8 +841,8 @@ impl Installed {
             code: "MODULE_KIND_NOT_INSTALLABLE",
             message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", self.name, self.locked.version),
         };
-        let (reaches, reaches_any_host, capabilities) = match manifest.runs {
-            Runs::Component { reaches, reaches_any_host, capabilities } => (reaches, reaches_any_host, capabilities),
+        let (reaches, reaches_any_host, address_field, capabilities) = match manifest.runs {
+            Runs::Component { reaches, reaches_any_host, address_field, capabilities } => (reaches, reaches_any_host, address_field, capabilities),
             Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
             Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
         };
@@ -822,7 +867,7 @@ impl Installed {
                 ),
             });
         }
-        Ok(Ready { wasm, reaches, reaches_any_host, capabilities, checked: Checked { bytes, checksum: found } })
+        Ok(Ready { wasm, reaches, reaches_any_host, address_field, capabilities, checked: Checked { bytes, checksum: found } })
     }
 }
 
@@ -1731,12 +1776,43 @@ mod tests {
     #[test]
     fn a_component_manifest_lists_the_capabilities_it_declares() {
         let manifest = |capabilities: serde_json::Value| ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": capabilities})).unwrap().runs;
-        assert_eq!(manifest(json!(["state"])), Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![Capability::State] });
-        assert_eq!(manifest(json!([])), Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![] });
+        assert_eq!(manifest(json!(["state"])), Runs::Component { reaches: vec![], reaches_any_host: None, address_field: None, capabilities: vec![Capability::State] });
+        assert_eq!(manifest(json!([])), Runs::Component { reaches: vec![], reaches_any_host: None, address_field: None, capabilities: vec![] });
         let without = ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component"})).unwrap();
-        assert_eq!(without.runs, Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![] });
+        assert_eq!(without.runs, Runs::Component { reaches: vec![], reaches_any_host: None, address_field: None, capabilities: vec![] });
         assert!(ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["tools"]})).is_err());
-        assert_eq!(manifest(json!(["files"])), Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![Capability::Files] });
+        assert_eq!(manifest(json!(["files"])), Runs::Component { reaches: vec![], reaches_any_host: None, address_field: None, capabilities: vec![Capability::Files] });
+    }
+
+    #[test]
+    fn a_manifest_names_the_credential_field_that_holds_its_address() {
+        let manifest = |extra: serde_json::Value| {
+            let mut raw = json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component"});
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            ModuleManifest::parse(&raw).map(|manifest| manifest.runs)
+        };
+        assert_eq!(manifest(json!({"addressField": "url"})), Ok(Runs::Component { reaches: vec![], reaches_any_host: None, address_field: Some("url".into()), capabilities: vec![] }));
+        assert_eq!(manifest(json!({"addressField": "server_Url2"})).map(|runs| matches!(runs, Runs::Component { address_field: Some(_), .. })), Ok(true));
+        assert_eq!(manifest(json!({"addressfield": "url"})), Ok(Runs::Component { reaches: vec![], reaches_any_host: None, address_field: None, capabilities: vec![] }), "a misspelled field is not the field");
+        let not_a_name = "the manifest's addressField must be the name of one of the module's credential fields: letters, digits and _";
+        for value in [json!(""), json!(true), json!(["url"]), json!({"field": "url"}), json!(3), json!("my url"), json!("url\u{1b}[2K"), json!("ürl"), json!("a.b"), json!(null)] {
+            assert_eq!(manifest(json!({"addressField": value.clone()})), Err(not_a_name.to_string()), "{value}");
+        }
+        // Each is a field the host reads as its own, in any letter case.
+        for read in ["access_token", "ACCESS_TOKEN", "expires_at", "refresh_token", "id_token", "oauth_token_url", "base_url_override", "client_secret", "Client_Id", "lf_x", "LF_STATE_ID", "module", "credential", "outgoing_token", "redirect_port"] {
+            assert_eq!(
+                manifest(json!({"addressField": read})),
+                Err(format!("the manifest's addressField must name a credential field of the module's own, not \"{read}\", which listen-fire reads")),
+            );
+        }
+        let role = ModuleManifest::parse(&json!({"name": "@acme/models", "role": "models", "version": "1.0.0", "protocol": 2, "runs": "component", "addressField": "url"})).unwrap_err();
+        assert_eq!(role, "the manifest's addressField names an adapter's credential field; a module that fills a role is lent the address given at listen-fire connect --base-url");
+    }
+
+    #[test]
+    fn add_says_what_a_module_may_reach_beyond_its_hosts() {
+        assert_eq!(address_line(Some("url")), "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port, in the calls made with that credential, and to an address you give at listen-fire connect --base-url.");
+        assert_eq!(address_line(None), "It may also send requests to an address you give at listen-fire connect --base-url.");
     }
 
     #[test]
@@ -1747,9 +1823,9 @@ mod tests {
             raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             ModuleManifest::parse(&raw).map(|manifest| manifest.runs)
         };
-        assert_eq!(manifest(json!({"reachesAnyHost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: Some(why.into()), capabilities: vec![] }));
-        assert_eq!(manifest(json!({})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, capabilities: vec![] }));
-        assert_eq!(manifest(json!({"reachesAnyhost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, capabilities: vec![] }), "a misspelled field is not the field");
+        assert_eq!(manifest(json!({"reachesAnyHost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: Some(why.into()), address_field: None, capabilities: vec![] }));
+        assert_eq!(manifest(json!({})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, address_field: None, capabilities: vec![] }));
+        assert_eq!(manifest(json!({"reachesAnyhost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, address_field: None, capabilities: vec![] }), "a misspelled field is not the field");
         assert_eq!(manifest(json!({"reachesAnyHost": "false"})).map(|runs| matches!(runs, Runs::Component { reaches_any_host: Some(_), .. })), Ok(true), "the text \"false\" is a sentence");
         let lines = request_lines(Reaching { hosts: &["graph.facebook.com".to_string()], any_host: Some("Links name\nfake.example\u{1b}[2K hosts.") });
         assert_eq!(lines, ["It may send requests to any host. The module says why: Links name\\u{a}fake.example\\u{1b}[2K hosts.", "It names: graph.facebook.com"]);
@@ -1779,7 +1855,7 @@ mod tests {
         assert_eq!(component.name, "@lf/airtable");
         assert_eq!(component.version, "0.14.0");
         assert_eq!(component.protocol, Some(2));
-        assert_eq!(component.runs, Runs::Component { reaches: vec!["api.airtable.com".into()], reaches_any_host: None, capabilities: vec![] });
+        assert_eq!(component.runs, Runs::Component { reaches: vec!["api.airtable.com".into()], reaches_any_host: None, address_field: None, capabilities: vec![] });
 
         let remote = ModuleManifest::parse(&json!({
             "name": "@acme/crm", "version": "1.2.0", "protocol": 2, "runs": "remote",

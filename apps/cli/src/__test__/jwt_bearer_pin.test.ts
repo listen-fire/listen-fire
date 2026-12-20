@@ -230,6 +230,24 @@ test('connect and credential add print the declaration before the key, the pin i
   }
 });
 
+test('--print-pin with --oauth-token-url prints the digest of the declaration with that address, and writes nothing', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    await ok(connect(dir, fake.url));
+    const held = await printedDigest(dir);
+    const other = 'http://127.0.0.1:9/other';
+    const printed = await ok(lf(dir, ['connect', 'acme_crm', '--print-pin', '--oauth-token-url', other]));
+    assert.match(printed, /^ {2}the token address: "http:\/\/127\.0\.0\.1:9\/other"$/m);
+    const digest = /^LF_SECRET__[A-Z_<>]+__LF_TOKEN_DECLARATION=([0-9a-f]{64})$/m.exec(printed)?.[1];
+    assert.ok(digest !== undefined && digest !== held, printed);
+    assert.equal(await printedDigest(dir), held, 'the address given was not written');
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('an entry from the environment makes no token until it holds what connect --print-pin prints', async () => {
   const fake = await fakeTokenAddress();
   const dir = project();

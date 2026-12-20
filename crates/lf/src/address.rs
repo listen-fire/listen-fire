@@ -33,7 +33,7 @@ fn say_diagnostic(out: &mut impl Write, diagnostic: &Diagnostic) -> Result<(), S
     say(out, &format!("{severity} {} {}", diagnostic.code, external_text(&diagnostic.message)))
 }
 
-pub async fn run(project: &Project, address: &str, tenant: &str, out: &mut impl Write) -> Result<i32, String> {
+pub async fn run(project: &Project, address: &str, store: &crate::check::StoreOf, out: &mut impl Write) -> Result<i32, String> {
     let (read, program) = match Address::read(address) {
         Ok(read) => read,
         Err(refused) => {
@@ -43,7 +43,7 @@ pub async fn run(project: &Project, address: &str, tenant: &str, out: &mut impl 
     };
     let source = read.program();
     let file = MovementFile { name: "address".into(), path: PathBuf::from("address"), source, version: None };
-    let checking = match open_checking_of(project, &file, tenant).await? {
+    let checking = match open_checking_of(project, &file, store).await? {
         Opened::Ready(checking) => checking,
         Opened::MissingCredentials(missing) => {
             for credential in &missing {

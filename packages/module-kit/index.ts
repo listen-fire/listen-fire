@@ -1,6 +1,7 @@
 // The module kit: define a module once (an adapter or a set of plugins), load
 // it in process or serve it as a protocol-2 process.
 
+export * from './credentials';
 export * from './define';
 export * from './manifest';
 export * from './in_process';

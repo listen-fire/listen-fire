@@ -34,7 +34,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::core::{CoreModule, Fills, ProcessModule};
@@ -43,7 +43,7 @@ use crate::obj;
 use crate::project::Project;
 use crate::secret_stores::{Entry, EntryChange, FileSecrets, assert_sops_runs, change_entry, write_staged};
 use crate::secrets::{Binding, Credentials, ENV_PREFIX, SecretsFile, install_of, parse_entry, read_secrets_file, secrets_file_of, secrets_paths};
-use crate::secrets_family::{Fields, FileLock, LOCK_WAIT, Lease, LocalFuture, POLL_EVERY, Record, SecretsBackend, WriteBack, content_version};
+use crate::secrets_family::{Fields, FileLock, Lease, LocalFuture, LockTiming, POLL_EVERY, Record, SecretsBackend, WriteBack, content_version};
 use crate::slot_client::SlotClient;
 
 /// How long one call to a secrets module may take, unless
@@ -51,8 +51,8 @@ use crate::slot_client::SlotClient;
 /// thread, doors and drain and stopping included, and a runner on a shared
 /// module makes them every few minutes, so one that never answers must end.
 /// Every method is a store's read or write. `secrets.lock` answers at once
-/// (the LOCK_WAIT of 10 s is listen-fire asking again, each time a call of its
-/// own). The longest a call can rightly take is a module's first, which may
+/// (the lock's wait, crate::secrets_family::LockTiming, is listen-fire asking
+/// again, each time a call of its own). The longest a call can rightly take is a module's first, which may
 /// spend slot_client's START_TIMEOUT of 30 s starting before it is asked, so
 /// this leaves as long again for the answer. It is also the longest a stopped
 /// runner waits for a module that has hung. After a timeout the module is not
@@ -144,7 +144,7 @@ impl From<EntryError> for String {
 /// What fills the secrets slot: the family's store (resolve, write back by
 /// version, lease, writable) plus what listen-fire reads the whole list by and
 /// changes whole entries with.
-pub trait SecretsStore: SecretsBackend {
+pub trait SecretsStore: SecretsBackend + Send + Sync {
     /// Where its credentials are kept, as messages name it (a file's path).
     fn label(&self) -> String;
     /// Where a credential that is not there was looked for.
@@ -252,12 +252,22 @@ impl SecretsBackend for FileSecretsModule {
         }
     }
 
-    /// The file's lock file, whichever credential: a refresh and an entry's
-    /// change take the same one.
-    fn lock<'a>(&'a self, _reference: &'a str, ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
+    /// The entry's own lock: a refresh and the entry's change take the same one. It ends with its holder, so it
+    /// needs no lease's ttl.
+    fn lock<'a>(&'a self, reference: &'a str, _ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
         Box::pin(async move {
             match self.found() {
-                Some(path) => Ok(Lease::of_file(FileLock::acquire_for(&path, Duration::from_millis(ttl_ms)).await?)),
+                Some(path) => Ok(Lease::of_file(FileLock::entry(&path, reference, LockTiming::now().wait).await?)),
+                None => Ok(Lease::none()),
+            }
+        })
+    }
+
+    /// The file's lock: every write rewrites the whole file.
+    fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+        Box::pin(async move {
+            match self.found() {
+                Some(path) => Ok(Lease::of_file(FileLock::whole(&path).await?)),
                 None => Ok(Lease::none()),
             }
         })
@@ -407,6 +417,7 @@ impl SecretsBackend for ProcessSecrets {
     /// The module's lease: asked for again until it is free, as a lock file is waited for.
     fn lock<'a>(&'a self, reference: &'a str, ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
         Box::pin(async move {
+            let wait = LockTiming::now().wait;
             let started = Instant::now();
             loop {
                 let answer = self.call("secrets.lock", obj! { "ref" => Js::str(reference), "ttlMs" => Js::Num(ttl_ms.into()) })?;
@@ -416,8 +427,8 @@ impl SecretsBackend for ProcessSecrets {
                 if answer != Js::Null {
                     return Err(self.unexpected("secrets.lock", &answer));
                 }
-                if started.elapsed() > LOCK_WAIT {
-                    return Err(format!("{} kept credential \"{reference}\" locked by another listen-fire for {}s", self.client.label, LOCK_WAIT.as_secs()));
+                if started.elapsed() > wait {
+                    return Err(format!("{} kept credential \"{reference}\" locked by another listen-fire for {}s", self.client.label, wait.as_secs()));
                 }
                 tokio::time::sleep(POLL_EVERY).await;
             }
@@ -464,7 +475,7 @@ impl SecretsStore for ProcessSecrets {
 
     fn replace<'a>(&'a self, reference: &'a str, next: &'a dyn Fn(Option<Entry>) -> Result<Entry, String>) -> LocalFuture<'a, Result<(), EntryError>> {
         Box::pin(async move {
-            let lease = self.lock(reference, crate::secrets_family::LEASE_TTL_MS).await?;
+            let lease = self.lock(reference, LockTiming::now().lease_ttl_ms()).await?;
             let replaced = (|| {
                 let entry = next(self.current_entry(reference)?)?;
                 self.changed("secrets.replace", entry_params(reference, &entry)?)
@@ -580,32 +591,32 @@ fn entry_params(reference: &str, entry: &Entry) -> Result<Obj, String> {
 thread_local! {
     /// The store the last opened secrets came from: what a loaded
     /// credential is refreshed and written back through.
-    static SLOT: RefCell<Option<Rc<dyn SecretsStore>>> = const { RefCell::new(None) };
+    static SLOT: RefCell<Option<Arc<dyn SecretsStore>>> = const { RefCell::new(None) };
     /// A module listen-fire does not build in, reached once per project and module.
-    static STARTED: RefCell<HashMap<(PathBuf, String), Rc<ProcessSecrets>>> = RefCell::new(HashMap::new());
+    static STARTED: RefCell<HashMap<(PathBuf, String), Arc<ProcessSecrets>>> = RefCell::new(HashMap::new());
 }
 
-pub fn install(store: Rc<dyn SecretsStore>) {
+pub fn install(store: Arc<dyn SecretsStore>) {
     SLOT.with(|slot| *slot.borrow_mut() = Some(store));
 }
 
-pub fn installed() -> Option<Rc<dyn SecretsStore>> {
+pub fn installed() -> Option<Arc<dyn SecretsStore>> {
     SLOT.with(|slot| slot.borrow().clone())
 }
 
 /// The module lf.yaml's `core: { secrets: … }` names, reached with its own settings.
-pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Rc<dyn SecretsStore>, String> {
+pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Arc<dyn SecretsStore>, String> {
     let module = &project.core.secrets;
     let process = match &module.fills {
         Fills::Process(process) => process,
-        Fills::BuiltIn => return Ok(Rc::new(FileSecretsModule::of_project(project, env))),
+        Fills::BuiltIn => return Ok(Arc::new(FileSecretsModule::of_project(project, env))),
         Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
     };
     let key = (project.root.clone(), module.name.to_string());
     if let Some(started) = STARTED.with(|started| started.borrow().get(&key).cloned()) {
         return Ok(started);
     }
-    let started = Rc::new(ProcessSecrets::start(&module.name, process, &module_settings(project, env, module)?)?);
+    let started = Arc::new(ProcessSecrets::start(&module.name, process, &module_settings(project, env, module)?)?);
     STARTED.with(|s| s.borrow_mut().insert(key, started.clone()));
     Ok(started)
 }
@@ -777,23 +788,248 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# keep\nacme:\n  external: acme_crm\n  token: t2\n");
     }
 
+    /// A refresh holds its own entry for the length of its exchange, and the whole file only for the reread and
+    /// the write: another entry of the same file is written back and changed whole while the exchange runs.
     #[test]
-    fn the_file_modules_lease_is_its_lock_file_and_another_waits_for_it() {
-        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\n");
-        let lock_file = PathBuf::from(format!("{}.lock", path.display()));
+    fn an_exchange_holds_only_its_entry_so_another_entry_of_the_file_is_written_meanwhile() {
+        use crate::secrets_family::{RefreshFailure, SecretsFamily};
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\nother:\n  external: other_crm\n  token: o\n");
+        let exchanging = SecretsFamily::new(Box::new(module), Box::new(|_| {}));
+        let beside = SecretsFamily::new(Box::new(FileSecretsModule::at(&path).unwrap()), Box::new(|_| {}));
+        let meanwhile: RefCell<Vec<String>> = RefCell::default();
+        block_on(async {
+            let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
+                Box::pin(async {
+                    let within = Duration::from_secs(2);
+                    let other = beside.resolve("other").unwrap().version;
+                    let written = tokio::time::timeout(within, beside.write_back("other", &Fields::from([("token".to_string(), "o2".to_string())]), &other)).await;
+                    meanwhile.borrow_mut().push(format!("write back: {:?}", written.map(|outcome| outcome.map(drop))));
+                    let file = secrets_file_of(&path).unwrap();
+                    let created = tokio::time::timeout(within, change_entry(&file, "third", EntryChange::Create(vec![("external".to_string(), "third_crm".to_string())]))).await;
+                    meanwhile.borrow_mut().push(format!("change: {created:?}"));
+                    Ok(Fields::from([("token".to_string(), "t2".to_string())]))
+                })
+            };
+            let seen = exchanging.resolve("acme").unwrap().version;
+            exchanging.refresh("acme", &seen, &refresher).await.unwrap();
+        });
+        assert_eq!(*meanwhile.borrow(), ["write back: Ok(Ok(()))", "change: Ok(Ok(()))"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "acme:\n  external: acme_crm\n  token: t2\nother:\n  external: other_crm\n  token: o2\nthird:\n  external: third_crm\n");
+    }
+
+    /// Two writers of two entries of one file at once, each its own family on its own thread as two processes
+    /// would be: the whole file is rewritten for each write, so each write is made under the file's lock and
+    /// none loses the other's.
+    #[test]
+    fn writes_to_two_entries_at_once_from_two_threads_each_keep_the_others() {
+        use crate::secrets_family::SecretsFamily;
+        let (path, _) = file_with("a:\n  external: a_crm\n  n: \"0\"\nb:\n  external: b_crm\n  n: \"0\"\n");
+        let writers: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|entry| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let family = SecretsFamily::new(Box::new(FileSecretsModule::at(&path).unwrap()), Box::new(|_| {}));
+                    block_on(async {
+                        for n in 1..=60 {
+                            let at = family.resolve(entry).unwrap().version;
+                            family.write_back(entry, &Fields::from([("n".to_string(), n.to_string())]), &at).await.unwrap();
+                        }
+                    });
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let read = FileSecretsModule::at(&path).unwrap();
+        for entry in ["a", "b"] {
+            assert_eq!(read.resolve(entry).unwrap().unwrap().fields["n"], "60", "{entry}");
+        }
+    }
+
+    #[test]
+    fn the_file_modules_lease_is_its_entrys_lock_file_and_another_entry_does_not_wait_for_it() {
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\nother:\n  external: other_crm\n  token: o\n");
         block_on(async {
             let lease = module.lock("acme", 60_000).await.unwrap();
+            let lock_file = PathBuf::from(&lease.token);
             assert!(lock_file.exists());
-            assert_eq!(lease.token, lock_file.display().to_string());
+            assert_eq!(lock_file.parent(), path.parent(), "the entry's lock file is beside the secrets file");
+            let whole = tokio::time::timeout(Duration::from_secs(2), module.lock_whole()).await.expect("the whole file is not held").unwrap();
+            drop(whole);
+            let other = tokio::time::timeout(Duration::from_secs(2), module.lock("other", 60_000)).await.expect("another entry is held at once").unwrap();
+            assert_ne!(other.token, lease.token);
+            assert!(tokio::time::timeout(Duration::from_millis(200), module.lock("acme", 60_000)).await.is_err(), "the same entry waits");
+            module.unlock("other", other);
             module.unlock("acme", lease);
-            assert!(!lock_file.exists());
-            // One left longer than the lease's ttl by a holder that died is taken over.
-            std::fs::write(&lock_file, "").unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-            let taken_over = module.lock("acme", 1).await.unwrap();
-            module.unlock("acme", taken_over);
-            assert!(!lock_file.exists());
         });
+    }
+
+    /// An entry's change (`credential update`) made while an exchange of the same entry runs waits for it, then
+    /// changes the entry as the exchange left it.
+    #[test]
+    fn an_entrys_change_waits_for_its_running_exchange_then_changes_what_it_wrote() {
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  key: old\n  token: t\n");
+        let file = secrets_file_of(&path).unwrap();
+        let seen: RefCell<Option<Entry>> = RefCell::default();
+        let next = |stored: Option<Entry>| -> Result<Entry, String> {
+            *seen.borrow_mut() = stored.clone();
+            let mut entry = stored.ok_or("gone")?;
+            entry.iter_mut().filter(|(k, _)| k == "key").for_each(|(_, v)| *v = "new".to_string());
+            Ok(entry)
+        };
+        block_on(async {
+            let exchange = module.lock("acme", 60_000).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(300), change_entry(&file, "acme", EntryChange::Replace(&next))).await.is_err(), "the change waits");
+            let version = module.resolve("acme").unwrap().unwrap().version;
+            let whole = module.lock_whole().await.unwrap();
+            module.write_back("acme", &Fields::from([("token".to_string(), "t2".to_string())]), &version).unwrap();
+            drop(whole);
+            module.unlock("acme", exchange);
+            change_entry(&file, "acme", EntryChange::Replace(&next)).await.unwrap();
+        });
+        let pairs = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        assert_eq!(seen.into_inner(), Some(pairs(&[("external", "acme_crm"), ("key", "old"), ("token", "t2")])), "the change read the exchange's token");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "acme:\n  external: acme_crm\n  key: new\n  token: t2\n");
+    }
+
+    /// A store whose entry lock is waited for briefly, so a test sees the wait run out.
+    struct Impatient {
+        file: FileSecretsModule,
+        path: PathBuf,
+    }
+
+    impl SecretsBackend for Impatient {
+        fn resolve(&self, reference: &str) -> Result<Option<Record>, String> {
+            self.file.resolve(reference)
+        }
+        fn write_back(&self, reference: &str, fields: &Fields, expected: &str) -> Result<WriteBack, String> {
+            self.file.write_back(reference, fields, expected)
+        }
+        fn lock<'a>(&'a self, reference: &'a str, _ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
+            Box::pin(async move { Ok(Lease::of_file(FileLock::entry(&self.path, reference, Duration::from_millis(300)).await?)) })
+        }
+        fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+            self.file.lock_whole()
+        }
+    }
+
+    /// A caller whose wait for an entry another holds runs out is refused by name and makes no exchange.
+    #[test]
+    fn a_caller_whose_wait_for_an_entry_runs_out_is_refused_by_name_and_makes_no_exchange() {
+        use crate::secrets_family::{RefreshFailure, SecretError, SecretsFamily};
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\n");
+        let family = SecretsFamily::new(Box::new(Impatient { file: FileSecretsModule::at(&path).unwrap(), path: path.clone() }), Box::new(|_| {}));
+        let exchanges = std::cell::Cell::new(0);
+        let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
+            exchanges.set(exchanges.get() + 1);
+            Box::pin(async { Ok(Fields::from([("token".to_string(), "t2".to_string())])) })
+        };
+        block_on(async {
+            let held = module.lock("acme", 60_000).await.unwrap();
+            let seen = family.resolve("acme").unwrap().version;
+            let refused = family.refresh("acme", &seen, &refresher).await.unwrap_err();
+            let SecretError::Store(text) = refused else { panic!("{refused:?}") };
+            assert!(text.starts_with(&format!("credential \"acme\" in {} stayed locked by another listen-fire for 0s (", path.display())), "{text}");
+            module.unlock("acme", held);
+        });
+        assert_eq!(exchanges.get(), 0);
+        assert_eq!(module.resolve("acme").unwrap().unwrap().fields["token"], "t");
+    }
+
+    /// The path of an entry's lock file, as its lease names it.
+    fn entry_lock_file(module: &FileSecretsModule, reference: &str) -> PathBuf {
+        block_on(async {
+            let lease = module.lock(reference, 60_000).await.unwrap();
+            let lock_file = PathBuf::from(&lease.token);
+            module.unlock(reference, lease);
+            lock_file
+        })
+    }
+
+    /// The wall clock says the lock file is an hour old: a laptop that slept, or a waiter whose own setting is
+    /// shorter than the holder's.
+    fn age(lock_file: &Path) {
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(lock_file).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    }
+
+    /// Two families of one file on two threads, as two processes would be: the second refreshes the entry while
+    /// the first is inside its exchange and its lock file looks an hour old. It waits, then uses the first's token.
+    #[test]
+    fn a_caller_waits_for_an_exchange_however_old_its_lock_file_looks_and_uses_its_token() {
+        use crate::secrets_family::{RefreshFailure, SecretsFamily};
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\n");
+        let lock_file = entry_lock_file(&module, "acme");
+        let seen = module.resolve("acme").unwrap().unwrap().version;
+        let exchanges = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (inside, holding) = std::sync::mpsc::channel::<()>();
+        let (aged, go_on) = std::sync::mpsc::channel::<()>();
+        let first = {
+            let (path, seen, exchanges) = (path.clone(), seen.clone(), exchanges.clone());
+            std::thread::spawn(move || {
+                let family = SecretsFamily::new(Box::new(FileSecretsModule::at(&path).unwrap()), Box::new(|_| {}));
+                let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
+                    exchanges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    inside.send(()).unwrap();
+                    go_on.recv().unwrap();
+                    Box::pin(async {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        Ok(Fields::from([("token".to_string(), "first".to_string())]))
+                    })
+                };
+                block_on(family.refresh("acme", &seen, &refresher)).unwrap().fields["token"].clone()
+            })
+        };
+        holding.recv().unwrap();
+        age(&lock_file);
+        aged.send(()).unwrap();
+        let second = SecretsFamily::new(Box::new(FileSecretsModule::at(&path).unwrap()), Box::new(|_| {}));
+        let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
+            exchanges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(Fields::from([("token".to_string(), "second".to_string())])) })
+        };
+        let got = block_on(second.refresh("acme", &seen, &refresher)).unwrap();
+        assert_eq!(first.join().unwrap(), "first");
+        assert_eq!(got.fields["token"], "first", "the second caller uses the first's token");
+        assert_eq!(exchanges.load(std::sync::atomic::Ordering::SeqCst), 1, "one exchange for the entry");
+    }
+
+    /// A process that dies closes its handle: the lock it held is free at once, its lock file left in place.
+    #[test]
+    fn a_lock_whose_holder_closed_its_handle_without_releasing_is_taken_at_once() {
+        let (_path, module) = file_with("acme:\n  external: acme_crm\n  token: t\n");
+        let lock_file = entry_lock_file(&module, "acme");
+        let handle = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_file).unwrap();
+        handle.try_lock().unwrap();
+        drop(handle);
+        block_on(async {
+            let lease = tokio::time::timeout(Duration::from_secs(2), module.lock("acme", 60_000)).await.expect("taken at once").unwrap();
+            module.unlock("acme", lease);
+        });
+    }
+
+    /// A held lock whose file looks an hour old is not taken over; a caller that gave up waiting leaves it held
+    /// and its file in place; release leaves the file, empty and private, for the next holder.
+    #[test]
+    fn a_held_lock_is_never_taken_over_and_one_that_never_held_it_frees_nothing() {
+        let (_path, module) = file_with("acme:\n  external: acme_crm\n  token: t\n");
+        let lock_file = entry_lock_file(&module, "acme");
+        block_on(async {
+            let held = module.lock("acme", 60_000).await.unwrap();
+            age(&lock_file);
+            assert!(tokio::time::timeout(Duration::from_millis(500), module.lock("acme", 1)).await.is_err(), "a held lock is not taken over");
+            assert!(lock_file.exists(), "a caller that never held the lock deletes nothing");
+            assert!(tokio::time::timeout(Duration::from_millis(300), module.lock("acme", 60_000)).await.is_err(), "nor frees it");
+            module.unlock("acme", held);
+            let next = tokio::time::timeout(Duration::from_secs(2), module.lock("acme", 60_000)).await.expect("free once released").unwrap();
+            module.unlock("acme", next);
+        });
+        assert!(lock_file.exists(), "release leaves the lock file in place");
+        assert_eq!(std::fs::metadata(&lock_file).unwrap().len(), 0);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&lock_file).unwrap().permissions()) & 0o777, 0o600);
     }
 
     #[test]

@@ -19,6 +19,7 @@
   "lf": {
     "name": "@lf/airtable",
     "component": "dist/airtable.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "api.airtable.com"
     ],

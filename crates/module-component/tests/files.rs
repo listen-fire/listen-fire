@@ -14,12 +14,18 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use module_component::{
-    CHUNK, ComponentError, ComponentModule, FILE_BYTES, FileBytes, FileStore, FilesLending, InFlight, LentFiles, Lending, Loading, Putting, Reaches, STREAM_HOLDS, StateAccess, StateAt, StateError, StatePage,
+    CHUNK, ComponentError, ComponentModule, FILE_BYTES, FileBytes, FileStore, FilesLending, InFlight, LentFiles, Lending, Loading, Origin, Putting, Reaches, STREAM_HOLDS, StateAccess, StateAt, StateError, StatePage,
     StatePlace, StateStore, Storing, Swap,
 };
 use serde_json::{Value, json};
 
 /// Builds the two fixtures once per test binary, with module-kit's tools.
+
+/// Every port of 127.0.0.1 over http, lent as origins are: what these tests are about is what a reached
+/// server answers, and each binds a port of its own after the module is loaded or beside another.
+fn every_port_of_loopback() -> Vec<Origin> {
+    (1..=u16::MAX).filter_map(|port| Origin::of(&format!("http://127.0.0.1:{port}"))).collect()
+}
 fn built() -> &'static (PathBuf, PathBuf) {
     static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
     BUILT.get_or_init(|| {
@@ -174,7 +180,7 @@ fn lent(store: &Arc<Disk>, readable: Vec<Value>, in_flight: &InFlight) -> FilesL
 }
 
 async fn ask_with(module: &ComponentModule, envelope: &str, files: FilesLending) -> Result<String, ComponentError> {
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("no state"), files, limits: module_component::RequestLimits::NotCounted };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("no state"), files, limits: module_component::RequestLimits::NotCounted, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 
@@ -561,6 +567,7 @@ async fn ask_lent_state(module: &ComponentModule, store: &Arc<Held>, envelope: &
         lending: Lending { state: StateAccess::ReadWrite(place), run: None },
         files: FilesLending::not_lent("records.list"),
         limits: module_component::RequestLimits::NotCounted,
+        lent: None,
     };
     String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
 }
@@ -836,7 +843,7 @@ impl Vendor {
 
 /// A module that reaches 127.0.0.1 and may send `most` bytes a call.
 fn sending_to_loopback(most: u64) -> ComponentModule {
-    let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false };
+    let reaches = Reaches { declared: Vec::new(), origins: every_port_of_loopback(), address_field: None, any_host: false };
     filer(Loading { reaches, sent_limit: most, module: "@acme/filer".to_owned(), ..loading() })
 }
 
@@ -972,7 +979,7 @@ fn two_calls_at_once_on_one_instance_cannot_be_told_apart_so_a_body_counts_again
 /// Like `ask_with`, but the call is lent a header, so its envelope carries the id its requests name.
 async fn ask_lent_an_id(module: &ComponentModule, envelope: &str) -> Result<String, ComponentError> {
     let header = (module_component::HeaderName::from_static("x-test-call"), module_component::HeaderValue::from_static("kit"));
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("no state"), files: FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("no state"), files: FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 

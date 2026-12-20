@@ -800,4 +800,76 @@ mod tests {
         assert_eq!(from_key_file(&declaration, "-----BEGIN PRIVATE KEY-----"), None);
         assert_eq!(from_key_file(&declaration, r#"{"type": "authorized_user", "private_key": "x"}"#), None);
     }
+
+    /// The cases the Node hosts read too (packages/module-runtime/__test__/jwt_bearer.unit.test.ts): the pin each
+    /// accepted declaration gives, and the text each refused one is refused with, so the two hosts cannot drift apart.
+    #[test]
+    fn the_declarations_shared_with_the_node_hosts_pin_and_refuse_the_same() {
+        use crate::oauth2::{DeclarationError, DeclaredBy, Inputs, PackageHosts, Reaching, refuse_declarations};
+        let shared: Value = serde_json::from_str(include_str!("../testdata/jwt_bearer/declarations.json")).unwrap();
+        let declarations_of = |declaration: &Value| crate::oauth2::declarations_of(&Js::parse(json!({ "credentials": [declaration] }).to_string().as_bytes()).unwrap());
+        let text = |case: &Value, member: &str| case[member].as_str().unwrap_or_else(|| panic!("{member} in {case}")).to_string();
+        for case in shared["accepted"].as_array().unwrap() {
+            let about = text(case, "about");
+            let mut declaration = declarations_of(&case["declaration"]).unwrap_or_else(|why| panic!("{about}: {why:?}")).remove(0);
+            if let Some(url) = case["override"].as_str() {
+                let DeclarationKind::JwtBearer(jwt) = &mut declaration.kind else { panic!("{about}: not a jwtBearer declaration") };
+                crate::oauth2::token_address_override("m", jwt, url).unwrap();
+            }
+            let module = text(case, "module");
+            let pin = match (case["installed"].as_str(), case["role"].as_bool()) {
+                (Some(installed), _) => pin_for(&declaration, &installed_as(installed)),
+                (None, Some(true)) => pin_for_role(&declaration, &crate::module_name::ModuleName::parse(&module).unwrap()),
+                _ => pin_of(&declaration, &module),
+            };
+            let expected = Pin { digest: text(case, "digest"), key_field: text(case, "keyField"), kept_fields: text(case, "keptFields") };
+            assert_eq!(pin, Some(expected), "{about}");
+        }
+        for case in shared["refused"].as_array().unwrap() {
+            let about = text(case, "about");
+            if case["unreadable"] == json!(true) {
+                assert!(Js::parse(text(case, "json").as_bytes()).is_err(), "{about}: the text parses");
+                continue;
+            }
+            let mut raw = shared["refusedBase"].clone();
+            if let Some(fields) = case.get("fields") {
+                raw["fields"] = fields.clone();
+            }
+            for (member, value) in case.get("change").and_then(Value::as_object).into_iter().flatten() {
+                match member.strip_prefix("claims.") {
+                    Some(claim) => raw["jwtBearer"]["claims"][claim] = value.clone(),
+                    None => raw["jwtBearer"][member] = value.clone(),
+                }
+            }
+            let declared = declarations_of(&raw);
+            if case["shape"] == json!(true) {
+                assert!(matches!(declared, Err(DeclarationError::Shape(_))), "{about}: {declared:?}");
+                continue;
+            }
+            let why = text(case, "why");
+            let declarations = match declared {
+                Err(DeclarationError::Refused(said)) => {
+                    assert_eq!(said, why, "{about}");
+                    continue;
+                }
+                Err(shape) => panic!("{about}: {shape:?}"),
+                Ok(declarations) => declarations,
+            };
+            let reaching = match (&case["reaching"]["component"], &case["reaching"]["url"]) {
+                (Value::Object(component), _) => Reaching::Component(Some(PackageHosts {
+                    hosts: component["hosts"].as_array().unwrap().iter().map(|host| host.as_str().unwrap().to_string()).collect(),
+                    any_host: component["anyHost"] == json!(true),
+                    address_field: component.get("addressField").and_then(Value::as_str).map(str::to_string),
+                })),
+                (_, Value::Object(url)) => Reaching::Url { this_machine: url["thisMachine"] == json!(true) },
+                _ => Reaching::Process,
+            };
+            let methods: Vec<String> = case["methods"].as_array().into_iter().flatten().map(|m| m.as_str().unwrap().to_string()).collect();
+            let names = |member: &str| -> Vec<String> { case["inputs"][member].as_array().into_iter().flatten().map(|name| name.as_str().unwrap().to_string()).collect() };
+            let (settings, position_args) = (names("settings"), names("positionArgs"));
+            let inputs = Inputs { settings: &settings, position_args: &position_args, auth_field: case["inputs"]["authField"].as_str() };
+            let declaring = DeclaredBy { module: "m", package: "@acme/wake", reaching, methods: &methods, inputs };
+            assert_eq!(refuse_declarations(&declaring, &declarations), Err(format!("CREDENTIAL_DECLARATION_REFUSED: module \"m\": {why}")), "{about}");
+        }
+    }
 }
