@@ -1031,7 +1031,6 @@ mod tests {
     #[tokio::test]
     async fn a_call_is_lent_the_state_of_the_sign_in_whose_secret_it_sends() {
         use std::cell::RefCell;
-        use std::rc::Rc;
 
         use super::{AsRead, Presented};
         use crate::protocol::RpcError;
@@ -1043,7 +1042,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("secrets.yaml");
         crate::secret_stores::write_staged(&path, "k1", &format!("k1:\n  external: keeper\n  access_token: old\n  lf_state_id: {old_id}\n")).unwrap();
-        crate::secrets_slot::install(Rc::new(crate::secrets_slot::FileSecretsModule::at(&path).unwrap()));
+        crate::secrets_slot::install(std::sync::Arc::new(crate::secrets_slot::FileSecretsModule::at(&path).unwrap()));
         let fields = Fields::from([("access_token".to_string(), "old".to_string()), ("lf_state_id".to_string(), old_id.to_string())]);
         let loaded = Credential { name: "k1".into(), external: "keeper".into(), binding: Binding::Legacy, fields, origin: Origin { slot_ref: Some("k1".into()), env_fields: Default::default() } };
         let family = crate::secret_stores::secrets_of(&loaded);

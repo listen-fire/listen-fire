@@ -37,7 +37,7 @@ struct Granted {
     lease: Lease,
 }
 
-pub async fn serve(store: Rc<dyn SecretsStore>, name: &str, listen: Listen) -> Result<(), String> {
+pub async fn serve(store: std::sync::Arc<dyn SecretsStore>, name: &str, listen: Listen) -> Result<(), String> {
     let manifest = crate::slot_server::manifest(name, "secrets", SECRETS_METHODS);
     let granted: Rc<RefCell<HashMap<String, Granted>>> = Rc::default();
     serve_async(listen, manifest, move |method, params, _settings| {

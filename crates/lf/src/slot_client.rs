@@ -181,8 +181,13 @@ struct Job {
     settings: Obj,
     within: Option<Within>,
     answer_most: Option<u64>,
+    secrets: Lent,
     reply: Reply,
 }
+
+/// The secrets store of the thread that asked for a call, lent to the thread that makes it: a kept role module's
+/// token is made, kept and read through the store its caller opened, whichever thread the call runs on.
+type Lent = Option<Arc<dyn crate::secrets_slot::SecretsStore>>;
 
 /// One slot module process reached from this thread: its slot (`kind`: the
 /// slot's name), its process, and the module as its client reaches it, so
@@ -477,11 +482,12 @@ impl RoleStanding {
     /// host makes from its install entry, through the path an adapter's calls take: the token made before the first
     /// call, made again when it nears its end or the module says the vendor refused it (crate::secrets_family::with_secret),
     /// under the pin, the gap between attempts and the limits an adapter's exchange is held to.
-    async fn with_token<F, Fut>(&self, declaration: &crate::oauth2::Declaration, mut call: F) -> Result<Js, SlotError>
+    async fn with_token<F, Fut>(&self, token: TokenOf<'_>, mut call: F) -> Result<Js, SlotError>
     where
         F: FnMut(Option<Js>) -> Fut,
         Fut: std::future::Future<Output = Result<Js, SlotError>>,
     {
+        let TokenOf { declaration, secrets } = token;
         let written = &self.written;
         let entry = match &self.entry {
             crate::core::InstallEntry::BeingWritten => return call(None).await,
@@ -496,7 +502,7 @@ impl RoleStanding {
         crate::secret_stores::refuse_environment_token_fields(entry, jwt).map_err(refused)?;
         let module = crate::module_name::ModuleName::parse(written).map_err(|refusal| refused(refusal.to_string()))?;
         let pin = crate::token_pin::pin_for_role(declaration, &module).ok_or_else(|| refused(format!("{written}'s credential \"{}\" has no pin", declaration.name)))?;
-        let family = crate::secret_stores::secrets_of(entry);
+        let family = crate::secret_stores::secrets_in(entry, secrets);
         // A role module's token exchanges are not counted toward a run's requests, as its own web requests are not.
         let refresher = crate::credential_calls::jwt_bearer_refresher(crate::credential_calls::JwtBearerRefreshing { module: written, credential: &entry.name, jwt, pin }, None);
         let record = family.resolve(&entry.name)?;
@@ -582,7 +588,7 @@ impl Reached {
     /// One method: the manifest first if it is not yet read, so no other
     /// method reaches a module listen-fire does not speak to.
     async fn send(&self, asking: Asking<'_>) -> Result<Js, SlotError> {
-        let Asking { method, params, settings, answer_most } = asking;
+        let Asking { method, params, settings, answer_most, secrets } = asking;
         let accepted = self.accepted().await.map_err(|mut error| {
             if !error.stands_alone() && method != "manifest" {
                 error.message = format!("its manifest: {}", error.message);
@@ -605,7 +611,7 @@ impl Reached {
                 kept_post(&self.label, kept, KeptCall { body: Js::from(body).to_json(), answer_most })
             };
             return match accepted.credential.as_ref().filter(|declared| declared.jwt_bearer().is_some()) {
-                Some(declaration) => role.with_token(declaration, post).await,
+                Some(declaration) => role.with_token(TokenOf { declaration, secrets }, post).await,
                 None => post(None).await,
             };
         }
@@ -615,7 +621,7 @@ impl Reached {
             return kept_post(&self.label, kept, KeptCall { body, answer_most }).await;
         }
         #[cfg(not(feature = "wasm"))]
-        let _ = answer_most;
+        let _ = (answer_most, secrets);
         post_to(&self.label, &self.target, self.auth.as_ref(), body).await
     }
 }
@@ -626,6 +632,14 @@ struct Asking<'a> {
     params: Obj,
     settings: Obj,
     answer_most: Option<u64>,
+    secrets: Lent,
+}
+
+/// The `jwtBearer` credential a kept role module declared, and the store its install entry is read and kept through.
+#[cfg(feature = "wasm")]
+struct TokenOf<'a> {
+    declaration: &'a crate::oauth2::Declaration,
+    secrets: Lent,
 }
 
 /// A module as its client reaches it, and the settings every request carries.
@@ -794,8 +808,8 @@ impl SlotClient {
             .spawn(move || {
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
                 let mut silent_until = None;
-                while let Ok(Job { method, params, settings, within, answer_most, reply }) = received.recv() {
-                    let call = worker_reached.send(Asking { method: &method, params, settings, answer_most });
+                while let Ok(Job { method, params, settings, within, answer_most, secrets, reply }) = received.recv() {
+                    let call = worker_reached.send(Asking { method: &method, params, settings, answer_most, secrets });
                     let answered = match within {
                         None => runtime.block_on(call),
                         Some(within) => runtime.block_on(answer_within(call, within, &mut silent_until)),
@@ -888,8 +902,18 @@ impl SlotClient {
     fn queue(&self, method: &str, params: Obj, reply: Reply) -> Result<(), SlotError> {
         let jobs = self.jobs.as_ref().ok_or_else(|| SlotError::transport(format!("{} is closed", self.label)))?;
         let within = self.within.map(|limit| Within { limit, heeds_silence: !self.always_asked.contains(&method) });
-        let job = Job { method: method.to_string(), params, settings: self.settings.clone(), within, answer_most: self.answer_most, reply };
+        let job = Job { method: method.to_string(), params, settings: self.settings.clone(), within, answer_most: self.answer_most, secrets: self.secrets_lent(), reply };
         jobs.send(job).map_err(|_| SlotError::transport(format!("{} is closed", self.label)))
+    }
+
+    /// This thread's secrets store, for a call to a kept role module: none for any other module, which is sent no
+    /// credential, and whose own thread then holds no handle to the store.
+    fn secrets_lent(&self) -> Lent {
+        #[cfg(feature = "wasm")]
+        if self.reached.standing.role.is_some() {
+            return crate::secrets_slot::installed();
+        }
+        None
     }
 
     /// One method awaited on the caller's runtime: for a slot whose calls
@@ -901,7 +925,7 @@ impl SlotClient {
     /// `call_async`, the module's error kept whole: for a caller that
     /// passes its code on (the OCR door, `unsupported_type`).
     pub async fn call_async_coded(&self, method: &str, params: Obj) -> Result<Js, SlotError> {
-        let sent = self.reached.send(Asking { method, params, settings: self.settings.clone(), answer_most: self.answer_most });
+        let sent = self.reached.send(Asking { method, params, settings: self.settings.clone(), answer_most: self.answer_most, secrets: self.secrets_lent() });
         let answered = match self.within {
             None => sent.await,
             Some(limit) => tokio::time::timeout(limit, sent).await.unwrap_or_else(|_| Err(unanswered(limit))),
@@ -1608,6 +1632,86 @@ mod tests {
         let setting_up = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::BeingWritten);
         let sent = setting_up.call("probe.credential", Obj::new()).unwrap();
         assert_eq!((sent.get("fields").cloned(), sent.get("token").cloned()), (Some(Js::Arr(Vec::new())), Some(Js::Null)), "no credential, and no token made");
+    }
+
+    /// A secrets file holding the probe's install entry `fields` under a name of its own, installed as this
+    /// thread's store; the entry as loaded from it, and the file.
+    #[cfg(feature = "wasm")]
+    fn stored_install(fields: &[(String, String)]) -> (crate::secrets::Credential, PathBuf) {
+        let name = format!("limiter_probe_{}", uuid::Uuid::new_v4().simple());
+        let dir = std::env::temp_dir().join(format!("lf-role-token-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        let lines: String = fields.iter().map(|(field, value)| format!("  {field}: {}\n", serde_json::to_string(value).unwrap())).collect();
+        crate::secret_stores::write_staged(&path, &name, &format!("{name}:\n  module: \"limiter=@acme/probe\"\n{lines}")).unwrap();
+        crate::secrets_slot::install(std::sync::Arc::new(crate::secrets_slot::FileSecretsModule::at(&path).unwrap()));
+        let origin = crate::secrets::Origin { slot_ref: Some(name.clone()), env_fields: Default::default() };
+        let entry = crate::secrets::Credential { name, external: "limiter=@acme/probe".into(), binding: crate::secrets::Binding::Install, fields: fields.iter().cloned().collect(), origin };
+        (entry, path)
+    }
+
+    #[cfg(feature = "wasm")]
+    fn stored_fields(path: &std::path::Path, name: &str) -> BTreeMap<String, String> {
+        use crate::secrets_family::SecretsBackend;
+        crate::secrets_slot::FileSecretsModule::at(path).unwrap().resolve(name).unwrap().unwrap().fields
+    }
+
+    /// A role module's calls are made on its client's own thread; the token made there is written back to the
+    /// install entry in the secrets file of the thread that asked, and a client reached afterwards (as a later run
+    /// or another process would) reads it from there and makes no exchange of its own.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_role_modules_token_is_written_back_to_its_install_entry_and_read_by_the_next_client() {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let answer = r#"{"access_token":"ya29.made","expires_in":3599,"token_kind":"Bearer"}"#;
+            let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: answer.into() }]).await;
+            let fields = token_install(&format!("http://127.0.0.1:{port}/token"), &[]);
+            let (entry, path) = stored_install(&fields);
+            let first = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(entry.clone()));
+            let made = first.call_awaited("probe.credential", Obj::new()).await.unwrap();
+            assert_eq!(made.get("token").and_then(Js::as_str), Some("ya29.made"));
+            let stored = stored_fields(&path, &entry.name);
+            assert_eq!(stored.get("access_token").map(String::as_str), Some("ya29.made"), "the token is kept on the install entry");
+            for field in ["expires_at", crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, "token_kind"] {
+                assert!(stored.get(field).is_some_and(|value| !value.is_empty()), "{field} is kept on the install entry: {:?}", stored.keys().collect::<Vec<_>>());
+            }
+            let next = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(entry.clone()));
+            let read = next.call_awaited("probe.credential", Obj::new()).await.unwrap();
+            assert_eq!(read.get("token").and_then(Js::as_str), Some("ya29.made"));
+            assert_eq!(seen.borrow().len(), 1, "the next client reads the kept token and makes no exchange");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        });
+    }
+
+    /// Calls to a kept role module made at once from several threads (two clients' own, and the caller's for an
+    /// awaited call) wait for the one exchange in flight and use its token.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn calls_at_once_from_several_threads_make_one_exchange_and_share_its_token() {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let answer = r#"{"access_token":"ya29.once","expires_in":3599,"token_kind":"Bearer"}"#;
+            let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: answer.into() }]).await;
+            let fields = token_install(&format!("http://127.0.0.1:{port}/token"), &[]);
+            let (entry, path) = stored_install(&fields);
+            let one = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(entry.clone()));
+            let two = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(entry.clone()));
+            let (a, b, c, d) = tokio::join!(
+                one.call_awaited("probe.credential", Obj::new()),
+                two.call_awaited("probe.credential", Obj::new()),
+                one.call_async_coded("probe.credential", Obj::new()),
+                two.call_async_coded("probe.credential", Obj::new()),
+            );
+            for answered in [a, b, c, d] {
+                assert_eq!(answered.unwrap().get("token").and_then(Js::as_str), Some("ya29.once"));
+            }
+            assert_eq!(seen.borrow().len(), 1, "one exchange in flight per entry; the other callers use its token");
+            assert_eq!(stored_fields(&path, &entry.name).get("access_token").map(String::as_str), Some("ya29.once"));
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        });
     }
 
     #[cfg(feature = "serve")]

@@ -143,7 +143,7 @@ impl SecretsBackend for EnvSecrets {
 struct CredentialSecrets {
     name: String,
     /// The module holding it; None for one made wholly from the environment.
-    store: Option<Rc<dyn SecretsStore>>,
+    store: Option<std::sync::Arc<dyn SecretsStore>>,
     env_fields: BTreeSet<String>,
     /// The credential's fields as last read or written.
     fields: RefCell<Fields>,
@@ -239,7 +239,13 @@ thread_local! {
 /// The secrets family a loaded credential is refreshed and written back
 /// through: the secrets slot's module (crate::secrets_slot) for one it holds.
 pub fn secrets_of(credential: &Credential) -> Rc<SecretsFamily> {
-    let store = credential.origin.slot_ref.as_ref().and_then(|_| crate::secrets_slot::installed());
+    secrets_in(credential, crate::secrets_slot::installed())
+}
+
+/// `secrets_of`, through `store` rather than this thread's: for a thread that calls on behalf of the thread that
+/// opened the secrets (a slot client's own, crate::slot_client).
+pub fn secrets_in(credential: &Credential, store: Option<std::sync::Arc<dyn SecretsStore>>) -> Rc<SecretsFamily> {
+    let store = credential.origin.slot_ref.as_ref().and(store);
     let key = (credential.name.clone(), store.as_ref().map(|s| s.label()));
     FAMILIES.with(|families| {
         families

@@ -34,7 +34,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::core::{CoreModule, Fills, ProcessModule};
@@ -144,7 +144,7 @@ impl From<EntryError> for String {
 /// What fills the secrets slot: the family's store (resolve, write back by
 /// version, lease, writable) plus what listen-fire reads the whole list by and
 /// changes whole entries with.
-pub trait SecretsStore: SecretsBackend {
+pub trait SecretsStore: SecretsBackend + Send + Sync {
     /// Where its credentials are kept, as messages name it (a file's path).
     fn label(&self) -> String;
     /// Where a credential that is not there was looked for.
@@ -580,32 +580,32 @@ fn entry_params(reference: &str, entry: &Entry) -> Result<Obj, String> {
 thread_local! {
     /// The store the last opened secrets came from: what a loaded
     /// credential is refreshed and written back through.
-    static SLOT: RefCell<Option<Rc<dyn SecretsStore>>> = const { RefCell::new(None) };
+    static SLOT: RefCell<Option<Arc<dyn SecretsStore>>> = const { RefCell::new(None) };
     /// A module listen-fire does not build in, reached once per project and module.
-    static STARTED: RefCell<HashMap<(PathBuf, String), Rc<ProcessSecrets>>> = RefCell::new(HashMap::new());
+    static STARTED: RefCell<HashMap<(PathBuf, String), Arc<ProcessSecrets>>> = RefCell::new(HashMap::new());
 }
 
-pub fn install(store: Rc<dyn SecretsStore>) {
+pub fn install(store: Arc<dyn SecretsStore>) {
     SLOT.with(|slot| *slot.borrow_mut() = Some(store));
 }
 
-pub fn installed() -> Option<Rc<dyn SecretsStore>> {
+pub fn installed() -> Option<Arc<dyn SecretsStore>> {
     SLOT.with(|slot| slot.borrow().clone())
 }
 
 /// The module lf.yaml's `core: { secrets: … }` names, reached with its own settings.
-pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Rc<dyn SecretsStore>, String> {
+pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Arc<dyn SecretsStore>, String> {
     let module = &project.core.secrets;
     let process = match &module.fills {
         Fills::Process(process) => process,
-        Fills::BuiltIn => return Ok(Rc::new(FileSecretsModule::of_project(project, env))),
+        Fills::BuiltIn => return Ok(Arc::new(FileSecretsModule::of_project(project, env))),
         Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
     };
     let key = (project.root.clone(), module.name.to_string());
     if let Some(started) = STARTED.with(|started| started.borrow().get(&key).cloned()) {
         return Ok(started);
     }
-    let started = Rc::new(ProcessSecrets::start(&module.name, process, &module_settings(project, env, module)?)?);
+    let started = Arc::new(ProcessSecrets::start(&module.name, process, &module_settings(project, env, module)?)?);
     STARTED.with(|s| s.borrow_mut().insert(key, started.clone()));
     Ok(started)
 }
