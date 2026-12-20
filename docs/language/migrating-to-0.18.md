@@ -118,7 +118,7 @@ A program connects `google_drive` where it connected `google_sheets`. Nothing el
 
 - The record types keep their names: `Spreadsheet`, `Cell`, `Named cell`, and each spreadsheet's tables, tabs and named cells, such as `` `Companies (table)` ``.
 - The edges and fields keep their names.
-- The `spreadsheet:` argument stays, and means what it meant.
+- The `spreadsheet:` argument stays, and is matched differently (see below).
 
 Before:
 
@@ -132,7 +132,14 @@ After:
 pipeline = connect google_drive using acme { spreadsheet: "Pipeline Sheet" }
 ```
 
-A connection given `spreadsheet:` offers only that spreadsheet's tables, tabs and cells, as before. A connection without it offers Drive's `Folders` and `Files` and the `Spreadsheet` collection.
+A connection given `spreadsheet:` offers only that spreadsheet's tables, tabs and cells. A connection without it offers Drive's `Folders` and `Files` and the `Spreadsheet` collection.
+
+### How `spreadsheet:` is matched now
+
+- The name must be the granted spreadsheet's name exactly. A different letter case no longer matches, and a name that matches no granted spreadsheet no longer falls back to another one.
+- A program with `spreadsheet: "pipeline sheet"` that used to run against the spreadsheet named `Pipeline Sheet` now fails `listen-fire check` with: `Google Sheets: this connection is set to the spreadsheet "pipeline sheet", but no granted spreadsheet has that name (granted: "Pipeline Sheet").` Nothing is read or written.
+- Set `spreadsheet:` to the granted name exactly. A spreadsheet is granted by a run that writes `drive-[:Grants]-> { Id }` through a connection that does not set `spreadsheet:`.
+- A write that names no spreadsheet used to go to the first spreadsheet that held the table. When two granted spreadsheets hold a table of the same name, it now fails by name and writes nothing. Set `spreadsheet:` on the connection, or write through a `Spreadsheet` node.
 
 A program that still names `google_sheets` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the rename above.
 
