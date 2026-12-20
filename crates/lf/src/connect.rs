@@ -175,8 +175,12 @@ pub struct BundledModule {
 /// copying that file, and the built-in core modules need no install, so
 /// neither is one `connect @lf/<folder>` installs.
 pub fn bundled_packages() -> Vec<BundledModule> {
-    let Some(root) = crate::externals::bundled_modules_root() else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(&root) else { return Vec::new() };
+    crate::externals::bundled_modules_root().map_or_else(Vec::new, |root| bundled_packages_in(&root))
+}
+
+/// The modules bundled in `root`, as `bundled_packages` lists them.
+fn bundled_packages_in(root: &Path) -> Vec<BundledModule> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
     let mut modules: Vec<BundledModule> = entries
         .filter_map(Result::ok)
         .filter(|e| !e.path().join(EXTERNAL_MANIFEST).exists())
@@ -187,7 +191,8 @@ pub fn bundled_packages() -> Vec<BundledModule> {
             let first = description.split_once(". ").map_or(description, |(first, _)| first).trim_end_matches('.');
             // packages/anthropic is the TypeScript model client other modules share, no module `connect`
             // installs: its name is the installed models module's, models=@lf/anthropic.
-            (crate::core::retired(&reference).is_none() && reference != "@lf/anthropic").then(|| BundledModule { reference, description: first.to_string() })
+            let listed = crate::core::retired(&reference).is_none() && crate::core::retired_module(&reference).is_none() && reference != "@lf/anthropic";
+            listed.then(|| BundledModule { reference, description: first.to_string() })
         })
         .collect();
     modules.sort_by(|a, b| a.reference.cmp(&b.reference));
@@ -382,6 +387,9 @@ impl<'p> Interview<'p> {
 }
 
 pub async fn connect_module(project: &Project, reference: &str, prompter: &mut Prompter, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
+    if let Some(retired) = crate::core::retired_module(reference) {
+        return Err(retired.refusal().to_string().into());
+    }
     let mut interview = Interview::new(prompter, options.yes);
     if let Some(module) = named_module_part(project, reference, "connect")? {
         return connect_core(project, &module, &mut interview, options).await;
@@ -1249,6 +1257,18 @@ fn resolves_from(root: &Path, reference: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bundled_list_skips_a_retired_module() {
+        let root = std::env::temp_dir().join(format!("lf-bundled-{}", uuid::Uuid::new_v4()));
+        for (folder, description) in [("airtable", "Airtable bases and records."), ("system", "The host's own events.")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("package.json"), format!("{{\"description\": \"{description}\"}}")).unwrap();
+        }
+        let listed: Vec<String> = bundled_packages_in(&root).into_iter().map(|m| m.reference).collect();
+        assert_eq!(listed, ["@lf/airtable"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn the_base_url_line_says_the_origin_lent() {

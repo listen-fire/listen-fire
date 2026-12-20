@@ -475,6 +475,13 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
             not_builtin(field, value)?;
         }
     }
+    // A retired module (`connect` installed it before 0.18) would replace the unit that took its place.
+    for (field, value) in [("module", &manifest.module), ("component", &manifest.component)] {
+        if let Some(retired) = value.as_deref().and_then(crate::core::retired_module) {
+            let refusal = retired.refusal();
+            return Err(format!("{field}: {} Delete this external's folder too. ({})", refusal.message, refusal.code));
+        }
+    }
     let component = manifest.component.as_deref().and_then(|component| crate::module_name::ModuleName::parse(component).ok());
     if let Some((component, role)) = component.and_then(|component| component.role.map(|role| (component, role))) {
         return Err(format!("component: {} fills the {} role; a settings file under externals/ runs an adapter or a plugin", component.written(), role.name()));
@@ -857,6 +864,39 @@ fn imported_names(program: &Program) -> Vec<(bool, String)> {
     }
     imported.extend(crate::secrets::Named::of(program).adapters().map(|adapter| (false, adapter)));
     imported
+}
+
+/// Each place a program imports or connects a retired module (crate::core::RETIRED_MODULES), with
+/// the module. The parser reads `` `@lf/system` `` as `system`, in an import from adapters and after
+/// `connect` alike, so a bare name there is read as a module of the `@lf` scope, as
+/// `addable_adapters` reads it. A connect of a name an import binds is the import's, and one
+/// written with `#` is the project's own module.
+pub fn retired_in(program: &Program) -> Vec<(movement_parser::ast::Span, &'static crate::core::RetiredModule)> {
+    let package = |name: &str| if name.starts_with('@') { name.to_string() } else { format!("@lf/{name}") };
+    let mut found = Vec::new();
+    let mut imported: Vec<&str> = Vec::new();
+    for statement in &program.statements {
+        let Statement::Import(import) = statement else { continue };
+        let ImportSource::Builtin { namespace } = &import.source else { continue };
+        if namespace != "adapters" && namespace != "plugins" {
+            continue;
+        }
+        for name in &import.names {
+            imported.push(name.alias.as_deref().unwrap_or(&name.name));
+            let module = if namespace == "adapters" { package(&name.name) } else { name.name.clone() };
+            if let Some(retired) = crate::core::retired_module(&module) {
+                found.push((import.span, retired));
+            }
+        }
+    }
+    let named = crate::secrets::Named::of(program);
+    for construct in named.constructs.iter().filter(|c| !c.own && !imported.contains(&c.callee.as_str())) {
+        if let Some(retired) = crate::core::retired_module(&package(&construct.callee)) {
+            found.push((construct.span, retired));
+        }
+    }
+    found.sort_by_key(|(span, _)| (span.start.line, span.start.col));
+    found
 }
 
 /// An adapter a program names that might be a module from the registry: the name as the
@@ -2140,6 +2180,26 @@ pub(crate) mod tests {
         assert!(refusal("name: bx\nmodule: \" @builtin/sqlite\"\n").ends_with("(MODULE_NAME_INVALID)"));
         assert_eq!(refusal("name: \"acme \"\ncommand: [node, s.js]\n"), "name: \"acme \" has white space at its start or end");
         assert_eq!(refusal("name: bx\nmodule: \"./words.ts\\n\"\n"), "module: \"./words.ts\\u{a}\" has white space at its start or end");
+    }
+
+    #[test]
+    fn a_program_that_imports_or_connects_a_retired_module_is_found_at_each_line() {
+        let lines = |source: &str| -> Vec<usize> { retired_in(&crate::check::parse(source).unwrap_or_else(|e| panic!("{source:?} does not parse: {} at {}:{}", e.message, e.line, e.column))).iter().map(|(span, _)| span.start.line).collect() };
+        assert_eq!(lines("import { `@lf/system` as system } from adapters\n\nsys = connect system\n"), [1]);
+        assert_eq!(lines("\nsys = connect `@lf/system`\n"), [2]);
+        // The parser reads `@lf/system` as `system`: a bare name imported, or connected with no import, is the package.
+        assert_eq!(lines("import { system } from adapters\n\nsys = connect system\n"), [1]);
+        assert_eq!(lines("sys = connect system\n"), [1]);
+        assert_eq!(lines("import { `@acme/system` as system } from adapters\n\na = connect system\nb = connect #system\n"), Vec::<usize>::new(), "another publisher's module, and the project's own");
+    }
+
+    #[test]
+    fn a_settings_file_that_runs_a_retired_module_is_refused_with_its_replacement() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        let retired = crate::core::retired_module("@lf/system").unwrap().refusal().message;
+        assert_eq!(refusal("name: system\nmodule: \"@lf/system\"\n"), format!("module: {retired} Delete this external's folder too. (MODULE_RETIRED)"));
+        assert_eq!(refusal("name: system\ncomponent: \"@lf/system\"\n"), format!("component: {retired} Delete this external's folder too. (MODULE_RETIRED)"));
+        assert!(validate(&serde_yaml::from_str("name: system\nmodule: \"@acme/system\"\n").unwrap()).is_ok(), "another publisher's module may still take the unit's name");
     }
 
     #[test]

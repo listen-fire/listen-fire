@@ -387,6 +387,9 @@ pub fn read_named_folder(folder: &Path) -> Result<NamedFolder, Refusal> {
         Some(_) => return Err(not_valid(name, "lf.role must be a role name")),
     };
     ModuleName { role, ..parsed }.installable()?;
+    if let Some(retired) = crate::core::retired_module(name) {
+        return Err(retired.refusal());
+    }
     let name = name.to_string();
     Ok(NamedFolder { package, name, role })
 }
@@ -1089,6 +1092,13 @@ mod tests {
         assert_eq!(reserved.message, "@builtin/x is under @builtin/, which is kept for the parts built into listen-fire. A module that is published, added or installed takes another scope.");
         let written = read_module_folder(&made(Made { package: Some(&package("limiter=@lf/postgres")), file: Some(8) })).unwrap_err();
         assert_eq!(written.code, "MODULE_NAME_INVALID");
+    }
+
+    #[test]
+    fn a_package_named_as_a_retired_module_is_refused_with_its_replacement() {
+        let package = r#"{"version":"0.18.0","lf":{"name":"@lf/system","component":"dist/m.wasm"}}"#;
+        let retired = read_module_folder(&made(Made { package: Some(package), file: Some(8) })).unwrap_err();
+        assert_eq!(retired.to_string(), crate::core::retired_module("@lf/system").unwrap().refusal().to_string());
     }
 
     #[test]
