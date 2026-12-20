@@ -114,7 +114,10 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         DeclarationKind::OAuth2(_) => Some(client_of(&module, declaration, &facts.declarations, install)?),
         _ => None,
     };
-    let mut fields: Vec<(String, String)> = ask_fields(declaration, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    let asking = Asking { module: &module, declaration, held_to_its_hosts: external.manifest.component.is_some() };
+    let mut fields: Vec<(String, String)> = ask_fields(&asking, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    // What was printed before the key is what the host makes a token from.
+    fields.extend(crate::token_pin::pin_of(declaration).map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), Some(client)) = (&declaration.kind, client) {
         let mode = redirect_mode(project, input.redirect, install)?;
         let grant = authorize_at_provider(oauth2, &client, &mode, prompter, &format!("\"{name}\" ({module})")).await?;
@@ -180,7 +183,9 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let declaration = choose_declared(&credential.external, &facts.declarations, named.as_deref())?;
 
     secrets.store().entries_writable(name)?;
-    let mut edited = ask_fields(declaration, &credential.fields, prompter).await?;
+    let asking = Asking { module: &credential.external, declaration, held_to_its_hosts: external.manifest.component.is_some() };
+    let mut edited = ask_fields(&asking, &credential.fields, prompter).await?;
+    edited.extend(crate::token_pin::pin_of(declaration).map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), true) = (&declaration.kind, input.reauthorize) {
         // A hand-written entry holds its own app; a bound one uses the install's.
         let own_app = credential.binding == Binding::Legacy && credential.fields.contains_key(CLIENT_ID_FIELD);
@@ -389,12 +394,31 @@ fn declared_by_name(declared: &[Declaration], name: &str) -> Option<String> {
     if declared.len() > 1 { declared.iter().find(|d| d.name == name).map(|d| d.name.clone()) } else { None }
 }
 
+/// Who a credential's fields are asked for.
+struct Asking<'a> {
+    module: &'a str,
+    declaration: &'a Declaration,
+    /// A WebAssembly module, held to the hosts its package lists (crate::token_pin).
+    held_to_its_hosts: bool,
+}
+
 /// Ask each field the declaration lists (not the tokens a sign-in writes);
-/// the current value is the default. The answers that changed.
-async fn ask_fields(declaration: &Declaration, current: &BTreeMap<String, String>, prompter: &mut Prompter) -> Result<Fields, String> {
+/// the current value is the default. The answers that changed. A `jwtBearer`
+/// declaration is printed first and its key asked before any other field;
+/// Google's key file typed there gives the key and the email, which is then
+/// not asked. No field but the key may hold a private key.
+async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, prompter: &mut Prompter) -> Result<Fields, String> {
+    let Asking { module, declaration, held_to_its_hosts } = *asking;
+    let key = declaration.jwt_bearer().map(|jwt| jwt.key.as_str());
+    for line in crate::token_pin::printout(&crate::token_pin::Printing { module, declaration, held_to_its_hosts }) {
+        prompter.print(&line);
+    }
+    let mut ordered: Vec<&crate::oauth2::DeclaredField> = declaration.fields.iter().filter(|f| Some(f.name.as_str()) == key).collect();
+    ordered.extend(declaration.fields.iter().filter(|f| Some(f.name.as_str()) != key));
     let mut answers = Fields::new();
-    for field in &declaration.fields {
-        if TOKEN_FIELDS.contains(&field.name.as_str()) && declaration.oauth2().is_some() {
+    let mut from_file: Vec<String> = Vec::new();
+    for field in ordered {
+        if (TOKEN_FIELDS.contains(&field.name.as_str()) && declaration.oauth2().is_some()) || from_file.contains(&field.name) {
             continue;
         }
         let now = current.get(&field.name).filter(|v| !v.is_empty());
@@ -404,8 +428,29 @@ async fn ask_fields(declaration: &Declaration, current: &BTreeMap<String, String
         };
         let ask = Ask { secret: field.secret != Some(false), default: now.map(String::as_str), optional: field.optional == Some(true), flag: None };
         let answer = prompter.ask(&question, ask).await?;
-        if current.get(&field.name) != Some(&answer) {
-            answers.insert(field.name.clone(), answer);
+        let read = match crate::token_pin::from_key_file(declaration, &answer).filter(|_| Some(field.name.as_str()) == key) {
+            Some(kept) => {
+                from_file = kept.iter().map(|(name, _)| name.clone()).collect();
+                prompter.print(&format!("  read as Google's key file: its private_key and client_email are kept, the rest is not ({})", from_file.join(", ")));
+                kept
+            }
+            None => vec![(field.name.clone(), answer)],
+        };
+        for (name, value) in read {
+            if current.get(&name) != Some(&value) {
+                answers.insert(name, value);
+            }
+        }
+    }
+    let after: Vec<(String, String)> = declaration
+        .fields
+        .iter()
+        .filter_map(|f| answers.get(&f.name).or_else(|| current.get(&f.name)).map(|value| (f.name.clone(), value.clone())))
+        .collect();
+    crate::token_pin::private_key_in(module, key, &after)?;
+    if declaration.jwt_bearer().is_some() {
+        for line in crate::token_pin::as_typed(declaration, &after.into_iter().collect()) {
+            prompter.print(&line);
         }
     }
     Ok(answers)
@@ -463,6 +508,7 @@ pub const USAGE: &str = "  listen-fire modules [--json]                  the mod
   listen-fire modules publish <module folder> --to <registry address> [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
+    a module with a jwtBearer credential: connect prints how its token is made and approves a changed declaration for the credentials it holds; --print-pin prints the values to set for an entry from the environment and writes nothing
     the answers as flags: --setting <name>=<value> (repeat)  --server-secret <secret>  --webhook-secret <secret>  --client-id <id>  --client-secret <secret>  --redirect-port <port>  (a secret on a command line shows in the process list)
     pointing it elsewhere (a fake, a proxy): --base-url <its API root>  --oauth-authorize-url <url>  --oauth-token-url <url>  ('' goes back to the provider's own)
   listen-fire credential add --module <module> [<name>] [--credential <declared>]   a user credential for the module: sign in at the provider, or its fields
@@ -500,6 +546,7 @@ struct Line {
     yes: bool,
     to: Option<String>,
     dry_run: bool,
+    print_pin: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Line, String> {
@@ -541,6 +588,7 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--yes" => line.yes = true,
             "--to" => line.to = Some(value("--to")?),
             "--dry-run" => line.dry_run = true,
+            "--print-pin" => line.print_pin = true,
             "--ephemeral" => {}
             flag if flag.starts_with('-') && flag != "-" => return Err(format!("unknown option \"{flag}\"")),
             positional => line.positionals.push(positional.to_string()),
@@ -656,6 +704,7 @@ async fn run(argv: &[String]) -> Result<i32, String> {
                 oauth_authorize_url: line.oauth_authorize_url.as_deref(),
                 oauth_token_url: line.oauth_token_url.as_deref(),
                 yes: line.yes,
+                print_pin: line.print_pin,
                 given: Given {
                     server_secret: line.server_secret.as_deref(),
                     webhook_secret: line.webhook_secret.as_deref(),

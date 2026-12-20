@@ -286,6 +286,9 @@ pub struct ConnectOptions<'a> {
     /// `--yes`: nothing is asked. An answer comes from a flag, else from its
     /// default, else the command fails naming the flag that gives it.
     pub yes: bool,
+    /// `--print-pin`: print each `jwtBearer` credential's declaration and the values that pin it for an entry
+    /// from the environment; ask nothing, write nothing.
+    pub print_pin: bool,
     pub given: Given<'a>,
 }
 
@@ -381,6 +384,12 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
         return connect_core(project, &module, &mut interview, options).await;
     }
     let secrets = Secrets::open(project, &process_env())?;
+    if options.print_pin {
+        let Some(external) = find_external(project, reference)? else {
+            return Err(format!("module \"{reference}\" is not installed here; set it up first: listen-fire connect {reference}").into());
+        };
+        return print_pin(project, &external, &secrets, interview.prompter).await;
+    }
     let (external, created) = match find_external(project, reference)? {
         Some(found) => (found, false),
         None => {
@@ -406,6 +415,83 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
             _ => Ok(()),
         },
     }
+}
+
+/// `connect <module> --print-pin`: each `jwtBearer` credential the module declares, as the host holds it (after
+/// the install's token address override), and the three values that pin it, one set for each entry bound to it.
+async fn print_pin(project: &Project, external: &External, secrets: &Secrets, prompter: &mut Prompter) -> Result<(), EntryError> {
+    let credentials = secrets.credentials();
+    let name = &external.manifest.name;
+    let facts = read_manifest(project, external, install_of(credentials, name)).await?;
+    let pinned: Vec<&Declaration> = facts.declarations.iter().filter(|d| d.jwt_bearer().is_some()).collect();
+    if pinned.is_empty() {
+        return Err(format!("{name} declares no jwtBearer credential, so there is no token declaration to pin").into());
+    }
+    for declaration in pinned {
+        for line in crate::token_pin::printout(&crate::token_pin::Printing { module: name, declaration, held_to_its_hosts: external.manifest.component.is_some() }) {
+            prompter.print(&line);
+        }
+        let Some(pin) = crate::token_pin::pin_of(declaration) else { continue };
+        let entries: Vec<&str> = bound_to(credentials, name, &facts.declarations, declaration).map(|c| c.name.as_str()).collect();
+        let entries = if entries.is_empty() { vec!["<ENTRY>"] } else { entries };
+        for entry in entries {
+            for line in crate::token_pin::pin_lines(&pin, entry) {
+                prompter.print(&line);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The entries of `module` a call makes as `declaration`: bound to it by name, or, unbound, when it is the first
+/// the module declares (as a call takes them).
+fn bound_to<'c>(credentials: &'c Credentials, module: &str, declarations: &[Declaration], declaration: &Declaration) -> impl Iterator<Item = &'c Credential> {
+    let first = declarations.first().is_some_and(|d| d.name == declaration.name);
+    let name = declaration.name.clone();
+    credentials.iter().filter(move |c| {
+        c.external == module
+            && match &c.binding {
+                Binding::Credential(bound) => *bound == name,
+                Binding::Install | Binding::Legacy => first,
+            }
+    })
+}
+
+/// After a module's setup: each `jwtBearer` credential it declares is printed, and every entry made as it whose
+/// pin is another declaration's is approved (asked, unless `--yes`) without its key being asked again. An entry
+/// from the environment is told the values to set.
+async fn approve_token_declarations(secrets: &Secrets, external: &External, facts: &ManifestFacts, interview: &mut Interview<'_>, yes: bool) -> Result<(), EntryError> {
+    let name = &external.manifest.name;
+    for declaration in facts.declarations.iter().filter(|d| d.jwt_bearer().is_some()) {
+        let Some(pin) = crate::token_pin::pin_of(declaration) else { continue };
+        for line in crate::token_pin::printout(&crate::token_pin::Printing { module: name, declaration, held_to_its_hosts: external.manifest.component.is_some() }) {
+            interview.prompter.print(&line);
+        }
+        let stale: Vec<&Credential> = bound_to(secrets.credentials(), name, &facts.declarations, declaration)
+            .filter(|c| crate::token_pin::approved(&crate::token_pin::Approval { module: name, credential: &c.name, pin: &pin }, &c.fields).is_err())
+            .collect();
+        for credential in stale {
+            if credential.origin.slot_ref.is_none() || !credential.origin.env_fields.is_empty() {
+                interview.prompter.print(&format!("credential \"{}\" comes from the environment, which listen-fire cannot write; to approve this declaration for it, set:", credential.name));
+                for line in crate::token_pin::pin_lines(&pin, &credential.name) {
+                    interview.prompter.print(&format!("  {line}"));
+                }
+                continue;
+            }
+            let question = format!("credential \"{}\" was set up with another declaration than this one; approve this one for it?", credential.name);
+            if !yes && !interview.prompter.confirm(&question).await? {
+                interview.prompter.print(&format!("not approved: credential \"{}\" makes no token until it is", credential.name));
+                continue;
+            }
+            let next = |stored: Option<Vec<(String, String)>>| -> Result<Vec<(String, String)>, String> {
+                let stored = stored.ok_or_else(|| format!("\"{}\" was deleted meanwhile", credential.name))?;
+                Ok(spread(stored, pin.fields()))
+            };
+            secrets.store().replace(&credential.name, &next).await?;
+            interview.prompter.print(&format!("approved for credential \"{}\": its next token is made from this declaration", credential.name));
+        }
+    }
+    Ok(())
 }
 
 /// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`, or a module the lock
@@ -603,6 +689,10 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         }
     }
 
+    if let Some((setting, _)) = fields.iter().find(|(field, value)| declared_settings.iter().any(|s| s.get("name").and_then(Js::as_str) == Some(field.as_str())) && crate::oauth2::holds_private_key(value)) {
+        return Err(format!("{}: the setting {setting} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD).into());
+    }
+
     if let Some(field) = inbound_secret_field(external, &facts.answer) {
         let held = current(&fields, &field);
         let generated = hex(&random_bytes(24)?);
@@ -699,6 +789,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         Ok(spread(kept, content.clone()))
     };
     secrets.store().replace(&install_name, &next).await?;
+    approve_token_declarations(secrets, external, &facts, interview, options.yes).await?;
     if let Some(reference) = installing {
         interview.prompter.print(&format!("installed {reference} as externals/{name}"));
     }
