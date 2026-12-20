@@ -116,6 +116,16 @@ describe('the List Entries poll with more new entries than one poll reads', () =
     expectEachOnce([...first.delivered, ...all], range(1, 2500));
   });
 
+  it('10,000 new entries: every one arrives once, in the number of requests the README states', async () => {
+    const { client, store } = listOf(range(1, 10_000));
+    store.requests = -100_000;
+    const { all } = await pollUntilQuiet(client, { createdAfter: MARK }, { most: 12 });
+    expectEachOnce(all, range(1, 10_000));
+    // The last poll, which finds nothing, costs one request; the README says about 200.
+    expect(store.requests + 100_000).toBeGreaterThan(150);
+    expect(store.requests + 100_000).toBeLessThan(260);
+  });
+
   it('entries added between the two polls arrive once and the older ones are not skipped', async () => {
     const { client, store } = listOf(range(1, 2500));
     const first = await poll(client, { createdAfter: MARK });
