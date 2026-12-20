@@ -1017,12 +1017,18 @@ describe('the expression tail, on both engines', () => {
       }
     });
 
-    it('walks a streaming instance with one getRelated per hop, as an expression does', async () => {
+    it('reads a streaming module page by page for a walk inside an expression, as a block head does', async () => {
       const { rust } = await onRust({ body: body(PUSHED), graph: { pageSize: 2 } });
-      // The pick walks as a block head does, a page at a time; the count and
-      // the projection, as an expression does, in one getRelated each.
-      expect(calls(rust).filter(([m]) => m === 'iterateRelatedPage')).toHaveLength(3);
-      expect(fetches(rust)).toHaveLength(2);
+      // Only a page can carry the module's word that it cut the list short, so
+      // the pick, the count and the projection each read three pages.
+      const pages = calls(rust).filter(([m]) => m === 'iterateRelatedPage');
+      expect(pages).toHaveLength(9);
+      expect(pages.map(([, p]) => p.cursor ?? null)).toEqual([
+        ...[null, 2, 4],
+        ...[null, 2, 4],
+        ...[null, 2, 4],
+      ]);
+      expect(fetches(rust)).toHaveLength(0);
     });
 
     it('picks the last and the only record, binds null when there is none, and fails ONLY over two', async () => {
