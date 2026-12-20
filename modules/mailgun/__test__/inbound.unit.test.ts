@@ -238,6 +238,32 @@ describe('@lf/mailgun refuses a post whose signed timestamp is far from its cloc
     await expect(adapter.checkInbound!(request({ body: form(), secret: KEY }))).rejects.toThrow(/signature_max_age_seconds/);
   });
 
+  it('a signed post delivered again inside the window arrives under the same identity, so it is one email: the Message-Id, else the post\'s token', async () => {
+    const { adapter } = load();
+    const identities = async (body: string) => {
+      const answer = await adapter.checkInbound!(request({ body, secret: KEY }));
+      const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+      if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+      return arrival.identity;
+    };
+    expect(await identities(form(KEY, {}, at(10)))).toBe(await identities(form(KEY, {}, at(10))));
+    expect(await identities(form(KEY, {}, at(10)))).toBe('<m-1@example.com>');
+    const withoutId = (timestamp: string) => {
+      const fields = new URLSearchParams(form(KEY, {}, timestamp));
+      fields.delete('Message-Id');
+      return fields.toString();
+    };
+    expect(await identities(withoutId(at(10)))).toBe('tok-1');
+  });
+
+  it('refuses a post signed 16 minutes ago, naming the age and the limit; one 2 minutes ahead is within the default limit and past a setting of 60', async () => {
+    const { adapter } = load();
+    const old = await adapter.checkInbound!(request({ body: form(KEY, {}, at(16 * 60)), secret: KEY }));
+    expect(old.outcome === 'reply' && 'text' in old ? old.text : '').toContain('960 seconds ago, and the limit is 300 seconds');
+    expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(-120)), secret: KEY }))).outcome).toBe('accepted');
+    expect((await load({ signature_max_age_seconds: '60' }).adapter.checkInbound!(request({ body: form(KEY, {}, at(-120)), secret: KEY }))).outcome).toBe('reply');
+  });
+
   it('keeps the host\'s own replayed request of any age', async () => {
     const { adapter } = load();
     const old = await adapter.checkInbound!({ ...request({ body: form(KEY, {}, at(86400 * 7)) }), replayed: true });
