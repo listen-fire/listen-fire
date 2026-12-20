@@ -113,6 +113,25 @@ impl Bench<'_> {
         }
         Ok(ran(result, exchanges))
     }
+
+    /// `listen-fire check`, on a freshly started fake: the fakes of the clean runs are stopped, and a module whose types
+    /// are read from its vendor (a narrowing by `WHERE`) reads them while checking.
+    async fn check_on_fresh_fake(&self) -> Result<tool::Ran, Stop> {
+        let fake = start_fake(self.facts, FAKE_STARTS_WITHIN).await?;
+        self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
+        self.proxy.trouble(None);
+        let signed_in = match self.facts.oauth {
+            Some(_) => tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await,
+            None => Ok(()),
+        };
+        let checked = match signed_in {
+            Ok(()) => self.tool.run(&["check"], &[], Duration::from_secs(120)).await,
+            Err(stop) => Err(stop),
+        };
+        self.proxy.take();
+        fake.stop().await;
+        checked
+    }
 }
 
 /// One program's run in one pass, and its clean run to compare it with.
@@ -365,7 +384,7 @@ async fn second_read(bench: &Bench<'_>, facts: &Facts, plan: &ReadPlan, reads: &
     let source = programs::nested_read_program(&read, &ConnectLine { module: &facts.module, with: facts.connect_with.as_deref() });
     let path = bench.tool.dir().join("movements").join(format!("{}.mvt", programs::NESTED_READ_FUNCTION));
     std::fs::write(&path, source).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", path.display())))?;
-    let checked = bench.tool.run(&["check"], &[], Duration::from_secs(120)).await?;
+    let checked = bench.check_on_fresh_fake().await?;
     if checked.code != 0 {
         return Err(Stop::Kit(format!("the second read program does not check:\n{}", bench.tool.detail(&format!("{}{}", checked.out, checked.err)))));
     }
