@@ -245,6 +245,7 @@ listen-fire serve [--port N]
 
 - It starts only once `listen-fire check` passes. Otherwise it prints each error and stops. `listen-fire drain`, `listen-fire run --webhook` and `listen-fire resume` with no run id do the same.
 - An edit to a program takes effect within about a second. If the edit has an error, listen-fire prints it once and keeps running the programs it had.
+- A credential that another command changes, with `listen-fire credential update` say, is not read again: a running `listen-fire serve` keeps the old value, its address and key included, until it is restarted.
 - Set `publicUrl` in `lf.yaml` when the outside world reaches your machine at another address.
 - `listen-fire cancel <run-id>` stops a run that is running or waiting.
 - With `LF_LOG=debug`, listen-fire also says why something ran nothing when nothing went wrong, such as a record your listen's `WHERE` didn't match.

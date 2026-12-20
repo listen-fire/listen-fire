@@ -214,6 +214,8 @@ test('an address changed by credential update is said again, and the old one is 
     const moved = await lf(at.dir, ['credential', 'update', 'moving'], { answers: [`${d.url}/v2`, '', '', '', '', 'moveField', ''], env: at.env }).done;
     assert.equal(moved.code, 0, moved.out);
     assert.ok(moved.out.includes(`reacher may reach ${d.url} instead of ${a.url} in the calls made with moving.`), moved.out);
+    // A running serve does not read the change: the command says so where the change is made.
+    assert.ok(moved.out.includes('a running listen-fire serve keeps the old value until it is restarted\n'), moved.out);
     const rechecked = await check(at);
     assert.equal(entry(at.dir, 'moving').moveField, `${a.url}/x`, rechecked.out);
     assert.equal(a.opened(), 1, `the old address was not reached again: ${rechecked.out}`);

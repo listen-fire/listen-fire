@@ -245,11 +245,16 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let replaced_state_id: Option<String> = replaced.into_inner();
     let recorded = if credential.binding == Binding::Legacy { "; its binding is now recorded" } else { "" };
     prompter.print(&format!("updated {name} ({}, credential {}){recorded}", credential.external, declaration.name));
+    prompter.print(SERVE_KEEPS_THE_OLD_VALUE);
     match replaced_state_id {
         Some(old) => forget_state(project, name, &old),
         None => Ok(()),
     }
 }
+
+/// Each thread of a running `serve` keeps the credentials it has read (crate::secret_stores), so it does not read
+/// one this command changed: said where the change is made, since nothing else tells the person.
+const SERVE_KEEPS_THE_OLD_VALUE: &str = "a running listen-fire serve keeps the old value until it is restarted";
 
 /// `kept` without the token, its kept answer fields and the last attempt's marks when the update changes a field
 /// the token was made from (the key, or a field a claim or the token address reads, such as the identity): that
