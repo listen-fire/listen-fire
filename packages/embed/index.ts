@@ -434,7 +434,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   /** listen-fire's rules on what a module's credentials may declare, for code run in this process. */
   const refuseDeclared = (module: AdapterModuleDefinition<LentFiles>): void =>
     refuseDeclarations(
-      { module: module.name, package: approvedFor(module), reaching: { kind: 'inProcess' }, methods: module.manifest.methods, settings: (module.settings ?? []).map((setting) => setting.name) },
+      { module: module.name, package: approvedFor(module), reaching: { kind: 'inProcess' }, methods: module.manifest.methods, settings: (module.settings ?? []).map((setting) => setting.name), positionArgs: (module.manifest.positionArgs ?? []).map((arg) => arg.name) },
       module.credentials,
       tokenSettings,
     );

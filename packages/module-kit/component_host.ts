@@ -586,6 +586,7 @@ async function readManifest(component: LoadedComponent, loading: ComponentLoadin
       reaching: { kind: 'component', hosts },
       methods: manifest.data.methods,
       settings: (manifest.data.settings ?? []).map((setting) => setting.name),
+      positionArgs: (manifest.data.positionArgs ?? []).map((arg) => arg.name),
     },
     manifest.data.credentials ?? [],
   );

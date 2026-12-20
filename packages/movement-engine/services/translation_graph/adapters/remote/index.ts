@@ -144,6 +144,10 @@ export interface RemoteManifest {
   credentials?: readonly WireCredentialDeclarationShape[];
   /** The provider's limits on calls (protocol `limits`), kept by the limiter slot. */
   limits?: readonly WireDeclaredLimitShape[];
+  /** The names of the settings the module declares (protocol `settings`): a `jwtBearer` key may not be one. */
+  settingNames?: readonly string[];
+  /** The names of the module's entry position args (protocol `positionArgs`): a `jwtBearer` key may not be one. */
+  positionArgNames?: readonly string[];
 }
 
 /**
@@ -244,8 +248,16 @@ export async function fetchRemoteManifest(
   });
   // A module served at a URL off this machine is sent its token over the network to wherever it is served.
   refuseDeclarations(
-    { module: config.adapterType, package: config.adapterType, reaching: { kind: 'url', thisMachine: isThisMachine(config.baseUrl) }, methods: result.methods },
+    {
+      module: config.adapterType,
+      package: config.adapterType,
+      reaching: { kind: 'url', thisMachine: isThisMachine(config.baseUrl) },
+      methods: result.methods,
+      settings: (result.settings ?? []).map((setting) => setting.name),
+      positionArgs: (result.positionArgs ?? []).map((arg) => arg.name),
+    },
     result.credentials ?? [],
+    tokenSettingsFromEnvironment(),
   );
   return {
     adapterType: result.adapterType,
@@ -257,6 +269,8 @@ export async function fetchRemoteManifest(
     webhookEventTypeId: result.webhookEventTypeId,
     ...(result.credentials !== undefined ? { credentials: result.credentials } : {}),
     ...(result.limits !== undefined ? { limits: result.limits } : {}),
+    settingNames: (result.settings ?? []).map((setting) => setting.name),
+    positionArgNames: (result.positionArgs ?? []).map((arg) => arg.name),
   };
 }
 
@@ -352,8 +366,16 @@ export class RemoteAdapter implements Adapter {
     }
     // A manifest given here was not necessarily read through `fetchRemoteManifest`: the same rules again.
     refuseDeclarations(
-      { module: this.config.adapterType, package: this.config.adapterType, reaching: { kind: 'url', thisMachine: isThisMachine(this.config.baseUrl) }, methods: manifest.methods },
+      {
+        module: this.config.adapterType,
+        package: this.config.adapterType,
+        reaching: { kind: 'url', thisMachine: isThisMachine(this.config.baseUrl) },
+        methods: manifest.methods,
+        settings: manifest.settingNames ?? [],
+        positionArgs: manifest.positionArgNames ?? [],
+      },
       manifest.credentials ?? [],
+      binding.tokenSettings ?? tokenSettingsFromEnvironment(),
     );
     if (!isCredentialChannel(this.config.baseUrl)) throw new CredentialChannelRefused(this.config.adapterType, this.config.baseUrl);
     const refresher = this.advertised.has('refreshCredential')

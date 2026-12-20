@@ -650,6 +650,24 @@ describe('a jwtBearer credential: the host makes its token, and a module on this
     await expect(fetchRemoteManifest({ ...config, baseUrl }, 's3cr3t')).resolves.toBeDefined();
   });
 
+  it.each([
+    ['settings', { settings: [{ name: 'private_key' }] }, 'settings: private_key'],
+    ['positionArgs', { positionArgs: [{ name: 'PRIVATE_KEY', optionsFrom: 'Spreadsheet' }] }, 'positionArgs: PRIVATE_KEY'],
+  ])('is refused by name when its %s names the key, as its manifest is read', async (_member, extra, said) => {
+    postRpcMock.mockResolvedValueOnce({ protocolVersion: 2, protocolMinor: 14, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [], credentials: [gsa], ...extra });
+    await expect(fetchRemoteManifest(here, 's3cr3t')).rejects.toThrow(`CREDENTIAL_DECLARATION_REFUSED: module "remote-email": ${said} names the key of the jwtBearer credential "gsa"`);
+  });
+
+  it.each([
+    ['settingNames', { settingNames: ['Private_Key'] }, 'settings: Private_Key'],
+    ['positionArgNames', { positionArgNames: ['PRIVATE_KEY'] }, 'positionArgs: PRIVATE_KEY'],
+  ])('is refused by name when a manifest given to it carries %s that name the key', (_member, extra, said) => {
+    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: createMemoryVault() }), ref: 'gsa' };
+    expect(() => createRemoteAdapter({ documents, config: here, secret: 's3cr3t', cacheScopeId: CACHE_SCOPE, manifest: { ...manifest(), credentials: [gsa], ...extra }, credential: binding })).toThrow(
+      `CREDENTIAL_DECLARATION_REFUSED: module "remote-email": ${said} names the key of the jwtBearer credential "gsa"`,
+    );
+  });
+
   it('is refused for a module that answers refreshCredential, however its manifest arrived', () => {
     const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: createMemoryVault() }), ref: 'gsa' };
     expect(() =>

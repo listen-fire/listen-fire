@@ -51,7 +51,7 @@ async function fakeTokenAddress(): Promise<{ url: string; statements: Statement[
 }
 
 /** A module that records the credential fields it is handed, and answers an update it is told to make. */
-function signerModule(seen: CredentialFields[], options: { declaration?: WireCredentialDeclarationShape; update?: CredentialFields } = {}) {
+function signerModule(seen: CredentialFields[], options: { declaration?: WireCredentialDeclarationShape; update?: CredentialFields; positionArgs?: { name: string; optionsFrom: string }[] } = {}) {
   const declaration = options.declaration ?? GOOGLE;
   return defineModule({
     kind: 'adapter',
@@ -63,6 +63,7 @@ function signerModule(seen: CredentialFields[], options: { declaration?: WireCre
       supportedTriggers: [],
       methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated'],
       declaredCredentials: [declaration.name],
+      ...(options.positionArgs !== undefined ? { positionArgs: options.positionArgs } : {}),
     },
     credentials: [declaration],
     create: (ctx: ModuleContext) => {
@@ -295,6 +296,17 @@ test('a claim naming the key is refused when the connection is built, and the mo
   await expect(host.catalog('acme')).rejects.toThrow(
     'CREDENTIAL_DECLARATION_REFUSED: module "@test/signer": credentials.jwtBearer.claims.iss: names private_key, which is secret, the key or a field listen-fire keeps',
   );
+  expect(tokens.statements).toHaveLength(0);
+});
+
+test('a module whose position arg names the key is refused when it is loaded, and nothing is signed', async () => {
+  const signer = signerModule([], { positionArgs: [{ name: 'Private_Key', optionsFrom: 'Spreadsheet' }] });
+  const host = createEmbeddedHost({ allowTokenAddressOverride: true, modules: [signer] });
+  expect(() => host.tokenDeclarationOf(signer, { oauthTokenUrl: tokens.url })).toThrow(
+    'CREDENTIAL_DECLARATION_REFUSED: module "@test/signer": positionArgs: Private_Key names the key of the jwtBearer credential "gsa"',
+  );
+  await host.connect('acme', { name: 'gsa', module: signer, credential: { client_email: 'robot@example.test', private_key: KEY } });
+  await expect(host.catalog('acme')).rejects.toThrow('positionArgs: Private_Key names the key of the jwtBearer credential "gsa"');
   expect(tokens.statements).toHaveLength(0);
 });
 
