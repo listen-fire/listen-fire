@@ -103,7 +103,22 @@ import {
   type StepLeaf,
   type WaitWake,
 } from 'movement-engine/public/run-host';
-import { createMemoryVault, createSecretsFamily, type SecretFields, type SecretsBackend } from 'movement-engine/public/secrets';
+import {
+  canonicalDeclaration,
+  createMemoryVault,
+  createSecretsFamily,
+  fromKeyFile,
+  pinFields,
+  refuseDeclarations,
+  sentFields,
+  tokenPinOf,
+  tokenSettingsOf,
+  withTokenAddressOverride,
+  type JwtBearerCredential,
+  type SecretFields,
+  type SecretsBackend,
+  type TokenSettings,
+} from 'movement-engine/public/secrets';
 
 import { MANUAL, MANUAL_MANIFEST, invocationOf, manualAdapter } from './manual';
 import { shown } from './installed_lock';
@@ -226,11 +241,30 @@ export interface EmbeddedHostOptions {
    *  `lf_state_id`) and the module's package. Default: in memory, gone when
    *  the process exits. */
   moduleState?: ModuleStateStore;
+  /** The numbers that bound a `jwtBearer` credential's token, by their
+   *  `LF_TOKEN_*` names (docs/contracts/adapter-protocol.md). One not given
+   *  here is read from the environment, else its default; read once, and a
+   *  value that cannot be read refuses `createEmbeddedHost` by name. */
+  tokenSettings?: Readonly<Record<string, string | number>>;
   /** Where the host says what it did not run: an arrival a listen's judge
    *  could not decide, one that fits no node its listens state, a listen
    *  this host does not fire as written, a program it cannot read, a
    *  redelivery. Default: the console's warnings. */
   log?: Pick<ModuleLog, 'warn'>;
+}
+
+/** One `jwtBearer` declaration as `tokenDeclarationOf` answers it. */
+export interface TokenDeclaration {
+  credential: string;
+  /** The module the declaration is approved for: its package, else its name. */
+  module: string;
+  /** The declaration as the host holds it, after `oauthTokenUrl`. */
+  declaration: JwtBearerCredential;
+  /** The text the digest is taken over. */
+  canonical: string;
+  digest: string;
+  /** What the program stores on the credential to approve it. */
+  fields: Record<string, string>;
 }
 
 /** What a save answers: saved, or the checker's reasons why not. */
@@ -298,6 +332,14 @@ export interface EmbeddedHost {
    *  import), over `credential`; replaces a connection of that name. */
   connect(tenant: string, connection: { name: string; module: AdapterModuleDefinition<LentFiles>; credential?: SecretFields }): Promise<void>;
   disconnect(tenant: string, name: string): Promise<void>;
+  /** The `jwtBearer` declarations of `module` as the person who connects it
+   *  must see them, each with its digest and the three fields the program
+   *  stores on the credential (`lf_token_declaration`, `lf_token_key_field`,
+   *  `lf_token_kept_fields`): the host makes no token from a declaration whose
+   *  digest the credential does not hold. `oauthTokenUrl` is the token address
+   *  the credential's own `oauth_token_url` field will replace the declared one
+   *  with, which the digest covers. */
+  tokenDeclarationOf(module: AdapterModuleDefinition<LentFiles>, options?: { oauthTokenUrl?: string }): TokenDeclaration[];
   /** The tenant's schema changed (a field added, an option renamed): its
    *  catalog is rebuilt on next use. A connect or disconnect does this itself. */
   schemaChanged(tenant: string): void;
@@ -375,6 +417,16 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     modules.set(adapterType, module);
   }
   const packages = new Map(registered.flatMap(({ module, package: name }) => (name !== undefined ? [[module.manifest.adapterType, name] as const] : [])));
+  const tokenSettings: TokenSettings = tokenSettingsOf((name) => options.tokenSettings?.[name] ?? process.env[name]);
+  /** The name a module's jwtBearer declaration is approved for: its package, as listen-fire names an installed one, else its name. */
+  const approvedFor = (module: AdapterModuleDefinition<LentFiles>): string => packages.get(module.manifest.adapterType) ?? module.name;
+  /** listen-fire's rules on what a module's credentials may declare, for code run in this process. */
+  const refuseDeclared = (module: AdapterModuleDefinition<LentFiles>): void =>
+    refuseDeclarations(
+      { module: module.name, package: approvedFor(module), reaching: { kind: 'inProcess' }, methods: module.manifest.methods, settings: (module.settings ?? []).map((setting) => setting.name) },
+      module.credentials,
+      tokenSettings,
+    );
   const limits = options.limits ?? {};
   // The run host's `manual` unit, unless a module of that type replaces it.
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
@@ -519,9 +571,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   const build = async (tenant: string, connection: StoredConnection): Promise<Built> => {
     const module = moduleOf(connection.adapterType);
-    // This host hands an in process module every stored field, so it would hand over the key: refused until it makes the token itself.
-    const jwtBearer = module.credentials.find((credential) => credential.kind === 'jwtBearer');
-    if (jwtBearer !== undefined) throw new Error(`module "${module.name}" declares credential "${jwtBearer.name}" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet`);
+    refuseDeclared(module);
     const idStep = await ensureStateId(tenant, connection, module);
     const { hasStateId } = idStep;
     // After the id step, which may store the record again; before the family reads it.
@@ -535,7 +585,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
             ref: connection.credentialRef,
             // Its own per load: a family caches what it read, and a connect stores a new credential (and state id) under the same ref.
             secrets: createSecretsFamily({ backend: followingOwnWrites(vault, record) }),
+            module: module.name,
             ...(declared.kind === 'oauth2' ? { oauth2: { declaration: declared } } : {}),
+            ...(declared.kind === 'jwtBearer'
+              ? { jwtBearer: { declaration: declared, approvedFor: approvedFor(module), settings: tokenSettings, userAgent: `listen-fire/${ENGINE_VERSION}` } }
+              : {}),
           });
     const instance = adapterInProcess(module, {
       log: WARNINGS_ONLY,
@@ -1306,8 +1360,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
         throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
       }
+      const given = withKeyFileRead(module, credential);
+      // Before anything is stored: a key in a field the module is sent is refused by name, never said.
+      sentFields(module.name, module.credentials, given);
       stored.credentialRef = connectionKey(tenant, name);
-      const kept = await withStateId({ tenant, name, module, ref: stored.credentialRef, credential });
+      const kept = await withStateId({ tenant, name, module, ref: stored.credentialRef, credential: given });
       leftBehind = kept.leftBehind;
       await vault.put(stored.credentialRef, kept.fields);
     }
@@ -1334,6 +1391,17 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     },
 
     disconnect: (tenant, name) => ordered(connectionKey(tenant, name), () => disconnectOrdered(tenant, name)),
+
+    tokenDeclarationOf(module, given = {}) {
+      refuseDeclared(module);
+      const named = approvedFor(module);
+      return module.credentials.flatMap((declared) => {
+        if (declared.kind !== 'jwtBearer') return [];
+        const declaration = given.oauthTokenUrl === undefined ? declared : withTokenAddressOverride(module.name, declared, given.oauthTokenUrl);
+        const pin = tokenPinOf(declaration, named);
+        return [{ credential: declared.name, module: named, declaration, canonical: canonicalDeclaration(declaration, named), digest: pin.digest, fields: pinFields(pin) }];
+      });
+    },
 
     schemaChanged(tenant) {
       catalogs.delete(tenant);
@@ -1597,6 +1665,16 @@ function followingOwnWrites(backend: SecretsBackend, record: { version: string |
     exclusive: (ref, body) => (store.exclusive === undefined ? body(store) : store.exclusive(ref, (view) => body(following(view)))),
   });
   return following(backend);
+}
+
+/** A credential as given at connect, with Google's whole key file in a jwtBearer key field read into the
+ *  key and the account's email; the rest of the file is not kept. */
+function withKeyFileRead(module: AdapterModuleDefinition<LentFiles>, credential: SecretFields): SecretFields {
+  const declared = module.credentials[0];
+  if (declared?.kind !== 'jwtBearer') return credential;
+  const typed = credential[declared.jwtBearer.key];
+  const read = typed === undefined ? undefined : fromKeyFile(declared, typed);
+  return read === undefined ? credential : { ...credential, ...read };
 }
 
 /** The state id a credential's fields hold: a non-empty text, else none. */

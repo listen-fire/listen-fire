@@ -1,8 +1,9 @@
-// A component that declares a `jwtBearer` credential is refused by name when
-// this host reads its manifest: this host does not make the credential's
-// token yet, so it would have to hand the module the key. Run against
-// listen-fire's declarer fixture, which declares a Google service account as
-// a `jwtBearer` credential when no base URL is lent to it.
+// A component that declares a `jwtBearer` credential is held to listen-fire's
+// rules when this host reads its manifest: its token address's host must be
+// among the hosts its package lists, and a package that may reach any host
+// cannot declare one. Run against listen-fire's declarer fixture, which
+// declares a Google service account as a `jwtBearer` credential when no base
+// URL is lent to it.
 
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -21,8 +22,22 @@ beforeAll(async () => {
   declarer = stdout.trim();
 });
 
-test('a jwtBearer credential is refused by name when the manifest is read', async () => {
+test('a component given no list of the hosts it reaches cannot declare a jwtBearer credential', async () => {
   await expect(loadComponentModule(declarer)).rejects.toThrow(
-    'module "declarer" declares credential "gsa" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet',
+    `CREDENTIAL_DECLARATION_REFUSED: module "declarer": credentials.kind: listen-fire was given no list of the hosts declarer reaches, so it cannot hold a jwtBearer credential's token address to it`,
+  );
+});
+
+test('the token host must be among the hosts the package lists', async () => {
+  await expect(loadComponentModule(declarer, { reaches: ['api.example.com'] })).rejects.toThrow(
+    'CREDENTIAL_DECLARATION_REFUSED: module "declarer": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts declarer lists',
+  );
+  const loaded = await loadComponentModule(declarer, { reaches: ['oauth2.googleapis.com'] });
+  expect(loaded.credentials.map((credential) => credential.kind)).toEqual(['jwtBearer']);
+});
+
+test('a package that may reach any host cannot declare a jwtBearer credential, whose token it would be sent', async () => {
+  await expect(loadComponentModule(declarer, { reaches: ['oauth2.googleapis.com'], reachesAnyHost: true })).rejects.toThrow(
+    'CREDENTIAL_DECLARATION_REFUSED: module "declarer": credentials.kind: declarer may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent',
   );
 });

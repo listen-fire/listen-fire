@@ -9,3 +9,4 @@ export * from 'module-runtime/secrets/family';
 export * from 'module-runtime/secrets/oauth2';
 export * from 'module-runtime/secrets/connect';
 export * from 'module-runtime/secrets/memory';
+export * from 'module-runtime/secrets/jwt_bearer';
