@@ -123,6 +123,9 @@ pub enum ComponentError {
     /// The call was refused at once, never sent to the instance: this many calls were running on it and this
     /// many already waiting, the most that may wait (`Loading::calls_waiting`).
     Busy { running: usize, waiting: usize },
+    /// The call waited for its turn and its copy stopped first, so the module was never asked for it. The text is
+    /// why the copy stopped.
+    NotSent(String),
     /// The call answered success after the host ended a file it was reading before the file's end.
     /// The module's stream looked to it like the end of the file, so the answer is not given: the
     /// caller decides what kind of failure this is for the method it called.
@@ -144,7 +147,8 @@ impl fmt::Display for ComponentError {
         match self {
             Self::Load(message) | Self::Crashed(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
-            Self::WaitedOut(deadline) => write!(f, "the call waited its turn at the module and the time ran out: the module did not answer within {}s", deadline.as_secs_f64()),
+            Self::WaitedOut(deadline) => write!(f, "the call waited its turn at the module and the time ran out ({}s): it was not sent to the module", deadline.as_secs_f64()),
+            Self::NotSent(why) => write!(f, "this call was not sent to the module: it was waiting for its turn when its copy stopped ({why})"),
             Self::Busy { running, waiting } => {
                 write!(f, "the module is busy: {running} calls are running and {waiting} are waiting, the most that may wait; this call was not sent to it")
             }
@@ -1371,7 +1375,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                                 let why = failed(&trap);
                                 let others = match &why {
                                     ComponentError::TimedOut(_) | ComponentError::WaitedOut(_) => another_ran_past(deadline),
-                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Busy { .. } | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
+                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Busy { .. } | ComponentError::NotSent(_) | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
                                         ComponentError::Crashed("an earlier call crashed the instance".to_owned())
                                     }
                                 };
@@ -1469,8 +1473,9 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     while let Ok(job) = queue.try_recv() {
         backlog.push_back(job);
     }
+    let never_sent = ComponentError::NotSent(why.to_string());
     for job in backlog {
-        let _ = job.answer.send(Err(why.clone()));
+        let _ = job.answer.send(Err(never_sent.clone()));
     }
     for (id, owed) in owed.borrow_mut().drain() {
         // A call that had itself run out its time is told so, whatever ended the instance.

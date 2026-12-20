@@ -65,6 +65,9 @@ pub enum Decided {
     HostGaveUp,
     /// The host refused the module for the protocol it speaks or for its manifest answer.
     HostRefused,
+    /// The host failed the call before the module was asked: refused as busy, out of time waiting for its turn, or
+    /// waiting when its copy stopped. The module did nothing for it, so nothing was applied, stored or billed.
+    NotSent,
 }
 
 /// The code of a module's own error that names none, or names one the host keeps for itself.
@@ -85,9 +88,12 @@ pub const MANIFEST_REFUSED_CODE: &str = "manifest_refused";
 /// (`answering_within`), or the deadline a kept module is held to. Its message names the module.
 pub const UNANSWERED_CODE: &str = "unanswered";
 
+/// The code of a call that failed before the module was asked for it.
+pub const NOT_SENT_CODE: &str = "not_sent";
+
 /// The codes the host gives its own faults. A module's error that carries one is given
 /// `MODULE_ERROR_CODE` instead, its text kept, so no code the host passes on misnames who failed.
-const HOST_CODES: [&str; 4] = [TRANSPORT_CODE, UNANSWERED_CODE, PROTOCOL_REFUSED_CODE, MANIFEST_REFUSED_CODE];
+const HOST_CODES: [&str; 5] = [TRANSPORT_CODE, UNANSWERED_CODE, NOT_SENT_CODE, PROTOCOL_REFUSED_CODE, MANIFEST_REFUSED_CODE];
 
 impl From<crate::secrets_family::SecretError> for SlotError {
     /// A token the host could not make or keep for a role module's call: refused by the host, by the error's name.
@@ -120,7 +126,7 @@ impl SlotError {
     /// the module unreachable, or refused for its protocol.
     pub fn stands_alone(&self) -> bool {
         match self.decided {
-            Decided::Unreached | Decided::HostGaveUp | Decided::HostRefused => true,
+            Decided::Unreached | Decided::HostGaveUp | Decided::HostRefused | Decided::NotSent => true,
             Decided::ByTheModule => false,
         }
     }
@@ -128,7 +134,7 @@ impl SlotError {
     /// The module was not reached, or did not answer: listen-fire's own fault text, not the module's.
     fn is_fault(&self) -> bool {
         match self.decided {
-            Decided::Unreached | Decided::HostGaveUp => true,
+            Decided::Unreached | Decided::HostGaveUp | Decided::NotSent => true,
             Decided::ByTheModule | Decided::HostRefused => false,
         }
     }
@@ -998,7 +1004,8 @@ async fn kept_post(label: &str, kept: &crate::kept_module::KeptModule, call: Kep
     answered(label, answer.as_bytes()).map_err(|error| SlotError { code: crate::installed::shown(&error.code), message: crate::installed::shown(&error.message), ..error })
 }
 
-/// A kept module's call that the module runtime ended: past its deadline the host gave up; a trap, a
+/// A kept module's call that the module runtime ended: past its deadline the host gave up; one that was never sent to it
+/// (busy, out of time waiting, waiting when its copy stopped) is `Decided::NotSent`; a trap, a
 /// failed load or memory past its limit is a module not reached. A read the host cut short is the host
 /// giving up on a call the module did answer, so it is the kind a caller treats as "the module may have acted".
 #[cfg(feature = "wasm")]
@@ -1006,12 +1013,13 @@ pub(crate) fn component_failure(label: &str, error: module_component::ComponentE
     use module_component::ComponentError;
     let message = crate::installed::shown(&error.to_string());
     match error {
-        ComponentError::TimedOut(_) | ComponentError::WaitedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
+        ComponentError::TimedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
+        ComponentError::WaitedOut(_) | ComponentError::Busy { .. } | ComponentError::NotSent(_) => SlotError { code: NOT_SENT_CODE.into(), message, data: None, decided: Decided::NotSent },
         ComponentError::ReadCutShort(cut) | ComponentError::FailedAfterReadCutShort { cut, .. } => {
             let message = crate::installed::shown(&cut.said_for(label));
             SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp }
         }
-        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Busy { .. } => SlotError::transport(message),
+        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => SlotError::transport(message),
     }
 }
 
@@ -1057,6 +1065,21 @@ mod tests {
         assert_eq!(error.code, UNANSWERED_CODE);
         assert_eq!(error.message, "the file \"a.csv\" was cut short while the files module acme read it: the disk failed");
         assert_eq!(component_failure("the files module acme", ComponentError::Crashed("trap".into())).decided(), Decided::Unreached);
+    }
+
+    /// A call that failed before the module was asked (refused as busy, out of time waiting for its turn, waiting
+    /// when its copy stopped) is its own kind: not a module not reached, and not the host giving up on one it asked.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_call_that_was_never_sent_to_the_module_is_its_own_kind_of_failure() {
+        use module_component::ComponentError;
+        for failed in [ComponentError::Busy { running: 8, waiting: 32 }, ComponentError::WaitedOut(Duration::from_secs(3)), ComponentError::NotSent("listen-fire stopped this copy of the module".into())] {
+            let error = component_failure("the files module acme", failed.clone());
+            assert_eq!((error.decided(), error.code.as_str()), (Decided::NotSent, NOT_SENT_CODE), "{failed:?}");
+            assert!(!error.host_gave_up(), "{failed:?}");
+            assert!(error.stands_alone() && error.is_fault(), "{failed:?}");
+            assert_eq!(error.message, crate::installed::shown(&failed.to_string()), "{failed:?}");
+        }
     }
 
     #[test]

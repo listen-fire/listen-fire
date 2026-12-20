@@ -544,7 +544,7 @@ mod tests {
         eprintln!("spin: {spun:?} after {spun_after:?}; second call: {second:?} after {second_after:?}");
         assert_eq!(spun.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
         assert!(spun_after < Duration::from_secs(3), "stopped after {spun_after:?}");
-        assert_eq!(second, Err(ComponentError::TimedOut(Duration::from_secs(1))), "the call sent while the guest spun was not answered by it, and is told why the instance ended");
+        assert_eq!(second, Err(ComponentError::NotSent("the module did not answer within 1s".into())), "the call sent while the guest spun was not answered by it, and is told it was never sent and why the instance ended");
         assert!(second_after >= Duration::from_millis(500), "the second call was held until the instance was stopped: {second_after:?}");
         assert!(second_after < Duration::from_secs(3), "and then failed with it: {second_after:?}");
         assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a call after that gets a fresh instance");
@@ -737,8 +737,8 @@ mod tests {
     #[test]
     fn a_caller_is_told_in_one_text_that_its_call_waited_its_turn_and_the_time_ran_out() {
         let failure = crate::slot_client::component_failure("the ocr module ocr=@acme/scans", ComponentError::WaitedOut(Duration::from_secs(3)));
-        assert_eq!(failure.code, crate::slot_client::UNANSWERED_CODE);
-        assert_eq!(failure.message, "the call waited its turn at the module and the time ran out: the module did not answer within 3s");
+        assert_eq!(failure.code, crate::slot_client::NOT_SENT_CODE);
+        assert_eq!(failure.message, "the call waited its turn at the module and the time ran out (3s): it was not sent to the module");
     }
 
     #[test]

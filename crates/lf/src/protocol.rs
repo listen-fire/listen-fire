@@ -404,10 +404,11 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
         ComponentError::TimedOut(limit) => {
             RpcError::Unanswered(format!("module \"{name}\" did not answer \"{method}\" within {} (lf.yaml's `callTimeout` allows longer)", crate::module_hosts::seconds(limit)))
         }
-        ComponentError::WaitedOut(limit) => RpcError::Unanswered(format!(
-            "module \"{name}\" did not answer \"{method}\": the call waited its turn at the module and the time ran out ({})",
+        ComponentError::WaitedOut(limit) => RpcError::Unreachable(format!(
+            "module \"{name}\" was not sent \"{method}\": the call waited its turn at the module and the time ran out ({})",
             crate::module_hosts::seconds(limit)
         )),
+        ComponentError::NotSent(why) => RpcError::Unreachable(format!("module \"{name}\" was not sent \"{method}\": it was waiting for its turn when its copy stopped ({why})")),
         ComponentError::Busy { running, waiting } => {
             RpcError::Unreachable(format!("module \"{name}\" is busy: {running} calls are running and {waiting} are waiting, the most that may wait; \"{method}\" was not sent to it"))
         }

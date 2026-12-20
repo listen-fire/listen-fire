@@ -181,7 +181,7 @@ impl OcrModule {
 fn spent(error: &SlotError) -> Vec<(String, i64)> {
     match error.decided() {
         crate::slot_client::Decided::ByTheModule => crate::remote_slots::checked_cost_lines(error.data.as_ref().and_then(|data| data.get("cost"))).unwrap_or_default(),
-        crate::slot_client::Decided::Unreached | crate::slot_client::Decided::HostGaveUp | crate::slot_client::Decided::HostRefused => Vec::new(),
+        crate::slot_client::Decided::Unreached | crate::slot_client::Decided::HostGaveUp | crate::slot_client::Decided::HostRefused | crate::slot_client::Decided::NotSent => Vec::new(),
     }
 }
 
