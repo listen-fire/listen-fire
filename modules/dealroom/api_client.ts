@@ -12,9 +12,10 @@
 import { z } from 'zod';
 
 import type { ModuleLog } from 'module-kit/define';
-import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
 
 import packageJson from './package.json';
+import { DEFAULT_DEALROOM_SETTINGS, type DealroomSettings } from './settings';
 
 export const DEALROOM_DEFAULT_BASE_URL = 'https://api.dealroom.co/api/v1';
 
@@ -26,11 +27,11 @@ export const DEALROOM_MAX_LIMIT = 100;
 export const DEALROOM_MAX_OFFSET = 10_000;
 
 /**
- * The gap this client leaves between requests. Dealroom allows five a second
- * per key; pacing at four leaves headroom for a second process on the same key
- * rather than racing it into a 429.
+ * The gap this client leaves between requests by default (`request_interval_ms`).
+ * Dealroom allows five a second per key; pacing at four leaves headroom for a
+ * second process on the same key rather than racing it into a 429.
  */
-export const DEALROOM_MIN_REQUEST_INTERVAL_MS = 250;
+export const DEALROOM_MIN_REQUEST_INTERVAL_MS = DEFAULT_DEALROOM_SETTINGS.requestIntervalMs;
 
 /** Stored Dealroom credential — the API key the user pastes, plus an optional
  *  base URL (the dev loop points this at fake-channels). */
@@ -385,11 +386,6 @@ export class DealroomOffsetCapError extends Error {
   }
 }
 
-/** The wait before a rate limited request is sent again when Dealroom names no `Retry-After`. */
-const RATE_LIMIT_FALLBACK_MS = 1_000;
-/** The most all waiting on one request may add up to; a longer ask from Dealroom fails the call. */
-const RETRY_BUDGET_MS = 90_000;
-
 /** Dealroom answers 503 for a spent allowance, which a retry inside the run does not fix. */
 const mayRetry: NonNullable<Parameters<typeof retryingFetch>[1]>['mayRetry'] = (failure) =>
   !(failure.kind === 'status' && failure.status === 503);
@@ -430,8 +426,11 @@ export class DealroomApiClient {
   /** Called unbound: a host's fetch may be the global one, which wants no receiver. */
   private readonly send: typeof fetch;
   private readonly pacer: DealroomPacer;
+  /** The install's numbers: the poll reads its page count from the client it is given. */
+  readonly settings: DealroomSettings;
 
-  constructor(input: DealroomCredentials & { fetch: typeof fetch; log: Pick<ModuleLog, 'warn'>; pacer?: DealroomPacer }) {
+  constructor(input: DealroomCredentials & { fetch: typeof fetch; log: Pick<ModuleLog, 'warn'>; pacer?: DealroomPacer; settings?: DealroomSettings }) {
+    this.settings = input.settings ?? DEFAULT_DEALROOM_SETTINGS;
     this.base = (input.baseUrl ?? DEALROOM_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.apiKey = input.apiKey;
     this.pacer = input.pacer ?? dealroomPacerFor(input.apiKey);
@@ -446,8 +445,8 @@ export class DealroomApiClient {
     this.send = retryingFetch(paced, {
       declared: declaredRequests(packageJson),
       mayRetry,
-      rateLimitWaitMs: RATE_LIMIT_FALLBACK_MS,
-      budgetMs: RETRY_BUDGET_MS,
+      rateLimitWaitMs: this.settings.rateLimitWaitSeconds * 1000,
+      budgetMs: this.settings.retryBudgetSeconds * 1000,
       onRetry: (note) => input.log.warn(`[dealroom] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
     });
   }
@@ -466,7 +465,7 @@ export class DealroomApiClient {
   private async pace(): Promise<void> {
     const now = Date.now();
     const slot = Math.max(now, this.pacer.nextSlotAt);
-    this.pacer.nextSlotAt = slot + DEALROOM_MIN_REQUEST_INTERVAL_MS;
+    this.pacer.nextSlotAt = slot + this.settings.requestIntervalMs;
     if (slot > now) await sleep(slot - now);
   }
 
@@ -492,6 +491,9 @@ export class DealroomApiClient {
       method: input.method,
       headers,
       ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+    }).catch((error: unknown) => {
+      if (!(error instanceof RetriesExhaustedError)) throw error;
+      throw new RetriesExhaustedError(`${error.message} (raise the setting retry_budget_seconds)`, error.details);
     });
 
     // 503 is Dealroom's own "requests limit exceeded" — a quota, not an
