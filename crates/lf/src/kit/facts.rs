@@ -28,6 +28,8 @@ pub struct Facts {
     pub state: Vec<(String, Value)>,
     /// `lf.kit.deliveries`: the write programs a delivery starts, and the secret the kit's install is connected with.
     pub deliveries: Deliveries,
+    /// `lf.kit.stateWrites`: the write programs whose write lands in the module's state, not at the vendor.
+    pub state_writes: Vec<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -35,6 +37,8 @@ pub struct Deliveries {
     /// What the kit's project connects the module with (`connect --webhook-secret`): the secret a declared signature is computed with.
     pub webhook_secret: Option<String>,
     pub programs: Vec<DeclaredDelivery>,
+    /// `lf.kit.deliveries.refused`: deliveries the module is expected to refuse, each by its own name.
+    pub refused: Vec<RefusedDelivery>,
 }
 
 impl Deliveries {
@@ -43,12 +47,28 @@ impl Deliveries {
     }
 }
 
-/// A delivery as the vendor would send it, which starts one write program: its body, sent byte for byte, and its headers.
+/// A delivery as the vendor would send it, which starts one write program.
 #[derive(Debug, PartialEq)]
 pub struct DeclaredDelivery {
     pub program: String,
-    pub body: PathBuf,
-    pub headers: Vec<(String, String)>,
+    pub content: Content,
+}
+
+/// What a delivery sends: committed in the module's folder, or made by the module's fake at the moment it is sent.
+#[derive(Debug, PartialEq)]
+pub enum Content {
+    /// Its body, sent byte for byte, and its headers.
+    Committed { body: PathBuf, headers: Vec<(String, String)> },
+    /// `fakeMakes`: the name the fake makes it by (`POST /lf-kit/deliveries/<name>`), for a delivery that must carry the current time or the address the module is lent.
+    FakeMakes(String),
+}
+
+/// A delivery the module must refuse: it starts no run, and nothing reaches the fake but what `may_reach` allows.
+#[derive(Debug, PartialEq)]
+pub struct RefusedDelivery {
+    pub name: String,
+    pub content: Content,
+    pub may_reach: Vec<RequestPattern>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -114,7 +134,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -175,22 +195,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
             Ok(DescriptionFacts { url: required_text(d, "url", "lf.kit.description")?, sha256 })
         })
         .transpose()?;
-    let only_reads = match kit.get("onlyReads") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                let item = item.as_object().ok_or("lf.kit.onlyReads must list { method, path } objects")?;
-                let pattern = RequestPattern { method: required_text(item, "method", "lf.kit.onlyReads")?, path: required_text(item, "path", "lf.kit.onlyReads")? };
-                // A pattern matches by the path's ending, so one with no fixed word would match every request of its method and switch off every rule on writes.
-                if !pattern.path.split('/').any(|segment| !segment.is_empty() && !(segment.starts_with('{') && segment.ends_with('}'))) {
-                    return Err(format!("lf.kit.onlyReads has the path \"{}\", which names no fixed word, so it would match every {} request; name at least one word of the path", pattern.path, pattern.method.to_uppercase()));
-                }
-                Ok(pattern)
-            })
-            .collect::<Result<_, String>>()?,
-        Some(_) => return Err("lf.kit.onlyReads must be a list".into()),
-    };
+    let only_reads = patterns(kit.get("onlyReads"), "lf.kit.onlyReads")?;
     let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
         .map(|s| -> Result<SlowDownAnswer, String> {
             let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
@@ -230,6 +235,10 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
 
     let writes = folder.join(inside_the_module("writes", text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?);
     let deliveries = deliveries_of(kit.get("deliveries"), &Places { folder, writes: &writes })?;
+    let state_writes = strings(kit.get("stateWrites"), "lf.kit.stateWrites")?.unwrap_or_default();
+    if let Some(missing) = state_writes.iter().find(|program| !writes.join(format!("{program}.mvt")).is_file()) {
+        return Err(format!("lf.kit.stateWrites names {missing}, which is no program: there is no {missing}.mvt in {}", writes.display()));
+    }
 
     Ok(Facts {
         module: module.to_string(),
@@ -248,7 +257,28 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         settings,
         state,
         deliveries,
+        state_writes,
     })
+}
+
+/// `[{ "method": ..., "path": ... }]`, as `lf.kit.onlyReads` and a refused delivery's `mayReach` list requests.
+fn patterns(value: Option<&Value>, at: &str) -> Result<Vec<RequestPattern>, String> {
+    match value {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                let item = item.as_object().ok_or_else(|| format!("{at} must list {{ method, path }} objects"))?;
+                let pattern = RequestPattern { method: required_text(item, "method", at)?, path: required_text(item, "path", at)? };
+                // A pattern matches by the path's ending, so one with no fixed word would match every request of its method.
+                if !pattern.path.split('/').any(|segment| !segment.is_empty() && !(segment.starts_with('{') && segment.ends_with('}'))) {
+                    return Err(format!("{at} has the path \"{}\", which names no fixed word, so it would match every {} request; name at least one word of the path", pattern.path, pattern.method.to_uppercase()));
+                }
+                Ok(pattern)
+            })
+            .collect(),
+        Some(_) => Err(format!("{at} must be a list")),
+    }
 }
 
 /// The module's folder and its write programs' folder, which a declared delivery's files are read from.
@@ -257,15 +287,24 @@ struct Places<'a> {
     writes: &'a Path,
 }
 
-/// `lf.kit.deliveries`: `{ "webhookSecret": "...", "programs": { "<program>": { "body": "<file>", "headers": { "<name>": "<value>" } } } }`.
+/// `lf.kit.deliveries`: `{ "webhookSecret": "...", "programs": { "<program>": <content> }, "refused": { "<name>": <content and "mayReach"> } }`,
+/// where a content is `{ "body": "<file>", "headers": { "<name>": "<value>" } }` or `{ "fakeMakes": "<name>" }`.
 fn deliveries_of(value: Option<&Value>, places: &Places<'_>) -> Result<Deliveries, String> {
     let Some(deliveries) = object(value, "lf.kit.deliveries")? else { return Ok(Deliveries::default()) };
-    let programs = object(deliveries.get("programs"), "lf.kit.deliveries.programs")?.ok_or("lf.kit.deliveries.programs is required: { \"<program>\": { \"body\": \"<file>\", \"headers\": { \"<name>\": \"<value>\" } } }")?;
-    let programs = programs.iter().map(|(program, delivery)| delivery_of(program, delivery, places)).collect::<Result<Vec<_>, String>>()?;
+    if let Some(unknown) = deliveries.keys().find(|key| !["webhookSecret", "programs", "refused"].contains(&key.as_str())) {
+        return Err(format!("lf.kit.deliveries has \"{unknown}\", which the kit does not read (it reads: webhookSecret, programs, refused)"));
+    }
+    let programs = object(deliveries.get("programs"), "lf.kit.deliveries.programs")?;
+    let refused = object(deliveries.get("refused"), "lf.kit.deliveries.refused")?;
+    if programs.is_none() && refused.is_none() {
+        return Err("lf.kit.deliveries.programs is required: { \"<program>\": { \"body\": \"<file>\", \"headers\": { \"<name>\": \"<value>\" } } }, or { \"<program>\": { \"fakeMakes\": \"<name>\" } }".into());
+    }
+    let programs = programs.into_iter().flatten().map(|(program, delivery)| delivery_of(program, delivery, places)).collect::<Result<Vec<_>, String>>()?;
+    let refused = refused.into_iter().flatten().map(|(name, delivery)| refused_of(name, delivery, places)).collect::<Result<Vec<_>, String>>()?;
     // Without it `connect` makes a random secret, which no committed signature could match.
     let webhook_secret = text_of(deliveries.get("webhookSecret"), "lf.kit.deliveries.webhookSecret")?
         .ok_or("lf.kit.deliveries.webhookSecret is required: the secret the kit connects the module with, which each declared signature is computed with")?;
-    Ok(Deliveries { webhook_secret: Some(webhook_secret), programs })
+    Ok(Deliveries { webhook_secret: Some(webhook_secret), programs, refused })
 }
 
 fn delivery_of(program: &str, value: &Value, places: &Places<'_>) -> Result<DeclaredDelivery, String> {
@@ -274,7 +313,34 @@ fn delivery_of(program: &str, value: &Value, places: &Places<'_>) -> Result<Decl
     if !places.writes.join(format!("{program}.mvt")).is_file() {
         return Err(format!("{at} names no program: there is no {program}.mvt in {}", places.writes.display()));
     }
-    let body = inside_the_module(&format!("deliveries.programs.{program}.body"), required_text(delivery, "body", &at)?)?;
+    if let Some(unknown) = delivery.keys().find(|key| !["body", "headers", "fakeMakes"].contains(&key.as_str())) {
+        return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: body, headers, fakeMakes)"));
+    }
+    Ok(DeclaredDelivery { program: program.to_string(), content: content_of(delivery, &at, places)? })
+}
+
+fn refused_of(name: &str, value: &Value, places: &Places<'_>) -> Result<RefusedDelivery, String> {
+    let at = format!("lf.kit.deliveries.refused.{name}");
+    let delivery = value.as_object().ok_or_else(|| format!("{at} must be an object"))?;
+    if let Some(unknown) = delivery.keys().find(|key| !["body", "headers", "fakeMakes", "mayReach"].contains(&key.as_str())) {
+        return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: body, headers, fakeMakes, mayReach)"));
+    }
+    Ok(RefusedDelivery { name: name.to_string(), content: content_of(delivery, &at, places)?, may_reach: patterns(delivery.get("mayReach"), &format!("{at}.mayReach"))? })
+}
+
+/// A committed body and its headers, or the name the fake makes the delivery by: one or the other.
+fn content_of(delivery: &Map<String, Value>, at: &str, places: &Places<'_>) -> Result<Content, String> {
+    if let Some(name) = text_of(delivery.get("fakeMakes"), &format!("{at}.fakeMakes"))? {
+        if delivery.contains_key("body") || delivery.contains_key("headers") {
+            return Err(format!("{at} has fakeMakes and a body or headers: the fake makes the whole delivery, so give one or the other"));
+        }
+        // The name goes into the path the kit asks the fake on.
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err(format!("{at}.fakeMakes is \"{name}\"; name it with letters, digits, _ and - only"));
+        }
+        return Ok(Content::FakeMakes(name));
+    }
+    let body = inside_the_module(&format!("{}.body", at.trim_start_matches("lf.kit.")), required_text(delivery, "body", at)?)?;
     let path = places.folder.join(&body);
     if !path.is_file() {
         return Err(format!("{at}.body is \"{body}\", which is no file in the module's folder"));
@@ -293,7 +359,7 @@ fn delivery_of(program: &str, value: &Value, places: &Places<'_>) -> Result<Decl
             .collect::<Result<_, String>>()?,
         Some(_) => return Err(format!("{at}.headers must be an object")),
     };
-    Ok(DeclaredDelivery { program: program.to_string(), body: path, headers })
+    Ok(Content::Committed { body: path, headers })
 }
 
 fn text_of(value: Option<&Value>, at: &str) -> Result<Option<String>, String> {
@@ -513,7 +579,8 @@ mod tests {
             facts.deliveries,
             Deliveries {
                 webhook_secret: Some("kit-secret".into()),
-                programs: vec![DeclaredDelivery { program: "reply".into(), body: dir.join("kit-deliveries/reply.json"), headers: vec![("x-signature".into(), "sha256=ab".into())] }],
+                programs: vec![DeclaredDelivery { program: "reply".into(), content: Content::Committed { body: dir.join("kit-deliveries/reply.json"), headers: vec![("x-signature".into(), "sha256=ab".into())] } }],
+                refused: vec![],
             }
         );
         assert!(facts.deliveries.of("reply").is_some() && facts.deliveries.of("react").is_none());
@@ -548,6 +615,51 @@ mod tests {
     fn a_delivery_without_the_secret_its_signature_is_computed_with_is_refused_by_name() {
         let dir = delivering(&REPLY.replace(r#""webhookSecret": "kit-secret", "#, ""));
         assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.webhookSecret is required: the secret the kit connects the module with, which each declared signature is computed with");
+    }
+
+    #[test]
+    fn a_delivery_the_fake_makes_is_read_by_its_name_and_never_beside_a_body() {
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "signed_reply" } } }"#);
+        assert_eq!(facts_in("@lf/x", &dir).unwrap().deliveries.programs, vec![DeclaredDelivery { program: "reply".into(), content: Content::FakeMakes("signed_reply".into()) }]);
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "signed_reply", "body": "kit-deliveries/reply.json" } } }"#);
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply has fakeMakes and a body or headers: the fake makes the whole delivery, so give one or the other");
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "../admin" } } }"#);
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply.fakeMakes is \"../admin\"; name it with letters, digits, _ and - only");
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMake": "x" } } }"#);
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply has \"fakeMake\", which the kit does not read (it reads: body, headers, fakeMakes)");
+    }
+
+    #[test]
+    fn a_delivery_the_module_must_refuse_is_read_by_its_own_name_with_what_may_reach_the_fake() {
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "refused": { "bad_signature": { "fakeMakes": "bad_signature", "mayReach": [{ "method": "GET", "path": "/emails/{id}" }] }, "stale": { "body": "kit-deliveries/reply.json" } } }"#);
+        let deliveries = facts_in("@lf/x", &dir).unwrap().deliveries;
+        assert_eq!(deliveries.programs, vec![]);
+        assert_eq!(
+            deliveries.refused,
+            vec![
+                RefusedDelivery { name: "bad_signature".into(), content: Content::FakeMakes("bad_signature".into()), may_reach: vec![RequestPattern { method: "GET".into(), path: "/emails/{id}".into() }] },
+                RefusedDelivery { name: "stale".into(), content: Content::Committed { body: dir.join("kit-deliveries/reply.json"), headers: vec![] }, may_reach: vec![] },
+            ]
+        );
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "refused": { "bad": { "fakeMakes": "bad", "mayReach": [{ "method": "GET", "path": "/{id}" }] } } }"#);
+        assert!(facts_in("@lf/x", &dir).err().unwrap().starts_with("lf.kit.deliveries.refused.bad.mayReach has the path \"/{id}\", which names no fixed word"));
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "refuse": {} }"#);
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries has \"refuse\", which the kit does not read (it reads: webhookSecret, programs, refused)");
+    }
+
+    #[test]
+    fn a_state_write_names_a_write_program_or_is_refused_by_name() {
+        let dir = delivering(r#"{ "webhookSecret": "s", "programs": {} }"#);
+        let with = |state_writes: &str| {
+            let manifest = std::fs::read_to_string(dir.join("package.json")).unwrap().replace(r#""deliveries":"#, &format!(r#""stateWrites": {state_writes}, "deliveries":"#));
+            std::fs::write(dir.join("package.json"), manifest).unwrap();
+            facts_in("@lf/x", &dir)
+        };
+        assert_eq!(with(r#"["reply"]"#).unwrap().state_writes, vec!["reply".to_string()]);
+        let dir2 = delivering(r#"{ "webhookSecret": "s", "programs": {} }"#);
+        let manifest = std::fs::read_to_string(dir2.join("package.json")).unwrap().replace(r#""deliveries":"#, r#""stateWrites": ["grant"], "deliveries":"#);
+        std::fs::write(dir2.join("package.json"), manifest).unwrap();
+        assert_eq!(facts_in("@lf/x", &dir2).err().unwrap(), format!("lf.kit.stateWrites names grant, which is no program: there is no grant.mvt in {}", dir2.join("kit-writes").display()));
     }
 
     #[test]

@@ -2814,7 +2814,8 @@ The kit refuses a key it does not know, and says which.
   - A `waitSeconds` with no `{seconds}` anywhere slows one request of each program: the first read of the kit's read program, and the first write of each of your write programs.
 - `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
-- `deliveries`: the write programs a delivery starts, for a module whose writes answer a record only the vendor delivers ([A program a delivery starts](#a-program-a-delivery-starts)).
+- `deliveries`: the write programs a delivery starts, for a module whose writes answer a record only the vendor delivers, and the deliveries the module must refuse ([A program a delivery starts](#a-program-a-delivery-starts)).
+- `stateWrites`: the write programs whose write lands in the module's state, not at the vendor ([A write that lands in the module's state](#a-write-that-lands-in-the-modules-state)).
 
 ### Write programs
 
@@ -2884,11 +2885,72 @@ Declare its delivery under `lf.kit.deliveries`:
 
 The kit sends the delivery as `listen-fire run --webhook <connection> --body <file> --header <name>:<value>` does, through the door the vendor's webhook reaches. The module's own check of the delivery runs, and so does its turning of the body into records. A delivery the module refuses fails its program, with what the host said: `the delivery for 'reply' was not taken: signature did not verify for external "kit_inbox" (401)`.
 
+#### A delivery the fake makes
+
+A committed delivery cannot carry what is known only when it is sent. Resend's door refuses a signature made more than five minutes ago. A Mailgun attachment is a link the module fetches only from the address it is lent, and under the kit that address is the kit's own, on a port chosen at run time. For such a delivery, name it with `fakeMakes`, in place of `body` and `headers`:
+
+```json
+"programs": {
+  "read_attachment": { "fakeMakes": "signed_with_attachment" }
+}
+```
+
+When it is time to send it, the kit asks the fake that is running for it by that name. The kit knows no vendor's way of signing: the fake does the signing, as the vendor would.
+
+- The kit sends `POST <the fake's origin>/lf-kit/deliveries/<name>`, straight to the fake. It is not one of the module's requests, so no pass judges or troubles it.
+- Its body is JSON: `{ "baseUrl": "<address>", "webhookSecret": "<secret>" }`. `baseUrl` is the address the module is connected with: the kit's own, with the fake's path. A link in the delivery that the module is to follow goes on its origin. `webhookSecret` is `lf.kit.deliveries.webhookSecret`, the kit's own test value.
+- The fake answers 200 with JSON: `{ "headers": { "<name>": "<value>" }, "body": "<text>" }`, made at that moment: signed with the current time, its links on the origin of `baseUrl`. Each header value is text, and the body is sent as the text's UTF-8 bytes.
+- A fake that does not make that name answers 404. The program then fails: `the fake does not make the delivery "signed" (POST <address> answered 404): make it there, or name a delivery it makes in lf.kit.deliveries`.
+- The fake answers within 10 seconds, at most 1 MiB. Any other status, an answer that is not that JSON, or a header that is not valid HTTP fails the program, and the message names which.
+
+The kit then sends exactly those headers and that body, through the same door as a committed delivery. A fresh fake makes the delivery again for each pass.
+
+#### A delivery the module must refuse
+
+A module's door refuses a bad signature, or a link it must not fetch. Declare such a delivery under `refused`, by a name of its own, with a committed `body` and `headers` or with `fakeMakes`:
+
+```json
+"refused": {
+  "bad_signature": { "fakeMakes": "bad_signature" }
+}
+```
+
+The kit sends it once, after the clean run, on a fresh fake, with nothing troubled.
+
+- It passes when the module's door refuses it (a 4xx answer) and no request reached the fake.
+- It fails when the module takes it: `the module took the delivery, which it is expected to refuse, and it started 'read_attachment': make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken`.
+- It fails when the door answers a server error, since a door that failed did not refuse.
+- It fails for each request that reached the fake. A door that must read the vendor before it can refuse lists what it may send in `mayReach`, as `onlyReads` does: `"mayReach": [{ "method": "GET", "path": "/emails/{id}" }]`.
+
+The report counts them in a line of their own, `refused deliveries  2 of 2 refused as expected`, and names each that failed. In `kit-report.json`, `refusedDeliveries` lists each, with `name`, `ok`, `failures` and `note` (the status it was refused with). The member is there only when the module declares a refused delivery.
+
+To tell a refusal from a door that failed, `listen-fire run --webhook --json` prints the door's status beside the error when a door answered: `{ "error": "delivery refused: unreadable (406)", "status": 406 }`.
+
+#### How a delivery's run is judged
+
+A program a delivery starts may only read: a module that only receives, such as an email module, has nothing to write. Such a program checks what it read itself, and fails when it is wrong. It is judged as any program is.
+
 The run the delivery starts is judged as a program run by hand is, in the clean run and in every pass. The report names the programs a delivery started: `started by a delivery  reply`. In `kit-report.json`, each program says `"startedBy": "delivery"` or `"startedBy": "hand"`.
 
 A delivery runs every listen on its edge, and the kit's project holds all of the module's write programs. So a declared delivery must start exactly the one program it is declared for. When it starts none, or another one too, that program fails by name: `the delivery for 'reply' also started 'shout': make each program's listen match only its own delivery`. Narrow each listen with a `WHERE`, as `reply` does above.
 
 A host keeps each delivery it took, and takes a second copy as a duplicate that runs nothing. Each pass sends the same delivery again. So each delivery run gets a copy of the project's run store as it was just before that run, and the copy is removed after it. Programs started by hand share one store, which holds what the earlier programs wrote. A program started by a delivery runs on a copy of that store as the earlier programs left it, and the copy is thrown away. Every run starts on a fresh fake.
+
+### A write that lands in the module's state
+
+Some writes reach no vendor. Google Drive's `grant` records that an item may be used: its whole effect is in the state the host keeps for the module, and it sends the vendor at most a read. List such a program in `stateWrites`:
+
+```json
+"stateWrites": ["grant"]
+```
+
+In the clean run and in every pass, the kit judges it by what it can see, in place of what reached the vendor:
+
+- The module's state changed when the run says it wrote. If not: `the run says it wrote, but the module's state did not change`.
+- No write reached the vendor, whatever it answered. If one did: `it is declared to write only the module's state (lf.kit.stateWrites), but it sent the vendor the write POST /files: take it out of lf.kit.stateWrites, or keep its write to the module's state`.
+- A run that completed and names no write did not change the state: `the module's state changed, but the run names no write`.
+
+The state compared is the one the host keeps for the kit's credential, before and after the run.
 
 ### The passes
 

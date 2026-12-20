@@ -166,7 +166,7 @@ pub struct WebhookFile<'a> {
     pub headers: &'a [String],
 }
 
-pub async fn receive_webhook(session: &Session, file: WebhookFile<'_>) -> Result<Fired, String> {
+pub async fn receive_webhook(session: &Session, file: WebhookFile<'_>) -> Result<Fired, crate::doors::NotTaken> {
     let raw_body = std::fs::read(file.body).map_err(|e| format!("{}: {e}", file.body.display()))?;
     let headers = file
         .headers

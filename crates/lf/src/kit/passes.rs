@@ -121,6 +121,8 @@ pub struct Observed<'a> {
     pub refresh_path: Option<&'a str>,
     /// The refusal kinds the module's own description declares.
     pub refusals: &'a Refusals,
+    /// Declared in `lf.kit.stateWrites`: its write lands in the module's state, and none may reach the vendor.
+    pub state_write: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -145,7 +147,11 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
         (Pass::FailsEveryTimeReads | Pass::FailsEveryTimeWrites, Some(at)) => fails_every_time(observed, at),
         (Pass::NotSignedIn, Some(at)) => not_signed_in(observed, at),
     };
-    judged.failures.extend(account_failure(run, &writes_reached(observed.exchanges, observed.repeat_header)));
+    if observed.state_write {
+        judged.failures.extend(state_write_failures(observed));
+    } else {
+        judged.failures.extend(account_failure(run, &writes_reached(observed.exchanges, observed.repeat_header)));
+    }
     if !judged.failures.iter().any(|failure| failure == SAID_NOT_APPLIED_BUT_MAY_HAVE) {
         judged.failures.extend(not_applied_after_a_write(observed));
     }
@@ -169,10 +175,29 @@ fn refused_undeclared(observed: &Observed<'_>) -> Option<String> {
     (!declared).then(|| format!("`{}` refused a write of `{}` as `{}`, which it never declares", observed.module, refused.record_type, refused.kind))
 }
 
+/// A write whose whole effect is the module's state is judged by what the kit can see: that state, and the requests that reached the vendor.
+/// Any write sent to the vendor fails it, whatever the vendor answered.
+fn state_write_failures(observed: &Observed<'_>) -> Vec<String> {
+    let run = observed.run;
+    let sent: BTreeSet<String> = observed.exchanges.iter().filter(|e| e.write && !signs_in(observed, e)).map(|e| format!("{} {}", e.method, e.path)).collect();
+    let mut failures: Vec<String> = sent
+        .into_iter()
+        .map(|request| format!("it is declared to write only the module's state (lf.kit.stateWrites), but it sent the vendor the write {request}: take it out of lf.kit.stateWrites, or keep its write to the module's state"))
+        .collect();
+    let said = writes_said(run);
+    if said > 0 && !run.state_changed {
+        failures.push("the run says it wrote, but the module's state did not change".into());
+    }
+    if said == 0 && run.state_changed && run.status == "completed" {
+        failures.push("the module's state changed, but the run names no write".into());
+    }
+    failures
+}
+
 /// A run that stopped before it started, as the judge reads it: failed with its error, having returned and written nothing.
 /// Its tries are counted from the messages the proxy saw, as for any run.
 pub fn stopped_before_start(error: &str, took: Duration) -> RunResult {
-    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, write_refused: None, functions_called: Vec::new(), took }
+    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, write_refused: None, functions_called: Vec::new(), took, state_changed: false }
 }
 
 fn clean_pass(observed: &Observed<'_>) -> Judged {
@@ -655,14 +680,20 @@ pub(crate) mod tests {
         repeat_header: Option<&'static str>,
         refresh_path: Option<&'static str>,
         refusals: Refusals,
+        state_write: bool,
     }
 
     fn reads(run: RunResult, exchanges: Vec<Exchange>) -> Case {
-        Case { clean: read_all(), clean_exchanges: vec![sent("GET", 0, passed(200))], run, exchanges, repeat_header: None, refresh_path: None, refusals: Refusals::new() }
+        Case { clean: read_all(), clean_exchanges: vec![sent("GET", 0, passed(200))], run, exchanges, repeat_header: None, refresh_path: None, refusals: Refusals::new(), state_write: false }
     }
 
     fn writes(run: RunResult, exchanges: Vec<Exchange>) -> Case {
-        Case { clean: created(), clean_exchanges: vec![sent("POST", 0, passed(201))], run, exchanges, repeat_header: None, refresh_path: None, refusals: Refusals::new() }
+        Case { clean: created(), clean_exchanges: vec![sent("POST", 0, passed(201))], run, exchanges, repeat_header: None, refresh_path: None, refusals: Refusals::new(), state_write: false }
+    }
+
+    /// A program declared in `lf.kit.stateWrites`, whose clean run read the vendor once and changed the module's state.
+    fn writes_state(run: RunResult, exchanges: Vec<Exchange>) -> Case {
+        Case { clean: RunResult { state_changed: true, ..created() }, clean_exchanges: vec![sent("GET", 0, passed(200))], state_write: true, ..writes(run, exchanges) }
     }
 
     impl Case {
@@ -682,6 +713,7 @@ pub(crate) mod tests {
                     module: "@lf/kit-fixture",
                     refresh_path: self.refresh_path,
                     refusals: &self.refusals,
+                    state_write: self.state_write,
                 },
             )
         }
@@ -698,6 +730,26 @@ pub(crate) mod tests {
     const MAY_HAVE: Option<&str> = Some("mayHaveApplied");
     const NOT_APPLIED: Option<&str> = Some("notApplied");
     const SAYS_REFUSED: &str = "Remote adapter error for method \"createRecord\": credential_refused — credential \"kit_test\" was refused — module \"@lf/kit-fixture\" says: Kit fixture refused the token (401)";
+
+    #[test]
+    fn a_state_write_passes_on_a_changed_state_with_no_vendor_write_in_every_pass() {
+        let wrote_state = RunResult { state_changed: true, ..created() };
+        for pass in [Pass::Clean, Pass::ServerErrorWrites, Pass::SlowDown] {
+            assert_eq!(writes_state(RunResult { state_changed: true, ..created() }, vec![sent("GET", 0, passed(200))]).judged(pass), passes(None), "{pass:?}");
+        }
+        assert_eq!(writes(wrote_state, vec![sent("GET", 0, passed(200))]).judged(Pass::Clean), fails(&["the run says it wrote, but no write reached the vendor"]), "undeclared, the vendor write is still asked for");
+    }
+
+    #[test]
+    fn a_state_write_that_changed_no_state_or_sent_the_vendor_a_write_fails() {
+        assert_eq!(writes_state(created(), vec![sent("GET", 0, passed(200))]).judged(Pass::Clean), fails(&["the run says it wrote, but the module's state did not change"]));
+        let sent_a_write = writes_state(RunResult { state_changed: true, ..created() }, vec![sent("POST", 0, passed(201))]);
+        assert_eq!(sent_a_write.judged(Pass::Clean), fails(&["it is declared to write only the module's state (lf.kit.stateWrites), but it sent the vendor the write POST /v1/things: take it out of lf.kit.stateWrites, or keep its write to the module's state"]));
+        let refused_write = writes_state(RunResult { state_changed: true, ..created() }, vec![sent("POST", 0, refused(500, 1))]);
+        assert_eq!(refused_write.judged(Pass::Clean).failures.len(), 1, "a write the vendor refused was still sent");
+        let unnamed = writes_state(RunResult { state_changed: true, ..read_all() }, vec![sent("GET", 0, passed(200))]);
+        assert_eq!(unnamed.judged(Pass::Clean), fails(&["the module's state changed, but the run names no write"]));
+    }
 
     #[test]
     fn the_passes_have_their_names_and_trouble() {

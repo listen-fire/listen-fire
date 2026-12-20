@@ -36,7 +36,7 @@ pub(super) async fn tested_with_vendor(vendor: &Vendor<'_>, options: &KitOptions
     passes.extend(trouble_passes(bench, &clean, &refusals).await?);
     let (rests_on, messages) = super::vouched(vendor, &clean).await;
     let coverage = Covered::Functions(FunctionCoverage::of(&declared, &runs, &facts.calls.display().to_string()));
-    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on, coverage, messages, passes, delivered: Vec::new() }, options)
+    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on, coverage, messages, passes, delivered: Vec::new(), refused: Vec::new() }, options)
 }
 
 /// A module with no fake: it must offer functions, and none of them may call a vendor.
@@ -62,7 +62,7 @@ pub(super) async fn tested_without_vendor(facts: &Facts, options: &KitOptions) -
     let clean: Vec<&ProgramRun> = runs.iter().collect();
     let passes = vec![clean_pass(facts, &clean, &Refusals::new())];
     let coverage = Covered::Functions(FunctionCoverage::of(&declared, &runs, &facts.calls.display().to_string()));
-    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes, delivered: Vec::new() }, options)
+    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes, delivered: Vec::new(), refused: Vec::new() }, options)
 }
 
 /// The functions the module declares, as the kit's project's catalog has them: read once the programs that import the module are in place, since the catalog starts only the modules a program imports.

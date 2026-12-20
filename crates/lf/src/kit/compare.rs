@@ -20,6 +20,8 @@ pub struct RunResult {
     /// Each function of a module the run called, by its catalog key (`@acme/dictionary/define`), in the order its trace has them.
     pub functions_called: Vec<String>,
     pub took: Duration,
+    /// The module state the host keeps for the kit's credential differs after the run.
+    pub state_changed: bool,
 }
 
 /// Why the kit has no run of a program to read back.
@@ -122,6 +124,7 @@ pub(crate) mod tests {
             write_refused: None,
             functions_called: vec![],
             took: Duration::from_millis(100),
+            state_changed: false,
         }
     }
 
