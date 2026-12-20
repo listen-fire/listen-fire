@@ -241,8 +241,8 @@ export function makeAdapter(input?: {
   /** Field-value rows the fake `getFieldValues` returns (for reference-link
    *  idempotency / single-vs-multi tests). */
   fieldValues?: Array<{ id: number; field_id: number; list_entry_id: number | null; value?: unknown }>;
-  /** When set, the fake `createOrUpdatePerson` throws a 404 for a pinned
-   *  `affinityId` — simulates a person deleted out from under an update. */
+  /** When set, the fake answers a read of a person with a 404, as Affinity
+   *  does for a person deleted out from under an update. */
   personUpdate404?: boolean;
   /** Employers already on the fetched person (person-side association tests). */
   personOrgIds?: number[];
@@ -339,7 +339,10 @@ export function makeAdapter(input?: {
       calls.webhooks.push({ deleted: id });
     },
     getOrganisationById: async (id: number) => ({ id, name: 'Acme', domain: 'acme.com', domains: ['acme.com'], person_ids: [] }),
-    getPersonById: async (id: number) => ({ id, first_name: 'Jane', last_name: 'Doe', primary_email: 'jane@acme.com', emails: ['jane@acme.com'], organization_ids: input?.personOrgIds ?? [] }),
+    getPersonById: async (id: number) => {
+      if (input?.personUpdate404) throw new Error('Affinity Error: 404 Not Found');
+      return { id, first_name: 'Jane', last_name: 'Doe', primary_email: 'jane@acme.com', emails: ['jane@acme.com'], organization_ids: input?.personOrgIds ?? [] };
+    },
     updatePerson: async (id: number, payload: { organization_ids?: number[] }) => {
       calls.updatePerson.push({ id, payload });
       return { id };
@@ -442,9 +445,6 @@ export function makeAdapter(input?: {
     },
     createOrUpdatePerson: async (args: { searchQuery: PersonSearchQuery; affinityId?: number; orgId?: number }) => {
       calls.createOrUpdatePerson.push(args);
-      if (input?.personUpdate404 && args.affinityId != null) {
-        throw new Error('Affinity Error: 404 Not Found');
-      }
       const id = args.affinityId ?? 888;
       // The live person travels back with the result — the caller builds its
       // write result from it rather than re-fetching the person.
