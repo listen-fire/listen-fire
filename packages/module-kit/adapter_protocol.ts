@@ -22,10 +22,10 @@
 // answer `{ items, nextCursor }`. An adapter that pages natively
 // (`Adapter.iterateRelatedPage`) is paged through as-is: its cursor rides the
 // wire opaque and comes back on the next call. An adapter with only a stream
-// (`Adapter.iterateRelated`) is drained into one page, capped at
-// `DRAINED_PAGE_LIMIT` items — past that the page is cut short with no
-// `nextCursor` and a warning names the adapter and method, because a stream
-// has no cursor to resume from.
+// (`Adapter.iterateRelated`) is drained into one page of at most
+// `DRAINED_PAGE_LIMIT` items. A stream has no cursor to resume from, so one
+// that holds more FAILS the read, naming the adapter and method, rather than
+// answering a prefix.
 //
 // `resolveFileRef` answers by URL: bytes never ride the envelope, so a file
 // crosses the wire only at a fetchable `url` (the client fetches it): the
@@ -60,8 +60,9 @@ const PAGED_METHODS = new Set<MethodName>(['iterateRelated', 'iterateRelatedPage
 
 /**
  * The most items one page carries when the adapter can only stream: a stream
- * has no cursor to resume from, so everything past this is dropped (loudly).
- * An adapter that needs more implements `iterateRelatedPage`.
+ * has no cursor to resume from, so a read of more fails by name. An adapter
+ * that needs more implements `iterateRelatedPage`. The kit has no setting that
+ * raises this.
  */
 export const DRAINED_PAGE_LIMIT = 1_000;
 
@@ -292,7 +293,6 @@ export async function answerAdapterRequest(
   opts: {
     adapter: Adapter;
     manifest: () => unknown;
-    warn: (message: string) => void;
     /** Hold a resolved file's bytes for one fetch; its URL. */
     exposeFile?: (file: ServedFile) => string;
     /** Store a resolved file's bytes with the host, and answer its file value:
@@ -301,7 +301,7 @@ export async function answerAdapterRequest(
   },
   request: CheckedRequest,
 ): Promise<ProtocolAnswer> {
-  const { adapter, warn } = opts;
+  const { adapter } = opts;
   const { method, params } = request;
 
   // ── Manifest ──────────────────────────────────────────────────────────
@@ -374,7 +374,6 @@ export async function answerAdapterRequest(
         call,
         native: adapterMember(adapter, method)?.name === 'iterateRelatedPage',
         params,
-        warn,
       });
       return { status: 200, body: { ok: true, result } };
     }
@@ -488,7 +487,7 @@ async function withDeclaredFiles(adapter: Adapter, input: unknown): Promise<unkn
 
 /**
  * One page of a traversal: the adapter's own page when it pages natively,
- * else its stream drained up to `DRAINED_PAGE_LIMIT`. Which of the two `call`
+ * else its stream drained, failing past `DRAINED_PAGE_LIMIT`. Which of the two `call`
  * is was decided once, by `adapterMember`.
  */
 async function servePage(input: {
@@ -498,9 +497,8 @@ async function servePage(input: {
   /** `call` is the adapter's own pager (`iterateRelatedPage`), not a stream. */
   native: boolean;
   params: unknown;
-  warn: (message: string) => void;
 }): Promise<unknown> {
-  const { adapter, method, call, native, warn } = input;
+  const { adapter, method, call, native } = input;
   // The cursor rides beside the traversal input on the wire; in process it is
   // `iterateRelatedPage`'s second argument, and a stream takes none.
   const params: Record<string, unknown> =
@@ -515,11 +513,11 @@ async function servePage(input: {
   const items: unknown[] = [];
   for await (const item of iterable) {
     if (items.length === DRAINED_PAGE_LIMIT) {
-      warn(
-        `[protocol] ${adapter.adapterType}.${method}: drained page cut at ${DRAINED_PAGE_LIMIT} items ` +
-          '(the adapter only streams, so the rest cannot be resumed; implement iterateRelatedPage to page)',
+      throw new AdapterBadRequestError(
+        `${adapter.adapterType}.${method}: this read holds more than ${DRAINED_PAGE_LIMIT} items, and the module can only answer a stream, ` +
+          `which cannot be resumed past ${DRAINED_PAGE_LIMIT}, so the read stopped rather than answer a prefix. ` +
+          'Narrow the read with a LIMIT or a WHERE the module takes; the limit is the kit\'s and no setting changes it (a module that implements iterateRelatedPage has none).',
       );
-      break;
     }
     items.push(item);
   }

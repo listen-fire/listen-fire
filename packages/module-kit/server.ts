@@ -82,10 +82,6 @@ export function createAdapterProtocolHandler(opts: {
   adapter: Adapter;
   methods?: readonly string[];
   authenticate?: (headers: IncomingHttpHeaders) => boolean;
-  /** Where a served-but-degraded answer is reported (a drained page cut at
-   *  `DRAINED_PAGE_LIMIT`). Defaults to `console.warn`, keeping the kit free
-   *  of the host's logger. */
-  warn?: (message: string) => void;
   /** Hold a resolved file's bytes for one fetch; its URL (see `answerAdapterRequest`). */
   exposeFile?: (file: ServedFile) => string;
   /** Where each call's run scope is kept. Default: this handler's own. */
@@ -93,7 +89,6 @@ export function createAdapterProtocolHandler(opts: {
 }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const { adapter, authenticate } = opts;
   const scopes = opts.runScopes ?? runScopes();
-  const warn = opts.warn ?? ((message: string) => console.warn(message));
   const advertisedMethods = opts.methods ?? adapterProtocolMethods(adapter);
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -113,7 +108,6 @@ export function createAdapterProtocolHandler(opts: {
         answerAdapterRequest(
           {
             adapter,
-            warn,
             manifest: () => adapterManifestResult(adapter, advertisedMethods),
             ...(opts.exposeFile !== undefined ? { exposeFile: opts.exposeFile } : {}),
           },

@@ -224,9 +224,11 @@ interface Stand {
 }
 
 /** A Dropbox of three 20 MiB files at the root: `big.bin`, `cut.bin`, which Dropbox stops sending at 5 MiB, and `hang.bin`, which it never starts to send. */
-async function standIn(options: { host?: string } = {}): Promise<Stand> {
+async function standIn(options: { host?: string; small?: number } = {}): Promise<Stand> {
   const state: Stand = { url: '', uploads: [], downloads: [], slowDownOnce: false, stop: async () => undefined };
-  const listing = JSON.stringify({ entries: ['big.bin', 'cut.bin', 'hang.bin'].map((name) => ({ '.tag': 'file', name, path_display: `/${name}`, size: SIZE })), has_more: false, cursor: 'c' });
+  // `small` more files of 10 bytes each, in the one page Dropbox answers.
+  const names = [...['big.bin', 'cut.bin', 'hang.bin'].map((name) => ({ name, size: SIZE })), ...Array.from({ length: options.small ?? 0 }, (_, n) => ({ name: `small-${String(n).padStart(4, '0')}.txt`, size: 10 }))];
+  const listing = JSON.stringify({ entries: names.map(({ name, size }) => ({ '.tag': 'file', name, path_display: `/${name}`, size })), has_more: false, cursor: 'c' });
   const arg = (request: IncomingMessage): string => {
     const parsed: unknown = JSON.parse(String(request.headers['dropbox-api-arg'] ?? '{}'));
     const path = isObject(parsed) ? Reflect.get(parsed, 'path') : undefined;
@@ -384,6 +386,38 @@ test('Dropbox as a component: a copy whose file is still being fetched when the 
     assert.notEqual(ended.code, 0, ended.out);
     assert.match(ended.out, /MOVENG_LIMIT_WALL_CLOCK/, ended.out);
     assert.deepEqual(dropbox.uploads, [], 'the write was not sent');
+  } finally {
+    await dropbox.stop();
+    await fake.stop();
+  }
+});
+
+const NAMES = `dbx = connect \`@lf/dropbox\` using my_dropbox
+
+function all_names(run: <manual-[:Invocations]->>) {
+  return dbx-[f:Files]->.Name
+}
+
+listen to manual-[:Invocations]-> fire all_names
+`;
+
+// The kit's one page of at most 1,000 items (`DRAINED_PAGE_LIMIT`) is for a module that only streams `iterateRelated`.
+// A module that answers `getRelated`, as Dropbox does, is not read through it: a folder of 1,001 files comes back whole.
+test('Dropbox as a component: a read of 1,001 files returns all 1,001', { timeout: 10 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  const dropbox = await standIn({ small: 998 });
+  try {
+    execFileSync(process.execPath, [join(__dirname, '../../../../packages/module-kit/component/build.mjs')], { cwd: join(__dirname, '../../../../modules/dropbox'), stdio: 'inherit' });
+    const dir = await connected({ base: dropbox.url, oauth: fake.url });
+    writeFileSync(join(dir, 'movements', 'all_names.mvt'), NAMES);
+    const checked = await run(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    // 3 files and 998 small ones: 1,001.
+    const read = await run(dir, 'run', 'all_names');
+    assert.equal(read.code, 0, read.out);
+    const names = (await shown(dir, 'all_names')).record.run?.returned?.value;
+    assert.ok(Array.isArray(names) && names.length === 1001, `1,001 names came back, not ${Array.isArray(names) ? names.length : JSON.stringify(names)}`);
   } finally {
     await dropbox.stop();
     await fake.stop();

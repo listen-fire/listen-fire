@@ -173,7 +173,6 @@ export async function answerCheckedRequest(
           ? await answerAdapterRequest(
               {
                 adapter: loaded.instance,
-                warn: (message) => host.log.warn(message),
                 manifest: () => moduleManifest(loaded),
                 ...(exposeFile !== undefined ? { exposeFile } : {}),
                 ...(storeFile !== undefined ? { storeFile } : {}),

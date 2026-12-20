@@ -2404,9 +2404,11 @@ A module built with the module kit may be compiled to a WebAssembly component an
 
 The TypeScript reference kit (`createAdapterProtocolHandler`) serves
 `iterateRelatedPage` for you. If your in-process adapter only offers a stream
-(`iterateRelated`), the kit drains it into one page capped at 1,000 items,
-with no `nextCursor`, and logs a warning naming the adapter. If it offers
-neither, the method answers `method_not_implemented`.
+(`iterateRelated`), the kit drains it into one page of at most 1,000 items,
+with no `nextCursor`. A stream of more than 1,000 items fails the read with
+`bad_request` (not retryable), naming the adapter and method, because a stream
+cannot be resumed; no setting changes the 1,000, so an adapter that holds more
+offers `iterateRelatedPage`. If it offers neither, the method answers `method_not_implemented`.
 
 ## Files
 

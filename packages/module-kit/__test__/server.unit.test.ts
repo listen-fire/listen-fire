@@ -144,36 +144,29 @@ describe('paged traversal: an adapter that only streams', () => {
     return { adapter, pulled: () => pulled };
   }
 
-  it('drains a short stream into one page with no cursor and no warning', async () => {
-    const warn = jest.fn();
+  it('drains a short stream into one page with no cursor', async () => {
     const { adapter } = streamingAdapter(3);
-    const handler = createAdapterProtocolHandler({ adapter, warn });
+    const handler = createAdapterProtocolHandler({ adapter });
     const page = await rpc(handler, 'iterateRelatedPage', relatedInput);
     expect(ids(page.body.result)).toEqual(['c1', 'c2', 'c3']);
     expect(page.body.result).not.toHaveProperty('nextCursor');
-    expect(warn).not.toHaveBeenCalled();
   });
 
-  it('a stream exactly at the limit is whole: no warning', async () => {
-    const warn = jest.fn();
+  it('a stream exactly at the limit is whole', async () => {
     const { adapter } = streamingAdapter(DRAINED_PAGE_LIMIT);
-    const handler = createAdapterProtocolHandler({ adapter, warn });
+    const handler = createAdapterProtocolHandler({ adapter });
     const page = await rpc(handler, 'iterateRelatedPage', relatedInput);
     expect(ids(page.body.result)).toHaveLength(DRAINED_PAGE_LIMIT);
-    expect(warn).not.toHaveBeenCalled();
   });
 
-  it('cuts a longer stream at the limit, answers no cursor, and warns naming adapter and method', async () => {
-    const warn = jest.fn();
+  it('fails a longer stream by name, not retryable, and abandons the stream one past the limit', async () => {
     const { adapter, pulled } = streamingAdapter(DRAINED_PAGE_LIMIT + 50);
-    const handler = createAdapterProtocolHandler({ adapter, warn });
+    const handler = createAdapterProtocolHandler({ adapter });
     const page = await rpc(handler, 'iterateRelatedPage', relatedInput);
-    expect(ids(page.body.result)).toHaveLength(DRAINED_PAGE_LIMIT);
-    expect(page.body.result).not.toHaveProperty('nextCursor');
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]![0]).toMatch(/paged_crm\.iterateRelatedPage/);
-    expect(warn.mock.calls[0]![0]).toMatch(String(DRAINED_PAGE_LIMIT));
-    // The stream is abandoned one past the limit, not read to its end.
+    expect(page.body).toMatchObject({ ok: false, error: { code: 'bad_request', retryable: false } });
+    const message = String(Reflect.get(Reflect.get(page.body, 'error') as object, 'message'));
+    expect(message).toMatch(/paged_crm\.iterateRelatedPage: this read holds more than 1000 items/);
+    expect(message).toMatch(/no setting changes it/);
     expect(pulled()).toBe(DRAINED_PAGE_LIMIT + 1);
   });
 
