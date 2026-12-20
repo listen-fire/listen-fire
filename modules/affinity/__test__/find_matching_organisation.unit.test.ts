@@ -222,14 +222,19 @@ describe('findMatchingOrganisation by a name whose domain differs', () => {
     expect(await findMatchingOrganisation(clientWith([bare]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(bare);
   });
 
+  // Affinity's domain search is by its own index and can miss a record that
+  // holds the domain; the name path must then decide on its own.
+  const missingByDomain = (orgs: Org[]) =>
+    ({ findManyOrganisations: jest.fn(async ({ search }: { search: string }) => orgs.filter((o) => o.name.toLowerCase().includes(search.toLowerCase()))) }) as unknown as AffinityAPIClient;
+
   it('a www difference is the same domain', async () => {
     const withWww: Org = { ...APOLLO_IO, domain: 'www.apollo.com', domains: ['www.apollo.com'] };
-    expect(await findMatchingOrganisation(clientWith([withWww]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(withWww);
+    expect(await findMatchingOrganisation(missingByDomain([withWww]), { name: 'Apollo', domain: 'apollo.com' })).toEqual(withWww);
   });
 
   it('a company holding the written domain as a secondary domain is not contradicted', async () => {
     const both: Org = { ...APOLLO_IO, domains: ['apollo.io', 'apollo.com'] };
-    expect(await findMatchingOrganisation(clientWith([both]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(both);
+    expect(await findMatchingOrganisation(missingByDomain([both]), { name: 'Apollo', domain: 'apollo.com' })).toEqual(both);
   });
 
   it('two name hits, one contradicting: the other is adopted, with no tie refusal', async () => {
