@@ -46,13 +46,13 @@ const DOC = 'application/vnd.google-apps.document';
 
 /** A project with the Drive module installed against the fake, signed in as
  *  henry_drive, with a Briefs folder and a Brief template granted by a run.
- *  The fake also holds a stranger's file the app was not granted. */
+ *  The fake also holds a file a test grants and then takes out of the app's grant. */
 async function driveProject(fake: Awaited<ReturnType<typeof fakeChannels>>): Promise<string> {
   const F = fake.url;
   await fake.seed([
     { entity_type: 'file', id: 'fold-briefs', data: { id: 'fold-briefs', name: 'Briefs', mimeType: FOLDER, parents: ['root'], webViewLink: 'https://drive.google.com/drive/folders/fold-briefs', content: null, size: null } },
     { entity_type: 'file', id: 'doc-template', data: { id: 'doc-template', name: 'Brief template', mimeType: DOC, parents: ['root'], webViewLink: 'https://docs.google.com/document/d/doc-template', content: 'Dear {{name}}', size: null } },
-    { entity_type: 'file', id: 'doc-stranger', data: { id: 'doc-stranger', name: 'Not yours', mimeType: DOC, parents: ['root'], webViewLink: 'https://docs.google.com/document/d/doc-stranger', content: 'secret', size: null, granted: false } },
+    { entity_type: 'file', id: 'doc-stranger', data: { id: 'doc-stranger', name: 'Not yours', mimeType: DOC, parents: ['root'], webViewLink: 'https://docs.google.com/document/d/doc-stranger', content: 'secret', size: null } },
   ]);
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-drive-')), 'drive-copy');
   assert.equal(lfSync(join(dir, '..'), 'init', 'drive-copy').code, 0);
@@ -152,9 +152,9 @@ test('copying a file the app was not granted fails the run with the reason', asy
   const fake = await fakeChannels();
   try {
     const dir = await driveProject(fake);
-    // A stale grant: granted once, but Drive no longer lets the app copy the file
-    // (the fake shows the file's fields and refuses its copy).
+    // A stale grant: granted once, but Drive no longer shows the app the file (revoked at Google).
     grantByRun(dir, ['doc-stranger']);
+    await fake.seed([{ entity_type: 'file', id: 'doc-stranger', data: { id: 'doc-stranger', name: 'Not yours', mimeType: DOC, parents: ['root'], webViewLink: 'https://docs.google.com/document/d/doc-stranger', content: 'secret', size: null, granted: false } }]);
     writeFileSync(
       join(dir, 'movements/hello.mvt'),
       program(`  stranger = only(drive-[s:Files WHERE s.Name == "Not yours"]->)
