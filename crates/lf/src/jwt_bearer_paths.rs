@@ -555,3 +555,61 @@ fn the_stored_key_field_is_withheld_before_any_declaration_is_read() {
         }
     });
 }
+
+/// A module installed as `crm_wake`, written `@acme/wake@1`: the entry's key is not the package's name.
+fn installed_under_another_name() -> External {
+    External { dir: std::env::temp_dir(), manifest: serde_yaml::from_str("name: crm_wake\nmodule: \"@acme/wake@1\"\n").unwrap(), installed: None }
+}
+
+/// One `describe` of a served module installed as `external`, `credentials` the secrets: what it was sent, or why it failed.
+async fn one_call_of(external: &External, declarations: &[crate::oauth2::Declaration], credentials: &Credentials) -> Result<Js, String> {
+    let port = served("{}").await;
+    let reached = Reached::Served(crate::module_hosts::Lease::remote(&format!("http://127.0.0.1:{port}/")));
+    let limits = ModuleLimits::default();
+    let target = Target { external, reached: &reached, declarations, methods: &[], settings: &[], limits: &limits, inbound_url: None };
+    let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
+    send(&target, credentials, credentials.first(), None, sending).await.map_err(String::from)
+}
+
+/// The pin `connect` decides on for a module installed under another name than it is written under is the pin the
+/// call checks: the one digest names the written module, so a token is made, and a pin made under the entry's key
+/// is refused at the call.
+#[test]
+fn the_pin_connect_decides_on_is_the_pin_a_call_checks_for_a_module_installed_under_another_name() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let external = installed_under_another_name();
+        let key = test_key();
+        // An entry connect would write a pin on: it holds no pin yet, and the secrets file holds it.
+        let name = entry_name();
+        let held = |name: &str, pin: Option<&crate::token_pin::Pin>| -> Credentials {
+            let mut credentials = bound(name, &[("client_email", "wake@p.example"), ("private_key", &key)]);
+            credentials[0].external = "crm_wake".into();
+            credentials[0].origin = Origin { slot_ref: Some(name.to_string()), env_fields: Default::default() };
+            credentials[0].fields.extend(pin.map(crate::token_pin::Pin::fields).unwrap_or_default());
+            credentials
+        };
+        let before = held(&name, None);
+        let facts = crate::connect::ManifestFacts { declarations: declarations.clone(), answer: Js::Null };
+        let mut prompter = crate::prompt::Prompter::from_lines("", false);
+        let mut interview = crate::connect::Interview::new(&mut prompter, true);
+        let options = crate::connect::ConnectOptions { yes: true, ..Default::default() };
+        let approved = crate::connect::token_approvals(&before, &external, &facts, &mut interview, &options).await.unwrap();
+        let [(entry, pin)] = approved.as_slice() else { panic!("one entry is approved: {}", approved.len()) };
+        assert_eq!(entry.name, name);
+        assert_eq!(pin, &crate::token_pin::pin_of(&declarations[0], "@acme/wake").unwrap(), "approved for the written name");
+        assert_ne!(pin.digest, crate::token_pin::pin_of(&declarations[0], "crm_wake").unwrap().digest);
+
+        let answer = one_call_of(&external, &declarations, &held(&name, Some(pin))).await.unwrap();
+        assert_eq!(answer.get("credential").and_then(|c| c.get("fields")).and_then(|f| f.get("access_token")).and_then(Js::as_str), Some("ya29.made"));
+        assert_eq!(seen.borrow().len(), 1);
+
+        // An entry approved under the key of the entry is not what the call checks (another entry, which holds no token yet).
+        let under_the_key = crate::token_pin::pin_of(&declarations[0], "crm_wake").unwrap();
+        let refused = one_call_of(&external, &declarations, &held(&entry_name(), Some(&under_the_key))).await.unwrap_err();
+        assert!(refused.contains("TOKEN_DECLARATION_CHANGED"), "{refused}");
+        assert_eq!(seen.borrow().len(), 1, "no second exchange");
+    });
+}

@@ -116,10 +116,9 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         DeclarationKind::OAuth2(_) => Some(client_of(&module, declaration, &facts.declarations, install)?),
         _ => None,
     };
-    let approved_module = crate::token_pin::approved_module(&external);
-    let pin = crate::token_pin::pin_of(declaration, &approved_module);
+    let pin = crate::token_pin::pin_for(declaration, &external);
     crate::token_pin::digests_given(&module, input.approve_declarations, pin.as_slice())?;
-    let asking = Asking { module: &module, approved_module: &approved_module, declaration, held_to_its_hosts: external.manifest.component.is_some(), print_declaration: true };
+    let asking = Asking { module: &module, external: &external, declaration, held_to_its_hosts: external.manifest.component.is_some(), print_declaration: true };
     let mut fields: Vec<(String, String)> = ask_fields(&asking, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
     // What was printed before the key is what the host makes a token from.
     fields.extend(pin.map(|pin| pin.fields()).unwrap_or_default());
@@ -191,12 +190,11 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
 
     secrets.store().entries_writable(name)?;
     let held_to_its_hosts = external.manifest.component.is_some();
-    let approved_module = crate::token_pin::approved_module(&external);
-    let asking = Asking { module: &credential.external, approved_module: &approved_module, declaration, held_to_its_hosts, print_declaration: true };
+    let asking = Asking { module: &credential.external, external: &external, declaration, held_to_its_hosts, print_declaration: true };
     let printed = changed_declaration_approved(&asking, credential, input.approve_declarations, prompter).await?;
     let asking = Asking { print_declaration: !printed, ..asking };
     let mut edited = ask_fields(&asking, &credential.fields, prompter).await?;
-    edited.extend(crate::token_pin::pin_of(declaration, &approved_module).map(|pin| pin.fields()).unwrap_or_default());
+    edited.extend(crate::token_pin::pin_for(declaration, &external).map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), true) = (&declaration.kind, input.reauthorize) {
         // A hand-written entry holds its own app; a bound one uses the install's.
         let own_app = credential.binding == Binding::Legacy && credential.fields.contains_key(CLIENT_ID_FIELD);
@@ -408,8 +406,8 @@ fn declared_by_name(declared: &[Declaration], name: &str) -> Option<String> {
 /// Who a credential's fields are asked for.
 struct Asking<'a> {
     module: &'a str,
-    /// What a `jwtBearer` declaration's pin is approved for (crate::token_pin::approved_module).
-    approved_module: &'a str,
+    /// The installed module a `jwtBearer` declaration's pin is approved for (crate::token_pin::pin_for).
+    external: &'a crate::externals::External,
     declaration: &'a Declaration,
     /// A WebAssembly module, held to the hosts its package lists (crate::token_pin).
     held_to_its_hosts: bool,
@@ -422,8 +420,8 @@ struct Asking<'a> {
 /// printed for the question.
 async fn changed_declaration_approved(asking: &Asking<'_>, credential: &Credential, digests: &[String], prompter: &mut Prompter) -> Result<bool, String> {
     use crate::token_pin::{Approval, Approver, Printing, Step};
-    let Asking { module, approved_module, declaration, held_to_its_hosts, .. } = *asking;
-    let Some(pin) = crate::token_pin::pin_of(declaration, approved_module) else { return Ok(false) };
+    let Asking { module, external, declaration, held_to_its_hosts, .. } = *asking;
+    let Some(pin) = crate::token_pin::pin_for(declaration, external) else { return Ok(false) };
     crate::token_pin::digests_given(module, digests, std::slice::from_ref(&pin))?;
     let standing = crate::token_pin::standing(&Approval { module, credential: &credential.name, pin: &pin }, &credential.fields);
     let printing = Printing { module, declaration, held_to_its_hosts };
@@ -868,9 +866,10 @@ mod tests {
     async fn updated_at_a_terminal(typed: &str) -> (Result<bool, String>, std::collections::BTreeMap<String, String>) {
         let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{WAKE}]}}").as_bytes()).unwrap()).unwrap().remove(0);
         let other = crate::token_pin::pin_of(&declaration, "@other/wake").unwrap();
+        let external = crate::externals::External { dir: std::env::temp_dir(), manifest: crate::externals::ExternalManifest::of_component("wake", "@acme/wake"), installed: None };
         let fields: BTreeMap<String, String> = other.fields().into_iter().collect();
         let credential = Credential { name: "gsa".into(), external: "wake".into(), binding: Binding::Credential("gsa".into()), fields: fields.clone(), origin: Default::default() };
-        let asking = Asking { module: "wake", approved_module: "@acme/wake", declaration: &declaration, held_to_its_hosts: true, print_declaration: true };
+        let asking = Asking { module: "wake", external: &external, declaration: &declaration, held_to_its_hosts: true, print_declaration: true };
         let mut prompter = Prompter::from_lines(typed, true);
         (changed_declaration_approved(&asking, &credential, &[], &mut prompter).await, credential.fields)
     }

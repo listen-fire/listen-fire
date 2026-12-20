@@ -783,7 +783,7 @@ fn declared_refresher<'a>(
     sending: &'a Sending<'a>,
     bearer_for: &'a (dyn Fn(&Record) -> Result<Option<String>, SendError> + 'a),
 ) -> Option<Box<Refresher<'a>>> {
-    if let (Some(jwt), Some(pin)) = (declaration.jwt_bearer(), crate::token_pin::pin_of(declaration, &crate::token_pin::approved_module(target.external))) {
+    if let (Some(jwt), Some(pin)) = (declaration.jwt_bearer(), crate::token_pin::pin_for(declaration, target.external)) {
         return Some(jwt_bearer_refresher(JwtBearerRefreshing { module: &target.external.manifest.name, credential: &credential.name, jwt, pin }, sending.origin.run_requests()));
     }
     if target.methods.iter().any(|m| m == "refreshCredential") {

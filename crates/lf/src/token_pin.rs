@@ -37,6 +37,12 @@ impl Pin {
     }
 }
 
+/// The pin of a declaration for an installed module: the one place every command and call names the module a
+/// declaration is approved for, so that none can name the module by another of its two names.
+pub fn pin_for(declaration: &Declaration, external: &crate::externals::External) -> Option<Pin> {
+    pin_of(declaration, &approved_module(external))
+}
+
 /// The pin of a `jwtBearer` declaration as the host holds it (after the install's token address override), approved
 /// for `module` (`approved_module`).
 pub fn pin_of(declaration: &Declaration, module: &str) -> Option<Pin> {
@@ -476,6 +482,31 @@ mod tests {
         assert_ne!(here.digest, other.digest);
         assert!(approved(&Approval { module: "wake", credential: "gsa", pin: &other }, &here.fields().into_iter().collect()).is_err());
         assert!(canonical(&declaration, "@acme/wake").unwrap().contains(r#""module":"@acme/wake""#));
+    }
+
+    fn installed_as(settings: &str) -> crate::externals::External {
+        crate::externals::External { dir: std::env::temp_dir(), manifest: serde_yaml::from_str(settings).unwrap(), installed: None }
+    }
+
+    #[test]
+    fn the_module_a_declaration_is_approved_for_is_the_written_name_without_its_version_else_the_installed_name() {
+        let approved = |settings: &str| approved_module(&installed_as(settings));
+        // A module with no written name is approved under the name it is installed as.
+        assert_eq!(approved("name: crm\ncommand: [node, server.mjs]"), "crm");
+        assert_eq!(approved("name: remote\nurl: http://127.0.0.1:5557/"), "remote");
+        assert_eq!(approved("name: words\nmodule: ./words.ts"), "./words.ts", "a path is its own written name");
+        // A package is approved under its written name, whatever the entry is called and whichever version it asks for.
+        assert_eq!(approved("name: wake\nmodule: \"@acme/wake\""), "@acme/wake");
+        assert_eq!(approved("name: wake\nmodule: \"@acme/wake@1.2\""), "@acme/wake");
+        assert_eq!(approved("name: crm_wake\nmodule: \"@acme/wake@1\""), "@acme/wake", "an entry whose key is not the package's name");
+        assert_eq!(approved("name: airtable\ncomponent: \"@lf/airtable\""), "@lf/airtable");
+        assert_eq!(approved("name: crm_air\ncomponent: \"@lf/airtable@0.14\""), "@lf/airtable");
+        // The pin follows: one declaration, the same digest from the entry called either way, another for another package.
+        let declaration = read(GOOGLE);
+        let digest_for = |settings: &str| pin_for(&declaration, &installed_as(settings)).unwrap().digest;
+        assert_eq!(digest_for("name: crm_wake\nmodule: \"@acme/wake@1\""), digest_for("name: wake\nmodule: \"@acme/wake\""));
+        assert_eq!(digest_for("name: wake\nmodule: \"@acme/wake\""), pin_of(&declaration, "@acme/wake").unwrap().digest);
+        assert_ne!(digest_for("name: wake\nmodule: \"@acme/wake\""), digest_for("name: wake\ncommand: [node, x.mjs]"));
     }
 
     #[test]
