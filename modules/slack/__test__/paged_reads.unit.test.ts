@@ -7,6 +7,7 @@ import { makeMetaPosition, makeStablePosition } from 'movement-engine/public/cat
 
 import { DEFAULT_SLACK_READ_LIMITS, finalizeMessageText, readLimitsFrom, type SlackReadLimits } from '../index';
 import { SLACK_CHANNEL_TYPE_ID } from '../read_graph';
+import { createUnifiedMessage } from '../write';
 import { pagedSlack } from './paged_slack';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -75,6 +76,18 @@ describe('the roster a mention is resolved against', () => {
     const written = finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1]', limits: limits() });
     await expect(written).rejects.toThrow(/@\[User 1\] could not be tagged.*missing_scope.*nothing was posted/s);
     await expect(written).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+  });
+});
+
+describe('a write whose roster cannot be read posts nothing', () => {
+  const host = { log: silent, fetch: async (): Promise<Response> => { throw new Error('no upload'); }, files: { read: (): AsyncIterable<Uint8Array> => ({ [Symbol.asyncIterator]: () => { throw new Error('no files'); } }) } };
+
+  it.each(['users.list', 'conversations.members'])('Slack refusing %s fails the write as not applied, and no message is sent', async (method) => {
+    const slack = pagedSlack({ members: ['U1'], users: [user(1)], refuses: { method, error: 'missing_scope' } });
+    const written = createUnifiedMessage({ client: slack.client, host, anchor: { kind: 'post', channelId: 'C1' }, fields: { text: 'hello @[User 1]' } });
+    await expect(written).rejects.toThrow(/@\[User 1\] could not be tagged.*missing_scope.*nothing was posted/s);
+    await expect(written).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+    expect(slack.count('chat.postMessage')).toBe(0);
   });
 });
 
