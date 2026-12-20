@@ -867,6 +867,7 @@ mod tests {
             let version = family.resolve("gsa").unwrap().version;
             family.write_back("gsa", &changed.fields().into_iter().collect(), &version).await.unwrap();
             let past_the_gap = Settings { attempt_gap_ms: 1, ..quick() };
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             let record = refresh_pinned(&family, &declaration, &changed, past_the_gap, &counted).await.unwrap();
             assert_eq!(record.fields["access_token"], "ya29.approved");
             assert_eq!(seen.borrow().len(), 1);
