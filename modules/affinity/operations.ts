@@ -1,6 +1,8 @@
 
 import type { ParentAssociation } from 'movement-engine/public/adapter';
 
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
+
 import { AffinityAPIClient, isDomainRefusal } from './api_client';
 import {
   findMatchingOrganisation,
@@ -12,7 +14,6 @@ import {
   type AffinityOrganisation,
 } from './common';
 import { logger } from 'movement-engine/public/log';
-import { reportAffinityWriteFailure } from './write_failures';
 import {
   attachPersonToOrganisation,
   type AffinityPersonRecord,
@@ -27,6 +28,14 @@ const holdsAnyEmail = (person: AffinityPersonRecord) =>
  *  pipeline passes its trace, the movement path a no-op. */
 export interface OperationsTracer {
   add(key: string, value: unknown): void;
+}
+
+/** Affinity refusing a domain fails the write: the refused request wrote
+ *  nothing, and writing the organisation without its domain would leave a
+ *  record the program did not ask for. Any other error passes unchanged. */
+function refusedDomainFailure(e: unknown): unknown {
+  if (!isDomainRefusal(e)) return e;
+  return new WriteNotAppliedError((e as Error).message, { status: 422, cause: e });
 }
 
 export class AffinityOperations {
@@ -193,11 +202,7 @@ export class AffinityOperations {
             domain: searchQuery.domain,
           });
         } catch (e) {
-          if (!isDomainRefusal(e)) throw e;
-          await reportAffinityWriteFailure({
-            kind: 'domain',
-            detail: `organisation: ${existingOrgId}, domain: ${searchQuery.domain}`,
-          });
+          throw refusedDomainFailure(e);
         }
       }
     } else {
@@ -209,12 +214,7 @@ export class AffinityOperations {
           domain: searchQuery.domain,
         });
       } catch (e) {
-        if (!isDomainRefusal(e)) throw e;
-        newOrg = await this.client.createOrganisation({ name: searchQuery.name });
-        await reportAffinityWriteFailure({
-          kind: 'domain',
-          detail: `new organisation: ${searchQuery.name}, domain: ${searchQuery.domain}`,
-        });
+        throw refusedDomainFailure(e);
       }
       if (!newOrg) {
         throw new Error('Failed to create organization');
