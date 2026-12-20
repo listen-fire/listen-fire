@@ -366,6 +366,17 @@ pub fn role_credential(role: RoleAnswer<'_>, manifest: &Js, hosts: Option<crate:
         inputs: crate::oauth2::Inputs { settings: &settings, ..crate::oauth2::Inputs::default() },
     };
     crate::oauth2::refuse_declarations(&declaring, &declarations).map_err(refused)?;
+    // Only a jwtBearer credential gets a token and a `credential` beside the settings; any other would never be served.
+    if let Some(declared) = declarations.first() {
+        let kind = match declared.kind {
+            crate::oauth2::DeclarationKind::JwtBearer(_) => None,
+            crate::oauth2::DeclarationKind::Static => Some("static"),
+            crate::oauth2::DeclarationKind::OAuth2(_) => Some("oauth2"),
+        };
+        if let Some(kind) = kind {
+            return Err(refused(format!("{written}'s manifest declares the credential \"{}\" of kind {kind}; only jwtBearer is offered to a role module in this release", declared.name)));
+        }
+    }
     Ok(declarations.pop())
 }
 
@@ -1313,6 +1324,15 @@ mod tests {
         let elsewhere = Some(crate::oauth2::PackageHosts { hosts: vec!["vendor.example".into()], any_host: false });
         let off_list = probe_under(&[("credentials", &credentials)], elsewhere).declared_settings().unwrap_err();
         assert!(off_list.contains("credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @acme/probe lists"), "{off_list}");
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_role_module_that_declares_a_credential_of_another_kind_is_refused_by_name() {
+        let hosts = google_hosts();
+        let static_kind = r#"[{ "name": "key", "kind": "static", "fields": [{ "name": "api_key" }] }]"#;
+        let refused = probe_under(&[("credentials", static_kind)], hosts).declared_settings().unwrap_err();
+        assert!(refused.contains("limiter=@acme/probe's manifest declares the credential \"key\" of kind static; only jwtBearer is offered to a role module in this release"), "{refused}");
     }
 
     #[cfg(feature = "wasm")]

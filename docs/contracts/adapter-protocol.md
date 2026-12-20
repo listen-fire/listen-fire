@@ -1645,6 +1645,9 @@ two fields of one credential:
   by name. While `listen-fire connect` sets the module up, before it writes
   the entry, those calls carry no `credential` and no token is made. A role
   module's token exchanges are not counted toward a run's requests.
+- A role module that declares a credential of any kind but `jwtBearer` is
+  refused by name when its manifest is read: only `jwtBearer` is offered to a
+  role module in this release.
 - A role module served as its own process that declares a `jwtBearer`
   credential is refused by name when its manifest is read:
   `CREDENTIAL_DECLARATION_REFUSED: module "{name}": a role module served as
