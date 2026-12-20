@@ -570,8 +570,10 @@ export class GmailPollSource {
           if (passes === 1) {
             throw new Error(`@lf/gmail: reading ${what} stopped after ${pages} pages (${pass.length} messages) with more still to read. Raise the setting resync_pages (now ${resyncPages}) to read more.${unmoved === '' ? '' : ` ${unmoved}`}`);
           }
+          const whole = passes - 1;
+          const disagreed = whole === 1 ? 'one whole reading, and the next could not be finished' : `${whole} whole readings, each missing a message the one before it listed, and the next could not be finished`;
           throw new Error(
-            `@lf/gmail: reading ${what} read ${pages} pages in ${passPages === 0 ? passes - 1 : passes} passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before, since a message removed during a pass can make Gmail's pages skip another. Raise the setting resync_pages (now ${resyncPages}) to read more passes.${unmoved === '' ? '' : ` ${unmoved}`}`,
+            `@lf/gmail: reading ${what} read ${pages} pages before two readings agreed: ${disagreed}. A message removed while Gmail pages can make another fall between two pages, so a reading is trusted only when it holds every message of the one before. Raise the setting resync_pages (now ${resyncPages}) to read more; while messages keep being removed during the reading (a program archiving each message it is handed), more pages do not help.${unmoved === '' ? '' : ` ${unmoved}`}`,
           );
         }
         const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });

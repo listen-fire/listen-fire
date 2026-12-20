@@ -86,10 +86,11 @@ finds.
   The next poll searches the half hour again. If the last search, at the end of the 15 minutes, fails too, that poll
   fails, saying the half hour was never searched a second time; the next poll goes on without it.
 - A search longer than one page is read again until one reading holds every message of the one before: a message
-  removed while Gmail pages could otherwise make another one fall between two pages.
+  removed while Gmail pages could otherwise make another one fall between two pages. A message removed and put back
+  between two readings can still hide one that fell between pages.
 - A search that needs more than `resync_pages` pages in all fails the poll, naming the setting. A failed poll leaves the
   listen where it was, so the next poll starts again from the same place. Reading 5,000 messages this way takes 100 list
-  requests (two readings of 50 pages), then one request for each message.
+  requests (two readings of 50 pages), then one request for each message; more than 5,000 needs `resync_pages` raised.
 
 A listen with a `Query` reads the query's own search for each new message, up to `narrow_pages` pages. A message not
 found there is asked about by itself: by its Message-ID, or by the second Gmail received it if it has no Message-ID. A

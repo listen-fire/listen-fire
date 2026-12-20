@@ -467,7 +467,7 @@ describe('an expired change marker', () => {
       });
       const six = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ resync_pages: '6' }) });
       await expect(six.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(
-        /reading the messages since .* after Gmail dropped its change marker read 6 pages in 3 passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before.*Raise the setting resync_pages \(now 6\) to read more passes\. The poll's checkpoint did not move/,
+        /reading the messages since .* after Gmail dropped its change marker read 6 pages before two readings agreed: 3 whole readings, each missing a message the one before it listed, and the next could not be finished\. .*Raise the setting resync_pages \(now 6\) to read more; while messages keep being removed during the reading .* more pages do not help\. The poll's checkpoint did not move/,
       );
     });
   });
