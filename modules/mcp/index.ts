@@ -6,7 +6,7 @@
 // --oauth-token-url …`), so OAuth reaches one server per install; a token
 // reaches any number.
 
-import { defineModule, type ModuleContext } from 'module-kit';
+import { defineModule, type ModuleContext } from 'module-kit/define';
 
 import { McpAdapter, type ConnectionSource } from './adapter';
 import { McpConnection, OAUTH_CREDENTIAL, TOKEN_CREDENTIAL, addressOf } from './client';

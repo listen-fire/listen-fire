@@ -3,7 +3,9 @@
 // connections of this module reach two servers. Streamable HTTP only: a
 // connection never starts a local process.
 
-import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type CredentialFields, type RetryFetchOptions, type RetryNote, type StreamingRequestInit } from 'module-kit';
+import type { CredentialFields } from 'module-kit/define';
+import type { StreamingRequestInit } from 'module-kit/request_body';
+import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type RetryFetchOptions, type RetryNote } from 'module-kit/retry_fetch';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
 import { isReadOnly, type McpCallResult, type McpTool } from './tools';
