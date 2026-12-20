@@ -16,9 +16,9 @@
 // C8 / M6 / M7
 
 import { z } from 'zod';
-import type { ModuleLog } from 'module-kit/define';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 import type { SlackAPIClient } from './api_client';
-import { SlackPageLimitError, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
+import { readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
 
 type SlackClient = SlackAPIClient;
 
@@ -77,7 +77,7 @@ export function matchMember(query: string, roster: RosterMember[]): string | nul
 /**
  * Rewrite every `@[Name]` token: matched → `<@id>`, unmatched → the plain inner
  * name (brackets stripped). With an empty roster every token degrades to plain
- * text — which is also the fetch-failure path.
+ * text; a roster that cannot be read never gets here (`fetchChannelRoster`).
  */
 export function resolveMentions(text: string, roster: RosterMember[]): string {
   return text.replace(MENTION_RE, (_full, name: string) => {
@@ -114,8 +114,13 @@ const rosterUser = z.object({
   profile: z.object({ display_name: z.unknown() }).optional(),
 });
 
-async function fetchChannelRoster(input: { client: SlackClient; channelId: string; limits: SlackReadLimits; log: ModuleLog }): Promise<RosterMember[]> {
-  const { client, channelId, limits, log } = input;
+/**
+ * The channel's members a mention can tag. A roster that cannot be read fails
+ * the write before anything is posted: a message posted without the tags the
+ * program asked for would read as sent to people who were never notified.
+ */
+async function fetchChannelRoster(input: { client: SlackClient; channelId: string; limits: SlackReadLimits; mentions: readonly string[] }): Promise<RosterMember[]> {
+  const { client, channelId, limits } = input;
   try {
     const [users, channelMembers] = await Promise.all([readAllUsers({ client, limits }), readChannelMemberIds({ client, channelId, limits })]);
     const memberIds = new Set(channelMembers);
@@ -126,10 +131,11 @@ async function fetchChannelRoster(input: { client: SlackClient; channelId: strin
       return [{ id, names: [name, real_name, profile?.display_name].filter((n): n is string => typeof n === 'string' && n.length > 0) }];
     });
   } catch (error) {
-    // A roster longer than the pages allowed is not a failed fetch: tagging someone past it would silently fail, so the write says so.
-    if (error instanceof SlackPageLimitError) throw error;
-    log.warn('[SlackAdapter] failed to fetch channel roster for mention resolution', { error });
-    return [];
+    const why = error instanceof Error ? error.message : String(error);
+    throw new WriteNotAppliedError(
+      `SlackAdapter.createRecord: ${input.mentions.join(', ')} could not be tagged: reading the members of channel ${channelId} failed (${why}); nothing was posted`,
+      { cause: error },
+    );
   }
 }
 
@@ -143,10 +149,9 @@ export async function finalizeMessageText(input: {
   client: SlackClient;
   channelId: string;
   text: string;
-  log: ModuleLog;
   limits: SlackReadLimits;
 }): Promise<string> {
-  const hasMentions = /@\[[^\]]+\]/.test(input.text);
-  const roster = hasMentions ? await fetchChannelRoster({ client: input.client, channelId: input.channelId, limits: input.limits, log: input.log }) : [];
+  const mentions = [...new Set(input.text.match(/@\[[^\]]+\]/g) ?? [])];
+  const roster = mentions.length > 0 ? await fetchChannelRoster({ client: input.client, channelId: input.channelId, limits: input.limits, mentions }) : [];
   return normalizeMrkdwn(resolveMentions(input.text, roster));
 }

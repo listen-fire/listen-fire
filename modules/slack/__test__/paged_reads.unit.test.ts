@@ -60,13 +60,20 @@ describe('the roster a mention is resolved against', () => {
       members: Array.from({ length: 1500 }, (_, n) => `U${n}`),
       users: Array.from({ length: 1500 }, (_, n) => user(n)),
     });
-    const text = await finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', log: silent, limits: limits() });
+    const text = await finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', limits: limits() });
     expect(text).toBe('hello <@U1400>');
   });
 
   it('fails the write by name when the roster is longer than the pages allowed, and does not post it untagged', async () => {
     const slack = pagedSlack({ members: Array.from({ length: 1500 }, (_, n) => `U${n}`), users: Array.from({ length: 1500 }, (_, n) => user(n)) });
-    await expect(finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', log: silent, limits: limits({ userPages: 1 }) })).rejects.toThrow(/user_pages/);
+    await expect(finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', limits: limits({ userPages: 1 }) })).rejects.toThrow(/user_pages/);
+  });
+
+  it('fails the write as not applied, naming the mention, when Slack refuses the list of users', async () => {
+    const slack = pagedSlack({ members: ['U1'], users: [user(1)], refuses: { method: 'users.list', error: 'missing_scope' } });
+    const written = finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1]', limits: limits() });
+    await expect(written).rejects.toThrow(/@\[User 1\] could not be tagged.*missing_scope.*nothing was posted/s);
+    await expect(written).rejects.toMatchObject({ writeOutcome: 'not_applied' });
   });
 });
 
