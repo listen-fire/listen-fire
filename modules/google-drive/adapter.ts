@@ -21,12 +21,12 @@ import type {
   RelatedResult,
   ResolveEntityInput,
   ResolveEntityResult,
-  ResolveFileRefResult,
   UpdateInput,
   UpdateResult,
   WriteInput,
   WriteResult,
 } from 'movement-engine/public/adapter';
+import type { ResolvedFileSource } from 'module-kit/define';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { GoogleDriveClientSource } from './drive/adapter';
 import type { ReadHandedFile } from './drive/write';
@@ -147,7 +147,7 @@ export class GoogleDriveAdapter extends BaseAdapter {
   }
 
   /** Only Drive's files carry bytes. */
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  async resolveFileRef(input: { ref: FileRef }): Promise<ResolvedFileSource> {
     return this.files.resolveFileRef(input);
   }
 

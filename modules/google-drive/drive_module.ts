@@ -7,7 +7,7 @@
 // URLs, Drive's and Sheets' alike. A file's bytes are not moved yet
 // (`files.ts`): only text and a file at a url are uploaded.
 
-import { defineModule, type CredentialFields, type ModuleContext } from 'module-kit/define';
+import { defineFilesModule, type CredentialFields, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
 import { GoogleDriveAdapter, type GoogleDriveClientSource, type GoogleSheetsClientSource } from './adapter';
 import { GoogleDriveClient } from './drive/drive_client';
@@ -19,7 +19,7 @@ import { GoogleSheetsApiClient } from './sheets/api_client';
 
 /** A client per credential: a host hands back the same fields until the
  *  credential changes (a refresh), so one client serves until then. */
-function clientFrom<C>(ctx: ModuleContext, make: (input: { token: string; baseUrl?: string }) => C): () => Promise<C> {
+function clientFrom<C>(ctx: ModuleContext<ModuleFileStreams>, make: (input: { token: string; baseUrl?: string }) => C): () => Promise<C> {
   let last: { fields: CredentialFields; client: C } | undefined;
   return async () => {
     const fields = await ctx.credential.fields();
@@ -35,17 +35,17 @@ function clientFrom<C>(ctx: ModuleContext, make: (input: { token: string; baseUr
 }
 
 /** The client the context's credential reaches Google Drive with. */
-export function googleDriveClientFrom(ctx: ModuleContext): GoogleDriveClientSource {
+export function googleDriveClientFrom(ctx: ModuleContext<ModuleFileStreams>): GoogleDriveClientSource {
   const { folderPages, folderPageSize } = driveSettingsFrom(ctx.config.constructionArgs);
   return clientFrom(ctx, ({ token, baseUrl }) => new GoogleDriveClient({ accessToken: async () => token, fetch: ctx.fetch, folderPages, folderPageSize, ...(baseUrl !== undefined ? { baseUrl } : {}) }));
 }
 
 /** The client the context's credential reaches Google Sheets with. */
-export function googleSheetsClientFrom(ctx: ModuleContext): GoogleSheetsClientSource {
+export function googleSheetsClientFrom(ctx: ModuleContext<ModuleFileStreams>): GoogleSheetsClientSource {
   return clientFrom(ctx, ({ token, baseUrl }) => new GoogleSheetsApiClient({ accessToken: async () => token, fetch: ctx.fetch, ...(baseUrl !== undefined ? { baseUrl } : {}) }));
 }
 
-export const googleDriveModule = defineModule({
+export const googleDriveModule = defineFilesModule({
   kind: 'adapter',
   name: '@lf/google-drive',
   manifest: GOOGLE_DRIVE_MANIFEST,

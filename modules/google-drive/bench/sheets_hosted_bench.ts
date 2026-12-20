@@ -1,9 +1,10 @@
 // Google Sheets' performance gate (plan 22 #1: hosted p50/p99/RSS/boot within
 // +5%), as Dealroom's: the same Sheets calls made the way the legacy line
 // makes them (the adapter driven directly over a client and the grants) and
-// the way the module line does (the module loaded in process over a host
-// context, answers unvalidated as in hosted production; `validated` adds the
-// development validation for reference). Each mode runs in its own process
+// the way the module line does (the module's `create` run over a host
+// context, answers unvalidated as in hosted production; a module that declares
+// `files` cannot be loaded through the kit's in process validation, so there
+// is no `validated` mode). Each mode runs in its own process
 // against one local fake Sheets, constructing the adapter per round as the
 // hosted resolver does.
 //
@@ -16,7 +17,7 @@ import type { AddressInfo } from 'node:net';
 
 import type { ModuleKv } from 'module-kit';
 
-const MODES = ['legacy', 'module', 'validated'] as const;
+const MODES = ['legacy', 'module'] as const;
 type Mode = (typeof MODES)[number];
 const ROUNDS = 1500;
 /** tsx, from the module kit (this package runs its sources as serve-module does). */
@@ -81,27 +82,27 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const sheets: typeof import('../index') = require('../index');
   const half: typeof import('../sheets/adapter') = require('../sheets/adapter');
-  const kit: typeof import('module-kit') | undefined = mode === 'legacy' ? undefined : require('module-kit');
+  const inProcess: typeof import('module-kit/in_process') | undefined = mode === 'legacy' ? undefined : require('module-kit/in_process');
   const { makeMetaPosition, makeStablePosition } = require('movement-engine/public/catalog') as typeof import('movement-engine/public/catalog');
   const fake = await fakeSheets();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
   const adapterFor = (token: string) => {
-    if (kit === undefined) {
+    if (inProcess === undefined) {
       const client = new sheets.GoogleSheetsApiClient({ accessToken: async () => token, fetch, baseUrl: fake.url });
       return new half.GoogleSheetsAdapter({ client: async () => client, kv: grants, log: quiet, tenant: 't' });
     }
     // As the platform's secrets family answers: the same fields until they change.
     const fields = { access_token: token, refresh_token: 'r', expires_at: '2099-01-01T00:00:00.000Z' };
-    return kit.adapterInProcess(sheets.googleDriveModule, {
+    return sheets.googleDriveModule.create(inProcess.lentContext({
       tenant: 't',
       credential: { name: 'google', fields: async () => fields, update: async () => {} },
       log: quiet,
-      files: kit.refusingFiles('none'),
+      files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* (): AsyncGenerator<Uint8Array> {} },
       kv: grants,
       baseUrlOverride: fake.url,
-      validateResults: mode === 'validated',
-    }).adapter;
+      validateResults: false,
+    }));
   };
   // Boot: the code loaded and the first adapter constructed.
   adapterFor('boot');

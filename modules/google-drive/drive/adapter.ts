@@ -30,13 +30,13 @@ import type {
   RelatedResult,
   ResolveEntityInput,
   ResolveEntityResult,
-  ResolveFileRefResult,
   UpdateInput,
   UpdateResult,
   WriteInput,
   WriteResult,
   EdgesFromResult,
 } from 'movement-engine/public/adapter';
+import type { ResolvedFileSource } from 'module-kit/define';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { DriveItem, GoogleDriveClient } from './drive_client';
 import type { ReadHandedFile } from './write';
@@ -252,7 +252,7 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
   }
 
   /** A Drive file's bytes are not read out yet (`files.ts`). */
-  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolvedFileSource> {
     throw new Error(GOOGLE_DRIVE_FILES_UNSUPPORTED);
   }
 
