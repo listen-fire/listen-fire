@@ -134,12 +134,47 @@ function textPart(input: { mimeType: string; content: string }): Part {
   };
 }
 
+/** A character below 0x20 or DEL. In a header it ends the line, adds one, or is
+ *  not text a reader can show, so a name or a type that holds one is refused. */
+export function holdsControlCharacter(text: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /[\x00-\x1f\x7f]/.test(text);
+}
+
+/** RFC 2045's token: what a type and a subtype are made of. */
+const MEDIA_TYPE = /^[A-Za-z0-9!#$%&'*+.^_`{|}~-]+\/[A-Za-z0-9!#$%&'*+.^_`{|}~-]+$/;
+
+/** The type a file goes out as: its `type/subtype`, parameters left off, or
+ *  `application/octet-stream` when what was given is not one. */
+export function mediaTypeOf(contentType: string): string {
+  const type = (contentType.split(';')[0] ?? '').trim();
+  return MEDIA_TYPE.test(type) ? type : 'application/octet-stream';
+}
+
+/** The last segment of a name that is a path; a name with none left is `attachment`. */
+export function lastSegmentOf(name: string): string {
+  const last = name.slice(name.lastIndexOf('/') + 1);
+  return last === '' ? 'attachment' : last;
+}
+
+function refuseControlCharacter(what: string): never {
+  throw new Error(`the ${what} of an attached file holds a control character`);
+}
+
+/** Every header parameter that carries text from outside goes through here. */
+function parameter(attribute: string, value: string): string {
+  return `${attribute}="${value.replace(/[\\"]/g, '\\$&')}"`;
+}
+
 function attachmentPart(attachment: GmailOutboundAttachment): Part {
+  if (holdsControlCharacter(attachment.filename)) refuseControlCharacter('name');
+  if (holdsControlCharacter(attachment.contentType)) refuseControlCharacter('content type');
+  const name = lastSegmentOf(attachment.filename);
   return {
     headers: [
-      `Content-Type: ${attachment.contentType}; name="${attachment.filename}"`,
+      `Content-Type: ${mediaTypeOf(attachment.contentType)}; ${parameter('name', name)}`,
       'Content-Transfer-Encoding: base64',
-      `Content-Disposition: attachment; filename="${attachment.filename}"`,
+      `Content-Disposition: attachment; ${parameter('filename', name)}`,
     ],
     body: base64Bytes(attachment.content),
   };

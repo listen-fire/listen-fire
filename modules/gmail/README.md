@@ -56,8 +56,15 @@ Refusals, each before anything is sent or stored:
 - An attachment Gmail no longer has: `Gmail: attachment "a.bin" of message m-1 is not in the mailbox any more (Gmail answered 404): the message or the attachment was deleted, so there is no file to store.` An email record is never given a file it cannot read: the record lists the attachment, and the failure comes when its file is read.
 - Files attached to one message longer together than `max_attached_bytes` (from 1 to 26,214,400, default 18,874,368, which is 18 MiB, about what a 25 MiB message holds once base64 encoded): `Gmail: the file "b.pdf" would take the files attached to this message past the 100 bytes this module attaches to one message (the setting max_attached_bytes), 60 of them already taken. Nothing was sent.` Files given as text count too. A file whose size is known to be past the limit is refused before its bytes are read.
 - A message of more than 25 MiB, whatever `max_attached_bytes` says (Google's page on attachments gives 25 MB for a personal account): `Gmail users.messages.send: the message is N bytes and the module sends at most 26214400 bytes (25 MiB) in one message, so nothing was sent`.
+- A file whose name or content type holds a control character (anything below U+0020, DEL, a line break or a tab included): `Gmail: the name of file 2 ("a.pdf??Bcc: x", each control character shown as ?) holds a control character, so it was not attached. Nothing was sent.` or `Gmail: the content type of the file "a.pdf" holds a control character, so it was not attached. Nothing was sent.` It is refused before any file is read.
 - A file that is held only as a web address, or in another system: `Gmail: the file "l.pdf" is held as a web address, not in the file store, and this module reaches only Gmail, so it cannot read it. Nothing was sent.`
 - A file the file store cannot read: `Gmail: the file "x.pdf" could not be read (the file store failed: no stored document). Nothing was sent.`
+
+A file's name and content type go into the message's headers as follows:
+
+- A name that is a path (`../x`, `a/b.txt`) goes out as its last segment (`x`, `b.txt`); a name with nothing after the last `/` goes out as `attachment`.
+- A `"` or a `\` in a name is written with a `\` before it, so the name ends where the name ends.
+- A content type goes out as its `type/subtype` with any parameters left off. One that is not a `type/subtype` made of letters, digits and the symbols `!#$%&'*+.^_`{|}~-` goes out as `application/octet-stream`: the type is a label for the reader's mail program, the bytes are the file, and the message was wanted, so it is sent rather than refused.
 
 Nothing is cut short: a file or message past a limit fails, and a write that fails here was not applied.
 

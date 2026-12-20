@@ -35,4 +35,5 @@ The text of a message that has only an HTML body now comes from a converter in t
   - `max_attachment_bytes`: one attachment read out of a message, 1 to 104,857,600, default 26,214,400 (25 MiB, Gmail's limit for a message).
   - `max_attached_bytes`: the files attached to one message or draft together, 1 to 26,214,400, default 18,874,368 (18 MiB, about what a 25 MiB message holds once encoded).
   - A message of more than 25 MiB is refused whatever the settings say.
+  - A file whose name or content type holds a control character (a line break included) is refused by name before any file is read. A name that is a path goes out as its last segment, a `"` or `\` in a name is escaped, and a content type that is not a `type/subtype` goes out as `application/octet-stream`.
   - A file or message past a limit, an attachment Gmail no longer has (404), and a file held only as a web address fail by name, before anything is sent or stored. Nothing is cut short.
