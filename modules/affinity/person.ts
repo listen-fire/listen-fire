@@ -12,11 +12,11 @@ import type {
   UpdateWriteResult,
 } from 'movement-engine/public/adapter';
 
-import { AffinityMergedEntityError } from './api_client';
-import { writeParentLinks } from 'movement-engine/public/adapter';
+import { AffinityMergedEntityError, isAffinityNotFound } from './api_client';
+import { writeParentLinks } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE } from './types';
-import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';
+import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 import {
   applyCustomReferenceParentLinks,
   buildPersonData,
@@ -160,23 +160,22 @@ export async function updatePerson(input: {
   }
   // The engine already resolved identity to `externalId`; pin it so the write
   // targets THAT person rather than re-searching by name (which could match a
-  // different person or create a duplicate). NOT-FOUND contract (3b): when the
-  // pinned person no longer exists, `getPersonById` throws a 404 — map it to
-  // the typed signal so the engine's bind self-heal re-mints, instead of
-  // letting an opaque error escape (mirrors updateOrganization).
-  let result: UpdateWriteResult;
+  // different person or create a duplicate). NOT-FOUND contract (3b): only
+  // the read that first finds the pinned person says they are gone (mirrors
+  // updateOrganization); a 404 on a later request is an ordinary failure.
   try {
-    result = await createPerson({
-      operations: input.operations,
-      web: input.web,
-      write: input.update,
-      holderFor: input.holderFor,
-      affinityId,
-    });
+    await input.operations.getClient().getPersonById(affinityId);
   } catch (err) {
-    if (isHttp404(err)) return UPDATE_NOT_FOUND;
+    if (isAffinityNotFound(err)) return UPDATE_NOT_FOUND;
     throw err;
   }
+  const result: UpdateWriteResult = await createPerson({
+    operations: input.operations,
+    web: input.web,
+    write: input.update,
+    holderFor: input.holderFor,
+    affinityId,
+  });
   return { ...result, externalId: input.update.externalId };
 }
 
@@ -195,8 +194,7 @@ export async function readPerson(input: {
   try {
     person = await input.operations.getClient().getPersonById(id);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes('404')) return null;
+    if (isAffinityNotFound(err)) return null;
     throw err;
   }
   // Keyed by DISPLAY NAME — the engine's write-semantics gate looks current

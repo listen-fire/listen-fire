@@ -3,7 +3,9 @@
 // connections of this module reach two servers. Streamable HTTP only: a
 // connection never starts a local process.
 
-import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type CredentialFields, type RetryFetchOptions, type RetryNote, type StreamingRequestInit } from 'module-kit';
+import type { CredentialFields } from 'module-kit/define';
+import type { StreamingRequestInit } from 'module-kit/request_body';
+import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type RetryFetchOptions, type RetryNote } from 'module-kit/retry_fetch';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
 import { isReadOnly, type McpCallResult, type McpTool } from './tools';
@@ -99,9 +101,10 @@ export interface ConnectionOptions {
   retry?: Pick<RetryFetchOptions, 'attempts' | 'baseDelayMs' | 'maxDelayMs' | 'budgetMs' | 'sleep' | 'now' | 'random'>;
   /** Told before each retry's wait. */
   onRetry?: (note: RetryNote) => void;
-  /** The longest one request may take, and the most bytes it may be answered with; the defaults of `McpHttpClient`. */
+  /** The longest one request may take, the most bytes it may be answered with, and the most one event of an event stream may be; the defaults of `McpHttpClient`. */
   timeoutMs?: number;
   maxAnswerBytes?: number;
+  maxEventBytes?: number;
 }
 
 export class McpConnection {
@@ -124,6 +127,7 @@ export class McpConnection {
       }),
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
       ...(this.options.maxAnswerBytes === undefined ? {} : { maxAnswerBytes: this.options.maxAnswerBytes }),
+      ...(this.options.maxEventBytes === undefined ? {} : { maxEventBytes: this.options.maxEventBytes }),
     });
     try {
       await client.connect();

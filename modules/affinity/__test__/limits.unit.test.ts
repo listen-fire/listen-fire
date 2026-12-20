@@ -7,7 +7,7 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { adapterInProcess, refusingFiles, refusingKv, type ModuleCredential } from 'module-kit';
+import { lentContext, refusingKv, type ModuleCredential } from 'module-kit';
 
 import { affinityModule } from '../index';
 
@@ -30,11 +30,18 @@ describe("Affinity's limits", () => {
       throw new Error('the global fetch was used');
     };
     const sent: string[] = [];
-    const { adapter } = adapterInProcess(affinityModule, {
+    const adapter = affinityModule.create(lentContext({
       tenant: 'team-limits',
       credential,
       log: silent,
-      files: refusingFiles('no files'),
+      files: {
+        put: async () => {
+          throw new Error('no files');
+        },
+        read: () => {
+          throw new Error('no files');
+        },
+      },
       kv: refusingKv('no kv'),
       validateResults: false,
       fetch: async (input) => {
@@ -43,7 +50,7 @@ describe("Affinity's limits", () => {
         const answer = path === '/organizations/3' ? { id: 3, name: 'Acme', domain: 'acme.test', person_ids: [] } : [];
         return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } });
       },
-    });
+    }));
     await adapter.readRecord?.({ recordType: 'Organization', externalId: '3', fieldIds: ['Name'] });
     expect(sent.length).toBeGreaterThan(0);
     expect(sent.every((url) => url.startsWith('https://affinity.test/'))).toBe(true);

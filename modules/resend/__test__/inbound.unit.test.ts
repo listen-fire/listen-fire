@@ -3,10 +3,11 @@
 // Resend's API with the credential's key.
 
 import type { CredentialFields, ModuleCredential } from 'module-kit';
-import type { InboundCheckInput } from 'movement-engine/public/adapter';
+import type { FileRef, InboundCheckInput } from 'movement-engine/public/adapter';
 import { arrivalTriggerOf } from 'movement-engine/public/inbound';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { resendModule } from '../index';
 import { svixSignature } from '../svix';
@@ -15,24 +16,24 @@ const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {
 
 const MESSAGE = { id: 'em_1', from: 'Ada <ada@example.com>', to: ['in+k@lf.test'], subject: 'Hello', text: 'Hi', message_id: '<m-1@example.com>' };
 
-function load(fields: CredentialFields = {}, message: Record<string, unknown> = MESSAGE) {
+function load(fields: CredentialFields = {}, message: Record<string, unknown> = MESSAGE, listing: unknown[] = []) {
   const calls: string[] = [];
   const fetch: typeof globalThis.fetch = async (url) => {
     calls.push(String(url));
-    if (String(url).includes('/attachments')) return new Response(JSON.stringify({ data: [], has_more: false }));
+    if (String(url).includes('/attachments')) return new Response(JSON.stringify({ data: listing, has_more: false }));
     return new Response(JSON.stringify(message));
   };
   const credential: ModuleCredential = { name: 'resend', fields: async () => fields, update: async () => {} };
-  const loaded = adapterInProcess(resendModule, {
+  const adapter = resendModule.create(lentContext({
     tenant: 'team-1',
     credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} },
     kv: refusingKv('no kv'),
     validateResults: true,
-  });
-  return { adapter: loaded.adapter, calls };
+  }));
+  return { adapter, calls };
 }
 
 function request(input: { body: string; headers?: Record<string, string>; secret?: string; method?: string }): InboundCheckInput {
@@ -66,7 +67,7 @@ describe('@lf/resend checks its own inbound', () => {
     if (answer.outcome !== 'accepted') return;
     expect(answer.events).toEqual([]);
     expect(answer.arrivals).toHaveLength(1);
-    expect(answer.arrivals?.[0]).toMatchObject({ edge: 'Emails', identity: '<m-1@example.com>', landing: { recordType: 'Email', fields: { subject: 'Hello', bodyText: 'Hi', content: 'Hi', Key: 'k' } } });
+    expect(answer.arrivals?.[0]).toMatchObject({ edge: 'Emails', identity: 'em_1', landing: { recordType: 'Email', fields: { subject: 'Hello', bodyText: 'Hi', content: 'Hi', Key: 'k' } } });
     expect(answer.arrivals?.[0]).not.toHaveProperty('key');
     expect(calls[0]).toBe('https://api.resend.com/emails/receiving/em_1');
   });
@@ -126,7 +127,7 @@ describe('@lf/resend checks its own inbound', () => {
     const { adapter, calls } = load({ apiKey: 're_1' });
     const stale = { 'svix-id': 'msg_1', 'svix-timestamp': String(Math.floor(Date.now() / 1000) - 86_400), 'svix-signature': 'v1,not-the-signature' };
     const replayed = await adapter.checkInbound!({ ...request({ body: RECEIVED, headers: stale }), replayed: true });
-    expect(replayed).toMatchObject({ outcome: 'accepted', arrivals: [{ edge: 'Emails', identity: '<m-1@example.com>' }] });
+    expect(replayed).toMatchObject({ outcome: 'accepted', arrivals: [{ edge: 'Emails', identity: 'em_1' }] });
     // The message is still fetched afresh: replay skips the check, not the lookup.
     expect(calls[0]).toBe('https://api.resend.com/emails/receiving/em_1');
     expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: stale, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
@@ -140,9 +141,9 @@ describe('@lf/resend checks its own inbound', () => {
     expect(calls).toEqual([]);
   });
 
-  it('refuses mail arriving with no email id (406)', async () => {
+  it.each([['no email id', {}], ['an empty email id', { email_id: '' }]])('refuses mail arriving with %s (406)', async (_name, data) => {
     const { adapter, calls } = load({ apiKey: 're_1' });
-    const body = JSON.stringify({ type: 'email.received', data: {} });
+    const body = JSON.stringify({ type: 'email.received', data });
     expect(await adapter.checkInbound!(request({ body, headers: delivery(body), secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
     expect(calls).toEqual([]);
   });
@@ -156,5 +157,68 @@ describe('@lf/resend checks its own inbound', () => {
   it('takes no GET', async () => {
     const { adapter } = load();
     expect(await adapter.checkInbound!(request({ body: '', method: 'GET', secret: SECRET }))).toEqual({ outcome: 'refused', status: 405 });
+  });
+});
+
+describe('@lf/resend names an email by Resend\'s id of it, not by the header its sender writes', () => {
+  const received = (emailId: string) => JSON.stringify({ type: 'email.received', data: { email_id: emailId, from: 'Ada <ada@example.com>', to: ['in+k@lf.test'] } });
+  const arrived = async (emailId: string) => {
+    const { adapter } = load({ apiKey: 're_1' });
+    const body = received(emailId);
+    const answer = await adapter.checkInbound!(request({ body, headers: delivery(body), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    expect(arrival.landing.recordId).toBe(arrival.identity);
+    return arrival.identity;
+  };
+
+  it('two different emails whose Message-ID is the same are two arrivals', async () => {
+    expect(await arrived('em_1')).not.toBe(await arrived('em_2'));
+  });
+
+  it('one email delivered twice is one arrival', async () => {
+    expect(await arrived('em_1')).toBe(await arrived('em_1'));
+  });
+});
+
+describe('@lf/resend keeps an attachment that has no file name', () => {
+  it('names it attachment-<n>, n from 1 in the email\'s order, and keeps the named ones as they are', async () => {
+    const listing = [
+      { id: 'a1', content_type: 'image/png', size: 5 },
+      { id: 'a2', filename: 'deck.pdf', content_type: 'application/pdf', size: 7 },
+      { id: 'a3', filename: '', content_type: 'image/gif' },
+    ];
+    const { adapter } = load({ apiKey: 're_1' }, MESSAGE, listing);
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    expect(arrival.landing.fields['attachments']).toEqual([
+      { key: 'resend:em_1/a1', filename: 'attachment-1', contentType: 'image/png', size: 5 },
+      { key: 'resend:em_1/a2', filename: 'deck.pdf', contentType: 'application/pdf', size: 7 },
+      { key: 'resend:em_1/a3', filename: 'attachment-3', contentType: 'image/gif' },
+    ]);
+  });
+});
+
+describe('@lf/resend keeps an attachment entry it cannot read, in its place', () => {
+  it('keeps one with no id, and one that is not an object, numbered by place, and a read of either fails by name with no request', async () => {
+    const listing = [{ id: 'a1', filename: 'one.txt', content_type: 'text/plain', size: 3 }, { filename: 'noid.txt', size: 4 }, 'oops', { id: 'a4', content_type: 'image/gif' }];
+    const { adapter, calls } = load({ apiKey: 're_1' }, MESSAGE, listing);
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    const list = arrival.landing.fields['attachments'];
+    if (!Array.isArray(list)) throw new Error('no attachments list');
+    expect(list).toEqual([
+      { key: 'resend:em_1/a1', filename: 'one.txt', contentType: 'text/plain', size: 3 },
+      { key: 'resend-unreadable:email=em_1&place=2&kind=no-id', filename: 'noid.txt', contentType: 'application/octet-stream', size: 4 },
+      { key: 'resend-unreadable:email=em_1&place=3&kind=not-an-object', filename: 'attachment-3', contentType: 'application/octet-stream' },
+      { key: 'resend:em_1/a4', filename: 'attachment-4', contentType: 'image/gif' },
+    ]);
+    const before = calls.length;
+    const read = (at: number) => adapter.resolveFileRef?.({ ref: { __brand: 'FileRef', name: 'f', source: { kind: 'owned', adapterType: 'resend', handle: list[at].key } } as FileRef });
+    await expect(read(1)).rejects.toThrow('resend: attachment 2 of email em_1 was listed by Resend with no id, so there is no file to fetch and nothing was requested.');
+    await expect(read(2)).rejects.toThrow('resend: attachment 3 of email em_1 was listed by Resend as something that is not an attachment entry, so there is no file to fetch and nothing was requested.');
+    expect(calls).toHaveLength(before);
   });
 });

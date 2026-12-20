@@ -5,6 +5,7 @@ import type { RequestBodySource, StreamingFetch, StreamingRequestInit } from 'mo
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import packageJson from './package.json';
+import { DEFAULT_DROPBOX_SETTINGS } from './settings';
 
 /** An error's message with its `cause` chain unwound: undici throws
  *  `TypeError: fetch failed` and puts the reason (DNS, reset, TLS) on `cause`. */
@@ -30,7 +31,12 @@ export interface DropboxClientOptions {
   fetch?: StreamingFetch;
   /** Told of each retry. */
   log?: ModuleLog;
+  /** The most pages of one folder's entries one read takes (`folder_pages`). */
+  folderPages?: number;
 }
+
+/** Dropbox's most entries in one page of a folder. */
+const FOLDER_PAGE_SIZE = 2000;
 
 /** Dropbox answered a read with a status that is not a success. */
 export class DropboxApiError extends Error {
@@ -74,6 +80,7 @@ export class DropboxClient {
   /** Content host (upload/download). The real API splits hosts; the fake
    *  serves both from one, so a baseUrl override applies to both. */
   private contentBase: string;
+  private readonly folderPages: number;
 
   constructor(accessToken: string, options?: DropboxClientOptions) {
     // A read (a listing, a download) is sent again after a 429, a 5xx or a lost
@@ -86,6 +93,7 @@ export class DropboxClient {
     this.accessToken = accessToken;
     this.apiBase = options?.baseUrl ?? 'https://api.dropboxapi.com';
     this.contentBase = options?.baseUrl ?? 'https://content.dropboxapi.com';
+    this.folderPages = options?.folderPages ?? DEFAULT_DROPBOX_SETTINGS.folderPages;
   }
 
   /**
@@ -135,21 +143,45 @@ export class DropboxClient {
     }
   }
 
+  /** Every entry of a folder: `list_folder`, then `list_folder/continue` with the cursor while Dropbox says there is more. A folder longer than `folder_pages` fails by name; it never returns the pages it had. */
   async listFolder(
     path: string,
   ): Promise<{ name: string; path: string; isFolder: boolean; size: number | null }[]> {
-    const data = await this.rpc('files/list_folder', {
-      path: path || '',
-      recursive: false,
-      include_deleted: false,
-    }, { write: false }) as { entries: { name: string; path_display: string; '.tag': string; size?: number }[] };
+    const what = path === '' ? "the account's root folder" : `the folder "${path}"`;
+    const entries: unknown[] = [];
+    const cursors = new Set<string>();
+    let page = await this.folderPage('files/list_folder', { path: path || '', recursive: false, include_deleted: false, limit: FOLDER_PAGE_SIZE });
+    for (let pages = 1; ; pages++) {
+      entries.push(...page.entries);
+      if (!page.hasMore) break;
+      if (cursors.has(page.cursor)) {
+        throw new Error(`@lf/dropbox: reading ${what} was given the same cursor twice, after ${pages} pages and ${entries.length} entries, so it cannot tell where the rest is.`);
+      }
+      if (pages >= this.folderPages) {
+        throw new Error(`@lf/dropbox: reading ${what} stopped after ${pages} pages (${entries.length} entries) with more still to read. Raise the setting folder_pages (now ${this.folderPages}) to read more.`);
+      }
+      cursors.add(page.cursor);
+      page = await this.folderPage('files/list_folder/continue', { cursor: page.cursor });
+    }
+    return entries.map((entry) => {
+      if (!isRecord(entry)) throw new Error(`Dropbox listed ${what} with an entry that is not a record`);
+      return {
+        name: String(entry.name),
+        path: String(entry.path_display),
+        isFolder: entry['.tag'] === 'folder',
+        size: typeof entry.size === 'number' ? entry.size : null,
+      };
+    });
+  }
 
-    return data.entries.map((entry) => ({
-      name: entry.name,
-      path: entry.path_display,
-      isFolder: entry['.tag'] === 'folder',
-      size: typeof entry.size === 'number' ? entry.size : null,
-    }));
+  private async folderPage(endpoint: string, body: Record<string, unknown>): Promise<{ entries: unknown[]; hasMore: boolean; cursor: string }> {
+    const data = await this.rpc(endpoint, body, { write: false });
+    const entries = isRecord(data) ? data.entries : undefined;
+    if (!Array.isArray(entries)) throw new Error(`Dropbox ${endpoint} answered with no entries`);
+    const hasMore = isRecord(data) && data.has_more === true;
+    const cursor = isRecord(data) ? stringOrUndefined(data.cursor) : undefined;
+    if (hasMore && cursor === undefined) throw new Error(`Dropbox ${endpoint} said there is more and gave no cursor`);
+    return { entries, hasMore, cursor: cursor ?? '' };
   }
 
   /** A file's bytes, as the stream Dropbox answered with and the length it stated. Dropbox addresses by path; the path IS the handle. */

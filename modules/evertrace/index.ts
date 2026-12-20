@@ -10,6 +10,7 @@ import { EvertraceApiClient, evertraceCredsParser } from './api_client';
 import { EvertraceAdapter, type EvertraceClientSource } from './adapter';
 import { EVERTRACE_MANIFEST } from './manifest';
 import { pollEvertrace } from './poll';
+import { EVERTRACE_SETTING_DECLARATIONS, evertraceSettingsFrom } from './settings';
 import { EVERTRACE_POLL_EVERY_SECONDS } from './types';
 
 /** The client the context's credential reaches Evertrace with. */
@@ -40,6 +41,8 @@ export const evertraceModule = defineModule({
   kind: 'adapter',
   name: '@lf/evertrace',
   manifest: EVERTRACE_MANIFEST,
+  // How many pages of a list one poll reads; a value that cannot be read fails the call (`settings.ts`).
+  settings: EVERTRACE_SETTING_DECLARATIONS,
   // The stored payload the connect form writes: `{ apiKey, baseUrl? }`.
   credentials: [
     {
@@ -56,9 +59,10 @@ export const evertraceModule = defineModule({
   poll: { intervalSeconds: EVERTRACE_POLL_EVERY_SECONDS },
   create: (ctx) => {
     const client = evertraceClientFrom(ctx);
+    const settings = evertraceSettingsFrom(ctx.config.constructionArgs);
     return Object.assign(new EvertraceAdapter(client), {
       poll: async (input: PollEdgeInput) => {
-        return pollEvertrace(await client(), input, { log: ctx.log });
+        return pollEvertrace(await client(), input, { log: ctx.log, settings });
       },
     });
   },
@@ -72,6 +76,7 @@ export * from './filter';
 export * from './manifest';
 export * from './poll';
 export * from './saved_search';
+export * from './settings';
 export * from './schema';
 export * from './types';
 export * from './write';

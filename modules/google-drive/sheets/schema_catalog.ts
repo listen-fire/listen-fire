@@ -23,6 +23,7 @@ import type {
   SchemaTypeDescriptor,
 } from 'movement-engine/public/catalog';
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { writableColumnNames } from './columns';
 import {
   GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -191,6 +192,16 @@ export function resolveRange(
   return hit
     ? { spreadsheetId: hit.spreadsheetId, namedRangeId: hit.namedRangeId, rangeName: hit.rangeName }
     : undefined;
+}
+
+/** The ids of the spreadsheets that hold a table, tab or named cell of this
+ *  name, each once. */
+export function spreadsheetsHolding(c: SheetsTableCatalog, name: string): string[] {
+  const ids = new Set<string>();
+  for (const t of c.tables) if (t.name === name) ids.add(t.spreadsheetId);
+  for (const t of c.tabs) if (t.name === name) ids.add(t.spreadsheetId);
+  for (const r of c.ranges) if (r.name === name) ids.add(r.spreadsheetId);
+  return [...ids];
 }
 
 /** The writable "create a new spreadsheet" meta type. Under drive.file the
@@ -488,27 +499,33 @@ export async function loadSpreadsheetSurface(input: {
         })),
     };
   } catch (err) {
+    // A refused token is not a stale grant: the host must see it as the credential refused.
+    if (err instanceof CredentialRefusedError) throw err;
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Google Sheets: spreadsheet ${spreadsheetId} could not be introspected — ${reason}. ` +
-        'If it was deleted or access was revoked, the grant is stale: re-pick the spreadsheet or revoke it.',
+      `Google Sheets: spreadsheet ${spreadsheetId} is granted here, but could not be read — ${reason}. ` +
+        'If Google no longer shows it (deleted, trashed, or access revoked), restore it and grant it again in a run ' +
+        '(write drive-[:Grants]-> { Id }), or stop reading it by deleting its Grant.',
     );
   }
 }
 
 /**
- * The cross-grant catalog: every grant's surface, merged. TOLERANT per grant —
- * this feeds the name→id cache the WRITE path resolves through, and one stale
- * grant must not take down writes to every healthy spreadsheet; the failure is
- * logged, and the honest per-spreadsheet error lives on the grant hop
- * (`loadSpreadsheetSurface`), which is where a single sheet is actually asked
- * about.
+ * The cross-grant catalog: every grant's surface, merged. LENIENT per grant by
+ * default — this feeds describing (the catalog, a type's shape), where one
+ * stale grant must not hide every healthy spreadsheet; the failure is logged,
+ * and the honest per-spreadsheet error lives on the grant hop
+ * (`loadSpreadsheetSurface`). With `strict`, a grant that cannot be read throws
+ * by name instead: a write that names no spreadsheet picks its target by
+ * "the one spreadsheet holding the table", and a skipped grant would let it
+ * pick a spreadsheet it could not have picked had that grant been readable.
  */
 export async function loadTableCatalog(input: {
   client: GoogleSheetsApiClient;
   /** The credential's granted spreadsheets (ids + remembered names). */
   grants: readonly { spreadsheetId: string; name: string | null }[];
   log: ModuleLog;
+  strict?: boolean;
 }): Promise<SheetsTableCatalog> {
   const merged: SheetsTableCatalog = { tables: [], tabs: [], ranges: [] };
   for (const grant of input.grants) {
@@ -521,6 +538,7 @@ export async function loadTableCatalog(input: {
       merged.tabs.push(...surface.tabs);
       merged.ranges.push(...surface.ranges);
     } catch (err) {
+      if (err instanceof CredentialRefusedError || input.strict) throw err;
       input.log.warn('[GoogleSheetsAdapter.loadTableCatalog] failed to enumerate spreadsheet', {
         spreadsheetId: grant.spreadsheetId,
         error: err instanceof Error ? err.message : String(err),
@@ -531,8 +549,8 @@ export async function loadTableCatalog(input: {
 }
 
 /** A plain tab's writable fields — its header row (row 1) as string columns.
- *  Appended values are text/USER_ENTERED (a bare sheet declares no column
- *  types), so every field is a string; the header IS the schema. An empty
+ *  Appended values are stored RAW, as the text they are (a bare sheet declares
+ *  no column types), so every field is a string; the header IS the schema. An empty
  *  header yields a field-less descriptor — the editor still renders the append,
  *  it just has nothing to map. */
 export async function describeSheetTab(input: {
@@ -549,7 +567,9 @@ export async function describeSheetTab(input: {
     description:
       'A bare sheet tab. Write to a column by its LETTER (`A`, `B`, `C`…) or, ' +
       'where row 1 names one, by that header. Rows append only — no ' +
-      'addressable row to overwrite, so no `unique by`.' +
+      'addressable row to overwrite, so no `unique by`. A text is stored as the ' +
+      'text it is: a value starting with `=` is not a formula, and a date written ' +
+      'as text stays text.' +
       (hasHeaders ? '' : ' Row 1 is blank here, so the columns are letters only.'),
     fields: columns.map((name) => ({
       fieldId: name,

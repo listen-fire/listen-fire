@@ -4,13 +4,15 @@
 import { createHmac } from 'node:crypto';
 
 import type { ModuleCredential } from 'module-kit';
-import type { InboundCheckInput } from 'movement-engine/public/adapter';
+import type { FileRef, InboundCheckInput } from 'movement-engine/public/adapter';
 import { arrivalTriggerOf } from 'movement-engine/public/inbound';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { mailgunModule } from '../index';
 
+const lentNothing = { put: async (): Promise<FileRef> => ({ __brand: 'FileRef' }), read: async function* () {} };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 const NOW_SECONDS = 1760000000;
@@ -22,17 +24,17 @@ function load(settings: Record<string, string> = {}) {
     return new Response('{}');
   };
   const credential: ModuleCredential = { name: 'mailgun', fields: async () => ({}), update: async () => {} };
-  const loaded = adapterInProcess(mailgunModule, {
+  const context = lentContext({
     tenant: 'team-1',
     credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: lentNothing,
     kv: refusingKv('no kv'),
     validateResults: true,
     constructionArgs: settings,
   });
-  return { adapter: loaded.adapter, calls };
+  return { adapter: mailgunModule.create(context), calls };
 }
 
 function request(input: { body: string; headers?: Record<string, string>; secret?: string; method?: string }): InboundCheckInput {
@@ -49,6 +51,15 @@ function request(input: { body: string; headers?: Record<string, string>; secret
 }
 
 const KEY = 'mailgun-signing-key';
+
+/** A post of `own` fields, signed fresh: another token and timestamp is another delivery of the same email. */
+function delivery(own: Record<string, string>, signing: { token: string; timestamp?: string }): string {
+  const timestamp = signing.timestamp ?? String(NOW_SECONDS);
+  const signature = createHmac('sha256', KEY).update(timestamp + signing.token).digest('hex');
+  return new URLSearchParams({ ...own, timestamp, token: signing.token, signature }).toString();
+}
+
+const EMAIL = { sender: 'ada@example.com', recipient: 'in+k@lf.test', subject: 'Hello', 'body-plain': 'Hi there', 'Message-Id': '<m-1@example.com>' };
 
 function form(key = KEY, headers: Record<string, string> = {}, timestamp = String(NOW_SECONDS)): string {
   const token = 'tok-1';
@@ -93,7 +104,7 @@ describe('@lf/mailgun checks its own inbound', () => {
     expect(answer.arrivals).toHaveLength(1);
     expect(answer.arrivals?.[0]).toMatchObject({
       edge: 'Emails',
-      identity: '<m-1@example.com>',
+      identity: expect.stringMatching(/^mailgun-[0-9a-f]{64}$/),
       landing: { recordType: 'Email', fields: { bodyText: 'Hi there', content: 'Hi there', subject: 'Hello', sender: 'ada@example.com', Key: 'k' } },
     });
     expect(answer.arrivals?.[0]).not.toHaveProperty('key');
@@ -236,6 +247,14 @@ describe('@lf/mailgun refuses a post whose signed timestamp is far from its cloc
     await expect(adapter.checkInbound!(request({ body: form(), secret: KEY }))).rejects.toThrow(/signature_max_age_seconds/);
   });
 
+  it('refuses a post signed 16 minutes ago, naming the age and the limit; one 2 minutes ahead is within the default limit and past a setting of 60', async () => {
+    const { adapter } = load();
+    const old = await adapter.checkInbound!(request({ body: form(KEY, {}, at(16 * 60)), secret: KEY }));
+    expect(old.outcome === 'reply' && 'text' in old ? old.text : '').toContain('960 seconds ago, and the limit is 300 seconds');
+    expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(-120)), secret: KEY }))).outcome).toBe('accepted');
+    expect((await load({ signature_max_age_seconds: '60' }).adapter.checkInbound!(request({ body: form(KEY, {}, at(-120)), secret: KEY }))).outcome).toBe('reply');
+  });
+
   it('keeps the host\'s own replayed request of any age', async () => {
     const { adapter } = load();
     const old = await adapter.checkInbound!({ ...request({ body: form(KEY, {}, at(86400 * 7)) }), replayed: true });
@@ -257,5 +276,117 @@ describe('@lf/mailgun refuses a post whose signed timestamp is far from its cloc
     const signature = new URLSearchParams(body).get('signature') ?? '';
     expect(signature).not.toBe('');
     for (const secret of ['tok-1', signature, KEY]) expect(shown).not.toContain(secret);
+  });
+});
+
+describe('@lf/mailgun names an email by what it says, not by the header its sender writes', () => {
+  const identityOf = async (body: string) => {
+    const answer = await load().adapter.checkInbound!(request({ body, secret: KEY }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    expect(arrival.landing.recordId).toBe(arrival.identity);
+    return arrival.identity;
+  };
+
+  it('two different emails with one Message-Id are two arrivals', async () => {
+    const first = await identityOf(delivery(EMAIL, { token: 'tok-a' }));
+    const second = await identityOf(delivery({ ...EMAIL, subject: 'Another', 'body-plain': 'Different' }, { token: 'tok-b' }));
+    expect(second).not.toBe(first);
+  });
+
+  it('one email delivered again with a new timestamp, token and signature is one arrival', async () => {
+    const first = await identityOf(delivery(EMAIL, { token: 'tok-a', timestamp: String(NOW_SECONDS - 20) }));
+    const again = await identityOf(delivery(EMAIL, { token: 'tok-b', timestamp: String(NOW_SECONDS) }));
+    expect(again).toBe(first);
+  });
+
+  it('one signed delivery replayed with another body is another email, as the README says', async () => {
+    const signed = new URLSearchParams(delivery(EMAIL, { token: 'tok-a' }));
+    const replayed = new URLSearchParams(signed);
+    replayed.set('subject', 'Something the replayer wrote');
+    expect(replayed.get('signature')).toBe(signed.get('signature'));
+    expect(await identityOf(replayed.toString())).not.toBe(await identityOf(signed.toString()));
+  });
+
+  it('text moved between neighbouring fields is another email', async () => {
+    const first = await identityOf(delivery({ ...EMAIL, subject: 'ab', 'body-plain': 'c' }, { token: 'tok-a' }));
+    expect(await identityOf(delivery({ ...EMAIL, subject: 'a', 'body-plain': 'bc' }, { token: 'tok-a' }))).not.toBe(first);
+  });
+
+  it('a different attachment name or size, or an attachment link that changed, is told apart as the email says', async () => {
+    const withFiles = (attachments: unknown) => delivery({ ...EMAIL, attachments: JSON.stringify(attachments) }, { token: 'tok-a' });
+    const link = (host: string, size: number, name = 'a.pdf') => [{ url: `https://${host}/v3/domains/lf.test/messages/m/attachments/0`, name, size }];
+    const base = await identityOf(withFiles(link('storage.mailgun.net', 3)));
+    expect(await identityOf(withFiles(link('storage-eu.api.mailgun.net', 3)))).toBe(base);
+    expect(await identityOf(withFiles(link('storage.mailgun.net', 4)))).not.toBe(base);
+    expect(await identityOf(withFiles(link('storage.mailgun.net', 3, 'b.pdf')))).not.toBe(base);
+  });
+});
+
+describe('@lf/mailgun refuses a post whose files come inline, by name, and starts no run', () => {
+  const refusal = (answer: Awaited<ReturnType<ReturnType<typeof load>['adapter']['checkInbound']>>) => {
+    expect(answer).toMatchObject({ outcome: 'reply', status: 406 });
+    return answer.outcome === 'reply' && 'text' in answer ? answer.text : '';
+  };
+
+  it('a urlencoded post with a field named attachment-count is an email, with or without links: no such field of Mailgun\'s is known', async () => {
+    const { adapter } = load();
+    const link = JSON.stringify([{ url: 'https://storage.mailgun.net/v3/domains/lf.test/messages/m/attachments/0', name: 'a.pdf', size: 1 }]);
+    for (const own of [{ ...EMAIL, 'attachment-count': '1' }, { ...EMAIL, 'attachment-count': '2', attachments: link }]) {
+      expect((await adapter.checkInbound!(request({ body: delivery(own, { token: 'tok-a' }), secret: KEY }))).outcome).toBe('accepted');
+    }
+  });
+
+  it('a post that is multipart, as a forward route sends it, is refused with the same words, whatever it holds', async () => {
+    const { adapter } = load();
+    const answer = await adapter.checkInbound!(request({ body: '--b\r\nContent-Disposition: form-data; name="sender"\r\n\r\nx\r\n--b--', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, secret: KEY }));
+    expect(refusal(answer)).toContain('posts the email\'s files inline');
+  });
+
+  it('an attachments list that is not JSON, or not a list, is refused by name', async () => {
+    const { adapter } = load();
+    expect(refusal(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, attachments: '[{oops' }, { token: 'tok-a' }), secret: KEY })))).toContain('not JSON this module can read');
+    expect(refusal(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, attachments: '{"a":1}' }, { token: 'tok-a' }), secret: KEY })))).toContain('is not a list');
+  });
+
+  it('a post with no files, a zero count, or a list of links is an email', async () => {
+    const { adapter } = load();
+    for (const own of [EMAIL, { ...EMAIL, 'attachment-count': '0' }, { ...EMAIL, 'attachment-count': '1', attachments: JSON.stringify([{ url: 'https://storage.mailgun.net/v3/domains/lf.test/messages/m/attachments/0', name: 'a.pdf', size: 1 }]) }]) {
+      expect((await adapter.checkInbound!(request({ body: delivery(own, { token: 'tok-a' }), secret: KEY }))).outcome).toBe('accepted');
+    }
+  });
+
+  it('a bad signature is still a bad signature, not a word about files', async () => {
+    const { adapter } = load();
+    expect(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, 'attachment-count': '1' }, { token: 'tok-a' }), secret: 'wrong' }))).toEqual({ outcome: 'refused', status: 406 });
+  });
+});
+
+describe('@lf/mailgun keeps an attachment that has no file name or no link', () => {
+  const STORED = (n: number) => `https://storage.mailgun.net/v3/domains/lf.test/messages/m/attachments/${n}`;
+  const attachmentsOf = async (listed: unknown[]) => (await landed(request({ body: delivery({ ...EMAIL, attachments: JSON.stringify(listed) }, { token: 'tok-a' }), secret: KEY })))['attachments'];
+
+  it('names an unnamed one attachment-<n>, n from 1 in the email\'s order', async () => {
+    expect(await attachmentsOf([{ url: STORED(0), 'content-type': 'image/png', size: 5 }, { url: STORED(1), name: 'deck.pdf', size: 7 }, { url: STORED(2) }])).toEqual([
+      { key: STORED(0), url: STORED(0), filename: 'attachment-1', contentType: 'image/png', size: 5 },
+      { key: STORED(1), url: STORED(1), filename: 'deck.pdf', contentType: 'application/octet-stream', size: 7 },
+      { key: STORED(2), url: STORED(2), filename: 'attachment-3', contentType: 'application/octet-stream' },
+    ]);
+  });
+
+  it('never uses the sender\'s file name as the handle of an entry with no link', async () => {
+    const hostile = STORED(0);
+    expect(await attachmentsOf([{ name: hostile }])).toEqual([{ key: 'mailgun:no-link', filename: hostile, contentType: 'application/octet-stream' }]);
+  });
+
+  it('keeps an entry that is not an object, in its place, under a handle that says so', async () => {
+    expect(await attachmentsOf([{ url: STORED(0), name: 'a.pdf' }, 'oops', null, 7, [1], { url: STORED(5), name: 'b.pdf' }])).toEqual([
+      { key: STORED(0), url: STORED(0), filename: 'a.pdf', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-2', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-3', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-4', contentType: 'application/octet-stream' },
+      { key: 'mailgun:not-an-object', filename: 'attachment-5', contentType: 'application/octet-stream' },
+      { key: STORED(5), url: STORED(5), filename: 'b.pdf', contentType: 'application/octet-stream' },
+    ]);
   });
 });

@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Proves the modules here against an engine checkout on this machine, with no
+# network: the engine's packages as npm would receive them (packed from the
+# checkout), every module's checks (scripts/check-module.sh), its tested npm
+# tarball loaded in Node, its publish from a version tag
+# (scripts/publish-module.sh --checked, npm left out) to the engine's fake
+# registry from a copy that holds only the files the check tested, as
+# publish.yml's publish job does, the same tag again, and `listen-fire add` of
+# the published address and `check` in a new project. The publish goes to the
+# fake registry because the script sets LF_PUBLISH_TO, which
+# scripts/publish-module.sh uses in place of the module's publishTo.
+#
+#   LF_PROGRAMS=<listen-fire built from the engine checkout> scripts/against-local-engine.sh <engine checkout> <tarball folder>
+#
+# The tarball folder must be empty or missing. LF_PROGRAMS is required: the
+# listen-fire to run, built from the same checkout. Nothing is fetched, so this
+# machine must already hold every package that is not the engine's own: pnpm's
+# store holds the packages, and pnpm's cache holds each one's list of
+# versions. A package missing from either stops the install, named.
+# The work happens in a new folder under $TMPDIR, removed when every step
+# passes and kept, named, when one fails.
+set -euo pipefail
+
+[ $# -eq 2 ] || { echo "usage: scripts/against-local-engine.sh <engine checkout> <tarball folder>" >&2; exit 2; }
+engine="$(cd "$1" && pwd)"
+mkdir -p "$2"
+tarballs="$(cd "$2" && pwd)"
+[ -z "$(ls -A "$tarballs")" ] || { echo "$tarballs is not empty. Give an empty folder for the tarballs." >&2; exit 2; }
+here="$(cd "$(dirname "$0")/.." && pwd)"
+lf="${LF_PROGRAMS:-}"
+[ -n "$lf" ] || { echo "Expected LF_PROGRAMS to name the listen-fire built from $engine (cargo build there writes target/debug/listen-fire); found it unset." >&2; exit 2; }
+[ -x "$lf" ] || { echo "Expected LF_PROGRAMS to name a listen-fire program; found $lf, which is not a program." >&2; exit 2; }
+
+# The engine's packages a module installs, packed in dependency order.
+PACKAGES=(handbook movement-lang engine-contracts module-runtime movement-engine module-kit fake-channels)
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-proof-XXXXXX")"
+registry_pid=""
+finish() {
+  status=$?
+  [ -n "$registry_pid" ] && kill "$registry_pid" 2>/dev/null || true
+  if [ "$status" -eq 0 ]; then
+    rm -rf "$scratch"
+  else
+    echo "" >&2
+    echo "FAILED. The work is kept in $scratch" >&2
+  fi
+}
+trap finish EXIT
+
+step() { printf '\n== %s\n' "$*"; }
+# What the packing left in the engine checkout: nothing, or each path changed.
+engine_changes() { git -C "$engine" status --short; }
+# A field of a module's package.json in the copy, the folder given as an argument.
+read_module() { node "$scratch/repo/scripts/read-module.mjs" "$scratch/repo/modules/$1" "$2"; }
+
+step "1. pack the engine's packages from $engine"
+overrides="{}"
+for dir in "${PACKAGES[@]}"; do
+  (cd "$engine/packages/$dir" && corepack pnpm pack --pack-destination "$tarballs" >"$scratch/pack-$dir.log" 2>&1) || {
+    tail -20 "$scratch/pack-$dir.log" >&2
+    echo "Packing packages/$dir failed. Its output is in $scratch/pack-$dir.log" >&2
+    changed="$(engine_changes)"
+    if [ -z "$changed" ]; then
+      echo "The engine checkout is unchanged." >&2
+    else
+      echo "The failed pack left the engine checkout changed; restore these paths there (git checkout, and delete what is new):" >&2
+      echo "$changed" >&2
+    fi
+    exit 1
+  }
+  changed="$(engine_changes)"
+  [ -z "$changed" ] || { echo "Expected packing packages/$dir to leave the engine checkout unchanged; found these paths changed:" >&2; echo "$changed" >&2; exit 1; }
+  name="$(node -p 'require(process.argv[1]).name' "$engine/packages/$dir/package.json")"
+  version="$(node -p 'require(process.argv[1]).version' "$engine/packages/$dir/package.json")"
+  tarball="$tarballs/$(echo "${name#@}" | tr / -)-$version.tgz"
+  [ -f "$tarball" ] || { echo "Expected packing packages/$dir to make $tarball; found no such file." >&2; exit 1; }
+  echo "$name $version  $tarball"
+  overrides="$(node -e 'const o = JSON.parse(process.argv[1]); o[process.argv[2]] = `file:${process.argv[3]}`; console.log(JSON.stringify(o))' "$overrides" "$name" "$tarball")"
+done
+
+step "2. copy the modules to $scratch/repo, each @listen-fire package pointed at its tarball"
+mkdir "$scratch/repo"
+(cd "$here" && tar -c --exclude node_modules --exclude dist --exclude kit-report.json --exclude .programs --exclude .checked .) | tar -x -C "$scratch/repo"
+node -e '
+  const fs = require("node:fs");
+  const [file, given] = process.argv.slice(1);
+  const root = JSON.parse(fs.readFileSync(file, "utf8"));
+  root.pnpm = { ...root.pnpm, overrides: { ...root.pnpm?.overrides, ...JSON.parse(given) } };
+  fs.writeFileSync(file, `${JSON.stringify(root, null, 2)}\n`);
+' "$scratch/repo/package.json" "$overrides"
+node -p 'JSON.stringify(require(process.argv[1]).pnpm.overrides, null, 2)' "$scratch/repo/package.json"
+
+step "3. install, offline"
+(cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log") || {
+  echo "" >&2
+  echo "The offline install failed. What pnpm could not find on this machine:" >&2
+  grep -oE "ERR_PNPM_[A-Z_]+.*" "$scratch/install.log" | sort -u >&2 || echo "(nothing named; see $scratch/install.log)" >&2
+  exit 1
+}
+
+# listen-fire finds bundled modules beside its own binary; an empty folder
+# keeps them from standing in for the module built here.
+mkdir "$scratch/no-bundled-modules"
+export LF_MODULES_DIR="$scratch/no-bundled-modules"
+export LF_CACHE_DIR="$scratch/cache"
+export LF_PROGRAMS="$lf"
+# The checks install again from the lock file step 3 wrote; that must not reach the network either.
+export npm_config_offline=true
+
+modules=()
+for dir in "$scratch/repo/modules"/*/; do modules+=("$(basename "$dir")"); done
+
+for module in "${modules[@]}"; do
+  # The move leaves NOTICE out, because it needs an install; a repository that already has one is checked as it is.
+  if [ ! -f "$scratch/repo/NOTICE" ]; then
+    echo "NOTICE: none in the folder, so it is made now with scripts/write-notice.mjs; check-module.sh then compares it with the script's output."
+    (cd "$scratch/repo" && node scripts/write-notice.mjs "modules/$module")
+  fi
+  step "4. $module: scripts/check-module.sh modules/$module"
+  (cd "$scratch/repo" && scripts/check-module.sh "modules/$module")
+  step "5. $module: the npm tarball the check tested loads in Node"
+  mkdir "$scratch/npm-$module"
+  tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$scratch/npm-$module"
+  # Each dependency and peer dependency, linked from the module's own install, as an installer would provide them.
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const [unpacked, installed] = process.argv.slice(1);
+    const packed = JSON.parse(fs.readFileSync(path.join(unpacked, "package.json"), "utf8"));
+    for (const name of Object.keys({ ...packed.dependencies, ...packed.peerDependencies })) {
+      const link = path.join(unpacked, "..", "node_modules", name);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(fs.realpathSync(path.join(installed, "node_modules", name)), link);
+    }
+    const loaded = require(unpacked);
+    const entry = loaded.default;
+    if (entry === undefined || typeof entry !== "object") throw new Error(`${packed.name} loaded, and exports no default module`);
+    console.log(`${packed.name} ${packed.version} loads from ${packed.main}: ${Object.keys(loaded).length} exports`);
+  ' "$scratch/npm-$module/package" "$scratch/repo/modules/$module"
+done
+
+step "6. start the engine's fake registry"
+password="$(node -p 'require("node:crypto").randomBytes(16).toString("hex")')"
+(cd "$engine/apps/cli" && LF_FAKE_REGISTRY_PUSH_PASSWORD="$password" exec node --require tsx/cjs src/__test__/fake_registry_serve.ts >"$scratch/registry.log" 2>&1) &
+registry_pid=$!
+address=""
+for _ in $(seq 1 150); do
+  address="$(sed -n 's/^listening //p' "$scratch/registry.log")"
+  [ -n "$address" ] && break
+  kill -0 "$registry_pid" 2>/dev/null || { cat "$scratch/registry.log" >&2; echo "The fake registry ended before it listened." >&2; exit 1; }
+  sleep 0.2
+done
+[ -n "$address" ] || { cat "$scratch/registry.log" >&2; echo "The fake registry did not listen within 30 seconds." >&2; exit 1; }
+echo "listening $address"
+port="${address##*:}"
+export "LF_REGISTRY_TOKEN_127_0_0_1___$port=$password"
+
+for module in "${modules[@]}"; do
+  name="$(read_module "$module" name)"
+  version="$(read_module "$module" version)"
+  component="modules/$module/$(read_module "$module" component)"
+  # The module's publishTo is its real address, read before LF_PUBLISH_TO is set (an earlier module's value is still exported);
+  # the publish scripts publish to the fake registry instead.
+  own_address="$(unset LF_PUBLISH_TO; read_module "$module" publish-to)"
+  export LF_PUBLISH_TO="$address/listen-fire/modules/$module"
+  read -r tested _ <"$scratch/repo/.checked/$module.sha256"
+  step "6. $module: a tag for another version, or for another module, is refused"
+  for case in "$module-v0.0.0-wrong|Expected the tag $module-v$version" "not-$module-v$version|Expected a tag for modules/$module"; do
+    wrong="${case%%|*}"
+    said="${case#*|}"
+    if (cd "$scratch/repo" && GITHUB_REF_NAME="$wrong" LF_SKIP_NPM=1 scripts/publish-module.sh "modules/$module") 2>"$scratch/wrong-tag.err"; then
+      echo "Expected scripts/publish-module.sh to refuse the tag $wrong; it published." >&2
+      exit 1
+    fi
+    grep -qF "$said" "$scratch/wrong-tag.err" || { cat "$scratch/wrong-tag.err" >&2; echo "Expected the refusal of the tag $wrong to say \"$said\"; it did not." >&2; exit 1; }
+    cat "$scratch/wrong-tag.err"
+  done
+  # publish.yml's publish job: a fresh checkout, nothing installed, and only the files its check job uploaded.
+  job="$scratch/publish-job-$module"
+  mkdir "$job"
+  (cd "$here" && tar -c --exclude node_modules --exclude dist --exclude kit-report.json --exclude .programs --exclude .checked .) | tar -x -C "$job"
+  cp -R "$scratch/repo/.checked" "$job/.checked"
+  mkdir "$job/modules/$module/dist"
+  cp "$scratch/repo/$component" "$job/$component"
+  [ ! -e "$job/node_modules" ] || { echo "Expected no node_modules in $job, as in the publish job; found one." >&2; exit 1; }
+  step "6. $module: publish the checked files from the tag $module-v$version to the fake registry, npm left out"
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") | tee "$scratch/published.out"
+  listed="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/published.out" | sort -u)"
+  [ -n "$listed" ] || { echo "Expected the publish to end with the line to add to the modules list, \"$version\": \"sha256:…\"; found none." >&2; exit 1; }
+  # LF_SKIP_NPM ends the run at "Nothing is staged on npm", so that line stands for the npm step's start: the line for the list must come before it, or a failing npm step would leave the person without it.
+  listed_at="$(grep -n "^\"$version\": \"sha256:" "$scratch/published.out" | head -1 | cut -d: -f1)"
+  npm_at="$(grep -n "^Nothing is staged on npm" "$scratch/published.out" | head -1 | cut -d: -f1)"
+  { [ -n "$listed_at" ] && [ -n "$npm_at" ] && [ "$listed_at" -lt "$npm_at" ]; } || { cat "$scratch/published.out" >&2; echo "Expected the line for the modules list before the npm step's first line, at output line $npm_at; found it first at line \"$listed_at\"." >&2; exit 1; }
+  echo "the line for the modules list comes before the npm step, at output line $listed_at"
+  grep -qF "Until it is listed, a project adds it by its address: listen-fire add $LF_PUBLISH_TO@$version" "$scratch/published.out" || { echo "Expected the publish to say that until it is listed, the module is added by its address; it did not." >&2; exit 1; }
+  step "6. $module: the same tag again, as a rerun of the same run, finds the tested file in the registry and goes on to npm"
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
+  grep -qF "the file this run's check tested. An earlier attempt of this run published it" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected the same tag again to say the registry holds the file this run's check tested; it did not." >&2; exit 1; }
+  tail -3 "$scratch/again.out"
+  listed_again="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/again.out" | sort -u)"
+  [ "$listed_again" = "$listed" ] || { cat "$scratch/again.out" >&2; echo "Expected the rerun to print the same line for the modules list as the first run, \"$version\": \"$listed\"; it printed \"$listed_again\"." >&2; exit 1; }
+  echo "the rerun prints the line the first run printed, $listed_again"
+  step "6. $module: LF_PUBLISH_TO is refused in GitHub Actions, and announced outside it"
+  if (cd "$job" && GITHUB_ACTIONS=true node scripts/read-module.mjs "modules/$module" publish-to) >"$scratch/refused.out" 2>"$scratch/refused.err"; then
+    echo "Expected read-module.mjs to refuse LF_PUBLISH_TO in GitHub Actions; it printed $(cat "$scratch/refused.out")." >&2
+    exit 1
+  fi
+  grep -qF "Expected no LF_PUBLISH_TO in GitHub Actions" "$scratch/refused.err" || { cat "$scratch/refused.err" >&2; echo "Expected the refusal to say that GitHub Actions takes no LF_PUBLISH_TO; it did not." >&2; exit 1; }
+  grep -qF "Publishing to \"$LF_PUBLISH_TO\" (LF_PUBLISH_TO), not to \"$own_address\"" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected a publish with LF_PUBLISH_TO set, outside GitHub Actions, to say where it publishes and what publishTo says; it did not." >&2; exit 1; }
+  echo "a publish with LF_PUBLISH_TO set says where it publishes and what publishTo says"
+  step "6. $module: the same tag again, from another build, stops"
+  other="$scratch/publish-other-$module"
+  cp -R "$job" "$other"
+  # A second build differs from the first in a few bytes and is still a
+  # component, so the stand-in is the same file with one empty custom section
+  # added (id 0, 6 bytes: a 5 letter name, no data). Plain text added to the
+  # end is not a component, and publish refuses that before it asks the registry.
+  printf '\000\006\005other' >>"$other/$component"
+  rebuilt="$(node "$here/scripts/sha256.mjs" "$other/$component")"
+  # Its npm tarball carries that file, so the publish gets as far as the registry.
+  mkdir "$scratch/repack-$module"
+  tar -xzf "$other/.checked/$module.tgz" -C "$scratch/repack-$module"
+  cp "$other/$component" "$scratch/repack-$module/package/${component#modules/$module/}"
+  tar -czf "$other/.checked/$module.tgz" -C "$scratch/repack-$module" package
+  repacked="$(node "$here/scripts/sha256.mjs" "$other/.checked/$module.tgz")"
+  printf '%s  %s\n%s  %s\n' "$rebuilt" "$component" "$repacked" ".checked/$module.tgz" >"$other/.checked/$module.sha256"
+  if (cd "$other" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/other.out" 2>&1; then
+    echo "Expected a publish of another build of $name $version to stop; it went through." >&2
+    exit 1
+  fi
+  grep -qF "so the registry's file is another build" "$scratch/other.out" || { cat "$scratch/other.out" >&2; echo "Expected the publish of another build to say the registry's file is another build; it did not." >&2; exit 1; }
+  tail -5 "$scratch/other.out"
+  step "6. $module: add and check in a new project, and lf.lock pins the file the check tested"
+  rm -rf "$scratch/project"
+  mkdir "$scratch/project"
+  (cd "$scratch/project" && "$lf" init proj)
+  (cd "$scratch/project/proj" && "$lf" add "$LF_PUBLISH_TO@$version" --yes && "$lf" check)
+  pinned="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.checksum' "$scratch/project/proj/lf.lock" "$name")"
+  [ "$pinned" = "$tested" ] || { echo "Expected lf.lock to pin the file the check tested, $tested; it pins $pinned." >&2; exit 1; }
+  echo "lf.lock pins $name at $pinned, the file the check tested"
+  digest="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.digest' "$scratch/project/proj/lf.lock" "$name")"
+  [ "$digest" = "$listed" ] || { echo "Expected the line the publish printed for the modules list to be the release lf.lock pins, $digest; it printed $listed." >&2; exit 1; }
+  echo "the line for the modules list is the release lf.lock pins, $listed"
+done
+
+step "every step passed"

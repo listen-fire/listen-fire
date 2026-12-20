@@ -52,7 +52,7 @@ describe('ids and names reach Google as themselves', () => {
     await drive.findFolder({ name: awkward, parentId: awkward });
     await drive.copyFile({ fileId: awkward, parentId: 'p' });
     expect(sent[0].url.pathname).toBe('/drive/v3/files/it\'s%20a%2Fb%3Fc%23d%20%5C%20e');
-    expect(sent[0].url.search).toBe('?fields=id%2Cname%2CmimeType%2CwebViewLink%2Csize');
+    expect(sent[0].url.search).toBe('?fields=id%2Cname%2CmimeType%2CwebViewLink%2Csize%2Ctrashed');
     expect(sent[1].url.searchParams.get('q')).toBe(
       "name = 'it\\'s a/b?c#d \\\\ e' and 'it\\'s a/b?c#d \\\\ e' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
     );
@@ -126,5 +126,16 @@ describe('each source of a wait', () => {
     const drive = new GoogleDriveClient({ accessToken: async () => 't', fetch, retry });
     await expect(drive.uploadFile({ name: 'n', parentId: 'p', body: 'x' })).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     expect(sent.length).toBe(1);
+  });
+});
+
+describe('a token Google refuses', () => {
+  const REFUSED = 'Google refused the access token (HTTP 401): sign in to the @lf/google-drive credential again. Signing in again forgets every grant kept for it, so grant each item again in a run (write drive-[:Grants]-> { Id: "…" }).';
+
+  it('Drive and Sheets both report the credential refused, so the host can sign in again', async () => {
+    const drive = new GoogleDriveClient({ accessToken: async () => 't', fetch: scripted([json(401, { error: { code: 401 } })]).fetch });
+    await expect(drive.getFile({ fileId: 'f' })).rejects.toMatchObject({ name: 'CredentialRefusedError', message: REFUSED });
+    const sheets = new GoogleSheetsApiClient({ accessToken: async () => 't', fetch: scripted([json(401, { error: { code: 401 } })]).fetch });
+    await expect(sheets.createSpreadsheet({ title: 'Report' })).rejects.toMatchObject({ name: 'CredentialRefusedError', message: REFUSED });
   });
 });

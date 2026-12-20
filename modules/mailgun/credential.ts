@@ -4,7 +4,7 @@
 // attachment's bytes are refused by name when one is missing. Read per call,
 // from the connection's credential and nothing else.
 
-import type { ModuleContext } from 'module-kit/define';
+import type { LentFiles, ModuleContext } from 'module-kit/define';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
 export const MAILGUN_CREDENTIAL: WireCredentialDeclarationShape = {
@@ -22,6 +22,8 @@ export interface MailgunAccess {
   apiKey?: string;
   /** The verified Mailgun domain; a storage URL under any other is refused. */
   sendingDomain?: string;
+  /** The base address a user lent this module (a fake on loopback, in the dev loop): its origin takes the key over any scheme, like a Mailgun storage host. */
+  baseUrl?: string;
 }
 
 /** A blank field is an absent one: a connect form stores what was left empty. */
@@ -31,7 +33,7 @@ function present(value: unknown): string | undefined {
 
 /** The connection's key and domain, from the module context. No readable
  *  credential is neither. */
-export async function mailgunAccessFrom(ctx: ModuleContext): Promise<MailgunAccess> {
+export async function mailgunAccessFrom(ctx: ModuleContext<LentFiles>): Promise<MailgunAccess> {
   let fields: Record<string, unknown>;
   try {
     fields = { ...(await ctx.credential.fields()) };
@@ -44,5 +46,6 @@ export async function mailgunAccessFrom(ctx: ModuleContext): Promise<MailgunAcce
     fetch: ctx.fetch,
     ...(apiKey !== undefined ? { apiKey } : {}),
     ...(sendingDomain !== undefined ? { sendingDomain } : {}),
+    ...(ctx.config.baseUrlOverride !== undefined ? { baseUrl: ctx.config.baseUrlOverride } : {}),
   };
 }

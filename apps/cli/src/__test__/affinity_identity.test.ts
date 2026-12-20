@@ -85,6 +85,18 @@ test('two organisations of the written name and no domain written: the run fails
   }
 });
 
+test('a domain two of the workspace companies hold refuses the write, naming both, and creates nothing', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { organisations: [{ name: 'Veltha Twin', domain: 'veltha.example' }] });
+  try {
+    const refused = lf(affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", Domain: "www.veltha.example" }')), 'run', 'Deal Date');
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /2 organisations in Affinity hold the domain "veltha\.example", so the write cannot tell which one to change\. Merge them in Affinity\. They are: id 5003 "Veltha" \(domain veltha\.example\); id \d+ "Veltha Twin" \(domain veltha\.example\)\./);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
 test('two people of the written name and no email written: the run fails with the refusal and writes nothing', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
   try {
@@ -190,7 +202,7 @@ test('`Full name` is read only: a set or a match by it is refused by check, a re
     const filtered = lf(
       affinityProject(
         fake,
-        movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+        movement(`  person = match crm-[:Person]-> { unique by (\`First name\`, \`Last name\`), \`First name\`: "Ada", \`Last name\`: "Veltha" }
   if (person == null) {
     return "nobody"
   } else {
@@ -288,7 +300,7 @@ test('a program that must not create reads first: a match by name finds the comp
   try {
     const noted = affinityProject(
       fake,
-      movement(`  company = match crm-[:Organization]-> { Name: run.Text }
+      movement(`  company = match crm-[:Organization]-> { unique by (Name), Name: run.Text }
   if (company != null) {
     write company-[:Notes]-> { Content: "Seen again" }
   }`),
@@ -297,7 +309,7 @@ test('a program that must not create reads first: a match by name finds the comp
     assert.equal(checked.code, 0, checked.out);
 
     const program = (name: string) =>
-      movement(`  company = match crm-[:Organization]-> { Name: "${name}" }
+      movement(`  company = match crm-[:Organization]-> { unique by (Name), Name: "${name}" }
   if (company == null) {
     return "nothing"
   } else {
@@ -318,7 +330,7 @@ test('a program that must not create reads first: a match by name finds the comp
 test('a match of a person by a name two people share fails the run with the refusal', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
   try {
-    const program = movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+    const program = movement(`  person = match crm-[:Person]-> { unique by (\`First name\`, \`Last name\`), \`First name\`: "Ada", \`Last name\`: "Veltha" }
   return person != null`);
     const refused = lf(affinityProject(fake, program), 'run', 'Deal Date');
     assert.notEqual(refused.code, 0, refused.out);

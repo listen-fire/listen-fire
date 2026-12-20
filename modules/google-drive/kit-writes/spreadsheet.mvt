@@ -1,0 +1,7 @@
+drive = connect `@lf/google-drive` using kit_test
+
+function spreadsheet(run: <manual-[:Invocations]->>) {
+  write drive-[:Spreadsheet]-> { Title: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire spreadsheet

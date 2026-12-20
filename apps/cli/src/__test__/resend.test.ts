@@ -98,7 +98,8 @@ async function sentTo(dir: string, recipient: string, said: Said = HELLO): Promi
 async function intake(listens = INTAKE, secret: string | null = SECRET): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'lf-resend-'));
   assert.equal(lf(dir, 'init', dir).code, 0);
-  const connected = await ok(lfAsked(dir, ['connect', '@lf/resend', ...(secret !== null ? ['--webhook-secret', secret] : [])], { answers: [''] }));
+  // A person is asked for the secret when none is given, then for the module's one optional setting.
+  const connected = await ok(lfAsked(dir, ['connect', '@lf/resend', ...(secret !== null ? ['--webhook-secret', secret] : [])], { answers: ['', ''] }));
   assert.match(connected, /connected resend/);
   // Asked as a person answers: the API key, then where Resend's API is.
   const added = await ok(lfAsked(dir, ['credential', 'add', '--module', 'resend', 'mail'], { answers: ['re_test_key', `${fake.url}/resend`] }));

@@ -6,6 +6,7 @@
 
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
+import { DRIVE_FOLDER_PAGES_DEFAULT } from '../settings';
 import { GoogleApiError, googleFetch, multipartRelated, queryString } from '../google_fetch';
 
 /** One Drive item as the read surface projects it. */
@@ -15,12 +16,15 @@ export interface DriveItem {
   mimeType: string;
   webViewLink: string | null;
   size: number | null;
+  /** In Google's trash. Only a read of one item asks for it. */
+  trashed?: boolean;
 }
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_DOC_MIME = 'application/vnd.google-apps.document';
 const DRIVE_ROOT = 'https://www.googleapis.com';
 const ITEM_FIELDS = 'id,name,mimeType,webViewLink,size';
+const CHILDREN_PAGE_SIZE = 200;
 
 export interface GoogleDriveClientOptions {
   /** The current access token, asked for per call. */
@@ -30,6 +34,8 @@ export interface GoogleDriveClientOptions {
   baseUrl?: string;
   /** The kit's retry options, for a test to collapse the waits. */
   retry?: RetryFetchOptions;
+  /** The most pages of one folder's children a read takes (`settings.ts`). */
+  folderPages?: number;
 }
 
 /** A text inside a quoted term of a Drive query (`name = '…'`): Drive reads
@@ -45,6 +51,7 @@ interface DriveFileAnswer {
   mimeType?: string | null;
   webViewLink?: string | null;
   size?: string | number | null;
+  trashed?: boolean | null;
 }
 
 function toDriveItem(f: DriveFileAnswer): DriveItem {
@@ -54,6 +61,7 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
     mimeType: f.mimeType ?? '',
     webViewLink: f.webViewLink ?? null,
     size: f.size != null ? Number(f.size) : null,
+    ...(f.trashed != null ? { trashed: f.trashed } : {}),
   };
 }
 
@@ -195,7 +203,11 @@ export class GoogleDriveClient {
 
   // ── Read surface ──────────────────────────────────────────────────────────
 
-  /** The children of a folder ('root' = My Drive), folders and files alike. */
+  /** The children of a folder ('root' = My Drive), folders and files alike,
+   *  read to the end: each page's `nextPageToken` is followed, up to the
+   *  setting's bound on pages. Past the bound, or on a page token Google gives
+   *  twice, the read fails: a short list is never answered. A `limit` is the
+   *  caller's own cap and takes the one page it asks for. */
   async listChildren(options: {
     parentId: string;
     /** Restrict to folders only / non-folders only; absent = everything. */
@@ -208,13 +220,33 @@ export class GoogleDriveClient {
       ...(options.kind === 'folder' ? [`mimeType = '${DRIVE_FOLDER_MIME}'`] : []),
       ...(options.kind === 'file' ? [`mimeType != '${DRIVE_FOLDER_MIME}'`] : []),
     ].join(' and ');
-    const answer = await this.json<{ files?: DriveFileAnswer[] }>({
-      what: 'listing a folder',
-      method: 'GET',
-      path: '/drive/v3/files',
-      query: { q, fields: `files(${ITEM_FIELDS})`, pageSize: options.limit ?? 200, spaces: 'drive' },
-    });
-    return (answer.files ?? []).flatMap((f) => (f.id ? [toDriveItem(f)] : []));
+    const maxPages = options.limit === undefined ? (this.options.folderPages ?? DRIVE_FOLDER_PAGES_DEFAULT) : 1;
+    const pageSize = options.limit ?? CHILDREN_PAGE_SIZE;
+    const items: DriveItem[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken: string | undefined;
+    for (let page = 1; ; page++) {
+      const answer = await this.json<{ files?: DriveFileAnswer[]; nextPageToken?: string }>({
+        what: 'listing a folder',
+        method: 'GET',
+        path: '/drive/v3/files',
+        query: { q, fields: `nextPageToken,files(${ITEM_FIELDS})`, pageSize, spaces: 'drive', pageToken },
+      });
+      items.push(...(answer.files ?? []).flatMap((f) => (f.id ? [toDriveItem(f)] : [])));
+      const next = answer.nextPageToken;
+      if (next === undefined || next === '' || options.limit !== undefined) return items;
+      if (seenTokens.has(next)) {
+        throw new Error(`Google Drive: the folder ${options.parentId}: Google gave the page token "${next}" twice, so its list was not read.`);
+      }
+      seenTokens.add(next);
+      if (page >= maxPages) {
+        throw new Error(
+          `Google Drive: the folder ${options.parentId} has more than ${maxPages} pages of children (${pageSize} each), so its list was not read. ` +
+            'Raise the connection\'s folder_pages setting, or read a smaller folder.',
+        );
+      }
+      pageToken = next;
+    }
   }
 
   /** A file's fields, or null when Drive does not have it (or this
@@ -225,7 +257,7 @@ export class GoogleDriveClient {
         what: `reading ${options.fileId}`,
         method: 'GET',
         path: `/drive/v3/files/${encodeURIComponent(options.fileId)}`,
-        query: { fields: ITEM_FIELDS },
+        query: { fields: `${ITEM_FIELDS},trashed` },
       });
       return answer.id ? toDriveItem(answer) : null;
     } catch (err) {

@@ -14,7 +14,7 @@ import { accepted, inboundRequest, refused, reply } from 'module-kit/inbound';
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
 import { emailArrival } from './adapter';
-import { mailgunSignatureVerifies, normaliseInboundEmailPayload, readMailgunSignature, signatureAgeRefusal, withoutMailgunSigning } from './form';
+import { inlineFilesRefusal, INLINE_FILES_REFUSAL, isMultipartPost, mailgunEmailIdentity, mailgunSignatureVerifies, normaliseInboundEmailPayload, readMailgunSignature, signatureAgeRefusal, withoutMailgunSigning } from './form';
 
 /** What checking takes besides the request: the clock and the limit, read per call. */
 export interface MailgunInboundSources {
@@ -27,6 +27,8 @@ export interface MailgunInboundSources {
 export function checkMailgunInbound(input: InboundCheckInput, sources: MailgunInboundSources): InboundCheck {
   const request = inboundRequest(input);
   if (request.method !== 'POST') return refused(405);
+  // A forward route posts its files as multipart parts: they cannot be read as a form, signature and all.
+  if (isMultipartPost(request.header('content-type'))) return reply(406, { text: INLINE_FILES_REFUSAL });
   const form = request.form();
   const signed = readMailgunSignature(form);
   if (signed === null) return refused(406);
@@ -40,5 +42,8 @@ export function checkMailgunInbound(input: InboundCheckInput, sources: MailgunIn
     const tooFar = signatureAgeRefusal(signed.timestamp, { nowSeconds: sources.nowSeconds(), maxAgeSeconds: sources.maxAgeSeconds() });
     if (tooFar !== undefined) return reply(406, { text: tooFar });
   }
-  return accepted([], { arrivals: [emailArrival(normaliseInboundEmailPayload(withoutMailgunSigning(form)), signed.token || undefined)] });
+  const filesRefusal = inlineFilesRefusal(form);
+  if (filesRefusal !== undefined) return reply(406, { text: filesRefusal });
+  const payload = normaliseInboundEmailPayload(withoutMailgunSigning(form));
+  return accepted([], { arrivals: [emailArrival(payload, mailgunEmailIdentity(payload))] });
 }

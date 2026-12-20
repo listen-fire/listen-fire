@@ -35,7 +35,7 @@ export const GOOGLE_DRIVE_ADAPTER_TYPE = 'google_drive';
 /** Which write path a Drive type drives. This kind enum is the adapter's
  *  PRIVATE structured identifier, recovered from a position's pretty type
  *  NAME via `structuredIdFor`; it never appears on a position. */
-export type DriveTypeKind = 'folder' | 'file';
+export type DriveTypeKind = 'folder' | 'file' | 'grant';
 
 // ── Name → structured-identifier cache ─────────────────────────────────────
 // The pretty display name IS each kind's framework identity (the `typeId`
@@ -46,6 +46,7 @@ export type DriveTypeKind = 'folder' | 'file';
 export const DISPLAY_NAME_BY_KIND: Record<DriveTypeKind, string> = {
   folder: 'Folder',
   file: 'File',
+  grant: 'Grant',
 };
 
 const KIND_BY_DISPLAY_NAME: Record<string, DriveTypeKind> = Object.fromEntries(

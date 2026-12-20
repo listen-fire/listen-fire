@@ -1,31 +1,31 @@
-// Affinity TG adapter — entity resolution. Two stages, lowest-cost first
-// (mirrors the Airtable adapter):
+// Affinity TG adapter — entity resolution. Lowest-cost first:
 //   1. Bridge — surface any linked_object already mapping this record type.
-//   2. Natural-key search by the module's own rules: an organisation by the
-//      domain it holds, then its exact workspace name; a person by an email
-//      they hold, then the exact full name (`findMatchingOrganisation` /
-//      `findMatchingPerson`). A hit is the one candidate, which the engine
-//      takes: the type declares no key of its own, so a single candidate is
-//      the record. No hit yields no candidate and the engine creates.
+//   2. The module's own rules: an organisation by the domain it holds, then its
+//      exact workspace name; a person by an email they hold, then the exact full
+//      name (`findMatchingOrganisation` / `findMatchingPerson`). A hit is the
+//      one candidate, marked `exact: true`, which the engine takes without the
+//      judge.
+//   3. No hit and a `unique by` entry marked FUZZY: the near records, workspace
+//      first, at most `judgeCandidates`, each `exact: false`, so the engine
+//      asks the judge. No hit and no FUZZY entry yields no candidate and the
+//      engine creates.
 //
-// Affinity's natural keys are the identity surface; a program cannot write
-// `unique by` here, and the module does not consult the constraints it is
-// handed (Affinity has no formula filter to compile them against).
+// A `unique by` may name only what Affinity can search (see `searchableFields`);
+// any other key fails the write by name before a request is sent.
 
 import type { AffinityOperations } from './operations';
 import type {
   ResolveEntityInput,
   ResolveEntityResult,
-  ExternalRecordRef,
+  ResolveCandidate,
   LinkedObjectCandidate,
 } from 'movement-engine/public/adapter';
 
 import { AFFINITY_ADAPTER_TYPE, listEntityKind, type DecodedTypeId } from './types';
 import { AFFINITY_LIST_ENTRIES_EDGE, AFFINITY_LIST_NAME_FIELD } from './schema_catalog';
-import { logger } from 'movement-engine/public/log';
 import { readOrgBuiltins, readPersonBuiltins } from './shared';
-import { AffinityAmbiguousMatch } from './common';
-import { isHostStop } from './api_client';
+import { AffinityUnsearchableKey, type AffinityOrganisation } from './common';
+import type { AffinityPersonRecord } from './operations';
 
 export async function resolveEntity(input: {
   operations: AffinityOperations;
@@ -33,7 +33,12 @@ export async function resolveEntity(input: {
    *  cache; undefined for an unknown type (drift). */
   decoded: DecodedTypeId | undefined;
   resolve: ResolveEntityInput;
+  /** The most near records a FUZZY write sends to the judge; asked only when one does. */
+  judgeCandidates: () => number;
 }): Promise<ResolveEntityResult> {
+  if (input.decoded?.entity === 'organization' || input.decoded?.entity === 'person') {
+    refuseUnsearchableKeys(input.decoded.entity, input.resolve.constraints);
+  }
   // The bridge matches on `resolve.recordType` — the NATURAL type name, the
   // same currency the persisted `external_object_type` label carries now.
   const bridge = resolveByBridge(input.resolve);
@@ -107,6 +112,24 @@ async function resolveListEntry(input: {
   };
 }
 
+/** The fields of `unique by`, as authored, that each type's search covers. */
+const searchableFields = {
+  organization: ['Domain', 'Name'],
+  person: ['Email', 'First name', 'Last name'],
+} as const;
+
+function refuseUnsearchableKeys(entity: keyof typeof searchableFields, constraints: ResolveEntityInput['constraints']): void {
+  const searchable: readonly string[] = searchableFields[entity];
+  for (const branch of constraints.any) {
+    for (const { field } of branch.all) {
+      if (!searchable.includes(field)) throw new AffinityUnsearchableKey(field);
+    }
+  }
+}
+
+const writesFuzzy = (constraints: ResolveEntityInput['constraints']): boolean =>
+  constraints.any.some((branch) => branch.all.some((entry) => entry.fuzzy === true));
+
 function resolveByBridge(resolve: ResolveEntityInput): ResolveEntityResult | null {
   if (resolve.candidates.length === 0) return null;
   const matching = resolve.candidates
@@ -122,6 +145,7 @@ function resolveByBridge(resolve: ResolveEntityInput): ResolveEntityResult | nul
         adapterType: AFFINITY_ADAPTER_TYPE,
         externalId: matching[0].external_id,
         data: {},
+        exact: true,
       },
     ],
   };
@@ -130,82 +154,73 @@ function resolveByBridge(resolve: ResolveEntityInput): ResolveEntityResult | nul
 async function resolveOrganization(input: {
   operations: AffinityOperations;
   resolve: ResolveEntityInput;
+  judgeCandidates: () => number;
 }): Promise<ResolveEntityResult> {
   const { name, domain } = readOrgBuiltins(input.resolve.record);
   if (!name && !domain) return { candidates: [] };
 
-  let match: Awaited<ReturnType<AffinityOperations['findMatchingOrganisation']>> = null;
-  try {
-    match = await input.operations.findMatchingOrganisation({
-      name: name ?? '',
-      domain: domain ?? null,
-    });
-  } catch (err) {
-    // A name more than one record has fails the run; finding nothing would
-    // let the write create a record of a name that is already there.
-    if (isHostStop(err) || err instanceof AffinityAmbiguousMatch) throw err;
-    logger.warn('[AffinityAdapter.resolveOrganization] match failed', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return { candidates: [] };
+  // A search that fails fails the write: finding nothing would let it create a
+  // record that is already there.
+  const match = await input.operations.findMatchingOrganisation({ name: name ?? '', domain: domain ?? null });
+  if (!match) {
+    if (!writesFuzzy(input.resolve.constraints)) return { candidates: [] };
+    const near = await input.operations.findNearOrganisations({ name: name ?? '', domain: domain ?? null, limit: input.judgeCandidates() });
+    return { candidates: near.map((org) => organisationCandidate(org, false)) };
   }
-  if (!match) return { candidates: [] };
+  return { candidates: [organisationCandidate(match, true)] };
+}
 
-  // The candidate is the organisation as Affinity holds it — the record a
-  // write found, which its handle's `@old` and a target WHERE read — keyed by
-  // display name as `readOrganization` keys it. Identity is Affinity's own
-  // decision (no authorable `unique by`), so nothing compares these values to
-  // what the write asserted.
-  const candidate: ExternalRecordRef = {
+/** The organisation as Affinity holds it — the record a write found, which its
+ *  handle's `@old` and a target WHERE read — keyed by display name as
+ *  `readOrganization` keys it. `Global` tells the judge a record is from
+ *  Affinity's shared directory. Nothing compares these values to what the write
+ *  asserted: the rules, or the judge, decided. */
+function organisationCandidate(org: AffinityOrganisation, exact: boolean): ResolveCandidate {
+  return {
     adapterType: AFFINITY_ADAPTER_TYPE,
-    externalId: String(match.id),
+    externalId: String(org.id),
     data: {
-      Name: match.name ?? null,
-      Domain: match.domain ?? null,
-      Domains: match.domains ?? null,
+      Name: org.name ?? null,
+      Domain: org.domain ?? null,
+      Domains: org.domains ?? null,
+      Global: org.global ?? false,
     },
+    exact,
   };
-  return { candidates: [candidate] };
 }
 
 async function resolvePerson(input: {
   operations: AffinityOperations;
   resolve: ResolveEntityInput;
+  judgeCandidates: () => number;
 }): Promise<ResolveEntityResult> {
-  const { name, email } = readPersonBuiltins(input.resolve.record);
+  const { name, email, firstName, lastName } = readPersonBuiltins(input.resolve.record);
   if (!name && !email) return { candidates: [] };
 
-  let match: Awaited<ReturnType<AffinityOperations['findMatchingPerson']>> = null;
-  try {
-    match = await input.operations.findMatchingPerson({
-      name: name ?? '',
-      email: email ?? null,
-    });
-  } catch (err) {
-    // A name more than one record has fails the run; finding nothing would
-    // let the write create a record of a name that is already there.
-    if (isHostStop(err) || err instanceof AffinityAmbiguousMatch) throw err;
-    logger.warn('[AffinityAdapter.resolvePerson] match failed', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return { candidates: [] };
+  // A search that fails fails the write: finding nothing would let it create a
+  // record that is already there.
+  const match = await input.operations.findMatchingPerson({ name: name ?? '', email: email ?? null, firstName, lastName });
+  if (!match) {
+    if (!writesFuzzy(input.resolve.constraints)) return { candidates: [] };
+    const near = await input.operations.findNearPeople({ name: name ?? '', email: email ?? null, limit: input.judgeCandidates() });
+    return { candidates: near.map((person) => personCandidate(person, false)) };
   }
-  if (!match) return { candidates: [] };
+  return { candidates: [personCandidate(match, true)] };
+}
 
-  // As for an organisation: the person as Affinity holds it, keyed as
-  // `readPerson` keys it.
-  const fullName = [match.first_name, match.last_name].filter(Boolean).join(' ') || null;
-  const data: Record<string, unknown> = {
-    'First name': match.first_name ?? null,
-    'Last name': match.last_name ?? null,
-    'Full name': fullName,
-    Email: match.primary_email ?? null,
-    Emails: match.emails ?? null,
-  };
-  const candidate: ExternalRecordRef = {
+/** The person as Affinity holds it, keyed as `readPerson` keys it. */
+function personCandidate(person: AffinityPersonRecord, exact: boolean): ResolveCandidate {
+  const fullName = [person.first_name, person.last_name].filter(Boolean).join(' ') || null;
+  return {
     adapterType: AFFINITY_ADAPTER_TYPE,
-    externalId: String(match.id),
-    data,
+    externalId: String(person.id),
+    data: {
+      'First name': person.first_name ?? null,
+      'Last name': person.last_name ?? null,
+      'Full name': fullName,
+      Email: person.primary_email ?? null,
+      Emails: person.emails ?? null,
+    },
+    exact,
   };
-  return { candidates: [candidate] };
 }

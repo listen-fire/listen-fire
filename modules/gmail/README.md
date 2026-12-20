@@ -10,6 +10,15 @@ The sign in fills in the credential's fields: `mailbox` (the address), `method`,
 The module is built as a WebAssembly component (`dist/gmail.wasm`) and reaches `gmail.googleapis.com`, plus the host of
 a base URL you give it.
 
+## A first program
+
+```
+mail = connect `@lf/gmail` using my_gmail
+latest = mail-[m:Messages WHERE m.Subject == "Invoice" ORDER BY m.Date DESC LIMIT 5]->
+```
+
+The walk reads the five newest messages whose subject is `Invoice`.
+
 ## Signing in
 
 - listen-fire holds the refresh token. The module is handed the current access token with each call and never asks
@@ -54,3 +63,7 @@ a list more than 16 deep reads as part of the one around it.
 - Gmail may answer in pages smaller than asked for; the walk follows each page's token. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for fails, saying how many pages and messages. The `search_pages` setting (a whole number of at least 1) changes the 20.
 - A setting that is not a whole number in its range fails the call, naming the setting and the value; it never falls back to the default.
 - A message to send is at most 25 MiB.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the programs in `kit-writes/` against a fake Gmail.

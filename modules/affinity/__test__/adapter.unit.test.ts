@@ -98,12 +98,16 @@ describe('AffinityAdapter.describe', () => {
     expect(refsById.get('104')!.writable).toBe(true);
     // An enrichment-sourced reference is an edge like any other, and writable.
     expect(refsById.get('107')!.writable).toBe(true);
+    // The module holds no read of a custom reference field (getRelated refuses it), so the catalog says write only; the built-in edge reads.
+    expect(refsById.get('104')!.readable).toBe(false);
+    expect(refsById.get('107')!.readable).toBe(false);
+    expect(refsById.get('people')!.readable).not.toBe(false);
 
     // Identity is the module's own: no key declared, so the engine takes the
     // one record the module answers.
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
-    expect(descriptor!.supportsFuzzyResolution).toBe(true);
-    expect(descriptor!.uniquenessAuthorable).toBe(false);
+    expect(descriptor!.supportsFuzzyResolution).toEqual(['name']);
+    expect(descriptor!.uniquenessAuthorable).toBeUndefined();
   });
 
   it('maps person built-ins + the organizations reference, and advertises fuzzy resolution', async () => {
@@ -116,7 +120,8 @@ describe('AffinityAdapter.describe', () => {
     expect(byId.get('200')!.kind).toBe('string'); // custom TEXT
     expect(descriptor!.references[0].fieldId).toBe('organizations');
     expect(descriptor!.references[0].targetTypeId).toBe('Organization');
-    expect(descriptor!.supportsFuzzyResolution).toBe(true);
+    expect(descriptor!.supportsFuzzyResolution).toEqual(['firstName', 'lastName']);
+    expect(descriptor!.uniquenessAuthorable).toBeUndefined();
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
     // Read only, so the checker refuses a write or a match that names it.
     expect(byId.get('name')).toMatchObject({ displayName: 'Full name', writable: false });
@@ -1076,7 +1081,7 @@ describe('AffinityAdapter.resolveEntity', () => {
     // The system's values, not the asserted ones: this is the record the write
     // found (its handle's `@old`).
     expect(result.candidates).toEqual([
-      { adapterType: 'affinity', externalId: '42', data: { Name: 'Acme Incorporated', Domain: 'acme.io', Domains: ['acme.io', 'acme.com'] } },
+      { adapterType: 'affinity', externalId: '42', exact: true, data: { Name: 'Acme Incorporated', Domain: 'acme.io', Domains: ['acme.io', 'acme.com'], Global: false } },
     ]);
   });
 
@@ -1091,7 +1096,7 @@ describe('AffinityAdapter.resolveEntity', () => {
       personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe', primary_email: 'JANE@acme.com', emails: ['jane@acme.com'] },
     });
     const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe', Email: 'jane@acme.com' });
-    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: 'jane@acme.com' }]);
+    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: 'jane@acme.com', firstName: 'Jane', lastName: 'Doe' }]);
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0].externalId).toBe('77');
     expect(result.candidates[0].data).toEqual({
@@ -1106,7 +1111,7 @@ describe('AffinityAdapter.resolveEntity', () => {
   it('the first and last name, with no email, search the two joined by one space', async () => {
     const { adapter, calls } = makeAdapter({ personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe' } });
     const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe' });
-    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: null }]);
+    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: null, firstName: 'Jane', lastName: 'Doe' }]);
     expect(result.candidates.map((c) => c.externalId)).toEqual(['77']);
   });
 

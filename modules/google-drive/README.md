@@ -1,0 +1,33 @@
+# @lf/google-drive
+
+Google Drive with Google Sheets inside it, as one module: granted folders and files (their children and fields, folder and file creates, copies and grants) and granted spreadsheets (their tables, tabs, named cells and cells).
+
+The module is built as a WebAssembly component (`dist/google-drive.wasm`) and reaches `www.googleapis.com` and `sheets.googleapis.com`, plus the host of a base URL you give it.
+
+## Granting
+
+- A run grants a folder, file or spreadsheet by writing it: `write drive-[:Grants]-> { Id: "…" }`. The module asks Google for the id and keeps the grant only if Google shows it to the connection.
+- Google's documentation says it decides what it shows by the Google account that signed in and the app (the OAuth client), not by the connection. Two credentials signed in with one account and one app see the same items, so each can grant what the other created or was given, and a granted folder also lists the files the other made in it.
+- Under Google's narrow `drive.file` permission, Google's documentation says it shows only what the app created or a person picked with Google's picker. A spreadsheet made by hand is refused until it is picked, or you make a new one in a run and copy the data in.
+- A grant is removed by deleting it: `delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`. The item itself is not touched in Drive. The grant is kept per credential, so every connection that uses this credential stops reading the item.
+- A granted folder or spreadsheet that Google no longer shows the connection (deleted, trashed, or access revoked) fails a read of it by name. Restore it and grant it again, or delete its Grant.
+- A folder position a run already holds, or a child folder of a granted folder, still lists its children after the grant is deleted: the check against the grants happens when a granted folder is read from the root. It lasts until the run ends.
+- Items on a shared drive are not read in this release, and a grant of one is refused when Google does not answer for it (not tried against Google).
+- Signing in to the credential again (for example after a 401) gives it a new state and forgets every grant kept for the old one. Grant each item again in a run.
+
+## Reading folders
+
+- A folder's children are read page by page, 200 to a page, up to the `folder_pages` setting (50, so 10,000 children). A folder with more fails the read by name, and a page token Google gives twice does too. A short list is never answered.
+
+## Files at a url
+
+- A file given at a url is fetched through listen-fire. The module names `www.googleapis.com`, `sheets.googleapis.com` and the host of a base URL given to it as the hosts it asks for. A url on any other host is refused by name, and nothing is sent to Drive.
+
+## Writing text to a spreadsheet
+
+- A text a program writes to a plain tab is stored as the text it is. A value that starts with `=` is not a formula, and a date written as text stays text. A number written as a number stays a number.
+
+## Overwriting a row with `unique by`
+
+- The module finds the row, then writes to its row number. Google Sheets has no write that holds only while the row is unchanged, so if someone sorts the table or inserts a row between those two steps, the write can land on another row.
+- A write is refused when the row number is no longer a data row of the table (nothing is written). A write that times out says it may have been applied, and is not sent again.

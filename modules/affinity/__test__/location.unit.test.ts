@@ -5,16 +5,15 @@
 
 import type { AffinityOperations } from '../operations';
 
-import { checkCustomFieldValues, resolveFieldValue } from '../shared';
+import { checkCustomFieldValues, valueAffinityTakes } from '../shared';
 import { valueType } from '../api_client';
 
-const LOCATION = { value_type: valueType.LOCATION };
-// A location value names no other record, so nothing here reaches the operations.
-const operations = {} as AffinityOperations;
+const LOCATION = { id: 318, value_type: valueType.LOCATION, dropdown_options: null };
+const take = (value: unknown) => valueAffinityTakes({ fieldDef: LOCATION, value, label: 'HQ', freshOptions: async (field) => field });
 
 describe('a location field takes a record', () => {
   it('passes a record through, its missing keys as null', async () => {
-    expect(await resolveFieldValue(operations, LOCATION, { city: 'London', country: 'United Kingdom' })).toEqual({
+    expect(await take({ city: 'London', country: 'United Kingdom' })).toEqual({
       street_address: null,
       city: 'London',
       state: null,
@@ -24,13 +23,13 @@ describe('a location field takes a record', () => {
   });
 
   it('refuses text, naming the five keys', async () => {
-    await expect(resolveFieldValue(operations, LOCATION, 'London, UK')).rejects.toThrow(
+    await expect(take('London, UK')).rejects.toThrow(
       'a location field takes a record with any of street_address, city, state, country and continent, each text or null',
     );
   });
 
   it('refuses a record with a key Affinity does not take', async () => {
-    await expect(resolveFieldValue(operations, LOCATION, { town: 'London' })).rejects.toThrow('street_address, city, state, country and continent');
+    await expect(take({ town: 'London' })).rejects.toThrow('street_address, city, state, country and continent');
   });
 });
 

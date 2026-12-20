@@ -19,9 +19,6 @@
 // out is named by its own handle (the Drive file id); the host names it as
 // the install's.
 
-import { Readable } from 'node:stream';
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-
 import type { ModuleKv, ModuleLog } from 'module-kit';
 import type {
   AdapterManifest,
@@ -44,18 +41,20 @@ import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'mov
 import type { DriveItem, GoogleDriveClient } from './drive_client';
 import type { ReadHandedFile } from './write';
 
-import { fileHandle } from 'movement-engine/public/adapter';
 import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
 import { DRIVE_FOLDER_MIME } from './drive_client';
+import { GOOGLE_DRIVE_FILES_UNSUPPORTED } from '../files';
 import { driveGrants, type DriveGrants, type GrantedDriveItem } from '../grants';
 import { GOOGLE_DRIVE_ADAPTER_TYPE } from './types';
 import {
   DRIVE_FILES_COLLECTION,
   DRIVE_FILE_TYPE,
   DRIVE_FOLDERS_COLLECTION,
+  DRIVE_GRANTS_COLLECTION,
+  DRIVE_GRANT_TYPE,
   DRIVE_FOLDER_EDGES,
   DRIVE_FOLDER_TYPE,
   listEntryPoints as catalogListEntryPoints,
@@ -159,6 +158,11 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
       if (collection === DRIVE_FILES_COLLECTION || collection === DRIVE_FILE_TYPE) {
         return this.itemPositions(files.map(grantedToDriveItem));
       }
+      if (collection === DRIVE_GRANTS_COLLECTION || collection === DRIVE_GRANT_TYPE) {
+        return granted.map((g) => ({
+          position: makeStablePosition({ adapterType: this.adapterType, recordType: DRIVE_GRANT_TYPE, recordId: g.itemId, data: grantedToDriveItem(g) }),
+        }));
+      }
       return [];
     }
 
@@ -168,6 +172,9 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
       const folder = positionData(input.position) as DriveItem | null;
       if (!folder?.id) return [];
       const edgeId = await this.resolveEdgeReadId(input.position.recordType, input.fieldId);
+      if (edgeId === DRIVE_FOLDER_EDGES.folders || edgeId === DRIVE_FOLDER_EDGES.files) {
+        await this.requireStillShown(client, folder.id);
+      }
       if (edgeId === DRIVE_FOLDER_EDGES.folders) {
         return this.itemPositions(await client.listChildren({ parentId: folder.id, kind: 'folder' }));
       }
@@ -178,6 +185,21 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
     }
 
     return []; // files carry no outgoing edges
+  }
+
+  /** A granted folder is checked with Google before its children are read: one
+   *  Google no longer shows the connection (deleted, trashed, access revoked)
+   *  fails the read by name, where its listing might come back empty. A child
+   *  folder is not a grant, so it is not checked. */
+  private async requireStillShown(client: GoogleDriveClient, folderId: string): Promise<void> {
+    if (!(await this.grants.list()).some((g) => g.itemId === folderId)) return;
+    const shown = await client.getFile({ fileId: folderId });
+    if (shown === null || shown.trashed === true) {
+      throw new Error(
+        `Google Drive: ${folderId} is granted here, but Google no longer shows it to this connection (deleted, trashed, or access revoked). Nothing was read. ` +
+          'Restore it in Drive and grant it again in a run (write drive-[:Grants]-> { Id }), or stop reading it by deleting its Grant.',
+      );
+    }
   }
 
   private itemPositions(items: DriveItem[]): RelatedResult[] {
@@ -229,26 +251,16 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
     });
   }
 
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
-    const handle = fileHandle(input.ref);
-    if (!handle) {
-      throw new Error('GoogleDriveAdapter.resolveFileRef: FileRef has no source handle.');
-    }
-    const client = await this.getClient();
-    // The host takes a Node stream here (module-runtime's adapter contract);
-    // the client answers the web stream fetch gave it.
-    const body = await client.downloadFile({ fileId: handle });
-    return {
-      stream: Readable.fromWeb(body as WebReadableStream<Uint8Array>),
-      contentType: input.ref.contentType,
-    };
+  /** A Drive file's bytes are not read out yet (`files.ts`). */
+  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+    throw new Error(GOOGLE_DRIVE_FILES_UNSUPPORTED);
   }
 
   // ── 5. Writes ───────────────────────────────────────────────────────────
 
   async createRecord(input: WriteInput): Promise<WriteResult> {
     const client = await this.getClient();
-    return writeCreateRecord({ client, readFile: this.readFile, log: this.log, write: await this.toInternalWrite(input) });
+    return writeCreateRecord({ client, readFile: this.readFile, grants: this.grants, log: this.log, write: await this.toInternalWrite(input) });
   }
 
   async updateRecord(input: UpdateInput): Promise<UpdateResult> {
@@ -256,7 +268,7 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
   }
 
   async deleteRecord(input: DeleteInput): Promise<DeleteResult> {
-    return writeDeleteRecord({ del: input });
+    return writeDeleteRecord({ del: input, grants: this.grants, log: this.log });
   }
 
   /**

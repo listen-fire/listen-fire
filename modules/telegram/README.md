@@ -5,6 +5,15 @@ a message. Install it with `listen-fire add @lf/telegram`; `listen-fire connect 
 
 The credential has two optional fields: `botToken`, the bot's token, and `baseUrl`, the address of the Telegram Bot API (empty means Telegram's own). The module reaches `api.telegram.org`.
 
+## A first program
+
+```
+tg = connect `@lf/telegram` using my_bot
+listen to tg-[m:Messages WHERE m.Text == "ping"]-> fire pong { write m-[:Replies]-> { Text: "pong" } }
+```
+
+Each message that says `ping` gets the reply `pong`.
+
 ## Writes
 
 - **A new message.** ``write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`` sends to that chat. `Chat Id` is required, and `listen-fire check` refuses a write without it.
@@ -27,3 +36,7 @@ file's bytes as a stream.
 - **Sending a file.** A Telegram send carries no file, so nothing here sends one. Put a link in the `Text`.
 - **Served by Node.** A Telegram module served as a Node process cannot read a file's bytes in this release; built as a
   component it can.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the programs in `kit-writes/` and the deliveries in `kit-deliveries/` against a fake Telegram.

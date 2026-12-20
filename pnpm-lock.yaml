@@ -158,9 +158,15 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit
@@ -170,6 +176,9 @@ importers:
       movement-lang:
         specifier: workspace:@listen-fire/movement-lang@*
         version: link:../../packages/movement-lang
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -566,15 +575,24 @@ importers:
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
+      '@listen-fire/fake-channels':
+        specifier: workspace:^
+        version: link:../../packages/fake-channels
       '@types/jest':
         specifier: 29.5.14
         version: 29.5.14
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit
@@ -694,9 +712,6 @@ importers:
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit
-      html-to-text:
-        specifier: 9.0.5
-        version: 9.0.5
     devDependencies:
       '@listen-fire/engine':
         specifier: workspace:^
@@ -704,18 +719,21 @@ importers:
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
-      '@types/html-to-text':
-        specifier: 9.0.4
-        version: 9.0.4
       '@types/jest':
         specifier: 29.5.14
         version: 29.5.14
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit
@@ -750,9 +768,15 @@ importers:
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit
@@ -866,9 +890,6 @@ importers:
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit
-      html-to-text:
-        specifier: 9.0.5
-        version: 9.0.5
     devDependencies:
       '@listen-fire/engine':
         specifier: workspace:^
@@ -876,18 +897,21 @@ importers:
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
-      '@types/html-to-text':
-        specifier: 9.0.4
-        version: 9.0.4
       '@types/jest':
         specifier: 29.5.14
         version: 29.5.14
       '@types/node':
         specifier: 20.16.5
         version: 20.16.5
+      componentize-qjs:
+        specifier: 0.6.1
+        version: 0.6.1
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
+      esbuild:
+        specifier: 0.27.4
+        version: 0.27.4
       module-kit:
         specifier: workspace:@listen-fire/module-kit@*
         version: link:../../packages/module-kit

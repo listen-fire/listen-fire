@@ -1,13 +1,17 @@
 import { z } from 'zod';
 import { writeFailureUnder, type WireDeclaredLimitShape } from 'engine-contracts';
 import { toBase64, utf8 } from 'module-kit/hashing';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+import { multipartForm, type MultipartFile, type MultipartForm } from 'module-kit/multipart';
+import type { StreamingFetch } from 'module-kit/request_body';
 import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { logger } from 'movement-engine/public/log';
 import { CallMemo } from './call_memo';
+import { WriteLedger } from './landed_writes';
+import { DEFAULT_SEARCH_RECORDS } from './settings';
 import packageJson from './package.json';
-import { reportAffinityWriteFailure } from './write_failures';
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
   const text = await response.text();
@@ -30,12 +34,6 @@ const AFFINITY_LIMITS: readonly WireDeclaredLimitShape[] = [{ scope: 'credential
  *  than a default we inherit. */
 const AFFINITY_PAGE_SIZE = 500;
 
-/** What a search that is looking for ONE record asks for first. A match is
- *  near the top or the caller's rules settle without it; the full 500 is
- *  asked for only when this page is not the whole answer and holds nothing
- *  the caller's first rule would pick (`firstPageOrAll`). */
-const SEARCH_PAGE_SIZE = 50;
-
 /** A search's query: the term (none for the whole workspace) and the page. */
 function searchQuery(term: string, pageSize: number, pageToken: string | undefined): Record<string, string> {
   return {
@@ -47,45 +45,72 @@ function searchQuery(term: string, pageSize: number, pageToken: string | undefin
 
 type SearchPage<T> = (pageSize: number, pageToken?: string) => Promise<{ records: T[]; next: string | null }>;
 
-/**
- * What an identity search shows its caller: the page of 50 when it is all
- * Affinity holds for the term, or when it already holds the record the
- * caller's FIRST rule picks; otherwise the first 500, as the search always
- * answered.
- *
- * Affinity does not document how it orders a search, so 50 is never trusted
- * to hold a match a later rule would have found among 500. The
- * first rule is safe to settle early on because the 50 are the first 50 of
- * the 500, in the same order: the record it picks there is the one it picks
- * there. A page token is only good for the page size that minted it, so the
- * 500 starts from the top.
- */
-async function firstPageOrAll<T>(page: SearchPage<T>, enough?: (record: T) => boolean): Promise<T[]> {
-  const first = await page(SEARCH_PAGE_SIZE);
-  if (!first.next || (enough && first.records.some(enough))) return first.records;
-  return (await page(AFFINITY_PAGE_SIZE)).records;
+/** A search for a match that Affinity had more to answer when it reached the
+ *  install's limit: a record that fits the rule may sit further on, so the
+ *  write cannot tell whether it is there or whether a second one is. Nothing
+ *  was written. */
+class AffinitySearchCutShort extends WriteNotAppliedError {
+  constructor({ term, read, limit }: { term: string; read: number; limit: number }) {
+    super(
+      `AffinityAdapter: the search of Affinity for "${term}" could not be read to its end: it stopped after ${read} records, ` +
+        `the most the setting search_records allows (${limit}), so the write cannot rule out a record further on that fits. Nothing was written. ` +
+        'Name a narrower `unique by` (the Domain of a company, the Email of a person), or raise the setting: ' +
+        `listen-fire connect @lf/affinity --setting search_records=${limit * 2}.`,
+    );
+    this.name = 'AffinitySearchCutShort';
+  }
 }
 
-/** Every record a term names: 50 when that is all of them, else every page at
- *  500 from the top. No term is the whole workspace — a list, not a search —
- *  read at 500 from the start. */
-async function everyMatch<T>(term: string, page: SearchPage<T>): Promise<T[]> {
-  if (term) {
-    const first = await page(SEARCH_PAGE_SIZE);
-    if (!first.next) return first.records;
+/**
+ * Every record Affinity answers a search for a match with, page by page at
+ * 500 from the top until it says there are no more. Affinity does not
+ * document how it orders a search, so a record that fits the rule (the
+ * user's own company behind the global ones, or a second holder of a domain)
+ * can sit on any page. The caller counts only the records that fit its rule
+ * exactly; Affinity's substring hits are only read. Past `limit` records with
+ * more to come, the write refuses by name.
+ */
+async function everyHit<T>(page: SearchPage<T>, { term, limit }: { term: string; limit: number }): Promise<T[]> {
+  const all: T[] = [];
+  const tokens = new PageTokens(`the search for "${term}"`);
+  let token: string | undefined;
+  for (;;) {
+    const { records, next } = await page(AFFINITY_PAGE_SIZE, token);
+    all.push(...records);
+    if (!next) return all;
+    if (all.length >= limit) throw new AffinitySearchCutShort({ term, read: all.length, limit });
+    token = tokens.follow(next, all.length);
   }
-  return everyPage((token) => page(AFFINITY_PAGE_SIZE, token));
 }
 
 /** Every record behind a first page, following Affinity's token page by page. */
-async function everyPage<T>(page: (pageToken?: string) => Promise<{ records: T[]; next: string | null }>): Promise<T[]> {
+async function everyPage<T>(what: string, page: (pageToken?: string) => Promise<{ records: T[]; next: string | null }>): Promise<T[]> {
   const all: T[] = [];
+  const tokens = new PageTokens(what);
   let token: string | undefined;
   for (;;) {
     const { records, next } = await page(token);
     all.push(...records);
     if (!next) return all;
-    token = next;
+    token = tokens.follow(next, all.length);
+  }
+}
+
+/** The page tokens one read has followed. A token Affinity gives a second time
+ *  leads back to pages already read, and a page already read is answered from
+ *  the call's memory without a request, so nothing else would ever stop it. */
+class PageTokens {
+  private readonly seen = new Set<string>();
+  constructor(private readonly what: string) {}
+
+  follow(token: string, read: number): string {
+    if (this.seen.has(token)) {
+      throw new Error(
+        `AffinityAdapter: Affinity gave the same page token twice while reading ${this.what}, so the read would never end; it was stopped after ${read} records.`,
+      );
+    }
+    this.seen.add(token);
+    return token;
   }
 }
 
@@ -104,6 +129,9 @@ async function everyPage<T>(page: (pageToken?: string) => Promise<{ records: T[]
  * only way out of it.
  */
 const SCHEMA_TTL = 5 * 60 * 1000;
+
+/** How long Affinity's refusal of an API key answers the calls that follow it. */
+const REFUSED_KEY_TTL = 10 * 1000;
 
 const MERGED_ENTITY_PATTERN = /(\w+_id): (\d+) no longer exists as it has been merged into (\d+)/;
 
@@ -131,9 +159,11 @@ class AffinityRequestError extends Error {
   }
 }
 
+/** Whether Affinity answered 404, by the response's status and nothing in its body. */
+export const isAffinityNotFound = (error: unknown): boolean => error instanceof AffinityRequestError && error.status === 404;
+
 /** A write Affinity refused with a 4xx: nothing was written, so sending it
- *  again does not apply it twice. It carries the status and body as `AffinityRequestError` does,
- *  and, for a 400 or 422, is what a note's create reports and walks past. */
+ *  again does not apply it twice. It carries the status and body as `AffinityRequestError` does. */
 class AffinityWriteRefusedError extends WriteNotAppliedError {
   constructor(
     status: number,
@@ -150,18 +180,17 @@ function isDomainRefusal(e: unknown): boolean {
   return (e instanceof AffinityRequestError || e instanceof AffinityWriteRefusedError) && e.status === 422 && (e.body ?? '').includes('Field domain');
 }
 
-/** Affinity refusing a note's own content: a rejected body, or a parent that
- *  was merged away (its 422). Nothing else is a note to give up on. */
-function refusesNoteContent(e: unknown): boolean {
-  if (e instanceof AffinityMergedEntityError) return true;
-  return e instanceof AffinityWriteRefusedError && (e.status === 400 || e.status === 422);
-}
-
 /** The host stopped the request: its limits gave it no place in time, or the
- *  call is over (past its deadline or the run's request total). Never read as
- *  "Affinity found nothing": the same request meets the same host again. */
+ *  call is over (past its deadline or the run's request total). */
 function isHostStop(e: unknown): boolean {
   return isLimitReached(e) || endedByHost(e);
+}
+
+/** The call cannot go on: the host stopped it, or Affinity refused the API key.
+ *  Never read as "Affinity found nothing": the same request meets the same host
+ *  and the same key again. */
+function endsTheCall(e: unknown): boolean {
+  return isHostStop(e) || e instanceof CredentialRefusedError;
 }
 
 const affinityCredsParser = z.object({
@@ -470,16 +499,19 @@ const webhookSubscriptionValidator = z
  *  clients made for that credential (`getAffinityClient`). The PROMISE is
  *  stored, not the payload, so callers that ask at the same moment share one
  *  request instead of racing into several. */
-type WorkspaceShape = Map<string, { at: number; value: Promise<unknown>; owner: object }>;
+/** `ttl` is how long an entry answers; absent, the shape's own five minutes. */
+type WorkspaceShape = Map<string, { at: number; value: Promise<unknown>; owner: object; ttl?: number }>;
 
 interface AffinityClientOptions {
   apiKey: string;
   baseUrl?: string;
   /** What every request goes through: the call's `ctx.fetch`. */
-  fetch: typeof fetch;
+  fetch: StreamingFetch;
   /** The shape cache of this credential's workspace; a fresh one when absent. */
   shape?: WorkspaceShape;
   retry?: RetryFetchOptions;
+  /** The most records one search for a match reads (`search_records`). Asked as each search starts, so a bad setting fails the write that searches, naming the setting. */
+  searchRecords?: () => number;
 }
 
 class AffinityAPIClient {
@@ -497,14 +529,20 @@ class AffinityAPIClient {
   /** What this client has read; a client lives for one call (call_memo.ts). */
   private readonly memo = new CallMemo();
 
+  /** The write in progress, while one runs (`asOneWrite`). */
+  private ledger: WriteLedger | undefined;
+
   // Transient failures (429, 5xx, network) are sent again here, by the module
   // kit's rule: a read always, a write only when Affinity refused it with a 429
   // or it never reached Affinity. A write that may have reached Affinity fails
   // with `WriteMayHaveAppliedError`. Through the call's fetch, each request
   // and each retry asks the host's limits (`hostLimits`).
-  private readonly send: typeof fetch;
+  private readonly send: StreamingFetch;
 
-  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry }: AffinityClientOptions) {
+  private readonly searchRecords: () => number;
+
+  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry, searchRecords }: AffinityClientOptions) {
+    this.searchRecords = searchRecords ?? (() => DEFAULT_SEARCH_RECORDS);
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
     this.schemaCache = shape ?? new Map();
@@ -621,9 +659,24 @@ class AffinityAPIClient {
     this.memo.forgetUnder(`search/${kind}`);
   }
 
+  /** What each schema read of this call failed with: the catalog reads the lists
+   *  and fields from several places, and a server that is down answers each of
+   *  them its own retries' worth. The next call asks again. */
+  private readonly failedSchemaReads = new Map<string, unknown>();
+
+  /** A key Affinity refused stays refused: the next calls on it, which the host
+   *  makes at once when it reads the schema, are answered with the refusal
+   *  instead of each sending it again. */
+  private keepRefusal(key: string, refusal: CredentialRefusedError): void {
+    const kept = Promise.reject(refusal);
+    kept.catch(() => undefined);
+    this.schemaCache.set(key, { at: Date.now(), value: kept, owner: this, ttl: REFUSED_KEY_TTL });
+  }
+
   private cachedSchema<T>(key: string, load: () => Promise<T>): Promise<T> {
+    if (this.failedSchemaReads.has(key)) return Promise.reject(this.failedSchemaReads.get(key));
     const hit = this.schemaCache.get(key);
-    if (hit && Date.now() - hit.at < SCHEMA_TTL) {
+    if (hit && Date.now() - hit.at < (hit.ttl ?? SCHEMA_TTL)) {
       const shared = hit.value as Promise<T>;
       if (hit.owner === this) return shared;
       // The load was started under another call's fetch: the host ending THAT
@@ -639,10 +692,21 @@ class AffinityAPIClient {
     let value: Promise<T>;
     value = load().catch((err) => {
       if (this.schemaCache.get(key)?.value === value) this.schemaCache.delete(key);
+      // A host stop ends THIS call and says nothing about the read: the stop is rethrown, never kept as the read's answer.
+      if (!isHostStop(err)) this.failedSchemaReads.set(key, err);
+      if (err instanceof CredentialRefusedError) this.keepRefusal(key, err);
       throw err;
     });
     this.schemaCache.set(key, { at: Date.now(), value, owner: this });
     return value;
+  }
+
+  /** Forget the field catalog alone: a write met a value its cached catalog
+   *  does not know (an option added in Affinity since it was read). */
+  forgetFields(): void {
+    const isFields = (key: string) => String(key).startsWith('fields:');
+    for (const key of [...this.schemaCache.keys()]) if (isFields(key)) this.schemaCache.delete(key);
+    for (const key of [...this.failedSchemaReads.keys()]) if (isFields(key)) this.failedSchemaReads.delete(key);
   }
 
   /** Forget the workspace's shape. Called where a person has just had reason to
@@ -650,20 +714,40 @@ class AffinityAPIClient {
    *  credential being (re)connected. */
   invalidateSchemaCache(): void {
     this.schemaCache.clear();
+    this.failedSchemaReads.clear();
+  }
+
+  /**
+   * Run one write: a failure after any of its data-changing requests landed
+   * is one that may have been applied, and says what landed (landed_writes.ts).
+   * A write inside a write (the fields of a record being created) is part of
+   * the outer one, which decides.
+   */
+  async asOneWrite<T>(run: () => Promise<T>): Promise<T> {
+    if (this.ledger) return run();
+    const ledger = new WriteLedger();
+    this.ledger = ledger;
+    try {
+      return await run();
+    } catch (err) {
+      throw ledger.failure(err);
+    } finally {
+      this.ledger = undefined;
+    }
   }
 
   async fetch<T = unknown, U = unknown>({
     route,
     method,
     body,
-    formData,
+    multipart,
     query,
     responseValidator,
   }: {
     route: string;
     method: string;
     body?: U;
-    formData?: FormData;
+    multipart?: MultipartForm;
     query?: Record<string, string>;
     responseValidator?: z.ZodType<T>;
     payloadValidator?: z.ZodType<U>;
@@ -678,14 +762,17 @@ class AffinityAPIClient {
     if (body) {
       headers['Content-Type'] = 'application/json';
     }
+    if (multipart) Object.assign(headers, multipart.headers);
 
-    logger.info(url.toString());
+    // The route alone: a search's query carries the name or email searched for.
+    logger.info(`${method} ${route}`);
     const write = method !== 'GET';
+    if (write && this.ledger) this.ledger.sent += 1;
 
     const response = await this.send(url, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : formData,
+      body: body ? JSON.stringify(body) : multipart?.body,
     });
 
     if (response.status >= 400) {
@@ -703,6 +790,8 @@ class AffinityAPIClient {
         }
       }
 
+      // The host asks the credential's owner to reconnect; nothing was applied.
+      if (response.status === 401) throw new CredentialRefusedError(`Affinity Error: 401 (${response.statusText}): ${text}. Affinity refused the API key: reconnect the @lf/affinity credential.`);
       if (!write) throw new AffinityRequestError(response.status, text, response.statusText);
       // A 408 or a server error says nothing about whether the write landed. The kit
       // ends 500, 502, 503 and 504 itself before this point; 408 and 501 are what reach it.
@@ -712,13 +801,22 @@ class AffinityAPIClient {
       throw new AffinityWriteRefusedError(response.status, text, response.statusText);
     }
 
+    const onRecord: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'entity_id') : undefined;
+    const landed: { request: string; id?: number } | undefined = write
+      ? { request: `${method} ${route}${typeof onRecord === 'number' ? ` on record ${onRecord}` : ''}` }
+      : undefined;
+    if (landed) this.ledger?.landed.push(landed);
+
     if (responseValidator) {
       try {
         const json = await parseJsonResponse(response, 'Affinity');
         try {
-          return responseValidator.parse(json);
+          const answer = responseValidator.parse(json);
+          const id: unknown = typeof answer === 'object' && answer !== null ? Reflect.get(answer, 'id') : undefined;
+          if (landed && typeof id === 'number') landed.id = id;
+          return answer;
         } catch (e) {
-          logger.error(json);
+          logger.error(`Affinity answered ${method} ${route} in a shape the module does not read`);
           throw e;
         }
       } catch (e) {
@@ -753,6 +851,7 @@ class AffinityAPIClient {
     select: (page: P) => T[];
   }): Promise<T[]> {
     const all: T[] = [];
+    const tokens = new PageTokens(route);
     let pageToken: string | undefined;
     for (;;) {
       const page = await this.fetch({
@@ -768,7 +867,7 @@ class AffinityAPIClient {
       all.push(...select(page));
       const next = page.next_page_token;
       if (!next) return all;
-      pageToken = next;
+      pageToken = tokens.follow(next, all.length);
     }
   }
 
@@ -796,24 +895,10 @@ class AffinityAPIClient {
     );
   }
 
-  async findManyOrganisations({
-    search,
-    includeGlobal,
-    enough,
-  }: {
-    search: string;
-    includeGlobal: boolean;
-    /** The caller's first rule: a page of 50 holding a record it picks is the
-     *  answer (`firstPageOrAll`). */
-    enough?: (org: AffinityOrganisationRecord) => boolean;
-  }) {
-    // ONE page of 500 at most, deliberately. This is the create path's identity
-    // search, and `includeGlobal` points it at Affinity's whole global dataset
-    // — walking every page of that to answer "does this record already exist?"
-    // would pay an unbounded number of calls for a match that is in the first
-    // page or nowhere useful. The ROOT reads (`listOrganisations`) walk every
-    // page, because there the count IS the answer.
-    const records = await firstPageOrAll((size, token) => this.organisationSearchPage(search, size, token), enough);
+  /** Every organisation a search for a match finds (`everyHit`): its name or
+   *  domain holds the term. The caller decides which fit its rule. */
+  async findManyOrganisations({ search, includeGlobal }: { search: string; includeGlobal: boolean }) {
+    const records = await everyHit((size, token) => this.organisationSearchPage(search, size, token), { term: search, limit: this.searchRecords() });
 
     // The GLOBAL filter is ours, applied to the same answer — so both callers
     // share one search rather than each paying for the term.
@@ -834,7 +919,7 @@ class AffinityAPIClient {
    * still filters what comes back.
    */
   async listOrganisations({ term }: { term?: string } = {}) {
-    const orgs = await everyMatch(term ?? '', (size, token) => this.organisationSearchPage(term ?? '', size, token));
+    const orgs = await everyPage(term ? `the organizations that hold "${term}"` : 'the organizations', (token) => this.organisationSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
     return orgs.filter((org) => !org.global);
   }
 
@@ -965,16 +1050,18 @@ class AffinityAPIClient {
     );
   }
 
-  async findManyPeople({ search, enough }: { search: string; enough?: (person: AffinityPersonSearchRecord) => boolean }) {
-    return firstPageOrAll((size, token) => this.personSearchPage(search, size, token), enough);
+  /** Every person a search for a match finds (`everyHit`): a name or an email holds the term. */
+  async findManyPeople({ search }: { search: string }) {
+    return everyHit((size, token) => this.personSearchPage(search, size, token), { term: search, limit: this.searchRecords() });
   }
+
 
   /** Enumerate the instance's persons — the TG root-collection read
    *  (`crm-[p:Person]-> …`), every page of it. `term` narrows it the same way
    *  the org list's does: a substring match over name and email, so a superset
    *  of any equality on either. */
   async listPersons({ term }: { term?: string } = {}) {
-    return everyMatch(term ?? '', (size, token) => this.personSearchPage(term ?? '', size, token));
+    return everyPage(term ? `the persons that hold "${term}"` : 'the persons', (token) => this.personSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
   }
 
   async getPersonById(id: number) {
@@ -1182,7 +1269,7 @@ class AffinityAPIClient {
     const entries = await this.getEntityListEntries({ entityId, entityType });
 
     const entriesInThisList = entries.filter((entry) => entry.list_id === list.id);
-    logger.info(`[AffinityV3] getExistingListEntryId: entityType=${entityType}, entityId=${entityId}, listId=${list.id}, allEntries=${JSON.stringify(entries.map((e) => ({ id: e.id, list_id: e.list_id, created_at: e.created_at })))}, matched=${entriesInThisList.length}`);
+    logger.info(`[AffinityV3] getExistingListEntryId: list ${list.id}, ${entries.length} entries on the record, ${entriesInThisList.length} on this list`);
     if (entriesInThisList.length) {
       return entriesInThisList[0].id;
     }
@@ -1200,21 +1287,19 @@ class AffinityAPIClient {
      *  of organization_id / person_id / opportunity_id. Defaults to
      *  organization (the legacy call shape). */
     entityType?: 'organization' | 'person' | 'opportunity';
-    file: File;
+    /** One multipart part: Affinity takes a file in one request, so its length is declared first. */
+    file: Pick<MultipartFile, 'filename' | 'contentType' | 'length' | 'source'>;
   }) {
-    const formData = new FormData();
-    formData.append('file', file);
     const paramKey = {
       organization: 'organization_id',
       person: 'person_id',
       opportunity: 'opportunity_id',
     }[entityType];
-    formData.append(paramKey, entity.id.toString());
 
     return this.fetch({
       route: `/entity-files`,
       method: 'POST',
-      formData,
+      multipart: multipartForm({ fields: { [paramKey]: entity.id.toString() }, files: [{ name: 'file', ...file }] }),
     });
   }
 
@@ -1458,35 +1543,10 @@ class AffinityAPIClient {
         responseValidator: noteValidator.passthrough(),
       });
     } catch (e) {
-      // Only Affinity refusing this note's own content (400, 422) is reported and
-      // walked past. Every other failure is the caller's to see: a lost note must
-      // not hide a revoked key (401, 403), and a write that may have been applied
-      // would be written twice by a retry.
-      if (!refusesNoteContent(e)) throw e;
-      logger.error(e);
-
-      await reportAffinityWriteFailure({
-        kind: 'note',
-        detail: `orgs: ${orgIds.join(',') || '—'}, persons: ${person_ids?.join(',') ?? '—'}, opportunities: ${opportunity_ids?.join(',') ?? '—'}, parent: ${parent_id ?? '—'}`,
-      });
-      return null;
+      // A parent merged away was named by its old id, so the note was written to no record.
+      if (e instanceof AffinityMergedEntityError) throw new WriteNotAppliedError(`Affinity Error: 422: ${e.message}`, { status: 422, cause: e });
+      throw e;
     }
-  }
-
-  async getAllNotes({ orgId }: { orgId: number }) {
-    const notes = await this.fetch({
-      route: `/notes`,
-      query: { organization_id: orgId.toString() },
-      method: 'GET',
-      responseValidator: z.object({
-        notes: noteValidator.array(),
-        next_page_token: z.string().nullish(),
-      }),
-    });
-
-    // TODO: paginate through
-
-    return notes.notes;
   }
 
   /**
@@ -1683,6 +1743,9 @@ const whoamiValidator = z.object({
  *  credentials holds at most: a shape is a field catalog, so 256 of them is
  *  a few megabytes, and a credential dropped early only pays for its shape again. */
 const MAX_HELD_SHAPES = 256;
+
+/** A key and a base address are two things: spelled together with a separator, a key that holds the separator could name another credential's shape. */
+const shapeKeyOf = (apiKey: string, baseUrl: string | undefined): string => JSON.stringify([apiKey, baseUrl ?? null]);
 const shapesByCredential = new Map<string, WorkspaceShape>();
 
 function dropSpentShapes(): void {
@@ -1690,7 +1753,7 @@ function dropSpentShapes(): void {
   for (const [credential, shape] of shapesByCredential) {
     // A shape with nothing in it yet is a client about to load: dropping it would split the clients that share it.
     if (shape.size === 0) continue;
-    for (const [name, entry] of shape) if (now - entry.at >= SCHEMA_TTL) shape.delete(name);
+    for (const [name, entry] of shape) if (now - entry.at >= (entry.ttl ?? SCHEMA_TTL)) shape.delete(name);
     if (shape.size === 0) shapesByCredential.delete(credential);
   }
 }
@@ -1698,8 +1761,8 @@ function dropSpentShapes(): void {
 /** A client for one call of the module, over that call's fetch. The
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
-const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: typeof fetch }): AffinityAPIClient => {
-  const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
+const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch; searchRecords?: () => number }): AffinityAPIClient => {
+  const cacheKey = shapeKeyOf(apiKey, baseUrl);
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);
   if (shape) {
@@ -1714,7 +1777,7 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
     shape = new Map();
     shapesByCredential.set(cacheKey, shape);
   }
-  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape });
+  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape, searchRecords: options.searchRecords });
 };
 
 /**
@@ -1725,7 +1788,7 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
  * the old answer. A key we have never used has nothing to forget.
  */
 const forgetAffinityWorkspace = (apiKey: string, baseUrl?: string): void => {
-  const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
+  const cacheKey = shapeKeyOf(apiKey, baseUrl);
   shapesByCredential.get(cacheKey)?.clear();
 };
 
@@ -1738,6 +1801,7 @@ export {
   AffinityAPIClient,
   type AffinityClientOptions,
   AffinityMergedEntityError,
+  endsTheCall,
   isHostStop,
   AffinityRequestError,
   AffinityWriteRefusedError,

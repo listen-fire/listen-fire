@@ -7,7 +7,7 @@ GitHub as a Listen-Fire module (`@lf/github`). A program listens to your notific
 ```
 listen-fire add @lf/github
 listen-fire connect @lf/github
-listen-fire credential add --module github henry_github
+listen-fire credential add --module github my_github
 ```
 
 The credential asks for:
@@ -19,8 +19,16 @@ The credential asks for:
 
 ## What a movement sees
 
+The program below also posts to Slack, so it needs the Slack module and a Slack credential:
+
 ```
-gh   = connect `@lf/github` using henry_github
+listen-fire add @lf/slack
+listen-fire connect @lf/slack
+listen-fire credential add --module slack team_slack
+```
+
+```
+gh   = connect `@lf/github` using my_github
 chat = connect `@lf/slack` using team_slack
 
 function triage(n: <gh-[:Notifications]->>) {
@@ -80,3 +88,7 @@ write issue-[:Labels]-> { Name: "triaged" }
 - Repository webhook events (a push, a pull request opened) through signed deliveries. Today only the notifications feed fires.
 - Sign-in as a GitHub App or through OAuth. Today the credential is a personal access token.
 - More writes: reviews, merges, closing, editing, assigning, review comments.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the programs in `kit-writes/` against a fake GitHub.

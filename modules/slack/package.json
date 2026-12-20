@@ -124,7 +124,8 @@
     "directory": "modules/slack"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",

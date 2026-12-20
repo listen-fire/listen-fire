@@ -104,3 +104,32 @@ test('gdrive upload: with no type in the metadata, the file takes the media part
     await close();
   }
 });
+
+test('gdrive list: pageSize pages the children with nextPageToken, and with no pageSize every child is one page', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    for (const name of ['a', 'b', 'c', 'd', 'e']) {
+      await fetch(`${baseUrl}/drive/v3/files`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, mimeType: 'text/plain', parents: ['fold-p'] }),
+      });
+    }
+    const q = encodeURIComponent("'fold-p' in parents and trashed = false");
+    const read = async (extra: string) => (await (await fetch(`${baseUrl}/drive/v3/files?q=${q}${extra}`)).json()) as { files: { name: string }[]; nextPageToken?: string };
+
+    const first = await read('&pageSize=2');
+    assert.deepEqual(first.files.map((f) => f.name), ['a', 'b']);
+    const second = await read(`&pageSize=2&pageToken=${first.nextPageToken}`);
+    assert.deepEqual(second.files.map((f) => f.name), ['c', 'd']);
+    const last = await read(`&pageSize=2&pageToken=${second.nextPageToken}`);
+    assert.deepEqual(last.files.map((f) => f.name), ['e']);
+    assert.equal(last.nextPageToken, undefined);
+
+    const all = await read('');
+    assert.equal(all.files.length, 5);
+    assert.equal(all.nextPageToken, undefined);
+  } finally {
+    await close();
+  }
+});

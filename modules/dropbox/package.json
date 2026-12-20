@@ -51,6 +51,10 @@
         },
         {
           "method": "POST",
+          "path": "/2/files/list_folder/continue"
+        },
+        {
+          "method": "POST",
           "path": "/2/files/download"
         }
       ],
@@ -87,7 +91,8 @@
     "directory": "modules/dropbox"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",

@@ -115,7 +115,8 @@
     "directory": "modules/whatsapp"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",

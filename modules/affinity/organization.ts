@@ -14,8 +14,8 @@ import type {
 } from 'movement-engine/public/adapter';
 
 import { attachPersonToOrganisation } from './employer_association';
-import { AffinityMergedEntityError } from './api_client';
-import { writeParentLinks } from 'movement-engine/public/adapter';
+import { AffinityMergedEntityError, isAffinityNotFound } from './api_client';
+import { writeParentLinks } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import {
   applyCustomReferenceParentLinks,
@@ -33,7 +33,7 @@ import {
   type WebUrlSource,
 } from './shared';
 import { AFFINITY_ADAPTER_TYPE, decodedFixedType } from './types';
-import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';
+import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 
 /** Write the BUILT-IN person↔org association from the PERSON side: a person
  *  parent (`write person -[:Organizations]-> org`) means this organization
@@ -144,24 +144,24 @@ export async function updateOrganization(input: {
       `AffinityAdapter.updateOrganization: externalId "${input.update.externalId}" is not a numeric org id.`,
     );
   }
-  // NOT-FOUND contract (3b): the update path pins `affinityId`, so the
-  // operations layer fetches the org by that id (`getOrganisationById`). When
-  // Affinity no longer has it, the REST client throws `Error("Affinity Error:
-  // 404 ...")`. Map that to the typed signal so the engine's bind self-heal
-  // re-mints, instead of letting an opaque error escape.
-  let result: UpdateWriteResult;
+  // NOT-FOUND contract (3b): only the read that first finds the pinned org
+  // says it is gone, and the engine then creates. A 404 on any later request
+  // (a field value, a parent person) is an ordinary failure of a record that
+  // exists: read as "gone", it would create a duplicate. The read is the
+  // call's, so the write's own read of the org sends nothing.
   try {
-    result = await createOrganization({
-      operations: input.operations,
-      web: input.web,
-      write: input.update,
-      holderFor: input.holderFor,
-      affinityId,
-    });
+    await input.operations.getClient().getOrganisationById(affinityId);
   } catch (err) {
-    if (isHttp404(err)) return UPDATE_NOT_FOUND;
+    if (isAffinityNotFound(err)) return UPDATE_NOT_FOUND;
     throw err;
   }
+  const result: UpdateWriteResult = await createOrganization({
+    operations: input.operations,
+    web: input.web,
+    write: input.update,
+    holderFor: input.holderFor,
+    affinityId,
+  });
   return { ...result, externalId: input.update.externalId };
 }
 
@@ -175,8 +175,7 @@ export async function readOrganization(input: {
   try {
     org = await input.operations.getClient().getOrganisationById(id);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes('404')) return null;
+    if (isAffinityNotFound(err)) return null;
     throw err;
   }
   // Keyed by DISPLAY NAME — the currency the engine's write-semantics gate

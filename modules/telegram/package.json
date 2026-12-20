@@ -96,7 +96,8 @@
     "directory": "modules/telegram"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",

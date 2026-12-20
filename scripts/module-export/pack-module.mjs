@@ -1,0 +1,76 @@
+#!/usr/bin/env node
+// Packs a built module as npm would receive it, unpacks it, and checks the
+// package a Node host would install:
+// - `main`, `types` and each exact `exports` target are files in it;
+// - the component `lf.component` names is in it;
+// - every dependency is a range a registry can resolve (no workspace:, file:,
+//   link:, catalog: or portal:);
+// - each package its JavaScript requires is a dependency or a peer dependency.
+// Prints the tarball's path. Run it after build-npm-package.mjs and lf-build-component.
+//
+//   node scripts/pack-module.mjs <module folder> <empty folder for the tarball>
+import { execFileSync } from 'node:child_process';
+import { builtinModules } from 'node:module';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+
+const [givenFolder, givenOut] = process.argv.slice(2);
+if (givenFolder === undefined || givenOut === undefined) {
+  console.error('usage: node scripts/pack-module.mjs <module folder> <empty folder for the tarball>');
+  process.exit(2);
+}
+const folder = resolve(givenFolder);
+const out = resolve(givenOut);
+mkdirSync(out, { recursive: true });
+if (readdirSync(out).length > 0) {
+  console.error(`Expected an empty folder for the tarball; ${out} holds ${readdirSync(out).join(', ')}.`);
+  process.exit(1);
+}
+
+// The module is already built: a prepack or prepare script would build it again, and the file would no longer be the one the check tested.
+execFileSync('corepack', ['pnpm', 'pack', '--pack-destination', out], { cwd: folder, env: { ...process.env, npm_config_ignore_scripts: 'true' }, stdio: ['ignore', 'ignore', 'inherit'] });
+const tarballs = readdirSync(out).filter((file) => file.endsWith('.tgz'));
+if (tarballs.length !== 1) {
+  console.error(`Expected pnpm pack to make one tarball in ${out}; found ${tarballs.length}.`);
+  process.exit(1);
+}
+const tarball = join(out, tarballs[0]);
+execFileSync('tar', ['-xzf', tarball, '-C', out]);
+const unpacked = join(out, 'package');
+const packed = JSON.parse(readFileSync(join(unpacked, 'package.json'), 'utf8'));
+
+const problems = [];
+const entries = [['main', packed.main], ['types', packed.types], ['lf.component', packed.lf?.component]];
+for (const [subpath, target] of Object.entries(packed.exports ?? {})) {
+  if (subpath.includes('*')) continue;
+  for (const [condition, file] of typeof target === 'string' ? [['', target]] : Object.entries(target)) entries.push([`exports["${subpath}"]${condition ? `.${condition}` : ''}`, file]);
+}
+for (const [field, file] of entries) {
+  if (typeof file !== 'string') problems.push(`${field} is not set`);
+  else if (!existsSync(join(unpacked, file))) problems.push(`${field} names ${file}, which the package does not hold`);
+}
+
+const UNRESOLVABLE = /^(workspace|file|link|catalog|portal):/;
+for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+  for (const [name, range] of Object.entries(packed[field] ?? {})) {
+    if (UNRESOLVABLE.test(String(range))) problems.push(`${field}.${name} is "${range}", which a registry cannot resolve`);
+  }
+}
+
+const declared = new Set([...Object.keys(packed.dependencies ?? {}), ...Object.keys(packed.peerDependencies ?? {})]);
+const builtins = new Set(builtinModules);
+const walk = (dir) =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]));
+for (const file of walk(unpacked).filter((file) => file.endsWith('.js'))) {
+  for (const [, specifier] of readFileSync(file, 'utf8').matchAll(/require\(["']([^"'.][^"']*)["']\)/g)) {
+    const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
+    if (specifier.startsWith('node:') || builtins.has(name) || declared.has(name)) continue;
+    problems.push(`${relative(unpacked, file)} requires ${specifier}, and ${name} is neither a dependency nor a peer dependency`);
+  }
+}
+
+if (problems.length > 0) {
+  console.error(`${packed.name} ${packed.version}, packed as ${tarball}:\n  ${problems.join('\n  ')}`);
+  process.exit(1);
+}
+console.log(tarball);

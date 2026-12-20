@@ -20,6 +20,16 @@ function archive(run: <manual-[:Invocations]->>) {
 
 A write that names a folder that already exists in the same place uses that folder.
 
+## Settings
+
+Set it when connecting the module: `listen-fire connect @lf/dropbox --setting folder_pages=100`. It is read on every call. A value that is not a whole number of at least 1 fails the call by the setting's name; it is not replaced by the default.
+
+| setting | default | what it bounds |
+|---|---|---|
+| `folder_pages` | 50 | the most pages of 2000 entries one read of a folder takes |
+
+A read of a folder returns every entry, or fails naming the folder, the pages it read and this setting. It never returns the pages it had. A folder of 10,000 entries takes 5 requests. A folder search made by a write (to reuse a folder of the same name) is the same read, and fails the write when the parent has more entries than the setting allows.
+
 ## Files
 
 The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a

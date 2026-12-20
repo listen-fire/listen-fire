@@ -8,21 +8,18 @@
 import type { FileRef } from 'movement-engine/public/adapter';
 
 import { AffinityAdapter } from './adapter';
+import { AffinityRequestError } from './api_client';
 
 /** Files the host holds, by handle: what `ctx.files.read` redeems. */
 const heldFiles = new Map<string, Uint8Array>();
 const testFiles = {
-  put: async (): Promise<never> => {
-    throw new Error('no put in this test');
-  },
-  read: async (ref: FileRef): Promise<Uint8Array> => {
+  read: (ref: FileRef): AsyncIterable<Uint8Array> => {
     const source = ref.source;
     const bytes = source !== undefined && 'handle' in source && typeof source.handle === 'string' ? heldFiles.get(source.handle) : undefined;
     if (bytes === undefined) throw new Error(`no such file: ${ref.name ?? '(unnamed)'}`);
-    return bytes;
-  },
-  expose: async (): Promise<never> => {
-    throw new Error('no expose in this test');
+    return (async function* () {
+      yield bytes;
+    })();
   },
 };
 
@@ -30,8 +27,9 @@ export function testFileStore(): { file(text: string, meta: { name: string; cont
   return {
     file(text, meta) {
       const handle = `held-${heldFiles.size + 1}`;
-      heldFiles.set(handle, new TextEncoder().encode(text));
-      return { __brand: 'FileRef', ...meta, source: { adapterType: 'test', handle } };
+      const bytes = new TextEncoder().encode(text);
+      heldFiles.set(handle, bytes);
+      return { __brand: 'FileRef', ...meta, size: bytes.length, source: { adapterType: 'test', handle } };
     },
   };
 }
@@ -244,8 +242,8 @@ export function makeAdapter(input?: {
   /** Field-value rows the fake `getFieldValues` returns (for reference-link
    *  idempotency / single-vs-multi tests). */
   fieldValues?: Array<{ id: number; field_id: number; list_entry_id: number | null; value?: unknown }>;
-  /** When set, the fake `createOrUpdatePerson` throws a 404 for a pinned
-   *  `affinityId` — simulates a person deleted out from under an update. */
+  /** When set, the fake answers a read of a person with a 404, as Affinity
+   *  does for a person deleted out from under an update. */
   personUpdate404?: boolean;
   /** Employers already on the fetched person (person-side association tests). */
   personOrgIds?: number[];
@@ -265,7 +263,6 @@ export function makeAdapter(input?: {
       throw new Error('this test replaces the client');
     },
     files: testFiles,
-    fetch,
   });
   const calls: FakeCalls = {
     findMatchingOrganisation: [],
@@ -288,6 +285,8 @@ export function makeAdapter(input?: {
   };
 
   const fakeClient = {
+    // The fake records calls, not requests: a write's failure is its own.
+    asOneWrite: <T>(run: () => Promise<T>): Promise<T> => run(),
     getWhoami: async () => ({ tenant: { id: 1, name: 'Acme', subdomain: 'acme' }, user: { id: 1, firstName: 'A', lastName: 'B', email: 'a@b.co' }, grant: { type: 't', scope: 's', createdAt: '' } }),
     getFields: async ({ type, limitToListId }: { type?: string; limitToListId?: number }) => {
       // No type is the workspace's whole catalog, as Affinity answers it.
@@ -341,7 +340,10 @@ export function makeAdapter(input?: {
       calls.webhooks.push({ deleted: id });
     },
     getOrganisationById: async (id: number) => ({ id, name: 'Acme', domain: 'acme.com', domains: ['acme.com'], person_ids: [] }),
-    getPersonById: async (id: number) => ({ id, first_name: 'Jane', last_name: 'Doe', primary_email: 'jane@acme.com', emails: ['jane@acme.com'], organization_ids: input?.personOrgIds ?? [] }),
+    getPersonById: async (id: number) => {
+      if (input?.personUpdate404) throw new AffinityRequestError(404, undefined, 'Not Found');
+      return { id, first_name: 'Jane', last_name: 'Doe', primary_email: 'jane@acme.com', emails: ['jane@acme.com'], organization_ids: input?.personOrgIds ?? [] };
+    },
     updatePerson: async (id: number, payload: { organization_ids?: number[] }) => {
       calls.updatePerson.push({ id, payload });
       return { id };
@@ -375,7 +377,7 @@ export function makeAdapter(input?: {
       calls.deleteFieldValue.push(args);
       return {};
     },
-    uploadEntityFile: async (args: { entity: { id: number }; entityType?: string; file: File }) => { calls.uploadEntityFile.push({ entityId: args.entity.id, entityType: args.entityType, fileName: args.file.name }); },
+    uploadEntityFile: async (args: { entity: { id: number }; entityType?: string; file: { filename: string } }) => { calls.uploadEntityFile.push({ entityId: args.entity.id, entityType: args.entityType, fileName: args.file.filename }); },
     // Read surfaces (scoped enumerations + fetch-by-id).
     listNotes: async (filter: { personId?: number; organizationId?: number; opportunityId?: number } = {}) =>
       NOTES.filter((n) => {
@@ -444,9 +446,6 @@ export function makeAdapter(input?: {
     },
     createOrUpdatePerson: async (args: { searchQuery: PersonSearchQuery; affinityId?: number; orgId?: number }) => {
       calls.createOrUpdatePerson.push(args);
-      if (input?.personUpdate404 && args.affinityId != null) {
-        throw new Error('Affinity Error: 404 Not Found');
-      }
       const id = args.affinityId ?? 888;
       // The live person travels back with the result — the caller builds its
       // write result from it rather than re-fetching the person.

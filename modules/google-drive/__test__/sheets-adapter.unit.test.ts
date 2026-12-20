@@ -390,7 +390,7 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
   it('a stale grant hop errors honestly instead of walking to a leafless node', async () => {
     // "No leaves" and "the spreadsheet is gone" are different facts. The
     // grant hop is STRICT: a failed introspection propagates with the
-    // stale-grant hint, never degrades to an empty surface.
+    // granted-here-but-gone text, never degrades to an empty surface.
     grantedSpreadsheetIds.push('spr-GONE');
     const { adapter } = makeAdapter();
     const failing = {
@@ -409,7 +409,7 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
         recordType: 'Spreadsheet',
         identity: { kind: 'stable', recordId: 'spr-GONE', data: { Title: 'Sheet spr-GONE' } },
       }),
-    ).rejects.toThrow(/stale/);
+    ).rejects.toThrow(/spr-GONE is granted here, but could not be read.*deleting its Grant/s);
   });
 
 
@@ -701,10 +701,9 @@ describe('GoogleSheetsAdapter — entry position (spreadsheet: arg)', () => {
     expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
   });
 
-  it('an unknown spreadsheet name leaves the instance unpositioned (falls back to meta root)', async () => {
+  it('an unknown spreadsheet name fails by name: it never falls back to the meta root', async () => {
     const { adapter } = makeAdapter({ spreadsheet: 'No Such Sheet' });
-    const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    await expect(adapter.listEntryPoints()).rejects.toThrow(/no granted spreadsheet has that name/);
   });
 });
 

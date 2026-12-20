@@ -2,7 +2,7 @@
   "name": "@listen-fire/mcp",
   "license": "Apache-2.0",
   "version": "0.12.16",
-  "description": "Any remote MCP server as a module: its tools, read from the server when a connection is described, become types a movement writes (a tool that changes things) or reads (a read-only tool). Streamable HTTP only; signed in with a token or OAuth. Loaded in process by the platform, served by serve-module everywhere else.",
+  "description": "Any remote MCP server as a module: its tools, read from the server when a connection is described, become types a movement writes (a tool that changes things) or reads (a read-only tool). Streamable HTTP only; signed in with a token or OAuth. Loaded in process by the platform, run by listen-fire as the WebAssembly component it ships (dist/mcp.wasm), and served by serve-module for a project that names it as a module.",
   "engines": {
     "node": ">=24.20.0 <25"
   },
@@ -10,11 +10,17 @@
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
     "test": "jest --config jest.config.cjs",
     "prepack": "node ../../scripts/build-packages.cjs .",
-    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "lf-build-component"
   },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",
+  "lf": {
+    "name": "@lf/mcp",
+    "component": "dist/mcp.wasm",
+    "reachesAnyHost": "An MCP server's address is the one you give when you connect it, so this module cannot name its hosts ahead of time."
+  },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^"
   },
@@ -30,7 +36,9 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",

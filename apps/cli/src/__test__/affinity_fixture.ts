@@ -1,11 +1,13 @@
-// The fake Affinity (modules/affinity/__test__/real_engine), serving a Master
+// `@lf/affinity` run as the WebAssembly component it ships (modules/affinity,
+// dist/affinity.wasm; build it before the tests). The fake Affinity (modules/affinity/__test__/real_engine), serving a Master
 // Deals List and a Portfolio list (and, asked, an opportunity list, Deals), as
 // a child process on a free port; a project connecting to it; and a delivery
 // signed as Affinity signs it.
 
+import './no_module_process';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,9 +15,23 @@ import { RELEASE } from './release';
 
 const AFFINITY = join(resolve(__dirname, '../../../..'), 'modules/affinity');
 
+/** What one `POST /entity-files` carried (the fake reads the form as bytes). */
+export interface FakeUpload {
+  organization_id?: string;
+  person_id?: string;
+  filename: string;
+  contentType: string;
+  partBytes: number;
+  partText: string;
+  /** The form's `Content-Length` header, and the bytes the fake counted. */
+  declaredLength: number | null;
+  bodyBytes: number;
+}
+
 export interface Fake {
   url: string;
   requests(): string[];
+  uploads(): FakeUpload[];
   stop(): Promise<void>;
 }
 
@@ -28,6 +44,9 @@ export interface FakeAffinityOptions {
   people?: Array<{ first: string; last: string; email?: string }>;
   /** A person location field, `Based in`. */
   personLocation?: boolean;
+  /** The company fields Stage, Headcount and Founded, and a value a company holds on one. */
+  valueFields?: boolean;
+  heldValues?: Array<{ organisation: string; fieldId: number; value: unknown }>;
 }
 
 export async function fakeAffinity(dir: string, options: FakeAffinityOptions = {}): Promise<Fake> {
@@ -67,6 +86,7 @@ export async function fakeAffinity(dir: string, options: FakeAffinityOptions = {
   return {
     url: `http://127.0.0.1:${port}`,
     requests: () => readFileSync(log, 'utf8').split('\n').filter((l) => l !== ''),
+    uploads: () => (existsSync(`${log}.uploads`) ? readFileSync(`${log}.uploads`, 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as FakeUpload) : []),
     stop: async () => (child.kill('SIGTERM'), exited),
   };
 }
@@ -78,7 +98,7 @@ export function affinityProject(fake: Fake, movement: string, lfYaml = ''): stri
   const dir = mkdtempSync(join(tmpdir(), 'lf-affinity-'));
   writeFileSync(join(dir, 'lf.yaml'), `engine: ${RELEASE}\nmovements: movements\nexternals: externals\n${lfYaml}`);
   mkdirSync(join(dir, 'externals/affinity'), { recursive: true });
-  writeFileSync(join(dir, 'externals/affinity/lf-external.yaml'), `name: affinity\nkind: adapter\nprotocol: 2\nmodule: ${AFFINITY}\n`);
+  writeFileSync(join(dir, 'externals/affinity/lf-external.yaml'), `name: affinity\ncomponent: "@lf/affinity"\n`);
   mkdirSync(join(dir, '.lf'));
   writeFileSync(join(dir, '.lf/secrets.yaml'), `Affinity:\n  module: affinity\n  credential: affinity\n  apiKey: test-key\n  baseUrl: ${fake.url}\n  webhook_secret: ${AFFINITY_SIGNING_KEY}\n`);
   chmodSync(join(dir, '.lf/secrets.yaml'), 0o600);

@@ -8,6 +8,8 @@ import type { AddressInfo } from 'node:net';
 import { EntityStore } from '../../store';
 import { oauthRoutes } from '../oauth';
 import { dropboxRoutes } from '../dropbox';
+import { gdriveRoutes } from '../gdrive';
+import { sheetsRoutes } from '../sheets';
 
 async function bootApp(): Promise<{ baseUrl: string; close: () => Promise<void> }> {
   const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oauth-test-')), 'fake-channels.db');
@@ -17,6 +19,8 @@ async function bootApp(): Promise<{ baseUrl: string; close: () => Promise<void> 
   app.use(express.urlencoded({ extended: true }));
   app.use('/oauth', oauthRoutes(store));
   app.use('/dropbox', dropboxRoutes(store));
+  app.use('/google', gdriveRoutes(store));
+  app.use('/google', sheetsRoutes(store));
   const server = await new Promise<import('http').Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -98,6 +102,24 @@ test('oauth: expiring a token makes the protected endpoint and the dropbox fake 
       body: JSON.stringify({ path: '' }),
     });
     assert.equal(stranger.status, 200);
+  } finally {
+    await close();
+  }
+});
+
+test('oauth: an expired token is refused with 401 by the Drive and Sheets fakes, and a token the provider never issued passes', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    const tokens = await signIn(baseUrl);
+    const paths = ['/google/drive/v3/files', '/google/drive/v3/files/any', '/google/v4/spreadsheets/any', '/google/v4/spreadsheets/any/values/A1'];
+    const status = async (route: string, bearer: string) => (await fetch(`${baseUrl}${route}`, { headers: { authorization: `Bearer ${bearer}` } })).status;
+    for (const route of paths) assert.notEqual(await status(route, tokens.access_token ?? ''), 401, route);
+
+    await post(baseUrl, '/oauth/control/expire', { accessToken: tokens.access_token });
+    for (const route of paths) {
+      assert.equal(await status(route, tokens.access_token ?? ''), 401, route);
+      assert.notEqual(await status(route, 'not-issued-here'), 401, route);
+    }
   } finally {
     await close();
   }

@@ -66,7 +66,7 @@ export function parseA1Cell(
   const letters = m[1].toUpperCase();
   let col = 0;
   for (const ch of letters) col = col * 26 + (ch.charCodeAt(0) - 64);
-  const sheetTitle = sheetPart?.replace(/^'(.*)'$/, '$1');
+  const sheetTitle = sheetPart?.replace(/^'(.*)'$/, (_, inner: string) => inner.replace(/''/g, "'"));
   return {
     ...(sheetTitle !== undefined && sheetTitle !== '' ? { sheetTitle } : {}),
     rowIndex: Number(m[2]) - 1,

@@ -2,6 +2,15 @@
 
 Any remote [MCP](https://modelcontextprotocol.io) server as a Listen-Fire module (`@lf/mcp`). The module is fixed: a connection carries only data, the server's URL and how to sign in. Nothing a connection says starts a process: the module reaches servers over streamable HTTP only.
 
+## How it runs
+
+It is a WebAssembly component (`dist/mcp.wasm`), run by listen-fire itself: no Node process runs beside it, and every request goes through the host's `fetch`.
+
+- **Where it may send requests.** The address of an MCP server is the one you give when you connect it, so the module cannot name its hosts ahead of time. It declares `lf.reachesAnyHost`, and `listen-fire add @lf/mcp` prints why before it asks. Any host is let through over https on port 443. An `http` address, or another port, is refused with `this module may not reach <host>:<port>`. For a server on your own machine or behind a proxy, `listen-fire connect @lf/mcp --base-url <the server's origin>` lends that one origin, on any scheme and port.
+- **The credential's `url` field keeps its name.** A connection saved before the module became a component reads as it did.
+- **Limits on what a server sends**, each set in code and not yet a setting: one request has 60 seconds (`timeoutMs`), a JSON body or a whole event stream 4 MiB (`maxAnswerBytes`), and one event of a stream 4 MiB (`maxEventBytes`). A server that sends more fails the call, saying which bound it passed.
+- **A server must end its answer's stream after the result.** The host hands over an answer once its whole body has arrived (or its first megabyte, if it is longer). A server that sends the result and leaves the stream open leaves the call waiting for the 60 seconds, and the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result`.
+
 ## What a movement sees
 
 Each connection's types are its server's tools, read from the server (`tools/list`) when the connection is described: at `listen-fire check`, and when a run's files are loaded. A changed tool list takes effect at the next describe.
@@ -72,5 +81,12 @@ A tool that changes things is never sent again after a `500`, a `502`, a bare `5
 
 ## Not in this version
 
-- Resources, prompts, sampling and elicitation; listening to the server's notifications; stdio servers.
-- OAuth endpoints found from the server's protected-resource metadata, per-connection OAuth endpoints, and dynamic client registration.
+A server that needs one of these fails the call, naming what it asked for:
+
+- A request from the server to the client (sampling, elicitation, roots). The client offers none of them, and a call whose server asks fails at once, naming the method.
+- Resuming a stream (`Last-Event-ID`). A stream the server breaks off fails the call, naming the request.
+- The older transport that only speaks HTTP and server-sent events (protocol 2024-11-05), and the standing `GET` stream. Such a server fails at `initialize`, with its HTTP status or with `answered with … not JSON or an event stream`.
+- Signing in by discovery (the server's protected-resource metadata, dynamic client registration). The OAuth endpoints are the install's, given with `connect`.
+- Ending a session with `DELETE`: a session lasts for one call.
+
+Also not carried: resources, prompts, listening to the server's notifications, and stdio servers.

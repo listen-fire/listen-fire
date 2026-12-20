@@ -11,7 +11,8 @@
 //
 //   (a File also offers a write-only `Copies` edge back to File: see below)
 //   meta ─[Folders ro]→ Folder ─[Folders r/w]→ Folder
-//        └[Files ro]──→ File   ←[Files r/w]───┘
+//        ├[Files ro]──→ File   ←[Files r/w]───┘
+//        └[Grants r/w]→ Grant  (a write grants an id; see describeGrant)
 //
 // The ROOT collections are the credential's GRANTED items (the Picker is the
 // only way an item becomes reachable under drive.file — there is no "root"
@@ -40,8 +41,10 @@ import { DISPLAY_NAME_BY_KIND, structuredIdFor } from './types';
 
 export const DRIVE_FOLDER_TYPE = DISPLAY_NAME_BY_KIND.folder;
 export const DRIVE_FILE_TYPE = DISPLAY_NAME_BY_KIND.file;
+export const DRIVE_GRANT_TYPE = DISPLAY_NAME_BY_KIND.grant;
 export const DRIVE_FOLDERS_COLLECTION = 'Folders';
 export const DRIVE_FILES_COLLECTION = 'Files';
+export const DRIVE_GRANTS_COLLECTION = 'Grants';
 export const DRIVE_FOLDER_EDGES = { folders: 'folders', files: 'files' } as const;
 /** The NATURAL names those edges publish — Title Case, the one convention
  *  across every adapter surface. The `fieldId` above stays the adapter's
@@ -182,6 +185,40 @@ function describeFile(): SchemaTypeDescriptor {
   };
 }
 
+// Under drive.file a token sees only what the user picked or the app made, so
+// a grant is the root of every read. A grant is written in a run like any
+// record; the write asks Drive first, so only an id this token can see is kept.
+function describeGrant(): SchemaTypeDescriptor {
+  return {
+    typeId: DRIVE_GRANT_TYPE,
+    displayName: DRIVE_GRANT_TYPE,
+    description:
+      'A Drive file or folder this connection reads from. Writing one ' +
+      '(`write drive-[:Grants]-> { Id: "…" }`) asks Drive for the id and keeps ' +
+      'it only if Google shows it to the Google account and app this connection ' +
+      'signed in with (two connections signed in with one account and one app see ' +
+      'the same items, and each can grant what the other was shown); a granted folder then ' +
+      'reads under `Folders`, a granted file under `Files`, a granted ' +
+      'spreadsheet under `Spreadsheet`. Writing an id again reads it again. ' +
+      'Deleting a Grant (`delete g`) makes this connection stop reading the item; ' +
+      'the item itself is not touched in Drive. Items on a shared drive are not read in this release.',
+    fields: [
+      field('id', {
+        displayName: 'Id',
+        kind: 'string',
+        required: true,
+        description: 'The Drive id of the file or folder (letters, digits, - and _), as in its Drive link.',
+      }),
+      readOnlyField('name', { displayName: 'Name', kind: 'string' }),
+      readOnlyField('mimeType', { displayName: 'Mime Type', kind: 'string' }),
+    ],
+    references: [],
+    uniquenessConstraints: undefined,
+    uniquenessAuthorable: false,
+    deletable: true,
+  };
+}
+
 // ── listEntryPoints ────────────────────────────────────────────────────────
 // Two entries, both READ-ONLY at the root (the granted items); creation
 // lives on the folder edges, where the parent is real.
@@ -208,6 +245,14 @@ export async function listEntryPoints(): Promise<SchemaEntryPoint[]> {
       readable: true,
       collectionName: DRIVE_FILES_COLLECTION,
     },
+    {
+      typeId: DRIVE_GRANT_TYPE,
+      displayName: DRIVE_GRANT_TYPE,
+      description: 'A Drive file or folder this connection reads from. Write one to grant it.',
+      writable: true,
+      readable: true,
+      collectionName: DRIVE_GRANTS_COLLECTION,
+    },
   ];
 }
 
@@ -226,7 +271,8 @@ export function rootDescriptor(): SchemaTypeDescriptor {
     displayName: 'Google Drive',
     description:
       'The Drive items this connection has been granted. Nothing else in the ' +
-      'account is visible — granting happens through the Google picker. ' +
+      'account is visible — grant an item by writing it to `Grants`, or ' +
+      'through the Google picker where a host offers it. ' +
       'Create inside a folder via its `Folders` / `Files` edges.',
     fields: [],
     references: [
@@ -237,8 +283,8 @@ export function rootDescriptor(): SchemaTypeDescriptor {
         direction: 'outgoing',
         name: DRIVE_FOLDERS_COLLECTION,
         description: 'Folders this connection has been granted.',
-        // The grants table is read `.orderBy('created_at', 'asc')` and this hop
-        // only filters it — so these arrive in the order they were granted.
+        // The host lists a state's keys in the order each was first written, and
+        // this hop only filters them: so these arrive in the order they were granted.
         sequenced: 'arrival',
       },
       {
@@ -248,7 +294,17 @@ export function rootDescriptor(): SchemaTypeDescriptor {
         direction: 'outgoing',
         name: DRIVE_FILES_COLLECTION,
         description: 'Files this connection has been granted.',
-        // Same grants table, same `.orderBy('created_at', 'asc')`.
+        // The same keys, in the same order.
+        sequenced: 'arrival',
+      },
+      {
+        fieldId: DRIVE_GRANTS_COLLECTION,
+        targetTypeId: DRIVE_GRANT_TYPE,
+        cardinality: 'many',
+        direction: 'outgoing',
+        name: DRIVE_GRANTS_COLLECTION,
+        description: 'Every file and folder this connection has been granted. Write one to grant it.',
+        writable: true,
         sequenced: 'arrival',
       },
     ],
@@ -264,5 +320,12 @@ export async function describe(input: {
   // recover the kind from the static name → kind map.
   const kind = structuredIdFor(input.name);
   if (!kind) return null;
-  return kind === 'folder' ? describeFolder() : describeFile();
+  switch (kind) {
+    case 'folder':
+      return describeFolder();
+    case 'file':
+      return describeFile();
+    case 'grant':
+      return describeGrant();
+  }
 }

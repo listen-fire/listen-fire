@@ -23,6 +23,14 @@ The module reaches `api.stripe.com`.
 
 ## What a movement sees
 
+The program below also uses three other modules: a CRM that your MCP server offers (the tool `find_customer_by_email`), Gmail, and Slack. Add them, and connect each with a credential of the name the program uses (`crm`, `billing_mail`, `team_slack`):
+
+```
+listen-fire add @lf/mcp
+listen-fire add @lf/gmail
+listen-fire add @lf/slack
+```
+
 ```
 pay = connect `@lf/stripe` using stripe_account
 cr = connect `@lf/mcp` using crm
@@ -135,3 +143,7 @@ reason = coalesce(last.`Failure Message`, last.`Outcome Seller Message`)
 - Stripe Connect: events and reads on connected accounts (the event's `account`, the `Stripe-Account` header).
 - More objects and events: payment intents, refunds, disputes (`charge.dispute.*`, `charge.refund.updated`), prices and products, a subscription's items, and a customer's discount, source and tax id events.
 - Stripe's thin events (API v2 event destinations), which carry no object.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the module against a fake Stripe.

@@ -36,7 +36,7 @@ import { META_RECORD_TYPE } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { GoogleDriveFilesAdapter } from './drive/adapter';
-import { DRIVE_FILES_COLLECTION, DRIVE_FOLDERS_COLLECTION } from './drive/schema_catalog';
+import { DRIVE_FILES_COLLECTION, DRIVE_FOLDERS_COLLECTION, DRIVE_GRANTS_COLLECTION } from './drive/schema_catalog';
 import { GOOGLE_DRIVE_ADAPTER_TYPE, structuredIdFor } from './drive/types';
 import { GOOGLE_DRIVE_MANIFEST } from './manifest';
 import { GoogleSheetsAdapter } from './sheets/adapter';
@@ -48,11 +48,11 @@ export type { GoogleSheetsClientSource } from './sheets/adapter';
 const isDriveType = (recordType: string | null | undefined): boolean =>
   recordType !== null && recordType !== undefined && structuredIdFor(recordType) !== undefined;
 
-/** The root's edges Drive answers: its two collections, by either the
+/** The root's edges Drive answers: its collections, by either the
  *  collection's name or the type's (`Folders` or `Folder`). */
 const isDriveRootEdge = (fieldId: string): boolean => {
   const name = naturalName(fieldId);
-  return name === DRIVE_FOLDERS_COLLECTION || name === DRIVE_FILES_COLLECTION || isDriveType(name);
+  return name === DRIVE_FOLDERS_COLLECTION || name === DRIVE_FILES_COLLECTION || name === DRIVE_GRANTS_COLLECTION || isDriveType(name);
 };
 
 export class GoogleDriveAdapter extends BaseAdapter {
@@ -115,8 +115,9 @@ export class GoogleDriveAdapter extends BaseAdapter {
         ...drive.descriptor,
         description:
           'The Drive items and spreadsheets this connection has been granted. Nothing else in the ' +
-          'account is visible — granting happens through the Google picker, or by creating the ' +
-          'item through this connection. Create inside a folder via its `Folders` / `Files` ' +
+          'account is visible — grant an item by writing it to `Grants` (or through the Google ' +
+          'picker where a host offers it), or create it through this connection. Create inside a ' +
+          'folder via its `Folders` / `Files` ' +
           'edges; create a spreadsheet along `Spreadsheet`.',
         references: [...drive.descriptor.references, ...sheets.descriptor.references],
       },

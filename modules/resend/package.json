@@ -2,7 +2,7 @@
   "name": "@listen-fire/resend",
   "license": "Apache-2.0",
   "version": "0.18.0",
-  "description": "Inbound email through Resend as a module (`@lf/resend`): each message Resend receives at the address you set up, checked by its Svix signature, fetched from Resend's API with your key, with its fields and attachments. Served by serve-module.",
+  "description": "Inbound email through Resend as a module (`@lf/resend`): each message Resend receives at the address you set up, checked by its Svix signature, fetched from Resend's API with your key, with its fields and attachments. Built as a WebAssembly component.",
   "engines": {
     "node": ">=24.20.0 <25"
   },
@@ -10,20 +10,25 @@
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs && node ../../scripts/check-email-shared.cjs",
     "test": "jest --config jest.config.cjs",
     "prepack": "node ../../scripts/build-packages.cjs .",
-    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "lf-build-component"
   },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",
   "lf": {
     "name": "@lf/resend",
+    "component": "dist/resend.wasm",
+    "capabilities": [
+      "files"
+    ],
     "reaches": [
       "api.resend.com"
-    ]
+    ],
+    "reachesAnyHost": "Resend gives each attachment as a download link, and it does not document which host that link is on."
   },
   "dependencies": {
-    "@listen-fire/module-kit": "workspace:^",
-    "html-to-text": "9.0.5"
+    "@listen-fire/module-kit": "workspace:^"
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.12.0 <1.0.0",
@@ -32,10 +37,11 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
-    "@types/html-to-text": "9.0.4",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "typescript": "5.5.4"

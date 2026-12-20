@@ -3,13 +3,17 @@
 // sending domain. Every key comes from the connection's credential; nothing
 // is read from the environment.
 
+import { createHmac } from 'node:crypto';
+
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { FileRef } from 'movement-engine/public/adapter';
 
-import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
+import { loadedModule, moduleManifest, noCredential, refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 
 import { EMAIL_MANIFEST, mailgunModule } from '../index';
 
+const lentNothing = { put: async (): Promise<FileRef> => ({ __brand: 'FileRef' }), read: async function* () {} };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 function credential(fields: CredentialFields): ModuleCredential {
@@ -23,16 +27,16 @@ function load(input: { credential: ModuleCredential }) {
     calls.push({ url: String(url), authorization: headers.get('authorization') });
     return new Response('bytes', { status: 200, headers: { 'content-type': 'text/plain' } });
   };
-  const loaded = adapterInProcess(mailgunModule, {
+  const context = lentContext({
     tenant: 'team-1',
     credential: input.credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: lentNothing,
     kv: refusingKv('no kv'),
     validateResults: true,
   });
-  return { adapter: loaded.adapter, manifest: loaded.manifest, calls };
+  return { adapter: mailgunModule.create(context), manifest: moduleManifest(loadedModule(mailgunModule, context)), calls };
 }
 
 const owned = (handle: string): { ref: FileRef } => ({
@@ -100,9 +104,9 @@ describe('@lf/mailgun', () => {
       const keyless = load({ credential: credential({ sendingDomain: 'example.com' }) });
       await expect(keyless.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow(/no Mailgun API key/);
       const domainless = load({ credential: credential({ apiKey: 'k' }) });
-      await expect(domainless.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow(/sending domain/);
+      await expect(domainless.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow('mailgun: the credential names no sendingDomain, so no attachment is fetched.');
       const none = load({ credential: noCredential('none') });
-      await expect(none.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow(/sending domain/);
+      await expect(none.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow('mailgun: the credential names no sendingDomain, so no attachment is fetched.');
       expect([...keyless.calls, ...domainless.calls, ...none.calls]).toEqual([]);
     } finally {
       if (before === undefined) delete process.env.MAILGUN_API_KEY;
@@ -114,6 +118,49 @@ describe('@lf/mailgun', () => {
     const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
     await expect(adapter.resolveFileRef?.(owned('resend:e1/a1'))).rejects.toThrow(/not one its owner mailgun issued/);
     await expect(adapter.resolveFileRef?.(owned('https://evilmailgun.net/v3/domains/example.com/x'))).rejects.toThrow(/not one its owner mailgun issued/);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('a replay of one signed delivery with another body', () => {
+  it('cannot make the module send the key to a path that is not a stored attachment', async () => {
+    const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
+    const secret = 'signing-key';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac('sha256', secret).update(`${timestamp}tok-1`).digest('hex');
+    const link = 'https://storage.mailgun.net/v3/domains/example.com/credentials';
+    const body = new URLSearchParams({
+      sender: 'ada@example.com',
+      recipient: 'in+k@lf.test',
+      subject: 'Not what Mailgun sent',
+      'Message-Id': '<m-9@example.com>',
+      attachments: JSON.stringify([{ url: link, name: 'x.txt', 'content-type': 'text/plain', size: 1 }]),
+      timestamp,
+      token: 'tok-1',
+      signature,
+    }).toString();
+    const answer = await adapter.checkInbound!({
+      request: { method: 'POST', path: '/mail', query: '', headers: {}, body: Buffer.from(body).toString('base64') },
+      secret,
+    });
+    expect(answer.outcome).toBe('accepted');
+    await expect(adapter.resolveFileRef?.(owned(link))).rejects.toThrow(/refusing to fetch the attachment at storage\.mailgun\.net\/v3\/domains\/example\.com\/credentials/);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('an attachment the post listed with no link', () => {
+  it('fails by name when read, and makes no request', async () => {
+    const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
+    await expect(adapter.resolveFileRef?.(owned('mailgun:no-link'))).rejects.toThrow('mailgun: the post listed this attachment with no link, so there is nothing to fetch.');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('an attachment the post listed as something that is not an entry', () => {
+  it('fails by name when read, and makes no request', async () => {
+    const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
+    await expect(adapter.resolveFileRef?.(owned('mailgun:not-an-object'))).rejects.toThrow('mailgun: the post listed this attachment as something that is not an attachment entry (an object with a link), so there is nothing to fetch.');
     expect(calls).toEqual([]);
   });
 });

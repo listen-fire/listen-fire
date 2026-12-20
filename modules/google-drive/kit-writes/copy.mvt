@@ -1,0 +1,11 @@
+drive = connect `@lf/google-drive` using kit_test
+
+function copy(run: <manual-[:Invocations]->>) {
+  deals = only(drive-[f:Folders WHERE f.Name == "Deals"]->)
+  if (deals == null) { fail("no Deals folder") }
+  template = only(deals-[t:Files WHERE t.Name == "Brief template"]->)
+  if (template == null) { fail("no Brief template") }
+  write (deals-[:Files]->, template-[:Copies]->) { Name: "Acme brief" }
+}
+
+listen to manual-[:Invocations]-> fire copy

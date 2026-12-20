@@ -1,19 +1,21 @@
 // A spreadsheet and a folder through one Google Drive connection, with
 // listen-fire against the fake Drive and Sheets in packages/fake-channels:
 // listen-fire connect @lf/google-drive (pointed at the fake) → listen-fire
-// credential add --headless → the picker's grants (the module's kv) →
-// listen-fire check → listen-fire run. The program finds the spreadsheet and
+// credential add --headless → a run that grants the folder and the spreadsheet
+// (`write drive-[:Grants]->`, kept as the module's state) → listen-fire check →
+// listen-fire run. The program finds the spreadsheet and
 // the folder among the same grants, and appends a row to the spreadsheet's
 // table.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { lf as lfSync } from './example';
+import { driveFile, grantByRun } from './google_drive_fixture';
 import { freePort, lf, ok } from './interactive';
 
 async function fakeChannels(): Promise<{ url: string; stop(): Promise<void> }> {
@@ -72,20 +74,16 @@ test('one Google Drive connection reads a granted folder and appends a row to a 
     adding.answer(location);
     assert.match(await ok(adding), /added henry_drive/);
 
-    // The picker's grants: a folder the fake does not hold (a folder read
-    // lists the grants alone) and the spreadsheet the fake seeds by default.
-    appendFileSync(join(dir, 'externals/google_drive/lf-external.yaml'), 'env:\n  MODULE_STATE_DIR: "{lf}"\n');
-    const state = join(dir, '.lf/externals/google_drive');
-    mkdirSync(state, { recursive: true });
-    writeFileSync(
-      join(state, 'local.json'),
-      JSON.stringify({
-        entries: [
-          { key: 'granted/fold-briefs', value: { mimeType: FOLDER, name: 'Briefs' } },
-          { key: 'granted/test-spreadsheet-001', value: { mimeType: SPREADSHEET, name: 'Pipeline Sheet' } },
-        ],
-      }),
-    );
+    // The grants: a Briefs folder, and the spreadsheet the fake seeds by
+    // default, which Drive answers for as a file too. A program that walks the
+    // spreadsheet's tables checks once it is granted: its tables are read from Google.
+    const seeded = await fetch(`${F}/admin/gdrive/seed`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entities: [driveFile('fold-briefs', 'Briefs', FOLDER), driveFile('test-spreadsheet-001', 'Pipeline Sheet', SPREADSHEET)] }),
+    });
+    assert.equal(seeded.status, 200);
+    grantByRun(dir, ['fold-briefs', 'test-spreadsheet-001']);
     writeFileSync(join(dir, 'movements/hello.mvt'), PROGRAM);
 
     const checked = lfSync(dir, 'check');

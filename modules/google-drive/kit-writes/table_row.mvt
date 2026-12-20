@@ -1,0 +1,9 @@
+drive = connect `@lf/google-drive` using kit_test
+
+function table_row(run: <manual-[:Invocations]->>) {
+  sheet = only(drive-[s:Spreadsheet WHERE s.Title == "Pipeline Sheet"]->)
+  if (sheet == null) { fail("no Pipeline Sheet") }
+  write sheet-[:`Companies (table)`]-> { unique by (Name), Name: "Acme", Stage: "Seed" }
+}
+
+listen to manual-[:Invocations]-> fire table_row

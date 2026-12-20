@@ -6,11 +6,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { lf as lfSync } from './example';
+import { grantByRun } from './google_drive_fixture';
 import { freePort, lf, ok } from './interactive';
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -93,11 +94,8 @@ test('a PDF attached to a Gmail message is refused by name while the Gmail compo
     await ok(lf(dir, ['connect', '@lf/google-drive', ...oauth, '--client-id', 'lf-drive-app', '--client-secret', 'lf-drive-secret', '--redirect-port', '0']));
     await signIn(dir, 'gmail', 'henry_mail', 'gmail', ['dev-loop@listen-fire.local', '', '', '', '']);
     await signIn(dir, '@lf/google-drive', 'henry_drive', 'google', ['', '']);
-    // The Drive picker's grant of the Invoices folder (the module's kv).
-    appendFileSync(join(dir, 'externals/google_drive/lf-external.yaml'), 'env:\n  MODULE_STATE_DIR: "{lf}"\n');
-    const state = join(dir, '.lf/externals/google_drive');
-    mkdirSync(state, { recursive: true });
-    writeFileSync(join(state, 'local.json'), JSON.stringify({ entries: [{ key: 'granted/fold-inv', value: { mimeType: FOLDER, name: 'Invoices' } }] }));
+    // A run grants the Invoices folder to the Drive connection (kept as the module's state).
+    grantByRun(dir, ['fold-inv']);
 
     writeFileSync(join(dir, 'movements/invoices.mvt'), PROGRAM);
     const checked = lfSync(dir, 'check');

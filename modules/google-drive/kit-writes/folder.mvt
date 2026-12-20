@@ -1,0 +1,9 @@
+drive = connect `@lf/google-drive` using kit_test
+
+function folder(run: <manual-[:Invocations]->>) {
+  deals = only(drive-[f:Folders WHERE f.Name == "Deals"]->)
+  if (deals == null) { fail("no Deals folder") }
+  write deals-[:Folders]-> { Name: "Clients" }
+}
+
+listen to manual-[:Invocations]-> fire folder

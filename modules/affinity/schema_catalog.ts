@@ -9,7 +9,7 @@
 // constraints (adapter-minimalism). `describe` therefore leaves
 // `uniquenessConstraints` unset.
 
-import { isHostStop, type AffinityAPIClient } from './api_client';
+import { endsTheCall, type AffinityAPIClient } from './api_client';
 import type {
   SchemaEntryPoint,
   SchemaFieldDescriptor,
@@ -623,6 +623,8 @@ function customFieldReference(
     // at the freshly written child — append for `allows_multiple`, replace for
     // single. Both createOrganization and createPerson call it.
     writable: true,
+    // The record carries no ids for this field (they sit behind /field-values), and getRelated has no read of it: a program that checks must not fail at run on the module's own word.
+    readable: false,
     description: `${displayName} — a ${targetEntity} reference field on this record. A linked write sets it to the ${targetEntity} written along the edge.`,
   };
 }
@@ -805,7 +807,7 @@ export async function listEntryPoints(input: {
   try {
     lists = await cachedLists({ client: input.client, teamId: input.teamId });
   } catch (err) {
-    if (isHostStop(err)) throw err;
+    if (endsTheCall(err)) throw err;
     // A whoami/list failure shouldn't blank the whole picker — the generic
     // list-entry type above still lets the user author with an explicit listId.
     lists = [];
@@ -871,7 +873,7 @@ export async function loadPerListTypes(input: {
   try {
     lists = await cachedLists({ client: input.client, teamId: input.teamId });
   } catch (err) {
-    if (isHostStop(err)) throw err;
+    if (endsTheCall(err)) throw err;
     lists = [];
   }
   for (const list of lists) {
@@ -930,7 +932,7 @@ async function describeListEntryCollection(input: {
   try {
     lists = await cachedLists({ client: input.client, teamId: input.teamId });
   } catch (err) {
-    if (isHostStop(err)) throw err;
+    if (endsTheCall(err)) throw err;
     lists = [];
   }
   const ownLists = lists.filter((l) => listEntityKind(l.type) === input.listsFor);
@@ -1134,24 +1136,19 @@ export async function describe(input: {
     (entity === 'list-entry' && listId != null)
       ? { deletable: true }
       : {}),
-    // Identity is the module's own: Affinity's domain/name (org) and email/name
-    // (person) natural keys are surfaced as fields, not declared as native
-    // uniqueness constraints. `resolveEntity` answers the one record its rules
-    // find, or none, so the engine takes that record or creates.
+    // Identity is the module's own rules, not native uniqueness constraints:
+    // Affinity's domain/name (org) and email/name (person) are surfaced as
+    // fields. `resolveEntity` answers the one record its rules find, marked
+    // exact, which the engine takes. A program may write `unique by` on an
+    // organization (Domain, Name) or a person (Email, First name, Last name);
+    // any other key fails the write by name.
     uniquenessConstraints: undefined,
-    // Org/person resolution runs through the module's own rules (a domain
-    // compared after normalising, an email among several, case ignored), not
-    // exact equality of the written fields. A program cannot write `unique by`
-    // for Affinity, so it never names `FUZZY` here: the module decides
-    // identity by its rules. The attached entities (list-entry/note/file) have
-    // no identity resolution.
-    supportsFuzzyResolution: entity === 'organization' || entity === 'person',
-    // Affinity decides org/person identity ITSELF, with a workspace-vs-global
-    // nuance a movement can't express. So `unique by` is NOT author-configurable
-    // here; the checker rejects it rather than letting it be silently ignored.
-    ...(entity === 'organization' || entity === 'person'
-      ? { uniquenessAuthorable: false }
-      : {}),
+    // Field ids, as the host projects them. Only a name has a near match: Affinity's `term` search is a substring
+    // match, and a `FUZZY` entry sends the near records (workspace first, at
+    // most `judge_candidates`) to the judge when no rule finds one. A domain or
+    // an email is found exactly or not at all. The attached entities
+    // (list-entry/note/file) have no identity resolution.
+    supportsFuzzyResolution: entity === 'organization' ? ['name'] : entity === 'person' ? ['firstName', 'lastName'] : false,
   };
 }
 

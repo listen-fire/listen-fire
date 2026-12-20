@@ -19,6 +19,15 @@ The credential asks for:
 
 The module reaches `slack.com` and `files.slack.com`.
 
+## A first program
+
+```
+chat = connect `@lf/slack` using team_slack
+general = only(chat-[c:Channels WHERE c.Name == "general"]->)
+```
+
+The walk finds the channel named `general`. A write along its `Messages` edge posts there.
+
 ## Settings
 
 Each Slack delivery (a message, a reaction, a press) may need two lookups the delivery does not carry: the channel's name (`conversations.info`, kept a minute) and the app's bot user (`auth.test`, kept an hour), which `Mentions App` compares. Slack wants an answer to a delivery within three seconds, so these lookups are bounded. A lookup that fails is not retried and does not hold the delivery: the arrival goes on without what it could not read, and a listen that needed it cannot be judged.
@@ -30,8 +39,15 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 | `lookup_timeout_ms` | 2000 | how long one lookup may take (at least 1) |
 | `lookup_retries` | 0 | how many times a failed lookup is asked again, waiting 1 second, then 2, then 4; a rate-limited one never is |
 | `lookup_failure_cache_ms` | 5000 | how long a failed lookup answers its failure before Slack is asked again, so an outage is not asked once per delivery (0: not kept) |
+| `member_pages` | 100 | the most pages of 1000 members one read of a channel's `Members` takes (at least 1) |
+| `user_pages` | 50 | the most pages of 1000 users one read of `Users`, or of the roster behind `Members` and an `@[Name]` mention, takes (at least 1) |
+| `history_pages` | 25 | the most pages of 200 messages one read of a channel's `Messages` takes (at least 1) |
+| `replies_pages` | 25 | the most pages of 200 replies one read of a thread's `Replies` takes (at least 1) |
+| `channel_pages` | 50 | the most pages of 1000 channels one read of `Channels`, or a lookup of a channel by name, takes (at least 1) |
 
 Deliveries arriving together that need the same lookup ask Slack once.
+
+A read that comes in pages returns every page, or fails naming what it was reading, how many pages it took and the setting that raises the limit. It never returns the pages it had. A channel with 10,000 members takes 10 requests for `Members` and 10 more for the users behind them. Reading 10,000 messages of a channel's history takes 50 requests, which is past `history_pages` at its default (5,000 messages): a `LIMIT` of 5,000 or less stops at the page that holds it. Reading the 10,000 replies of one thread takes 50 requests, and listing 10,000 channels takes 10. A message with an `@[Name]` mention reads the same two lists, and fails when either is longer than its setting allows.
 
 ## Files
 
@@ -58,3 +74,7 @@ Every call goes through the host's fetch. Calls a run makes (everything except a
 - One call's worst case is 3 waits of 120 seconds plus those 20 seconds, under the 600 seconds a host gives one module call by default (`callTimeout` in `lf.yaml`). A call that reads many pages of history can still pass that limit.
 
 A delivery's lookups never wait on a rate limit: they fail at once.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the programs in `kit-writes/` against a fake Slack.

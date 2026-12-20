@@ -9,9 +9,10 @@
 // grant: like the real API, the fake answers 404 for it.
 
 import { createHash } from 'node:crypto';
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import express from 'express';
 import type { EntityStore } from '../store';
+import { bearerOf, isRefusedBearer } from './oauth';
 
 const SVC = 'gdrive';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -82,13 +83,32 @@ function matchesQuery(data: Record<string, unknown>, q: string): boolean {
 export function gdriveRoutes(store: EntityStore): Router {
   const r = Router();
 
+  // Like the real API, refuse an access token the fake OAuth provider has
+  // expired; a token it never issued is a fixture credential and passes.
+  const refuseExpired: RequestHandler = (req, res, next) => {
+    if (isRefusedBearer(store, bearerOf(req))) {
+      return res.status(401).json({ error: { code: 401, message: 'Request had invalid authentication credentials.', status: 'UNAUTHENTICATED' } });
+    }
+    next();
+  };
+  r.use('/drive/v3', refuseExpired);
+  r.use('/upload/drive/v3', refuseExpired);
+
   r.get('/drive/v3/files', (req, res) => {
     const q = String(req.query.q ?? '');
     const files = store
       .list(SVC, 'file')
       .filter((f) => matchesQuery(f.data, q))
       .map((f) => fileOut(f.data));
-    res.json({ files });
+    // Pages as Drive's list does: `pageSize` children at a time and a
+    // `nextPageToken` while more remain. With no `pageSize` every match is one
+    // page (Drive's own default is 100), so other fakes' readers stay unpaged.
+    const pageSize = Number(req.query.pageSize);
+    if (!Number.isInteger(pageSize) || pageSize < 1) return res.json({ files });
+    const from = req.query.pageToken === undefined ? 0 : Number(String(req.query.pageToken).replace(/^page-/, ''));
+    if (!Number.isInteger(from) || from < 0) return res.status(400).json({ error: { code: 400, message: 'Invalid Value', status: 'INVALID_ARGUMENT' } });
+    const next = from + pageSize;
+    res.json({ files: files.slice(from, next), ...(next < files.length ? { nextPageToken: `page-${next}` } : {}) });
   });
 
   // Metadata-only create (folders).
@@ -152,7 +172,7 @@ export function gdriveRoutes(store: EntityStore): Router {
 
   r.get('/drive/v3/files/:id', (req, res) => {
     const file = store.get(SVC, 'file', req.params.id);
-    if (!file) return res.status(404).json({ error: 'not found' });
+    if (!file || file.data.granted === false) return res.status(404).json({ error: 'not found' });
     if (req.query.alt === 'media') {
       res.setHeader(
         'Content-Type',

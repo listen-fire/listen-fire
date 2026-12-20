@@ -28,7 +28,9 @@ export const GOOGLE_DRIVE_MANIFEST: AdapterManifest = {
     'content), and read and append rows of a granted spreadsheet.',
   authoringHints:
     'Drive: the granted folders and files are the `Folders` and `Files` collections; create ' +
-    'inside a folder along its edges (`write folder-[:Files]-> { … }`). Sheets: each Google ' +
+    'inside a folder along its edges (`write folder-[:Files]-> { … }`). A connection sees only ' +
+    'what it was granted or created: grant a file or folder by its Drive id with ' +
+    '`write drive-[:Grants]-> { Id: "…" }` (Google must show it to the Google account and app the connection signed in with; shared drives are not read in this release). Sheets: each Google ' +
     'spreadsheet holds its own tables, tabs and named cells, so ' +
     'this connection publishes ONE `Spreadsheet` collection, not the leaves. ' +
     'Reach a spreadsheet by narrowing it — ' +

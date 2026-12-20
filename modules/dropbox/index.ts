@@ -12,4 +12,5 @@ export * from './api_client';
 export { dropboxClientFrom, defineDropboxModule } from './dropbox_module';
 export * from './manifest';
 export * from './schema';
+export * from './settings';
 export * from './types';

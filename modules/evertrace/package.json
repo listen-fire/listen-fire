@@ -73,7 +73,8 @@
     "directory": "modules/evertrace"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",

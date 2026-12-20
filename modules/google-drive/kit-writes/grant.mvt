@@ -1,0 +1,7 @@
+drive = connect `@lf/google-drive` using kit_test
+
+function grant(run: <manual-[:Invocations]->>) {
+  write drive-[:Grants]-> { Id: "doc-template" }
+}
+
+listen to manual-[:Invocations]-> fire grant

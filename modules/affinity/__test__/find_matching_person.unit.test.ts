@@ -185,7 +185,8 @@ describe('AffinityOperations.findMatchingPerson — two people fit the name', ()
 
     await expect(operations.findMatchingPerson({ name: 'Jane Doe' })).rejects.toThrow(
       '2 people in Affinity are named "Jane Doe", so the write cannot tell which one to change. ' +
-        "Write the person's Email, and the write finds them by their email.",
+        "Write the person's Email, and the write finds them by their email. " +
+        'They are: id 2 "Jane Doe"; id 5 "Jane Doe".',
     );
   });
 
@@ -297,14 +298,14 @@ describe('a Person valued field written by name', () => {
   it('the exact full name is the person', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect((await checkedFounders(operations, 'Ada Veltha')).values[0].reference).toEqual(expect.objectContaining({ id: 5 }));
+    expect((await checkedFounders(operations, 'Ada Veltha')).values[0].send).toEqual({ kind: 'reference', found: expect.objectContaining({ id: 5 }) });
     expect(createPerson).not.toHaveBeenCalled();
   });
 
   it('a near name finds no person, so the write creates one', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect((await checkedFounders(operations, 'Ada Velt')).values[0].reference).toBeNull();
+    expect((await checkedFounders(operations, 'Ada Velt')).values[0].send).toEqual({ kind: 'reference', found: null });
     expect(createPerson).not.toHaveBeenCalled();
   });
 
@@ -319,7 +320,8 @@ describe('a Person valued field written by name', () => {
       checkCustomFieldValues(operations, { entityType: 'organization', fieldValues: { Founders: 'Ada Veltha' } }),
     ).rejects.toThrow(
       '2 people in Affinity are named "Ada Veltha", so the field "Founders" cannot tell which one to point at. ' +
-        "Write the person with their Email and link them through the field's edge.",
+        "Write the person with their Email and link them through the field's edge. " +
+        'They are: id 5 "Ada Veltha"; id 6 "Ada Veltha".',
     );
     expect(createPerson).not.toHaveBeenCalled();
   });

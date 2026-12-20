@@ -7,7 +7,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 
 import { MAX_TOOL_PAGES, MAX_TOOLS, McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
-import { McpHttpClient, McpHttpError } from '../mcp_http';
+import { MCP_MAX_ANSWER_BYTES, MCP_MAX_EVENT_BYTES, McpHttpClient, McpHttpError } from '../mcp_http';
+import { ComponentHeaders, ComponentResponse, ComponentTextDecoder, type LiveRest } from '@listen-fire/module-kit/component/web';
+
 import { startFakeMcpServer } from './fake_server';
 
 interface Seen {
@@ -276,12 +278,19 @@ describe('the MCP client over fetch', () => {
       expect((await connected.listTools()).tools.map((t) => t.name)).toEqual(['caf\u00e9\u20ac']);
     });
 
-    it('never takes a request from the server for the answer, even one with the id of the request it answers', async () => {
+    it('never takes a request from the server for the answer: one it does not speak fails the request by name at once, even with the id of the request it answers', async () => {
       server.replies['tools/list'] = (res, seen) =>
-        stream(res, [event({ jsonrpc: '2.0', id: seen.body?.id, method: 'sampling/createMessage', params: {} }), event(result(seen, { tools: TOOLS }))]);
+        stream(res, [event({ jsonrpc: '2.0', id: seen.body?.id, method: 'sampling/createMessage', params: {} }), event(result(seen, { tools: TOOLS }))], { end: false });
+      const connected = client({ timeoutMs: 5000 });
+      await connected.connect();
+      await expect(connected.listTools()).rejects.toThrow('the server asked this client for sampling/createMessage while answering tools/list, which this module does not speak');
+    });
+
+    it('fails by name on a request from the server inside a JSON answer too', async () => {
+      server.replies['tools/list'] = (res, seen) => json(res, [{ jsonrpc: '2.0', id: 'e1', method: 'elicitation/create', params: {} }, result(seen, { tools: TOOLS })]);
       const connected = client();
       await connected.connect();
-      expect((await connected.listTools()).tools).toHaveLength(1);
+      await expect(connected.listTools()).rejects.toThrow('the server asked this client for elicitation/create while answering tools/list, which this module does not speak');
     });
 
     it('reads one very long line sent a byte at a time without rescanning it for every byte', async () => {
@@ -349,6 +358,19 @@ describe('the MCP client over fetch', () => {
       const connected = client({ timeoutMs: 80 });
       await connected.connect();
       await expect(connected.listTools()).rejects.toThrow('the server did not answer tools/list within 80 ms');
+    });
+
+    it('says that a stream must end after the result when no answer had come by the time limit, as a fetch that answers only a whole body leaves it', async () => {
+      const deaf: typeof fetch = () => new Promise<Response>(() => undefined);
+      const connected = client({ timeoutMs: 80, fetch: deaf });
+      await expect(connected.connect()).rejects.toThrow('the server did not answer initialize within 80 ms; a server that answers with an event stream must end the stream after the result');
+    });
+
+    it('does not say so when the answer had come and only its stream stayed open', async () => {
+      server.replies['tools/list'] = (res) => stream(res, [': still working\n\n'], { end: false });
+      const connected = client({ timeoutMs: 80 });
+      await connected.connect();
+      await expect(connected.listTools()).rejects.not.toThrow('must end the stream');
     });
 
     it('stops a server that sends nothing at all at the time limit', async () => {
@@ -568,3 +590,126 @@ describe('a connection listing the tools of a server that pages without end', ()
     }
   });
 });
+
+describe('the MCP client in a component, over the fetch a component has', () => {
+  // A component's globals: its TextDecoder decodes a whole input only, and it
+  // has no Headers and no AbortController. Its fetch answers a body as an async
+  // iterable of chunks with no reader, the part past the first chunk arriving
+  // as the client reads it.
+  const saved = { TextDecoder: globalThis.TextDecoder, Headers: globalThis.Headers, AbortController: globalThis.AbortController };
+  beforeEach(() => {
+    Reflect.set(globalThis, 'TextDecoder', ComponentTextDecoder);
+    Reflect.deleteProperty(globalThis, 'Headers');
+    Reflect.deleteProperty(globalThis, 'AbortController');
+  });
+  afterEach(() => {
+    for (const [name, value] of Object.entries(saved)) Reflect.set(globalThis, name, value);
+  });
+
+  const encode = (text: string): Uint8Array => new Uint8Array(Buffer.from(text));
+
+  function answered(url: string, contentType: string, chunks: Uint8Array[], headers: Array<[string, string]> = []): ComponentResponse {
+    const [first, ...rest] = chunks;
+    const live: LiveRest = { pull: async () => rest.shift(), finish: () => undefined, abandon: () => undefined };
+    return new ComponentResponse(url, 200, new ComponentHeaders([['content-type', contentType], ...headers]), first ?? new Uint8Array(), live);
+  }
+
+  function componentServer(reply: (message: { id: number; method: string }) => ComponentResponse | undefined): { fetch: typeof fetch; sent: Array<Record<string, string>> } {
+    const sent: Array<Record<string, string>> = [];
+    const componentFetch = async (input: string, init: { headers?: Record<string, string>; body?: string }): Promise<ComponentResponse> => {
+      sent.push({ ...init.headers });
+      const message: { id?: number; method: string } = JSON.parse(String(init.body));
+      if (message.id === undefined) return new ComponentResponse(input, 202, new ComponentHeaders([]), new Uint8Array());
+      const given = reply({ id: message.id, method: message.method });
+      if (given !== undefined) return given;
+      return answered(input, 'application/json', [encode(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: INITIALIZED }))], [['mcp-session-id', 'sess-c']]);
+    };
+    return { fetch: (...args) => Reflect.apply(componentFetch, undefined, args), sent };
+  }
+
+  it('reads an event stream whose chunks split an event and a character, and a JSON answer in chunks', async () => {
+    const url = 'https://mcp.example/mcp';
+    const { fetch: given, sent } = componentServer(({ id, method }) => {
+      if (method === 'tools/list') {
+        const bytes = encode(`: hi\n\nevent: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: {} })}\n\n${event({ jsonrpc: '2.0', id, result: { tools: [{ name: 'caf\u00e9\u20ac', inputSchema: {} }] } })}`);
+        const cut = bytes.indexOf(0xe2) + 1;
+        return answered(url, 'text/event-stream', [bytes.subarray(0, 9), bytes.subarray(9, cut), bytes.subarray(cut)]);
+      }
+      if (method === 'tools/call') {
+        const bytes = encode(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'na\u00efve' }] } }));
+        const cut = bytes.indexOf(0xc3) + 1;
+        return answered(url, 'application/json; charset=utf-8', [bytes.subarray(0, cut), bytes.subarray(cut)]);
+      }
+      return undefined;
+    });
+    const connected = new McpHttpClient({ url, headers: { Authorization: 'Bearer t0k' }, fetch: given });
+    await connected.connect();
+    expect((await connected.listTools()).tools.map((t) => t.name)).toEqual(['caf\u00e9\u20ac']);
+    expect(await connected.callTool('one', {})).toEqual({ content: [{ type: 'text', text: 'na\u00efve' }] });
+    expect(sent[2]).toMatchObject({ authorization: 'Bearer t0k', 'mcp-session-id': 'sess-c', 'mcp-protocol-version': PROTOCOL });
+  });
+});
+
+describe('the bound on one event of a stream', () => {
+  let server: Scripted;
+  beforeEach(async () => {
+    server = await scripted();
+  });
+  afterEach(() => server.close());
+
+  it('refuses one event larger than the most it holds, though the stream as a whole is within its bound', async () => {
+    server.replies['tools/list'] = (res, seen) => stream(res, [event(result(seen, { tools: [{ name: 'x'.repeat(2000), inputSchema: {} }] }))]);
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow('an event in the server’s event stream is larger than the 1000 bytes this client reads in one event');
+  });
+
+  it('refuses a line that grows past it before it ends, without waiting for the time limit', async () => {
+    server.replies['tools/list'] = (res) => stream(res, [`data: ${'x'.repeat(700)}`, 'x'.repeat(700)], { end: false });
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000, timeoutMs: 5000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow('an event in the server’s event stream is larger than the 1000 bytes this client reads in one event');
+  });
+
+  it('counts each event on its own: many events each within it pass', async () => {
+    server.replies['tools/list'] = (res, seen) =>
+      stream(res, [...Array.from({ length: 5 }, () => event({ jsonrpc: '2.0', method: 'notifications/message', params: { data: 'y'.repeat(600) } })), event(result(seen, { tools: TOOLS }))]);
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000 });
+    await connected.connect();
+    expect((await connected.listTools()).tools).toHaveLength(1);
+  });
+
+  it('is by default the bound on a whole answer, so an answer may be as large in an event as in a JSON body', () => {
+    expect(MCP_MAX_EVENT_BYTES).toBe(MCP_MAX_ANSWER_BYTES);
+  });
+});
+
+describe('an answer cut off before it is whole', () => {
+  let server: Scripted;
+  beforeEach(async () => {
+    server = await scripted();
+  });
+  afterEach(() => server.close());
+
+  it('fails an event stream the server breaks off before the answer, naming the request', async () => {
+    server.replies['tools/list'] = (res) => {
+      stream(res, [event({ jsonrpc: '2.0', method: 'notifications/progress', params: {} })], { end: false });
+      setTimeout(() => res.socket?.destroy(), 20);
+    };
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, timeoutMs: 5000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow(/^the server’s event stream broke off before it answered tools\/list: /);
+  });
+
+  it('fails a JSON answer the server breaks off, naming the request', async () => {
+    server.replies['tools/list'] = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+      res.write('{"jsonrpc":"2.0",');
+      setTimeout(() => res.socket?.destroy(), 20);
+    };
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, timeoutMs: 5000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow(/^the server’s answer to tools\/list broke off: /);
+  });
+});
+

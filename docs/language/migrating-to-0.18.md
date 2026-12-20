@@ -115,11 +115,11 @@ A project that received mail from both providers at one door now has two connect
 
 ### What a program writes now
 
-A program connects `google_drive` where it connected `google_sheets`. Nothing else in it changes:
+A program connects `google_drive` where it connected `google_sheets`. Apart from how `spreadsheet:` is matched, nothing else in it changes:
 
 - The record types keep their names: `Spreadsheet`, `Cell`, `Named cell`, and each spreadsheet's tables, tabs and named cells, such as `` `Companies (table)` ``.
 - The edges and fields keep their names.
-- The `spreadsheet:` argument stays, and means what it meant.
+- The `spreadsheet:` argument stays, and is matched differently (see below).
 
 Before:
 
@@ -133,7 +133,14 @@ After:
 pipeline = connect google_drive using acme { spreadsheet: "Pipeline Sheet" }
 ```
 
-A connection given `spreadsheet:` offers only that spreadsheet's tables, tabs and cells, as before. A connection without it offers Drive's `Folders` and `Files` and the `Spreadsheet` collection.
+A connection given `spreadsheet:` offers only that spreadsheet's tables, tabs and cells. A connection without it offers Drive's `Folders` and `Files` and the `Spreadsheet` collection.
+
+### How `spreadsheet:` is matched now
+
+- The name must be the granted spreadsheet's name exactly. A different letter case no longer matches, and a name that matches no granted spreadsheet no longer falls back to another one.
+- A program with `spreadsheet: "pipeline sheet"` that used to run against the spreadsheet named `Pipeline Sheet` now fails `listen-fire check` with: `Google Sheets: this connection is set to the spreadsheet "pipeline sheet", but no granted spreadsheet has that name (granted: "Pipeline Sheet").` Nothing is read or written.
+- Set `spreadsheet:` to the granted name exactly. A spreadsheet is granted by a run that writes `drive-[:Grants]-> { Id }` through a connection that does not set `spreadsheet:`.
+- A write that names no spreadsheet used to go to the first spreadsheet that held the table. When two granted spreadsheets hold a table of the same name, it now fails by name and writes nothing. Set `spreadsheet:` on the connection, or write through a `Spreadsheet` node.
 
 A program that still names `google_sheets` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the rename above.
 
@@ -148,7 +155,25 @@ listen-fire credential add --module @lf/google-drive <name>
 
 Use the name your programs give after `using`, so they need no other change. If the project already connects `@lf/google-drive`, its credential reaches the spreadsheets as well, and the second command is not needed.
 
-The spreadsheets a Sheets connection was granted are not carried over either. Grant them to the Google Drive connection again, where your host offers Google's picker.
+The spreadsheets a Sheets connection was granted are not carried over either. Grant them to the Google Drive connection again: through Google's picker where your host offers it, or in a run, by each spreadsheet's id:
+
+```
+write drive-[:Grants]-> { Id: "1AbC…" }
+```
+
+The module asks Google for the id and keeps the grant only if Google shows the spreadsheet to the connection. Google's documentation says it decides that by the Google account that signed in and the app (the OAuth client), not by the connection, and that under its narrow `drive.file` permission it shows only what that app created or was given through Google's picker. So:
+
+- A spreadsheet you made by hand in Google Sheets or Drive is not shown (by Google's documentation), and granting it in a run is refused with "Drive does not show this connection that file or folder". Pick it where your host offers Google's picker, or make a new spreadsheet in a run and copy the data into it:
+
+  ```
+  write drive-[:Spreadsheet]-> { Title: "Pipeline Sheet" }
+  ```
+
+- A spreadsheet the old Sheets connection was given is shown to the Drive connection only when both signed in with the same Google account and the same OAuth client id. With a different client id it is refused the same way.
+- Two credentials signed in with one Google account and one OAuth client see the same items, so each can grant what the other was shown, and a granted folder also lists the files the other made in it.
+- Items on a shared drive are not read in this release, and a grant of one is refused when Google does not answer for it (not tried against Google).
+
+Grants made the old way are not carried over. The Sheets module's grants are not (above), and neither are the grants a served Google Drive module kept in its state folder. After upgrading, grant each folder, file and spreadsheet again: in a run with one `write drive-[:Grants]-> { Id: "…" }` for each, or through Google's picker where your host offers it. A grant is removed by deleting it (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`). Signing in to the credential again also forgets every grant kept for it, so grant them again after that too.
 
 ### Retries
 
@@ -304,18 +329,26 @@ Why: a module that asks a model cannot be an installed WebAssembly module, and a
 
 ### Which record a write lands on
 
-A write still names no `unique by`. The module finds the record by its own rules, in this order:
+A write that names no `unique by` finds the record by the module's own rules, in this order. A `match` on a company or a person must name a `unique by`, and a write may:
+
+- A company: `unique by (Name)` or `unique by (Domain)`.
+- A person: `unique by (Email)` or `unique by (`First name`, `Last name`)`.
+- `unique by (FUZZY Name)` on a company, or `FUZZY` before a person's first or last name, sends near names to the judge when no rule finds a record (below).
+
+The rules use the Name, Domain, Email and names the write carries, whichever of them `unique by` lists. A `unique by` that names a field Affinity cannot search, such as `HQ`, fails the run by name before a request is sent.
 
 - A domain finds the company that holds it, or the company that holds its parent domain, compared without scheme, `www.`, trailing slash or case. So `https://www.acme.com/` and `app.acme.com` find the company holding `acme.com`.
 - A domain never finds a company through another site on the same host. So `acme.substack.com` does not find the company holding `other.substack.com`, and `x.github.io` does not find the one holding `y.github.io`.
-- A name finds a company in the workspace whose name is exactly the written one, case ignored, spaces and punctuation counted. So `acme` finds `Acme`, and `Acme Ltd` does not find `Acme Ltd.`.
+- A name finds a company in the workspace whose name is exactly the written one, with case, outer spaces and doubled spaces ignored and punctuation counted. So `acme`, and `Acme` with a space after it, find `Acme`, and `Acme Ltd` does not find `Acme Ltd.`.
+- A name does not find a company that holds other domains and not the written one. So `{ Name: "Apollo", Domain: "apollo.com" }` does not find the `Apollo` that holds `apollo.io`: with `FUZZY Name` that company goes to the judge with the near names, and without it the write creates a new company. A company with no domain, or a write with no domain, finds by name as before.
 - An email finds the person who holds it, case ignored.
-- A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`, and the write creates.
-- More than one record fitting the rule that decides refuses the write, saying how many records have that name and what to add. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email.
-- A `match` by a name that more than one record has fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
-- When two companies hold the same domain, the write lands on whichever one Affinity's search returns first.
-- The name search reads the first 500 results Affinity returns for a name.
+- A first name and a last name find the person with exactly that first name and that last name, each compared on its own, case counted, outer spaces and doubled spaces ignored. A first name alone finds a person with no last name. When the write carries an email and that person holds only other emails, the write creates. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`.
+- More than one record fitting the rule that decides refuses the write, and the text names up to five of the records. A record in your workspace is preferred over one only on the global list, and a person who holds the email as their primary email over one who holds it as another email. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email. Two companies that hold the same domain refuse the write too: before, it landed on whichever one Affinity's search returned first. Merge them in Affinity.
+- A `match` that finds more than one record fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
+- A search reads every record Affinity holds for the name, domain or email, and only a record that fits the rule counts. A search that has read 5000 records with more to come refuses the write by name, and nothing is written: name a narrower `unique by`, or raise the setting `search_records`.
 - Anything else creates a new record.
+
+A write that finds an existing company or person does not rename it, and fills a company's domain only when it holds none. Two runs that write the same record at the same moment can both create it, unless the write names `unique by`.
 
 A Person or Organization valued field written by name follows the same rules.
 
@@ -331,14 +364,20 @@ An email is compared with each address the person holds, case ignored. So `ADA@v
 founder = write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", Email: "ADA@veltha.example" }
 ```
 
-A company's name finds only a company in the workspace. A company of that name in Affinity's global data is not used, so the write creates the workspace's own.
+A company's name finds only a company in the workspace. A company of that name in Affinity's global data is not used, so the write creates the workspace's own. A company only on the global list is found by its domain, or when the judge picks it.
 
-A name that only comes near makes a new record. Say the workspace holds `Acme Limited`. A write of `{ Name: "Acme Ltd" }` now creates a second company, `Acme Ltd`, where a model used to pick `Acme Limited`.
-
-A program that holds a messy name cleans it with extraction before the write (below). A program that must not create a record reads first and decides:
+A name that only comes near makes a new record. Say the workspace holds `Acme Limited`. A write of `{ Name: "Acme Ltd" }` now creates a second company, `Acme Ltd`, where a model used to pick `Acme Limited`. To have a model choose, write `unique by (FUZZY Name)`: Affinity is searched for names that contain the written one, at most 10 of them (the setting `judge_candidates`) go to the host's judge, and the judge picks one, which the write updates, or none, which creates:
 
 ```
-company = match crm-[:Organization]-> { Name: lead.company }
+company = write crm-[:Organization]-> { unique by (FUZZY Name), Name: "Acme" }
+```
+
+A name that contains the written one is found, so `Acme` finds `Acme Limited`, and `Acme Ltd` does not find `Acme`.
+
+A program that holds a messy name cleans it with extraction before the write (below). A program that must not create a record reads first and decides. A `match` on a company or a person with no `unique by` now fails `listen-fire check` (`MOV_MATCH_NO_IDENTITY`), so name one:
+
+```
+company = match crm-[:Organization]-> { unique by (Name), Name: lead.company }
 if (company != null) {
   write company-[:Notes]-> { Content: lead.summary }
 }
@@ -363,7 +402,7 @@ After:
 
 ```
 write crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
-person = match crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
+person = match crm-[:Person]-> { unique by (`First name`, `Last name`), `First name`: "Jane", `Last name`: "Doe" }
 ```
 
 A program that holds one text splits it with extraction first (below). The module compares the two names joined by one space with the exact name of a person Affinity holds, so the write above updates the existing Jane Doe when no email finds another person.
@@ -385,6 +424,17 @@ write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: { ci
 ```
 
 The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it before that write changes anything, with a message that names the five keys. Earlier writes of the run stand.
+
+### A value Affinity cannot take fails the write
+
+Before, these were dropped and the write reported success. Now each fails the write by name, before anything is sent:
+
+- an option a ranked dropdown does not have (one added in Affinity since the module last read the field list is found);
+- text that is not a number or a date, where the field takes one;
+- a list's field written on the company rather than its entry on that list;
+- a note with empty `Content`, and a write along `Files` with no `File`.
+
+A field written as `null` or `""` is cleared, where before it was left as it was.
 
 ### Cleaning a name or a place before the write
 

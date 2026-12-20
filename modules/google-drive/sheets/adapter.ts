@@ -39,7 +39,7 @@ import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'mov
 import type { Expression } from 'engine-contracts/expression/expression';
 import type { GoogleSheetsApiClient } from './api_client';
 
-import { writeParentLinks, unsupportedAssociation } from 'movement-engine/public/adapter';
+import { writeParentLinks, unsupportedAssociation } from 'engine-contracts/adapter';
 import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { targetStubs } from 'module-kit/adapter/hop';
@@ -67,6 +67,7 @@ import {
   resolveTable,
   resolveTab,
   resolveRange,
+  spreadsheetsHolding,
   entryPointsForSpreadsheet,
   tableDisplayName,
   type SheetsTableCatalog,
@@ -82,6 +83,21 @@ import {
   readRecord as rowReadRecord,
   listCollection as rowListCollection,
 } from './row';
+
+/** A spreadsheet the connection holds no grant for (never granted, or its Grant deleted). */
+function notGranted(spreadsheetId: string): Error {
+  return new Error(
+    `Google Sheets: the spreadsheet "${spreadsheetId}" is not granted here. Nothing was read or written. ` +
+      'Grant it in a run (write drive-[:Grants]-> { Id }) first.',
+  );
+}
+
+/** The catalog a leaf write resolves against, and the one spreadsheet it is in
+ *  (undefined when the leaf is in none). */
+interface LeafScope {
+  catalog: SheetsTableCatalog;
+  spreadsheetId: string | undefined;
+}
 
 /** The client the install's credential reaches Google Sheets with, built
  *  when a call first needs it. */
@@ -118,16 +134,36 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     this.entrySpreadsheetName = input.spreadsheet?.trim() || undefined;
   }
 
-  /** Resolve the configured entry-position spreadsheet Title → its id (first
-   *  match, decision 3), or undefined when no `spreadsheet:` was configured.
-   *  The module's adapter asks it too: an instance positioned at a
-   *  spreadsheet offers only that spreadsheet's leaves. */
+  /** Resolve the configured entry-position spreadsheet Title → its id, or
+   *  undefined when no `spreadsheet:` was configured. The name is compared
+   *  exactly and must match ONE granted spreadsheet: a connection set to a
+   *  spreadsheet reads and writes that one only, so a name that matches none
+   *  (a rename in Drive leaves the stored name behind) or several fails here,
+   *  never falls through to another spreadsheet's table. The module's adapter
+   *  asks it too: an instance positioned at a spreadsheet offers only that
+   *  spreadsheet's leaves. */
   async entrySpreadsheetId(): Promise<string | undefined> {
-    if (!this.entrySpreadsheetName) return undefined;
+    const name = this.entrySpreadsheetName;
+    if (!name) return undefined;
     const grants = await this.grants.list();
-    const norm = (v: string) => v.trim().toLowerCase();
-    const grant = grants.find((g) => g.name !== null && norm(g.name) === norm(this.entrySpreadsheetName!));
-    return grant?.spreadsheetId;
+    const matches = grants.filter((g) => g.name === name);
+    if (matches.length === 1) return matches[0].spreadsheetId;
+    const named = grants.map((g) => `"${g.name ?? g.spreadsheetId}"`);
+    const granted =
+      named.length === 0
+        ? 'none is granted'
+        : `granted: ${named.slice(0, 10).join(', ')}${named.length > 10 ? `, and ${named.length - 10} more` : ''}`;
+    if (matches.length === 0) {
+      throw new Error(
+        `Google Sheets: this connection is set to the spreadsheet "${name}", but no granted spreadsheet has that name (${granted}). ` +
+          'The name kept here is the one Drive showed when the spreadsheet was granted, so a rename in Drive leaves it behind. ' +
+          'Nothing was read or written. Grant the spreadsheet again in a run (write drive-[:Grants]-> { Id }) to keep its current name, or set `spreadsheet:` to a granted name.',
+      );
+    }
+    throw new Error(
+      `Google Sheets: this connection is set to the spreadsheet "${name}", but ${matches.length} granted spreadsheets are named "${name}" (ids ${matches.map((m) => m.spreadsheetId).join(', ')}). ` +
+        'Nothing was read or written. Give them different names in Drive, grant each again in a run (write drive-[:Grants]-> { Id }), and set `spreadsheet:` to one name.',
+    );
   }
 
   // ── Name → structured-identifier cache ───────────────────────────────────
@@ -164,17 +200,52 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   // leaves across grants. A bare describe (no parent) takes the first match:
   // the type's shape, not a specific instance.
 
-  /** The write variant: resolve a table within its parent spreadsheet; an
+  /** The write variant: resolve a table within its spreadsheet; an
    *  unresolved name is drift (the movement targets a table this connection
    *  can't see) — a hard throw. */
-  private async requireStructuredId(
+  private requireStructuredId(
+    scope: LeafScope,
     name: string,
     method: string,
-    spreadsheetId?: string,
-  ): Promise<SheetsTableId> {
-    const ids = resolveTable(await this.catalog(), { name, spreadsheetId });
+  ): SheetsTableId {
+    const ids = resolveTable(scope.catalog, { name, spreadsheetId: scope.spreadsheetId });
     if (ids) return ids;
     throw new Error(`GoogleSheetsAdapter.${method}: unrecognised recordType "${name}".`);
+  }
+
+  /** What a write of a leaf (table, tab, named cell) resolves against: ONE
+   *  spreadsheet. With the spreadsheet named (a parent link, or the
+   *  connection's `spreadsheet:`) only that spreadsheet is read, after its id
+   *  is checked against the grants. With none named, the leaf must be in
+   *  exactly one granted spreadsheet: a name two of them share is refused, so
+   *  a row never lands in whichever came first. */
+  private async leafScope(input: { name: string; spreadsheetId: string | undefined }): Promise<LeafScope> {
+    const { name, spreadsheetId } = input;
+    if (spreadsheetId !== undefined) {
+      const grants = await this.grants.list();
+      if (!grants.some((g) => g.spreadsheetId === spreadsheetId)) {
+        throw notGranted(spreadsheetId);
+      }
+      const client = await this.getApiClient();
+      return { catalog: await loadSpreadsheetSurface({ client, spreadsheetId }), spreadsheetId };
+    }
+    // Strict and uncached: a granted spreadsheet that cannot be read fails the
+    // write by name, before any request that changes data (the describing paths
+    // through `catalog()` stay lenient).
+    const catalog = await loadTableCatalog({
+      client: await this.getApiClient(),
+      grants: await this.grants.list(),
+      log: this.log,
+      strict: true,
+    });
+    const holders = spreadsheetsHolding(catalog, name);
+    if (holders.length > 1) {
+      throw new Error(
+        `Google Sheets: "${name}" is in ${holders.length} granted spreadsheets (ids ${holders.join(', ')}) and the write names none, so it was not written. ` +
+          'Write through the spreadsheet (a Spreadsheet node) or set `spreadsheet:` on the connection.',
+      );
+    }
+    return { catalog, spreadsheetId: holders[0] };
   }
 
   // ── 1. Schema introspection ────────────────────────────────────────────
@@ -262,7 +333,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   /**
    * The meta-graph walk: meta → one granted spreadsheet → its leaves.
    *
-   * The root hop costs NO upstream call — the grants are a DB read — and each
+   * The root hop costs NO upstream call — the grants are a read of kept state — and each
    * grant's path carries its spreadsheetId, so describing one costs a single
    * fetch for that sheet. `Spreadsheet` stays POLYMORPHIC at the language
    * surface (`-[s:Spreadsheet WHERE `Title` == "Foo"]->` reads better than a
@@ -364,9 +435,9 @@ export class GoogleSheetsAdapter extends BaseAdapter {
             cardinality: 'many' as const,
             writable: true,
             // Nothing orders spreadsheets themselves — but these are the ones
-            // GRANTED to this connection, and the grants table is read
-            // `.orderBy('created_at', 'asc')`, so they arrive in the order
-            // someone granted them.
+            // GRANTED to this connection, and the host lists a state's keys in
+            // the order each was first written, so they arrive in the order
+            // someone first granted them.
             sequenced: 'arrival',
           },
         ],
@@ -508,14 +579,18 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     // grant hop whose landing the engine restamps with the grant's own Title
     // (`surfaceReadAdapter` re-types a meta-root landing to the collection's
     // target). Every spelling mints recordId = the spreadsheetId, so
-    // container-ness is decided against the GRANTS — a DB read — never by
+    // container-ness is decided against the GRANTS — a read of kept state — never by
     // which spelling produced the position; and the position carrying its
     // route means reading a named table never re-walks the workspace (mirrors
     // Airtable's `{baseId, tableId}` paths).
     if (input.position.identity.kind !== 'stable') return [];
     const spreadsheetId = input.position.identity.recordId;
     const grants = await this.grants.list();
-    if (!grants.some((g) => g.spreadsheetId === spreadsheetId)) return [];
+    if (!grants.some((g) => g.spreadsheetId === spreadsheetId)) {
+      // A spreadsheet node whose grant is gone (deleted, or never made) is a read of something not granted; any other position (a row, a cell) has no edges here.
+      if (input.position.recordType === SPREADSHEET_META_TYPE) throw notGranted(spreadsheetId);
+      return [];
+    }
     if (input.fieldId === NAMED_CELLS_EDGE) return this.namedCellReads(spreadsheetId);
     if (input.fieldId === CELLS_EDGE) return this.cellReads(spreadsheetId, input.where);
     return this.tableRows(spreadsheetId, input.fieldId);
@@ -639,25 +714,21 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     if (input.recordType === NAMED_CELL_META_TYPE || input.recordType === CELL_META_TYPE) {
       return { candidates: [] };
     }
-    const catalog = await this.catalog();
-    // Scope by the entry position when positioned (a positioned instance has no
-    // parent link, so the entry sheet is the only scoping — mirror createRecord).
+    // The connection's `spreadsheet:` scopes it; with none, the table must be in
+    // exactly one granted spreadsheet (`resolveEntity` carries no parent link).
     const entryId = await this.entrySpreadsheetId();
+    const scope = await this.leafScope({ name: input.recordType, spreadsheetId: entryId });
     // A named range IS its own identity: nothing to search, every write
     // overwrites the one cell (uniquenessAuthorable is false there too).
-    if (resolveRange(catalog, { name: input.recordType, spreadsheetId: entryId })) {
+    if (resolveRange(scope.catalog, { name: input.recordType, spreadsheetId: scope.spreadsheetId })) {
       return { candidates: [] };
     }
     // A plain tab is append-only — no unique-by row identity to resolve.
-    if (resolveTab(catalog, { name: input.recordType, spreadsheetId: entryId })) {
+    if (resolveTab(scope.catalog, { name: input.recordType, spreadsheetId: scope.spreadsheetId })) {
       return { candidates: [] };
     }
-    // A native table. Resolve within the entry sheet when positioned; otherwise
-    // (default position) `resolveEntity` carries no parent link, so a table name
-    // shared by two granted spreadsheets resolves first-match here — the WRITE
-    // (`createRecord`) is parent-scoped, so the row still lands correctly.
     const client = await this.getApiClient();
-    const ids = await this.requireStructuredId(input.recordType, 'resolveEntity', entryId);
+    const ids = this.requireStructuredId(scope, input.recordType, 'resolveEntity');
     return rowResolveEntity({ client, ids, resolve: input });
   }
 
@@ -703,10 +774,10 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     const parentSpreadsheetId =
       writeParentLinks(input).find((p) => p.recordType === SPREADSHEET_META_TYPE)?.externalId ??
       (await this.entrySpreadsheetId());
-    const catalog = await this.catalog();
+    const scope = await this.leafScope({ name: input.recordType, spreadsheetId: parentSpreadsheetId });
 
     // Named-range Value write: overwrite the aliased cell.
-    const named = resolveRange(catalog, { name: input.recordType, spreadsheetId: parentSpreadsheetId });
+    const named = resolveRange(scope.catalog, { name: input.recordType, spreadsheetId: scope.spreadsheetId });
     if (named) {
       const value = input.fields['Value'];
       if (value === undefined || value === null || value === '') {
@@ -730,12 +801,12 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     }
     // A plain-tab append (`"<tab> (sheet)"`): the tab's header row is the
     // schema; `addRow` maps fields by header name. Append-only.
-    const tabIds = resolveTab(catalog, { name: input.recordType, spreadsheetId: parentSpreadsheetId });
+    const tabIds = resolveTab(scope.catalog, { name: input.recordType, spreadsheetId: scope.spreadsheetId });
     if (tabIds) {
       return rowCreateSheetRow({ client, ids: tabIds, fields: input.fields, log: this.log });
     }
     // A native table row append.
-    const ids = await this.requireStructuredId(input.recordType, 'createRecord', parentSpreadsheetId);
+    const ids = this.requireStructuredId(scope, input.recordType, 'createRecord');
     return rowCreateRecord({ client, ids, fields: input.fields, log: this.log });
   }
 

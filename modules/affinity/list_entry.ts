@@ -11,7 +11,7 @@
 import type { AffinityOperations } from './operations';
 import type { UpdateInput, UpdateResult, WriteInput, WriteResult } from 'movement-engine/public/adapter';
 
-import { containerAssociation, singleParentLink } from 'movement-engine/public/adapter';
+import { containerAssociation, singleParentLink } from 'engine-contracts/adapter';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE, type DecodedTypeId } from './types';
 import { checkCustomFieldValues, createNoopTracer, writeCustomFieldValues } from './shared';
 import { AFFINITY_LIST_NAME_FIELD } from './schema_catalog';
@@ -54,7 +54,7 @@ export async function createListEntry(input: {
   // a plain `:`, which is what it did. Same rule as person/organization. Every
   // one is checked before the entry is created.
   const custom = Object.fromEntries(
-    Object.entries(write.fields).filter(([, v]) => v != null && v !== ''),
+    Object.entries(write.fields).filter(([k]) => k !== AFFINITY_LIST_NAME_FIELD),
   );
   const fields = await checkCustomFieldValues(operations, {
     entityType,
@@ -113,7 +113,7 @@ export async function updateListEntry(input: {
   // values yet names no list to compare against.
   const custom = Object.fromEntries(
     Object.entries(input.update.fields).filter(
-      ([k, v]) => k !== AFFINITY_LIST_NAME_FIELD && v != null && v !== '',
+      ([k]) => k !== AFFINITY_LIST_NAME_FIELD,
     ),
   );
   const fields = await checkCustomFieldValues(operations, {

@@ -10,7 +10,8 @@
 // The host supplies the client (from the install's credential) and its files;
 // the adapter builds the operations wrapper over the client on first use.
 
-import type { EnsureEdgeSubscriptionInput, ModuleContext, RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { EnsureEdgeSubscriptionInput, RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { ModuleFileStreams } from 'module-kit/define';
 import type { ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
 import type {
   Adapter,
@@ -49,6 +50,7 @@ import {
   INTERACTION_TYPE,
   AffinityRequestError,
   AffinityMergedEntityError,
+  isAffinityNotFound,
 } from './api_client';
 import { AffinityOperations } from './operations';
 import { AFFINITY_MANIFEST } from './manifest';
@@ -73,7 +75,7 @@ import {
   type ChangeArrival,
   type ChangedRecord,
 } from './changes';
-import { singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'engine-contracts/adapter';
 import {
   META_RECORD_TYPE,
   isStablePosition,
@@ -132,6 +134,7 @@ function isEmployerEdge(edgeName: string): boolean {
   );
 }
 import { resolveEntity as doResolveEntity } from './resolve';
+import { DEFAULT_JUDGE_CANDIDATES } from './settings';
 import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 import {
   assertCustomReference,
@@ -185,11 +188,6 @@ export { AFFINITY_ADAPTER_TYPE } from './types';
 const ORGANIZATION_TERM_FIELD_IDS: ReadonlySet<string> = new Set(['name', 'domain']);
 const PERSON_TERM_FIELD_IDS: ReadonlySet<string> = new Set(['firstName', 'lastName', 'email']);
 
-
-/** Affinity's answer for a record that is not there, as the client reports it. */
-function isNotFound(err: unknown): boolean {
-  return (err instanceof Error ? err.message : String(err)).includes('404');
-}
 
 export class AffinityAdapter extends BaseAdapter {
   readonly adapterType = AFFINITY_ADAPTER_TYPE;
@@ -306,14 +304,14 @@ export class AffinityAdapter extends BaseAdapter {
         const opportunity = await client.getOpportunityById(Number(id));
         return { Name: opportunity.name ?? null };
       } catch (err) {
-        if (isNotFound(err)) return null;
+        if (isAffinityNotFound(err)) return null;
         throw err;
       }
     }
     try {
       return await this.readRecord({ recordType, externalId: id, fieldIds: [] });
     } catch (err) {
-      if (isNotFound(err)) return null;
+      if (isAffinityNotFound(err)) return null;
       throw err;
     }
   }
@@ -342,7 +340,7 @@ export class AffinityAdapter extends BaseAdapter {
           return [];
       }
     } catch (err) {
-      if (isNotFound(err)) return [];
+      if (isAffinityNotFound(err)) return [];
       throw err;
     }
   }
@@ -650,10 +648,10 @@ export class AffinityAdapter extends BaseAdapter {
   // ── 2. Entity resolution ───────────────────────────────────────────────
 
   async resolveEntity(input: ResolveEntityInput): Promise<ResolveEntityResult> {
-    // The engine names the record type / `record` keys / constraint fields by
-    // this adapter's NATURAL names. Two first-line translations: (a) the type
+    // The engine names the record type / `record` keys by this adapter's NATURAL names (the constraints stay
+    // natural: a refused key is named as authored). Two first-line translations: (a) the type
     // NAME → its structured id (`{ entity }`) via the cache, which selects the
-    // org/person identity reader; (b) each `record` key + constraint `field`
+    // org/person identity reader; (b) each `record` key
     // property-first (`tryFieldId`), else edge (`tryEdgeWriteName`), else leave
     // as-is (an edge-valued `{ id }` entry keeps its value). `recordType` itself
     // STAYS the natural name — the bridge stage matches it against the persisted
@@ -675,17 +673,12 @@ export class AffinityAdapter extends BaseAdapter {
     // list's own identity first — the same re-homing the create does.
     const forResolve = await this.narrowedListEntryType(decoded, record);
 
-    const constraints = {
-      any: input.constraints.any.map((branch) => ({
-        all: branch.all.map((entry) => ({ ...entry, field: renameKey(entry.field) })),
-      })),
-    };
-
     const operations = await this.getOperations();
     return doResolveEntity({
       operations,
       decoded: forResolve,
-      resolve: { ...input, record, constraints },
+      judgeCandidates: () => this.host.judgeCandidates?.() ?? DEFAULT_JUDGE_CANDIDATES,
+      resolve: { ...input, record },
     });
   }
 
@@ -1405,6 +1398,10 @@ export class AffinityAdapter extends BaseAdapter {
   }
 
   async createRecord(rawInput: WriteInput): Promise<WriteResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.createRecordSteps(rawInput));
+  }
+
+  private async createRecordSteps(rawInput: WriteInput): Promise<WriteResult> {
     const input = await this.translateWrite(rawInput);
     // `recordType` is the NATURAL type name — recover its structured id from the
     // cache; an unknown type is a hard error.
@@ -1483,6 +1480,10 @@ export class AffinityAdapter extends BaseAdapter {
   }
 
   async updateRecord(rawInput: UpdateInput): Promise<UpdateResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.updateRecordSteps(rawInput));
+  }
+
+  private async updateRecordSteps(rawInput: UpdateInput): Promise<UpdateResult> {
     const input = await this.translateWrite(rawInput);
     const decoded = await this.requireStructuredId(rawInput.recordType, 'updateRecord');
     const operations = await this.getOperations();
@@ -1520,6 +1521,10 @@ export class AffinityAdapter extends BaseAdapter {
   }
 
   async deleteRecord(input: DeleteInput): Promise<DeleteResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.deleteRecordSteps(input));
+  }
+
+  private async deleteRecordSteps(input: DeleteInput): Promise<DeleteResult> {
     const decoded = await this.structuredIdFor(input.recordType);
     if (!decoded) {
       throw new Error(`AffinityAdapter.deleteRecord: unrecognised recordType "${input.recordType}".`);
@@ -1589,6 +1594,10 @@ export class AffinityAdapter extends BaseAdapter {
    * `created: false` and sends nothing.
    */
   async linkRecords(input: LinkRecordsInput): Promise<LinkRecordsResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.linkRecordsSteps(input));
+  }
+
+  private async linkRecordsSteps(input: LinkRecordsInput): Promise<LinkRecordsResult> {
     const resolved = await this.resolveLink(input, 'linkRecords');
     if (resolved.kind === 'employer') {
       const { operations, personId, orgId } = resolved;
@@ -1612,6 +1621,10 @@ export class AffinityAdapter extends BaseAdapter {
    * `unlink` promises.
    */
   async unlinkRecords(input: UnlinkRecordsInput): Promise<UnlinkRecordsResult> {
+    return (await this.getApiClient()).asOneWrite(() => this.unlinkRecordsSteps(input));
+  }
+
+  private async unlinkRecordsSteps(input: UnlinkRecordsInput): Promise<UnlinkRecordsResult> {
     const resolved = await this.resolveLink(input, 'unlinkRecords');
     if (resolved.kind === 'employer') {
       const { operations, personId, orgId } = resolved;
@@ -2059,11 +2072,15 @@ function isGoneRecord(err: unknown): boolean {
 
 /** What the adapter is built over: the client for the install's credential,
  *  and the host's tenant, files and fetch. */
-export interface AffinityHost extends Pick<ModuleContext, 'files' | 'fetch'> {
+export interface AffinityHost {
+  /** The bytes of a file a write carries, opened as a stream. */
+  files: Pick<ModuleFileStreams, 'read'>;
   /** The tenant the install belongs to. */
   tenant: string;
   /** A client for the install's credential, asked for once by each adapter: each answer a new client. */
   client(): Promise<AffinityAPIClient>;
+  /** The most near records a fuzzy write sends to the judge; asked only when one does. */
+  judgeCandidates?(): number;
 }
 
 /**

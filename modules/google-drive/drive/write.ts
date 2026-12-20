@@ -23,6 +23,7 @@
 // the API's `files.update`/`files.delete` are a recorded capability gap).
 
 import type { ModuleLog } from 'module-kit';
+import type { DriveGrants } from '../grants';
 import type { GoogleDriveClient } from './drive_client';
 import type {
   DeleteInput,
@@ -36,8 +37,7 @@ import type {
   WriteResult,
 } from 'movement-engine/public/adapter';
 
-import { singleParentLink, writeParentLinks } from 'movement-engine/public/adapter';
-import { hasFileSource } from 'movement-engine/public/files';
+import { singleParentLink, writeParentLinks } from 'engine-contracts/adapter';
 import { GoogleApiError } from '../google_fetch';
 import { DRIVE_FILE_COPIES_EDGE, DRIVE_FOLDER_EDGE_NAMES } from './schema_catalog';
 import {
@@ -69,6 +69,7 @@ export async function createRecord(input: {
   client: GoogleDriveClient;
   /** How a `File` value's bytes are read. */
   readFile: ReadHandedFile;
+  grants: DriveGrants;
   log: ModuleLog;
   write: WriteInput;
 }): Promise<WriteResult> {
@@ -81,7 +82,51 @@ export async function createRecord(input: {
       return createFolder(input);
     case 'file':
       return createFile(input);
+    case 'grant':
+      return createGrant(input);
   }
+}
+
+/** Drive's ids are letters, digits, `-` and `_`. Anything else is refused
+ *  before it reaches a path. */
+const DRIVE_ID = /^[A-Za-z0-9_-]+$/;
+
+/** A Grant's Id, or a refusal naming what it must be. */
+function grantIdOf(id: unknown): string {
+  if (typeof id !== 'string' || !DRIVE_ID.test(id)) {
+    const shown = typeof id === 'string' && id.length > 60 ? `${JSON.stringify(id.slice(0, 60))}… (${id.length} characters)` : JSON.stringify(id ?? null);
+    const link = typeof id === 'string' && id.includes('/') ? ' Take the id out of a Drive link: it is the part after /d/ or /folders/.' : '';
+    throw new Error(`Google Drive: a Grant's Id is a Drive file or folder id: letters, digits, - and _ only; got ${shown}.${link}`);
+  }
+  return id;
+}
+
+/** Grant an item: Drive is asked for it with this connection's token, and it
+ *  is kept only if Drive shows it, so a grant never names an item the
+ *  connection cannot read. Writing a granted id again keeps what Drive
+ *  answers now. */
+async function createGrant(input: {
+  client: GoogleDriveClient;
+  grants: DriveGrants;
+  log: ModuleLog;
+  write: WriteInput;
+}): Promise<WriteResult> {
+  const { client, grants, log, write } = input;
+  const id = grantIdOf(write.fields.id);
+  const item = await client.getFile({ fileId: id });
+  if (item === null) {
+    throw new Error(`Google Drive cannot grant ${id}: Drive does not show this connection that file or folder, or it is on a shared drive (shared drives are not read in this release). Nothing was granted. A run can grant only an item this app created or one a person picked with Google's picker: create it in a run, or pick it where your host offers the picker.`);
+  }
+  if (item.trashed === true) {
+    throw new Error(`Google Drive cannot grant ${id}: it is in Google's trash. Nothing was granted.`);
+  }
+  await grants.grant({ itemId: id, mimeType: item.mimeType, name: item.name });
+  log.info(`[GDrive] Granted ${id} (${item.mimeType})`);
+  return {
+    adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
+    externalId: id,
+    data: { Id: id, Name: item.name, 'Mime Type': item.mimeType },
+  };
 }
 
 /** Resolve the parent folder id for a write: an edge/child write inherits it
@@ -313,7 +358,9 @@ async function resolveUploadBody(
     return { body: fileValue, contentType: 'text/plain' };
   }
 
-  if (typeof fileValue.url === 'string' || hasFileSource(fileValue)) {
+  // A source names where listen-fire holds the bytes; the engine's own test
+  // for one is not part of what a component can bundle.
+  if (typeof fileValue.url === 'string' || fileValue.source != null) {
     return { body: await readFile(fileValue), contentType: fileValue.contentType ?? undefined };
   }
 
@@ -336,11 +383,21 @@ export async function updateRecord(_input: { update: UpdateInput }): Promise<Upd
   );
 }
 
-export async function deleteRecord(_input: { del: DeleteInput }): Promise<DeleteResult> {
-  throw new Error(
-    'Google Drive is create-only — deleteRecord is not supported. Created ' +
-      'folders/files have no delete path through this adapter.',
-  );
+/** A Grant is deleted by forgetting its id: reads of the item then fail as for
+ *  one never granted. Nothing is asked of Drive, and the item is not touched
+ *  there. Folders and files cannot be deleted. */
+export async function deleteRecord(input: { del: DeleteInput; grants: DriveGrants; log: ModuleLog }): Promise<DeleteResult> {
+  const { del, grants, log } = input;
+  if (requireStructuredId(del.recordType, 'deleteRecord') !== 'grant') {
+    throw new Error(
+      'Google Drive does not delete folders or files: this adapter creates them only. ' +
+        'To stop reading a granted folder or file, delete its Grant (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`).',
+    );
+  }
+  const id = grantIdOf(del.externalId);
+  await grants.revoke(id);
+  log.info(`[GDrive] Revoked ${id}`);
+  return {};
 }
 
 // ── resolveEntity — always empty (Drive is create-only) ────────────────────────

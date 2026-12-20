@@ -15,6 +15,15 @@ The credential asks for:
 
 Install it with `listen-fire add @lf/whatsapp`. The module reaches `graph.facebook.com`.
 
+## A first program
+
+```
+wa = connect `@lf/whatsapp` using my_whatsapp
+listen to wa-[m:Messages]-> fire reply { write m-[:Replies]-> { Body: "Thanks, we got your message." } }
+```
+
+Each message the number receives gets that reply, threaded under it.
+
 ## Files
 
 The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a
@@ -42,3 +51,7 @@ file's bytes as a stream.
   again.
 - **Served by Node.** A WhatsApp module served as a Node process cannot read or send a file's bytes in this release;
   built as a component it can.
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the programs in `kit-writes/` and the deliveries in `kit-deliveries/` against a fake WhatsApp.

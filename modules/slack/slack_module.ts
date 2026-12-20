@@ -17,6 +17,7 @@ import { SlackAdapter, type SlackSources } from './adapter';
 import { SLACK_LOOKUP_SETTING_DECLARATIONS, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
 import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
+import { SLACK_READ_LIMIT_DECLARATIONS, readLimitsFrom } from './paged_reads';
 
 /** What a host may give the module beyond its context. */
 export interface SlackHosted {
@@ -60,6 +61,10 @@ export function slackSourcesWith(ctx: ModuleContext<ModuleFileStreams>, hosted: 
       return op === 'streamSlackFileBytes' ? `slack.${op}: ${which}` : `SlackAdapter.${op}: ${which} Connect Slack.`;
     },
     tenant: ctx.config.tenant,
+    // Read when a roster is read, so a setting that cannot be read fails that read by name and nothing else.
+    get readLimits() {
+      return readLimitsFrom(ctx.config.constructionArgs);
+    },
     ...(ctx.config.credentialRef !== undefined ? { credentialRef: ctx.config.credentialRef } : {}),
     log: ctx.log,
     fetch: ctx.fetch,
@@ -83,7 +88,7 @@ export function defineSlackModule(hosted: SlackHosted = {}) {
     name: '@lf/slack',
     manifest: SLACK_MANIFEST,
     // How a delivery's lookups are bounded; an operator sets them at connect (`--setting`).
-    settings: SLACK_LOOKUP_SETTING_DECLARATIONS,
+    settings: [...SLACK_LOOKUP_SETTING_DECLARATIONS, ...SLACK_READ_LIMIT_DECLARATIONS],
     // Adapter protocol 2.6: a channel's messages, a message's reactions,
     // presses and replies arrive with the delivery that announced them
     // (`arrivals`), carrying the channel and message above them (`parents`).
