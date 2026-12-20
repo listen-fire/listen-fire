@@ -6,6 +6,8 @@ A listen on `List Entries` no longer loses entries when a list gets more than 2,
 
 A look that cannot deliver any of a list's waiting entries now fails and names the list and `list_pages`. More than 1,000 entries added to one list in the same millisecond do not stop the look: the place keeps the newest 1,000 of their ids and the module's log gets a line naming the list and the time.
 
+When Evertrace refuses one list (a 403 after access was removed), the look still delivers the other lists, the refused list keeps its place, and the module's log gets an error line naming the list at every look while the refusal lasts.
+
 The look loses no entry provided Evertrace returns entries that share a timestamp in the same order on every request. This has not been tried against Evertrace. It asks for pages of 100 entries only.
 
 An entry arrives a second time only in three cases: when more than 1,000 entries were added in one millisecond and its id was dropped from the place; on the first look after this upgrade, an entry made in the same millisecond as the last one delivered before it; and when Evertrace answers that a list is not found and the list later comes back, every entry added to it since the listen went live. Going back to an earlier version also delivers again every entry since the listen went live.

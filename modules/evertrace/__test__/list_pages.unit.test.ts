@@ -24,6 +24,8 @@ interface Store {
   lists: Array<{ id: string; name: string }>;
   /** Lists left out of the answer of `/lists`, though they exist. */
   unlisted: Set<string>;
+  /** Lists Evertrace answers 403 for, asked by id or for their entries. */
+  refused: Set<string>;
   requests: number;
   /** The page size of every entries request. */
   limits: number[];
@@ -37,7 +39,7 @@ interface Store {
  * request; entries made at the same time keep the order they were added in.
  */
 function listOf(entries: EvertraceListEntry[], options: { failAtRequest?: number; lists?: Array<{ id: string; name: string }> } = {}) {
-  const store: Store = { entries, lists: options.lists ?? [{ id: 'lst-1', name: 'Pipeline' }], unlisted: new Set(), requests: 0, limits: [], failAtRequest: options.failAtRequest };
+  const store: Store = { entries, lists: options.lists ?? [{ id: 'lst-1', name: 'Pipeline' }], unlisted: new Set(), refused: new Set(), requests: 0, limits: [], failAtRequest: options.failAtRequest };
   const listed = (list: { id: string; name: string }) => ({
     id: list.id, workspaceId: 'ws', createdBy: null, name: list.name, createdAt: MARK, updatedAt: MARK,
     entriesCount: store.entries.filter((e) => e.listId === list.id).length,
@@ -45,12 +47,14 @@ function listOf(entries: EvertraceListEntry[], options: { failAtRequest?: number
   const client = {
     listLists: async () => store.lists.filter((list) => !store.unlisted.has(list.id)).map(listed),
     getList: async (listId: string) => {
+      if (store.refused.has(listId)) throw new EvertraceApiError(403, 'GET', `/lists/${listId}`, '{"error":"forbidden"}');
       const list = store.lists.find((l) => l.id === listId);
       if (list === undefined) throw new EvertraceApiError(404, 'GET', `/lists/${listId}`, '{"error":"not found"}');
       const { entriesCount: _count, ...bare } = listed(list);
       return bare;
     },
     listListEntries: async (listId: string, input: { page?: number; limit?: number; sortOrder?: 'asc' | 'desc' }) => {
+      if (store.refused.has(listId)) throw new EvertraceApiError(403, 'GET', `/lists/${listId}/entries`, '{"error":"forbidden"}');
       store.requests += 1;
       store.limits.push(input.limit ?? 100);
       if (store.requests > REQUESTS_ANSWERED) throw new Error('the fake answers no more requests');
@@ -340,6 +344,47 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     const second = await poll(client, first.cursor);
     expect(second.delivered.sort()).toEqual(named(range(6, 8)));
     expect(Object.keys((second.cursor as { lists: object }).lists)).toEqual(['lst-1']);
+  });
+});
+
+describe('a list that Evertrace refuses (I1)', () => {
+  const lists = [{ id: 'lst-1', name: 'Pipeline' }, { id: 'lst-2', name: 'Watchlist' }];
+  const b = (n: number) => Array.from({ length: n }, (_, i) => entry(100 + i, { listId: 'lst-2' }));
+
+  it('a list that is left out of the lists and answers 403 keeps its place, and the other lists are delivered at every poll', async () => {
+    const { client, store } = listOf([...b(5), ...range(1, 5)], { lists });
+    const first = await poll(client, { createdAfter: MARK });
+    const place = JSON.stringify((first.cursor as { lists: Record<string, unknown> }).lists['lst-2']);
+    store.unlisted.add('lst-2');
+    store.refused.add('lst-2');
+    for (const at of [6, 11]) {
+      store.entries.push(...range(at, at + 4));
+      log.error.mockClear();
+      const next = await poll(client, first.cursor);
+      expect(next.delivered.sort()).toEqual(named(range(at, at + 4)));
+      expect(JSON.stringify((next.cursor as { lists: Record<string, unknown> }).lists['lst-2'])).toBe(place);
+      expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/list lst-2.*403.*place is kept/));
+      first.cursor = next.cursor;
+    }
+    store.refused.clear();
+    store.unlisted.clear();
+    store.entries.push(...b(3).map((e, i) => entry(200 + i, { listId: 'lst-2' })));
+    const back = await poll(client, first.cursor);
+    expect(back.delivered.sort()).toEqual(named([200, 201, 202].map((n) => entry(n, { listId: 'lst-2' }))));
+  });
+
+  it('a listed list whose entries answer 403 keeps its place, and the other lists are delivered', async () => {
+    const { client, store } = listOf([...b(5), ...range(1, 5)], { lists });
+    const first = await poll(client, { createdAfter: MARK });
+    store.refused.add('lst-2');
+    store.entries.push(...range(6, 8), ...b(2).map((e, i) => entry(300 + i, { listId: 'lst-2' })));
+    log.error.mockClear();
+    const next = await poll(client, first.cursor);
+    expect(next.delivered.sort()).toEqual(named(range(6, 8)));
+    expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/list "Watchlist" \(lst-2\).*403/));
+    store.refused.clear();
+    const back = await poll(client, next.cursor);
+    expect(back.delivered.sort()).toEqual(named([300, 301].map((n) => entry(n, { listId: 'lst-2' }))));
   });
 });
 

@@ -327,10 +327,16 @@ async function entriesSinceCreation(input: {
   if (input.lists.length === 0) {
     for (const listId of input.places.keys()) {
       if (all.some((list) => list.id === listId)) continue;
-      const list = await input.client.getList(listId).catch((error: unknown) => {
-        if (error instanceof EvertraceApiError && error.status === 404) return undefined;
-        throw error;
-      });
+      let list: EvertraceList | undefined;
+      try {
+        list = await input.client.getList(listId);
+      } catch (error) {
+        if (error instanceof EvertraceApiError && error.status === 404) list = undefined;
+        else if (refusal(error) !== undefined) {
+          reportRefused({ log: input.log, list: listId, error });
+          continue;
+        } else throw error;
+      }
       if (list !== undefined) {
         scope.push(list);
         continue;
@@ -345,11 +351,36 @@ async function entriesSinceCreation(input: {
   for (const list of scope) {
     const read = await readList({
       client: input.client, list, place: input.places.get(list.id) ?? { after: input.start, seen: new Set() }, pages: input.pages, log: input.log,
+    }).catch((error: unknown) => {
+      if (refusal(error) === undefined) throw error;
+      reportRefused({ log: input.log, list: `"${list.name}" (${list.id})`, error });
+      return undefined;
     });
+    if (read === undefined) continue;
     for (const entry of read.entries) taken.set(entryKey(entry), { entry, list });
     places.set(list.id, read.place);
   }
   return { entries: [...taken.values()], places };
+}
+
+/** Evertrace refusing one list for a reason that stays until someone changes it (a 403 after access was removed). Not found, a bad key, a rate limit and server errors are not. */
+function refusal(error: unknown): EvertraceApiError | undefined {
+  if (!(error instanceof EvertraceApiError)) return undefined;
+  const { status } = error;
+  return status >= 400 && status < 500 && status !== 401 && status !== 404 && status !== 408 && status !== 429 ? error : undefined;
+}
+
+/**
+ * A poll answers or fails as a whole, so a refused list cannot fail alone: the
+ * other lists are delivered and the refused one keeps its place. The line is
+ * written at every poll while the refusal lasts.
+ */
+function reportRefused(input: { log: ModuleLog; list: string; error: unknown }): void {
+  const status = input.error instanceof EvertraceApiError ? input.error.status : 'an error';
+  input.log.error(
+    `[evertrace] list ${input.list} was refused by Evertrace (${status}) and was not read; its place is kept as it was and the other lists were read. ` +
+      `Restore access to it or remove it from the listen to stop this line.`,
+  );
 }
 
 const entryKey = (entry: EvertraceListEntry): string => encodeListEntryId({ listId: entry.listId, entryId: entry.id });
