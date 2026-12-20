@@ -586,20 +586,20 @@ pub(crate) mod tests {
         let (url, _) = limiter_serving(|method| (method != "limiter.release").then(grant).map(Ok));
         let limit = Duration::from_millis(1500);
         let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, limit)));
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // The runtime's clock is paused, so the wait is read on the clock its time limits keep and a loaded
+        // machine cannot lengthen it. Nothing is acquired first: on that clock the client's own limit would
+        // end an acquire before a real answer came, and a release needs only a permit's name.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
         let waited = tokio::task::LocalSet::new().block_on(&runtime, async {
-            let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
             // The process's own table of releases on their way is shared with every test beside this one,
             // and the wait is as long as the longest limit among them: this test counts in a table of its own.
             let table = Arc::new(crate::limiter::Table::default());
-            let Grant::Granted { permit } = limiter.acquire_awaited(&request).await.unwrap() else { panic!("not granted") };
-            table.release_dropped(limiter.clone(), permit, |_| {});
-            let started = std::time::Instant::now();
+            table.release_dropped(limiter.clone(), "p1".to_string(), |_| {});
+            let started = tokio::time::Instant::now();
             table.releases_sent().await;
             started.elapsed()
         });
-        // The wait ends at the client's limit; the slack is for a loaded machine only.
-        assert!(waited < limit + Duration::from_millis(1000), "the wait on the way out took {waited:?}");
+        assert!(waited <= limit, "the wait on the way out took {waited:?}, past the client's limit of {limit:?}");
     }
 
     #[cfg(feature = "serve")]
