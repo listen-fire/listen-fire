@@ -220,6 +220,41 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     expect(removed).toBeGreaterThan(0);
     expectEachOnce(all, range(1, 1200));
   });
+
+  it('E3: new entries arriving as fast as one poll reads: the checkpoint does not grow, and everything arrives once they stop', async () => {
+    const { client, store } = listOf([...range(1, 150), ...older(50)]);
+    let cursor: unknown = { createdAfter: MARK };
+    const all: string[] = [];
+    const sizes: number[] = [];
+    let next = 151;
+    for (let polls = 0; polls < 10; polls++) {
+      store.entries.push(...range(next, next + 149));
+      next += 150;
+      store.requests = 0;
+      const answer = await poll(client, cursor, 1);
+      all.push(...answer.delivered);
+      cursor = answer.cursor;
+      sizes.push(JSON.stringify(cursor).length);
+      // A poll's requests stay bounded however far behind the list is.
+      expect(store.requests).toBeLessThanOrEqual(1 + 1 + 40);
+    }
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(sizes[0]! + 40);
+    const rest = await pollUntilQuiet(client, cursor, { listPages: 5, most: 30 });
+    expectEachOnce([...all, ...rest.all], range(1, next - 1));
+  });
+
+  it('E3: a list that is behind and gets nothing delivered fails the poll by name, and the checkpoint stays', async () => {
+    const T = MARK + 5;
+    const group = Array.from({ length: 400 }, (_, i) => entry(i + 1, { at: T }));
+    const { client } = listOf([...older(20), ...group]);
+    // The first 300 of the group were delivered, and the last read stopped at the list's start: one page cannot get past them.
+    const cursor = { createdAfter: MARK, lists: { 'lst-1': { after: T, seen: group.slice(0, 300).map((e) => e.id), from: 0 } } };
+    const before = JSON.stringify(cursor);
+    await expect(poll(client, cursor, 1)).rejects.toThrow(/list "Pipeline" \(lst-1\).*list_pages/s);
+    expect(JSON.stringify(cursor)).toBe(before);
+    const { all } = await pollUntilQuiet(client, cursor, { listPages: 5 });
+    expectEachOnce(all, group.slice(300));
+  });
 });
 
 describe('a checkpoint written by an earlier version', () => {
