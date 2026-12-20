@@ -367,3 +367,22 @@ describe('a read that fails part way fails by name rather than return part as th
     await expect(walk(gone)).resolves.toEqual([]);
   });
 });
+
+describe('unique by on a list type (I5)', () => {
+  it('fails the write by name, as not supported yet, rather than answer "no match" with no search', async () => {
+    const adapter = new AttioAdapter(testHost('team-i5'));
+    const client = {
+      listObjects: async () => [{ id: 'obj-companies', name: 'Companies', singular: 'Company', slug: 'companies' }],
+      listLists: async () => [{ id: 'list-deals', name: 'Deal Flow', parentObjectSlugs: ['companies'], apiSlug: 'deal_flow' }],
+    };
+    Reflect.set(adapter, 'getApiClient', async () => client);
+    const failure = await adapter
+      .resolveEntity({ recordType: 'Deal Flow', candidates: [], constraints: { any: [{ all: [{ field: 'stage' }] }] }, record: { stage: 'Lead' } } as never)
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WriteNotAppliedError);
+    expect(String(failure)).toContain(
+      'AttioAdapter: unique by on the list Deal Flow is not supported yet: the module cannot search a list\'s entries for one that already fits, so the write cannot tell whether it would create a second one. Nothing was written. Write the entry without unique by.',
+    );
+    await expect(adapter.resolveEntity({ recordType: 'Deal Flow', candidates: [], constraints: { any: [] }, record: {} } as never)).resolves.toEqual({ candidates: [] });
+  });
+});

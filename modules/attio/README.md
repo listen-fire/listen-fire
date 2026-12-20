@@ -79,6 +79,9 @@ A write with a `unique by` searches Attio for a record that already fits before 
 (Attio does not answer, refuses the filter, or the object's attributes cannot be read), the write fails and writes
 nothing, with `the search for a … record that already fits the written unique by fields …` and what Attio said.
 
+A `unique by` on a list's entry type is not supported yet: the module cannot search a list's entries, so such a write
+fails and writes nothing, with `unique by on the list … is not supported yet`.
+
 ## Listening
 
 A record's changes arrive on its `Changes`, one record type per object (a deal's

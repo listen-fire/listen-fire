@@ -1396,7 +1396,15 @@ export class AttioAdapter extends BaseAdapter {
     // single-entry-per-list semantics, so it's skipped until there's a real
     // need to wire it.
     const obj = await this.structuredIdFor(input.recordType);
-    if (!obj) return { candidates: [] };
+    if (!obj) {
+      // Answering "no match" would create an entry whatever the list holds.
+      if ((await this.structuredListFor(input.recordType)) !== undefined) {
+        throw new WriteNotAppliedError(
+          `AttioAdapter: unique by on the list ${input.recordType} is not supported yet: the module cannot search a list's entries for one that already fits, so the write cannot tell whether it would create a second one. Nothing was written. Write the entry without unique by.`,
+        );
+      }
+      return { candidates: [] };
+    }
 
     // Attribute metadata is needed to translate each constraint property
     // into the right Attio filter shape — typed attributes (domain,
