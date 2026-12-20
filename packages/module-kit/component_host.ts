@@ -558,13 +558,18 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
       } catch {
         throw new Error(`module "${name}" handed its host a URL that does not parse`);
       }
-      const fetched = await fetchAsModule({ url, fetch: ctx.fetch, hosts: { declared: reaches, anyHost: reachesAnyHost, origins: lentTo(ctx, credentialAddress).lent } });
+      const { lent, unlent } = lentTo(ctx, credentialAddress);
+      const fetched = await fetchAsModule({ url, fetch: ctx.fetch, hosts: { declared: reaches, anyHost: reachesAnyHost, origins: lent } });
       switch (fetched.kind) {
         case 'answered':
           return fetched.response;
         // The words the component's own fetch says for the same refusal.
-        case 'denied':
+        case 'denied': {
+          // The same line a request of the module's own gets, so one refusal reads alike either way.
+          const why = fetched.why ?? unlent;
+          if (why !== undefined) ctx.log.warn(`listen-fire refused this module's request to ${fetched.what}: ${why}`);
           throw new Error(`module "${name}" handed its host a URL this module may not reach (${fetched.what}): ${fetched.why ?? 'the host refused the request'}`);
+        }
         case 'followed':
           throw new Error(`module "${name}": ${fetched.message}`);
         default:

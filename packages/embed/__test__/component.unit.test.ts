@@ -709,6 +709,15 @@ describe("a credential's address", () => {
     expect(refused).toBe(`module "reacher": the address in "baseUrl" may not hold a user name or password: put them in the credential's own fields`);
   });
 
+  it("says in the call's log which origin a refused file was asked for and that the credential does not lend it, with no path, query or user name", async () => {
+    const warned: string[] = [];
+    const log: ModuleLog = { ...SILENT, warn: (message) => warned.push(message) };
+    const adapter = tenantOf(await loaded(false), 'acme', { baseUrl: 'http://127.0.0.1:9001' }, { log });
+    const file = { ref: { __brand: 'FileRef' as const, name: 'r.pdf', url: 'http://127.0.0.1:9001/r.pdf?token=t0k', source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } };
+    await expect(adapter.resolveFileRef?.(file)).rejects.toThrow('may not reach (http://127.0.0.1:9001)');
+    expect(warned).toEqual([`listen-fire refused this module's request to http://127.0.0.1:9001: module "reacher": the address in "baseUrl" is http://127.0.0.1:9001; ${LENDS_HTTPS_ONLY}`]);
+  });
+
   it('never sends or repeats a stored address that holds a user name and password, in a refusal or a log line', async () => {
     const warned: string[] = [];
     const log: ModuleLog = { debug: (m) => warned.push(m), info: (m) => warned.push(m), warn: (m) => warned.push(m), error: (m) => warned.push(m) };
@@ -722,7 +731,9 @@ describe("a credential's address", () => {
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     );
     expect(refused).toBe('module "reacher" handed its host a URL this module may not reach (https://reaches.example): a URL with a user name or password is not sent');
-    expect(warned).toEqual(["listen-fire refused this module's request to https://reaches.example: a URL with a user name or password is not sent"]);
+    // One line for the module's own request, one for its file.
+    const line = "listen-fire refused this module's request to https://reaches.example: a URL with a user name or password is not sent";
+    expect(warned).toEqual([line, line]);
     for (const line of [refused, ...warned]) expect(line).not.toMatch(/hunter2|ann:/);
   });
 
