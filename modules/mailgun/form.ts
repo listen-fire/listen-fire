@@ -173,3 +173,32 @@ export function mailgunEmailIdentity(payload: Record<string, unknown>): string {
   ];
   return `mailgun-${toHex(sha256(utf8(JSON.stringify(own))))}`;
 }
+
+/** What a refused post tells its operator when the route sends files inline. */
+export const INLINE_FILES_REFUSAL =
+  `This route posts the email's files inline in the form. This module reads attachments stored at Mailgun, from the links in the post's attachments list, so it started no run and kept none of the files. In Mailgun, change the route's action from forward to store, with this address as its notify URL.`;
+
+/** Whether the post's content type is a multipart form, which is how a forward route sends files inline and which this module cannot read. */
+export function isMultipartPost(contentType: string | undefined): boolean {
+  return contentType !== undefined && /^\s*multipart\//i.test(contentType);
+}
+
+/**
+ * Why a signed post cannot be kept whole, or undefined. A post that shows
+ * files (a count above zero, or an attachments list that is not a readable
+ * list) but lists none this module can read is refused, never run as an email
+ * that lost its files. The names of the form's fields are Mailgun's own for a
+ * forward route (`attachment-count`); no trial against Mailgun has shown them.
+ */
+export function inlineFilesRefusal(form: Record<string, unknown>): string | undefined {
+  const listed = nonEmpty(form['attachments']);
+  const count = typeof form['attachment-count'] === 'string' && /^[0-9]+$/.test(form['attachment-count']) ? Number(form['attachment-count']) : 0;
+  if (listed === undefined) return count > 0 ? INLINE_FILES_REFUSAL : undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(listed);
+  } catch {
+    return `The post's attachments list is not JSON this module can read, so it started no run and kept none of the files.`;
+  }
+  return Array.isArray(parsed) ? undefined : `The post's attachments list is not a list, so it started no run and kept none of the files.`;
+}

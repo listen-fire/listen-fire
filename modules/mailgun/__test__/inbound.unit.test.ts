@@ -317,3 +317,42 @@ describe('@lf/mailgun names an email by what it says, not by the header its send
     expect(await identityOf(withFiles(link('storage.mailgun.net', 3, 'b.pdf')))).not.toBe(base);
   });
 });
+
+describe('@lf/mailgun refuses a post whose files come inline, by name, and starts no run', () => {
+  const refusal = (answer: Awaited<ReturnType<ReturnType<typeof load>['adapter']['checkInbound']>>) => {
+    expect(answer).toMatchObject({ outcome: 'reply', status: 406 });
+    return answer.outcome === 'reply' && 'text' in answer ? answer.text : '';
+  };
+
+  it('a form that counts files and lists none says the route posts files inline and what to change at Mailgun', async () => {
+    const { adapter } = load();
+    const text = refusal(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, 'attachment-count': '1' }, { token: 'tok-a' }), secret: KEY })));
+    expect(text).toContain('posts the email\'s files inline');
+    expect(text).toContain('reads attachments stored at Mailgun');
+    expect(text).toContain('change the route\'s action from forward to store');
+  });
+
+  it('a post that is multipart, as a forward route sends it, is refused with the same words, whatever it holds', async () => {
+    const { adapter } = load();
+    const answer = await adapter.checkInbound!(request({ body: '--b\r\nContent-Disposition: form-data; name="sender"\r\n\r\nx\r\n--b--', headers: { 'Content-Type': 'multipart/form-data; boundary=b' }, secret: KEY }));
+    expect(refusal(answer)).toContain('posts the email\'s files inline');
+  });
+
+  it('an attachments list that is not JSON, or not a list, is refused by name', async () => {
+    const { adapter } = load();
+    expect(refusal(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, attachments: '[{oops' }, { token: 'tok-a' }), secret: KEY })))).toContain('not JSON this module can read');
+    expect(refusal(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, attachments: '{"a":1}' }, { token: 'tok-a' }), secret: KEY })))).toContain('is not a list');
+  });
+
+  it('a post with no files, a zero count, or a list of links is an email', async () => {
+    const { adapter } = load();
+    for (const own of [EMAIL, { ...EMAIL, 'attachment-count': '0' }, { ...EMAIL, 'attachment-count': '1', attachments: JSON.stringify([{ url: 'https://storage.mailgun.net/v3/domains/lf.test/messages/m/attachments/0', name: 'a.pdf', size: 1 }]) }]) {
+      expect((await adapter.checkInbound!(request({ body: delivery(own, { token: 'tok-a' }), secret: KEY }))).outcome).toBe('accepted');
+    }
+  });
+
+  it('a bad signature is still a bad signature, not a word about files', async () => {
+    const { adapter } = load();
+    expect(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, 'attachment-count': '1' }, { token: 'tok-a' }), secret: 'wrong' }))).toEqual({ outcome: 'refused', status: 406 });
+  });
+});
