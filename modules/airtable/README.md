@@ -50,9 +50,22 @@ listen to at-[b:Bases WHERE b.Name == "Finance"]->-[t:Tables WHERE t.Name == "Ex
 - Airtable tells listen-fire that something changed and listen-fire pulls the changes, usually within seconds. Rapid edits can arrive as one batch.
 - A table renamed into a listen's `WHERE` is heard from then on. Changes it had before are not replayed.
 
+## Settings
+
+Set them when connecting the module, one `--setting <name>=<value>` each: `listen-fire connect @lf/airtable --setting retry_attempts=3`. A value that is not a whole number in its range fails by the setting's name; it is not replaced by the default.
+
+| setting | default | what it bounds |
+|---|---|---|
+| `webhook_pages` | 1000 | the most pages of a webhook's changes one ping reads (1 to 100000); the rest is read on the next ping |
+| `retry_attempts` | 5 | how many times in all one request is tried after a rate limit, a server error or a lost connection (1 to 20) |
+| `retry_budget_seconds` | 45 | the most seconds one request waits between its tries in all (1 to 600); a rate limit waits 30 seconds, so under 30 it is not waited out |
+| `schema_cache_seconds` | 600 | how long the tables of a base and the bases of a workspace are kept before they are read again (1 to 86400) |
+| `schema_reread_seconds` | 60 | how old the table and base names a change carries may be before they are read again (1 to 3600) |
+| `schema_evidence_reread_seconds` | 30 | how soon a change naming a field or table the kept tables lack may read them again (1 to 3600) |
+
 ## Limits
 
-- A request that fails with a rate limit (429), a server error or a lost connection is tried up to five times, waiting at most 45 seconds in all. A rate limit waits 30 seconds, as Airtable states.
+- A request that fails with a rate limit (429), a server error or a lost connection is tried up to five times, waiting at most 45 seconds in all (`retry_attempts`, `retry_budget_seconds`). A rate limit waits 30 seconds, as Airtable states.
 - A write is not sent again after a server error or a lost connection. The run says the write may have been applied, and `listen-fire runs rerun` refuses it unless you add `--force`.
 - A write Airtable turns down (a 422, for example) says it was not applied.
 - At most four requests are in flight at once for one connection.

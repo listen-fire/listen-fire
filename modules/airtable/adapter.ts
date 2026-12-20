@@ -735,12 +735,11 @@ export class AirtableAdapter extends BaseAdapter {
     const positioned = (await this.entryBaseId()) === base.id;
 
     // Drain from the persisted cursor (default 1 = from the webhook's start).
-    // The page loop is bounded so a misbehaving feed can't spin forever; the
+    // The page loop is bounded (`webhook_pages`) so a misbehaving feed can't spin forever; the
     // host keeps the returned cursor only once the arrivals are kept.
     let cursor = typeof input.checkpoint === 'number' ? input.checkpoint : 1;
     const payloads = [];
-    const MAX_PAGES = 1000;
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let page = 0; page < client.settings.webhookPages; page++) {
       const result = await client.listPayloads({ baseId: base.id, webhookId: webhook.id, cursor });
       payloads.push(...result.payloads);
       cursor = result.cursor;

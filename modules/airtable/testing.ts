@@ -8,6 +8,7 @@ import type { FileRef } from '@listen-fire/engine/public/adapter';
 
 import { AirtableAdapter } from './adapter';
 import type { AirtableWebhookPayload } from './api_client';
+import { DEFAULT_AIRTABLE_SETTINGS } from './settings';
 import type { AirtableTableMeta } from './types';
 
 /** The client every test replaces. */
@@ -116,6 +117,7 @@ export function makeAdapter(input?: { records?: FakeRecord[] }): {
   const adapter = new AirtableAdapter({ tenant: 'team-air', client: noClient, files: testFiles });
   const calls: FakeClientCalls = { createRecord: [], listRecords: [] };
   const fakeClient = {
+    settings: DEFAULT_AIRTABLE_SETTINGS,
     listBases: async () => [{ id: BASE_ID, name: 'CRM' }],
     listTables: async ({ baseId }: { baseId: string }) =>
       baseId === BASE_ID ? [dealsTable(), peopleTable()] : [],
@@ -168,6 +170,7 @@ export function makeMultiBaseAdapter(input: {
   const listedTableBaseIds: string[] = [];
   const listedBases = { count: 0 };
   const fakeClient = {
+    settings: DEFAULT_AIRTABLE_SETTINGS,
     listBases: async () => {
       listedBases.count += 1;
       return input.bases.map((b) => ({ id: b.id, name: b.name }));

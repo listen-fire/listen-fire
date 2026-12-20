@@ -3,6 +3,7 @@
 // unknown field id must not make every delivery read the base.
 
 import { cachedTables, doorTables, fieldsForRows } from '../schema_catalog';
+import { DEFAULT_AIRTABLE_SETTINGS } from '../settings';
 import type { AirtableAPIClient } from '../api_client';
 
 const field = (id: string, name: string) => ({ id, name, type: 'singleLineText' });
@@ -10,7 +11,7 @@ const table = (fields: ReturnType<typeof field>[]) => ({ id: 'tblA', name: 'Deal
 
 function client(reads: () => ReturnType<typeof table>[]): { client: AirtableAPIClient; listTables: jest.Mock } {
   const listTables = jest.fn(async () => reads());
-  return { client: { listTables } as unknown as AirtableAPIClient, listTables };
+  return { client: { listTables, settings: DEFAULT_AIRTABLE_SETTINGS } as unknown as AirtableAPIClient, listTables };
 }
 
 const base = (n: number) => ({ teamId: 'team-sc', baseId: `app${n}` });

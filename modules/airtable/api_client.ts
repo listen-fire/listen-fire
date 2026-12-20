@@ -6,6 +6,8 @@ import { WriteMayHaveAppliedError, WriteNotAppliedError, WriteRefusedError } fro
 import { logger } from '@listen-fire/engine/public/log';
 import { Queue } from '@listen-fire/engine/public/queue';
 
+import { DEFAULT_AIRTABLE_SETTINGS, type AirtableSettings } from './settings';
+
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 
@@ -24,11 +26,9 @@ async function parseJsonResponse(response: Response, serviceName: string): Promi
 // an open-ended wait. Airtable documents a 30 s penalty after a 429; the
 // budget holds one of those.
 const RETRY = {
-  attempts: 5,
   baseDelayMs: 1 * SECOND,
   maxDelayMs: 8 * SECOND,
   rateLimitWaitMs: 30 * SECOND,
-  budgetMs: 45 * SECOND,
 } as const;
 
 /** Airtable answered with a status sending the request again cannot change
@@ -310,6 +310,8 @@ export interface AirtableTokens {
 }
 
 class AirtableAPIClient {
+  /** The install's numbers: the catalog and the webhook drain read theirs from the client they are given. */
+  readonly settings: AirtableSettings;
   private readonly tokens: AirtableTokens;
   private baseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -319,11 +321,14 @@ class AirtableAPIClient {
   private refreshPromise: Promise<void> | null = null;
   private refreshedAt: Date | null = null;
 
-  constructor(input: { tokens: AirtableTokens; baseUrl?: string; fetch?: typeof fetch; retry?: Pick<RetryFetchOptions, 'sleep' | 'random'> }) {
+  constructor(input: { tokens: AirtableTokens; baseUrl?: string; fetch?: typeof fetch; retry?: Pick<RetryFetchOptions, 'sleep' | 'random'>; settings?: AirtableSettings }) {
+    this.settings = input.settings ?? DEFAULT_AIRTABLE_SETTINGS;
     this.tokens = input.tokens;
     this.baseUrl = input.baseUrl ?? 'https://api.airtable.com';
     this.fetchImpl = retryingFetch(input.fetch ?? fetch, {
       ...RETRY,
+      attempts: this.settings.retryAttempts,
+      budgetMs: this.settings.retryBudgetSeconds * SECOND,
       ...input.retry,
       onRetry: ({ attempt, of, waitMs, because }) => logger.info(`Retrying Airtable request in ${waitMs / SECOND}s (attempt ${attempt} of ${of}): ${because}`),
     });

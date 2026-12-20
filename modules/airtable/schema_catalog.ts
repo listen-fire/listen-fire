@@ -42,37 +42,36 @@ import {
  * Per-base table catalog, keyed by `<teamId>:<baseId>`. Populated lazily by
  * `cachedTables`; consumed by `describe`, `resolveEntity`, and the write
  * path — all of which need the table's field metadata without re-firing
- * `listTables`. 10-minute TTL matches the Attio catalog cache.
+ * `listTables`. An entry lives as long as the client that stored it says
+ * (`schema_cache_seconds`, 10 minutes by default).
  */
 const tableCatalogCache = new LRUCache<string, AirtableTableMeta[]>({
   max: 200,
-  ttl: 10 * 60 * 1000,
 });
 
 /** Per-team base catalog (id → name), keyed by team. Lets `describe` resolve a
  *  base by name without a `listBases` round-trip on every call. */
 const baseCatalogCache = new LRUCache<string, Map<string, string>>({
   max: 50,
-  ttl: 10 * 60 * 1000,
 });
 
 function tableCacheKey(teamId: string, baseId: string): string {
   return `${teamId}:${baseId}`;
 }
 
-/** How old the names a change carries may be. Airtable says a table was
- *  renamed only to a base's schema webhook, which a host registers only for
- *  a listen that lists tables, and says nothing of a base renamed: past this
- *  age the door reads the names again (one call per base a minute at most). */
-const DOOR_NAMES_MAX_AGE_MS = 60 * 1000;
+/** How old the names a change carries may be (`schema_reread_seconds`, a
+ *  minute by default). Airtable says a table was renamed only to a base's
+ *  schema webhook, which a host registers only for a listen that lists
+ *  tables, and says nothing of a base renamed: past this age the door reads
+ *  the names again (one call per base a minute at most). */
 
 /** When each cache entry above was read from Airtable, by `tables:<key>` or
  *  `bases:<team>`. */
 const readAt = new LRUCache<string, number>({ max: 250 });
 
-function readRecently(key: string): boolean {
+function readRecently(key: string, client: AirtableAPIClient): boolean {
   const at = readAt.get(key);
-  return at !== undefined && Date.now() - at <= DOOR_NAMES_MAX_AGE_MS;
+  return at !== undefined && Date.now() - at <= client.settings.schemaRereadSeconds * 1000;
 }
 
 /** Reads one base's tables from Airtable and keeps them. Reads in flight for
@@ -85,7 +84,7 @@ function readTables(input: { client: AirtableAPIClient; teamId: string; baseId: 
   if (pending !== undefined) return pending;
   const read = (async () => {
     const tables = (await input.client.listTables({ baseId: input.baseId })) as AirtableTableMeta[];
-    tableCatalogCache.set(key, tables);
+    tableCatalogCache.set(key, tables, { ttl: input.client.settings.schemaCacheSeconds * 1000 });
     readAt.set(`tables:${key}`, Date.now());
     return tables;
   })().finally(() => tablesInFlight.delete(key));
@@ -94,18 +93,18 @@ function readTables(input: { client: AirtableAPIClient; teamId: string; baseId: 
 }
 
 /** How soon after a base's tables were read again on the evidence of a cell
- *  or field the kept ones lack that evidence may send them to be read again.
- *  A field deleted since still appears in change payloads, so without this
- *  every delivery would read again; within the window it is left as it is. */
-const EVIDENCE_REREAD_MIN_AGE_MS = 30 * 1000;
+ *  or field the kept ones lack that evidence may send them to be read again
+ *  (`schema_evidence_reread_seconds`, half a minute by default). A field
+ *  deleted since still appears in change payloads, so without this every
+ *  delivery would read again; within the window it is left as it is. */
 
 const evidenceReadAt = new LRUCache<string, number>({ max: 250 });
 
 /** Whether evidence may read the base's tables again now; says yes at most
  *  once per window, and starts the window when it does. */
-function evidenceMayReread(key: string): boolean {
+function evidenceMayReread(key: string, client: AirtableAPIClient): boolean {
   const at = evidenceReadAt.get(key);
-  if (at !== undefined && Date.now() - at < EVIDENCE_REREAD_MIN_AGE_MS) return false;
+  if (at !== undefined && Date.now() - at < client.settings.schemaEvidenceRereadSeconds * 1000) return false;
   evidenceReadAt.set(key, Date.now());
   return true;
 }
@@ -147,11 +146,11 @@ export async function doorTables(input: {
   fieldIds: ReadonlySet<string>;
 }): Promise<AirtableTableMeta[]> {
   const key = tableCacheKey(input.teamId, input.baseId);
-  const kept = readRecently(`tables:${key}`) ? tableCatalogCache.get(key) : undefined;
+  const kept = readRecently(`tables:${key}`, input.client) ? tableCatalogCache.get(key) : undefined;
   if (kept === undefined) return freshTables(input);
   const keptFieldIds = new Set(kept.flatMap((table) => table.fields.map((field) => field.id)));
   const covered = [...input.tableIds].every((id) => kept.some((table) => table.id === id)) && [...input.fieldIds].every((id) => keptFieldIds.has(id));
-  if (covered || !evidenceMayReread(key)) return kept;
+  if (covered || !evidenceMayReread(key, input.client)) return kept;
   return freshTables(input);
 }
 
@@ -180,7 +179,7 @@ export async function fieldsForRows(input: {
   const keptTables = await cachedTables(input);
   const kept = covers(keptTables);
   if (kept !== undefined) return kept;
-  const tables = evidenceMayReread(tableCacheKey(input.teamId, input.baseId)) ? await freshTables(input) : keptTables;
+  const tables = evidenceMayReread(tableCacheKey(input.teamId, input.baseId), input.client) ? await freshTables(input) : keptTables;
   return tables.find((table) => table.id === input.tableId)?.fields ?? [];
 }
 
@@ -193,7 +192,7 @@ async function cachedBases(input: {
   const bases = await input.client.listBases();
   const map = new Map<string, string>();
   for (const b of bases) map.set(b.id, b.name);
-  baseCatalogCache.set(input.teamId, map);
+  baseCatalogCache.set(input.teamId, map, { ttl: input.client.settings.schemaCacheSeconds * 1000 });
   readAt.set(`bases:${input.teamId}`, Date.now());
   return map;
 }
@@ -206,7 +205,7 @@ export async function freshBases(input: {
   teamId: string;
 }): Promise<{ id: string; name: string }[]> {
   const bases = await input.client.listBases();
-  baseCatalogCache.set(input.teamId, new Map(bases.map((b) => [b.id, b.name])));
+  baseCatalogCache.set(input.teamId, new Map(bases.map((b) => [b.id, b.name])), { ttl: input.client.settings.schemaCacheSeconds * 1000 });
   readAt.set(`bases:${input.teamId}`, Date.now());
   return bases.map((b) => ({ id: b.id, name: b.name }));
 }
@@ -215,7 +214,7 @@ export async function freshBases(input: {
  *  while read within the last minute, else read again (a base renamed or
  *  made since); undefined when no base by that id is visible. */
 export async function baseNameOf(input: { client: AirtableAPIClient; teamId: string; baseId: string }): Promise<string | undefined> {
-  const kept = readRecently(`bases:${input.teamId}`) ? baseCatalogCache.get(input.teamId)?.get(input.baseId) : undefined;
+  const kept = readRecently(`bases:${input.teamId}`, input.client) ? baseCatalogCache.get(input.teamId)?.get(input.baseId) : undefined;
   if (kept !== undefined) return kept;
   return (await freshBases(input)).find((base) => base.id === input.baseId)?.name;
 }
