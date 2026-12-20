@@ -255,6 +255,45 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     const { all } = await pollUntilQuiet(client, cursor, { listPages: 5 });
     expectEachOnce(all, group.slice(300));
   });
+
+  it('E5: a list left out of one answer of the list of lists loses nothing', async () => {
+    const lists = [{ id: 'lst-1', name: 'Pipeline' }, { id: 'lst-2', name: 'Watchlist' }];
+    const a = range(1, 50);
+    // Older than the newest entry of the other list, so a mark shared by both lists would pass them.
+    const b = Array.from({ length: 40 }, (_, i) => entry(100 + i, { listId: 'lst-2', at: MARK + 1 + i }));
+    const { client, store } = listOf([...a, ...b], { lists });
+    store.unlisted.add('lst-2');
+    const first = await poll(client, { createdAfter: MARK });
+    store.unlisted.clear();
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    expectEachOnce([...first.delivered, ...all], [...a, ...b]);
+  });
+
+  it('E5: a list that is behind and left out of one answer carries on where it stopped', async () => {
+    const lists = [{ id: 'lst-1', name: 'Pipeline' }, { id: 'lst-2', name: 'Watchlist' }];
+    const b = Array.from({ length: 450 }, (_, i) => entry(100 + i, { listId: 'lst-2' }));
+    const { client, store } = listOf([...b, ...range(1, 10)], { lists });
+    const first = await poll(client, { createdAfter: MARK }, 2);
+    store.unlisted.add('lst-2');
+    store.entries.push(...range(11, 20));
+    const second = await poll(client, first.cursor, 2);
+    store.unlisted.clear();
+    const { all } = await pollUntilQuiet(client, second.cursor, { listPages: 2 });
+    expectEachOnce([...first.delivered, ...second.delivered, ...all], [...b, ...range(1, 20)]);
+  });
+
+  it('E5: a list that is gone (not found) gives up its part of the checkpoint, and the poll carries on', async () => {
+    const lists = [{ id: 'lst-1', name: 'Pipeline' }, { id: 'lst-2', name: 'Watchlist' }];
+    const b = Array.from({ length: 5 }, (_, i) => entry(100 + i, { listId: 'lst-2' }));
+    const { client, store } = listOf([...b, ...range(1, 5)], { lists });
+    const first = await poll(client, { createdAfter: MARK });
+    expect(Object.keys((first.cursor as { lists: object }).lists).sort()).toEqual(['lst-1', 'lst-2']);
+    store.lists = store.lists.filter((l) => l.id !== 'lst-2');
+    store.entries.push(...range(6, 8));
+    const second = await poll(client, first.cursor);
+    expect(second.delivered.sort()).toEqual(named(range(6, 8)));
+    expect(Object.keys((second.cursor as { lists: object }).lists)).toEqual(['lst-1']);
+  });
 });
 
 describe('a checkpoint written by an earlier version', () => {
