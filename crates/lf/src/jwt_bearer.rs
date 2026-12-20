@@ -215,11 +215,13 @@ fn signed(key: &RsaKeyPair, unsigned: &str) -> Result<String, String> {
     Ok(format!("{unsigned}.{}", crate::http_out::base64url(&signature)))
 }
 
-/// What a vendor's error body is said as: control characters taken out, then every hidden value
-/// redacted, then cut.
+/// What a vendor's error body is said as: every hidden value redacted, control characters taken out, every
+/// hidden value redacted again, then cut. The first pass matches a value of several lines (a key) whole,
+/// before the line ends that hold it together are gone.
 fn echoed(body: &[u8], hidden: &[String]) -> String {
     const MOST_CHARS: usize = 200;
-    let plain: String = String::from_utf8_lossy(body).chars().filter(|c| !c.is_control()).collect();
+    let redacted = redact_secrets(&String::from_utf8_lossy(body), hidden.iter());
+    let plain: String = redacted.chars().filter(|c| !c.is_control()).collect();
     redact_secrets(&plain, hidden.iter()).chars().take(MOST_CHARS).collect()
 }
 
@@ -726,6 +728,20 @@ mod tests {
                 assert!(!statement.split('.').any(|part| refused.contains(part)), "{refused}");
                 assert!(!refused.contains(&fields["client_email"]), "{refused}");
             }
+        });
+    }
+
+    #[test]
+    fn a_vendor_echoing_the_whole_key_over_several_lines_is_printed_without_its_body() {
+        on_one_thread(async {
+            let fields = google_entry();
+            let (port, _) = fake_address(vec![Reply::Answer { status: 400, body: format!("bad key:\n{}\ndone", fields["private_key"]) }]).await;
+            let address = format!("http://127.0.0.1:{port}/token");
+            let refused = mint(&google(&address), &fields, quick()).await.unwrap_err();
+            for line in fields["private_key"].lines().filter(|line| !line.starts_with("-----")) {
+                assert!(!refused.contains(line), "{refused}");
+            }
+            assert!(refused.contains("[redacted]"), "{refused}");
         });
     }
 
