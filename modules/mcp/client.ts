@@ -99,9 +99,10 @@ export interface ConnectionOptions {
   retry?: Pick<RetryFetchOptions, 'attempts' | 'baseDelayMs' | 'maxDelayMs' | 'budgetMs' | 'sleep' | 'now' | 'random'>;
   /** Told before each retry's wait. */
   onRetry?: (note: RetryNote) => void;
-  /** The longest one request may take, and the most bytes it may be answered with; the defaults of `McpHttpClient`. */
+  /** The longest one request may take, the most bytes it may be answered with, and the most one event of an event stream may be; the defaults of `McpHttpClient`. */
   timeoutMs?: number;
   maxAnswerBytes?: number;
+  maxEventBytes?: number;
 }
 
 export class McpConnection {
@@ -124,6 +125,7 @@ export class McpConnection {
       }),
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
       ...(this.options.maxAnswerBytes === undefined ? {} : { maxAnswerBytes: this.options.maxAnswerBytes }),
+      ...(this.options.maxEventBytes === undefined ? {} : { maxEventBytes: this.options.maxEventBytes }),
     });
     try {
       await client.connect();

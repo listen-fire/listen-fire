@@ -17,6 +17,9 @@
 
 /** The most a server's answer may be, in bytes (the size the platform already holds for one value). */
 export const MCP_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+/** The most one event of an event stream may be, in bytes: the answer's own
+ *  bound, so an answer may be as large in an event as in a JSON body. */
+export const MCP_MAX_EVENT_BYTES = MCP_MAX_ANSWER_BYTES;
 /** The longest one request may take to be answered. */
 export const MCP_REQUEST_TIMEOUT_MS = 60_000;
 
@@ -47,8 +50,10 @@ export interface McpHttpOptions {
   fetch: typeof globalThis.fetch;
   /** Default `MCP_REQUEST_TIMEOUT_MS`. */
   timeoutMs?: number;
-  /** Default `MCP_MAX_ANSWER_BYTES`. */
+  /** Default `MCP_MAX_ANSWER_BYTES`: a JSON body, or a whole event stream. */
   maxAnswerBytes?: number;
+  /** Default `MCP_MAX_EVENT_BYTES`: one event of an event stream. */
+  maxEventBytes?: number;
 }
 
 export interface McpListedTools {
@@ -83,7 +88,11 @@ class EventParser {
   private scanned = 0;
   private event = '';
   private data: string[] = [];
+  /** The bytes of the event being read: its lines so far, ends included. */
+  private eventBytes = 0;
   private readonly decoder = new TextDecoder();
+
+  constructor(private readonly maxEventBytes: number) {}
 
   push(chunk: Uint8Array): Array<{ event: string; data: string }> {
     this.hold(chunk);
@@ -100,6 +109,8 @@ class EventParser {
         break;
       }
       const ends = this.buffer[at] === 13 && this.buffer[at + 1] === 10 ? 2 : 1;
+      this.eventBytes += at + ends - this.start;
+      this.bound(0);
       const line = this.decoder.decode(this.buffer.subarray(this.start, at));
       this.start = at + ends;
       this.scanned = this.start;
@@ -107,6 +118,7 @@ class EventParser {
         if (this.data.length > 0) events.push({ event: this.event, data: this.data.join('\n') });
         this.event = '';
         this.data = [];
+        this.eventBytes = 0;
       } else if (!line.startsWith(':')) {
         const colon = line.indexOf(':');
         const field = colon < 0 ? line : line.slice(0, colon);
@@ -116,7 +128,15 @@ class EventParser {
         else if (field === 'data') this.data.push(value);
       }
     }
+    // A line not yet ended counts too: a server must not grow one without end.
+    this.bound(this.end - this.start);
     return events;
+  }
+
+  private bound(unended: number): void {
+    if (this.eventBytes + unended > this.maxEventBytes) {
+      throw new McpHttpError(`an event in the server’s event stream is larger than the ${this.maxEventBytes} bytes this client reads in one event`);
+    }
   }
 
   private hold(chunk: Uint8Array): void {
@@ -211,10 +231,12 @@ export class McpHttpClient {
   private nextId = 0;
   private readonly timeoutMs: number;
   private readonly maxAnswerBytes: number;
+  private readonly maxEventBytes: number;
 
   constructor(private readonly options: McpHttpOptions) {
     this.timeoutMs = options.timeoutMs ?? MCP_REQUEST_TIMEOUT_MS;
     this.maxAnswerBytes = options.maxAnswerBytes ?? MCP_MAX_ANSWER_BYTES;
+    this.maxEventBytes = options.maxEventBytes ?? MCP_MAX_EVENT_BYTES;
   }
 
   /** initialize, then the notification that says it is done. */
@@ -377,7 +399,7 @@ export class McpHttpClient {
   }
 
   private async answerFromStream(response: Response, request: { id: number; method: string }): Promise<unknown> {
-    const parser = new EventParser();
+    const parser = new EventParser(this.maxEventBytes);
     let read = 0;
     for await (const chunk of chunksOf(response.body)) {
       read += chunk.length;

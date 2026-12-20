@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 
 import { MAX_TOOL_PAGES, MAX_TOOLS, McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
-import { McpHttpClient, McpHttpError } from '../mcp_http';
+import { MCP_MAX_ANSWER_BYTES, MCP_MAX_EVENT_BYTES, McpHttpClient, McpHttpError } from '../mcp_http';
 import { ComponentHeaders, ComponentResponse, ComponentTextDecoder, type LiveRest } from '@listen-fire/module-kit/component/web';
 
 import { startFakeMcpServer } from './fake_server';
@@ -627,5 +627,39 @@ describe('the MCP client in a component, over the fetch a component has', () => 
     expect((await connected.listTools()).tools.map((t) => t.name)).toEqual(['caf\u00e9\u20ac']);
     expect(await connected.callTool('one', {})).toEqual({ content: [{ type: 'text', text: 'na\u00efve' }] });
     expect(sent[2]).toMatchObject({ authorization: 'Bearer t0k', 'mcp-session-id': 'sess-c', 'mcp-protocol-version': PROTOCOL });
+  });
+});
+
+describe('the bound on one event of a stream', () => {
+  let server: Scripted;
+  beforeEach(async () => {
+    server = await scripted();
+  });
+  afterEach(() => server.close());
+
+  it('refuses one event larger than the most it holds, though the stream as a whole is within its bound', async () => {
+    server.replies['tools/list'] = (res, seen) => stream(res, [event(result(seen, { tools: [{ name: 'x'.repeat(2000), inputSchema: {} }] }))]);
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow('an event in the server’s event stream is larger than the 1000 bytes this client reads in one event');
+  });
+
+  it('refuses a line that grows past it before it ends, without waiting for the time limit', async () => {
+    server.replies['tools/list'] = (res) => stream(res, [`data: ${'x'.repeat(700)}`, 'x'.repeat(700)], { end: false });
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000, timeoutMs: 5000 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow('an event in the server’s event stream is larger than the 1000 bytes this client reads in one event');
+  });
+
+  it('counts each event on its own: many events each within it pass', async () => {
+    server.replies['tools/list'] = (res, seen) =>
+      stream(res, [...Array.from({ length: 5 }, () => event({ jsonrpc: '2.0', method: 'notifications/message', params: { data: 'y'.repeat(600) } })), event(result(seen, { tools: TOOLS }))]);
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000 });
+    await connected.connect();
+    expect((await connected.listTools()).tools).toHaveLength(1);
+  });
+
+  it('is by default the bound on a whole answer, so an answer may be as large in an event as in a JSON body', () => {
+    expect(MCP_MAX_EVENT_BYTES).toBe(MCP_MAX_ANSWER_BYTES);
   });
 });
