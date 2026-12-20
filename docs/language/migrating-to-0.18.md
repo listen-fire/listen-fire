@@ -313,13 +313,15 @@ The rules use the Name, Domain, Email and names the write carries, whichever of 
 
 - A domain finds the company that holds it, or the company that holds its parent domain, compared without scheme, `www.`, trailing slash or case. So `https://www.acme.com/` and `app.acme.com` find the company holding `acme.com`.
 - A domain never finds a company through another site on the same host. So `acme.substack.com` does not find the company holding `other.substack.com`, and `x.github.io` does not find the one holding `y.github.io`.
-- A name finds a company in the workspace whose name is exactly the written one, case ignored, spaces and punctuation counted. So `acme` finds `Acme`, and `Acme Ltd` does not find `Acme Ltd.`.
+- A name finds a company in the workspace whose name is exactly the written one, with case, outer spaces and doubled spaces ignored and punctuation counted. So `acme`, and `Acme` with a space after it, find `Acme`, and `Acme Ltd` does not find `Acme Ltd.`.
 - An email finds the person who holds it, case ignored.
-- A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`, and the write creates.
+- A first name and a last name find the person with exactly that first name and that last name, each compared on its own, case counted, outer spaces and doubled spaces ignored. A first name alone finds a person with no last name. When the write carries an email and that person holds only other emails, the write creates. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`.
 - More than one record fitting the rule that decides refuses the write, and the text names up to five of the records. A record in your workspace is preferred over one only on the global list, and a person who holds the email as their primary email over one who holds it as another email. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email. Two companies that hold the same domain refuse the write too: before, it landed on whichever one Affinity's search returned first. Merge them in Affinity.
 - A `match` that finds more than one record fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
-- A search reads 50 records, and when Affinity has more, the first 500. A search by domain or email that cannot read every record Affinity holds for it refuses the write by name. A search by name stops at the first 500.
+- A search reads every record Affinity holds for the name, domain or email, and only a record that fits the rule counts. A search that has read 5000 records with more to come refuses the write by name, and nothing is written: name a narrower `unique by`, or raise the setting `search_records`.
 - Anything else creates a new record.
+
+A write that finds an existing company or person does not rename it, and fills a company's domain only when it holds none. Two runs that write the same record at the same moment can both create it, unless the write names `unique by`.
 
 A Person or Organization valued field written by name follows the same rules.
 
@@ -395,6 +397,17 @@ write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: { ci
 ```
 
 The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it before that write changes anything, with a message that names the five keys. Earlier writes of the run stand.
+
+### A value Affinity cannot take fails the write
+
+Before, these were dropped and the write reported success. Now each fails the write by name, before anything is sent:
+
+- an option a ranked dropdown does not have (one added in Affinity since the module last read the field list is found);
+- text that is not a number or a date, where the field takes one;
+- a list's field written on the company rather than its entry on that list;
+- a note with empty `Content`, and a write along `Files` with no `File`.
+
+A field written as `null` or `""` is cleared, where before it was left as it was.
 
 ### Cleaning a name or a place before the write
 

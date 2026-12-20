@@ -39,9 +39,9 @@ The rules run in this order, and the first that finds a record decides:
 - A \`www.\` difference is the same domain: a write of \`acme.com\` finds the company stored as \`www.acme.com\`.
 - A domain never finds a company through another site on the same host: \`acme.substack.com\` does not find the company holding \`other.substack.com\`.
 - A company that is only on Affinity's global list is found by its domain, and never by its name alone: \`{ Name: "Acme" }\` creates a company in your workspace even when the global list has an \`Acme\`.
-- A name finds a company in your workspace whose name is exactly the written one, case ignored, spaces and punctuation counted: \`acme\` finds \`Acme\`, and \`Acme Ltd\` does not find \`Acme Ltd.\`.
+- A name finds a company in your workspace whose name is exactly the written one, with case, outer spaces and doubled spaces ignored and punctuation counted: \`acme\`, and \`Acme\` with a space after it, find \`Acme\`, and \`Acme Ltd\` does not find \`Acme Ltd.\`.
 - An email finds the person who holds it, case ignored, whether it is their primary email or another one.
-- A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails: then the write creates.
+- A first name and a last name find the person with exactly that first name and that last name, each compared on its own, case counted, outer spaces and doubled spaces ignored; a first name alone finds a person with no last name. When the write carries an email and that person holds only other emails, the write creates.
 - Anything else creates a new record: with \`Acme Limited\` in the workspace, \`{ Name: "Acme Ltd" }\` creates a second company. To send near names to a model instead, see the next section.
 
 When more than one record fits a rule, the write prefers one in this order: your own record over one only on the global list, then a person who holds the email as their primary email over one who holds it as another email. If more than one record is still left, the write is refused and the text names up to five of them, so you can merge them in Affinity:
@@ -52,7 +52,9 @@ When more than one record fits a rule, the write prefers one in this order: your
 
 Two companies named \`Acme\` refuse \`{ Name: "Acme" }\`: write the domain. Two people with one name refuse a write by name: write the email. A \`match\` that finds more than one record fails the run the same way.
 
-How far each search reads: the search reads 50 records from Affinity, and when Affinity has more, it reads the first 500. A search by domain or email that cannot read every record Affinity holds for it refuses the write by name, so a second holder is never missed: write a more specific domain or email. A search by name stops at the first 500 and does not refuse.
+A write that finds an existing company or person does not rename it, and fills a company's domain only when it holds none. Two runs that write the same record at the same moment can both create it, unless the write names \`unique by\`.
+
+How far each search reads: every record Affinity holds for the name, domain or email, 500 at a time, and only a record that fits the rules above counts, so \`ge.com\` finds the company holding \`ge.com\` among the many whose domain contains it. A search that has read 5000 records with more to come refuses the write by name, and nothing is written: name a narrower \`unique by\` (the domain or the email), or raise the setting \`search_records\`: \`listen-fire connect @lf/affinity --setting search_records=20000\`. A value that is not a whole number of at least 1 fails a write that searches.
 
 **Matching a near name.** \`unique by (FUZZY Name)\` on a company, or \`unique by (FUZZY \`First name\`, FUZZY \`Last name\`)\` on a person, sends near names to the host's judge when the rules above find nothing:
 
@@ -70,7 +72,9 @@ The write goes in this order:
 - With no judge configured, or one that is down, the write creates a new record.
 - A failed search fails the write; it never reads as "nothing found".
 
-\`Full name\` is read only: a program reads it and filters by it, and a write names \`First name\` and \`Last name\`, in what it sets and in what it matches by (\`\`write crm-[:Person]-> { \`First name\`: "Jane", \`Last name\`: "Doe" }\`\`). A name is searched as written, so a title or letters after it make it a different name. A location field takes a record of \`street_address\`, \`city\`, \`state\`, \`country\` and \`continent\`, each optional: \`HQ: { city: "London", country: "United Kingdom" }\`; text is refused before that write changes anything, and earlier writes of the run stand.
+\`Full name\` is read only: a program reads it and filters by it, and a write names \`First name\` and \`Last name\`, in what it sets and in what it matches by (\`\`write crm-[:Person]-> { \`First name\`: "Jane", \`Last name\`: "Doe" }\`\`). A name is searched as written, outer spaces removed, so a title or letters after it make it a different name. A location field takes a record of \`street_address\`, \`city\`, \`state\`, \`country\` and \`continent\`, each optional: \`HQ: { city: "London", country: "United Kingdom" }\`; text is refused before that write changes anything, and earlier writes of the run stand. The same goes for any value a field cannot take: an option a ranked dropdown does not have (one added in Affinity since the module last read the field list is found), text that is not a number or a date, a list's field written on the company rather than its entry on that list. A field written as \`null\` or \`""\` is cleared. A note with empty \`Content\`, and a write along \`Files\` with no \`File\`, fail and write nothing.
+
+A write is several requests: the record, its fields, its links. If one fails after an earlier one was done, the write fails as one that may have been applied, and the text lists what Affinity had done, by record id, so you can check those records before running it again.
 
 A name or a place that arrives as loose text is cleaned by extraction before the write:
 

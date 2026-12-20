@@ -19,11 +19,15 @@ listen-fire connect @lf/affinity
 
 The credential `affinity` holds `apiKey`, an optional `baseUrl` and an optional `webhookSignatureKey` (the key Affinity
 signs its deliveries with). With no `baseUrl`, every request starts with `https://api.affinity.co`; with one, every request
-starts with that address. The package names the host `api.affinity.co` in `lf.reaches`.
+starts with that address, and the API key is sent to it. `baseUrl` is for the dev loop's fake Affinity. The package names
+the host `api.affinity.co` in `lf.reaches`.
 
-One setting, `judge_candidates`, is how many near records a `unique by (FUZZY …)` write sends to the judge. It is 10 unless
-you set it: `listen-fire connect @lf/affinity --setting judge_candidates=25`. Any whole number of at least 1 is taken, with no
-upper limit.
+Two settings, each any whole number of at least 1:
+
+- `judge_candidates` is how many near records a `unique by (FUZZY …)` write sends to the judge. It is 10 unless you set it:
+  `listen-fire connect @lf/affinity --setting judge_candidates=25`. It has no upper limit.
+- `search_records` is how many records one search for an existing record reads before the write refuses. It is 5000
+  unless you set it: `listen-fire connect @lf/affinity --setting search_records=20000`.
 
 A refused API key (Affinity answers 401) is remembered for 10 seconds for that key and address: the next calls in
 those 10 seconds fail at once with `Affinity refused the API key: reconnect the @lf/affinity credential.` and send no request.
@@ -34,8 +38,10 @@ Connecting again with the same key waits out those 10 seconds.
 A write finds the record it changes with Affinity's own rules, in order, and the first that finds one decides.
 
 - **A company** is found by a domain it holds (compared without scheme, `www.`, trailing slash or case, and through its
-  parent domain: `app.acme.com` finds the company holding `acme.com`), then by its exact name in your workspace, case ignored.
-- **A person** is found by an email they hold, primary or not, then by their exact first and last name.
+  parent domain: `app.acme.com` finds the company holding `acme.com`), then by its exact name in your workspace, case,
+  outer spaces and doubled spaces ignored.
+- **A person** is found by an email they hold, primary or not, then by their exact first name and last name, each compared
+  on its own, case counted, outer spaces and doubled spaces ignored. A first name alone finds a person with no last name.
 - **A company only on Affinity's global list** is found by its domain and never by its name alone.
 - **Your own record** is preferred over one only on the global list, then a person who holds the email as their primary
   email over one who holds it as another email. If more than one record is still left, the write is refused, and the text
@@ -43,17 +49,35 @@ A write finds the record it changes with Affinity's own rules, in order, and the
 - **A rule that finds nothing** creates a new record, unless the write says `unique by (FUZZY Name)`: then up to
   `judge_candidates` near records go to the judge, which picks one or none.
 
+A write that finds an existing company or person does not rename it, and fills a company's domain only when it holds
+none. Two runs that write the same record at the same moment can both create it, unless the write names `unique by`.
+
 The handbook section of this module has the examples.
 
 ### How far a search reads
 
-A search reads 50 records, and when Affinity has more, the first 500. A search by domain or email that cannot read every
-record Affinity holds for it refuses the write by name. A search by name stops at the first 500 and does not refuse.
+A search reads every record Affinity holds for the name, domain or email, 500 at a time, and only a record that fits the
+rules above counts: `ge.com` finds the company holding `ge.com` among the many whose domain contains it. A
+search that has read `search_records` records (5000) with more to come refuses the write by name, and nothing is written:
+name a narrower `unique by`, the domain or the email, or raise the setting.
 
 ### What the judge is sent
 
 For each near company: `Name`, `Domain`, `Domains` and `Global`. For each near person: `First name`, `Last name`,
 `Full name`, `Email` and `Emails`. The judge is also sent the record the write carries.
+
+## Values a field cannot take
+
+A value a field cannot take fails the write by name before anything is written: an option a ranked dropdown does not have,
+text that is not a number or a date, a list's field written on the company rather than its entry on that list. An option
+added in Affinity since the module last read the field list is found. A field written as `null` or `""` is cleared. A note with empty
+`Content`, and a write along `Files` with no `File`, fail and write nothing.
+
+## A write that fails part way
+
+A write is several requests: the record, its fields, its links. If one fails after an earlier one was done, the write fails
+as one that may have been applied, and the text lists what Affinity had done, by record id, so you can check those records
+before running it again. A failure before anything was sent is one that was not applied.
 
 ## Files
 
@@ -68,7 +92,6 @@ multipart part that states its length, read from listen-fire's store as a stream
 ## Known gaps
 
 - An update that the rules land on sends no new name, and sends a domain only when the company holds none.
-- A person stored with no last name is found by email only.
 - A custom field that points at people or companies cannot be read.
 
 `pnpm build:component` makes `dist/affinity.wasm`. `listen-fire modules test .`, run in this folder, runs the programs in
