@@ -654,7 +654,7 @@ const CONNECTIONS: Record<string, Record<string, string>> = {
   },
   '@lf/airtable': { hiring: 'import { `@lf/airtable` as airtable } from adapters\nimport { team_airtable } from credentials\n\nhiring = connect airtable using team_airtable { base: "Hiring" }\n' },
   '@lf/slack': { chat: 'import { `@lf/slack` as slack } from adapters\nimport { team_slack } from credentials\n\nchat = connect slack using team_slack\n' },
-  '@lf/system': { sys: 'import { `@lf/system` as system } from adapters\n\nsys = connect system\n' },
+  system: { system: '' },
 };
 
 interface Example {
@@ -758,7 +758,6 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'telegram', 'tg_bot', '--credential', 'telegram'], { answers: ['123:BOT', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/whatsapp', '--yes', '--webhook-secret', 'meta-app-secret'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'whatsapp', 'wa_number', '--credential', 'whatsapp'], { answers: ['EAAtoken', 'PN-1', '', '', ''] }));
-  await ok(lfAsked(dir, ['connect', '@lf/system', '--yes']));
   await ok(lfAsked(dir, ['connect', '@lf/slack', '--yes', '--webhook-secret', 'slack-signing-secret']));
   await ok(lfAsked(dir, ['credential', 'add', '--module', '@lf/slack', 'team_slack'], { answers: ['xoxb-test', '', '', `${F}/slack/`] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', '@lf/slack', 'team_workspace'], { answers: ['xoxb-test', '', '', `${F}/slack/`] }));

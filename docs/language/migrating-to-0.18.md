@@ -4,7 +4,7 @@
 
 Most of what 0.18 changes is in the modules a program connects, not in the language:
 
-- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`, the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. Each removed module's records live on in another module, or the section says what replaces it.
+- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`; `@lf/system`, whose events are now the unit `system`, in every file with no import or connect; the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. Each removed module's records live on in another module, or the section says what replaces it.
 - **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
 - **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules.
 - **Stricter:** every Postgres address listen-fire reads requires TLS and checks the certificate, unless it says `sslmode=disable`.
@@ -25,6 +25,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [11. A write that timed out needs `--force` to run again](#11-a-write-that-timed-out-needs---force-to-run-again)
 - [12. A run's limits count requests, and a cut walk fails](#12-a-runs-limits-count-requests-and-a-cut-walk-fails)
 - [13. A private key in an ordinary credential field is refused](#13-a-private-key-in-an-ordinary-credential-field-is-refused)
+- [14. The host's own events are the unit `system`](#14-the-hosts-own-events-are-the-unit-system)
 
 ## 1. How the pin moves
 
@@ -565,3 +566,36 @@ A value shaped like a private key (a PEM block, or Google's key file) in any fie
 - **Who is affected.** An operator or an embedder that keeps a PEM in an ordinary credential field, such as a `static` credential's `service_account_json`.
 - **What to do.** Use a module that declares a `jwtBearer` credential and put the key in its key field: the host then signs, and the module is sent the token and never the key. [Signing in with a key](../contracts/signing-in-with-a-key.md) says how.
 - **Not affected.** A role module that declares no credential (the three older Google role modules) still reads a Google key as a setting.
+
+## 14. The host's own events are the unit `system`
+
+A program that hears when another run fails, or when a wait loses its record, listened to the module `@lf/system`. In 0.18 those events are the unit `system`, built into listen-fire like `cron` and `manual`. It is in every file with no import and no connect line, and it needs no Node.
+
+Before:
+
+```
+import { `@lf/system` as system } from adapters
+
+sys = connect system
+
+function report(e: <sys-[:Events]->>) {
+  return "${e.Automation} failed: ${e.Reason}"
+}
+
+listen to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire report
+```
+
+Now:
+
+```
+function report(e: <system-[:Events]->>) {
+  return "${e.Automation} failed: ${e.Reason}"
+}
+
+listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report
+```
+
+- **What to delete.** The import of `@lf/system`, the `connect` line, and the folder `externals/system` that `listen-fire connect @lf/system` made.
+- **What to write.** `system-[e:Events WHERE …]->` wherever you wrote `sys-[…]->`. The `Events` edge, the `Event` fields and the kinds are the same.
+- **What `listen-fire` says until you do.** `check`, `run`, `drain` and `serve` refuse a file that still imports or connects the module, at its line: `movements/report.mvt:1:1 error MODULE_RETIRED @lf/system is no longer a module: the host's own events are the unit system, in every file's scope with no import or connect. Delete the import and the connect line, and write system-[e:Events WHERE …]-> where you wrote sys-[…]->.` An import of `system` from adapters, and `connect system` with no import, name the package `@lf/system` too and are refused the same way. `connect`, `add` and `modules publish` refuse the name with the same message, and the bundled list no longer shows it. A folder under `externals/` that still runs it is refused when the project is read. `listen-fire upgrade` does not rewrite these lines.
+- **What stays.** `pollEvery: { system: 10s }` in `lf.yaml` still sets how often it is polled. A failure is reported once it is 10 seconds old.
