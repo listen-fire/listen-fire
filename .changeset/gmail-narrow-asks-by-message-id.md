@@ -2,7 +2,7 @@
 "@listen-fire/gmail": minor
 ---
 
-A listen with a `Query` looked for each new message in the first 5 pages (500 results) of its own search, and a message it did not find there was dropped as excluded 15 minutes later, even when the search was only longer than 5 pages. A message the first pages do not show, with more pages unread, is now asked about by itself (a search for its Message-ID), so only a message the search really excludes is dropped. A message with no Message-ID to ask about fails the poll, naming the setting. The two numbers are now settings: `narrow_pages` (default 5) and `pending_grace_seconds` (default 900). Give them at connect with `--setting`.
+A listen with a `Query` looked for each new message in the first 5 pages (500 results) of its own search, and a message it did not find there was dropped as excluded 15 minutes later, even when the search was only longer than 5 pages. A message the first pages do not show, with more pages unread, is now asked about by itself (a search for its Message-ID, or for the second Gmail received it when it has none), so only a message the search really excludes is dropped. The two numbers are now settings: `narrow_pages` (default 5) and `pending_grace_seconds` (default 900, from 300 to 86,400). Give them at connect with `--setting`.
 
 ### Breaking
 

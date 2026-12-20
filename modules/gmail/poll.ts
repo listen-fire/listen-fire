@@ -7,7 +7,7 @@
 // endpoint and a watch that must be renewed every week are a lot of moving parts
 // to buy a minute of latency nobody needs.
 //
-// The marker is PERISHABLE — Gmail drops it after about a week of inactivity —
+// The marker is PERISHABLE — Gmail can drop it after a week, sometimes sooner —
 // so the cursor carries a second mark, the last seen time, and an expired
 // marker resyncs from that rather than leaving the listen dead forever.
 //
@@ -407,8 +407,8 @@ export class GmailPollSource {
    * What has arrived, and which watched labels were added, since the mark.
    *
    * The normal path is Gmail's own history, which is cheap and exact. When
-   * Gmail has DROPPED the marker — the 404 it gives after about a week of
-   * inactivity — arrivals come from a search from the last seen time instead.
+   * Gmail has DROPPED the marker (the 404 it gives once the marker is too old)
+   * arrivals come from a search from the last seen time instead.
    * Label additions have no such search (a message's labels say what it
    * carries, not when each was added), so a resync delivers NONE: the
    * additions in the lost stretch are skipped, never replayed as new, and the

@@ -61,10 +61,49 @@ a list more than 16 deep reads as part of the one around it.
 - A walk of `Messages` reads at most 100 messages, the newest first. When the mailbox holds more and the program's `LIMIT` was not reached, the walk fails (`MOVENG_WALK_CUT`) instead of ending short. Add a `LIMIT`, narrow the `WHERE`, or raise the ceiling with the `search_ceiling` setting (a whole number from 1 to 500).
 - A `LIMIT` above the ceiling is refused before any request, with the ceiling in the message; ask for the ceiling or fewer, or narrow the search.
 - Gmail may answer in pages smaller than asked for; the walk follows each page's token. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for fails, saying how many pages and messages. The `search_pages` setting (a whole number of at least 1) changes the 20.
-- When Gmail has dropped its change marker (after about a week with no poll), a poll of `Messages` reads every message since the last look, 100 to a page, and delivers all of them. It reads at most 50 pages (5,000 messages) and then fails the poll, naming the pages read and the `resync_pages` setting (a whole number of at least 1) that raises it. A failed poll leaves the listen's place where it was, so the next poll starts again from the same time and no message is skipped. Reading 10,000 messages this way takes 100 list requests, then one request for each message (10,000), and needs `resync_pages` of 100.
-- A listen with a `Query` finds which new messages the query admits by reading the listen's own search, newest first, for at most 5 pages of 100 (the `narrow_pages` setting, a whole number of at least 1). A new message not among those pages and with more pages unread is asked about by itself: one request for the message and one search for its Message-ID. A message with no Message-ID to ask about fails the poll, naming `narrow_pages`. A message the search does not admit yet is checked again on later polls for 15 minutes (900 seconds), then counts as excluded; the `pending_grace_seconds` setting (a whole number of at least 1) changes the 900.
 - A setting that is not a whole number in its range fails the call, naming the setting and the value; it never falls back to the default.
 - A message to send is at most 25 MiB.
+
+## How a listen on `Messages` hears every message
+
+A poll reads Gmail's history from where the last poll stopped. History lists every message that arrived, so a poll that
+reads it to the end misses nothing. A poll takes at most 100 messages; the rest wait in history for the next poll.
+
+The same message can reach a poll twice. It starts one run: the listen keeps each message's id and drops a repeat.
+
+When Gmail has dropped its change marker (it can after a week with no poll, and sometimes sooner), a poll searches for
+every message since the last poll that took everything, starting 15 minutes earlier still (`resync_overlap_seconds`).
+Gmail's search can be a little behind its history, so a message that arrived just before can be missing from it. For 15
+minutes after, each poll searches the half hour around that moment again and delivers what it finds.
+
+- A message Gmail's search takes longer than `resync_overlap_seconds` to show, arriving in the minutes before Gmail
+  dropped the marker, is not delivered. Raise the setting if your mailbox's search is slower than that.
+- A search longer than one page is read again until one reading holds every message of the one before: a message
+  removed while Gmail pages could otherwise make another one fall between two pages.
+- A search that needs more than `resync_pages` pages in all fails the poll, naming the setting. A failed poll leaves the
+  listen where it was, so the next poll starts again from the same place. Reading 5,000 messages this way takes 100 list
+  requests (two readings of 50 pages), then one request for each message.
+
+A listen with a `Query` reads the query's own search for each new message, up to `narrow_pages` pages. A message not
+found there is asked about by itself: by its Message-ID, or by the second Gmail received it if it has no Message-ID. A
+message the query does not show yet waits for Gmail's search for `pending_grace_seconds` (15 minutes), then it is
+decided once:
+
+- The query shows it: it is delivered.
+- Gmail's search shows it, but not under the query: it is not delivered. The host's log says so.
+- Gmail's search still does not show it at all, or it cannot be asked about: it is delivered, with a warning in the
+  host's log naming the message. A run can then start for a message the query would have excluded.
+
+| Setting | Default | What it sets |
+| --- | --- | --- |
+| `search_ceiling` | 100 | The most messages one walk of `Messages` reads, 1 to 500. |
+| `search_pages` | 20 | The most pages of Gmail's list one walk reads. |
+| `resync_pages` | 100 | The most pages of 100 messages one search after Gmail dropped its change marker reads, every reading counted. |
+| `narrow_pages` | 5 | The most pages of 100 of the query's own search one poll reads, and of a search for one message. |
+| `pending_grace_seconds` | 900 | How long a new message the query does not show yet waits for Gmail's search before it is decided, 300 to 86,400. |
+| `resync_overlap_seconds` | 900 | How far before the last poll a search after a dropped marker starts, and how long after it the half hour around it is searched again, 300 to 86,400. |
+
+Give a setting at connect: `listen-fire connect @lf/gmail --setting resync_overlap_seconds=3600`.
 
 ## Testing the module
 
