@@ -28,7 +28,8 @@ pub struct RunResult {
 #[derive(Debug)]
 pub enum NoRun {
     /// `listen-fire run` failed before a run existed, as it does when the module's types come from the account and reading them failed.
-    BeforeStart { error: String, took: Duration, said: String },
+    /// `door`: a delivery's door answered a server error before the program's run (the module declared that its door reads the vendor).
+    BeforeStart { error: String, took: Duration, said: String, door: bool },
     /// It never started, printed no JSON, ran past its limit, or could not be read back.
     Unreadable(String),
     /// The kit could not start its own `listen-fire`: never judged, it stops the kit.

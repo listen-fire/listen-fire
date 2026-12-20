@@ -491,7 +491,7 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
         let error = tool.detail(error);
-        return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took });
+        return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took, door: false });
     }
     let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", tool.said(&ran)))?.to_string();
     read_back(tool, &ReadBack { function, run_id: &run_id, took, store: &store }).await
@@ -503,6 +503,8 @@ pub struct DeliveryRun<'a> {
     /// The module's connection as `run --webhook` addresses it.
     pub external: &'a str,
     pub sent: &'a Sent,
+    /// The module declares (`doorReads`) that its door reads the vendor before it takes a delivery, so a door that answers a server error is the vendor's failure and not the module's crash.
+    pub door_reads: bool,
 }
 
 /// A delivery's body and headers as the kit sends them. A body the fake made is kept in the project until it is sent, and removed with this.
@@ -595,7 +597,7 @@ fn webhook_arguments(tool: &Tool, external: &str, sent: &Sent, store: &StoreCopy
 /// `run --webhook … --store <a copy of the project's store>`, then that program's run read back from the same store.
 /// A delivery the host refuses, or one that starts any other program than its own, is that program's failure.
 pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResult, NoRun> {
-    let DeliveryRun { program, external, sent } = *run;
+    let DeliveryRun { program, external, sent, door_reads } = *run;
     let store = tool.store_copy()?;
     tool.fresh_files()?;
     let args = webhook_arguments(tool, external, sent, &store);
@@ -604,11 +606,12 @@ pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResul
     let took = started.elapsed();
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run --webhook {external}, the delivery for '{program}', printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
-        // A door that failed (a 5xx) is a delivery the vendor sends again, as when the door's own read of the vendor failed:
+        // A door that reads the vendor answers a server error when that read fails, and the vendor sends the delivery again:
         // like a run that stopped before it started, a pass that expects a failure judges it by its error. The host says why only on its error output.
-        if door_status(&document).is_some_and(|status| status >= 500) {
+        // A module that does not say its door reads the vendor has no such failure to survive, so a 5xx from its door is a crash and fails the step.
+        if door_reads && door_status(&document).is_some_and(|status| status >= 500) {
             let error = tool.detail(&[error, ran.err.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(": "));
-            return Err(NoRun::BeforeStart { said: format!("the delivery for '{program}' was not taken: {error}"), error, took });
+            return Err(NoRun::BeforeStart { said: format!("the delivery for '{program}' was not taken: {error}"), error, took, door: true });
         }
         return Err(NoRun::Unreadable(format!("the delivery for '{program}' was not taken: {}", tool.detail(error))));
     }
@@ -780,13 +783,20 @@ mod tests {
         let body = std::env::temp_dir().join(format!("lf-kit-door-body-{}.json", uuid::Uuid::new_v4()));
         std::fs::write(&body, "{}").unwrap();
         let sent = Sent::committed(&body, &[]);
-        let failed = run_delivery(&tool_answering(500), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent }).await;
+        let failed = run_delivery(&tool_answering(500), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent, door_reads: true }).await;
         match failed {
             Err(NoRun::BeforeStart { error, .. }) => assert_eq!(error, "delivery refused: internal (500): Webhook sync endpoint error: credential \"kit_test\" was refused"),
             Err(other) => panic!("a door that failed is a run that stopped before it started: {other:?}"),
             Ok(_) => panic!("a door that failed started a run"),
         }
-        match run_delivery(&tool_answering(406), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent }).await {
+        // The same 500 from a door the module does not declare reads the vendor is a crash: the step fails, as any delivery the host did not take does.
+        let sent_to_a_door_that_reads_nothing = run_delivery(&tool_answering(500), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent, door_reads: false }).await;
+        match sent_to_a_door_that_reads_nothing {
+            Err(NoRun::Unreadable(why)) => assert_eq!(why, "the delivery for 'reply' was not taken: delivery refused: internal (500)"),
+            Err(other) => panic!("a door that does not read the vendor and answers 500 is the program's failure: {other:?}"),
+            Ok(_) => panic!("a door that failed started a run"),
+        }
+        match run_delivery(&tool_answering(406), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent, door_reads: true }).await {
             Err(NoRun::Unreadable(why)) => assert_eq!(why, "the delivery for 'reply' was not taken: delivery refused: internal (406)"),
             Err(other) => panic!("a refused delivery is that program's failure: {other:?}"),
             Ok(_) => panic!("a refused delivery started a run"),

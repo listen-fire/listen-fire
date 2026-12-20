@@ -43,7 +43,8 @@
         "webhookSecret": "whsec_a2l0LXJlc2VuZC1zaWduaW5nLXNlY3JldA==",
         "programs": {
           "read_attachment": {
-            "fakeMakes": "signed_with_attachment"
+            "fakeMakes": "signed_with_attachment",
+            "doorReads": true
           }
         },
         "refused": {

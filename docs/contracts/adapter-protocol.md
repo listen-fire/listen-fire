@@ -2930,7 +2930,13 @@ To tell a refusal from a door that failed, `listen-fire run --webhook --json` pr
 
 A program a delivery starts may only read: a module that only receives, such as an email module, has nothing to write. Such a program checks what it read itself, and fails when it is wrong. It is judged as any program is.
 
-A module's door may read the vendor before it takes a delivery: Resend's notification carries only an id, and the door fetches the email. When that read fails, the door answers a server error, so the vendor sends the delivery again later, and no run starts. The kit judges that as a run that stopped before it started, with the error the host gave: in a pass that expects a failure (fails every time, not signed in) by that pass's rules on tries and on naming the connection, and in any other pass as the program's failure.
+A module's door may read the vendor before it takes a delivery: Resend's notification carries only an id, and the door fetches the email. When that read fails, the door answers a server error, so the vendor sends the delivery again later, and no run starts. A module says so with `"doorReads": true` in the delivery's declaration:
+
+```json
+"read_attachment": { "fakeMakes": "signed_with_attachment", "doorReads": true }
+```
+
+For such a delivery the kit judges a door that answers a server error as a run that stopped before it started, with the error the host gave: in a pass that expects a failure (fails every time, not signed in) by that pass's rules on tries, and in not signed in the error must name the credential the vendor refused (`kit_test`), since a crash in the module's own code names only the module. In any other pass it is the program's failure. A module that does not declare `doorReads` has no read to fail, so a server error from its door is a crash and fails the program in every pass, as any delivery the host did not take does.
 
 The run the delivery starts is judged as a program run by hand is, in the clean run and in every pass. The report names the programs a delivery started: `started by a delivery  reply`. In `kit-report.json`, each program says `"startedBy": "delivery"` or `"startedBy": "hand"`.
 

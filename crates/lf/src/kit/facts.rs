@@ -52,6 +52,8 @@ impl Deliveries {
 pub struct DeclaredDelivery {
     pub program: String,
     pub content: Content,
+    /// `doorReads`: the module's door reads the vendor before it takes the delivery (Resend's carries only an id), so it can answer a server error when the vendor fails.
+    pub door_reads: bool,
 }
 
 /// What a delivery sends: committed in the module's folder, or made by the module's fake at the moment it is sent.
@@ -318,10 +320,15 @@ fn delivery_of(program: &str, value: &Value, places: &Places<'_>) -> Result<Decl
     if !places.writes.join(format!("{program}.mvt")).is_file() {
         return Err(format!("{at} names no program: there is no {program}.mvt in {}", places.writes.display()));
     }
-    if let Some(unknown) = delivery.keys().find(|key| !["body", "headers", "fakeMakes"].contains(&key.as_str())) {
-        return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: body, headers, fakeMakes)"));
+    if let Some(unknown) = delivery.keys().find(|key| !["body", "headers", "fakeMakes", "doorReads"].contains(&key.as_str())) {
+        return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: body, headers, fakeMakes, doorReads)"));
     }
-    Ok(DeclaredDelivery { program: program.to_string(), content: content_of(delivery, &at, places)? })
+    let door_reads = match delivery.get("doorReads") {
+        None => false,
+        Some(Value::Bool(reads)) => *reads,
+        Some(_) => return Err(format!("{at}.doorReads must be true or false")),
+    };
+    Ok(DeclaredDelivery { program: program.to_string(), content: content_of(delivery, &at, places)?, door_reads })
 }
 
 fn refused_of(name: &str, value: &Value, places: &Places<'_>) -> Result<RefusedDelivery, String> {
@@ -585,7 +592,7 @@ mod tests {
             facts.deliveries,
             Deliveries {
                 webhook_secret: Some("kit-secret".into()),
-                programs: vec![DeclaredDelivery { program: "reply".into(), content: Content::Committed { body: dir.join("kit-deliveries/reply.json"), headers: vec![("x-signature".into(), "sha256=ab".into())] } }],
+                programs: vec![DeclaredDelivery { program: "reply".into(), content: Content::Committed { body: dir.join("kit-deliveries/reply.json"), headers: vec![("x-signature".into(), "sha256=ab".into())] }, door_reads: false }],
                 refused: vec![],
             }
         );
@@ -626,13 +633,17 @@ mod tests {
     #[test]
     fn a_delivery_the_fake_makes_is_read_by_its_name_and_never_beside_a_body() {
         let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "signed_reply" } } }"#);
-        assert_eq!(facts_in("@lf/x", &dir).unwrap().deliveries.programs, vec![DeclaredDelivery { program: "reply".into(), content: Content::FakeMakes("signed_reply".into()) }]);
+        assert_eq!(facts_in("@lf/x", &dir).unwrap().deliveries.programs, vec![DeclaredDelivery { program: "reply".into(), content: Content::FakeMakes("signed_reply".into()), door_reads: false }]);
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "signed_reply", "doorReads": true } } }"#);
+        assert!(facts_in("@lf/x", &dir).unwrap().deliveries.programs[0].door_reads);
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "signed_reply", "doorReads": "yes" } } }"#);
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply.doorReads must be true or false");
         let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "signed_reply", "body": "kit-deliveries/reply.json" } } }"#);
         assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply has fakeMakes and a body or headers: the fake makes the whole delivery, so give one or the other");
         let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMakes": "../admin" } } }"#);
         assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply.fakeMakes is \"../admin\"; name it with letters, digits, _ and - only");
         let dir = delivering(r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "fakeMake": "x" } } }"#);
-        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply has \"fakeMake\", which the kit does not read (it reads: body, headers, fakeMakes)");
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply has \"fakeMake\", which the kit does not read (it reads: body, headers, fakeMakes, doorReads)");
     }
 
     #[test]

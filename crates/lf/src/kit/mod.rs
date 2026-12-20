@@ -96,7 +96,7 @@ impl Bench<'_> {
             programs::Start::Delivery { external, delivery } => match self.sent(&fake, &delivery.content).await {
                 Ok(sent) => {
                     self.proxy.trouble_program(trouble, side);
-                    tool::run_delivery(self.tool, &tool::DeliveryRun { program, external, sent: &sent }).await
+                    tool::run_delivery(self.tool, &tool::DeliveryRun { program, external, sent: &sent, door_reads: delivery.door_reads }).await
                 }
                 Err(no_run) => Err(no_run),
             },
@@ -246,10 +246,14 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
             let troubled_nothing = judged.failures.is_empty() && passes::troubled_nothing(pass, &run.exchanges);
             ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), skipped: false, failures: judged.failures, note: judged.note, troubled_nothing }
         }
-        (Ok(clean_result), Err(NoRun::BeforeStart { error, took, .. })) if pass.expects_failure(refresh_path.is_some()) => {
+        (Ok(clean_result), Err(NoRun::BeforeStart { error, took, door, .. })) if pass.expects_failure(refresh_path.is_some()) => {
             let stopped = passes::stopped_before_start(error, *took);
-            let judged = passes::judge(pass, &observed(clean_result, &stopped));
-            let note = judged.note.map(|note| format!("{note}, before the run started"));
+            let mut judged = passes::judge(pass, &observed(clean_result, &stopped));
+            // A door that reads the vendor says which credential the vendor refused; the module's own name is in any error its crash makes.
+            if *door && pass == Pass::NotSignedIn && refresh_path.is_none() && !error.contains(tool::CREDENTIAL) && judged.failures.is_empty() {
+                judged.failures.push(format!("the door's error does not name the connection {}: a door that reads the vendor says which credential the vendor refused", tool::CREDENTIAL));
+            }
+            let note = judged.note.filter(|_| judged.failures.is_empty()).map(|note| format!("{note}, before the run started"));
             ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: judged.failures, note, troubled_nothing: false }
         }
         (Ok(_), Err(no_run)) => failed(no_run.why()),
@@ -852,7 +856,7 @@ mod tests {
     }
 
     fn stopped(error: &str, exchanges: Vec<proxy::Exchange>) -> ProgramRun {
-        ProgramRun { program: "kit_reads".into(), result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(3), said: format!("listen-fire run kit_reads: {error}") }), exchanges }
+        ProgramRun { program: "kit_reads".into(), result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(3), said: format!("listen-fire run kit_reads: {error}"), door: false }), exchanges }
     }
 
     fn clean_reads() -> ProgramRun {
@@ -870,6 +874,25 @@ mod tests {
         let refused = stopped("credential \"kit_test\" was refused — module \"@lf/x\" says: refused (401)", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]);
         let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &refused });
         assert_eq!((report.failures, report.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_door_that_failed_under_not_signed_in_passes_only_when_its_error_names_the_credential() {
+        let (facts, folder) = facts_with("");
+        let door = |error: &str| ProgramRun {
+            result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(1), said: format!("the delivery for 'kit_reads' was not taken: {error}"), door: true }),
+            ..stopped("", vec![passes::tests::exchange("GET", "/emails/e1", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })])
+        };
+        let judged = |error: &str| program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &door(error) });
+        let named = judged("delivery refused: internal (500): credential \"kit_test\" was refused");
+        assert_eq!((named.failures, named.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
+        // A crash in the module's own code names the module and no credential.
+        let crashed = judged("delivery refused: internal (500): module \"@lf/x\" threw TypeError: x is undefined");
+        assert_eq!((crashed.failures, crashed.note), (vec!["the door's error does not name the connection kit_test: a door that reads the vendor says which credential the vendor refused".to_string()], None));
+        // A program run by hand keeps the module's name as enough.
+        let by_hand = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("module \"@lf/x\" says: refused", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]) });
+        assert_eq!(by_hand.failures, Vec::<String>::new());
         let _ = std::fs::remove_dir_all(folder);
     }
 
