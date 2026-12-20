@@ -226,6 +226,26 @@ function wholeOrigin(text: string): URL | undefined {
   return plain && text.startsWith(`${url.origin}/`) ? url : undefined;
 }
 
+/** A `URL`'s hostname that is a loopback address: `localhost`, 127/8 or `[::1]` (listen-fire's `Ipv4Addr::is_loopback`). */
+export function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(hostname);
+}
+
+/** Whether a `URL`'s hostname is this machine under any spelling the parser leaves (the parser has already rewritten
+ *  `127.1`, `2130706433` and `0x7f.0.0.1` to dotted form): `localhost` with a trailing dot or as the last label of a
+ *  name, a loopback or unspecified address, and either mapped into IPv6. Private network ranges are not checked.
+ *  Rust's `names_this_machine` (crates/lf/src/oauth2.rs) is the same test, and the shared cases in
+ *  crates/lf/testdata/jwt_bearer/declarations.json hold both to it. */
+export function namesThisMachine(hostname: string): boolean {
+  const name = hostname.toLowerCase().replace(/\.+$/, '');
+  if (name === 'localhost' || name.endsWith('.localhost') || isLoopbackHost(name) || name === '0.0.0.0' || name === '[::]') return true;
+  const mapped = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(name);
+  if (mapped === null) return false;
+  const high = Number.parseInt(mapped[1] ?? '', 16);
+  const low = Number.parseInt(mapped[2] ?? '', 16);
+  return high >> 8 === 127 || (high === 0 && low === 0);
+}
+
 /** The token address's host, from its first part. */
 export function tokenHostOf(jwt: JwtBearerBlock): string | undefined {
   const first = jwt.tokenAddress[0];
@@ -293,6 +313,7 @@ function refuseBlock(declaration: JwtBearerCredential, settings: TokenSettings):
   if (first === undefined) throw new Refused('credentials.jwtBearer.tokenAddress: the first part must be fixed text that starts with the whole origin, https://host/');
   if (first.protocol !== 'https:') throw new Refused(`credentials.jwtBearer.tokenAddress: the address must be https; plain http is taken only from the install's ${TOKEN_URL_OVERRIDE_FIELD}`);
   if (first.port !== '') throw new Refused(`credentials.jwtBearer.tokenAddress: the first part names a port, which only the install's ${TOKEN_URL_OVERRIDE_FIELD} may`);
+  if (namesThisMachine(first.hostname)) throw new Refused(`credentials.jwtBearer.tokenAddress: the address names this machine, which only the install's ${TOKEN_URL_OVERRIDE_FIELD} may`);
   for (const [name, value] of Object.entries(jwt.exchangeHeaders ?? {})) {
     const tokenCharacters = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/.test(name);
     if (!tokenCharacters || !/^[\x21-\x7e]*$/.test(value)) {
@@ -415,8 +436,7 @@ export function withTokenAddressOverride(module: string, declaration: JwtBearerC
   }
   const parsed = wholeOrigin(url);
   if (parsed === undefined) throw new Error(`module "${module}": the credential's ${field} must start with the whole origin, https://host/`);
-  const loopback = parsed.hostname === 'localhost' || parsed.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(parsed.hostname);
-  if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback))) {
+  if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)))) {
     throw new Error(`module "${module}": the credential's ${field} must be https, or http to this machine (127.0.0.1, [::1] or localhost)`);
   }
   return { ...declaration, jwtBearer: { ...declaration.jwtBearer, tokenAddress: [{ text: url }] } };

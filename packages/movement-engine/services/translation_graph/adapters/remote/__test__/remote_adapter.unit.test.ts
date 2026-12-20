@@ -645,6 +645,11 @@ describe('a jwtBearer credential: the host makes its token, and a module on this
     );
   });
 
+  it.each(['http://[::1]:9/rpc', 'http://localhost:9/rpc', 'http://127.0.0.2:9/rpc'])('is held as a module on this machine when reached at %s', async (baseUrl) => {
+    postRpcMock.mockResolvedValueOnce({ protocolVersion: 2, protocolMinor: 14, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [], credentials: [gsa] });
+    await expect(fetchRemoteManifest({ ...config, baseUrl }, 's3cr3t')).resolves.toBeDefined();
+  });
+
   it('is refused for a module that answers refreshCredential, however its manifest arrived', () => {
     const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: createMemoryVault() }), ref: 'gsa' };
     expect(() =>

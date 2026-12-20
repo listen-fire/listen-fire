@@ -88,7 +88,7 @@ import type { MethodName, WireCredentialDeclarationShape, WireCredentialShape, W
 import { authHeader, postRpc, parseWireResult, RemoteProtocolError } from '../../protocol/client';
 import { limited, limiterSlot, limitRequest, type Limiter } from '../../../limiter/limiter';
 import { SecretVersionConflict, withSecret, type Refresher, type SecretsFamily } from 'module-runtime/secrets/family';
-import { holdsNoToken, refuseDeclarations, refuseTokenUpdate, sentFields, TOKEN_KEY_FIELD_FIELD, tokenSettingsOf, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
+import { holdsNoToken, isLoopbackHost, refuseDeclarations, refuseTokenUpdate, sentFields, TOKEN_KEY_FIELD_FIELD, tokenSettingsOf, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
 import { declaredFields, declaredRefresher, OAUTH2_TOKEN_FIELDS, type OAuth2ClientApp } from 'module-runtime/secrets/oauth2';
 import { wireFileRef, wireFileSource } from 'engine-contracts';
 import type { DocumentStore } from '../../engine/files/document_store';
@@ -262,8 +262,7 @@ export async function fetchRemoteManifest(
 
 /** A base URL on this machine: loopback over plain HTTP or HTTPS. */
 function isThisMachine(baseUrl: string): boolean {
-  const host = new URL(baseUrl).hostname.replace(/^\[|\]$/g, '');
-  return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host);
+  return isLoopbackHost(new URL(baseUrl).hostname);
 }
 
 interface RemoteAdapterInput {

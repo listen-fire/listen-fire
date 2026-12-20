@@ -446,6 +446,22 @@ fn whole_origin(text: &str) -> Option<url::Url> {
     (plain && text.starts_with(&format!("{}/", url.origin().ascii_serialization()))).then_some(url)
 }
 
+/// Whether a host is this machine under any spelling the URL parser leaves: `localhost` (with a trailing dot, or
+/// as the last label of a name), a loopback or unspecified address, and either mapped into IPv6. Private network
+/// ranges are not checked. The Node hosts hold the same test (`namesThisMachine`, secrets/jwt_bearer.ts), and the
+/// shared cases in testdata/jwt_bearer/declarations.json hold both to it.
+fn names_this_machine(host: &url::Host<&str>) -> bool {
+    let this = |ip: std::net::Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+    match host {
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            name.eq_ignore_ascii_case("localhost") || name.to_ascii_lowercase().ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => this(*ip),
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(this),
+    }
+}
+
 /// The install's `oauth_token_url` in place of a `jwtBearer` credential's
 /// declared token address. The operator typed it, so it may name a host the
 /// package does not list, or plain HTTP to this machine.
@@ -728,6 +744,9 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
     }
     if first.port().is_some() {
         return refused(format!("credentials.jwtBearer.tokenAddress: the first part names a port, which only the install's {} may", crate::externals::TOKEN_URL_OVERRIDE_FIELD));
+    }
+    if first.host().is_some_and(|host| names_this_machine(&host)) {
+        return refused(format!("credentials.jwtBearer.tokenAddress: the address names this machine, which only the install's {} may", crate::externals::TOKEN_URL_OVERRIDE_FIELD));
     }
 
     let statement_in = closed(raw, "statementIn", &[("assertionForm", StatementIn::AssertionForm), ("bearerHeader", StatementIn::BearerHeader)])?;

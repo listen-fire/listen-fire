@@ -1450,7 +1450,9 @@ two fields of one credential:
     `"secret": false`, or names the key, or a field listen-fire keeps;
   - the token address's first part is not fixed text that starts with the
     whole origin and `/` (`https://oauth2.googleapis.com/token`), names a
-    port, or is not https;
+    port, is not https, or names this machine (`localhost`, a name ending
+    in `.localhost`, a loopback or unspecified address in any spelling,
+    such as `127.0.0.1`, `[::1]`, `0.0.0.0` or `[::ffff:127.0.0.1]`);
   - a WebAssembly module's package does not list the token address's host
     in `lf.reaches`, or declares `lf.reachesAnyHost`;
   - the module is reached at a URL that is not this machine (a loopback
