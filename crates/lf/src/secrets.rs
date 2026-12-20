@@ -281,6 +281,18 @@ pub fn apply_environment(credentials: &mut Credentials, env: &[(String, String)]
     Ok(())
 }
 
+/// A name as the environment matches it to an entry or a field
+/// (`LF_SECRET__<ENTRY>__<FIELD>`): whole, in lower case. Two names that fold
+/// alike are one name to listen-fire.
+pub fn folded(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Whether two entry or field names are one name to the environment (`folded`).
+pub fn same_name(one: &str, other: &str) -> bool {
+    folded(one) == folded(other)
+}
+
 /// Each `LF_SECRET__<CREDENTIAL>__<FIELD>` over the credentials, one made for
 /// a name none has (its external still to be named). As in the file,
 /// `__EXTERNAL` names the owner of a hand-written entry and `__MODULE` the
@@ -289,7 +301,7 @@ fn overlay_environment(credentials: &mut Credentials, env: &[(String, String)]) 
     let mut owners_named: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     for (key, value) in env {
         let Some(rest) = key.strip_prefix(ENV_PREFIX) else { continue };
-        let lowered = rest.to_lowercase();
+        let lowered = folded(rest);
         let parts: Vec<&str> = lowered.split("__").collect();
         let [credential_name, field] = parts[..] else {
             return Err(format!("{key}: expected LF_SECRET__<CREDENTIAL>__<FIELD> (double underscores between the parts)"));
@@ -297,7 +309,7 @@ fn overlay_environment(credentials: &mut Credentials, env: &[(String, String)]) 
         if credential_name.is_empty() || field.is_empty() {
             return Err(format!("{key}: expected LF_SECRET__<CREDENTIAL>__<FIELD> (double underscores between the parts)"));
         }
-        let at = match credentials.iter().position(|c| c.name.to_lowercase() == credential_name) {
+        let at = match credentials.iter().position(|c| folded(&c.name) == credential_name) {
             Some(at) => at,
             None => {
                 credentials.push(Credential {
@@ -323,7 +335,7 @@ fn overlay_environment(credentials: &mut Credentials, env: &[(String, String)]) 
                 credential.binding = Binding::Install;
             }
         } else {
-            let existing = credential.fields.keys().find(|f| f.to_lowercase() == field).cloned().unwrap_or_else(|| field.into());
+            let existing = credential.fields.keys().find(|f| folded(f) == field).cloned().unwrap_or_else(|| field.into());
             credential.fields.insert(existing.clone(), value.clone());
             credential.origin.env_fields.insert(existing);
         }

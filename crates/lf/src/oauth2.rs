@@ -5,6 +5,7 @@
 //! the code the redirect brings back.
 
 use crate::json::Js;
+use crate::secrets::{folded, same_name};
 use crate::secrets_family::Fields;
 
 /// `WireCredentialField`.
@@ -258,7 +259,7 @@ impl<'d> Withheld<'d> {
     }
 
     pub fn holds(&self, name: &str) -> bool {
-        self.keys.iter().any(|key| *key == name)
+        self.keys.iter().any(|key| same_name(key, name))
     }
 }
 
@@ -296,14 +297,14 @@ pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declarati
         let names_the_key = |member: &str, name: &str| {
             refused(format!("{member}: {name} names the key of the jwtBearer credential \"{}\"; listen-fire signs with that field and does not send it to the module", declaration.name))
         };
-        let is_key = |name: &&String| **name == jwt.key;
+        let is_key = |name: &&String| same_name(name, &jwt.key);
         if let Some(setting) = inputs.settings.iter().find(is_key) {
             return Err(names_the_key("settings", setting));
         }
         if let Some(arg) = inputs.position_args.iter().find(is_key) {
             return Err(names_the_key("positionArgs", arg));
         }
-        if let Some(field) = inputs.auth_field.filter(|field| *field == jwt.key) {
+        if let Some(field) = inputs.auth_field.filter(|field| same_name(field, &jwt.key)) {
             return Err(names_the_key("auth.field", field));
         }
         for other in declarations.iter().filter(|other| !std::ptr::eq(*other, declaration)) {
@@ -330,12 +331,16 @@ pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declarati
 
 /// A name listen-fire keeps for itself on a credential entry, in any case.
 fn is_lf_name(name: &str) -> bool {
-    name.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("lf_"))
+    folded(name).starts_with("lf_")
 }
 
-/// A field the host writes or reads as its own: never one a claim or a token address may name, nor a kept answer field.
+/// A field the host writes or reads as its own, in any case: never one a claim or a token address may name, nor a kept answer field.
 fn is_host_field(name: &str) -> bool {
-    is_lf_name(name) || crate::externals::is_configuration(name) || JWT_BEARER_TOKEN_FIELDS.contains(&name)
+    is_lf_name(name) || crate::externals::CONFIGURATION_FIELDS.iter().any(|(field, _)| same_name(field, name)) || is_token_field(name)
+}
+
+fn is_token_field(name: &str) -> bool {
+    JWT_BEARER_TOKEN_FIELDS.iter().any(|field| same_name(field, name))
 }
 
 /// The origin `text` begins with, whole and followed by `/`, with no user name or password; parsed once.
@@ -453,7 +458,7 @@ fn closed<T: Copy>(value: &Js, key: &str, names: &[(&str, T)]) -> Result<T, Decl
 
 /// A field a claim or the token address may name: declared, marked `"secret": false`, and none the host keeps or signs with.
 fn plain_field<'f>(fields: &'f [DeclaredField], key: &str, name: &str) -> Option<&'f DeclaredField> {
-    fields.iter().find(|f| f.name == name && f.secret == Some(false) && f.name != key && !is_host_field(name))
+    fields.iter().find(|f| f.name == name && f.secret == Some(false) && !same_name(&f.name, key) && !is_host_field(name))
 }
 
 fn not_plain(member: &str, field: &str) -> DeclarationError {
@@ -465,7 +470,12 @@ fn not_plain(member: &str, field: &str) -> DeclarationError {
 /// A `jwtBearer` block, read as data and held to section 4's rules (plans SIGN-DESIGN.md).
 fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclaration, DeclarationError> {
     let refused = |why: String| Err(DeclarationError::Refused(why));
-    if let Some(token_field) = fields.iter().find(|f| JWT_BEARER_TOKEN_FIELDS.contains(&f.name.as_str())) {
+    for (at, field) in fields.iter().enumerate() {
+        if let Some(earlier) = fields[..at].iter().find(|earlier| same_name(&earlier.name, &field.name)) {
+            return refused(format!("credentials.fields: {} and {} are one field to listen-fire, which matches field names ignoring case", earlier.name, field.name));
+        }
+    }
+    if let Some(token_field) = fields.iter().find(|f| is_token_field(&f.name)) {
         return refused(format!("credentials.fields: {} is written by listen-fire on a jwtBearer credential, so it cannot be declared", token_field.name));
     }
     let key = string_at(raw, "key")?.filter(|k| !k.is_empty()).ok_or("credentials.jwtBearer.key: expected a field name")?;
@@ -586,8 +596,8 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
         Lifetime::ExpiresIn(name) | Lifetime::ExpiresAt(name) => name.as_str(),
     })];
     for (at, kept) in jwt.answer.keep.iter().enumerate() {
-        let named_in_block = jwt.signing_fields().any(|f| f == kept) || answer_names.contains(&Some(kept.as_str())) || jwt.answer.keep[..at].contains(kept);
-        if named_in_block || fields.iter().any(|f| &f.name == kept) || is_host_field(kept) {
+        let named_in_block = jwt.signing_fields().chain(answer_names.into_iter().flatten()).chain(jwt.answer.keep[..at].iter().map(String::as_str)).any(|f| same_name(f, kept));
+        if named_in_block || fields.iter().any(|f| same_name(&f.name, kept)) || is_host_field(kept) {
             return refused(format!(
                 "credentials.jwtBearer.answer.keep: {kept} is a declared field, a name used elsewhere in the declaration or a field listen-fire keeps; a kept answer field must be a new name"
             ));
@@ -605,7 +615,7 @@ pub fn declared_fields(declaration: &Declaration, fields: &Fields) -> Fields {
         DeclarationKind::Static => {}
         DeclarationKind::OAuth2(_) => names.extend(OAUTH2_TOKEN_FIELDS),
         DeclarationKind::JwtBearer(jwt) => {
-            names.retain(|name| *name != jwt.key);
+            names.retain(|name| !same_name(name, &jwt.key));
             names.extend(jwt.answer_fields());
         }
     }
@@ -618,7 +628,7 @@ pub fn declared_fields(declaration: &Declaration, fields: &Fields) -> Fields {
 /// writes from the exchange, from any module however it is reached.
 pub fn accepted_fields(adapter_type: &str, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
     if let Some(jwt) = declaration.jwt_bearer() {
-        let held: Vec<&str> = fields.keys().map(String::as_str).filter(|name| jwt.signing_fields().chain(jwt.answer_fields()).any(|f| f == *name)).collect();
+        let held: Vec<&str> = fields.keys().map(String::as_str).filter(|name| jwt.signing_fields().chain(jwt.answer_fields()).any(|f| same_name(f, name))).collect();
         if !held.is_empty() {
             return Err(format!(
                 "{UPDATE_REFUSED}: module \"{adapter_type}\" answered an update to its credential's {}: listen-fire signs with them, and only the person who connected the credential sets them",
@@ -973,5 +983,36 @@ mod tests {
         assert_eq!(declared_fields(d, &stored).keys().collect::<Vec<_>>(), vec!["access_token", "webhook_secret"]);
         let foreign = accepted_fields("acme_crm", d, Fields::from([("client_secret".to_string(), "x".to_string())])).unwrap_err();
         assert_eq!(foreign, "Remote adapter \"acme_crm\" answered credential fields it does not declare: client_secret");
+    }
+
+    /// The environment puts `LF_SECRET__GSA__PRIVATE_KEY` in whichever stored field matches it ignoring
+    /// case, so every name the jwtBearer rules compare is compared the same way.
+    #[test]
+    fn field_names_are_compared_as_the_environment_matches_them() {
+        let twice = jwt(r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "PRIVATE_KEY", "secret": false }]"#, GOOGLE, &[("claims", Some(r#"{ "iss": { "field": "client_email" } }"#))]);
+        assert_eq!(twice, refusal("credentials.fields: private_key and PRIVATE_KEY are one field to listen-fire, which matches field names ignoring case"));
+        let kept = |names: &str| google(&[("answer", Some(&format!(r#"{{ "token": "access_token", "keep": {names} }}"#)))]);
+        for name in ["Client_Email", "PRIVATE_KEY", "Access_Token", "BASEURL", "LF_TOKEN_DECLARATION", "Oauth_Token_Url"] {
+            assert!(matches!(kept(&format!(r#"["{name}"]"#)), Err(DeclarationError::Refused(_))), "{name}");
+        }
+        assert!(matches!(kept(r#"["instance_url", "INSTANCE_URL"]"#), Err(DeclarationError::Refused(_))));
+        let token_field = jwt(r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "Expires_At", "secret": false }]"#, GOOGLE, &[("claims", Some(r#"{ "iss": { "field": "client_email" } }"#))]);
+        assert_eq!(token_field, refusal("credentials.fields: Expires_At is written by listen-fire on a jwtBearer credential, so it cannot be declared"));
+
+        let read = vec![google(&[]).unwrap()];
+        let settings = ["PRIVATE_KEY".to_string()];
+        let declaring = DeclaredBy { module: "wake", package: "@lf/cloud-tasks", component: None, methods: &[], inputs: Inputs { settings: &settings, ..Inputs::default() } };
+        assert_eq!(
+            refuse_declarations(&declaring, &read).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": settings: PRIVATE_KEY names the key of the jwtBearer credential \"google_service_account\"; listen-fire signs with that field and does not send it to the module"
+        );
+        let auth = DeclaredBy { inputs: Inputs { auth_field: Some("Private_Key"), ..Inputs::default() }, ..declaring };
+        assert!(refuse_declarations(&auth, &read).unwrap_err().contains("auth.field: Private_Key names the key"));
+        assert!(Withheld::of(&read).holds("PRIVATE_KEY"));
+        let stored: Fields = [("client_email", "a@b"), ("PRIVATE_KEY", "k")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let held = Declaration { fields: vec![DeclaredField { name: "PRIVATE_KEY".into(), label: None, secret: None, optional: None }, read[0].fields[0].clone()], ..read[0].clone() };
+        assert_eq!(declared_fields(&held, &stored).keys().collect::<Vec<_>>(), vec!["client_email"], "a stored field the key names ignoring case stays");
+        let update = Fields::from([("CLIENT_EMAIL".to_string(), "x".to_string())]);
+        assert!(accepted_fields("wake", &read[0], update).unwrap_err().starts_with("CREDENTIAL_UPDATE_REFUSED"));
     }
 }
