@@ -23,5 +23,11 @@ A file goes to Affinity as one multipart part that states its length, read from 
 - A value Affinity cannot take fails the write by name, as not applied, before anything is sent: an option a ranked dropdown does not have, text that is not a number or a date, a list's field written on the company rather than its entry. Before, the value was dropped and the write succeeded. A field written as `null` or `""` is cleared, where before it was left as it was.
 - A note with empty `Content`, and a write along `Files` with no `File`, fail as not applied. Before, each succeeded with an empty id and wrote nothing.
 - A write that fails after one of its requests was done fails as one that may have been applied, and its text lists what Affinity had done. Before, a refusal of a later request read as not applied.
+- A page token Affinity gives twice in one read fails the read by name. Before, the read went on until the call's deadline.
+- A person or company field that names nobody fails the write. Before, the field was skipped.
+- A failure before any request that changes data reads as not applied, whatever its kind. Before, a plain error carried no outcome.
+- A number field takes numeric text and refuses a truth value. Before, `true` was sent as 1.
+- A record or a list written to a text field fails the write by name, as not applied. Before, it was written as `[object Object]`.
+- A search that finds a record can make at most 30 requests (10 for each of three searches) at the default `search_records`; lower the setting to lower it.
 - An update whose later request answers 404 fails. Before, it read as the record being gone, and the engine created a new one.
 - A program that embeds the module builds its client with a fetch: `getAffinityClient(key, baseUrl, { fetch })`, and `AffinityHost` carries `files` where it carried `fetch`.

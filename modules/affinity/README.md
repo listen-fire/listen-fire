@@ -61,6 +61,10 @@ rules above counts: `ge.com` finds the company holding `ge.com` among the many w
 search that has read `search_records` records (5000) with more to come refuses the write by name, and nothing is written:
 name a narrower `unique by`, the domain or the email, or raise the setting.
 
+One search is at most 10 requests at the default (5000 records, 500 a request). A write searches by domain or email,
+then by name, and with `FUZZY` for near names, so finding one company or person takes at most 30 requests. A field that
+names a person or a company by name searches for it too, at most 10 more. `search_records=1000` lowers these to 2, 6 and 2.
+
 ### What the judge is sent
 
 For each near company: `Name`, `Domain`, `Domains` and `Global`. For each near person: `First name`, `Last name`,
