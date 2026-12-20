@@ -56,7 +56,7 @@ function operationsRefusingSecondWith(status: number): AffinityOperations {
   let writes = 0;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     if (init?.method === 'POST') {
-      if (++writes === 2) return new Response('field two is wrong', { status });
+      if (++writes >= 2) return new Response('field two is wrong', { status });
       return json({ id: 91, field_id: 1, entity_id: 3, value: 'x', list_entry_id: null });
     }
     return json([]);
