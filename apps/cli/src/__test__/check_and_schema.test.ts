@@ -36,10 +36,11 @@ test('listen-fire catalog: each connection as text, in the notation of modules s
   assert.match(run.stdout, /^connection acme: #acme_crm$/m);
   assert.match(run.stdout, /^use: c = connect #acme_crm using acme$/m);
   assert.match(run.stdout, /^ {2}Company\b.*\n {4}fields: .*\bName! text\b/m);
-  assert.match(run.stdout, /^always connected \(a program names each with no connect; see handbook: system:cron, system:manual\):$/m);
+  assert.match(run.stdout, /^always connected \(a program names each with no connect; see handbook: system:cron, system:manual, system:system\):$/m);
   // A listen on a schedule reads its tick, so the tick's fields are here.
   assert.match(run.stdout, /^ {2}cron: -\[:Ticks\]-> Tick \[fires\]\n {4}Tick: `Fired at` date, Schedule Cron, Zone Zone$/m);
   assert.match(run.stdout, /^ {2}manual: -\[:Invocations\]-> Invocation \[fires\]\n {4}Invocation: `Fired at` date, .*\bText text\b.*, -\[:Files\]-> File\n {4}File: Name text\b/m);
+  assert.match(run.stdout, /^ {2}system: -\[:Events\]-> Event \[fires\]\n {4}Event: `Event Id` text, Kind "Run Failed" \| .*, Attempt number$/m);
   assert.doesNotMatch(run.stdout, /listenSettingsBecome|"adapters"/, 'no JSON, and no retired 0.12 mapping');
 });
 
