@@ -184,10 +184,11 @@ fn statement(of: &Statement<'_>) -> Result<String, String> {
         };
         claims.insert(claim.clone(), json!(value));
     }
-    let now = now_ms.div_euclid(1000);
     let backdate = i64::try_from(backdate_seconds).unwrap_or(i64::MAX);
-    claims.insert("iat".to_string(), json!(now.saturating_sub(backdate)));
-    claims.insert("exp".to_string(), json!(now.saturating_add(i64::from(declaration.statement_seconds))));
+    let issued = now_ms.div_euclid(1000).saturating_sub(backdate);
+    // A vendor bounds exp - iat as sent (Google at one hour), so the declared lifetime counts from the backdated iat.
+    claims.insert("iat".to_string(), json!(issued));
+    claims.insert("exp".to_string(), json!(issued.saturating_add(i64::from(declaration.statement_seconds))));
     let audience = match declaration.audience {
         Audience::TokenAddress => Some(address.as_str().to_string()),
         Audience::TokenOrigin => Some(address.origin().ascii_serialization()),
@@ -518,7 +519,8 @@ mod tests {
             assert_eq!(claims["scope"], "https://www.googleapis.com/auth/cloud-platform");
             assert!(claims.get("sub").is_none(), "an optional claim whose field is empty is left out");
             let (iat, exp) = (claims["iat"].as_i64().unwrap(), claims["exp"].as_i64().unwrap());
-            assert_eq!(exp - iat, 300 + 60, "exp is statementSeconds from now, iat backdated 60 seconds");
+            assert_eq!(exp - iat, 300, "exp is statementSeconds after iat as sent, iat backdated 60 seconds");
+            assert!((iat - (now_ms() / 1000 - 60)).abs() <= 2, "iat is backdated 60 seconds");
         });
     }
 

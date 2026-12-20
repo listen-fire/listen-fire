@@ -574,6 +574,13 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
         .filter(|s| (1..=3600).contains(s))
         .and_then(|s| u32::try_from(s).ok())
         .ok_or("credentials.jwtBearer.statementSeconds: expected a whole number from 1 to 3600")?;
+    let backdate = crate::token_settings::settings().backdate_seconds;
+    if u64::from(statement_seconds) <= backdate {
+        return refused(format!(
+            "credentials.jwtBearer.statementSeconds: {statement_seconds} is not more than {} ({backdate}), the seconds iat is set back by, so every statement would end before it is made",
+            crate::token_settings::BACKDATE_SECONDS_ENV
+        ));
+    }
 
     let parts = raw.get("tokenAddress").and_then(Js::as_array).filter(|parts| !parts.is_empty()).ok_or("credentials.jwtBearer.tokenAddress: expected a list of parts")?;
     let mut token_address = Vec::new();
@@ -855,6 +862,11 @@ mod tests {
         for seconds in ["0", "3601", "1.5", r#""300""#, "-1"] {
             shape(&[("statementSeconds", Some(seconds))], "credentials.jwtBearer.statementSeconds: expected a whole number from 1 to 3600");
         }
+        assert_eq!(
+            google(&[("statementSeconds", Some("60"))]),
+            refusal("credentials.jwtBearer.statementSeconds: 60 is not more than LF_TOKEN_BACKDATE_SECONDS (60), the seconds iat is set back by, so every statement would end before it is made")
+        );
+        assert!(google(&[("statementSeconds", Some("61"))]).is_ok());
         shape(&[("tokenAddress", Some("[]"))], "credentials.jwtBearer.tokenAddress: expected a list of parts");
         shape(&[("tokenAddress", Some(r#"[{ "text": "https://a.test/", "field": "subject" }]"#))], "credentials.jwtBearer.tokenAddress: expected parts { \"text\": … } or { \"field\": … }");
         shape(&[("claims", Some(r#"{ "iss": { "text": "x", "optional": true } }"#))], "credentials.jwtBearer.claims.iss: expected { \"text\": … } or { \"field\": …, \"optional\"?: true }");
