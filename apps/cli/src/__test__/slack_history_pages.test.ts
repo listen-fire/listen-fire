@@ -1,5 +1,6 @@
 // A channel's `Messages` through the built listen-fire and the Slack component,
-// against the fake Slack's paged history. A walk with a WHERE Slack cannot apply and a LIMIT, on a
+// against the fake Slack's paged history. A walk of 1,001 messages answers
+// every one of them. A walk with a WHERE Slack cannot apply and a LIMIT, on a
 // channel past `history_pages`, ends at the page that holds its matches
 // instead of failing on the whole history.
 
@@ -48,6 +49,22 @@ const message = (n: number, user: string) => ({
   entity_type: 'message',
   id: `m${n}`,
   data: { channel: 'C0BUSY', ts: `${1700000000 + n}.000100`, user, text: `message ${n}` },
+});
+
+test('Slack as a component: a walk of 1,001 messages answers every one', { timeout: 8 * 60_000 }, async () => {
+  const world = await slackWorld(program('count_all', 'channel-[m:Messages]->'));
+  try {
+    await seedSlack(world.channels, [
+      { entity_type: 'channel', id: 'C0BUSY', data: { id: 'C0BUSY', name: 'busy', is_private: false, is_member: true } },
+      ...Array.from({ length: 1001 }, (_, n) => message(n, 'U2')),
+    ]);
+    const all = await run(world.dir, 'run', 'count_all');
+    assert.equal(all.code, 0, all.out);
+    const { texts } = await returned(world.dir, 'count_all');
+    assert.equal(new Set(texts).size, 1001);
+  } finally {
+    await world.close();
+  }
 });
 
 test('Slack as a component: a LIMIT with a WHERE Slack cannot apply, on a channel past history_pages, reads only the pages it needs', { timeout: 8 * 60_000 }, async () => {
