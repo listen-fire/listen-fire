@@ -1,0 +1,781 @@
+#!/usr/bin/env node
+// Moves one module out of listen-fire's main repository into a folder of its own,
+// as the recipe in the 0.18 plan (section 5, steps 1 to 5 and 8) says.
+//
+//   node scripts/move-module.mjs --module <name> --from <checkout> --ref <commit> --target <folder>
+//        [--title <display name>] [--publish-to <address>] [--notice] [--release <x.y.z>]
+//        [--repository <url>] [--template <repository root>] [--author "Name <address>"]
+//
+// It reads the module and the packages' versions at the commit, through git, so
+// nothing untracked and nothing half written comes along. It writes the folder
+// and one commit. It adds no remote, pushes nothing, fetches nothing, installs
+// nothing and publishes nothing.
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// ---- the rewrites, as data -------------------------------------------------
+
+// Step 4. A specifier equal to `alias`, or under `alias/`, becomes `to`.
+export const IMPORT_MAP = [
+  { alias: 'module-kit', to: '@listen-fire/module-kit' },
+  { alias: 'movement-engine/public', to: '@listen-fire/engine/public' },
+  { alias: 'engine-contracts', to: '@listen-fire/engine-contracts' },
+  { alias: 'movement-lang', to: '@listen-fire/movement-lang' },
+  { alias: 'handbook', to: '@listen-fire/handbook' },
+];
+
+// Step 4. A string that leaves the module's folder is replaced by a package
+// resolution. `call` matches the code just before the string, `path` the string.
+export const LEAVING_REWRITES = [
+  {
+    call: /(?:\bpath\.)?\b(?:join|resolve)\(\s*__dirname\s*,\s*$/,
+    path: /^(?:\.\.\/)+packages\/module-kit\/(.+)$/,
+    replacement: (match) => `require.resolve('@listen-fire/module-kit/${match[1]}')`,
+  },
+];
+
+// A path that leaves the module's folder may still name a file the new
+// repository has in the same place (relative to its root).
+export const ROOT_FILES_A_MODULE_MAY_NAME = [/^jest\.config\.base\.cjs$/, /^scripts\//];
+
+// Steps 4 and 5. Where a specifier is: the code just before the string.
+export const SPECIFIER_CONTEXTS = [
+  /\b(?:from|import)\s*$/,
+  /\b(?:import|require|require\.resolve)\s*\(\s*$/,
+  /\b(?:jest\.(?:mock|doMock|unmock|requireActual|requireMock|setMock|createMockFromModule)|vi\.(?:mock|doMock|unmock|importActual|importMock))\s*\(\s*$/,
+];
+// `join(__dirname, '..', 'x')`: a path built from a base and string arguments.
+// The base is the file's own folder, or the module's folder for `process.cwd()`
+// (where the module's tests run).
+const PATH_CALL = /(?:\bpath\.)?\b(?:join|resolve)\(\s*(__dirname|import\.meta\.dirname|process\.cwd\(\))\s*((?:,\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`\n$]*`)\s*)*),\s*$/;
+const TRIPLE_SLASH = /^\s*\/\/\/\s*<reference\s+(path|types)\s*=\s*(["'])([^"'\n]*)\2/d;
+export const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.cts', '.mts', '.js', '.jsx', '.cjs', '.mjs'];
+
+// Step 3. Left out of the copy of the module's folder.
+export const LEFT_OUT_OF_THE_MODULE = ['node_modules', 'dist', 'bench', 'kit-report.json'];
+
+// Step 5. The `package.json` rules.
+export const PACKAGE_RULES = {
+  dropScripts: ['bench', 'prepack', 'postpack'],
+  setScripts: { 'code:type-check': 'tsc --pretty --noEmit' },
+  addScripts: { after: 'test', scripts: { 'build:npm': 'node ../../scripts/build-npm-package.mjs .' } },
+  dependencySections: ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'],
+  // `workspace:<range>` becomes this prefix before the version of the package at the commit.
+  workspaceRanges: { '^': '^', '~': '~', '*': '' },
+  // pnpm's `name: workspace:@scope/package@*` alias form is deleted.
+  aliasDependency: /^workspace:@[^@]+\/[^@]+@\*$/,
+  fromTemplate: ['files', 'publishConfig'],
+};
+
+// Steps 2 and 3. Files of the template repository.
+export const ROOT_FILES = [
+  '.github/workflows/check.yml',
+  '.github/workflows/publish.yml',
+  '.nvmrc',
+  '.gitignore',
+  'jest.config.base.cjs',
+  'pnpm-workspace.yaml',
+  'LICENSE',
+];
+// `scripts/` is copied whole, except what only the move itself uses.
+export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
+export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
+export const TEMPLATE_MODULE = 'airtable';
+
+// The second check, after the rewrite: text that the scanner's rewrite missed, or
+// that only looks like an import. `{ file, line }` entries here are let through;
+// it is empty today, and an entry is the owner's to add.
+export const ALLOWED_TEXT = [];
+
+// ---- refusals --------------------------------------------------------------
+
+export class Refusal extends Error {}
+
+const USAGE = `usage: node scripts/move-module.mjs --module <name> --from <main checkout> --ref <commit> --target <new folder>
+       [--title <display name>] [--publish-to <registry address>] [--notice] [--release <x.y.z>]
+       [--repository <url>] [--template <repository root>] [--author "Name <address>"]`;
+
+// ---- git -------------------------------------------------------------------
+
+function git(cwd, args, options = {}) {
+  try {
+    return execFileSync('git', ['-C', cwd, ...args], { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], ...options });
+  } catch (error) {
+    const detail = error.stderr ? String(error.stderr).trim() : error.message;
+    throw new Refusal(`git ${args.slice(0, 2).join(' ')} failed in ${cwd}: ${detail}`);
+  }
+}
+const gitText = (cwd, args) => git(cwd, args).toString('utf8');
+
+// ---- scanning code for specifiers ------------------------------------------
+
+// After one of these words a `/` starts a regular expression, not a division.
+export const KEYWORDS_BEFORE_A_REGEX = ['return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'throw', 'new', 'else', 'do', 'yield', 'await'];
+
+// After one of these characters a `/` starts a regular expression.
+const OPERATORS_BEFORE_A_REGEX = '(,=:[!&|?{};+-*%<>~^';
+
+// Finds the string literals that are in code: not in a comment, not in a
+// template's text, not in a regular expression.
+export function codeStrings(source) {
+  const strings = [];
+  const scan = (start, untilBrace) => {
+    let i = start;
+    let depth = 0;
+    let previous = '';
+    let beforePrevious = '';
+    let previousWord = '';
+    while (i < source.length) {
+      const c = source[i];
+      const next = source[i + 1];
+      if (c === '/' && next === '/') {
+        while (i < source.length && source[i] !== '\n') i++;
+        continue;
+      }
+      if (c === '/' && next === '*') {
+        const end = source.indexOf('*/', i + 2);
+        i = end === -1 ? source.length : end + 2;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < source.length && source[j] !== c && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
+        strings.push({ start: i, end: j + 1, text: source.slice(i + 1, j) });
+        i = j + 1;
+        previous = '"';
+        previousWord = '';
+        continue;
+      }
+      if (c === '`') {
+        const opened = i;
+        const { end, plain } = scanTemplate(i + 1);
+        if (plain && source[end - 1] === '`') strings.push({ start: opened, end, text: source.slice(opened + 1, end - 1) });
+        i = end;
+        previous = '"';
+        previousWord = '';
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(c)) {
+        let j = i + 1;
+        while (j < source.length && /[\w$]/.test(source[j])) j++;
+        // After `.` or `?.` a keyword is a property name: `o.of / 2` divides.
+        previousWord = previous === '.' ? '' : source.slice(i, j);
+        beforePrevious = previous;
+        previous = source[j - 1];
+        i = j;
+        continue;
+      }
+      // `=>` ends in `>`. `a++ / 2` and `a-- / 2` divide: the operator ended a value.
+      const afterPostfix = (previous === '+' || previous === '-') && beforePrevious === previous;
+      if (c === '/' && (previous === '' || (OPERATORS_BEFORE_A_REGEX.includes(previous) && !afterPostfix) || KEYWORDS_BEFORE_A_REGEX.includes(previousWord))) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < source.length && source[j] !== '\n') {
+          if (source[j] === '\\') j++;
+          else if (source[j] === '[') inClass = true;
+          else if (source[j] === ']') inClass = false;
+          else if (source[j] === '/' && !inClass) break;
+          j++;
+        }
+        i = j + 1;
+        previous = '"';
+        previousWord = '';
+        continue;
+      }
+      if (untilBrace) {
+        if (c === '{') depth++;
+        if (c === '}') {
+          if (depth === 0) return i + 1;
+          depth--;
+        }
+      }
+      if (!/\s/.test(c)) {
+        beforePrevious = previous;
+        previous = c;
+        previousWord = '';
+      }
+      i++;
+    }
+    return i;
+  };
+  // `plain` is true when the template has no `${…}` in it: then it is a string.
+  const scanTemplate = (start) => {
+    let i = start;
+    let plain = true;
+    while (i < source.length) {
+      if (source[i] === '\\') i += 2;
+      else if (source[i] === '`') return { end: i + 1, plain };
+      else if (source[i] === '$' && source[i + 1] === '{') {
+        plain = false;
+        i = scan(i + 2, true);
+      } else i++;
+    }
+    return { end: i, plain };
+  };
+  scan(0, false);
+  return strings;
+}
+
+const lineOf = (source, index) => source.slice(0, index).split('\n').length;
+
+// The first segment of every alias name: a specifier that starts with one and
+// matches no rule is an import this script cannot rewrite.
+const aliasHeads = () => new Set(IMPORT_MAP.map((entry) => entry.alias.split('/')[0]));
+
+const publishedNameOf = (head) => IMPORT_MAP.find((entry) => entry.alias.split('/')[0] === head).to.split('/').slice(0, 2).join('/');
+
+function mapSpecifier(specifier) {
+  for (const { alias, to } of IMPORT_MAP) {
+    if (specifier === alias || specifier.startsWith(`${alias}/`)) return to + specifier.slice(alias.length);
+  }
+  return undefined;
+}
+
+const insideModule = (resolved, moduleDir) => resolved === moduleDir || resolved.startsWith(`${moduleDir}/`);
+
+function leavingRefusal(where, found, resolved) {
+  return new Refusal(
+    `${where} names ${found}, which leaves the module's folder (it is ${resolved} from the repository root), and the recipe has no rewrite for it. Give the file a path inside the module, or add a rule to LEAVING_REWRITES in scripts/move-module.mjs.`,
+  );
+}
+
+// The `/// <reference path|types="…" />` lines at the top of a file.
+function tripleSlashEdits(source, { file, moduleDir, heads }) {
+  const edits = [];
+  let offset = 0;
+  const lines = source.split('\n');
+  for (const [index, line] of lines.entries()) {
+    if (!/^\s*(?:\/\/|\/\*|\*|$)/.test(line)) break;
+    const match = TRIPLE_SLASH.exec(line);
+    if (match) {
+      const text = match[3];
+      const where = `${file} line ${index + 1}`;
+      const [from, to] = match.indices[3];
+      if (text.startsWith('.')) {
+        const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(file), text));
+        if (!insideModule(resolved, moduleDir) && !ROOT_FILES_A_MODULE_MAY_NAME.some((allowed) => allowed.test(resolved))) throw leavingRefusal(where, `'${text}'`, resolved);
+      } else if (!text.startsWith('/')) {
+        const mapped = mapSpecifier(text);
+        if (mapped !== undefined) edits.push({ start: offset + from, end: offset + to, replacement: mapped });
+        else if (heads.has(text.split('/')[0])) {
+          throw new Refusal(
+            `${where} refers to '${text}', a name that exists only inside the main repository, and the recipe has no rewrite for it. Add a rule to IMPORT_MAP in scripts/move-module.mjs, or change the reference in main.`,
+          );
+        }
+      }
+    }
+    offset += line.length + 1;
+  }
+  return edits;
+}
+
+// Returns the rewritten source. `file` is the path inside the repository
+// (modules/<name>/...), used to tell whether a path leaves the folder.
+export function rewriteSource(source, { file, moduleDir, extraAliasHeads = new Set() }) {
+  const heads = new Set([...aliasHeads(), ...extraAliasHeads]);
+  const edits = tripleSlashEdits(source, { file, moduleDir, heads });
+  for (const token of codeStrings(source)) {
+    const before = source.slice(Math.max(0, token.start - 400), token.start);
+    const after = source.slice(token.end);
+    const isSpecifier = SPECIFIER_CONTEXTS.some((context) => context.test(before));
+    const where = `${file} line ${lineOf(source, token.start)}`;
+    if (isSpecifier && !token.text.startsWith('.') && !token.text.startsWith('/')) {
+      const mapped = mapSpecifier(token.text);
+      if (mapped !== undefined) {
+        const quote = source[token.start];
+        edits.push({ start: token.start, end: token.end, replacement: `${quote}${mapped}${quote}` });
+      } else if (heads.has(token.text.split('/')[0])) {
+        throw new Refusal(
+          `${where} imports '${token.text}', a name that exists only inside the main repository, and the recipe has no rewrite for it. Add a rule to IMPORT_MAP in scripts/move-module.mjs, or change the import in main.`,
+        );
+      }
+      continue;
+    }
+
+    // Where does this string, as a path, end up from the repository root?
+    let resolved;
+    let found = `'${token.text}'`;
+    const pathCall = PATH_CALL.exec(before);
+    if (pathCall) {
+      if (/^\s*,\s*['"`]/.test(after)) continue; // more string arguments follow: judged at the last one
+      const prior = [...pathCall[2].matchAll(/'([^']*)'|"([^"]*)"|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+      const parts = [...prior, token.text];
+      if (parts.some((part) => part.startsWith('/'))) continue;
+      const start = pathCall[1] === 'process.cwd()' ? moduleDir : path.posix.dirname(file);
+      resolved = path.posix.normalize(path.posix.join(start, ...parts));
+      found = `${parts.map((part) => `'${part}'`).join(', ')} after ${pathCall[1]}`;
+    } else if (/^(?:\.\/)?\.\.\//.test(token.text) || (isSpecifier && /^(?:\.\/)?\.\.$/.test(token.text))) {
+      resolved = path.posix.normalize(path.posix.join(path.posix.dirname(file), token.text));
+    } else continue;
+    if (insideModule(resolved, moduleDir)) continue;
+
+    const rule = LEAVING_REWRITES.find((candidate) => candidate.path.test(token.text) && candidate.call.test(before));
+    if (rule) {
+      const callMatch = before.match(rule.call);
+      const close = after.match(/^\s*\)/);
+      if (!close) {
+        throw new Refusal(`${where} names '${token.text}', outside the module's folder, in a call this script cannot rewrite. Rewrite it by hand in main.`);
+      }
+      edits.push({
+        start: token.start - callMatch[0].length,
+        end: token.end + close[0].length,
+        replacement: rule.replacement(token.text.match(rule.path)),
+      });
+      continue;
+    }
+    if (ROOT_FILES_A_MODULE_MAY_NAME.some((allowed) => allowed.test(resolved))) continue;
+    throw leavingRefusal(where, found, resolved);
+  }
+  let result = source;
+  for (const edit of edits.sort((a, b) => b.start - a.start)) {
+    result = result.slice(0, edit.start) + edit.replacement + result.slice(edit.end);
+  }
+  return result;
+}
+
+// ---- the second check: a plain pattern over the result, no scanner -----------
+
+// Every internal package name's first segment, as a whole quoted string or the
+// start of one before a slash. `'@listen-fire/module-kit'` has an `@` first, so
+// it is no match. Single and double quotes count anywhere on a line; a backtick
+// string counts only as the whole right side of `from` or the whole argument of
+// a call (no `${`), so a backtick in the middle of a line of prose is not read.
+// What that leaves unseen: a template literal with `${` or one used any other way.
+const INTERNAL_HEADS = [...aliasHeads()].map((head) => head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+const INTERNAL_NAME_QUOTED = new RegExp(`(['"])\\^?(${INTERNAL_HEADS})(?=\\1|/|\\$|\\()|(?:\\bfrom\\s*|\\(\\s*)\`(${INTERNAL_HEADS})(?=\`|/)[^\`$\\n]*\`(?=\\s*(?:[,);]|$))`, 'g');
+// What of a line the names check reads, decided by the line and the previous
+// non-empty line alone (no scanner): '' for a line that is wholly a comment, the
+// text after a block comment's closing when code follows it, else the line.
+const OPENS_BLOCK = /^\s*(?:\/\*|\*)/;
+function codeOfLine(line, previous) {
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('//')) return '';
+  const inBlock = trimmed.startsWith('*') && OPENS_BLOCK.test(previous);
+  if (!trimmed.startsWith('/*') && !inBlock) return line;
+  const end = line.lastIndexOf('*/');
+  if (end < 0) return '';
+  const rest = line.slice(end + 2);
+  return rest.trim() === '' ? '' : rest;
+}
+
+// A quoted string that is `..` or begins `../` or `./../`; and, for a shell file or
+// a package.json field, the same word without quotes.
+const QUOTED_UP = /(['"`])((?:\.\/)?\.\.(?:\/[^'"`\n]*)?)\1/g;
+const UNQUOTED_UP = /(?<![\w./-])((?:\.\/)?\.\.(?:\/[^\s'"`;|&()<>]*)?)(?![\w.-])/g;
+const PATH_FILE_EXTENSIONS = ['.json', '.mvt', '.sh'];
+
+const stringsIn = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(stringsIn) : []);
+// The fields of a module's package.json that hold a path or a command.
+const packagePathStrings = (pkg) => [pkg.lf?.component, pkg.lf?.kit, pkg.main, pkg.types, pkg.exports, pkg.bin, pkg.scripts].flatMap(stringsIn);
+
+const isText = (buffer) => !buffer.includes(0);
+const isAllowed = (allow, file, line) => allow.some((entry) => entry.file === file && entry.line === line);
+
+// Reads every text file of the result's module folder again. A hit is a refusal
+// naming the file, the line and the text; all hits come in one refusal.
+export function checkResult(written, { moduleDir, allow = ALLOWED_TEXT }) {
+  const hits = [];
+  const seen = new Set();
+  const note = (file, line, message) => {
+    if (isAllowed(allow, file, line)) return;
+    const key = `${file}:${line}:${message}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hits.push(`${file} line ${line}: ${message}`);
+  };
+  const leaves = (file, line, found, base) => {
+    const resolved = path.posix.normalize(path.posix.join(base, found));
+    if (insideModule(resolved, moduleDir) || ROOT_FILES_A_MODULE_MAY_NAME.some((allowed) => allowed.test(resolved))) return;
+    note(file, line, `'${found}' leaves the module's folder (it is ${resolved} from the repository root). Either the script missed a path here (a fault in the script: report it) or this is test data and not a path (if this is test data and not a path, add the file and line to the allow list at the top of the script).`);
+  };
+  for (const [file, content] of [...written].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (!file.startsWith(`${moduleDir}/`) || !isText(content)) continue;
+    const text = content.toString('utf8');
+    const extension = path.extname(file);
+    const folder = path.posix.dirname(file);
+    if (SOURCE_EXTENSIONS.includes(extension) || PATH_FILE_EXTENSIONS.includes(extension)) {
+      for (const match of text.matchAll(QUOTED_UP)) leaves(file, lineOf(text, match.index), match[2], folder);
+    }
+    if (extension === '.sh') {
+      for (const match of text.matchAll(UNQUOTED_UP)) leaves(file, lineOf(text, match.index), match[1], folder);
+    }
+    if (file === `${moduleDir}/package.json`) {
+      let pkg;
+      try {
+        pkg = JSON.parse(text);
+      } catch {
+        pkg = {};
+      }
+      for (const value of packagePathStrings(pkg)) {
+        const index = text.indexOf(JSON.stringify(value));
+        for (const match of value.matchAll(UNQUOTED_UP)) leaves(file, index < 0 ? 1 : lineOf(text, index), match[1], moduleDir);
+      }
+    }
+    if (SOURCE_EXTENSIONS.includes(extension)) {
+      let previous = '';
+      for (const [index, whole] of text.split('\n').entries()) {
+        const line = codeOfLine(whole, previous);
+        if (whole.trim() !== '') previous = whole;
+        for (const match of line.matchAll(INTERNAL_NAME_QUOTED)) {
+          const name = match[2] ?? match[3];
+          const rest = line.slice(match.index + (match[1] ? 1 : 0));
+          const quoted = match[1] ? `${match[1]}${rest.slice(0, rest.search(/['"\n]|$/) + 1)}` : match[0].slice(match[0].indexOf('`'));
+          note(file, index + 1, `${quoted} this still names the main repository's package ${name}. Either the script missed an import here (a fault in the script: report it) or this is text that only looks like one (then add the file and line to the allow list at the top of the script). A name in a comment at the end of a line of code counts too: this check cannot tell it from code.`);
+        }
+      }
+    }
+  }
+  if (hits.length > 0) throw new Refusal(hits.join('\n'));
+}
+
+// The `scripts` of the module's package.json are carried over as written, so a
+// command that names a path above the module's folder is refused too. A script
+// the move drops or replaces is not carried over, and is not looked at.
+// `repositoryFiles`, when given, is the set of files the new repository has.
+export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryFiles }) {
+  for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
+    if (PACKAGE_RULES.dropScripts.includes(name) || name in PACKAGE_RULES.setScripts) continue;
+    for (const match of command.matchAll(/(?<![\w./-])(\.\.(?:\/[^\s'"`;|&()<>]*)?)(?![\w.-])/g)) {
+      const resolved = path.posix.normalize(path.posix.join(moduleDir, match[1]));
+      if (insideModule(resolved, moduleDir)) continue;
+      if (repositoryFiles ? repositoryFiles.has(resolved) : ROOT_FILES_A_MODULE_MAY_NAME.some((allowed) => allowed.test(resolved))) continue;
+      const index = text.indexOf(`${JSON.stringify(name)}:`);
+      throw new Refusal(
+        `${file}${index < 0 ? '' : ` line ${lineOf(text, index)}`}: scripts.${name} names '${match[1]}', which leaves the module's folder (it is ${resolved} from the repository root), and the recipe has no rewrite for it. Give the command a path inside the module, or add a rule to PACKAGE_RULES in scripts/move-module.mjs.`,
+      );
+    }
+  }
+}
+
+// ---- package.json -----------------------------------------------------------
+
+export function readPackageVersions(checkout, commit) {
+  const versions = new Map();
+  for (const root of ['packages', 'modules']) {
+    const listing = gitText(checkout, ['ls-tree', '--name-only', commit, `${root}/`]).split('\n').filter(Boolean);
+    for (const dir of listing) {
+      let text;
+      try {
+        text = git(checkout, ['show', `${commit}:${dir}/package.json`]).toString('utf8');
+      } catch {
+        continue;
+      }
+      const pkg = JSON.parse(text);
+      if (pkg.name && pkg.version) versions.set(pkg.name, pkg.version);
+    }
+  }
+  return versions;
+}
+
+// Returns { pkg, aliasNames }.
+export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName }) {
+  const aliasNames = new Set();
+  const out = {};
+  for (const [key, value] of Object.entries(pkg)) {
+    if (key === 'scripts') {
+      const scripts = {};
+      for (const [name, command] of Object.entries(value)) {
+        if (PACKAGE_RULES.dropScripts.includes(name)) continue;
+        scripts[name] = PACKAGE_RULES.setScripts[name] ?? command;
+        if (name === PACKAGE_RULES.addScripts.after) Object.assign(scripts, PACKAGE_RULES.addScripts.scripts);
+      }
+      for (const [name, command] of Object.entries(PACKAGE_RULES.setScripts)) scripts[name] ??= command;
+      out[key] = scripts;
+    } else if (PACKAGE_RULES.dependencySections.includes(key)) {
+      const section = {};
+      for (const [name, range] of Object.entries(value)) {
+        if (PACKAGE_RULES.aliasDependency.test(range)) {
+          aliasNames.add(name);
+          continue;
+        }
+        if (range.startsWith('workspace:')) {
+          const prefix = PACKAGE_RULES.workspaceRanges[range.slice('workspace:'.length)];
+          const version = versions.get(name);
+          if (prefix === undefined || version === undefined) {
+            throw new Refusal(
+              `${key}.${name} is '${range}' and the recipe has no rule for it${version === undefined ? `: no package named ${name} at that commit` : ''}. Change it in main, or add a rule to PACKAGE_RULES.`,
+            );
+          }
+          section[name] = prefix + version;
+        } else if (aliasHeads().has(name)) {
+          throw new Refusal(
+            `${key}.${name} is '${range}', a name that exists only inside the main repository. Write the published package instead: '${publishedNameOf(name)}': 'workspace:^' (the move turns it into the caret of its version at the commit).`,
+          );
+        } else {
+          section[name] = range;
+        }
+      }
+      out[key] = section;
+    } else if (key === 'repository') {
+      out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };
+    } else if (PACKAGE_RULES.fromTemplate.includes(key)) {
+      out[key] = templatePkg[key];
+    } else {
+      out[key] = value;
+    }
+    if (key === 'version' && publishTo) out.publishTo = publishTo;
+  }
+  if (!('repository' in out)) out.repository = { type: 'git', url: repository, directory: `modules/${moduleName}` };
+  for (const key of PACKAGE_RULES.fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
+  return { pkg: out, aliasNames };
+}
+
+// ---- templates --------------------------------------------------------------
+
+// `{{key}}`, and whole lines `{{#if key}}` ... `{{/if}}` and `{{#unless key}}` ... `{{/unless}}`.
+export function render(template, values) {
+  const blocks = /^\{\{#(if|unless) (\w+)\}\}\n([\s\S]*?)^\{\{\/\1\}\}\n/gm;
+  const inline = /\{\{#(if|unless) (\w+)\}\}([^\n]*?)\{\{\/\1\}\}/g;
+  const keep = (kind, key) => (kind === 'if' ? Boolean(values[key]) : !values[key]);
+  let text = template.replace(blocks, (_, kind, key, body) => (keep(kind, key) ? body : ''));
+  text = text.replace(inline, (_, kind, key, body) => (keep(kind, key) ? body : ''));
+  return text.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+    if (!(key in values)) throw new Refusal(`a template names {{${key}}} and the script has no value for it.`);
+    return String(values[key]);
+  });
+}
+
+function nextPatch(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  return match ? `${match[1]}.${match[2]}.${Number(match[3]) + 1}` : version;
+}
+
+// ---- the move ---------------------------------------------------------------
+
+function parseArgs(argv) {
+  const flags = new Set(['notice']);
+  const known = new Set(['module', 'from', 'ref', 'target', 'title', 'publish-to', 'release', 'repository', 'template', 'author', ...flags]);
+  const options = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith('--') || !known.has(arg.slice(2))) throw new Refusal(`unknown option ${arg}.\n${USAGE}`);
+    const key = arg.slice(2);
+    if (flags.has(key)) options[key] = true;
+    else {
+      if (i + 1 >= argv.length) throw new Refusal(`${arg} needs a value.\n${USAGE}`);
+      options[key] = argv[++i];
+    }
+  }
+  for (const required of ['module', 'from', 'ref', 'target']) {
+    if (!options[required]) throw new Refusal(`--${required} is required.\n${USAGE}`);
+  }
+  return options;
+}
+
+const repositoryRootOfThisScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export function moveModule(options, log = console.log) {
+  const name = options.module;
+  const checkout = path.resolve(options.from);
+  const target = path.resolve(options.target);
+  const templateRoot = path.resolve(options.template ?? repositoryRootOfThisScript);
+  const moduleDir = `modules/${name}`;
+
+  let identity;
+  if (options.author !== undefined) {
+    const match = /^([^<>]+?)\s*<([^<>\s@]+@[^<>\s@]+)>$/.exec(options.author);
+    if (!match) throw new Refusal(`--author ${JSON.stringify(options.author)} is not in the form "Name <address>".`);
+    identity = { name: match[1], email: match[2] };
+  }
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Refusal(`--module '${name}' is not a module folder name (lower case letters, digits and hyphens).`);
+  if (fs.existsSync(target) && (!fs.statSync(target).isDirectory() || fs.readdirSync(target).length > 0)) {
+    throw new Refusal(`the target folder ${target} exists and is not empty. Name a new folder, or empty it yourself first; this script never deletes anything.`);
+  }
+  try {
+    gitText(checkout, ['rev-parse', '--git-dir']);
+  } catch {
+    throw new Refusal(`--from ${checkout} is not a git checkout. Name the main repository's checkout.`);
+  }
+  if (options.ref.startsWith('-')) {
+    throw new Refusal(`--ref ${options.ref} begins with "-", which git could read as an option. Name a commit by its hash, a branch or a tag.`);
+  }
+  // Every other value that reaches git is a resolved hash, a validated module name, or an absolute path.
+  let commit;
+  try {
+    commit = gitText(checkout, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${options.ref}^{commit}`]).trim();
+  } catch {
+    commit = '';
+  }
+  if (!commit) throw new Refusal(`--ref ${options.ref} is not a commit in ${checkout}. Name a commit, or a tag that points at one.`);
+  let moduleListing = '';
+  try {
+    moduleListing = gitText(checkout, ['ls-tree', '--name-only', commit, `${moduleDir}/`]).trim();
+  } catch {
+    moduleListing = '';
+  }
+  if (!moduleListing) throw new Refusal(`there is no folder ${moduleDir} at commit ${commit.slice(0, 12)} in ${checkout}. Check the module's name against \`git ls-tree ${commit.slice(0, 12)} modules/\`.`);
+
+  let mainPackage;
+  let mainPackageText;
+  try {
+    mainPackageText = git(checkout, ['show', `${commit}:${moduleDir}/package.json`]).toString('utf8');
+    mainPackage = JSON.parse(mainPackageText);
+  } catch (error) {
+    throw new Refusal(`${moduleDir}/package.json at commit ${commit.slice(0, 12)} cannot be read as JSON (${error.message}).`);
+  }
+  if (!mainPackage.lf || typeof mainPackage.lf !== 'object') {
+    throw new Refusal(`${moduleDir}/package.json has no "lf" block, so it is not a module. Check the name, or add the block in main first.`);
+  }
+
+  // The template repository: tracked files only.
+  const templateFiles = gitText(templateRoot, ['ls-files']).split('\n').filter(Boolean);
+  const fromTemplate = (file) => {
+    if (!templateFiles.includes(file)) throw new Refusal(`the template ${templateRoot} has no tracked file ${file}.`);
+    return fs.readFileSync(path.join(templateRoot, file));
+  };
+  const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
+  const copiedScripts = templateFiles.filter((file) => file.startsWith('scripts/') && !SCRIPTS_NOT_COPIED.some((skip) => skip.test(file)));
+  refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${moduleDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]) });
+
+  // Read the module at the commit into a scratch folder through git archive.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'move-module-'));
+  const written = new Map(); // path in the new repository -> Buffer
+  try {
+    const archive = path.join(scratch, 'module.tar');
+    fs.writeFileSync(archive, git(checkout, ['archive', '--format=tar', commit, moduleDir]));
+    execFileSync('tar', ['-xf', archive, '-C', scratch], { stdio: 'pipe' });
+    const sourceRoot = path.join(scratch, moduleDir);
+    const modes = new Map();
+    const walk = (dir, relative) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        if (LEFT_OUT_OF_THE_MODULE.includes(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        const rel = relative ? `${relative}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(full, rel);
+        else if (entry.isFile()) {
+          written.set(`${moduleDir}/${rel}`, fs.readFileSync(full));
+          modes.set(`${moduleDir}/${rel}`, fs.statSync(full).mode & 0o777);
+        } else throw new Refusal(`${moduleDir}/${rel} is a link or special file; the move copies plain files only.`);
+      }
+    };
+    walk(sourceRoot, '');
+
+    // Step 5, package.json.
+    const versions = readPackageVersions(checkout, commit);
+    const repository = options.repository ?? `https://github.com/listen-fire/${name}.git`;
+    const { pkg, aliasNames } = rewritePackage(mainPackage, {
+      versions,
+      templatePkg,
+      publishTo: options['publish-to'],
+      repository,
+      moduleName: name,
+    });
+    written.set(`${moduleDir}/package.json`, Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`));
+
+    // Step 4, imports.
+    for (const [file, content] of [...written]) {
+      if (!SOURCE_EXTENSIONS.includes(path.extname(file))) continue;
+      if (options.skipImportRewrite) continue; // a hook for tests only: it shows the second check alone
+      const rewritten = rewriteSource(content.toString('utf8'), { file, moduleDir, extraAliasHeads: aliasNames });
+      if (rewritten !== content.toString('utf8')) written.set(file, Buffer.from(rewritten));
+    }
+
+    // The second check, before anything is written: a miss above is a refusal here.
+    checkResult(written, { moduleDir });
+
+    // Step 5, files the template carries.
+    for (const file of MODULE_FILES_FROM_TEMPLATE) written.set(`${moduleDir}/${file}`, fromTemplate(`modules/${TEMPLATE_MODULE}/${file}`));
+
+    // Step 2, root files.
+    const rootFiles = [...ROOT_FILES, ...copiedScripts];
+    for (const file of rootFiles) {
+      written.set(file, fromTemplate(file));
+      if (file.startsWith('scripts/')) modes.set(file, fs.statSync(path.join(templateRoot, file)).mode & 0o777);
+    }
+    const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
+    rootPkg.name = `listen-fire-module-${name}`;
+    written.set('package.json', Buffer.from(`${JSON.stringify(rootPkg, null, 2)}\n`));
+    const programs = JSON.parse(fromTemplate('programs.json').toString('utf8'));
+    if (options.release) {
+      programs.newest = options.release;
+      programs.tooling = options.release;
+    }
+    written.set('programs.json', Buffer.from(`${JSON.stringify(programs, null, 2)}\n`));
+    if (options.notice) written.set('NOTICE', fromTemplate('NOTICE'));
+
+    // Step 8, README and CONTRIBUTING from the templates.
+    const reaches = Array.isArray(mainPackage.lf.reaches) ? mainPackage.lf.reaches : [];
+    const fakeCommand = mainPackage.lf.kit?.fake;
+    const fakeFile = Array.isArray(fakeCommand) ? fakeCommand.find((part) => /\.(cjs|mjs|js)$/.test(part)) : undefined;
+    const has = (rel) => written.has(`${moduleDir}/${rel}`);
+    const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
+    const version = mainPackage.version;
+    const values = {
+      name,
+      lfName: mainPackage.lf.name,
+      npmName: mainPackage.name,
+      title: options.title ?? name.charAt(0).toUpperCase() + name.slice(1),
+      version,
+      nextVersion: nextPatch(version),
+      hosts: reaches.map((host) => `\`${host}\``).join(', '),
+      hasHosts: reaches.length > 0,
+      publishTo: options['publish-to'] ?? '',
+      componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
+      hasFake: Boolean(fakeFile) && has(fakeFile),
+      fakeFile: fakeFile ?? '',
+      hasKitWrites: hasDir('kit-writes'),
+      hasKitCalls: hasDir('kit-calls'),
+      hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/__test__/`) && file.endsWith('.unit.test.ts')),
+    };
+    for (const page of ['README.md', 'CONTRIBUTING.md']) {
+      const template = fs.readFileSync(path.join(templateRoot, 'scripts/templates', page), 'utf8');
+      written.set(page, Buffer.from(render(template, values)));
+    }
+
+    // Step 1, the folder and its one commit.
+    fs.mkdirSync(target, { recursive: true });
+    for (const [file, content] of [...written].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const destination = path.join(target, file);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.writeFileSync(destination, content);
+      const mode = modes.get(file);
+      if (mode !== undefined) fs.chmodSync(destination, mode);
+    }
+    git(target, ['init', '--quiet', '--initial-branch=main']);
+    const addList = [...written.keys()].sort();
+    git(target, ['add', '--', ...addList]);
+    const message = `${values.title} as a repository of its own\n\nThe module is ${moduleDir} at commit ${commit} of the main repository, version ${version}. Nothing of that repository's history comes with it.\n`;
+    // The identity goes through git's own environment for this one call; no config is written.
+    const identityEnv = identity
+      ? { GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email }
+      : {};
+    git(target, ['commit', '--quiet', '-m', message], { env: { ...process.env, ...identityEnv } });
+    const [author, committer] = gitText(target, ['log', '-1', '--format=%an <%ae>%n%cn <%ce>']).trim().split('\n');
+
+    log(`Wrote ${target}: ${written.size} files, one commit, no remote.`);
+    log(`The module is ${moduleDir} at ${commit} (version ${version}).`);
+    if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
+    else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
+    if (options.notice) log('NOTICE is the template\'s, copied because --notice was given.');
+    else log('NOTICE was not copied: --notice was not given, and whether this repository carries one is the owner\'s to decide.');
+    if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
+    else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
+    log('');
+    log('Not done by this script:');
+    log('- pnpm-lock.yaml (made by `corepack pnpm install` against npm, once the packages are released).');
+    log('- the offline proof, the type check and the module\'s tests.');
+    log('- a remote, a push, a fetch, an install or a publish.');
+    log('Next, in the new folder:');
+    log('  LF_PROGRAMS=<built listen-fire> scripts/against-local-engine.sh <engine checkout> <empty tarball folder>');
+    const who = author === committer ? `by ${author}` : `with author ${author} and committer ${committer}`;
+    log(`The commit is ${who}, ${identity ? 'as --author gave it' : "taken from this machine's git settings: pass --author to name someone else"}. Check it before anything is pushed.`);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    moveModule(parseArgs(process.argv.slice(2)));
+  } catch (error) {
+    if (error instanceof Refusal) {
+      console.error(`move-module: ${error.message}`);
+      process.exit(1);
+    }
+    throw error;
+  }
+}

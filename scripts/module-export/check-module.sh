@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Checks one module the way a pull request does:
+#   1. installs the repository's packages from pnpm-lock.yaml;
+#   2. type-checks the module and runs its unit tests;
+#   3. builds its component and, unless its package.json says "private": true,
+#      its npm package, packs that package and checks it as npm would receive it;
+#   4. checks that the newest listen-fire would publish it (--dry-run);
+#   5. runs listen-fire's module tests with each release scripts/programs.mjs names.
+# The component and the npm tarball are fingerprinted before step 5 runs the
+# module's fake, and again after it. When every check passes, it records the
+# sha256 of each in .checked/<folder name>.sha256 and keeps the tarball as
+# .checked/<folder name>.tgz. scripts/publish-module.sh publishes those files
+# and no other build.
+#
+#   scripts/check-module.sh <module folder>       for example: scripts/check-module.sh modules/airtable
+#   corepack pnpm check <module folder>
+#
+# Each release is installed into .programs/<release> the first time. Set
+# LF_PROGRAMS to a listen-fire program to use it for every release instead.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+[ $# -eq 1 ] || { echo "usage: scripts/check-module.sh <module folder>, for example scripts/check-module.sh modules/airtable" >&2; exit 2; }
+[ -d "$1" ] || { echo "Expected a module folder; found no folder at $1." >&2; exit 1; }
+folder="$(cd "$1" && pwd)"
+name="$(basename "$folder")"
+[ "$folder" = "$root/modules/$name" ] && [ -f "$folder/package.json" ] || { echo "Expected a module folder with a package.json in $root/modules; found $1." >&2; exit 1; }
+source "$root/scripts/program.sh"
+read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
+# The tag that publishes a module names its folder, and the program reads lf.name from the module, so the two must agree.
+lf_name="$(read_module name)"
+[ "$lf_name" = "@lf/$name" ] || { echo "Expected modules/$name/package.json to give lf.name \"@lf/$name\"; found \"$lf_name\"." >&2; exit 1; }
+component="modules/$name/$(read_module component)"
+# A module marked private in its package.json is not an npm package.
+private="$(read_module private)"
+record="$root/.checked/$name.sha256"
+kept_tarball="$root/.checked/$name.tgz"
+rm -f "$record" "$kept_tarball"
+
+newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
+newest_program="$(program_for "$newest")"
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-check-XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT
+step() { printf '\n== %s: %s\n' "$name" "$*"; }
+
+step "install"
+[ -f "$root/pnpm-lock.yaml" ] || { echo "Expected pnpm-lock.yaml in $root, which fixes every package's version; found none. Run corepack pnpm install there once, and commit the file it writes." >&2; exit 1; }
+(cd "$root" && corepack pnpm install --frozen-lockfile)
+
+cd "$folder"
+step "type-check"
+corepack pnpm code:type-check
+step "unit tests"
+corepack pnpm test -- --maxWorkers=2
+if [ "$private" = false ]; then
+  step "build the npm package"
+  corepack pnpm build:npm
+fi
+step "build the component"
+corepack pnpm build:component
+tested="$(node "$root/scripts/sha256.mjs" "$root/$component")"
+echo "$component: $tested"
+if [ "$private" = false ]; then
+  # Packed now, before modules test runs the module's fake, so the tarball holds the JavaScript the tests ran.
+  step "pack the npm package and check it"
+  tarball="$(node "$root/scripts/pack-module.mjs" "$folder" "$scratch/packed")"
+  npm_tested="$(node "$root/scripts/sha256.mjs" "$tarball")"
+  echo "$(basename "$tarball"): $npm_tested"
+fi
+
+cd "$root"
+releases="$(node scripts/programs.mjs "modules/$name")"
+echo "$releases"
+
+step "modules publish --dry-run, with listen-fire $newest"
+"$newest_program" modules publish "modules/$name" --dry-run --to "$(read_module publish-to)"
+
+while read -r release _ <&3; do
+  step "modules test, with listen-fire $release"
+  program="$(program_for "$release")"
+  "$program" modules test "modules/$name"
+done 3<<<"$releases"
+
+now="$(node scripts/sha256.mjs "$component")"
+[ "$now" = "$tested" ] || { echo "Expected $component to be the file the checks tested, $tested; found $now. Something built it again." >&2; exit 1; }
+mkdir -p "$root/.checked"
+if [ "$private" = false ]; then
+  cp "$tarball" "$kept_tarball"
+  now="$(node scripts/sha256.mjs "$kept_tarball")"
+  [ "$now" = "$npm_tested" ] || { echo "Expected the npm tarball to be the one packed before the module tests ran, $npm_tested; found $now. Something changed it while the tests ran." >&2; exit 1; }
+  printf '%s  %s\n%s  %s\n' "$tested" "$component" "$npm_tested" ".checked/$name.tgz" >"$record"
+  step "every check passed; $component is $tested and .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
+else
+  printf '%s  %s\n' "$tested" "$component" >"$record"
+  step "every check passed; $component is $tested, recorded in .checked/$name.sha256"
+fi

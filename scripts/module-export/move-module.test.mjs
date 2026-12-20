@@ -1,0 +1,743 @@
+// node --test scripts/move-module.test.mjs
+// Each test that needs a main checkout builds a small one in a scratch folder.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+
+Object.assign(process.env, {
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+});
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'move-module-test-'));
+const put = (root, file, content) => {
+  fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  fs.writeFileSync(path.join(root, file), content);
+};
+const refusal = (fn, pattern) => assert.throws(fn, (error) => error instanceof Refusal && pattern.test(error.message), `expected a refusal matching ${pattern}`);
+const quiet = () => {};
+
+const MODULE_PACKAGE = {
+  name: '@listen-fire/foo',
+  license: 'Apache-2.0',
+  version: '1.2.3',
+  description: 'Foo.',
+  scripts: {
+    'code:type-check': 'tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs',
+    test: 'jest --config jest.config.cjs',
+    'build:component': 'lf-build-component',
+    bench: 'tsx bench/run.ts',
+    prepack: 'node ../../scripts/build-packages.cjs .',
+    postpack: 'node ../../scripts/build-packages.cjs --restore .',
+  },
+  lf: { name: '@lf/foo', component: 'dist/foo.wasm', reaches: ['api.foo.example', 'files.foo.example'], kit: { fake: ['node', '__test__/serve_fake.cjs'] } },
+  dependencies: { '@listen-fire/module-kit': 'workspace:^', zod: '4.6.7' },
+  peerDependencies: { '@listen-fire/engine': '>=0.17.1 <1.0.0' },
+  devDependencies: {
+    '@listen-fire/engine': 'workspace:^',
+    'module-kit': 'workspace:@listen-fire/module-kit@*',
+    'movement-engine': 'workspace:@listen-fire/engine@*',
+    typescript: '5.5.4',
+  },
+  repository: { type: 'git', url: 'https://github.com/listen-fire/listen-fire.git', directory: 'modules/foo' },
+};
+
+const ADAPTER_SOURCE = `import { BaseAdapter } from 'module-kit/adapter/base';
+import type { Thing } from "movement-engine/public/adapter";
+import { x } from 'engine-contracts';
+import { lang } from 'movement-lang';
+import { section } from 'handbook/testing';
+import { other } from './local';
+// import { commented } from 'module-kit'; and a word: module-kit
+const text = 'from module-kit and require("module-kit")';
+const message = \`import 'module-kit' is only text, and \${await import('module-kit/define')}\`;
+const lazy = () => import('module-kit/lazy');
+const loaded = require('engine-contracts/plugin_spec');
+jest.mock('module-kit/log', () => ({}));
+const where = require.resolve('movement-lang/bin');
+describe('module-kit', () => it('names module-kit', () => {}));
+export * from 'module-kit/exports';
+`;
+
+// The move's own second check refuses the decoys in ADAPTER_SOURCE (quoted names that are only text), so a real move gets a source without them.
+const MOVED_ADAPTER_SOURCE = `import { BaseAdapter } from 'module-kit/adapter/base';\nimport { other } from './local';\nexport * from 'module-kit/exports';\n`;
+
+function makeMainCheckout() {
+  const main = scratch();
+  git(main, 'init', '--quiet', '--initial-branch=main');
+  put(main, 'packages/module-kit/package.json', JSON.stringify({ name: '@listen-fire/module-kit', version: '0.17.0' }));
+  put(main, 'packages/movement-engine/package.json', JSON.stringify({ name: '@listen-fire/engine', version: '0.18.0' }));
+  put(main, 'modules/foo/package.json', `${JSON.stringify(MODULE_PACKAGE, null, 2)}\n`);
+  put(main, 'modules/foo/adapter.ts', MOVED_ADAPTER_SOURCE);
+  put(main, 'modules/foo/index.ts', "export const a = 1;\n");
+  put(main, 'modules/foo/__test__/serve_fake.cjs', "console.log('fake');\n");
+  put(main, 'modules/foo/__test__/adapter.unit.test.ts', "import { it } from 'module-kit';\n");
+  put(main, 'modules/foo/kit-writes/create.mvt', 'write\n');
+  put(main, 'modules/foo/jest.config.cjs', "module.exports = require('../../jest.config.base.cjs')(__dirname);\n");
+  put(main, 'modules/foo/bench/run.ts', "import 'module-kit';\n");
+  put(main, 'modules/foo/CHANGELOG.md', '# foo\n');
+  put(main, 'modules/bar/package.json', JSON.stringify({ name: '@listen-fire/bar', version: '1.0.0' }));
+  git(main, 'add', '.');
+  git(main, 'commit', '--quiet', '-m', 'first');
+  const first = git(main, 'rev-parse', 'HEAD').trim();
+  put(main, 'modules/foo/index.ts', 'export const a = 2;\n');
+  put(main, 'packages/module-kit/package.json', JSON.stringify({ name: '@listen-fire/module-kit', version: '0.19.0' }));
+  git(main, 'add', '.');
+  git(main, 'commit', '--quiet', '-m', 'second');
+  // Untracked and half written files that must not come along.
+  put(main, 'modules/foo/node_modules/dep/index.js', 'x');
+  put(main, 'modules/foo/dist/foo.wasm', 'x');
+  put(main, 'modules/foo/kit-report.json', '{}');
+  put(main, 'modules/foo/half_written.ts', 'import {');
+  return { main, first, second: git(main, 'rev-parse', 'HEAD').trim() };
+}
+
+function makeTemplate() {
+  const template = scratch();
+  git(template, 'init', '--quiet', '--initial-branch=main');
+  for (const file of ['.github/workflows/check.yml', '.github/workflows/publish.yml', '.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
+  put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true }, null, 2)}\n`);
+  put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
+  put(template, 'scripts/check-module.sh', '#!/bin/sh\n');
+  fs.chmodSync(path.join(template, 'scripts/check-module.sh'), 0o755);
+  put(template, 'scripts/move-module.mjs', 'not copied\n');
+  put(template, 'scripts/templates/README.md', fs.readFileSync(path.join(here, 'templates/README.md')));
+  put(template, 'scripts/templates/CONTRIBUTING.md', fs.readFileSync(path.join(here, 'templates/CONTRIBUTING.md')));
+  put(template, 'modules/airtable/package.json', `${JSON.stringify({ name: '@listen-fire/airtable', files: ['dist'], publishConfig: { access: 'public' } }, null, 2)}\n`);
+  for (const file of ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs']) put(template, `modules/airtable/${file}`, `template ${file}\n`);
+  git(template, 'add', '.');
+  git(template, 'commit', '--quiet', '-m', 'template');
+  return template;
+}
+
+const options = (fixture, template, target, extra = {}) => ({ module: 'foo', from: fixture.main, ref: fixture.first, target, template, ...extra });
+const filesOf = (root) => {
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else found.push(path.relative(root, full));
+    }
+  };
+  walk(root);
+  return found.sort();
+};
+
+// ---- the import rewrites ----------------------------------------------------
+
+test('import specifiers become the published names, in every form a specifier takes', () => {
+  const out = rewriteSource(ADAPTER_SOURCE, { file: 'modules/foo/adapter.ts', moduleDir: 'modules/foo' });
+  for (const line of [
+    "import { BaseAdapter } from '@listen-fire/module-kit/adapter/base';",
+    'import type { Thing } from "@listen-fire/engine/public/adapter";',
+    "import { x } from '@listen-fire/engine-contracts';",
+    "import { lang } from '@listen-fire/movement-lang';",
+    "import { section } from '@listen-fire/handbook/testing';",
+    "import { other } from './local';",
+    "const lazy = () => import('@listen-fire/module-kit/lazy');",
+    "const loaded = require('@listen-fire/engine-contracts/plugin_spec');",
+    "jest.mock('@listen-fire/module-kit/log', () => ({}));",
+    "const where = require.resolve('@listen-fire/movement-lang/bin');",
+    "export * from '@listen-fire/module-kit/exports';",
+  ]) assert.ok(out.includes(line), `missing: ${line}`);
+  assert.ok(out.includes('${await import(\'@listen-fire/module-kit/define\')}'), 'a specifier inside a template expression is code');
+});
+
+test('a matching word in a comment or in a string that is not a specifier stays as it is', () => {
+  const out = rewriteSource(ADAPTER_SOURCE, { file: 'modules/foo/adapter.ts', moduleDir: 'modules/foo' });
+  for (const line of [
+    "// import { commented } from 'module-kit'; and a word: module-kit",
+    `const text = 'from module-kit and require("module-kit")';`,
+    "const message = `import 'module-kit' is only text, and ",
+    "describe('module-kit', () => it('names module-kit', () => {}));",
+  ]) assert.ok(out.includes(line), `changed: ${line}`);
+});
+
+test('a regular expression with a quote in it does not confuse the scan', () => {
+  const source = "const re = /'module-kit/g;\nimport { a } from 'module-kit';\n";
+  assert.equal(rewriteSource(source, { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' }), "const re = /'module-kit/g;\nimport { a } from '@listen-fire/module-kit';\n");
+  assert.equal(codeStrings("a /* 'x' */ 'y' // 'z'\n").length, 1);
+});
+
+test('a path that leaves the folder is replaced by a package resolution', () => {
+  const source = "const serve = join(__dirname, '../../../packages/module-kit/bin/serve-module.cjs');\n";
+  assert.equal(
+    rewriteSource(source, { file: 'modules/foo/__test__/a.unit.test.ts', moduleDir: 'modules/foo' }),
+    "const serve = require.resolve('@listen-fire/module-kit/bin/serve-module.cjs');\n",
+  );
+});
+
+test('an import that leaves the folder with no rewrite rule is refused, naming the file and line', () => {
+  refusal(() => rewriteSource("\n\nimport { x } from '../../other/thing';\n", { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' }), /modules\/foo\/a\.ts line 3 .*'\.\.\/\.\.\/other\/thing'.*no rewrite/);
+  refusal(() => rewriteSource("const p = join(__dirname, '../../../docs/x.md');\n", { file: 'modules/foo/__test__/a.ts', moduleDir: 'modules/foo' }), /line 1 .*docs\/x\.md/);
+});
+
+test('a path to a file the new repository also has at its root is allowed', () => {
+  const source = "module.exports = require('../../jest.config.base.cjs')(__dirname);\n";
+  assert.equal(rewriteSource(source, { file: 'modules/foo/jest.config.cjs', moduleDir: 'modules/foo' }), source);
+});
+
+test('a name that exists only inside the main repository, with no rule, is refused', () => {
+  refusal(() => rewriteSource("import x from 'movement-engine/private/y';\n", { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' }), /line 1 .*'movement-engine\/private\/y'/);
+  refusal(() => rewriteSource("import x from 'my-alias/y';\n", { file: 'modules/foo/a.ts', moduleDir: 'modules/foo', extraAliasHeads: new Set(['my-alias']) }), /'my-alias\/y'/);
+});
+
+// ---- the package.json rules -------------------------------------------------
+
+const versions = new Map([['@listen-fire/module-kit', '0.17.0'], ['@listen-fire/engine', '0.18.0']]);
+const templatePkg = { files: ['dist'], publishConfig: { access: 'public' } };
+const rewrite = (pkg, extra = {}) => rewritePackage(pkg, { versions, templatePkg, repository: 'https://github.com/listen-fire/foo.git', moduleName: 'foo', ...extra });
+
+test('workspace ranges become the caret of the version at the commit, and aliases and packing scripts go', () => {
+  const { pkg, aliasNames } = rewrite(MODULE_PACKAGE);
+  assert.equal(pkg.dependencies['@listen-fire/module-kit'], '^0.17.0');
+  assert.equal(pkg.dependencies.zod, '4.6.7');
+  assert.equal(pkg.devDependencies['@listen-fire/engine'], '^0.18.0');
+  assert.deepEqual(Object.keys(pkg.devDependencies), ['@listen-fire/engine', 'typescript']);
+  assert.deepEqual([...aliasNames].sort(), ['module-kit', 'movement-engine']);
+  assert.deepEqual(Object.keys(pkg.scripts), ['code:type-check', 'test', 'build:npm', 'build:component']);
+  assert.equal(pkg.scripts['code:type-check'], 'tsc --pretty --noEmit');
+  assert.equal(pkg.scripts['build:npm'], 'node ../../scripts/build-npm-package.mjs .');
+  assert.deepEqual(pkg.peerDependencies, MODULE_PACKAGE.peerDependencies);
+  assert.deepEqual(pkg.repository, { type: 'git', url: 'https://github.com/listen-fire/foo.git', directory: 'modules/foo' });
+  assert.deepEqual(pkg.files, ['dist']);
+  assert.deepEqual(pkg.publishConfig, { access: 'public' });
+  assert.ok(!('publishTo' in pkg));
+});
+
+test('a dependency on an internal name with a plain range is refused, naming the published package', () => {
+  refusal(() => rewrite({ ...MODULE_PACKAGE, dependencies: { 'module-kit': '^1' } }), /dependencies\.module-kit is '\^1'.*@listen-fire\/module-kit/);
+  refusal(() => rewrite({ ...MODULE_PACKAGE, devDependencies: { 'movement-engine': '1.0.0' } }), /devDependencies\.movement-engine is '1\.0\.0'.*@listen-fire\/engine/);
+});
+
+test('publishTo is written, after version, only when it is given', () => {
+  const { pkg } = rewrite(MODULE_PACKAGE, { publishTo: 'ghcr.io/x/foo' });
+  assert.deepEqual(Object.keys(pkg).slice(0, 4), ['name', 'license', 'version', 'publishTo']);
+});
+
+test('a workspace dependency that has no rule or no package is refused', () => {
+  refusal(() => rewrite({ ...MODULE_PACKAGE, dependencies: { '@listen-fire/nope': 'workspace:^' } }), /dependencies\.@listen-fire\/nope .*no package named/);
+  refusal(() => rewrite({ ...MODULE_PACKAGE, dependencies: { '@listen-fire/engine': 'workspace:^1.0.0' } }), /dependencies\.@listen-fire\/engine is 'workspace:\^1\.0\.0'/);
+});
+
+// ---- the templates ----------------------------------------------------------
+
+test('a template block is kept or dropped by its key, and a missing value is refused', () => {
+  const template = 'a\n{{#if x}}\nyes {{n}}\n{{/if}}\n{{#unless x}}\nno\n{{/unless}}\nb{{#if x}} inline{{/if}}\n';
+  assert.equal(render(template, { x: true, n: 1 }), 'a\nyes 1\nb inline\n');
+  assert.equal(render(template, { x: '', n: 1 }), 'a\nno\nb\n');
+  refusal(() => render('{{missing}}', {}), /\{\{missing\}\}/);
+});
+
+// ---- the move ---------------------------------------------------------------
+
+test('the move writes the recipe\'s folder, from the commit, with one commit and no remote', () => {
+  const fixture = makeMainCheckout();
+  const template = makeTemplate();
+  const target = path.join(scratch(), 'out');
+  moveModule(options(fixture, template, target), quiet);
+
+  assert.deepEqual(filesOf(target), [
+    '.github/workflows/check.yml',
+    '.github/workflows/publish.yml',
+    '.gitignore',
+    '.nvmrc',
+    'CONTRIBUTING.md',
+    'LICENSE',
+    'README.md',
+    'jest.config.base.cjs',
+    'modules/foo/CHANGELOG.md',
+    'modules/foo/__test__/adapter.unit.test.ts',
+    'modules/foo/__test__/serve_fake.cjs',
+    'modules/foo/adapter.ts',
+    'modules/foo/index.ts',
+    'modules/foo/jest.config.cjs',
+    'modules/foo/kit-writes/create.mvt',
+    'modules/foo/package.json',
+    'modules/foo/tsconfig.build.json',
+    'modules/foo/tsconfig.json',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'programs.json',
+    'scripts/check-module.sh',
+  ]);
+  // Read at the first commit, not the working files and not the second commit.
+  assert.equal(fs.readFileSync(path.join(target, 'modules/foo/index.ts'), 'utf8'), 'export const a = 1;\n');
+  const pkg = JSON.parse(fs.readFileSync(path.join(target, 'modules/foo/package.json'), 'utf8'));
+  assert.equal(pkg.dependencies['@listen-fire/module-kit'], '^0.17.0');
+  assert.equal(fs.readFileSync(path.join(target, 'modules/foo/__test__/adapter.unit.test.ts'), 'utf8'), "import { it } from '@listen-fire/module-kit';\n");
+  assert.equal(fs.readFileSync(path.join(target, 'modules/foo/tsconfig.json'), 'utf8'), 'template tsconfig.json\n');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).name, 'listen-fire-module-foo');
+  assert.ok(fs.statSync(path.join(target, 'scripts/check-module.sh')).mode & 0o100, 'an executable script stays executable');
+
+  assert.equal(git(target, 'rev-list', '--count', 'HEAD').trim(), '1');
+  assert.equal(git(target, 'remote').trim(), '');
+  assert.equal(git(target, 'status', '--short').trim(), '');
+  const message = git(target, 'log', '-1', '--format=%B');
+  assert.ok(message.includes(fixture.first), 'the commit message names the main commit');
+  assert.ok(!message.includes(fixture.second));
+});
+
+test('publishTo, NOTICE and the release are written only when asked for', () => {
+  const fixture = makeMainCheckout();
+  const template = makeTemplate();
+  const bare = path.join(scratch(), 'bare');
+  const said = [];
+  moveModule(options(fixture, template, bare), (line) => said.push(line));
+  assert.ok(!('publishTo' in JSON.parse(fs.readFileSync(path.join(bare, 'modules/foo/package.json'), 'utf8'))));
+  assert.ok(!fs.existsSync(path.join(bare, 'NOTICE')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bare, 'programs.json'), 'utf8')).newest, '<release>');
+  assert.ok(said.some((line) => /publishTo is not set/.test(line)));
+  assert.ok(said.some((line) => /NOTICE was not copied/.test(line)));
+  assert.ok(!/add ghcr\.io/.test(fs.readFileSync(path.join(bare, 'README.md'), 'utf8')), 'no address in the pages when none was given');
+
+  const full = path.join(scratch(), 'full');
+  moveModule(options(fixture, template, full, { 'publish-to': 'ghcr.io/x/modules/foo', notice: true, release: '0.18.0' }), quiet);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(full, 'modules/foo/package.json'), 'utf8')).publishTo, 'ghcr.io/x/modules/foo');
+  assert.ok(fs.existsSync(path.join(full, 'NOTICE')));
+  const programs = JSON.parse(fs.readFileSync(path.join(full, 'programs.json'), 'utf8'));
+  assert.deepEqual([programs.newest, programs.tooling], ['0.18.0', '0.18.0']);
+  assert.ok(fs.readFileSync(path.join(full, 'README.md'), 'utf8').includes('listen-fire add ghcr.io/x/modules/foo@1.2.3'));
+});
+
+test('the pages name the module and its hosts, and make no claim of safety', () => {
+  const fixture = makeMainCheckout();
+  const target = path.join(scratch(), 'out');
+  moveModule(options(fixture, makeTemplate(), target, { title: 'Foo', 'publish-to': 'ghcr.io/x/foo' }), quiet);
+  const readme = fs.readFileSync(path.join(target, 'README.md'), 'utf8');
+  assert.ok(readme.includes('listen-fire add @lf/foo'));
+  assert.ok(readme.includes('`api.foo.example`, `files.foo.example`'));
+  const contributing = fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8');
+  assert.ok(contributing.includes('`__test__/serve_fake.cjs`, a fake Foo'));
+  assert.ok(contributing.includes('`kit-writes/`'));
+  assert.ok(!contributing.includes('`kit-calls/`'));
+  assert.ok(contributing.includes('such as `foo-v1.2.4`'));
+  for (const text of [readme, contributing]) {
+    assert.ok(!/\b(secure|securely|safe|safely|isolated|protected)\b/i.test(text));
+    assert.ok(!/Airtable|\{\{/.test(text));
+  }
+});
+
+test('a second run on the same inputs gives the same files, byte for byte', () => {
+  const fixture = makeMainCheckout();
+  const template = makeTemplate();
+  const one = path.join(scratch(), 'one');
+  const two = path.join(scratch(), 'two');
+  moveModule(options(fixture, template, one, { 'publish-to': 'ghcr.io/x/foo', notice: true }), quiet);
+  moveModule(options(fixture, template, two, { 'publish-to': 'ghcr.io/x/foo', notice: true }), quiet);
+  assert.deepEqual(filesOf(one), filesOf(two));
+  for (const file of filesOf(one)) assert.ok(fs.readFileSync(path.join(one, file)).equals(fs.readFileSync(path.join(two, file))), file);
+});
+
+test('an existing empty target is used; one that is not empty is refused and left alone', () => {
+  const fixture = makeMainCheckout();
+  const template = makeTemplate();
+  const empty = scratch();
+  moveModule(options(fixture, template, empty), quiet);
+  assert.ok(fs.existsSync(path.join(empty, 'package.json')));
+  const full = scratch();
+  put(full, 'keep.txt', 'mine');
+  refusal(() => moveModule(options(fixture, template, full), quiet), /exists and is not empty/);
+  assert.deepEqual(fs.readdirSync(full), ['keep.txt']);
+});
+
+test('a module that is not a folder at that commit, and a commit that does not resolve, are refused', () => {
+  const fixture = makeMainCheckout();
+  const template = makeTemplate();
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { module: 'nope' }), quiet), /no folder modules\/nope at commit/);
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { ref: 'deadbeef0000' }), quiet), /--ref deadbeef0000 is not a commit/);
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { from: scratch() }), quiet), /is not a git checkout/);
+});
+
+test('a module whose package.json has no lf block is refused', () => {
+  const fixture = makeMainCheckout();
+  refusal(() => moveModule(options(fixture, makeTemplate(), path.join(scratch(), 'o'), { module: 'bar' }), quiet), /no "lf" block/);
+});
+
+test('an import that leaves the folder is refused with its file and line, and nothing is written', () => {
+  const fixture = makeMainCheckout();
+  put(fixture.main, 'modules/foo/leaky.ts', "export {};\nimport { y } from '../../other';\n");
+  git(fixture.main, 'add', 'modules/foo/leaky.ts');
+  git(fixture.main, 'commit', '--quiet', '-m', 'leaky');
+  const target = path.join(scratch(), 'out');
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD' }), quiet), /modules\/foo\/leaky\.ts line 2 .*'\.\.\/\.\.\/other'/);
+  assert.ok(!fs.existsSync(target));
+});
+
+// ---- the review's points ----------------------------------------------------
+
+test('a --ref that begins with a dash is refused before git can read it as an option', () => {
+  const fixture = makeMainCheckout();
+  const target = path.join(scratch(), 'o');
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: '--output=/tmp/should-not-exist' }), quiet), /--ref --output=.* begins with "-"/);
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: '-q' }), quiet), /begins with "-"/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a symlink in the module\'s folder is refused and nothing is written', () => {
+  const fixture = makeMainCheckout();
+  fs.symlinkSync('/etc/hosts', path.join(fixture.main, 'modules/foo/link.txt'));
+  git(fixture.main, 'add', 'modules/foo/link.txt');
+  git(fixture.main, 'commit', '--quiet', '-m', 'link');
+  const target = path.join(scratch(), 'out');
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD' }), quiet), /modules\/foo\/link\.txt is a link or special file/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a regular expression after a keyword is read as one, so a quote in it does not hide the next import', () => {
+  const file = { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' };
+  for (const keyword of ['return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'throw', 'new', 'else', 'do', 'yield', 'await']) {
+    const source = `const f = (s) => { ${keyword} /'/.test(s) || require('module-kit'); };\n`;
+    assert.equal(rewriteSource(source, file), `const f = (s) => { ${keyword} /'/.test(s) || require('@listen-fire/module-kit'); };\n`, keyword);
+  }
+  // A division after a name or a number stays a division.
+  assert.equal(rewriteSource("const q = a / b / 2; const s = 'x'; require('module-kit');\n", file), "const q = a / b / 2; const s = 'x'; require('@listen-fire/module-kit');\n");
+  // A word that merely ends like a keyword is a name.
+  assert.equal(rewriteSource("const q = xreturn / 2; const s = 'a'; require('module-kit');\n", file), "const q = xreturn / 2; const s = 'a'; require('@listen-fire/module-kit');\n");
+});
+
+test('a workspace range in peerDependencies is rewritten like a dependency; any other range is kept as written', () => {
+  const { pkg } = rewrite({
+    ...MODULE_PACKAGE,
+    peerDependencies: { '@listen-fire/engine': 'workspace:^', '@listen-fire/module-kit': 'workspace:~', zod: '>=4 <5' },
+  });
+  assert.deepEqual(pkg.peerDependencies, { '@listen-fire/engine': '^0.18.0', '@listen-fire/module-kit': '~0.17.0', zod: '>=4 <5' });
+  refusal(() => rewrite({ ...MODULE_PACKAGE, peerDependencies: { '@listen-fire/nope': 'workspace:^' } }), /peerDependencies\.@listen-fire\/nope .*no package named/);
+});
+
+test('--author names the one commit\'s author and committer, writes no git config, and the closing line says who it is by', () => {
+  const fixture = makeMainCheckout();
+  const template = makeTemplate();
+  const target = path.join(scratch(), 'out');
+  const said = [];
+  moveModule(options(fixture, template, target, { author: 'Made Up Person <made.up@example.invalid>' }), (line) => said.push(line));
+  assert.equal(git(target, 'log', '-1', '--format=%an <%ae>|%cn <%ce>').trim(), 'Made Up Person <made.up@example.invalid>|Made Up Person <made.up@example.invalid>');
+  assert.throws(() => git(target, 'config', '--local', 'user.name'));
+  assert.ok(said.at(-1).includes('Made Up Person <made.up@example.invalid>') && /--author/.test(said.at(-1)), said.at(-1));
+
+  const plain = path.join(scratch(), 'plain');
+  const saidPlain = [];
+  moveModule(options(fixture, template, plain), (line) => saidPlain.push(line));
+  assert.ok(saidPlain.at(-1).includes('Test <test@example.com>') && /git settings/.test(saidPlain.at(-1)), saidPlain.at(-1));
+});
+
+test('an --author that is not "Name <address>" is refused', () => {
+  const fixture = makeMainCheckout();
+  const target = path.join(scratch(), 'o');
+  for (const author of ['Just A Name', '<only@example.invalid>', 'Name <a b>']) {
+    refusal(() => moveModule(options(fixture, makeTemplate(), target, { author }), quiet), /--author .* "Name <address>"/);
+  }
+  assert.ok(!fs.existsSync(target));
+});
+
+// ---- a path that leaves the module's folder, in every form ------------------
+
+const inTest = { file: 'modules/foo/__test__/a.unit.test.ts', moduleDir: 'modules/foo' };
+const inRoot = { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' };
+const leaves = /modules\/foo\/.* line \d+ .*which leaves the module's folder.*(inside the module|LEAVING_REWRITES)/s;
+
+test('path.join and path.resolve from __dirname are counted by depth', () => {
+  for (const call of ["path.join(__dirname, '..', 'fixtures')", "join(__dirname, '..', 'fixtures', 'x.json')", "path.resolve(__dirname, './sub', '..', 'fixtures')", "path.join(__dirname, '../fixtures')"]) {
+    const source = `const p = ${call};\n`;
+    assert.equal(rewriteSource(source, inTest), source, call);
+  }
+  refusal(() => rewriteSource("\nconst p = path.join(__dirname, '..', '..', 'other');\n", inTest), /modules\/foo\/__test__\/a\.unit\.test\.ts line 2 .*'\.\.'.*leaves the module's folder/s);
+  refusal(() => rewriteSource("const p = path.resolve(__dirname, '..', '..', '..', 'packages', 'module-kit');\n", inTest), leaves);
+  refusal(() => rewriteSource("const p = join(__dirname, '..', '..');\n", inTest), leaves);
+  refusal(() => rewriteSource("const p = path.join(__dirname, '..', 'x');\n", inRoot), leaves);
+  refusal(() => rewriteSource("const p = path.join(import.meta.dirname, '..', '..', 'x');\n", inTest), leaves);
+  refusal(() => rewriteSource("const p = path.join(process.cwd(), '..', 'x');\n", inRoot), leaves);
+  assert.equal(rewriteSource("const p = path.join(process.cwd(), 'x', '..', 'y');\n", inRoot), "const p = path.join(process.cwd(), 'x', '..', 'y');\n");
+});
+
+test('a plain string that begins ../ and resolves above the folder is refused, whatever call it is passed to', () => {
+  refusal(() => rewriteSource("const where = ['../../docs/x.md'];\n", inRoot), leaves);
+  refusal(() => rewriteSource("fs.readFileSync(`../../docs/x.md`);\n", inRoot), leaves);
+  refusal(() => rewriteSource("\n\nconst a = { file: \"../../../x\" };\n", inTest), /line 3 .*'\.\.\/\.\.\/\.\.\/x'/);
+  // Inside the folder from the file it is in: kept. Text that merely contains ../ is not a path that begins with it.
+  for (const source of ["const a = '../fixtures/x.json';\n", "const a = 'see ../../docs';\n", "const a = `${x}/../../y`;\n", "// '../../docs/x.md'\n"]) {
+    assert.equal(rewriteSource(source, inTest), source);
+  }
+  refusal(() => rewriteSource("const a = '../../docs/x.md';\n", { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' }), leaves);
+});
+
+test('vi.mock, vi.importActual and a backtick specifier are specifiers: rewritten by the map, refused when they leave', () => {
+  const source = "vi.mock('module-kit/log');\nconst a = await vi.importActual('module-kit/x');\nvi.doMock(\"engine-contracts\");\nconst b = await import(`module-kit/lazy`);\nconst c = require(`${x}/module-kit`);\n";
+  assert.equal(
+    rewriteSource(source, inRoot),
+    "vi.mock('@listen-fire/module-kit/log');\nconst a = await vi.importActual('@listen-fire/module-kit/x');\nvi.doMock(\"@listen-fire/engine-contracts\");\nconst b = await import(`@listen-fire/module-kit/lazy`);\nconst c = require(`${x}/module-kit`);\n",
+  );
+  refusal(() => rewriteSource("vi.mock('../../other/thing');\n", inRoot), leaves);
+  refusal(() => rewriteSource("const b = await import(`../../other`);\n", inRoot), leaves);
+  refusal(() => rewriteSource("vi.mock('movement-engine/private/y');\n", inRoot), /'movement-engine\/private\/y'/);
+});
+
+test('a triple slash reference is rewritten by the map where a rule exists and refused where it leaves the folder', () => {
+  const head = '// header\n';
+  assert.equal(rewriteSource(`${head}/// <reference types="module-kit" />\n/// <reference path="./local.d.ts" />\nexport {};\n`, inRoot), `${head}/// <reference types="@listen-fire/module-kit" />\n/// <reference path="./local.d.ts" />\nexport {};\n`);
+  refusal(() => rewriteSource(`${head}/// <reference path="../../types/x.d.ts" />\nexport {};\n`, inRoot), /modules\/foo\/a\.ts line 2 .*'\.\.\/\.\.\/types\/x\.d\.ts'.*leaves the module's folder/s);
+  refusal(() => rewriteSource("/// <reference types='movement-engine/private/y' />\n", inRoot), /line 1 .*'movement-engine\/private\/y'/);
+  const later = "export {};\n/// <reference path='../../types/x.d.ts' />\n";
+  // Past the first line of code it is a comment like any other, but its text is still a string in no code: kept.
+  assert.equal(rewriteSource(later, inRoot), later);
+});
+
+test('the scripts of the module\'s package.json may not name a path above the folder', () => {
+  const text = `{\n  "scripts": {\n    "test": "jest --config jest.config.cjs",\n    "lint": "eslint ../../shared/eslintrc.cjs src",\n    "bench": "tsx ../../bench/run.ts"\n  }\n}\n`;
+  const pkg = JSON.parse(text);
+  const where = { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text };
+  refusal(() => refuseScriptsThatLeave(pkg, where), /modules\/foo\/package\.json line 4: scripts\.lint .*'\.\.\/\.\.\/shared\/eslintrc\.cjs'.*leaves the module's folder/s);
+  // A script the move drops or replaces is not carried over, so what it names does not matter.
+  refuseScriptsThatLeave({ scripts: { bench: 'tsx ../../bench/run.ts', 'code:type-check': 'tsc && node ../../scripts/check-module-boundary.cjs', test: 'jest --config ../../jest.config.base.cjs' } }, { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text: '' });
+  refusal(() => refuseScriptsThatLeave({ scripts: { prebuild: 'node ../../nope.cjs' } }, { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text: '' }), /scripts\.prebuild/);
+  // Through the whole move: nothing is written.
+  const fixture = makeMainCheckout();
+  const withScript = { ...MODULE_PACKAGE, scripts: { ...MODULE_PACKAGE.scripts, lint: 'eslint ../../shared/x.cjs' } };
+  put(fixture.main, 'modules/foo/package.json', `${JSON.stringify(withScript, null, 2)}\n`);
+  git(fixture.main, 'add', 'modules/foo/package.json');
+  git(fixture.main, 'commit', '--quiet', '-m', 'lint');
+  const target = path.join(scratch(), 'out');
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD' }), quiet), /scripts\.lint/);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('a test seen through the real move: a path that leaves in any form stops the move with its file and line', () => {
+  const fixture = makeMainCheckout();
+  put(fixture.main, 'modules/foo/__test__/paths.ts', "export {};\nexport const p = path.join(__dirname, '..', '..', '..', 'packages');\n");
+  git(fixture.main, 'add', 'modules/foo/__test__/paths.ts');
+  git(fixture.main, 'commit', '--quiet', '-m', 'paths');
+  const target = path.join(scratch(), 'out');
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD' }), quiet), /modules\/foo\/__test__\/paths\.ts line 2 /);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('the template\'s check.yml names no module', () => {
+  assert.ok(!/only module/i.test(fs.readFileSync(path.join(here, '../.github/workflows/check.yml'), 'utf8')));
+});
+
+// ---- the second pass: a plain pattern over the result, no scanner -------------
+
+const result = (files) => new Map(Object.entries(files).map(([file, text]) => [file, Buffer.from(text)]));
+const second = (files, allow = []) => () => checkResult(result(files), { moduleDir: 'modules/foo', allow });
+
+test('second pass: a quoted internal package name left in a file is refused, with file, line and text', () => {
+  refusal(second({ 'modules/foo/a.ts': "export {};\nconst x = require('module-kit');\n" }), /modules\/foo\/a\.ts line 2: .*'module-kit'.*this still names the main repository's package module-kit\. Either the script missed an import here \(a fault in the script: report it\) or this is text that only looks like one \(then add the file and line to the allow list at the top of the script\)\./s);
+});
+
+test('second pass: a name followed by a slash is refused, in any quote', () => {
+  refusal(second({ 'modules/foo/a.ts': 'const x = "movement-engine/public/adapter";\n' }), /a\.ts line 1: .*movement-engine\/public\/adapter/s);
+});
+
+test('second pass: the names check reads code files only, not prose', () => {
+  assert.doesNotThrow(second({ 'modules/foo/notes.md': "see 'engine-contracts/plugin_spec'\n", 'modules/foo/CHANGELOG.md': 'uses `module-kit` and "handbook/x"\n', 'modules/foo/data.json': '{"a":"module-kit"}\n' }));
+});
+
+test('second pass: every code extension is read by the names check', () => {
+  for (const ext of SOURCE_EXTENSIONS) {
+    refusal(second({ [`modules/foo/a${ext}`]: "x('module-kit');\n" }), /line 1:/);
+  }
+});
+
+test('second pass: a line wholly a comment is skipped, whatever opens it', () => {
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': "// uses 'module-kit' here\n   // and \"handbook/x\"\n/* 'module-kit' */\n/*\n * 'module-kit' in a block\n */\n" }));
+});
+
+test('second pass: a line that starts like a comment but holds code is read', () => {
+  refusal(second({ 'modules/foo/a.ts': "/* x */ import k from 'module-kit';\n" }), /a\.ts line 1: .*'module-kit'/s);
+});
+
+test('second pass: a star line after code is read, and one inside a block comment is not', () => {
+  refusal(second({ 'modules/foo/a.ts': "const a = 2\n  * require('module-kit');\n" }), /a\.ts line 2: .*'module-kit'/s);
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': "/*\n * see 'module-kit'\n * and 'handbook/x'\n */\n" }));
+});
+
+test('second pass: text after the closing of a block comment on its line is read', () => {
+  refusal(second({ 'modules/foo/a.ts': "/*\n * x\n */ import k from 'module-kit';\n" }), /a\.ts line 3: .*'module-kit'/s);
+});
+
+test('second pass: a name written as a pattern is a hit, and a published name is not', () => {
+  refusal(second({ 'modules/foo/a.ts': "const m = { '^module-kit$': 'x' };\n" }), /a\.ts line 1: .*module-kit/s);
+  refusal(second({ 'modules/foo/a.ts': "const m = { '^module-kit/(.*)$': 'x' };\n" }), /a\.ts line 1: .*module-kit/s);
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': "const m = { '^@listen-fire/module-kit$': 'x', '^module-kit-extra$': 'y' };\n" }));
+});
+
+test('second pass: a name in a comment at the end of a line of code is still a hit, and the refusal says so', () => {
+  refusal(second({ 'modules/foo/a.ts': "const a = 1; // was 'module-kit'\n" }), /a\.ts line 1: .*'module-kit'.*A name in a comment at the end of a line of code counts too/s);
+});
+
+test('second pass: a backtick string that is the whole argument of a call is a hit', () => {
+  refusal(second({ 'modules/foo/a.ts': 'const x = require(`module-kit/adapter`);\n' }), /a\.ts line 1: .*module-kit\/adapter/s);
+});
+
+test('second pass: a backtick string that is the whole right side of from is a hit', () => {
+  refusal(second({ 'modules/foo/a.ts': 'import a from `handbook/testing`;\n' }), /a\.ts line 1: .*handbook\/testing/s);
+});
+
+test('second pass: a backtick name in the middle of a line is not a hit', () => {
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': 'const s = 1; x = foo + `module-kit` + 2;\nconst t = `see ${a} and module-kit`;\nconst u = `module-kit${a}`;\n' }));
+});
+
+test('second pass: a published name does not trip it', () => {
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': "import a from '@listen-fire/module-kit';\nimport b from \"@listen-fire/engine/public/adapter\";\nimport c from `@listen-fire/handbook/x`;\n" }));
+});
+
+test('second pass: an ordinary sentence with the word handbook does not trip it', () => {
+  assert.doesNotThrow(second({ 'modules/foo/README.md': "Read the handbook, then the module-kit docs.\nconst s = 'the handbook says so';\n" }));
+});
+
+test('second pass: a name that only starts like an internal one does not trip it', () => {
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': "const a = 'module-kits'; const b = 'handbooks/x'; const c = 'my-module-kit';\n" }));
+});
+
+test('second pass: a file and line on the allow list are let through, and only those', () => {
+  const files = { 'modules/foo/a.ts': "const x = 'module-kit';\nconst y = 'module-kit';\n" };
+  refusal(second(files, [{ file: 'modules/foo/a.ts', line: 1 }]), /a\.ts line 2:/);
+  assert.doesNotThrow(second(files, [{ file: 'modules/foo/a.ts', line: 1 }, { file: 'modules/foo/a.ts', line: 2 }]));
+});
+
+test('second pass: every hit is named in one refusal', () => {
+  refusal(second({ 'modules/foo/a.ts': "x('module-kit');\ny('handbook/z');\n" }), /line 1:.*line 2:/s);
+});
+
+test('second pass: the allow list is empty today', () => {
+  assert.deepEqual(ALLOWED_TEXT, []);
+});
+
+test('second pass: a file outside the module folder is not read', () => {
+  assert.doesNotThrow(second({ 'scripts/x.mjs': "'module-kit'\n" }));
+});
+
+test('second pass: a quoted .. in a code file that resolves above the folder is refused', () => {
+  refusal(second({ 'modules/foo/a.ts': "const x = require('..');\n" }), /a\.ts line 1: .*'\.\.'.*leaves the module's folder \(it is modules from the repository root\)/s);
+});
+
+test('second pass: ../ and ./../ forms above the folder are refused, in any quote', () => {
+  refusal(second({ 'modules/foo/a.ts': 'x("../../shared/y");\n' }), /a\.ts line 1: .*\.\.\/\.\.\/shared\/y/s);
+  refusal(second({ 'modules/foo/a.ts': 'x(`./../z`);\n' }), /a\.ts line 1: .*\.\/\.\.\/z/s);
+  refusal(second({ 'modules/foo/__test__/a.mjs': "x('../../../packages');\n" }), /a\.mjs line 1: .*\.\.\/\.\.\/\.\.\/packages/s);
+});
+
+test('second pass: the path message says what to do for test data', () => {
+  refusal(second({ 'modules/foo/a.ts': "x('../../shared/y');\n" }), /if this is test data and not a path, add the file and line to the allow list/);
+});
+
+test('second pass: a .. that stays inside the folder is let through', () => {
+  assert.doesNotThrow(second({ 'modules/foo/__test__/a.ts': "x('../adapter'); y('./../index');\n" }));
+});
+
+test('second pass: a path to a file the new repository has at its root is let through', () => {
+  assert.doesNotThrow(second({ 'modules/foo/jest.config.cjs': "require('../../jest.config.base.cjs');\n" }));
+});
+
+test('second pass: the path pattern reads code files only for code strings', () => {
+  assert.doesNotThrow(second({ 'modules/foo/notes.md': "see '../../elsewhere'\n" }));
+});
+
+test('second pass: the path fields of package.json are read', () => {
+  const pkg = (fields) => ({ 'modules/foo/package.json': `${JSON.stringify(fields, null, 2)}\n` });
+  refusal(second(pkg({ main: '../../x.js' })), /package\.json line 2: .*'\.\.\/\.\.\/x\.js'/s);
+  refusal(second(pkg({ types: '../t.d.ts' })), /package\.json line 2: .*'\.\.\/t\.d\.ts'/s);
+  refusal(second(pkg({ lf: { component: '../../dist/x.wasm' } })), /package\.json line 3: .*'\.\.\/\.\.\/dist\/x\.wasm'/s);
+  refusal(second(pkg({ lf: { kit: { fake: ['node', '../../fake.cjs'] } } })), /package\.json line 6: .*'\.\.\/\.\.\/fake\.cjs'/s);
+  refusal(second(pkg({ exports: { '.': { import: '../x.mjs' } } })), /package\.json line 4: .*'\.\.\/x\.mjs'/s);
+  refusal(second(pkg({ bin: { tool: '../../bin/tool.js' } })), /package\.json line 3: .*'\.\.\/\.\.\/bin\/tool\.js'/s);
+  refusal(second(pkg({ scripts: { lint: 'eslint ../../shared/x.cjs src' } })), /package\.json line 3: .*'\.\.\/\.\.\/shared\/x\.cjs'/s);
+});
+
+test('second pass: package.json fields that stay inside the folder or name a root file are let through', () => {
+  const text = JSON.stringify({ main: './dist/a.js', lf: { component: 'dist/a.wasm', kit: { fake: ['node', '__test__/s.cjs'] } }, scripts: { 'build:npm': 'node ../../scripts/build-npm-package.mjs .' } }, null, 2);
+  assert.doesNotThrow(second({ 'modules/foo/package.json': text }));
+});
+
+test('second pass: .json, .mvt and .sh files are read for a quoted path', () => {
+  refusal(second({ 'modules/foo/tsconfig.json': '{ "extends": "../../tsconfig.base.json" }\n' }), /tsconfig\.json line 1: .*'\.\.\/\.\.\/tsconfig\.base\.json'/s);
+  refusal(second({ 'modules/foo/kit-writes/a.mvt': 'read "../../secret.txt"\n' }), /a\.mvt line 1: .*secret\.txt/s);
+  refusal(second({ 'modules/foo/run.sh': 'cat "../../x"\n' }), /run\.sh line 1: .*'\.\.\/\.\.\/x'/s);
+});
+
+test('second pass: a shell file is read for an unquoted path too', () => {
+  refusal(second({ 'modules/foo/run.sh': '#!/bin/sh\ncd ../..\n' }), /run\.sh line 2: .*'\.\.\/\.\.'/s);
+});
+
+test('second pass: a path hit on the allow list is let through', () => {
+  assert.doesNotThrow(second({ 'modules/foo/a.ts': "x('../../shared/y');\n" }, [{ file: 'modules/foo/a.ts', line: 1 }]));
+});
+
+// ---- the scanner's known faults ---------------------------------------------
+
+const scan = (source) => rewriteSource(source, { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' });
+
+test('a keyword after a dot is a plain name, so a slash after it is a division', () => {
+  assert.equal(scan("const a = o.of / 2; const k = require('module-kit');\n"), "const a = o.of / 2; const k = require('@listen-fire/module-kit');\n");
+});
+
+test('a keyword after ?. is a plain name too', () => {
+  assert.equal(scan("const a = o?.in / 2; const s = 'x'; require('module-kit');\n"), "const a = o?.in / 2; const s = 'x'; require('@listen-fire/module-kit');\n");
+});
+
+test('every keyword after a dot is a plain name', () => {
+  for (const word of KEYWORDS_BEFORE_A_REGEX) {
+    assert.equal(scan(`const a = o.${word} / 2; const s = 'x'; require('module-kit');\n`), `const a = o.${word} / 2; const s = 'x'; require('@listen-fire/module-kit');\n`, word);
+  }
+});
+
+test('a slash after => starts a regular expression', () => {
+  assert.equal(scan("const f = (s) => /'/.test(s); require('module-kit');\n"), "const f = (s) => /'/.test(s); require('@listen-fire/module-kit');\n");
+});
+
+test('a slash after an operator starts a regular expression', () => {
+  for (const operator of ['+', '-', '*', '%', '<', '>', '~', '^']) {
+    assert.equal(scan(`const f = (s) => 1 ${operator} /'/.test(s); require('module-kit');\n`), `const f = (s) => 1 ${operator} /'/.test(s); require('@listen-fire/module-kit');\n`, operator);
+  }
+});
+
+test('a slash after ++ or -- is a division', () => {
+  assert.equal(scan("let a = 1; a++ / 2 + 'x'; require('module-kit');\n"), "let a = 1; a++ / 2 + 'x'; require('@listen-fire/module-kit');\n");
+  assert.equal(scan("let a = 1; a-- / 2 + 'x'; require('module-kit');\n"), "let a = 1; a-- / 2 + 'x'; require('@listen-fire/module-kit');\n");
+});
+
+test('a division after a closing bracket stays a division', () => {
+  assert.equal(scan("const a = (1) / 2 + 'x'; const b = [1][0] / 2 + 'y'; require('module-kit');\n"), "const a = (1) / 2 + 'x'; const b = [1][0] / 2 + 'y'; require('@listen-fire/module-kit');\n");
+});
+
+test('a bare .. specifier is judged by the leaving rule', () => {
+  refusal(() => scan("const up = require('..');\n"), /modules\/foo\/a\.ts line 1 .*'\.\.'.*leaves the module's folder/s);
+});
+
+test('a bare ../.. specifier and a ./../x specifier are judged by the leaving rule', () => {
+  refusal(() => scan("import x from '../..';\n"), /line 1 .*'\.\.\/\.\.'.*leaves the module's folder/s);
+  refusal(() => scan("import x from './../x';\n"), /line 1 .*'\.\/\.\.\/x'.*leaves the module's folder/s);
+});
+
+test('a bare .. string that is not a specifier is not judged by the first pass', () => {
+  assert.equal(scan("const isUp = segment === '..';\n"), "const isUp = segment === '..';\n");
+});
+
+// ---- the second pass alone, through the real move -----------------------------
+
+test('with the scanner\'s rewrite off, the second pass alone stops the move, names file and line, and writes nothing', () => {
+  const fixture = makeMainCheckout();
+  const target = path.join(scratch(), 'out');
+  refusal(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD', skipImportRewrite: true }), quiet), /modules\/foo\/adapter\.ts line 1: .*'module-kit\/adapter\/base'.*this still names the main repository's package module-kit/s);
+  assert.ok(!fs.existsSync(target));
+});
+
+test('with the scanner\'s rewrite on, the same move passes the second check', () => {
+  const fixture = makeMainCheckout();
+  const target = path.join(scratch(), 'out');
+  assert.doesNotThrow(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD' }), quiet));
+});
