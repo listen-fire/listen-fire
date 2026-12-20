@@ -2,7 +2,7 @@
 // https on port 443 unless the embedding program sets lendAnyAddress, and why
 // not, by name, never repeating more of the address than its origin.
 
-import { lentAddress, originText } from '../lent_address';
+import { lentAddress, originOf, originText } from '../lent_address';
 
 const lent = (address: string, lendAnyAddress = false) => {
   const answer = lentAddress({ module: 'mcp', field: 'url', address, lendAnyAddress });
@@ -40,4 +40,36 @@ test('an address that lends nothing says why, without the address', () => {
   for (const port of ['99999', '0', 'abc']) {
     expect(lent(`https://mcp.acme.com:${port}/?token=secret`, true)).toBe('module "mcp": the address in "url" must write its port as a number from 1 to 65535');
   }
+});
+
+// listen-fire's rows (module-component's `an_address_is_read_as_a_request_is`): both hosts read an address alike.
+test.each<[string, string | undefined]>([
+  ['http://127.0.0.1:9001/mcp', 'http://127.0.0.1:9001'],
+  ['http://10.0.0.5:99999/', undefined],
+  ['http://10.0.0.5:0/', undefined],
+  ['http://10.0.0.5:abc/', undefined],
+  ['http://[::1]:65536/', undefined],
+  ['http://10.0.0.5:/', 'http://10.0.0.5'],
+  ['http://10.0.0.5:65535/', 'http://10.0.0.5:65535'],
+  ['http://10.0.0.5:0080/', 'http://10.0.0.5'],
+  ['http://me:hunter2@127.0.0.1:9001/', 'http://127.0.0.1:9001'],
+  ['HTTP://LocalHost:9', 'http://localhost:9'],
+  ['http://127.0.0.1:80/', 'http://127.0.0.1'],
+  ['https://mcp.example:443/', 'https://mcp.example'],
+  ['http://mcp.example:443/', 'http://mcp.example:443'],
+  ['https://mcp.example./', 'https://mcp.example.'],
+  ['http://[::1]:9/', 'http://[::1]:9'],
+  ['http://[0:0:0:0:0:0:0:1]:9/', 'http://[0:0:0:0:0:0:0:1]:9'],
+  ['http://[::1]/', 'http://[::1]'],
+  ['http://127.0.0.1\\x/', undefined],
+  ['http://%31%32%37.0.0.1:9/', undefined],
+  ['http://bücher.example/', undefined],
+  ['file:///etc/passwd', undefined],
+  ['http:///x', undefined],
+  ['http://', undefined],
+  ['127.0.0.1:9', undefined],
+  ['http://a b/', undefined],
+])('%s is read as the origin %s', (typed, shown) => {
+  const origin = originOf(typed);
+  expect(origin === undefined ? undefined : originText(origin)).toBe(shown);
 });
