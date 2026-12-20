@@ -185,6 +185,13 @@ const RESERVED_EXCHANGE_HEADERS: [&str; 16] = [
     "upgrade",
 ];
 
+/// The most characters a name (a field, claim, header or answer member's name) and a text (a claim's or address
+/// part's fixed text, a label, a header's value) in a `jwtBearer` declaration may hold. Every one is printed for a
+/// person to approve; past these a declaration could scroll the lines that matter out of sight. Google's longest
+/// scope list and token address are well under a text's.
+pub const MOST_DECLARED_NAME_CHARS: usize = 128;
+pub const MOST_DECLARED_TEXT_CHARS: usize = 2048;
+
 /// The claims listen-fire sets from the address and the clock.
 const HOST_CLAIMS: [&str; 4] = ["aud", "iat", "exp", "nbf"];
 
@@ -520,10 +527,68 @@ fn declaration_of(raw: &Js) -> Result<Declaration, DeclarationError> {
                 authorize_params,
             })
         }
-        Some("jwtBearer") => DeclarationKind::JwtBearer(jwt_bearer_of(raw.get("jwtBearer").ok_or("credentials.jwtBearer: expected an object")?, &fields)?),
+        Some("jwtBearer") => {
+            printable_as_it_is(raw, "credentials", Held::Name)?;
+            DeclarationKind::JwtBearer(jwt_bearer_of(raw.get("jwtBearer").ok_or("credentials.jwtBearer: expected an object")?, &fields)?)
+        }
         _ => return Err("credentials.kind: expected static, oauth2 or jwtBearer".into()),
     };
     Ok(Declaration { name, kind, fields })
+}
+
+/// Whether a string in a declaration is a name or a text, for the length it may have.
+#[derive(Clone, Copy)]
+enum Held {
+    Name,
+    Text,
+}
+
+/// A character that could end a printed line, move the cursor, hide what follows, reorder what is shown or
+/// show nothing: C0 and C1 controls and DEL, the line and paragraph separators, the direction marks,
+/// embeddings, overrides and isolates, and the zero width and invisible characters.
+fn misleads_when_printed(c: char) -> bool {
+    matches!(c,
+        '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Every string of a `jwtBearer` declaration, the names of its members included, refused by name (never shown) when
+/// it holds a character that could hide, move or fake a printed line, or runs past its most characters: the
+/// declaration is printed for a person to approve, and the pin then holds what they approved.
+fn printable_as_it_is(value: &Js, member: &str, held: Held) -> Result<(), DeclarationError> {
+    let refused = |why: String| Err(DeclarationError::Refused(why));
+    match value {
+        Js::Str(text) => {
+            if let Some(c) = text.chars().find(|c| misleads_when_printed(*c)) {
+                return refused(format!(
+                    "{member}: holds U+{:04X}, a control, invisible or direction changing character; listen-fire prints a jwtBearer declaration for a person to approve, so its texts must print as they are",
+                    u32::from(c)
+                ));
+            }
+            let (most, what) = match held {
+                Held::Name => (MOST_DECLARED_NAME_CHARS, "a name"),
+                Held::Text => (MOST_DECLARED_TEXT_CHARS, "a text"),
+            };
+            if text.chars().count() > most {
+                return refused(format!("{member}: is longer than {most} characters, the most {what} in a jwtBearer declaration may be"));
+            }
+            Ok(())
+        }
+        Js::Arr(items) => items.iter().enumerate().try_for_each(|(at, item)| printable_as_it_is(item, &format!("{member}[{at}]"), held)),
+        Js::Obj(members) => {
+            for (name, item) in members {
+                printable_as_it_is(&Js::Str(name.clone()), &format!("{member}: a member's name"), Held::Name)?;
+                let held = match name.as_str() {
+                    "text" | "label" => Held::Text,
+                    _ if member.ends_with(".exchangeHeaders") => Held::Text,
+                    _ => Held::Name,
+                };
+                printable_as_it_is(item, &format!("{member}.{name}"), held)?;
+            }
+            Ok(())
+        }
+        Js::Null | Js::Bool(_) | Js::Num(_) => Ok(()),
+    }
 }
 
 fn closed<T: Copy>(value: &Js, key: &str, names: &[(&str, T)]) -> Result<T, DeclarationError> {
@@ -997,6 +1062,45 @@ mod tests {
     }
 
     #[test]
+    fn a_jwt_bearer_text_that_could_hide_move_or_fake_a_printed_line_is_refused_when_it_is_read() {
+        let why = |member: &str, code: &str| refusal(&format!("{member}: holds {code}, a control, invisible or direction changing character; listen-fire prints a jwtBearer declaration for a person to approve, so its texts must print as they are"));
+        let scope = |text: &str| google(&[("claims", Some(&format!(r#"{{ "iss": {{ "field": "client_email" }}, "scope": {{ "text": "{text}" }} }}"#)))]);
+        assert_eq!(scope(r"x\u001b[1A\u001b[2K"), why("credentials.jwtBearer.claims.scope.text", "U+001B"));
+        assert_eq!(scope(r"x\u009bA"), why("credentials.jwtBearer.claims.scope.text", "U+009B"));
+        assert_eq!(scope(r"x\u2028y"), why("credentials.jwtBearer.claims.scope.text", "U+2028"));
+        assert_eq!(scope(r"\u200bx"), why("credentials.jwtBearer.claims.scope.text", "U+200B"));
+        assert_eq!(
+            google(&[("tokenAddress", Some(r#"[{ "text": "https://oauth2.googleapis.com/token" }, { "text": "\n  the token host: oauth2.googleapis.com" }]"#))]),
+            why("credentials.jwtBearer.tokenAddress[1].text", "U+000A")
+        );
+        assert_eq!(google(&[("answer", Some(r#"{ "token": "access_token", "keep": ["a\u200fb"] }"#))]), why("credentials.jwtBearer.answer.keep[0]", "U+200F"));
+        assert_eq!(google(&[("answer", Some(r#"{ "token": "access\u001b[8m_token" }"#))]), why("credentials.jwtBearer.answer.token", "U+001B"));
+        assert_eq!(google(&[("claims", Some(r#"{ "sc\u202eope": { "text": "x" } }"#))]), why("credentials.jwtBearer.claims: a member's name", "U+202E"));
+        assert_eq!(google(&[("exchangeHeaders", Some(r#"{ "accept": "a\u2066b" }"#))]), why("credentials.jwtBearer.exchangeHeaders.accept", "U+2066"));
+        let labelled = jwt(r#"[{ "name": "client_email", "secret": false, "label": "\ufeffemail" }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }]"#, GOOGLE, &[]);
+        assert_eq!(labelled, why("credentials.fields[0].label", "U+FEFF"));
+        assert_eq!(
+            declared(r#"[{ "name": "g\u061csa", "kind": "jwtBearer", "fields": [], "jwtBearer": {} }]"#).map(|mut read| read.remove(0)),
+            why("credentials.name", "U+061C")
+        );
+
+        let long = |n: usize| "a".repeat(n);
+        assert_eq!(
+            scope(&long(MOST_DECLARED_TEXT_CHARS + 1)),
+            refusal("credentials.jwtBearer.claims.scope.text: is longer than 2048 characters, the most a text in a jwtBearer declaration may be")
+        );
+        assert!(scope(&long(MOST_DECLARED_TEXT_CHARS)).is_ok());
+        assert_eq!(
+            google(&[("answer", Some(&format!(r#"{{ "token": "{}" }}"#, long(MOST_DECLARED_NAME_CHARS + 1))))]),
+            refusal("credentials.jwtBearer.answer.token: is longer than 128 characters, the most a name in a jwtBearer declaration may be")
+        );
+        // A letter outside ASCII is no trick: it is read, and printed escaped (crate::token_pin).
+        assert!(scope("caf\u{e9}").is_ok());
+        // Only a jwtBearer declaration is printed for approval, so only its texts are held to this.
+        assert!(declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "token", "label": "\u001b[2K" }] }]"#).is_ok());
+    }
+
+    #[test]
     fn a_kept_answer_field_must_be_a_new_name() {
         let kept = |names: &str| google(&[("answer", Some(&format!(r#"{{ "token": "access_token", "expiresIn": "expires_in", "keep": {names} }}"#)))]);
         let refused = |name: &str| refusal(&format!(
@@ -1023,9 +1127,11 @@ mod tests {
             );
         }
         let malformed = refusal("credentials.jwtBearer.exchangeHeaders: a header name must be HTTP token characters and its value visible ASCII");
-        for headers in [r#"{ "x y": "v" }"#, r#"{ "": "v" }"#, r#"{ "x-a": "line\nbreak" }"#, r#"{ "x-a": "naïve" }"#, r#"{ "x-a": "a b" }"#] {
+        for headers in [r#"{ "x y": "v" }"#, r#"{ "": "v" }"#, r#"{ "x-a": "naïve" }"#, r#"{ "x-a": "a b" }"#] {
             assert_eq!(headed(headers), malformed, "{headers}");
         }
+        // A line break is refused before the header's own rule, as in any text of the declaration.
+        assert!(matches!(headed(r#"{ "x-a": "line\nbreak" }"#), Err(DeclarationError::Refused(why)) if why.starts_with("credentials.jwtBearer.exchangeHeaders.x-a: holds U+000A")));
         assert!(headed(r#"{ "accept": "application/json" }"#).is_ok());
     }
 

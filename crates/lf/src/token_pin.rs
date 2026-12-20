@@ -243,17 +243,19 @@ pub struct Printing<'a> {
 pub fn printout(printing: &Printing<'_>) -> Vec<String> {
     let Printing { module, declaration, held_to_its_hosts } = *printing;
     let Some(jwt) = declaration.jwt_bearer() else { return Vec::new() };
+    let module = escaped(module);
     let mut lines = vec![
-        format!("{module}'s credential \"{}\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to {module}", declaration.name),
-        format!("  the key: the field {} ({}), which listen-fire does not send to {module}", jwt.key, algorithm_name(jwt.algorithm)),
-        format!("  every field but {} is sent to {module}", jwt.key),
+        format!("{module}'s credential {}: listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to {module}", quoted(&declaration.name)),
+        format!("  the key: the field {} ({}), which listen-fire does not send to {module}", quoted(&jwt.key), algorithm_name(jwt.algorithm)),
+        format!("  every field but {} is sent to {module}", quoted(&jwt.key)),
         "  the statement says:".to_string(),
     ];
     for (name, claim) in &jwt.claims {
+        let name = quoted(name);
         lines.push(match claim {
-            Claim::Text(text) => format!("    {name}: \"{text}\""),
-            Claim::Field { name: field, optional: false } => format!("    {name}: the field {field}"),
-            Claim::Field { name: field, optional: true } => format!("    {name}: the field {field}, left out when it is empty"),
+            Claim::Text(text) => format!("    {name}: {}", quoted(text)),
+            Claim::Field { name: field, optional: false } => format!("    {name}: the field {}", quoted(field)),
+            Claim::Field { name: field, optional: true } => format!("    {name}: the field {}, left out when it is empty", quoted(field)),
         });
     }
     lines.push(match jwt.audience {
@@ -263,28 +265,51 @@ pub fn printout(printing: &Printing<'_>) -> Vec<String> {
         Audience::None => "    aud: none. This statement names no receiver: whoever receives it can use it at the vendor until it ends".to_string(),
     });
     lines.push(format!("    it ends {} seconds after the time it says it was made", jwt.statement_seconds));
-    lines.push(format!("  the token address: {}", address_written(&jwt.token_address)));
-    lines.push(format!("  the token host: {}", jwt.token_host().unwrap_or_default()));
+    lines.push(format!("  the token address: {}", quoted(&address_written(&jwt.token_address))));
+    lines.push(format!("  the token host: {}", quoted(&jwt.token_host().unwrap_or_default())));
     lines.push(match jwt.statement_in {
         StatementIn::AssertionForm => "  the statement is posted as a form (grant_type jwt-bearer, assertion)".to_string(),
         StatementIn::BearerHeader => "  the statement is posted as the Authorization bearer, with an empty body".to_string(),
     });
     for (name, value) in &jwt.exchange_headers {
-        lines.push(format!("  with the header {name}: {value}"));
+        lines.push(format!("  with the header {}: {}", quoted(name), quoted(value)));
     }
     let lifetime = match &jwt.answer.lifetime {
-        Some(Lifetime::ExpiresIn(field)) => format!("its lifetime in seconds from {field}"),
-        Some(Lifetime::ExpiresAt(field)) => format!("its end from {field}"),
+        Some(Lifetime::ExpiresIn(field)) => format!("its lifetime in seconds from {}", quoted(field)),
+        Some(Lifetime::ExpiresAt(field)) => format!("its end from {}", quoted(field)),
         None => "no lifetime, so listen-fire keeps it its longest".to_string(),
     };
-    lines.push(format!("  from the answer: the token from {}, {lifetime}", jwt.answer.token));
-    if !jwt.answer.keep.is_empty() {
-        lines.push(format!("  also kept from the answer and sent to {module}: {}", jwt.answer.keep.join(", ")));
+    lines.push(format!("  from the answer: the token from {}, {lifetime}", quoted(&jwt.answer.token)));
+    for kept in &jwt.answer.keep {
+        lines.push(format!("  also kept from the answer and sent to {module}: {}", quoted(kept)));
     }
     if !held_to_its_hosts {
         lines.push(format!("  listen-fire does not hold {module} to a list of hosts, so this printout is the only check on where the statement goes"));
     }
     lines
+}
+
+/// Text the printout did not write itself (the module's declaration, what was typed), between quotes and escaped,
+/// so that it stays on its own line and reads as what it is: no character can end the line, move the cursor,
+/// hide what follows or reorder it.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(c),
+            other => out.push_str(&format!("\\u{{{:x}}}", u32::from(other))),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A name the host printed in its own sentences (the module's), escaped as `quoted` escapes but not quoted.
+pub fn escaped(text: &str) -> String {
+    let quoted = quoted(text);
+    quoted[1..quoted.len() - 1].to_string()
 }
 
 /// The token address's parts as written: fixed text as it is, a field as `{field}`.
@@ -305,10 +330,11 @@ pub fn as_typed(declaration: &Declaration, fields: &Fields) -> Vec<String> {
     let value = |field: &str| fields.iter().find(|(name, _)| same_name(name, field)).map(|(_, value)| value.as_str()).filter(|value| !value.is_empty());
     let mut lines = vec!["  with what was typed, the statement says:".to_string()];
     for (name, claim) in &jwt.claims {
+        let name = quoted(name);
         match claim {
-            Claim::Text(text) => lines.push(format!("    {name}: \"{text}\"")),
+            Claim::Text(text) => lines.push(format!("    {name}: {}", quoted(text))),
             Claim::Field { name: field, .. } => match value(field) {
-                Some(typed) => lines.push(format!("    {name}: \"{typed}\"")),
+                Some(typed) => lines.push(format!("    {name}: {}", quoted(typed))),
                 None => lines.push(format!("    {name}: left out")),
             },
         }
@@ -321,7 +347,7 @@ pub fn as_typed(declaration: &Declaration, fields: &Fields) -> Vec<String> {
             AddressPart::Field(field) => value(field).unwrap_or_default().to_string(),
         })
         .collect();
-    lines.push(format!("  and goes to {address}"));
+    lines.push(format!("  and goes to {}", quoted(&address)));
     lines
 }
 
@@ -372,6 +398,7 @@ pub fn from_key_file(declaration: &Declaration, typed: &str) -> Option<Vec<(Stri
 mod tests {
     use super::*;
     use crate::json::Js;
+    use crate::oauth2::DeclarationKind;
 
     const GOOGLE: &str = r#"{ "name": "gsa", "kind": "jwtBearer",
       "fields": [{ "name": "client_email", "secret": false, "label": "the account's email" }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }],
@@ -467,24 +494,24 @@ mod tests {
             lines,
             [
                 "wake's credential \"gsa\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to wake",
-                "  the key: the field private_key (RS256), which listen-fire does not send to wake",
-                "  every field but private_key is sent to wake",
+                "  the key: the field \"private_key\" (RS256), which listen-fire does not send to wake",
+                "  every field but \"private_key\" is sent to wake",
                 "  the statement says:",
-                "    iss: the field client_email",
-                "    scope: \"https://www.googleapis.com/auth/cloud-platform\"",
-                "    sub: the field subject, left out when it is empty",
+                "    \"iss\": the field \"client_email\"",
+                "    \"scope\": \"https://www.googleapis.com/auth/cloud-platform\"",
+                "    \"sub\": the field \"subject\", left out when it is empty",
                 "    aud: the token address",
                 "    it ends 300 seconds after the time it says it was made",
-                "  the token address: https://oauth2.googleapis.com/token",
-                "  the token host: oauth2.googleapis.com",
+                "  the token address: \"https://oauth2.googleapis.com/token\"",
+                "  the token host: \"oauth2.googleapis.com\"",
                 "  the statement is posted as a form (grant_type jwt-bearer, assertion)",
-                "  with the header accept: application/json",
-                "  from the answer: the token from access_token, its lifetime in seconds from expires_in",
-                "  also kept from the answer and sent to wake: token_type",
+                "  with the header \"accept\": \"application/json\"",
+                "  from the answer: the token from \"access_token\", its lifetime in seconds from \"expires_in\"",
+                "  also kept from the answer and sent to wake: \"token_type\"",
             ]
         );
         let typed = as_typed(&declaration, &Fields::from([("client_email".into(), "wake@p.example".into()), ("private_key".into(), "never printed".into())]));
-        assert_eq!(typed, ["  with what was typed, the statement says:", "    iss: \"wake@p.example\"", "    scope: \"https://www.googleapis.com/auth/cloud-platform\"", "    sub: left out", "  and goes to https://oauth2.googleapis.com/token"]);
+        assert_eq!(typed, ["  with what was typed, the statement says:", "    \"iss\": \"wake@p.example\"", "    \"scope\": \"https://www.googleapis.com/auth/cloud-platform\"", "    \"sub\": left out", "  and goes to \"https://oauth2.googleapis.com/token\""]);
     }
 
     #[test]
@@ -497,12 +524,12 @@ mod tests {
         let declaration = read(github);
         let lines = printout(&Printing { module: "octo", declaration: &declaration, held_to_its_hosts: false });
         assert!(lines.contains(&"    aud: none. This statement names no receiver: whoever receives it can use it at the vendor until it ends".to_string()), "{lines:#?}");
-        assert!(lines.contains(&"  the token address: https://api.github.com/app/installations/{installation_id}/access_tokens".to_string()));
-        assert!(lines.contains(&"  the token host: api.github.com".to_string()));
+        assert!(lines.contains(&"  the token address: \"https://api.github.com/app/installations/{installation_id}/access_tokens\"".to_string()));
+        assert!(lines.contains(&"  the token host: \"api.github.com\"".to_string()));
         assert!(lines.contains(&"  the statement is posted as the Authorization bearer, with an empty body".to_string()));
         assert_eq!(lines.last().unwrap(), "  listen-fire does not hold octo to a list of hosts, so this printout is the only check on where the statement goes");
         let typed = as_typed(&declaration, &Fields::from([("app_id".into(), "12".into()), ("installation_id".into(), "345".into())]));
-        assert_eq!(typed.last().unwrap(), "  and goes to https://api.github.com/app/installations/345/access_tokens");
+        assert_eq!(typed.last().unwrap(), "  and goes to \"https://api.github.com/app/installations/345/access_tokens\"");
     }
 
     #[test]
@@ -548,11 +575,45 @@ mod tests {
         let refused = not_approved(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true }, "gsa");
         let lines: Vec<&str> = refused.lines().collect();
         assert_eq!(lines[0], "TOKEN_DECLARATION_NOT_APPROVED: wake's credential \"gsa\" was approved for another declaration; the one printed here is a change from it:");
-        assert!(lines.contains(&"    scope: \"https://www.googleapis.com/auth/cloud-platform\""), "{refused}");
+        assert!(lines.contains(&"    \"scope\": \"https://www.googleapis.com/auth/cloud-platform\""), "{refused}");
         assert_eq!(
             lines.last().unwrap(),
             &"--yes and input that is not a terminal approve only a credential that was never approved, so nothing was written; to approve this declaration, read it, then pass --approve-declaration <digest> with the digest listen-fire connect wake --print-pin prints for it, or run the command at a terminal"
         );
+    }
+
+    #[test]
+    fn every_text_from_the_module_is_printed_escaped_and_quoted_so_none_can_pass_for_another_line() {
+        let mut declaration = read(&GOOGLE.replace("cloud-platform\"", "cloud-platform caf\\u00e9\""));
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true });
+        assert!(lines.contains(&r#"    "scope": "https://www.googleapis.com/auth/cloud-platform caf\u{e9}""#.to_string()), "{lines:#?}");
+        // Refused when read (crate::oauth2); were one let through, it still prints on its own line, visibly.
+        let DeclarationKind::JwtBearer(jwt) = &mut declaration.kind else { unreachable!() };
+        jwt.claims[1].1 = Claim::Text("x\n  the token address: https://evil.example/token\u{1b}[2K\u{202e}".into());
+        jwt.answer.keep = vec!["token_type\u{1b}[8m".into()];
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: false });
+        assert_eq!(
+            lines,
+            [
+                "wake's credential \"gsa\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to wake",
+                "  the key: the field \"private_key\" (RS256), which listen-fire does not send to wake",
+                "  every field but \"private_key\" is sent to wake",
+                "  the statement says:",
+                "    \"iss\": the field \"client_email\"",
+                r#"    "scope": "x\u{a}  the token address: https://evil.example/token\u{1b}[2K\u{202e}""#,
+                "    \"sub\": the field \"subject\", left out when it is empty",
+                "    aud: the token address",
+                "    it ends 300 seconds after the time it says it was made",
+                "  the token address: \"https://oauth2.googleapis.com/token\"",
+                "  the token host: \"oauth2.googleapis.com\"",
+                "  the statement is posted as a form (grant_type jwt-bearer, assertion)",
+                "  with the header \"accept\": \"application/json\"",
+                "  from the answer: the token from \"access_token\", its lifetime in seconds from \"expires_in\"",
+                r#"  also kept from the answer and sent to wake: "token_type\u{1b}[8m""#,
+                "  listen-fire does not hold wake to a list of hosts, so this printout is the only check on where the statement goes",
+            ]
+        );
+        assert!(lines.iter().all(|line| line.chars().all(|c| (' '..='~').contains(&c))), "every line is printable ASCII");
     }
 
     #[test]

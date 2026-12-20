@@ -458,9 +458,11 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
             continue;
         }
         let now = current.get(&field.name).filter(|v| !v.is_empty());
+        // A jwtBearer declaration's texts are shown as its printout shows them.
+        let shown = |text: &str| if key.is_some() { crate::token_pin::escaped(text) } else { text.to_string() };
         let question = match &field.label {
-            Some(label) => format!("{label} ({})", field.name),
-            None => field.name.clone(),
+            Some(label) => format!("{} ({})", shown(label), shown(&field.name)),
+            None => shown(&field.name),
         };
         let question = match Some(field.name.as_str()) == key {
             true => format!("{question} (the key: paste its PEM, or a Google service account's whole JSON key file)"),

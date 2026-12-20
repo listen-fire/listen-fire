@@ -123,21 +123,21 @@ test('connect and credential add print the declaration before the key, the pin i
   const dir = project();
   try {
     const connected = await ok(connect(dir, fake.url));
-    assert.match(connected, /^ {2}the token address: http:\/\/127\.0\.0\.1:\d+\/token$/m, connected);
-    assert.match(connected, /^ {2}the token host: 127\.0\.0\.1$/m);
-    assert.match(connected, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform"$/m);
+    assert.match(connected, /^ {2}the token address: "http:\/\/127\.0\.0\.1:\d+\/token"$/m, connected);
+    assert.match(connected, /^ {2}the token host: "127\.0\.0\.1"$/m);
+    assert.match(connected, /^ {4}"scope": "https:\/\/www\.googleapis\.com\/auth\/cloud-platform"$/m);
     assert.match(connected, /^ {2}listen-fire does not hold acme_crm to a list of hosts, so this printout is the only check on where the statement goes$/m);
 
     // Google's key file as it is downloaded, pretty printed over many lines, pasted into the key field, which is asked first.
     const keyFile = JSON.stringify({ type: 'service_account', project_id: 'p', private_key_id: 'abc', private_key: pem('pkcs8_2048.pem'), client_email: EMAIL, client_id: '123' }, null, 2);
     const added = await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [keyFile, ''] }));
-    const printed = added.indexOf('  every field but private_key is sent to acme_crm');
+    const printed = added.indexOf('  every field but "private_key" is sent to acme_crm');
     const asked = added.indexOf("private_key (the key: paste its PEM, or a Google service account's whole JSON key file): ");
     assert.match(added, /^ {2}8 lines read$/m);
     assert.ok(printed >= 0 && asked > printed, `the declaration is printed before the key is asked:\n${added}`);
-    assert.ok(added.indexOf('    scope: "https://www.googleapis.com/auth/cloud-platform"') < asked);
+    assert.ok(added.indexOf('    "scope": "https://www.googleapis.com/auth/cloud-platform"') < asked);
     assert.ok(!added.includes('client_email: '), `the email is read from the key file, not asked:\n${added}`);
-    assert.match(added, /^ {4}iss: "wake@project\.iam\.gserviceaccount\.example"$/m);
+    assert.match(added, /^ {4}"iss": "wake@project\.iam\.gserviceaccount\.example"$/m);
     assert.ok(!added.includes('BEGIN PRIVATE KEY'), 'the key is never printed');
     const acme = secretsFile(dir).acme;
     assert.ok(acme !== undefined);
@@ -183,7 +183,7 @@ test('connect and credential add print the declaration before the key, the pin i
     const unread = await connect(dir, fake.url).done;
     assert.notEqual(unread.code, 0, unread.out);
     assert.match(unread.out, /TOKEN_DECLARATION_NOT_APPROVED: acme_crm's credential "acme" was approved for another declaration; the one printed here is a change from it/);
-    assert.match(unread.out, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
+    assert.match(unread.out, /^ {4}"scope": "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
     assert.match(unread.out, /--approve-declaration <digest>/);
     assert.doesNotMatch(unread.out, /approved for credential "acme"/);
     assert.equal(secretsFile(dir).acme?.lf_token_declaration, acme.lf_token_declaration, 'the old pin stays');
@@ -202,7 +202,7 @@ test('connect and credential add print the declaration before the key, the pin i
     const digest = await printedDigest(dir);
     assert.notEqual(digest, acme.lf_token_declaration);
     const approved = await ok(connect(dir, fake.url, { args: ['--approve-declaration', digest] }));
-    assert.match(approved, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
+    assert.match(approved, /^ {4}"scope": "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
     assert.match(approved, /approved for credential "acme": its next token is made from this declaration/);
     assert.ok(!approved.includes('private_key ('), `the key is not asked again:\n${approved}`);
     assert.equal(secretsFile(dir).acme?.lf_token_declaration, digest);
@@ -237,7 +237,7 @@ test('an entry from the environment makes no token until it holds what connect -
     assert.equal(fake.exchanges.length, 0);
 
     const printed = await ok(lf(dir, ['connect', 'acme_crm', '--print-pin'], { env: entry }));
-    assert.match(printed, /^ {2}the token address: http:\/\/127\.0\.0\.1:\d+\/token$/m);
+    assert.match(printed, /^ {2}the token address: "http:\/\/127\.0\.0\.1:\d+\/token"$/m);
     assert.ok(!printed.includes('BEGIN PRIVATE KEY'), 'no secret is printed');
     const pin = Object.fromEntries(
       [...printed.matchAll(/^(LF_SECRET__ACME__LF_TOKEN_[A-Z_]+)=(.*)$/gm)].map(([, name, value]) => [name ?? '', (value ?? '').replace(/^'(.*)'$/, '$1')]),
@@ -281,8 +281,8 @@ test('a key pasted as a PEM over many lines is read whole, the next lines answer
     const key = pem('pkcs8_2048.pem').trim();
     const added = await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [key, EMAIL, 'ceo@corp.example'] }));
     assert.match(added, new RegExp(`^ {2}${key.split('\n').length} lines read$`, 'm'));
-    assert.match(added, /^ {4}iss: "wake@project\.iam\.gserviceaccount\.example"$/m);
-    assert.match(added, /^ {4}sub: "ceo@corp\.example"$/m);
+    assert.match(added, /^ {4}"iss": "wake@project\.iam\.gserviceaccount\.example"$/m);
+    assert.match(added, /^ {4}"sub": "ceo@corp\.example"$/m);
     for (const line of bodyLines(key)) assert.ok(!added.includes(line), `no line of the key is printed:\n${added}`);
     assert.ok(!added.includes('BEGIN PRIVATE KEY'));
     const acme = secretsFile(dir).acme;
