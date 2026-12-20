@@ -457,7 +457,7 @@ test('upgrade rewrites a Mailgun email listen by its plus-suffix lowercased, one
   const intake = (listen: string) =>
     ['import { `@lf/mailgun` as email } from adapters', '', 'inbox = connect email', '', 'function deal(m: <inbox-[:Email]->>) {', '  return m.Subject', '}', listen, ''].join('\n');
   const { dir, file } = only012('intake', intake('listen to inbox { key: "deals" } fire deal'));
-  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [] }));
   const becomes = (where: string) => intake(`listen to inbox-[e:Emails WHERE ${where}]-> fire deal`).replace('<inbox-[:Email]->>', '<inbox-[:Emails]->>');
   upgradesTo(dir, file, becomes('e.Key == "deals"'));
   // 0.12 compared a key without case, and a key holds what a plus-suffix can.
@@ -738,8 +738,8 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   assert.equal(seeded.status, 200, await seeded.text());
 
   const { dir } = await gmailProject(fake as Parameters<typeof gmailProject>[0], 'gmail', 'mail_key');
-  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
-  await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: [''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [] }));
+  await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'resend', 'mail'], { answers: ['re_test_key', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/webhook', '--yes'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'webhook', 'hook_key'], { answers: ['none', '', '', '', ''] }));

@@ -63,7 +63,7 @@ function sentTo(dir: string, recipient: string, id = recipient, said: Said = HEL
 async function intake(listens = INTAKE, secret: string | null = SIGNING_KEY, settings: string[] = []): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'lf-mailgun-'));
   assert.equal(lf(dir, 'init', dir).code, 0);
-  const connected = await ok(lfAsked(dir, ['connect', '@lf/mailgun', ...(secret !== null ? ['--webhook-secret', secret] : []), ...settings.flatMap((setting) => ['--setting', setting])], { answers: ['', ''] }));
+  const connected = await ok(lfAsked(dir, ['connect', '@lf/mailgun', ...(secret !== null ? ['--webhook-secret', secret] : []), ...settings.flatMap((setting) => ['--setting', setting])], { answers: secret === null ? [''] : [] }));
   assert.match(connected, /connected mailgun/);
   assert.match(connected, /works without a user credential/);
   writeFileSync(join(dir, 'movements/intake.mvt'), listens);

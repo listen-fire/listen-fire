@@ -270,15 +270,18 @@ test('check reads what an installed limiter declares and the roots its operator 
   }
 });
 
-test('connect asks for an address setting as a secret and never shows its value, though the module declares it not secret', async () => {
+test('connect does not ask about an address setting, which is optional, and never prints a value it is given, though the module declares it not secret', async () => {
   const at = await probeProject({ target: 'tcp://probe-user:made-up-password@127.0.0.1:9' });
-  const asked = await lf(at.dir, ['connect', WRITTEN], { env: at.env, answers: ['', ''] }).done;
+  const asked = await lf(at.dir, ['connect', WRITTEN], { env: at.env, answers: [] }).done;
   assert.equal(asked.code, 0, asked.out);
-  assert.ok(asked.out.includes('an address to connect to (setting "target") [enter keeps the current one]: '), asked.out);
+  assert.ok(!asked.out.includes('(setting "target")'), asked.out);
   assert.ok(!asked.out.includes('made-up-password') && !asked.out.includes('probe-user'), asked.out);
   const yes = await at.run('connect', WRITTEN, '--yes');
   assert.equal(yes.code, 0, yes.out);
   assert.ok(!yes.out.includes('made-up-password') && !yes.out.includes('probe-user'), yes.out);
+  const given = await at.run('connect', WRITTEN, '--yes', '--setting', 'target=tcp://probe-user:made-up-password@127.0.0.1:9');
+  assert.equal(given.code, 0, given.out);
+  assert.ok(!given.out.includes('made-up-password') && !given.out.includes('probe-user'), given.out);
   assert.match(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), /^ {2}target: tcp:\/\/probe-user:made-up-password@127\.0\.0\.1:9$/m, 'the value is kept');
 });
 

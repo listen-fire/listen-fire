@@ -91,7 +91,7 @@ test('listen-fire connect, listen-fire credential add and listen-fire credential
   try {
     const at = await withAnthropicModels(project(vault, { credentials: STATIC }), { connect: false });
     const { dir } = at;
-    const connected = await lf(dir, ['connect', 'models=@lf/anthropic'], { answers: ['sk-test-key', '', ''], env: at.env }).done;
+    const connected = await lf(dir, ['connect', 'models=@lf/anthropic'], { answers: ['sk-test-key'], env: at.env }).done;
     await at.close();
     assert.equal(connected.code, 0, connected.out);
     assert.match(connected.out, /its settings are "models_anthropic" in the secrets module acme_vault/);
@@ -230,7 +230,7 @@ test('a read-only secrets module makes listen-fire connect, listen-fire credenti
     const { dir } = at;
     const before = await vault.held();
     const refused = [
-      await lf(dir, ['connect', 'models=@lf/anthropic'], { answers: ['sk-test-key', '', ''], env: at.env }).done,
+      await lf(dir, ['connect', 'models=@lf/anthropic'], { answers: ['sk-test-key'], env: at.env }).done,
       await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'ada'], { answers: ['ada-key', ''] }).done,
       await lf(dir, ['credential', 'update', 'bob'], { answers: ['new-key', ''] }).done,
       await lf(dir, ['credential', 'delete', 'bob']).done,

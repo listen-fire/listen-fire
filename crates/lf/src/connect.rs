@@ -779,6 +779,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         redirect_port = Some(port);
     }
 
+    let mut left_at_default = 0;
     for setting in declared_settings {
         let Some(field) = setting.get("name").and_then(Js::as_str) else { continue };
         let label = setting.get("label").and_then(Js::as_str).unwrap_or(field);
@@ -788,6 +789,13 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             default: None,
             flag: None,
         };
+        if ask.optional && options.given.setting(field).is_none() {
+            // The entry keeps what it holds: a setting not asked about is neither cleared nor made one.
+            if current(&fields, field).is_none() {
+                left_at_default += 1;
+            }
+            continue;
+        }
         let now = current(&fields, field);
         let question = Question {
             text: format!("{label} (setting \"{field}\")"),
@@ -801,6 +809,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         }
         if answer.is_empty() {
             fields.retain(|(k, _)| k != field);
+            cleared.insert(field.to_string());
         } else {
             put(&mut fields, field, answer);
         }
@@ -844,6 +853,9 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         interview.prompter.print(&format!("installed {reference} as externals/{name}"));
     }
     interview.prompter.print(&format!("connected {name}: its install is \"{install_name}\" in {}", secrets.store().label()));
+    if let Some(line) = settings_at_default_line(name, left_at_default) {
+        interview.prompter.print(&line);
+    }
     if facts.declarations.iter().all(crate::catalog::optional_credential) {
         if !facts.declarations.is_empty() {
             interview.prompter.print(&format!("{name} works without a user credential; what needs one asks for it by name: listen-fire credential add --module {name} <name>"));
@@ -853,6 +865,19 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         interview.prompter.print(&format!("next, a user credential: listen-fire credential add --module {name} <name>"));
     }
     Ok(facts)
+}
+
+/// The one line after a connect that did not ask about settings that have a default: how many, where they are
+/// read with their defaults, and the command that changes one or puts it back.
+fn settings_at_default_line(module: &str, left: usize) -> Option<String> {
+    let (count, were) = match left {
+        0 => return None,
+        1 => ("1 setting".to_string(), "is"),
+        n => (format!("{n} settings"), "are"),
+    };
+    Some(format!(
+        "{module}: {count} {were} at the default (not asked about); listen-fire modules show {module} lists them; to change one: listen-fire connect {module} --yes --setting <name>=<value> (--setting <name>= puts it back to the default)"
+    ))
 }
 
 /// What `connect` says a `--base-url` lends: its origin only, to every call of the install.
@@ -1086,9 +1111,18 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
     options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
+    let mut left_at_default = 0;
     for setting in &asked {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
+        if setting.optional && options.given.setting(&setting.name).is_none() {
+            // This entry is written whole from the answers, so what it holds of a setting not asked about is kept.
+            match now {
+                Some(held) => fields.push((setting.name.to_string(), held)),
+                None => left_at_default += 1,
+            }
+            continue;
+        }
         let question = Question {
             text: format!("{label} (setting \"{}\")", setting.name),
             flag: format!("--setting {}=<value>", setting.name),
@@ -1127,6 +1161,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // default) and no entry to change: the secrets file is not touched.
     if fields.is_empty() && existing.is_none() {
         interview.prompter.print(&format!("connected {written}: it has no settings to keep"));
+        if let Some(line) = settings_at_default_line(&written, left_at_default) {
+            interview.prompter.print(&line);
+        }
         return Ok(());
     }
     let content = entry_content(&written, &Binding::Install, &fields);
@@ -1135,6 +1172,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&line);
     }
     interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
+    if let Some(line) = settings_at_default_line(&written, left_at_default) {
+        interview.prompter.print(&line);
+    }
     let filling = match module.slot {
         crate::core::Slot::Store => Some(&project.core.store),
         crate::core::Slot::Models => project.core.models.as_ref(),
