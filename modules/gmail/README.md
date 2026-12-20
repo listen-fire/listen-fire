@@ -64,6 +64,7 @@ A file's name and content type go into the message's headers as follows:
 
 - A name that is a path (`../x`, `a/b.txt`) goes out as its last segment (`x`, `b.txt`); a name with nothing after the last `/` goes out as `attachment`.
 - A `"` or a `\` in a name is written with a `\` before it, so the name ends where the name ends.
+- A name with a character outside ASCII (`Rechnung März.pdf`) goes out twice in each header that carries it: as `filename*=UTF-8''Rechnung%20M%C3%A4rz.pdf` (RFC 2231) and as a plain `filename="Rechnung M_rz.pdf"` with `_` for each such character, so every header of the message is 7 bit. The content type's `name` is written the same way.
 - A content type goes out as its `type/subtype` with any parameters left off. One that is not a `type/subtype` made of letters, digits and the symbols `!#$%&'*+.^_`{|}~-` goes out as `application/octet-stream`: the type is a label for the reader's mail program, the bytes are the file, and the message was wanted, so it is sent rather than refused.
 
 Nothing is cut short: a file or message past a limit fails, and a write that fails here was not applied.

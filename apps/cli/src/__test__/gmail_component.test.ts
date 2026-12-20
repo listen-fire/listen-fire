@@ -384,6 +384,28 @@ test('Gmail as a component: an attachment of 2 MiB is read into the store and se
   }
 });
 
+test('Gmail as a component: an attachment named outside ASCII is sent on with its whole name, in headers that are all 7 bit', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'Rechnung März 請求書.csv', contentType: 'text/csv', content: 'a,b\n1,2\n' }] });
+
+    // The fake refuses a message whose headers hold an 8 bit byte, so a send that arrives is a 7 bit one.
+    const forwarded = await run(dir, 'run', 'forward_attachment');
+    assert.equal(forwarded.code, 0, forwarded.out);
+    const answer = await fetch(`${fake.url}/gmail/v1/users/me/messages/${await sentId(fake)}`);
+    const sent: unknown = await answer.json();
+    assert.ok(isObject(sent), JSON.stringify(sent));
+    const payload = Reflect.get(sent, 'payload');
+    const parts = isObject(payload) ? Reflect.get(payload, 'parts') : undefined;
+    const names = Array.isArray(parts) ? parts.map((part) => (isObject(part) ? Reflect.get(part, 'filename') : undefined)).filter((name) => name !== '') : [];
+    assert.deepEqual(names, ['Rechnung März 請求書.csv']);
+  } finally {
+    await fake.stop();
+  }
+});
+
 test('Gmail as a component: the two attachment settings refuse by name, and nothing is sent', { timeout: 5 * 60_000 }, async () => {
   const fake = await fakeChannels();
   try {

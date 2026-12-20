@@ -159,3 +159,32 @@ describe('an honest name', () => {
     ]);
   });
 });
+
+describe('a file name outside ASCII', () => {
+  it.each([
+    ['an accented name', 'Rechnung März.pdf', 'Rechnung M_rz.pdf', 'Rechnung%20M%C3%A4rz.pdf'],
+    ['a name in a script outside Latin', '請求書.pdf', '___.pdf', '%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf'],
+    ['a name with an emoji, a percent sign and an apostrophe', "100% 😀 it's.txt", "100% _ it's.txt", '100%25%20%F0%9F%98%80%20it%27s.txt'],
+  ])('%s goes out as RFC 2231 with a plain ASCII fallback beside it, the headers all 7 bit', async (_label, name, fallback, encoded) => {
+    const result = await sendInline({ name, contentType: 'application/pdf' });
+    const text = result.text ?? '';
+    expect(attachmentHeaders(text)).toEqual([
+      `Content-Type: application/pdf; name="${fallback}"; name*=UTF-8''${encoded}`,
+      'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`,
+    ]);
+    expect(decodeURIComponent(encoded)).toBe(name);
+    // eslint-disable-next-line no-control-regex
+    expect(text).toMatch(/^[\u0000-\u007f]*$/);
+  });
+
+  it('keeps a quote and a backslash escaped in the fallback', async () => {
+    const result = await sendInline({ name: 'ä"\\.txt', contentType: 'text/plain' });
+    expect(attachmentHeaders(result.text ?? '')).toContain(`Content-Disposition: attachment; filename="_\\"\\\\.txt"; filename*=UTF-8''%C3%A4%22%5C.txt`);
+  });
+
+  it('is cut to its last segment before it is encoded', async () => {
+    const result = await sendInline({ name: 'Ordner/März.txt', contentType: 'text/plain' });
+    expect(attachmentHeaders(result.text ?? '')).toContain(`Content-Disposition: attachment; filename="M_rz.txt"; filename*=UTF-8''M%C3%A4rz.txt`);
+  });
+});

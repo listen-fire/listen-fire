@@ -161,9 +161,30 @@ function refuseControlCharacter(what: string): never {
   throw new Error(`the ${what} of an attached file holds a control character`);
 }
 
-/** Every header parameter that carries text from outside goes through here. */
+/** RFC 5987's attr-char: what stays as it is in an extended parameter's value. */
+const ATTR_CHAR = /[A-Za-z0-9!#$&+.^_`|~-]/;
+
+function percentEncoded(value: string): string {
+  return Array.from(utf8(value), (byte) => {
+    const character = String.fromCharCode(byte);
+    return byte < 0x80 && ATTR_CHAR.test(character) ? character : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }).join('');
+}
+
+const quoted = (value: string): string => `"${value.replace(/[\\"]/g, '\\$&')}"`;
+
+/**
+ * Every header parameter that carries text from outside goes through here.
+ *
+ * A value outside printable ASCII goes out twice: as RFC 2231's
+ * `attribute*=UTF-8''…` (percent encoded, so the header stays 7 bit), and as a
+ * plain `attribute="…"` with `_` for each character outside ASCII, which is
+ * what a reader that does not know the first form shows.
+ */
 function parameter(attribute: string, value: string): string {
-  return `${attribute}="${value.replace(/[\\"]/g, '\\$&')}"`;
+  if (isAscii(value)) return `${attribute}=${quoted(value)}`;
+  const fallback = Array.from(value, (character) => (isAscii(character) ? character : '_')).join('');
+  return `${attribute}=${quoted(fallback)}; ${attribute}*=UTF-8''${percentEncoded(value)}`;
 }
 
 function attachmentPart(attachment: GmailOutboundAttachment): Part {
