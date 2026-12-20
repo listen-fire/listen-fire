@@ -599,6 +599,15 @@ class GoogleSheetsApiClient {
     if (!table) {
       throw new Error(`Table not found: ${tableId}`);
     }
+    // Sheets has no write that holds only while the row is unchanged, so an edit
+    // between finding the row and this write can move it. What is refused: a row
+    // number that is no longer a data row of the table (rows were deleted).
+    const { startRowIndex, endRowIndex } = table.range;
+    if (endRowIndex > startRowIndex && (rowNumber - 1 <= startRowIndex || rowNumber - 1 >= endRowIndex)) {
+      throw new Error(
+        `Google Sheets: row ${rowNumber} of the table ${table.name} is not a data row now (its data rows are ${startRowIndex + 2} to ${endRowIndex}): the table was edited after the row was found, so nothing was written.`,
+      );
+    }
     const requests = valuesByColumn.map((v) => ({
       updateCells: {
         start: {

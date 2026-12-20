@@ -6,6 +6,8 @@ Google Drive (with Google Sheets) now runs as a WebAssembly component. It reache
 
 Signing in is unchanged for you: listen-fire holds the refresh token and hands the module the current access token. When Google answers a call with 401, the module now tells listen-fire the credential was refused, in the words "Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential."
 
+A `unique by` overwrite of a table row finds the row, then writes to its row number; Google Sheets has no write that holds only while the row is unchanged, so an edit in between can move the row and the write can land on another one. A write to a row number that is no longer a data row of the table is refused and writes nothing.
+
 ### Breaking
 
 - A row appended to a plain tab now stores a text as the text it is: a value that starts with `=` is not a formula, and a date written as text stays text, where Sheets turned it into a formula or a date before. A number written as a number stays a number. Table and cell writes already worked this way.
