@@ -6,6 +6,7 @@
 // may be above what a JavaScript number holds exactly.
 
 import { CORE_SLOTS, MODULE_LOCK_VERSION, type WireCoreSlotShape } from 'engine-contracts';
+import { addressFieldRefusal } from 'module-kit/lent_address';
 
 export type InstalledRefusalCode =
   | 'MODULES_FOLDER_INVALID'
@@ -50,6 +51,8 @@ interface ManifestRead {
   reaches: readonly string[];
   /** The module's sentence of why it cannot name the hosts it reaches; null when it names them all. */
   reachesAnyHost: string | null;
+  /** The credential field whose address its calls are lent (`addressField`); null when it names none. */
+  addressField: string | null;
   /** What a component declares it is lent, each once, in the order given; none for any other kind. */
   capabilities: readonly string[];
 }
@@ -550,15 +553,16 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
   const read = { value: entry.value, protocolMinor };
   let locked: ManifestByKind;
   if (runs === 'mcp') {
-    locked = { runs, manifest: { ...read, ...(protocol === undefined ? {} : { protocol }), reaches: [], reachesAnyHost: null, capabilities: [] } };
+    locked = { runs, manifest: { ...read, ...(protocol === undefined ? {} : { protocol }), reaches: [], reachesAnyHost: null, addressField: null, capabilities: [] } };
   } else {
     const reaches = readReaches(fields.get('reaches'), notManifest);
     // As listen-fire reads it: only a component's; a remote module is refused by its kind whatever it holds.
     const reachesAnyHost = runs === 'component' ? readReachesAnyHost(fields.get('reachesAnyHost'), notManifest) : null;
+    const addressField = runs === 'component' ? readAddressField(fields.get('addressField'), notManifest) : null;
     // As listen-fire reads it: only a component's, after its reaches.
     const capabilities = runs === 'component' ? readCapabilities(fields.get('capabilities'), notManifest) : [];
     if (protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
-    locked = { runs, manifest: { ...read, protocol, reaches, reachesAnyHost, capabilities } };
+    locked = { runs, manifest: { ...read, protocol, reaches, reachesAnyHost, addressField, capabilities } };
   }
   if (written !== name) throw lockUnreadable(`the manifest for ${name} names ${written}`);
   if (manifestVersion !== version) throw lockUnreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
@@ -589,6 +593,14 @@ const ONLY_WHITE_SPACE = /^[\s\u0085]*$/u;
 
 /** The most characters (Unicode code points, as listen-fire counts them) of a module's `reachesAnyHost`. */
 const REACHES_ANY_HOST_MOST_CHARACTERS = 300;
+
+/** As listen-fire's `address_field_name` reads it, in the manifest's words. */
+function readAddressField(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string | null {
+  if (value === undefined) return null;
+  const refused = addressFieldRefusal(value.kind === 'string' ? value.value : '');
+  if (refused !== undefined) throw notManifest(`the manifest's ${shown(refused.replace(/^lf\./, ''))}`);
+  return value.kind === 'string' ? value.value : null;
+}
 
 function readReachesAnyHost(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string | null {
   if (value === undefined) return null;

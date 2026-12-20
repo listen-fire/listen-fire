@@ -663,6 +663,7 @@ function adapterDefinition(component: LoadedComponent, manifest: WireManifestRes
     ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
     ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
     ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
+    ...(component.addressField !== undefined ? { addressField: component.addressField } : {}),
     create: (ctx, creation) => componentAdapter({ component, manifest, ctx, creation }),
   };
 }

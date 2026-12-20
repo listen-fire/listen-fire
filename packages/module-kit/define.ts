@@ -390,6 +390,11 @@ export interface AdapterModuleDefinition<Files extends LentFiles = ModuleFiles> 
   /** The package whose module state its calls are lent: set by a loader of a
    *  component that keeps state, so a host can name the state it holds for it. */
   statePackage?: string;
+  /** The credential field whose address (scheme, host and port) the calls made
+   *  with that credential are lent (its package's `lf.addressField`): set by a
+   *  loader of a component, so a host can refuse an address it will not lend
+   *  and show a person what will be reached. */
+  addressField?: string;
   create(ctx: ModuleContext<Files>, creation?: ModuleCreation): Files extends ModuleFileStreams ? FilesAdapterModuleMethods : AdapterModuleMethods;
 }
 
