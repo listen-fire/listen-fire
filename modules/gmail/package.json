@@ -83,7 +83,8 @@
     "directory": "modules/gmail"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",
