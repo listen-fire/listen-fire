@@ -185,6 +185,11 @@ export { AFFINITY_ADAPTER_TYPE } from './types';
  * first name or a last name, so a two-word full name may match nobody, and
  * under-fetching is the one failure this must not have.
  */
+/** One request's range of interactions: Affinity takes at most a year. */
+const INTERACTION_WINDOW_MS = 364 * 24 * 60 * 60 * 1000;
+/** How far each older window reaches past the newer one's start. */
+const INTERACTION_WINDOW_OVERLAP_MS = 60 * 1000;
+
 const ORGANIZATION_TERM_FIELD_IDS: ReadonlySet<string> = new Set(['name', 'domain']);
 const PERSON_TERM_FIELD_IDS: ReadonlySet<string> = new Set(['firstName', 'lastName', 'email']);
 
@@ -1062,26 +1067,29 @@ export class AffinityAdapter extends BaseAdapter {
     if (edgeId === 'interactions') {
       // GET /interactions takes ONE type per request and a range of at most a
       // year, so a record's interactions are read in windows of 364 days back
-      // from now, four requests (meeting / call / chat / email) for each. A
-      // window with none of the four ends the walk. The walk reads the window
-      // past `interaction_windows` only to learn whether anything is left.
+      // from now, four requests (meeting / call / chat / email) for each, for
+      // `interaction_windows` windows. An empty window does not end the walk:
+      // a quiet year can lie between two active ones, and nothing the module
+      // holds says when a record's first interaction was. A walk whose oldest
+      // window still holds interactions fails by name rather than return part
+      // as the whole.
       const windows = this.host.interactionWindows?.() ?? DEFAULT_INTERACTION_WINDOWS;
       const results: RelatedResult[] = [];
       const seen = new Set<string>();
       let endTime = new Date();
-      for (let window = 1; ; window += 1) {
-        const startTime = new Date(endTime.getTime() - 364 * 24 * 60 * 60 * 1000);
-        let found = 0;
+      for (let window = 1; window <= windows; window += 1) {
+        const startTime = new Date(endTime.getTime() - INTERACTION_WINDOW_MS);
+        let fresh = 0;
         for (const type of Object.values(INTERACTION_TYPE)) {
           const interactions = await client.listInteractions({ type, ...scope, startTime, endTime });
           for (const interaction of interactions) {
-            found += 1;
             // An interaction id is unique only per type ("the combination
             // of ID and type is unique") — the pair is the record key.
-            // Opaque: compared, never parsed. A window's end is the next one's start, so one on the line is read twice.
+            // Opaque: compared, never parsed.
             const recordId = `${interaction.type}:${interaction.id}`;
             if (seen.has(recordId)) continue;
             seen.add(recordId);
+            fresh += 1;
             results.push({
               position: makeStablePosition({
                 adapterType: this.adapterType,
@@ -1092,13 +1100,15 @@ export class AffinityAdapter extends BaseAdapter {
             });
           }
         }
-        if (found === 0) break;
-        if (window > windows) {
+        if (window === windows && fresh > 0) {
           throw new Error(
-            `AffinityAdapter: reading the interactions of ${parent} ${parentId} read back ${windows} windows of 364 days (to ${endTime.toISOString()}), and there are older ones. Raise the setting interaction_windows (now ${windows}) to read further back.`,
+            `AffinityAdapter: reading the interactions of ${parent} ${parentId} read back ${windows} windows of 364 days (to ${startTime.toISOString()}), and the oldest of them still holds interactions, so older ones may exist. Raise the setting interaction_windows (now ${windows}) to read further back.`,
           );
         }
-        endTime = startTime;
+        // The next window reaches a minute past this one's start, so a time on
+        // the line between them lies strictly inside one of the two whether
+        // Affinity counts a range's ends in or out; one read twice is dropped by `seen`.
+        endTime = new Date(startTime.getTime() + INTERACTION_WINDOW_OVERLAP_MS);
       }
       return results;
     }

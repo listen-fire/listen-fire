@@ -1,7 +1,7 @@
 // A record's interactions are read in windows of 364 days (Affinity takes at
-// most a year in one request), back from now, until a window holds none. A
-// walk that is still finding interactions when it reaches `interaction_windows`
-// fails by name instead of ending at the year it happened to read.
+// most a year in one request), back from now, `interaction_windows` of them:
+// an empty window does not end the walk. A walk whose oldest window still
+// holds interactions fails by name instead of returning part as the whole.
 
 jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -37,6 +37,18 @@ function affinityHolding(daysAgo: number[], mostRequests = 60) {
   return { adapter, requests };
 }
 
+/** One email exactly on the line `line` (epoch ms) between the first two windows, served only by a window that holds it strictly inside: Affinity counting neither end in. */
+function affinityOnTheLine(line: number) {
+  const { adapter } = makeAdapter();
+  const getApiClient = Reflect.get(adapter, 'getApiClient') as () => Promise<Record<string, unknown>>;
+  Reflect.set(adapter, 'getApiClient', async () => ({
+    ...(await getApiClient.call(adapter)),
+    listInteractions: async (args: { type: number; startTime: Date; endTime: Date }) =>
+      args.type === 3 && line > args.startTime.getTime() && line < args.endTime.getTime() ? [{ id: 1000, type: 3, date: new Date(line).toISOString(), subject: 'On the line' }] : [],
+  }));
+  return { adapter };
+}
+
 function withWindows(adapter: AffinityAdapter, windows: number): AffinityAdapter {
   const host = Reflect.get(adapter, 'host');
   Reflect.set(host, 'interactionWindows', () => windows);
@@ -50,28 +62,59 @@ describe('the interactions of a record, read back in windows', () => {
     const { adapter, requests } = affinityHolding([10, 400]);
     const related = await read(adapter);
     expect(related.map((r) => positionRecordId(r.position)).sort()).toEqual(['3:1000', '3:1001']);
-    // Window one and two hold something; window three holds nothing and ends the walk: 4 requests each.
-    expect(requests).toHaveLength(12);
+    // Every window of interaction_windows (5), four requests each: an empty one does not end the walk.
+    expect(requests).toHaveLength(20);
     for (const request of requests) expect(request.endTime.getTime() - request.startTime.getTime()).toBeLessThanOrEqual(365 * DAY);
   });
 
-  it('stops after the first empty window when the record has nothing older', async () => {
-    const { adapter, requests } = affinityHolding([10]);
-    expect(await read(adapter)).toHaveLength(1);
-    expect(requests).toHaveLength(8);
+  it('reads on past a quiet year: one 10 days old and one 800 days old, with nothing between (F1)', async () => {
+    const { adapter } = affinityHolding([10, 800]);
+    const related = await read(adapter);
+    expect(related.map((r) => positionRecordId(r.position)).sort()).toEqual(['3:1000', '3:1001']);
   });
 
-  it('fails by name when it is still finding interactions after interaction_windows windows', async () => {
+  it('fails by name when the oldest window it may read still holds interactions', async () => {
     const { adapter, requests } = affinityHolding([10, 400, 800]);
     await expect(read(withWindows(adapter, 2))).rejects.toThrow(
-      /AffinityAdapter: reading the interactions of organization 7101 read back 2 windows of 364 days \(to .*\), and there are older ones\. Raise the setting interaction_windows \(now 2\) to read further back\./,
+      /AffinityAdapter: reading the interactions of organization 7101 read back 2 windows of 364 days \(to .*\), and the oldest of them still holds interactions, so older ones may exist\. Raise the setting interaction_windows \(now 2\) to read further back\./,
     );
-    expect(requests).toHaveLength(12);
+    expect(requests).toHaveLength(8);
+    const { adapter: quiet } = affinityHolding([10, 800]);
+    await expect(read(withWindows(quiet, 2))).resolves.toHaveLength(1);
   });
 
-  it('reads an exact number of windows without failing, when the window past them is empty', async () => {
-    const { adapter } = affinityHolding([10, 400]);
-    expect(await read(withWindows(adapter, 2))).toHaveLength(2);
+  describe('one on the line between two windows', () => {
+    const NOW = Date.UTC(2026, 11, 20, 12, 0);
+    beforeEach(() => {
+      jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask', 'clearTimeout', 'clearInterval', 'clearImmediate'] });
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('is read once, whether Affinity counts the line in or out', async () => {
+      const { adapter, requests } = affinityHolding([10]);
+      await read(withWindows(adapter, 3));
+      const [newer] = requests;
+      const older = requests[4];
+      const line = newer!.startTime.getTime();
+      // The older window reaches past the line, so a time on it is strictly inside one of the two, not only on an edge.
+      expect(older!.endTime.getTime()).toBeGreaterThan(line);
+      expect(older!.startTime.getTime()).toBeLessThan(line);
+
+      const edge = affinityOnTheLine(line);
+      const related = await read(withWindows(edge.adapter, 3));
+      expect(related.map((r) => positionRecordId(r.position))).toEqual(['3:1000']);
+
+      // Counted in at both ends, it is answered by both windows and kept once.
+      const both = affinityHolding([]);
+      const twice = { id: 1000, type: 3, date: new Date(line).toISOString(), subject: 'On the line' };
+      const getApiClient = Reflect.get(both.adapter, 'getApiClient') as () => Promise<Record<string, unknown>>;
+      Reflect.set(both.adapter, 'getApiClient', async () => ({
+        ...(await getApiClient.call(both.adapter)),
+        listInteractions: async (args: { type: number; startTime: Date; endTime: Date }) =>
+          args.type === 3 && line >= args.startTime.getTime() && line <= args.endTime.getTime() ? [twice] : [],
+      }));
+      expect((await read(withWindows(both.adapter, 3))).map((r) => positionRecordId(r.position))).toEqual(['3:1000']);
+    });
   });
 
   it('reads the settings as whole numbers of at least 1, naming the setting otherwise', () => {

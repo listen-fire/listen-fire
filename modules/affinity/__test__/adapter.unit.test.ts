@@ -891,8 +891,8 @@ describe('AffinityAdapter.getRelated — record-scoped surfaces', () => {
       fieldId: 'Interactions',
       direction: 'outgoing',
     });
-    // Four typed calls (meeting/call/chat/email) for the first window, and four more for the empty one that ends the read, all org-scoped.
-    expect(calls.listInteractions.map((c) => c.type).sort()).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
+    // Four typed calls (meeting/call/chat/email) for each of the five windows interaction_windows reads, all org-scoped.
+    expect(calls.listInteractions.map((c) => c.type).sort()).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3]);
     for (const call of calls.listInteractions) {
       expect(call.scope).toEqual({ organizationId: 7101 });
       const rangeMs = call.endTime.getTime() - call.startTime.getTime();
