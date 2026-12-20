@@ -22,23 +22,23 @@ signs its deliveries with). With no `baseUrl`, every request starts with `https:
 starts with that address, and the API key is sent to it. `baseUrl` is for the dev loop's fake Affinity. The package names
 the host `api.affinity.co` in `lf.reaches`.
 
-Four settings, each any whole number of at least 1:
+Four settings, each any whole number of at least 1. Give one at connect:
+`listen-fire connect @lf/affinity --setting interaction_windows=10`.
 
-- `judge_candidates` is how many near records a `unique by (FUZZY …)` write sends to the judge. It is 10 unless you set it:
-  `listen-fire connect @lf/affinity --setting judge_candidates=25`. It has no upper limit.
-- `search_records` is how many records one search for an existing record reads before the write refuses. It is 5000
-  unless you set it: `listen-fire connect @lf/affinity --setting search_records=20000`.
-- `interaction_windows` is how many windows of 364 days a read of a record's `Interactions` goes back. It is 5 unless you
-  set it. Affinity takes at most a year in one request, so the read asks for one window at a time, four requests
-  (meeting, call, chat, email) each, back from now. A window with no interaction in it ends the read; the window past
-  `interaction_windows` is read only to see whether anything is left, and a read that finds something there fails,
-  naming the setting. An interaction older than a whole empty window is not read.
-- `interaction_pages` is how many pages one request for interactions follows (Affinity's `next_page_token`). It is 20
-  unless you set it; a read past it fails, naming the setting.
+| Setting | Default | What it sets |
+| --- | --- | --- |
+| `judge_candidates` | 10 | How many near records a `unique by (FUZZY …)` write sends to the judge. |
+| `search_records` | 5000 | How many records one search for an existing record reads before the write refuses. |
+| `interaction_windows` | 5 | How many windows of 364 days a read of a record's `Interactions` goes back. |
+| `interaction_pages` | 20 | How many pages one request for interactions follows (Affinity's `next_page_token`); a read past it fails, naming the setting. |
 
-A record with interactions only this year costs 8 requests (the first window, and the empty one that ends the read). A
-record with 10,000 interactions costs 4 requests for each window it spans and each page Affinity splits them into, up to
-`interaction_windows` and `interaction_pages`.
+Affinity takes at most a year of interactions in one request, so a read of `Interactions` asks for one window of 364 days
+at a time, four requests (meeting, call, chat, email) each, back from now. It reads all `interaction_windows` windows,
+even past a year with none. If the oldest of them still holds an interaction, older ones may exist, and the read fails,
+naming the setting. A record with interactions in its fifth year back fails until you raise it.
+
+A read costs 20 requests at the default, four for each window, and one more for each extra page Affinity splits a window
+into, up to `interaction_pages`.
 
 A refused API key (Affinity answers 401) is remembered for 10 seconds for that key and address: the next calls in
 those 10 seconds fail at once with `Affinity refused the API key: reconnect the @lf/affinity credential.` and send no request.
