@@ -121,6 +121,44 @@ test('connect of an installed limiter starts it and says it answered, keeping it
   assert.match(secrets, /^limiter_probe:\n {2}module: limiter=@acme\/probe\n/m);
 });
 
+const GOOGLE_CREDENTIAL = JSON.stringify([
+  {
+    name: 'gsa',
+    kind: 'jwtBearer',
+    fields: [{ name: 'client_email', secret: false }, { name: 'private_key' }],
+    jwtBearer: {
+      key: 'private_key',
+      algorithm: 'RS256',
+      claims: { iss: { field: 'client_email' }, scope: { text: 'https://www.googleapis.com/auth/cloud-platform' } },
+      audience: 'tokenAddress',
+      statementSeconds: 300,
+      tokenAddress: [{ text: 'https://oauth2.googleapis.com/token' }],
+      statementIn: 'assertionForm',
+      answer: { token: 'access_token', expiresIn: 'expires_in' },
+    },
+  },
+]);
+
+test("connect of a role module that declares a jwtBearer credential refuses a private key typed into the module's own setting, and writes nothing", async () => {
+  const GOOGLE_HOST = 'oauth2.googleapis.com';
+  const made = await roleModuleProject({ wasm: PROBE, written: WRITTEN, manifest: { ...MANIFEST, reaches: [GOOGLE_HOST] }, listed: [GOOGLE_HOST] });
+  opened.push(made);
+  const secrets = join(made.dir, '.lf/secrets.yaml');
+  appendFileSync(
+    secrets,
+    `\nlimiter_probe:\n  module: ${WRITTEN}\n  credentials: ${JSON.stringify(GOOGLE_CREDENTIAL)}\n  client_email: robot@example.test\n  private_key: not-shaped-like-one\n`,
+  );
+  const before = readFileSync(secrets, 'utf8');
+  const connected = await made.run('connect', WRITTEN, '--yes', '--setting', 'target=-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----');
+  assert.equal(connected.code, 1, connected.out);
+  assert.ok(
+    connected.out.includes('PRIVATE_KEY_IN_FIELD: the field target holds a private key; limiter=@acme/probe is sent every field but private_key'),
+    connected.out,
+  );
+  assert.ok(!connected.out.includes('not-a-key'), 'the value is never said');
+  assert.equal(readFileSync(secrets, 'utf8'), before, 'the secrets file is unchanged');
+});
+
 test('drain refuses at open an installed limiter outside the protocol range, before it claims work; a run that calls no module never asks it', async () => {
   const at = await probeProject();
   appendFileSync(join(at.dir, '.lf/secrets.yaml'), `\nlimiter_probe:\n  module: ${WRITTEN}\n  protocol: "3"\n`);
