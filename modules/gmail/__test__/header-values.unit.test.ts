@@ -209,3 +209,23 @@ describe('the checks of every file and field come before a file is read', () => 
     expect(result.reads).toBe(2);
   });
 });
+
+describe('a tab', () => {
+  it('in a subject goes out as one space, each tab as one space and runs left as they are', async () => {
+    const result = await attempt({ fields: { subject: 'Re:\tHi \t\tthere', files: undefined } });
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain('Subject: Re: Hi   there\r\n');
+  });
+
+  it('in the subject of the message a reply answers does not fail the reply', async () => {
+    const result = await attempt({ fields: { subject: undefined, files: undefined }, replyTo: { ...reply, subject: 'Q3\tfigures' } });
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain('Subject: Re: Q3 figures\r\n');
+  });
+
+  it('with a line feed in a subject is still refused', async () => refused({ fields: { subject: 'Hi\tthere\nBcc: evil@evil.example' } }, 'Subject'));
+
+  it.each(['To', 'Cc'])('in %s is still refused', async (field) => {
+    await refused({ fields: { [field.toLowerCase()]: ['a@b.ex\tample'] } }, field);
+  });
+});

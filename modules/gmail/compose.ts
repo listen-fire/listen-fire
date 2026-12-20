@@ -151,6 +151,10 @@ export function holdsControlCharacter(text: string): boolean {
  *  email carried. */
 export type HeaderValues = Pick<GmailOutboundMessage, 'from' | 'to' | 'cc' | 'subject' | 'inReplyTo' | 'references'>;
 
+/** A tab in a subject is one space: a subject taken from an email can hold one
+ *  once its folded header is unfolded, and a reply must not fail for it. */
+export const subjectText = (subject: string): string => subject.replace(/\t/g, ' ');
+
 function refuseHeader(text: string): never {
   throw new WriteNotAppliedError(`Gmail: ${text} Nothing was sent.`);
 }
@@ -176,7 +180,7 @@ export function refuseUnfitHeaders(message: HeaderValues): void {
     { field: 'From', values: [message.from], kind: 'address' },
     { field: 'To', values: message.to, kind: 'address' },
     { field: 'Cc', values: message.cc ?? [], kind: 'address' },
-    { field: 'Subject', values: message.subject === undefined ? [] : [message.subject], kind: 'text' },
+    { field: 'Subject', values: message.subject === undefined ? [] : [subjectText(message.subject)], kind: 'text' },
     { field: 'In-Reply-To', values: message.inReplyTo === undefined ? [] : [message.inReplyTo], kind: 'ids' },
     { field: 'References', values: message.references ?? [], kind: 'ids' },
   ];
@@ -371,7 +375,7 @@ export function buildRfc2822Bytes(
     addressHeader('From', [message.from]),
     addressHeader('To', message.to),
     ...(message.cc && message.cc.length > 0 ? [addressHeader('Cc', message.cc)] : []),
-    `Subject: ${headerText(message.subject ?? '')}`,
+    `Subject: ${headerText(subjectText(message.subject ?? ''))}`,
     `Date: ${(message.date ?? new Date()).toUTCString()}`,
     ...(message.inReplyTo !== undefined ? [`In-Reply-To: ${message.inReplyTo}`] : []),
     ...(message.references && message.references.length > 0

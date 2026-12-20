@@ -36,6 +36,7 @@ import {
   holdsControlCharacter,
   lastSegmentOf,
   refuseUnfitHeaders,
+  subjectText,
   toGmailRaw,
   type ComposeOptions,
   type GmailOutboundAttachment,
@@ -130,7 +131,7 @@ async function composeOutbound(
   const cc = strings(fields['cc']);
   const bodyText = str(fields['body']);
   const bodyHtml = str(fields['bodyHtml']);
-  const subject = str(fields['subject']) ?? (replyTo ? replySubject(replyTo.subject) : '');
+  const subject = subjectText(str(fields['subject']) ?? (replyTo ? replySubject(replyTo.subject) : ''));
 
   if (purpose === 'send' && to.length === 0) {
     throw new Error(
