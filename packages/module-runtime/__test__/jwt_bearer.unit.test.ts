@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { WireCredentialDeclaration } from 'engine-contracts';
 
-import { createSecretsFamily, SecretRefreshFailed } from '../secrets/family';
+import { contentVersion, createSecretsFamily, SecretRefreshFailed, type SecretsBackend } from '../secrets/family';
 import {
   DEFAULT_TOKEN_SETTINGS,
   fromKeyFile,
@@ -256,12 +256,34 @@ describe('the token a Node host makes', () => {
   });
 
   test('one exchange is in flight per credential, however many calls ask at once', async () => {
-    const { family } = familyOver(ENTRY());
-    const tokens = fakeTokenAddress(OK);
-    const refresher = jwtBearerRefresher({ module: MODULE, declaration: GOOGLE, fetch: tokens.fetch, now: () => NOW });
+    // A store with no lock and no version check, so that only the family's own single flight can hold the calls back.
+    const stored = ENTRY();
+    const unlocked: SecretsBackend = {
+      resolve: async () => ({ fields: { ...stored }, version: contentVersion(stored) }),
+      writeBack: async (_ref, fields) => {
+        Object.assign(stored, fields);
+        return { kind: 'written', record: { fields: { ...stored }, version: contentVersion(stored) } };
+      },
+    };
+    const family = createSecretsFamily({ backend: unlocked });
+    const requests: string[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>((done) => {
+      open = done;
+    });
+    const waiting: typeof fetch = async (url) => {
+      requests.push(String(url));
+      await gate;
+      return new Response(JSON.stringify({ access_token: 'ya29.minted', expires_in: 3599 }), { status: 200 });
+    };
+    const refresher = jwtBearerRefresher({ module: MODULE, declaration: GOOGLE, fetch: waiting, now: () => NOW });
     const seenVersion = (await family.resolve('gsa')).version;
-    const records = await Promise.all([1, 2, 3].map(() => family.refresh('gsa', { seenVersion, refresher })));
-    expect(tokens.seen).toHaveLength(1);
+    const calls = [1, 2, 3].map(() => family.refresh('gsa', { seenVersion, refresher }));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(requests).toHaveLength(1);
+    open();
+    const records = await Promise.all(calls);
+    expect(requests).toHaveLength(1);
     expect(new Set(records.map((record) => record.fields.access_token))).toEqual(new Set(['ya29.minted']));
   });
 
