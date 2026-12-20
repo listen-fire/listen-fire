@@ -81,6 +81,9 @@ minutes after, each poll searches the half hour around that moment again and del
 
 - A message Gmail's search takes longer than `resync_overlap_seconds` to show, arriving in the minutes before Gmail
   dropped the marker, is not delivered. Raise the setting if your mailbox's search is slower than that.
+- If a search of that half hour fails, the poll still delivers the messages history names, and the host's log says why.
+  The next poll searches the half hour again. If the last search, at the end of the 15 minutes, fails too, that poll
+  fails, saying the half hour was never searched a second time; the next poll goes on without it.
 - A search longer than one page is read again until one reading holds every message of the one before: a message
   removed while Gmail pages could otherwise make another one fall between two pages.
 - A search that needs more than `resync_pages` pages in all fails the poll, naming the setting. A failed poll leaves the

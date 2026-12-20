@@ -21,7 +21,7 @@
 // `takenApplied`, and a label named as a person sees it (`"Deals"`) matches
 // the label id the message carries.
 
-import type { ModuleLog, PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import type { ModuleKv, ModuleLog, PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
 import { holds, takenComparisons, type TakenComparison } from 'module-kit/taken';
 import type { GmailClientSource } from './adapter';
 
@@ -262,6 +262,9 @@ function holdsAll(fields: Record<string, unknown>, rest: readonly TakenCompariso
 }
 
 /** Where a poll says what it decided about a message no run will show. */
+/** What a failing search of a resync says: the host keeps the cursor it handed over. */
+const UNMOVED = `The poll's checkpoint did not move, so the next poll starts from the same place.`;
+
 const SILENT: ModuleLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
 
 /** One poll's messages by id, each fetched at most once (null: deleted). */
@@ -291,13 +294,15 @@ type Decision = { deliver: true; why: 'admitted' | 'undecided' } | { deliver: fa
 export class GmailPollSource {
   private readonly settings: GmailSettings;
   private readonly log: ModuleLog;
+  private readonly kv: ModuleKv | undefined;
 
   constructor(
     private readonly client: GmailClientSource,
-    options: { settings?: GmailSettings; log?: ModuleLog } = {},
+    options: { settings?: GmailSettings; log?: ModuleLog; kv?: ModuleKv } = {},
   ) {
     this.settings = options.settings ?? GMAIL_DEFAULT_SETTINGS;
     this.log = options.log ?? SILENT;
+    this.kv = options.kv;
   }
 
   async poll(input: PollEdgeInput): Promise<PollEdgeAnswer> {
@@ -330,14 +335,12 @@ export class GmailPollSource {
     let recheck = taken.recheck !== undefined ? joinRecheck(mark.recheck, taken.recheck) : mark.recheck;
     let found = taken.found;
     if (messages && recheck !== undefined && taken.recheck === undefined) {
-      const listed = await this.readSearch({
-        client,
-        search: searchOf(plan, [`after:${recheck.after}`, `before:${recheck.before}`, watch.query]),
-        what: `the messages from ${new Date(recheck.after * 1000).toISOString()} to ${new Date(recheck.before * 1000).toISOString()}, searched again after Gmail dropped its change marker`,
-      });
-      const seen = new Set(recheck.seen);
-      found = [...found, ...listed.filter((ref) => !seen.has(ref.id))];
-      recheck = now >= recheck.before * 1000 ? undefined : { ...recheck, seen: listed.map((ref) => ref.id) };
+      const searched = await this.searchAgain({ client, plan, query: watch.query, recheck, now, filter: input.filter });
+      if (searched.listed !== undefined) {
+        const seen = new Set(recheck.seen);
+        found = [...found, ...searched.listed.filter((ref) => !seen.has(ref.id))];
+      }
+      recheck = searched.recheck;
     }
 
     let arrivals: Arrival[];
@@ -459,6 +462,7 @@ export class GmailPollSource {
       client,
       search: searchOf(plan, [afterTerm(since), input.query]),
       what: `the messages since ${new Date(since).toISOString()} after Gmail dropped its change marker`,
+      then: UNMOVED,
     });
     // A message that arrived just before the marker was read may not be in
     // the search's index yet: the stretch around now is searched again.
@@ -471,6 +475,58 @@ export class GmailPollSource {
       complete: true,
       recheck: { after: at - overlap, before: at + overlap, seen: [] },
     };
+  }
+
+  /**
+   * The second search of the stretch around a resync. It never holds back
+   * what history named: while the stretch is open a failing search is written
+   * to the host's log by name, the stretch is kept as it was, and the next
+   * poll searches it again. When the last search, due at the stretch's end,
+   * fails too, that poll fails by name saying the stretch was never read a
+   * second time, and the poll after it goes on without the stretch. A poll
+   * that fails keeps the cursor it was handed, so what says it has already
+   * failed once lives in the module's own store.
+   */
+  private async searchAgain(input: {
+    client: GmailApiClient;
+    plan: WatchPlan;
+    query: string | undefined;
+    recheck: GmailRecheck;
+    now: number;
+    filter: unknown;
+  }): Promise<{ listed?: GmailMessageRef[]; recheck: GmailRecheck | undefined }> {
+    const { recheck, now } = input;
+    const stretch = `the messages from ${new Date(recheck.after * 1000).toISOString()} to ${new Date(recheck.before * 1000).toISOString()}`;
+    const ended = now >= recheck.before * 1000;
+    const reported = `gmail:stretch-not-read-again:${recheck.after}:${recheck.before}:${JSON.stringify(input.filter ?? null)}`;
+    if (ended && this.kv !== undefined && (await this.kv.get(reported)) !== undefined) {
+      await this.kv.delete(reported);
+      this.log.warn(`[gmail] ${stretch} were never read a second time (the poll before this one failed saying so); the listen goes on without them`);
+      return { recheck: undefined };
+    }
+    let listed: GmailMessageRef[];
+    try {
+      listed = await this.readSearch({
+        client: input.client,
+        search: searchOf(input.plan, [`after:${recheck.after}`, `before:${recheck.before}`, input.query]),
+        what: `${stretch}, searched again after Gmail dropped its change marker`,
+        then: '',
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!ended) {
+        this.log.warn(`[gmail] the search of ${stretch} again failed; the messages Gmail's history names are delivered, and the next poll searches the stretch again. ${reason}`);
+        return { recheck };
+      }
+      const failure = `@lf/gmail: ${stretch}, around the moment Gmail dropped its change marker, were never read a second time: the last search of them failed. A message in them that Gmail's search did not show yet when the marker was dropped may have been missed. Raise the setting resync_pages (now ${this.settings.resyncPages}) if the search needs more pages. The next poll goes on without this stretch. ${reason}`;
+      if (this.kv === undefined) {
+        this.log.error(`[gmail] ${failure}`);
+        return { recheck: undefined };
+      }
+      await this.kv.set(reported, new Date(now).toISOString());
+      throw new Error(failure, { cause: error });
+    }
+    return { listed, recheck: ended ? undefined : { ...recheck, seen: listed.map((ref) => ref.id) } };
   }
 
   /**
@@ -490,10 +546,9 @@ export class GmailPollSource {
    * page) leaves the checkpoint where it was and the next poll searches from
    * the same place: nothing is skipped.
    */
-  private async readSearch(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true }; what: string }): Promise<GmailMessageRef[]> {
+  private async readSearch(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true }; what: string; then: string }): Promise<GmailMessageRef[]> {
     const { resyncPages } = this.settings;
-    const { what } = input;
-    const unmoved = `The poll's checkpoint did not move, so the next poll starts from the same place.`;
+    const { what, then: unmoved } = input;
     const found = new Map<string, GmailMessageRef>();
     let before: Set<string> | undefined;
     let pages = 0;
@@ -504,10 +559,10 @@ export class GmailPollSource {
       for (;;) {
         if (pages >= resyncPages) {
           if (passes === 1) {
-            throw new Error(`@lf/gmail: reading ${what} stopped after ${pages} pages (${pass.length} messages) with more still to read. Raise the setting resync_pages (now ${resyncPages}) to read more. ${unmoved}`);
+            throw new Error(`@lf/gmail: reading ${what} stopped after ${pages} pages (${pass.length} messages) with more still to read. Raise the setting resync_pages (now ${resyncPages}) to read more.${unmoved === '' ? '' : ` ${unmoved}`}`);
           }
           throw new Error(
-            `@lf/gmail: reading ${what} read ${pages} pages in ${passPages === 0 ? passes - 1 : passes} passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before, since a message removed during a pass can make Gmail's pages skip another. Raise the setting resync_pages (now ${resyncPages}) to read more passes. ${unmoved}`,
+            `@lf/gmail: reading ${what} read ${pages} pages in ${passPages === 0 ? passes - 1 : passes} passes and no two agreed: a search longer than one page is read again until a pass holds every message of the pass before, since a message removed during a pass can make Gmail's pages skip another. Raise the setting resync_pages (now ${resyncPages}) to read more passes.${unmoved === '' ? '' : ` ${unmoved}`}`,
           );
         }
         const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
@@ -516,7 +571,7 @@ export class GmailPollSource {
         pass.push(...result.messages);
         if (result.nextPageToken === undefined) break;
         if (result.nextPageToken === pageToken) {
-          throw new Error(`@lf/gmail: reading ${what} was given the same page token twice, after ${passPages} pages and ${pass.length} messages, so it cannot tell where the rest is. The poll's checkpoint did not move.`);
+          throw new Error(`@lf/gmail: reading ${what} was given the same page token twice, after ${passPages} pages and ${pass.length} messages, so it cannot tell where the rest is.${unmoved === '' ? '' : ` ${unmoved}`}`);
         }
         pageToken = result.nextPageToken;
       }

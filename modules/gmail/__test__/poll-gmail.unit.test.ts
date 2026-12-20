@@ -530,6 +530,76 @@ describe('an expired change marker', () => {
       expect(after.calls.list).toEqual([]);
     });
 
+    describe('when the second search of the stretch fails (I1)', () => {
+      const at = T0 / 1000;
+      const open = { historyId: '9000', lastSeenAt: new Date(T0).toISOString(), recheck: { after: at - 900, before: at + 900, seen: ['early'] } };
+      const arriving = { INBOX: [{ added: [added('fresh', '9001')], historyId: '9100' }] };
+      const memoryKv = () => {
+        const held = new Map<string, unknown>();
+        return {
+          held,
+          kv: {
+            get: async (key: string) => held.get(key),
+            set: async (key: string, value: unknown) => void held.set(key, value),
+            delete: async (key: string) => void held.delete(key),
+            list: async () => [],
+            compareAndSet: async () => false,
+          },
+        };
+      };
+      const sourceOf = (setup: Parameters<typeof fakeClient>[0], kv = memoryKv().kv, settings = gmailSettingsFrom({})) => {
+        const { client, calls } = fakeClient(setup);
+        const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+        return { source: new GmailPollSource(async () => asClient(client), { log, kv, settings }), calls, log };
+      };
+
+      it('still delivers what history names and stores its place, keeps the stretch as it was, and logs the failure by name', async () => {
+        clock = T0 + 60 * 1000;
+        const { source, calls, log } = sourceOf({ messages: [wireMessage('fresh')], history: arriving, failListAt: 1 });
+        const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        expect(ids(answer)).toEqual(['fresh']);
+        expect(answer.cursor).toEqual({ ...open, historyId: '9100', lastSeenAt: new Date(clock).toISOString() });
+        expect(answer.pollAgainAt).toBe(new Date((at + 900) * 1000).toISOString());
+        expect(calls.list).toHaveLength(1);
+        expect(log.warn).toHaveBeenCalledWith(
+          "[gmail] the search of the messages from 2026-09-28T11:45:00.000Z to 2026-09-28T12:15:00.000Z again failed; the messages Gmail's history names are delivered, and the next poll searches the stretch again. Gmail users.messages.list failed (other 500): boom",
+        );
+      });
+
+      it('delivers what history names while a stretch too long for resync_pages fails every search, naming the setting', async () => {
+        clock = T0 + 60 * 1000;
+        const pages = [[{ id: 'a' }], [{ id: 'b' }], [{ id: 'c' }]];
+        const { source, log } = sourceOf({ messages: [wireMessage('fresh')], history: arriving, searchPages: pages }, memoryKv().kv, gmailSettingsFrom({ resync_pages: '2' }));
+        const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        expect(ids(answer)).toEqual(['fresh']);
+        expect(answer.cursor).toMatchObject({ historyId: '9100', recheck: open.recheck });
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('stopped after 2 pages (2 messages) with more still to read. Raise the setting resync_pages (now 2) to read more.'));
+      });
+
+      it('fails one poll by name when the last search at the stretch\'s end fails, and the next poll goes on without the stretch', async () => {
+        clock = T0 + 900 * 1000;
+        const { kv, held } = memoryKv();
+        const failing = sourceOf({ messages: [wireMessage('fresh')], history: arriving, failListAt: 1 }, kv);
+        await expect(failing.source.poll({ edge: 'Messages', filter: INBOX, cursor: open })).rejects.toThrow(
+          "@lf/gmail: the messages from 2026-09-28T11:45:00.000Z to 2026-09-28T12:15:00.000Z, around the moment Gmail dropped its change marker, were never read a second time: the last search of them failed. A message in them that Gmail's search did not show yet when the marker was dropped may have been missed. Raise the setting resync_pages (now 100) if the search needs more pages. The next poll goes on without this stretch. Gmail users.messages.list failed (other 500): boom",
+        );
+        expect(held.size).toBe(1);
+
+        // The host hands the same cursor again.
+        clock = T0 + 960 * 1000;
+        const next = sourceOf({ messages: [wireMessage('fresh')], history: arriving, failListAt: 1 }, kv);
+        const answer = await next.source.poll({ edge: 'Messages', filter: INBOX, cursor: open });
+        expect(ids(answer)).toEqual(['fresh']);
+        expect(next.calls.list).toEqual([]);
+        expect(answer.cursor).not.toHaveProperty('recheck');
+        expect(answer).not.toHaveProperty('pollAgainAt');
+        expect(held.size).toBe(0);
+        expect(next.log.warn).toHaveBeenCalledWith(
+          '[gmail] the messages from 2026-09-28T11:45:00.000Z to 2026-09-28T12:15:00.000Z were never read a second time (the poll before this one failed saying so); the listen goes on without them',
+        );
+      });
+    });
+
     it('takes the overlap from the setting resync_overlap_seconds, and refuses one under 300 or over a day', async () => {
       const { client, calls } = fakeClient({ messages: [], historyExpired: true });
       const hour = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ resync_overlap_seconds: '3600' }) });

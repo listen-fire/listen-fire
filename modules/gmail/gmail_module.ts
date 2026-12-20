@@ -34,7 +34,7 @@ export function defineGmailModule() {
       const client = gmailClientFrom(ctx);
       const settings = gmailSettingsFrom(ctx.config.constructionArgs);
       const adapter = new GmailAdapter({ client, readFile: refuseAttachedFile, log: ctx.log, settings });
-      const source = new GmailPollSource(client, { settings, log: ctx.log });
+      const source = new GmailPollSource(client, { settings, log: ctx.log, kv: ctx.kv });
       return Object.assign(adapter, {
         poll: async (input: PollEdgeInput) => {
           return source.poll(input);
