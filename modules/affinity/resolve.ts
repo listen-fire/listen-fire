@@ -23,11 +23,9 @@ import type {
 
 import { AFFINITY_ADAPTER_TYPE, listEntityKind, type DecodedTypeId } from './types';
 import { AFFINITY_LIST_ENTRIES_EDGE, AFFINITY_LIST_NAME_FIELD } from './schema_catalog';
-import { logger } from 'movement-engine/public/log';
 import { readOrgBuiltins, readPersonBuiltins } from './shared';
-import { AffinityAmbiguousMatch, AffinityUnsearchableKey, type AffinityOrganisation } from './common';
+import { AffinityUnsearchableKey, type AffinityOrganisation } from './common';
 import type { AffinityPersonRecord } from './operations';
-import { endsTheCall } from './api_client';
 
 export async function resolveEntity(input: {
   operations: AffinityOperations;
@@ -161,21 +159,9 @@ async function resolveOrganization(input: {
   const { name, domain } = readOrgBuiltins(input.resolve.record);
   if (!name && !domain) return { candidates: [] };
 
-  let match: Awaited<ReturnType<AffinityOperations['findMatchingOrganisation']>> = null;
-  try {
-    match = await input.operations.findMatchingOrganisation({
-      name: name ?? '',
-      domain: domain ?? null,
-    });
-  } catch (err) {
-    // A name more than one record has fails the run; finding nothing would
-    // let the write create a record of a name that is already there.
-    if (endsTheCall(err) || err instanceof AffinityAmbiguousMatch) throw err;
-    logger.warn('[AffinityAdapter.resolveOrganization] match failed', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return { candidates: [] };
-  }
+  // A search that fails fails the write: finding nothing would let it create a
+  // record that is already there.
+  const match = await input.operations.findMatchingOrganisation({ name: name ?? '', domain: domain ?? null });
   if (!match) {
     if (!writesFuzzy(input.resolve.constraints)) return { candidates: [] };
     const near = await input.operations.findNearOrganisations({ name: name ?? '', limit: input.judgeCandidates() });
@@ -211,21 +197,9 @@ async function resolvePerson(input: {
   const { name, email } = readPersonBuiltins(input.resolve.record);
   if (!name && !email) return { candidates: [] };
 
-  let match: Awaited<ReturnType<AffinityOperations['findMatchingPerson']>> = null;
-  try {
-    match = await input.operations.findMatchingPerson({
-      name: name ?? '',
-      email: email ?? null,
-    });
-  } catch (err) {
-    // A name more than one record has fails the run; finding nothing would
-    // let the write create a record of a name that is already there.
-    if (endsTheCall(err) || err instanceof AffinityAmbiguousMatch) throw err;
-    logger.warn('[AffinityAdapter.resolvePerson] match failed', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return { candidates: [] };
-  }
+  // A search that fails fails the write: finding nothing would let it create a
+  // record that is already there.
+  const match = await input.operations.findMatchingPerson({ name: name ?? '', email: email ?? null });
   if (!match) {
     if (!writesFuzzy(input.resolve.constraints)) return { candidates: [] };
     const near = await input.operations.findNearPeople({ name: name ?? '', email: email ?? null, limit: input.judgeCandidates() });

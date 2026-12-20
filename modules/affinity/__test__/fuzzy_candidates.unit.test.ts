@@ -158,3 +158,24 @@ describe('judgeCandidatesFrom', () => {
     );
   });
 });
+
+describe('a search that fails fails the write', () => {
+  const failing = () => {
+    const refusal = new Error('Affinity Error: 503 (Service Unavailable)');
+    const client = {
+      findManyOrganisations: jest.fn(async () => { throw refusal; }),
+      findManyPeople: jest.fn(async () => { throw refusal; }),
+    } as unknown as AffinityAPIClient;
+    return { operations: new AffinityOperations(client), refusal };
+  };
+
+  it('an organisation search answered with a server error is not "no candidates"', async () => {
+    const { operations, refusal } = failing();
+    await expect(ask(operations, { decoded: ORG, record: { name: 'Veltha' }, constraints: fuzzy('Name') })).rejects.toBe(refusal);
+  });
+
+  it('nor is a person search', async () => {
+    const { operations, refusal } = failing();
+    await expect(ask(operations, { decoded: PERSON, record: { firstName: 'Ada', lastName: 'Velt' }, constraints: fuzzy('First name') })).rejects.toBe(refusal);
+  });
+});
