@@ -461,6 +461,14 @@ impl<'s> SegmentAdapters<'s> {
         &self.externals.running[instance.running]
     }
 
+    /// The origin a component's call as `instance` is lent by its credential, as the call reads it.
+    #[cfg(feature = "wasm")]
+    fn lent_to(&self, instance: &Instance) -> Option<module_component::Origin> {
+        let Reach::Component(module) = &self.running(instance).reach else { return None };
+        let credential = self.externals.credentials.get(instance.credential?)?;
+        crate::externals::lent_to_a_call(module.reaches().address_field.as_deref(), &crate::secret_stores::current_fields(credential))
+    }
+
     fn advertises(&self, instance: &Instance, method: &str) -> bool {
         self.running(instance).methods.iter().any(|m| m == method)
     }
@@ -997,7 +1005,16 @@ impl<'s> SegmentAdapters<'s> {
         if let Some(run) = run {
             run.room_for(&package).map_err(|message| CallFailure::RequestLimit { message, sent: false })?;
         }
-        let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within }, counted: counted.as_ref(), run: run.map(|run| &**run) };
+        #[cfg(feature = "wasm")]
+        let lent = self.lent_to(owner);
+        let reading = Reading {
+            url: &url,
+            limits: module_transport::Limits { bytes: bound, within },
+            counted: counted.as_ref(),
+            run: run.map(|run| &**run),
+            #[cfg(feature = "wasm")]
+            lent: lent.as_ref(),
+        };
         let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, reading).await {
             Ok(fetched) => fetched,
             Err(module_transport::Failure::OverTheBound { declared }) => {
@@ -1273,13 +1290,16 @@ async fn read_stored(documents: &crate::documents::Documents, tenant: &str, obje
 /// fetched it: a URL is no way around the hosts it may reach.
 #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
 async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_>) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
+    #[cfg(feature = "wasm")]
+    let Reading { url, limits, counted, run, lent } = reading;
+    #[cfg(not(feature = "wasm"))]
     let Reading { url, limits, counted, run } = reading;
     if url.is_empty() {
         return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url").into());
     }
     #[cfg(feature = "wasm")]
     if let Reach::Component(module) = reach {
-        component_may_fetch(module, adapter_type, url)?;
+        component_may_fetch(module, adapter_type, url, lent)?;
     }
     http_get(url, limits, &HostRead { rate: counted, run }).await
 }
@@ -1293,6 +1313,10 @@ struct Reading<'a> {
     counted: Option<&'a CountedRead>,
     /// The run the read is made for: each try it sends is one of its requests.
     run: Option<&'a crate::run_requests::RunRequests>,
+    /// The origin the credential of the call that answered the URL lends that call
+    /// (crate::externals::lent_to_a_call): the read reaches what that call could, and no other call's.
+    #[cfg(feature = "wasm")]
+    lent: Option<&'a module_component::Origin>,
 }
 
 /// What each try of the host's read of a link asks and counts: a place at the module's limits, when it counts
@@ -1358,7 +1382,7 @@ impl module_transport::EachTry for CountedRead {
 /// http or https URL to a host the component may reach (never a module's
 /// socket), whose host and port are the ones `http_get` connects to.
 #[cfg(feature = "wasm")]
-fn component_may_fetch(module: &module_component::ComponentModule, adapter_type: &str, url: &str) -> Result<(), String> {
+fn component_may_fetch(module: &module_component::ComponentModule, adapter_type: &str, url: &str, lent: Option<&module_component::Origin>) -> Result<(), String> {
     use crate::module_transport::Address;
     let refused = |what: &str| format!("the file module \"{adapter_type}\" answered: this module may not reach {what}: the host refused the request");
     let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
@@ -1373,7 +1397,7 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
         }
         _ => false,
     };
-    match connected && module.may_reach(&uri) {
+    match connected && module.may_reach(&uri, lent) {
         true => Ok(()),
         false => Err(refused(host)),
     }
@@ -1614,7 +1638,7 @@ mod tests {
     /// (crates/module-component/tests/fixture/hello, built with module-kit's tools).
     #[cfg(feature = "wasm")]
     fn reading(url: &str) -> Reading<'_> {
-        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) }, counted: None, run: None }
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) }, counted: None, run: None, lent: None }
     }
 
     /// The hello fixture, lent the addresses in `lent` (each its scheme, host and port).
@@ -1673,6 +1697,14 @@ mod tests {
             // The user's own host is the component's to reach, so its file is fetched.
             assert_eq!(fetch_owned_file(&hello(&[&url]), "hello", reading(&url)).await.unwrap().0, b"hi");
             assert_eq!(accepted.get(), 1);
+            // The address the answering call's credential lends is that call's to reach, and another call's is not.
+            let own = module_component::Origin::of(&url);
+            assert_eq!(fetch_owned_file(&hello(&[]), "hello", Reading { lent: own.as_ref(), ..reading(&url) }).await.unwrap().0, b"hi");
+            assert_eq!(accepted.get(), 2);
+            let other = module_component::Origin::of("http://127.0.0.1:1");
+            let refused: String = fetch_owned_file(&hello(&[]), "hello", Reading { lent: other.as_ref(), ..reading(&url) }).await.unwrap_err().into();
+            assert_eq!(refused, "the file module \"hello\" answered: this module may not reach 127.0.0.1: the host refused the request");
+            assert_eq!(accepted.get(), 2);
             // A served module's file is fetched as before.
             assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", reading(&url)).await.unwrap().0, b"hi");
         });
@@ -1689,7 +1721,7 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             // The same read an ordinary file read makes: its answer declares 2 bytes, and the bound is 1.
-            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) }, counted: None, run: None }).await;
+            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) }, counted: None, run: None, lent: None }).await;
             assert!(matches!(over, Err(module_transport::Failure::OverTheBound { declared: Some(2) })), "{over:?}");
         });
     }
@@ -1754,7 +1786,7 @@ mod tests {
 
     #[cfg(feature = "wasm")]
     fn counted_reading<'a>(url: &'a str, within: std::time::Duration, counted: &'a CountedRead) -> Reading<'a> {
-        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within }, counted: Some(counted), run: None }
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within }, counted: Some(counted), run: None, lent: None }
     }
 
     #[cfg(feature = "wasm")]

@@ -180,7 +180,7 @@ fn lent(store: &Arc<Disk>, readable: Vec<Value>, in_flight: &InFlight) -> FilesL
 }
 
 async fn ask_with(module: &ComponentModule, envelope: &str, files: FilesLending) -> Result<String, ComponentError> {
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("no state"), files, limits: module_component::RequestLimits::NotCounted };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("no state"), files, limits: module_component::RequestLimits::NotCounted, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 
@@ -567,6 +567,7 @@ async fn ask_lent_state(module: &ComponentModule, store: &Arc<Held>, envelope: &
         lending: Lending { state: StateAccess::ReadWrite(place), run: None },
         files: FilesLending::not_lent("records.list"),
         limits: module_component::RequestLimits::NotCounted,
+        lent: None,
     };
     String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
 }
@@ -978,7 +979,7 @@ fn two_calls_at_once_on_one_instance_cannot_be_told_apart_so_a_body_counts_again
 /// Like `ask_with`, but the call is lent a header, so its envelope carries the id its requests name.
 async fn ask_lent_an_id(module: &ComponentModule, envelope: &str) -> Result<String, ComponentError> {
     let header = (module_component::HeaderName::from_static("x-test-call"), module_component::HeaderValue::from_static("kit"));
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("no state"), files: FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("no state"), files: FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 

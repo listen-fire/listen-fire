@@ -237,7 +237,7 @@ const LABEL: &str = "x-listen-fire-kit-call";
 
 async fn call_limited(module: &ComponentModule, envelope: &str, label: &'static str, limits: RequestLimits) -> Result<String, ComponentError> {
     let header = (HeaderName::from_static(LABEL), HeaderValue::from_static(label));
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 

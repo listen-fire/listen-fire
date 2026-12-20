@@ -1337,7 +1337,7 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
         let cache_dir = cache_dir();
         #[cfg(not(feature = "wasm"))]
         let cache_dir = None;
-        return component_reach(external, component, ComponentConfig { project_root: &project.root, base_url_override, credentials, call_deadline: project.call_timeout, cache_dir });
+        return component_reach(external, component, ComponentConfig { project_root: &project.root, base_url_override, call_deadline: project.call_timeout, cache_dir });
     }
     let state_dir = project.lf_dir.join("externals").join(name);
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
@@ -1386,9 +1386,6 @@ struct ComponentConfig<'c> {
     /// The install's `--base-url`, lent to the module as a served one's
     /// MODULE_BASE_URL_OVERRIDE is.
     base_url_override: Option<&'c str>,
-    /// The address in each entry's field the module's package names (`lf.addressField`) is
-    /// reachable too: its scheme, host and port.
-    credentials: &'c Credentials,
     call_deadline: std::time::Duration,
     /// Where compiled components are kept; a test points it at a folder of its own.
     cache_dir: Option<PathBuf>,
@@ -1435,10 +1432,10 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     let Declaring { external, declared, config } = declaring;
     let name = &external.manifest.name;
     let DeclaredComponent { path, reaches, reaches_any_host, address_field, capabilities, checked } = declared;
-    let origins = lent_origins(LentFrom { module: name, address_field: address_field.as_deref(), credentials: config.credentials, base_url_override: config.base_url_override });
+    let origins: Vec<module_component::Origin> = config.base_url_override.and_then(module_component::Origin::of).into_iter().collect();
     let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
     let any_host = reaches_any_host.is_some();
-    let key = LoadKey { path: &path, declared: &reaches, any_host, address_field: address_field.as_deref(), capabilities: &capabilities, checksum, base_url_override: config.base_url_override, origins: &origins, call_deadline: config.call_deadline }.text();
+    let key = LoadKey { path: &path, declared: &reaches, any_host, address_field: address_field.as_deref(), capabilities: &capabilities, checksum, base_url_override: config.base_url_override, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
@@ -1470,33 +1467,15 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     Ok(Reach::Component(module))
 }
 
-/// Where a module's lent addresses are read from.
+/// The origin a call made with a credential whose fields are `fields` is lent: the scheme, host and port of
+/// the address in the field the module's package names (`lf.addressField`, compared as `same_name` compares),
+/// read as the call reads the credential. One instance serves every credential of the module, so each call
+/// carries its own and no other call's; an address changed since the module loaded is lent at the next call.
+/// An address that is no http or https URL with a host lends nothing; `credential add` refuses one as it is typed.
 #[cfg(feature = "wasm")]
-struct LentFrom<'l> {
-    /// The module's name in this project: its credentials are the entries for it.
-    module: &'l str,
-    address_field: Option<&'l str>,
-    credentials: &'l Credentials,
-    /// The install's `--base-url`.
-    base_url_override: Option<&'l str>,
-}
-
-/// The origins a module's user lent it: the address in the field its package names, of every entry for it in
-/// the project, and the install's `--base-url`. One instance serves every connection of the module in a
-/// project, and every one of these was typed by the operator, so the instance is lent them all. An address
-/// that is no http or https URL with a host lends nothing; `credential add` refuses one as it is typed.
-#[cfg(feature = "wasm")]
-fn lent_origins(from: LentFrom<'_>) -> Vec<module_component::Origin> {
-    let LentFrom { module, address_field, credentials, base_url_override } = from;
-    let addresses = address_field.into_iter().flat_map(|field| {
-        credentials.iter().filter(move |credential| credential.external == module).filter_map(move |credential| {
-            crate::secret_stores::current_fields(credential).into_iter().find(|(name, _)| crate::secrets::same_name(name, field)).map(|(_, value)| value)
-        })
-    });
-    let mut origins: Vec<module_component::Origin> = addresses.chain(base_url_override.map(str::to_string)).filter_map(|url| module_component::Origin::of(&url)).collect();
-    origins.sort_by_key(|origin| origin.to_string());
-    origins.dedup();
-    origins
+pub fn lent_to_a_call(address_field: Option<&str>, fields: &crate::secrets_family::Fields) -> Option<module_component::Origin> {
+    let field = address_field?;
+    fields.iter().find(|(name, _)| crate::secrets::same_name(name, field)).and_then(|(_, address)| module_component::Origin::of(address))
 }
 
 /// The origin an address lends a component (its scheme, host and port, the port written only when it is not the
@@ -1510,8 +1489,8 @@ pub fn lent_origin(address: &str) -> Option<String> {
     origin
 }
 
-/// What a loaded component is shared under: one load per file, hosts, lent
-/// addresses and deadline.
+/// What a loaded component is shared under: one load per file, hosts, base URL
+/// and deadline. A credential's address is no part of it: each call carries its own.
 #[cfg(feature = "wasm")]
 struct LoadKey<'k> {
     path: &'k Path,
@@ -1526,8 +1505,6 @@ struct LoadKey<'k> {
     /// An installed module's checksum, of the bytes that were checked and are loaded.
     checksum: Option<&'k str>,
     base_url_override: Option<&'k str>,
-    /// The addresses its user lent it: a changed address loads another instance.
-    origins: &'k [module_component::Origin],
     call_deadline: std::time::Duration,
 }
 
@@ -1535,14 +1512,13 @@ struct LoadKey<'k> {
 impl LoadKey<'_> {
     fn text(&self) -> String {
         let shared = format!(
-            "{}\0{}\0{}\0{:?}\0{:?}\0{}\0{}\0{:?}",
+            "{}\0{}\0{}\0{:?}\0{:?}\0{}\0{:?}",
             self.path.display(),
             self.declared.join(","),
             self.any_host,
             self.address_field,
             self.capabilities,
             self.base_url_override.unwrap_or_default(),
-            self.origins.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
             self.call_deadline
         );
         // `install` and `update` replace an installed file at the same path,
@@ -2065,7 +2041,7 @@ pub(crate) mod tests {
     #[test]
     fn a_build_without_wasm_refuses_a_component_by_name() {
         let external = External { dir: PathBuf::from("/x"), manifest: serde_yaml::from_str("name: airtable\ncomponent: \"@lf/airtable\"\n").unwrap(), installed: None };
-        let config = ComponentConfig { project_root: Path::new("/x"), base_url_override: None, credentials: &Vec::new(), call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
+        let config = ComponentConfig { project_root: Path::new("/x"), base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: None };
         let refusal = component_reach(&external, "@lf/airtable", config).err().unwrap();
         assert_eq!(refusal, "external \"airtable\": this build of listen-fire has no WebAssembly support");
     }
@@ -2531,7 +2507,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, origins: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, Placed { locked: &first, wasm: b"the first file" });
@@ -2550,7 +2526,7 @@ pub(crate) mod tests {
             let project = test_project(&root);
             let ready_now = || scan_externals(&project).unwrap()[0].installed.as_ref().unwrap().verify().unwrap();
             let key_of = |ready: &crate::installed::Ready| {
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, origins: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
@@ -2576,7 +2552,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, origins: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.as_deref(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
@@ -2605,9 +2581,8 @@ pub(crate) mod tests {
             let found = scan_externals(&project).unwrap();
             let declared = DeclaredComponent::installed(found[0].installed.as_ref().unwrap().verify().unwrap());
             std::fs::write(root.join("lf-modules/@lf/airtable/module.wasm"), b"not the checked module").unwrap();
-            let credentials = Vec::new();
             let cache = temp_root();
-            let config = ComponentConfig { project_root: &root, base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
+            let config = ComponentConfig { project_root: &root, base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
             match load_component(Declaring { external: &found[0], declared, config }) {
                 Ok(Reach::Component(_)) => {}
                 Ok(_) => panic!("expected a component"),
@@ -2634,9 +2609,8 @@ pub(crate) mod tests {
             let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
             let checked = crate::role_contract::component_agrees(&ready.checked.bytes, crate::role_contract::Declaring { written: "@lf/airtable", role: None, declared: &ready.capabilities }).unwrap_err();
             let declared = DeclaredComponent::installed(ready);
-            let credentials = Vec::new();
             let cache = temp_root();
-            let config = ComponentConfig { project_root: &root, base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
+            let config = ComponentConfig { project_root: &root, base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
             let refused = match load_component(Declaring { external: &found[0], declared, config }) {
                 Ok(_) => panic!("an adapter that declares models was loaded"),
                 Err(refusal) => refusal,
@@ -2705,7 +2679,7 @@ pub(crate) mod tests {
                     let lending = module_component::Lending { state: module_component::StateAccess::ReadWrite(place), run: None };
                     let module = module.clone();
                     async move {
-                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted };
+                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted, lent: None };
                         String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
                     }
                 };

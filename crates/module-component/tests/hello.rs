@@ -124,7 +124,7 @@ fn labels(asked: &Asked, _: usize) -> Answer {
 
 async fn labelled(module: &ComponentModule, envelope: &str, label: &'static str) -> Result<String, ComponentError> {
     let header = (module_component::HeaderName::from_static(LABEL), module_component::HeaderValue::from_static(label));
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: module_component::Lending::refusing("none"), files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: module_component::Lending::refusing("none"), files: module_component::FilesLending::not_lent("records.list"), limits: module_component::RequestLimits::NotCounted, lent: None };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 
@@ -232,9 +232,14 @@ fn a_url_handed_to_the_host_may_reach_only_what_the_module_may() {
     let wasm = hello_wasm();
     let reaches = Reaches { declared: vec!["api.airtable.com".to_owned()], origins: Origin::of("http://127.0.0.1:5123").into_iter().collect(), address_field: None, any_host: false };
     let module = ComponentModule::load(&wasm, Loading::new(reaches, declares_state_and_files())).unwrap();
-    let may = |url: &str| module.may_reach(&url.parse().unwrap());
+    let may = |url: &str| module.may_reach(&url.parse().unwrap(), None);
     assert!(may("https://api.airtable.com/v0/file"));
     assert!(may("http://127.0.0.1:5123/file"));
+    // The address the answering call's credential lends: its own, and no other call's.
+    let call = Origin::of("http://127.0.0.1:6001/api");
+    assert!(module.may_reach(&"http://127.0.0.1:6001/file".parse().unwrap(), call.as_ref()));
+    assert!(!may("http://127.0.0.1:6001/file"), "a URL no call answered is not lent a credential's address");
+    assert!(!module.may_reach(&"http://127.0.0.1:6002/file".parse().unwrap(), call.as_ref()));
     assert!(!may("http://127.0.0.1:5124/file"), "another port of the lent address's host");
     assert!(!may("https://127.0.0.1:5123/file"), "another scheme on the lent address's host and port");
     assert!(!may("http://api.airtable.com/v0/file"));
@@ -250,7 +255,7 @@ fn a_url_handed_to_the_host_may_reach_any_host_when_the_module_may() {
     let wasm = hello_wasm();
     let reaches = Reaches { declared: vec!["api.attio.com".to_owned()], origins: Origin::of("http://127.0.0.1:5123").into_iter().collect(), address_field: None, any_host: true };
     let module = ComponentModule::load(&wasm, Loading::new(reaches, declares_state_and_files())).unwrap();
-    let may = |url: &str| module.may_reach(&url.parse().unwrap());
+    let may = |url: &str| module.may_reach(&url.parse().unwrap(), None);
     assert!(may("https://api.attio.com/v2/files/1"));
     assert!(may("https://files.example/signed?token=1"));
     assert!(may("http://127.0.0.1:5123/file"));
@@ -259,7 +264,7 @@ fn a_url_handed_to_the_host_may_reach_any_host_when_the_module_may() {
     assert!(!may("ftp://files.example/file"));
     let named_only = Reaches { declared: vec!["api.attio.com".to_owned()], origins: Origin::of("http://127.0.0.1:5123").into_iter().collect(), address_field: None, any_host: false };
     let module = ComponentModule::load(&wasm, Loading::new(named_only, declares_state_and_files())).unwrap();
-    assert!(!module.may_reach(&"https://files.example/signed".parse().unwrap()), "a module that names its hosts only is refused every other");
+    assert!(!module.may_reach(&"https://files.example/signed".parse().unwrap(), None), "a module that names its hosts only is refused every other");
 }
 
 #[test]

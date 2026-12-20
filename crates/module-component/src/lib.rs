@@ -220,12 +220,12 @@ pub struct Reaches {
     /// The hosts its package declares (`lf.reaches`): over HTTPS, on the
     /// default port, only.
     pub declared: Vec<String>,
-    /// The origins its user lent it: the address in the credential field its package names
-    /// (`address_field`), and the base URL given at `listen-fire connect --base-url`. Each is that
-    /// scheme, host and port only, on any path.
+    /// The origins its user lent every call of it: the base URL given at `listen-fire connect --base-url`,
+    /// which is the install's. Each is that scheme, host and port only, on any path. The address in a
+    /// credential's field is lent to the calls made with that credential only (`Calling::lent`).
     pub origins: Vec<Origin>,
-    /// The credential field whose address its user lends it (`lf.addressField`): a field the module
-    /// may not rewrite itself, since that would lend it another address.
+    /// The credential field whose address its user lends each call made with that credential
+    /// (`lf.addressField`): a field the module may not rewrite itself, since that would lend it another address.
     pub address_field: Option<String>,
     /// Whether its package declares `lf.reachesAnyHost`: it cannot name the hosts it reaches, so any
     /// host is let through over HTTPS on the default port, as a declared host is. The scheme and port
@@ -271,21 +271,36 @@ impl std::fmt::Display for Origin {
 }
 
 impl Reaches {
-    fn allow(&self, uri: &http::Uri) -> bool {
+    /// Whether a request to `uri` may go out, made by the call whose credential lends `call` (None for a
+    /// request that names no call in flight, or a call whose credential lends nothing).
+    fn allow(&self, uri: &http::Uri, call: Option<&Origin>) -> bool {
         let Some(host) = uri.host() else { return false };
         let https_default = uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.port_u16().is_none_or(|port| port == 443);
-        let lent_origin = Origin::of_uri(uri).is_some_and(|origin| self.origins.contains(&origin));
+        let lent_origin = Origin::of_uri(uri).is_some_and(|origin| self.origins.contains(&origin) || call == Some(&origin));
         lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))))
     }
 }
 
+/// The origin the call a request names was lent by its credential: none when the request names no call in
+/// flight, so a request of no call reaches only what every call of the module may.
+fn lent_to_the_call(live: &Live, named: Option<u64>) -> Option<Origin> {
+    let live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    named.and_then(|id| live.get(&id)).and_then(|call| call.lent.clone())
+}
+
 /// What the host tells a module's log when it refuses a request: the module's own error says only
 /// that the host refused, so its author learns here what would let it through.
-fn refused_request(uri: &http::Uri) -> String {
+fn refused_request(uri: &http::Uri, reaches: &Reaches, named: Option<u64>) -> String {
     let to = Origin::of_uri(uri).map_or_else(|| "an address that is not an http or https URL with a host".to_owned(), |origin| origin.to_string());
-    format!(
-        "listen-fire refused this module's request to {to}: it is not a host its package lists (lf.reaches) nor an address its user gave it. A module that reads its address from a credential field names that field in its package as lf.addressField."
-    )
+    let why = match (&reaches.address_field, named) {
+        (None, _) => "it is not a host its package lists (lf.reaches) nor an address its user gave it. A module that reads its address from a credential field names that field in its package as lf.addressField.".to_owned(),
+        (Some(field), Some(_)) => format!("it is not a host its package lists (lf.reaches) nor the address in {} of the credential this call is made with.", json_string(field)),
+        (Some(field), None) => format!(
+            "it names no call, so it may reach only the hosts its package lists (lf.reaches). The address in {} is lent to the calls made with its credential, whose requests name their call when sent through ctx.fetch.",
+            json_string(field)
+        ),
+    };
+    format!("listen-fire refused this module's request to {to}: {why}")
 }
 
 /// Which contract a component is loaded for: an adapter's (plain, or keeping
@@ -608,6 +623,10 @@ pub struct Calling<'a> {
     pub files: FilesLending,
     /// What the call's web requests ask before they are sent. No default: every caller says what it counts.
     pub limits: RequestLimits,
+    /// The origin the call's credential lends it: the scheme, host and port of the address in the field the
+    /// module's package names (`Reaches::address_field`), read from the credential the call is made with. Only
+    /// this call's requests may reach it. No default: every caller says what it lends.
+    pub lent: Option<Origin>,
 }
 
 /// What one call asks of the instance.
@@ -618,6 +637,7 @@ struct Asked {
     lending: Lending,
     files: FilesLending,
     limits: RequestLimits,
+    lent: Option<Origin>,
 }
 
 /// One call waiting for the instance.
@@ -669,12 +689,14 @@ struct LiveCall {
     asking: Arc<Semaphore>,
     /// The places of this call's requests waiting for a place at once, asking or not.
     waiting: Arc<Semaphore>,
+    /// The origin its credential lends it (`Calling::lent`).
+    lent: Option<Origin>,
 }
 
 impl LiveCall {
     fn new(counted: Counted, ending: watch::Sender<Ending>, limits: RequestLimits, bounds: RequestBounds) -> Self {
         let (asking, waiting) = (Arc::new(Semaphore::new(bounds.asking_per_call)), Arc::new(Semaphore::new(bounds.waiting_per_call)));
-        LiveCall { counted, ending, limits, began: Instant::now(), asking, waiting }
+        LiveCall { counted, ending, limits, began: Instant::now(), asking, waiting, lent: None }
     }
 }
 
@@ -1088,7 +1110,7 @@ impl ComponentModule {
     /// module state.
     pub async fn call(&self, tenant: &str, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
         let files = FilesLending::Refused("this call is lent no files".to_owned());
-        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state"), files, limits: RequestLimits::NotCounted }).await
+        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state"), files, limits: RequestLimits::NotCounted, lent: None }).await
     }
 
     /// `call`, whose requests carry `calling.header` when it has one, and
@@ -1098,7 +1120,7 @@ impl ComponentModule {
             Contract::Adapter => {}
             Contract::Role { .. } => return Err(self.loaded_for_another()),
         }
-        let Calling { tenant, envelope, header, lending, files, limits } = calling;
+        let Calling { tenant, envelope, header, lending, files, limits, lent } = calling;
         let lending = match &self.loaded.declared.state {
             Declaration::NotDeclared(why) => Lending { state: StateAccess::Refused(why.clone()), run: lending.run },
             Declaration::Declared => lending,
@@ -1107,7 +1129,7 @@ impl ComponentModule {
             Declaration::NotDeclared(why) => FilesLending::Refused(why.clone()),
             Declaration::Declared => files,
         };
-        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending, files, limits }).await
+        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending, files, limits, lent }).await
     }
 
     /// Calls the role's `handle` once with one slot request, on the module's
@@ -1120,7 +1142,7 @@ impl ComponentModule {
         }
         let lending = Lending::refusing("a module that fills a role keeps no module state");
         let files = FilesLending::Refused("a module that fills a role is lent no files".to_owned());
-        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending, files, limits: RequestLimits::NotCounted }).await
+        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending, files, limits: RequestLimits::NotCounted, lent: None }).await
     }
 
     fn loaded_for_another(&self) -> ComponentError {
@@ -1171,13 +1193,13 @@ impl ComponentModule {
         &self.loaded.reaches
     }
 
-    /// Whether the module could itself reach `uri` through `wasi:http`: an
-    /// http or https URL to a host it may reach. A URL the module hands its
-    /// host to fetch (a file's) is fetched only when this holds, so the host
-    /// never reaches further for it than it could.
-    pub fn may_reach(&self, uri: &http::Uri) -> bool {
+    /// Whether the module could itself reach `uri` through `wasi:http`, in a call whose credential lends
+    /// `call`: an http or https URL to a host it may reach. A URL the module hands its host to fetch (a
+    /// file's) is fetched only when this holds for the call that answered it, so the host never reaches
+    /// further for it than that call could.
+    pub fn may_reach(&self, uri: &http::Uri, call: Option<&Origin>) -> bool {
         let web = uri.scheme() == Some(&http::uri::Scheme::HTTP) || uri.scheme() == Some(&http::uri::Scheme::HTTPS);
-        web && self.loaded.reaches.allow(uri)
+        web && self.loaded.reaches.allow(uri, call)
     }
 
     /// The lines logged so far, by every instance, oldest first, at most `LOG_LINES` and a line that
@@ -1335,7 +1357,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
                 let mut call = |job: Job, left: Duration| {
-                    let Job { asked: Asked { tenant, envelope, header, lending, files, limits }, answer, .. } = job;
+                    let Job { asked: Asked { tenant, envelope, header, lending, files, limits, lent: lent_origin }, answer, .. } = job;
                     let id = next_id;
                     next_id += 1;
                     owed.borrow_mut().insert(id, answer);
@@ -1345,7 +1367,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let counted = Counted::default();
                     let ending = watch::channel(Ending::Open).0;
                     let live = live.clone();
-                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall::new(counted.clone(), ending.clone(), limits, request_bounds));
+                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall { lent: lent_origin, ..LiveCall::new(counted.clone(), ending.clone(), limits, request_bounds) });
                     // Every call is told its id, lent a header or not. The user's base address goes with it, as a
                     // module built before calls were named reads it from here, and only from here, once it is told an id.
                     if let Some(header) = header {
@@ -1781,8 +1803,9 @@ impl WasiHttpHooks for Hooks {
         options: Option<RequestOptions>,
         processed: Io,
     ) -> Sent {
-        if !self.reaches.allow(request.uri()) {
-            self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_request(request.uri()));
+        let named = named_call(request.headers());
+        if !self.reaches.allow(request.uri(), lent_to_the_call(&self.live, named).as_ref()) {
+            self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_request(request.uri(), &self.reaches, named));
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
         let host = request.uri().host().unwrap_or_default().to_owned();
@@ -1791,7 +1814,6 @@ impl WasiHttpHooks for Hooks {
             LengthHeaders::Length(declared) => Some(declared),
             LengthHeaders::Disagree => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(LENGTHS_DISAGREE.to_owned()))) }),
         };
-        let named = named_call(request.headers());
         // What is counted is the body's bytes. The address and the headers are not.
         let Charged { counted, endings } = match whose_request(&self.live, named) {
             Belongs::NoCall => {
@@ -1924,7 +1946,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 mod tests {
     use super::{
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        gating_of, refused_request, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
+        gating_of, lent_to_the_call, refused_request, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2139,7 +2161,7 @@ mod tests {
 
     #[test]
     fn a_declared_host_is_reached_over_https_on_the_default_port_only() {
-        let allow = |uri: &str| reaches().allow(&uri.parse().unwrap());
+        let allow = |uri: &str| reaches().allow(&uri.parse().unwrap(), None);
         assert!(allow("https://api.airtable.com/v0/meta"));
         assert!(allow("https://API.airtable.com:443/v0/meta"));
         assert!(!allow("http://api.airtable.com/v0/meta"));
@@ -2153,22 +2175,22 @@ mod tests {
 
     #[test]
     fn a_module_that_reaches_any_host_is_allowed_any_host_over_https_on_the_default_port() {
-        let allow = |uri: &str| reaches_any_host().allow(&uri.parse().unwrap());
+        let allow = |uri: &str| reaches_any_host().allow(&uri.parse().unwrap(), None);
         assert!(allow("https://api.attio.com/v2/files/1/download"));
         assert!(allow("https://files.example/signed?token=1"));
         assert!(allow("https://FILES.example:443/signed"));
         assert!(allow("https://10.0.0.5/"), "the address a name resolves to is not checked, as for a declared host");
         assert!(allow("https://[::1]/"));
-        assert!(!reaches().allow(&"https://files.example/signed".parse().unwrap()), "a module that does not declare it names every host");
+        assert!(!reaches().allow(&"https://files.example/signed".parse().unwrap(), None), "a module that does not declare it names every host");
         let none_named = Reaches { declared: Vec::new(), ..reaches_any_host() };
-        assert!(none_named.allow(&"https://files.example/signed".parse().unwrap()), "the flag alone lets a host through");
+        assert!(none_named.allow(&"https://files.example/signed".parse().unwrap(), None), "the flag alone lets a host through");
         let nothing = Reaches { declared: Vec::new(), origins: Vec::new(), address_field: None, any_host: false };
-        assert!(!nothing.allow(&"https://files.example/signed".parse().unwrap()), "an empty list still means no host");
+        assert!(!nothing.allow(&"https://files.example/signed".parse().unwrap(), None), "an empty list still means no host");
     }
 
     #[test]
     fn a_module_that_reaches_any_host_is_refused_http_and_other_ports() {
-        let allow = |uri: &str| reaches_any_host().allow(&uri.parse().unwrap());
+        let allow = |uri: &str| reaches_any_host().allow(&uri.parse().unwrap(), None);
         assert!(!allow("http://files.example/signed"));
         assert!(!allow("http://files.example:443/signed"));
         assert!(!allow("https://files.example:8443/signed"));
@@ -2193,7 +2215,7 @@ mod tests {
             .filter_map(|case| {
                 let url = case["url"].as_str().unwrap();
                 let reaches = Reaches { declared: hosts(case, "declared"), origins: origins(case), address_field: None, any_host: case["anyHost"].as_bool().unwrap() };
-                let allowed = url.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri));
+                let allowed = url.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri, None));
                 (allowed != case["allowed"].as_bool().unwrap()).then(|| format!("{url} ({}): allowed is {allowed}", case["comment"].as_str().unwrap()))
             })
             .collect();
@@ -2227,7 +2249,7 @@ mod tests {
             ("http://localhost:9/x", false),
             ("/v1/chat", false),
         ];
-        let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri)))).collect();
+        let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri, None)))).collect();
         assert_eq!(seen, rows);
     }
 
@@ -2258,7 +2280,7 @@ mod tests {
             ("https://api.openai.com/v1/chat", true),
             ("http://api.openai.com/v1/chat", false),
         ];
-        let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri)))).collect();
+        let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri, None)))).collect();
         assert_eq!(seen, rows);
         assert_eq!(Origin::of("ftp://127.0.0.1:21/"), None);
         assert_eq!(Origin::of("/v1"), None);
@@ -2290,18 +2312,61 @@ mod tests {
         let seen: Vec<(&str, Option<String>)> = rows.iter().map(|(typed, _)| (*typed, Origin::of(typed).map(|origin| origin.to_string()))).collect();
         assert_eq!(seen, rows.iter().map(|(typed, shown)| (*typed, shown.map(str::to_owned))).collect::<Vec<_>>());
         let reaches = Reaches { declared: Vec::new(), origins: lent(&["http://me:hunter2@127.0.0.1:9001/mcp"]), address_field: None, any_host: false };
-        assert!(reaches.allow(&"http://127.0.0.1:9001/other".parse().unwrap()));
-        assert!(reaches.allow(&"http://someone@127.0.0.1:9001/".parse().unwrap()), "a request's user name is no part of where it goes");
-        assert!(!reaches.allow(&"http://127.0.0.1:9002/".parse().unwrap()));
+        assert!(reaches.allow(&"http://127.0.0.1:9001/other".parse().unwrap(), None));
+        assert!(reaches.allow(&"http://someone@127.0.0.1:9001/".parse().unwrap(), None), "a request's user name is no part of where it goes");
+        assert!(!reaches.allow(&"http://127.0.0.1:9002/".parse().unwrap(), None));
     }
 
     #[test]
     fn a_refused_request_tells_the_log_what_would_let_it_through_and_no_more_of_the_address() {
+        let unnamed = Reaches::default();
+        let named = Reaches { address_field: Some("baseUrl".to_owned()), ..Reaches::default() };
+        let secret: http::Uri = "http://me:hunter2@127.0.0.1:9/secret?key=1".parse().unwrap();
         assert_eq!(
-            refused_request(&"http://me:hunter2@127.0.0.1:9/secret?key=1".parse().unwrap()),
+            refused_request(&secret, &unnamed, Some(1)),
             "listen-fire refused this module's request to http://127.0.0.1:9: it is not a host its package lists (lf.reaches) nor an address its user gave it. A module that reads its address from a credential field names that field in its package as lf.addressField."
         );
-        assert!(refused_request(&"/relative".parse().unwrap()).starts_with("listen-fire refused this module's request to an address that is not an http or https URL with a host:"));
+        assert_eq!(
+            refused_request(&secret, &named, Some(1)),
+            "listen-fire refused this module's request to http://127.0.0.1:9: it is not a host its package lists (lf.reaches) nor the address in \"baseUrl\" of the credential this call is made with."
+        );
+        assert_eq!(
+            refused_request(&secret, &named, None),
+            "listen-fire refused this module's request to http://127.0.0.1:9: it names no call, so it may reach only the hosts its package lists (lf.reaches). The address in \"baseUrl\" is lent to the calls made with its credential, whose requests name their call when sent through ctx.fetch."
+        );
+        assert!(refused_request(&"/relative".parse().unwrap(), &unnamed, None).starts_with("listen-fire refused this module's request to an address that is not an http or https URL with a host:"));
+    }
+
+    /// I1: a credential's address is lent to the calls made with that credential, never to another call of
+    /// the same instance, nor to a request that names no call. The install's own origin is every call's.
+    #[test]
+    fn a_request_reaches_the_address_of_the_call_it_names_and_no_other_calls() {
+        let (a, b) = ("http://127.0.0.1:9001/", "http://127.0.0.1:9002/");
+        let live = Live::default();
+        for (id, lent) in [(1, Origin::of(a)), (2, Origin::of(b)), (3, None)] {
+            live.lock().unwrap().insert(id, LiveCall { lent, ..LiveCall::new(Counted::default(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, RequestBounds::default()) });
+        }
+        let reaches = Reaches { declared: vec!["api.example".into()], origins: lent(&["http://127.0.0.1:9009"]), address_field: Some("baseUrl".into()), any_host: false };
+        let may = |named: Option<u64>, uri: &str| reaches.allow(&uri.parse().unwrap(), lent_to_the_call(&live, named).as_ref());
+        let rows: Vec<(Option<u64>, &str, bool)> = vec![
+            (Some(1), a, true),
+            (Some(1), b, false),
+            (Some(2), b, true),
+            (Some(2), a, false),
+            (Some(3), a, false),
+            (None, a, false),
+            (None, b, false),
+            (Some(99), a, false),
+            (None, "https://api.example/x", true),
+            (None, "http://127.0.0.1:9009/x", true),
+            (Some(1), "http://127.0.0.1:9009/x", true),
+        ];
+        let seen: Vec<(Option<u64>, &str, bool)> = rows.iter().map(|(named, uri, _)| (*named, *uri, may(*named, uri))).collect();
+        assert_eq!(seen, rows);
+        // A call's lend changes with the credential it is made with, on the same instance: nothing is loaded again.
+        live.lock().unwrap().get_mut(&1).unwrap().lent = Origin::of("http://127.0.0.1:9003");
+        assert!(may(Some(1), "http://127.0.0.1:9003/"));
+        assert!(!may(Some(1), a));
     }
 
     #[test]
@@ -2322,7 +2387,7 @@ mod tests {
 
     #[test]
     fn the_users_own_address_is_reached_on_its_own_scheme_and_port_only() {
-        let allow = |uri: &str| reaches().allow(&uri.parse().unwrap());
+        let allow = |uri: &str| reaches().allow(&uri.parse().unwrap(), None);
         assert!(allow("http://127.0.0.1:5123/airtable"));
         assert!(!allow("https://127.0.0.1/airtable"));
         assert!(!allow("https://127.0.0.1:5123/airtable"));
@@ -2419,6 +2484,7 @@ mod tests {
             lending: Lending::refusing("no state"),
             files: FilesLending::Refused("no files".to_owned()),
             limits: RequestLimits::NotCounted,
+            lent: None,
         };
         (Job { asked, sent, answer }, answered)
     }

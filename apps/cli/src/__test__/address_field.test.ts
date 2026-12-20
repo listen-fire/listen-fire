@@ -166,6 +166,36 @@ test('each credential lends its own address: that scheme, host and port, and no 
   }
 });
 
+test("a call is lent its own credential's address only: another credential's address is refused to it, and the refusal names the field", async () => {
+  const [a, b] = [await counting(), await counting()];
+  try {
+    const at = reacherProject({ addressField: 'baseUrl' });
+    await added(at, 'first', { baseUrl: a.url, moveField: 'moveField', moveTo: `${b.url}/x` });
+    await added(at, 'second', { baseUrl: b.url, moveField: 'moveField', moveTo: `${a.url}/y` });
+    await added(at, 'third', { baseUrl: a.url, moveField: 'moveField', moveTo: `${a.url}/z` });
+    connecting(at.dir, ['first', 'second', 'third']);
+    const checked = await check(at);
+    assert.deepEqual(
+      ['first', 'second', 'third'].map((name) => entry(at.dir, name).moveField),
+      [`${b.url}/x`, `${a.url}/y`, `${a.url}/z`],
+      checked.out,
+    );
+    assert.equal(b.opened(), 0, `the first credential's call reached the second's address: ${checked.out}`);
+    assert.equal(a.opened(), 1, `only the third credential's call reached its own address: ${checked.out}`);
+    // The module's log line, as the command prints it: a JSON line.
+    for (const refused of [b.url, a.url]) {
+      assert.ok(
+        checked.out.includes(
+          `listen-fire refused this module's request to ${refused}: it is not a host its package lists (lf.reaches) nor the address in \\"baseUrl\\" of the credential this call is made with.`,
+        ),
+        checked.out,
+      );
+    }
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+  }
+});
+
 test('an address changed by credential update is said again, and the old one is no longer reached', async () => {
   const [a, d] = [await counting(), await counting()];
   try {

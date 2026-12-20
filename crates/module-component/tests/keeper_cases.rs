@@ -131,6 +131,7 @@ async fn step_of(running: Step<'_>) -> Result<(), String> {
         lending: lending_of(step, store),
         files: module_component::FilesLending::not_lent("records.list"),
         limits: module_component::RequestLimits::NotCounted,
+        lent: None,
     };
     let asked = module.call_with(calling).await;
     let expect = &step["expect"];

@@ -576,6 +576,11 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         files: Some(files),
         #[cfg(feature = "wasm")]
         requests,
+        #[cfg(feature = "wasm")]
+        lent: match target.reached {
+            Reached::Component(component) => presented.credential.and_then(|credential| crate::externals::lent_to_a_call(component.reaches().address_field.as_deref(), credential.fields)),
+            Reached::Served(_) => None,
+        },
     };
     // The platform in front of a served module checks its outgoing auth; a
     // component has nothing in front of it.

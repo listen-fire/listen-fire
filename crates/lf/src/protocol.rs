@@ -148,13 +148,17 @@ pub struct Carried {
     /// never part of the envelope. Every caller says whether they are counted: a missing gate is never read as "not counted".
     #[cfg(feature = "wasm")]
     pub requests: module_component::RequestLimits,
+    /// The origin a component's call is lent by the credential it is made with
+    /// (crate::externals::lent_to_a_call); never part of the envelope.
+    #[cfg(feature = "wasm")]
+    pub lent: Option<module_component::Origin>,
 }
 
 #[cfg(feature = "wasm")]
 impl Carried {
     /// A call that carries nothing beside its params, its component's requests held as `requests` says.
     pub fn nothing_but(requests: module_component::RequestLimits) -> Carried {
-        Carried { credential: None, settings: None, host_limits: None, inbound: None, state: None, files: None, requests }
+        Carried { credential: None, settings: None, host_limits: None, inbound: None, state: None, files: None, requests, lent: None }
     }
 }
 
@@ -346,9 +350,10 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     let lending = carried.state.take().unwrap_or_else(|| module_component::Lending::refusing("this call lends no module state"));
     let files = carried.files.take().unwrap_or_else(|| module_component::FilesLending::not_lent(call.method));
     let limits = carried.requests.clone();
+    let lent = carried.lent.take();
     let body = request_body(&call, carried).to_string();
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
-    let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files, limits };
+    let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files, limits, lent };
     let answer = component_answer(&module, &call, component.call_with(calling).await, &mut beside);
     for line in component.take_logs() {
         log_line(&module, &line.level, &line.message);

@@ -527,7 +527,7 @@ pub(crate) mod tests {
     }
 
     async fn call(module: &ComponentModule, envelope: &str, limits: RequestLimits) -> String {
-        let calling = Calling { tenant: "local", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits };
+        let calling = Calling { tenant: "local", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits, lent: None };
         String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
     }
 

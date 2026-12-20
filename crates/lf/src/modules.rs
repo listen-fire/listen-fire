@@ -1088,7 +1088,7 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/weather/dist/weather.wasm");
         let component = crate::publish_cmd::unreaching_component(&std::fs::read(&file).expect("test-modules/weather is built")).unwrap();
         let declared: hyper::http::Uri = "https://api.weather.example/cities".parse().unwrap();
-        assert!(!component.may_reach(&declared));
+        assert!(!component.may_reach(&declared, None));
     }
 
     #[test]
