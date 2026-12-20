@@ -63,6 +63,8 @@ pub struct AddInput<'a> {
     pub name: Option<&'a str>,
     pub declared: Option<&'a str>,
     pub redirect: &'a RedirectChoice,
+    /// `--approve-declaration <digest>`: must be the digest of the `jwtBearer` declaration added.
+    pub approve_declarations: &'a [String],
 }
 
 pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &mut Prompter) -> Result<(), EntryError> {
@@ -114,7 +116,8 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         DeclarationKind::OAuth2(_) => Some(client_of(&module, declaration, &facts.declarations, install)?),
         _ => None,
     };
-    let asking = Asking { module: &module, declaration, held_to_its_hosts: external.manifest.component.is_some() };
+    crate::token_pin::digests_given(&module, input.approve_declarations, crate::token_pin::pin_of(declaration).as_slice())?;
+    let asking = Asking { module: &module, declaration, held_to_its_hosts: external.manifest.component.is_some(), print_declaration: true };
     let mut fields: Vec<(String, String)> = ask_fields(&asking, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
     // What was printed before the key is what the host makes a token from.
     fields.extend(crate::token_pin::pin_of(declaration).map(|pin| pin.fields()).unwrap_or_default());
@@ -157,6 +160,8 @@ pub struct UpdateInput<'a> {
     pub declared: Option<&'a str>,
     pub reauthorize: bool,
     pub redirect: &'a RedirectChoice,
+    /// `--approve-declaration <digest>`: approves the declaration whose digest it is when it changed since the entry's pin.
+    pub approve_declarations: &'a [String],
 }
 
 pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompter: &mut Prompter) -> Result<(), EntryError> {
@@ -183,7 +188,9 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let declaration = choose_declared(&credential.external, &facts.declarations, named.as_deref())?;
 
     secrets.store().entries_writable(name)?;
-    let asking = Asking { module: &credential.external, declaration, held_to_its_hosts: external.manifest.component.is_some() };
+    let held_to_its_hosts = external.manifest.component.is_some();
+    let printed = changed_declaration_approved(&Asking { module: &credential.external, declaration, held_to_its_hosts, print_declaration: true }, credential, input.approve_declarations, prompter).await?;
+    let asking = Asking { module: &credential.external, declaration, held_to_its_hosts, print_declaration: !printed };
     let mut edited = ask_fields(&asking, &credential.fields, prompter).await?;
     edited.extend(crate::token_pin::pin_of(declaration).map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), true) = (&declaration.kind, input.reauthorize) {
@@ -400,6 +407,33 @@ struct Asking<'a> {
     declaration: &'a Declaration,
     /// A WebAssembly module, held to the hosts its package lists (crate::token_pin).
     held_to_its_hosts: bool,
+    /// False when the declaration was printed already, for the question about its change.
+    print_declaration: bool,
+}
+
+/// `credential update` of an entry whose pin is another declaration's: approved by a person at a terminal (enter
+/// is no) or by the digest given, else refused before anything is asked or written. Whether the declaration was
+/// printed for the question.
+async fn changed_declaration_approved(asking: &Asking<'_>, credential: &Credential, digests: &[String], prompter: &mut Prompter) -> Result<bool, String> {
+    use crate::token_pin::{Approval, Approver, Printing, Step};
+    let Asking { module, declaration, held_to_its_hosts, .. } = *asking;
+    let Some(pin) = crate::token_pin::pin_of(declaration) else { return Ok(false) };
+    crate::token_pin::digests_given(module, digests, std::slice::from_ref(&pin))?;
+    let standing = crate::token_pin::standing(&Approval { module, credential: &credential.name, pin: &pin }, &credential.fields);
+    let printing = Printing { module, declaration, held_to_its_hosts };
+    match crate::token_pin::step(standing, &pin, &Approver { at_a_terminal: prompter.is_terminal(), digests }) {
+        Step::Nothing | Step::Pin | Step::AskFirst => Ok(false),
+        Step::Refuse => Err(crate::token_pin::not_approved(&printing, &credential.name)),
+        Step::AskChanged => {
+            for line in crate::token_pin::printout(&printing) {
+                prompter.print(&line);
+            }
+            match prompter.confirm_no(&crate::token_pin::changed_question(&credential.name)).await? {
+                true => Ok(true),
+                false => Err(format!("not approved: credential \"{}\" makes no token until it is; nothing was written", credential.name)),
+            }
+        }
+    }
 }
 
 /// Ask each field the declaration lists (not the tokens a sign-in writes);
@@ -408,10 +442,12 @@ struct Asking<'a> {
 /// Google's key file typed there gives the key and the email, which is then
 /// not asked. No field but the key may hold a private key.
 async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, prompter: &mut Prompter) -> Result<Fields, String> {
-    let Asking { module, declaration, held_to_its_hosts } = *asking;
+    let Asking { module, declaration, held_to_its_hosts, print_declaration } = *asking;
     let key = declaration.jwt_bearer().map(|jwt| jwt.key.as_str());
-    for line in crate::token_pin::printout(&crate::token_pin::Printing { module, declaration, held_to_its_hosts }) {
-        prompter.print(&line);
+    if print_declaration {
+        for line in crate::token_pin::printout(&crate::token_pin::Printing { module, declaration, held_to_its_hosts }) {
+            prompter.print(&line);
+        }
     }
     let mut ordered: Vec<&crate::oauth2::DeclaredField> = declaration.fields.iter().filter(|f| Some(f.name.as_str()) == key).collect();
     ordered.extend(declaration.fields.iter().filter(|f| Some(f.name.as_str()) != key));
@@ -514,11 +550,11 @@ pub const USAGE: &str = "  listen-fire modules [--json]                  the mod
   listen-fire modules publish <module folder> --to <registry address> [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
     --yes asks nothing: each answer comes from a flag or its default, else the command names the flag it needs and writes nothing
-    a module with a jwtBearer credential: connect prints how its token is made and approves a changed declaration for the credentials it holds; --print-pin prints the values to set for an entry from the environment and writes nothing
+    a module with a jwtBearer credential: connect prints how its token is made and approves it for the credentials it holds; --yes and input that is not a terminal approve only a credential never approved before, and a changed declaration needs --approve-declaration <digest>, the digest --print-pin prints; --print-pin prints the values to set for an entry from the environment and writes nothing
     the answers as flags: --setting <name>=<value> (repeat)  --server-secret <secret>  --webhook-secret <secret>  --client-id <id>  --client-secret <secret>  --redirect-port <port>  (a secret on a command line shows in the process list)
     pointing it elsewhere (a fake, a proxy): --base-url <its API root>  --oauth-authorize-url <url>  --oauth-token-url <url>  ('' goes back to the provider's own)
   listen-fire credential add --module <module> [<name>] [--credential <declared>]   a user credential for the module: sign in at the provider, or its fields
-  listen-fire credential update <name> [--no-reauthorize]   sign in again and edit its fields
+  listen-fire credential update <name> [--no-reauthorize] [--approve-declaration <digest>]   sign in again and edit its fields (a changed jwtBearer declaration is approved as connect approves it)
   listen-fire credential delete <name>
   listen-fire credential list [--json]
     signing in: --redirect-port N (the port your app registered)  --no-browser  --headless (paste the redirect back)  --public (through listen-fire serve at publicUrl; oauth.redirectUri in lf.yaml names a relay's URI instead)
@@ -553,6 +589,7 @@ struct Line {
     to: Option<String>,
     dry_run: bool,
     print_pin: bool,
+    approve_declarations: Vec<String>,
 }
 
 fn parse(argv: &[String]) -> Result<Line, String> {
@@ -595,6 +632,7 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--to" => line.to = Some(value("--to")?),
             "--dry-run" => line.dry_run = true,
             "--print-pin" => line.print_pin = true,
+            "--approve-declaration" => line.approve_declarations.push(value("--approve-declaration")?),
             "--ephemeral" => {}
             flag if flag.starts_with('-') && flag != "-" => return Err(format!("unknown option \"{flag}\"")),
             positional => line.positionals.push(positional.to_string()),
@@ -711,6 +749,7 @@ async fn run(argv: &[String]) -> Result<i32, String> {
                 oauth_token_url: line.oauth_token_url.as_deref(),
                 yes: line.yes,
                 print_pin: line.print_pin,
+                approve_declarations: &line.approve_declarations,
                 given: Given {
                     server_secret: line.server_secret.as_deref(),
                     webhook_secret: line.webhook_secret.as_deref(),
@@ -788,11 +827,11 @@ async fn credential(line: &Line, rest: &[String]) -> Result<i32, String> {
                 eprintln!("listen-fire credential add needs --module <module>");
                 return Ok(2);
             };
-            let input = AddInput { module, name, declared: line.credential.as_deref(), redirect: &redirect };
+            let input = AddInput { module, name, declared: line.credential.as_deref(), redirect: &redirect, approve_declarations: &line.approve_declarations };
             refused(add_credential(&project, input, &mut prompter).await)
         }
         (Some("update"), Some(name)) => {
-            let input = UpdateInput { name, declared: line.credential.as_deref(), reauthorize: !line.no_reauthorize, redirect: &redirect };
+            let input = UpdateInput { name, declared: line.credential.as_deref(), reauthorize: !line.no_reauthorize, redirect: &redirect, approve_declarations: &line.approve_declarations };
             refused(update_credential(&project, input, &mut prompter).await)
         }
         (Some("delete"), Some(name)) => refused(delete_credential(&project, name, &mut prompter).await),

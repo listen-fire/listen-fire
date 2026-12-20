@@ -101,8 +101,16 @@ async function fakeTokenAddress(): Promise<{ url: string; exchanges: Exchange[];
   return { url: `http://127.0.0.1:${address.port}/token`, exchanges, server };
 }
 
-function connect(dir: string, tokenUrl: string, env: Record<string, string> = {}) {
-  return lf(dir, ['connect', 'acme_crm', '--yes', '--server-secret', 'dev-acme-token', '--oauth-token-url', tokenUrl], { env });
+function connect(dir: string, tokenUrl: string, options: { env?: Record<string, string>; args?: string[] } = {}) {
+  return lf(dir, ['connect', 'acme_crm', '--yes', '--server-secret', 'dev-acme-token', '--oauth-token-url', tokenUrl, ...(options.args ?? [])], { env: options.env ?? {} });
+}
+
+/** The digest `connect --print-pin` prints for the declaration the module holds now. */
+async function printedDigest(dir: string): Promise<string> {
+  const printed = await ok(lf(dir, ['connect', 'acme_crm', '--print-pin']));
+  const digest = /^LF_SECRET__[A-Z_<>]+__LF_TOKEN_DECLARATION=([0-9a-f]{64})$/m.exec(printed)?.[1];
+  assert.ok(digest !== undefined, printed);
+  return digest;
 }
 
 /** Each line of a PEM's body, as a check that none of it was printed. */
@@ -171,11 +179,33 @@ test('connect and credential add print the declaration before the key, the pin i
     );
     assert.equal(fake.exchanges.length, 1, 'no exchange from a declaration nobody approved');
 
-    // connect prints the new declaration and approves it for the credential without asking for the key.
-    const approved = await ok(connect(dir, fake.url));
+    // --yes approves only a credential with no pin yet: a changed declaration is refused, and the old pin stays.
+    const unread = await connect(dir, fake.url).done;
+    assert.notEqual(unread.code, 0, unread.out);
+    assert.match(unread.out, /TOKEN_DECLARATION_NOT_APPROVED: acme_crm's credential "acme" was approved for another declaration; the one printed here is a change from it/);
+    assert.match(unread.out, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
+    assert.match(unread.out, /--approve-declaration <digest>/);
+    assert.doesNotMatch(unread.out, /approved for credential "acme"/);
+    assert.equal(secretsFile(dir).acme?.lf_token_declaration, acme.lf_token_declaration, 'the old pin stays');
+    // So does credential update with piped input, before it asks anything.
+    const updated = await lf(dir, ['credential', 'update', 'acme'], { answers: ['', '', ''] }).done;
+    assert.notEqual(updated.code, 0, updated.out);
+    assert.match(updated.out, /TOKEN_DECLARATION_NOT_APPROVED: acme_crm's credential "acme" was approved for another declaration/);
+    assert.equal(secretsFile(dir).acme?.lf_token_declaration, acme.lf_token_declaration);
+    // A digest that is not the declaration's is refused by name.
+    const wrong = await connect(dir, fake.url, { args: ['--approve-declaration', '0'.repeat(64)] }).done;
+    assert.notEqual(wrong.code, 0, wrong.out);
+    assert.match(wrong.out, /DECLARATION_DIGEST_DIFFERS: --approve-declaration 0{64} is not the digest of any jwtBearer declaration acme_crm holds now/);
+    assert.equal(secretsFile(dir).acme?.lf_token_declaration, acme.lf_token_declaration);
+
+    // With the digest of the declaration printed, connect approves it for the credential without asking for the key.
+    const digest = await printedDigest(dir);
+    assert.notEqual(digest, acme.lf_token_declaration);
+    const approved = await ok(connect(dir, fake.url, { args: ['--approve-declaration', digest] }));
     assert.match(approved, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
     assert.match(approved, /approved for credential "acme": its next token is made from this declaration/);
     assert.ok(!approved.includes('private_key ('), `the key is not asked again:\n${approved}`);
+    assert.equal(secretsFile(dir).acme?.lf_token_declaration, digest);
     assert.equal(secretsFile(dir).acme?.private_key, acme.private_key, 'the key is unchanged');
     // Another arrival: the first one's delivery has run, and a run of it again runs nothing.
     const another = readFileSync(join(dir, EVENT), 'utf8').replaceAll('c-1', 'c-2');
@@ -278,6 +308,32 @@ test('a PEM pasted at the email question is refused at once, and nothing typed i
     assert.doesNotMatch(refused.out, /with what was typed/);
     assert.doesNotMatch(refused.out, /subject \[optional\]: /, 'the next question is not asked');
     assert.equal(secretsFile(dir).acme, undefined, 'nothing is written');
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('connect --yes pins a credential that holds no pin yet, as a first install by a script', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    await ok(connect(dir, fake.url));
+    const keyFile = JSON.stringify({ type: 'service_account', private_key: pem('pkcs8_2048.pem'), client_email: EMAIL });
+    await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [keyFile, ''] }));
+    // As an entry written by hand: no pin.
+    const file = join(dir, '.lf/secrets.yaml');
+    const entries = parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+    const held = entries.acme;
+    assert.ok(held !== undefined);
+    delete held.lf_token_declaration;
+    delete held.lf_token_key_field;
+    delete held.lf_token_kept_fields;
+    writeFileSync(file, stringify(entries), { mode: 0o600 });
+
+    const pinned = await ok(connect(dir, fake.url));
+    assert.match(pinned, /approved for credential "acme": its next token is made from this declaration/);
+    assert.equal(secretsFile(dir).acme?.lf_token_declaration, await printedDigest(dir));
   } finally {
     fake.server.close();
     rmSync(dir, { recursive: true, force: true });

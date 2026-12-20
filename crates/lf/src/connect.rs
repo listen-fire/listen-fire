@@ -27,6 +27,7 @@ use crate::project::Project;
 use crate::prompt::{Ask, Prompter};
 use crate::secrets::{Binding, Credential, Credentials, Origin, Secrets, install_of};
 use crate::secrets_slot::EntryError;
+use crate::token_pin::Pin;
 
 /// The install's fields for the OAuth app at the provider.
 pub const CLIENT_ID_FIELD: &str = "client_id";
@@ -289,6 +290,9 @@ pub struct ConnectOptions<'a> {
     /// `--print-pin`: print each `jwtBearer` credential's declaration and the values that pin it for an entry
     /// from the environment; ask nothing, write nothing.
     pub print_pin: bool,
+    /// `--approve-declaration <digest>` (repeatable): approves a changed `jwtBearer` declaration whose digest it is,
+    /// which `--yes` and piped input never do alone.
+    pub approve_declarations: &'a [String],
     pub given: Given<'a>,
 }
 
@@ -458,39 +462,68 @@ fn bound_to<'c>(credentials: &'c Credentials, module: &str, declarations: &[Decl
     })
 }
 
-/// After a module's setup: each `jwtBearer` credential it declares is printed, and every entry made as it whose
-/// pin is another declaration's is approved (asked, unless `--yes`) without its key being asked again. An entry
-/// from the environment is told the values to set.
-async fn approve_token_declarations(secrets: &Secrets, external: &External, facts: &ManifestFacts, interview: &mut Interview<'_>, yes: bool) -> Result<(), EntryError> {
+/// Each `jwtBearer` credential the module declares is printed, and the entries made as it that get its pin are
+/// decided, before the setup writes anything: an entry whose pin is another declaration's is approved by a person
+/// at a terminal (enter is no) or by its digest given, never by `--yes` or piped input alone, and is otherwise
+/// refused with the declaration it would have approved. An entry from the environment is told the values to set.
+async fn token_approvals<'s>(secrets: &'s Secrets, external: &External, facts: &ManifestFacts, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<Vec<(&'s Credential, Pin)>, EntryError> {
+    use crate::token_pin::{Approval, Approver, Printing, Standing, Step};
     let name = &external.manifest.name;
-    for declaration in facts.declarations.iter().filter(|d| d.jwt_bearer().is_some()) {
-        let Some(pin) = crate::token_pin::pin_of(declaration) else { continue };
-        for line in crate::token_pin::printout(&crate::token_pin::Printing { module: name, declaration, held_to_its_hosts: external.manifest.component.is_some() }) {
+    let held_to_its_hosts = external.manifest.component.is_some();
+    let declared: Vec<(&Declaration, Pin)> = facts.declarations.iter().filter_map(|d| crate::token_pin::pin_of(d).map(|pin| (d, pin))).collect();
+    let pins: Vec<Pin> = declared.iter().map(|(_, pin)| pin.clone()).collect();
+    crate::token_pin::digests_given(name, options.approve_declarations, &pins)?;
+    let approver = Approver { at_a_terminal: !options.yes && interview.prompter.is_terminal(), digests: options.approve_declarations };
+    let mut approved = Vec::new();
+    for (declaration, pin) in declared {
+        let printing = Printing { module: name, declaration, held_to_its_hosts };
+        let stale: Vec<(&Credential, Step)> = bound_to(secrets.credentials(), name, &facts.declarations, declaration)
+            .filter_map(|c| {
+                let standing = crate::token_pin::standing(&Approval { module: name, credential: &c.name, pin: &pin }, &c.fields);
+                (standing != Standing::Approved).then(|| (c, crate::token_pin::step(standing, &pin, &approver)))
+            })
+            .collect();
+        let from_environment = |c: &Credential| c.origin.slot_ref.is_none() || !c.origin.env_fields.is_empty();
+        if let Some((refused, _)) = stale.iter().find(|(c, step)| *step == Step::Refuse && !from_environment(c)) {
+            return Err(crate::token_pin::not_approved(&printing, &refused.name).into());
+        }
+        for line in crate::token_pin::printout(&printing) {
             interview.prompter.print(&line);
         }
-        let stale: Vec<&Credential> = bound_to(secrets.credentials(), name, &facts.declarations, declaration)
-            .filter(|c| crate::token_pin::approved(&crate::token_pin::Approval { module: name, credential: &c.name, pin: &pin }, &c.fields).is_err())
-            .collect();
-        for credential in stale {
-            if credential.origin.slot_ref.is_none() || !credential.origin.env_fields.is_empty() {
+        for (credential, step) in stale {
+            if from_environment(credential) {
                 interview.prompter.print(&format!("credential \"{}\" comes from the environment, which listen-fire cannot write; to approve this declaration for it, set:", credential.name));
                 for line in crate::token_pin::pin_lines(&pin, &credential.name) {
                     interview.prompter.print(&format!("  {line}"));
                 }
                 continue;
             }
-            let question = format!("credential \"{}\" was set up with another declaration than this one; approve this one for it?", credential.name);
-            if !yes && !interview.prompter.confirm(&question).await? {
+            let approve = match step {
+                Step::Nothing => false,
+                Step::Pin => true,
+                Step::AskFirst => interview.prompter.confirm(&format!("credential \"{}\" holds no approved declaration yet; approve this one for it?", credential.name)).await?,
+                Step::AskChanged => interview.prompter.confirm_no(&crate::token_pin::changed_question(&credential.name)).await?,
+                Step::Refuse => return Err(crate::token_pin::not_approved(&printing, &credential.name).into()),
+            };
+            if !approve {
                 interview.prompter.print(&format!("not approved: credential \"{}\" makes no token until it is", credential.name));
                 continue;
             }
-            let next = |stored: Option<Vec<(String, String)>>| -> Result<Vec<(String, String)>, String> {
-                let stored = stored.ok_or_else(|| format!("\"{}\" was deleted meanwhile", credential.name))?;
-                Ok(spread(stored, pin.fields()))
-            };
-            secrets.store().replace(&credential.name, &next).await?;
-            interview.prompter.print(&format!("approved for credential \"{}\": its next token is made from this declaration", credential.name));
+            approved.push((credential, pin.clone()));
         }
+    }
+    Ok(approved)
+}
+
+/// The pins `token_approvals` decided on, written once the setup has written the install.
+async fn write_token_approvals(secrets: &Secrets, approved: Vec<(&Credential, Pin)>, prompter: &mut Prompter) -> Result<(), EntryError> {
+    for (credential, pin) in approved {
+        let next = |stored: Option<Vec<(String, String)>>| -> Result<Vec<(String, String)>, String> {
+            let stored = stored.ok_or_else(|| format!("\"{}\" was deleted meanwhile", credential.name))?;
+            Ok(spread(stored, pin.fields()))
+        };
+        secrets.store().replace(&credential.name, &next).await?;
+        prompter.print(&format!("approved for credential \"{}\": its next token is made from this declaration", credential.name));
     }
     Ok(())
 }
@@ -583,7 +616,7 @@ async fn offer_sign_in(project: &Project, module: &str, redirect: &crate::creden
         prompter.print(&format!("next, a user credential: listen-fire credential add --module {module} <name>"));
         return Ok(());
     }
-    let input = crate::credential_cmd::AddInput { module, name: None, declared: None, redirect };
+    let input = crate::credential_cmd::AddInput { module, name: None, declared: None, redirect, approve_declarations: &[] };
     crate::credential_cmd::add_credential(project, input, prompter).await
 }
 
@@ -782,6 +815,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     }
 
     interview.finish(label)?;
+    let approved = token_approvals(secrets, external, &facts, interview, options).await?;
     let binding = existing.map(|e| e.binding.clone()).unwrap_or(Binding::Install);
     let content = entry_content(name, &binding, &fields);
     // A refresh beside this keeps its tokens: they are not an install's.
@@ -790,7 +824,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         Ok(spread(kept, content.clone()))
     };
     secrets.store().replace(&install_name, &next).await?;
-    approve_token_declarations(secrets, external, &facts, interview, options.yes).await?;
+    write_token_approvals(secrets, approved, interview.prompter).await?;
     if let Some(reference) = installing {
         interview.prompter.print(&format!("installed {reference} as externals/{name}"));
     }

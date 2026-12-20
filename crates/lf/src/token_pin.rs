@@ -138,6 +138,98 @@ pub fn approved(approval: &Approval<'_>, fields: &Fields) -> Result<(), String> 
     ))
 }
 
+/// The error a changed declaration is refused with when no person at a terminal approved it and no digest was given.
+pub const TOKEN_DECLARATION_NOT_APPROVED: &str = "TOKEN_DECLARATION_NOT_APPROVED";
+/// The error `--approve-declaration` is refused with when its digest is not the declaration's.
+pub const DECLARATION_DIGEST_DIFFERS: &str = "DECLARATION_DIGEST_DIFFERS";
+
+/// Where an entry made as a `jwtBearer` declaration stands against the declaration the host holds now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Standing {
+    Approved,
+    /// No digest stored: written by hand, or before declarations were pinned.
+    NeverPinned,
+    /// A digest stored, of another declaration: the module changed what it declares.
+    PinnedToAnother,
+}
+
+pub fn standing(approval: &Approval<'_>, fields: &Fields) -> Standing {
+    if approved(approval, fields).is_ok() {
+        return Standing::Approved;
+    }
+    match fields.iter().any(|(field, value)| same_name(field, TOKEN_DECLARATION_FIELD) && !value.is_empty()) {
+        true => Standing::PinnedToAnother,
+        false => Standing::NeverPinned,
+    }
+}
+
+/// Who approves a declaration for an entry: a person at a terminal, asked (not under `--yes`), and the digests
+/// given with `--approve-declaration`.
+pub struct Approver<'a> {
+    pub at_a_terminal: bool,
+    pub digests: &'a [String],
+}
+
+/// What is done for one entry. `--yes` and input that is not a terminal approve only an entry never pinned, a
+/// first install by a script; a changed declaration needs a person at a terminal, whose enter does not approve
+/// it, or its digest, copied from a printout someone read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    Nothing,
+    Pin,
+    AskFirst,
+    AskChanged,
+    Refuse,
+}
+
+pub fn step(standing: Standing, pin: &Pin, approver: &Approver<'_>) -> Step {
+    match standing {
+        Standing::Approved => Step::Nothing,
+        _ if approver.digests.contains(&pin.digest) => Step::Pin,
+        Standing::NeverPinned if approver.at_a_terminal => Step::AskFirst,
+        Standing::NeverPinned => Step::Pin,
+        Standing::PinnedToAnother if approver.at_a_terminal => Step::AskChanged,
+        Standing::PinnedToAnother => Step::Refuse,
+    }
+}
+
+/// The question a person at a terminal answers for a changed declaration; its default is no.
+pub fn changed_question(credential: &str) -> String {
+    format!("credential \"{credential}\" was approved for another declaration; the one printed above is a change from what was approved before. Approve this one for it?")
+}
+
+/// The refusal of a changed declaration nobody approved: it carries the declaration's printout, so that whoever
+/// reads the failure reads what would be approved.
+pub fn not_approved(printing: &Printing<'_>, credential: &str) -> String {
+    let module = printing.module;
+    let mut text = vec![format!("{TOKEN_DECLARATION_NOT_APPROVED}: {module}'s credential \"{credential}\" was approved for another declaration; the one printed here is a change from it:")];
+    text.extend(printout(printing));
+    text.push(format!(
+        "--yes and input that is not a terminal approve only a credential that was never approved, so nothing was written; to approve this declaration, read it, then pass --approve-declaration <digest> with the digest listen-fire connect {module} --print-pin prints for it, or run the command at a terminal"
+    ));
+    text.join("\n")
+}
+
+/// Every digest given with `--approve-declaration` is one of `pins`', or the command is refused by name before it
+/// writes anything.
+pub fn digests_given(module: &str, given: &[String], pins: &[Pin]) -> Result<(), String> {
+    match given.iter().find(|digest| !pins.iter().any(|pin| pin.digest == **digest)) {
+        None => Ok(()),
+        Some(digest) => Err(format!(
+            "{DECLARATION_DIGEST_DIFFERS}: --approve-declaration {} is not the digest of any jwtBearer declaration {module} holds now (listen-fire connect {module} --print-pin prints each); nothing was written",
+            shown_digest(digest)
+        )),
+    }
+}
+
+/// A digest as typed, shown only when it is shaped like one, so a refusal never repeats a mistyped secret.
+fn shown_digest(digest: &str) -> String {
+    match digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        true => digest.to_string(),
+        false => "(not a digest: 64 hexadecimal characters)".to_string(),
+    }
+}
+
 /// What a person reads before a `jwtBearer` credential's key is asked for, or before a changed declaration is
 /// approved: everything the digest covers, in words.
 pub struct Printing<'a> {
@@ -411,6 +503,56 @@ mod tests {
         assert_eq!(lines.last().unwrap(), "  listen-fire does not hold octo to a list of hosts, so this printout is the only check on where the statement goes");
         let typed = as_typed(&declaration, &Fields::from([("app_id".into(), "12".into()), ("installation_id".into(), "345".into())]));
         assert_eq!(typed.last().unwrap(), "  and goes to https://api.github.com/app/installations/345/access_tokens");
+    }
+
+    #[test]
+    fn yes_or_piped_input_approves_only_an_entry_never_pinned_and_a_changed_declaration_needs_its_digest() {
+        let now = pin_of(&read(GOOGLE)).unwrap();
+        let before = pin_of(&read(&GOOGLE.replace("cloud-platform\"", "cloud-platform.read-only\""))).unwrap();
+        let approval = Approval { module: "wake", credential: "gsa", pin: &now };
+        let fields = |pin: Option<&Pin>| -> Fields {
+            let mut fields = Fields::from([("client_email".into(), "a@b.example".into())]);
+            fields.extend(pin.map(Pin::fields).unwrap_or_default());
+            fields
+        };
+        assert_eq!(standing(&approval, &fields(Some(&now))), Standing::Approved);
+        assert_eq!(standing(&approval, &fields(None)), Standing::NeverPinned);
+        assert_eq!(standing(&approval, &fields(Some(&before))), Standing::PinnedToAnother);
+
+        let none: [String; 0] = [];
+        let piped = Approver { at_a_terminal: false, digests: &none };
+        let person = Approver { at_a_terminal: true, digests: &none };
+        let given = [now.digest.clone()];
+        let with_digest = Approver { at_a_terminal: false, digests: &given };
+        let stale = [before.digest.clone()];
+        let with_old_digest = Approver { at_a_terminal: false, digests: &stale };
+        assert_eq!(step(Standing::Approved, &now, &piped), Step::Nothing);
+        assert_eq!(step(Standing::NeverPinned, &now, &piped), Step::Pin, "a first install by a script");
+        assert_eq!(step(Standing::NeverPinned, &now, &person), Step::AskFirst);
+        assert_eq!(step(Standing::PinnedToAnother, &now, &piped), Step::Refuse, "--yes or piped input never approves a change");
+        assert_eq!(step(Standing::PinnedToAnother, &now, &person), Step::AskChanged);
+        assert_eq!(step(Standing::PinnedToAnother, &now, &with_digest), Step::Pin);
+        assert_eq!(step(Standing::PinnedToAnother, &now, &with_old_digest), Step::Refuse);
+
+        assert_eq!(digests_given("wake", &given, std::slice::from_ref(&now)), Ok(()));
+        assert_eq!(
+            digests_given("wake", &stale, std::slice::from_ref(&now)).unwrap_err(),
+            format!("DECLARATION_DIGEST_DIFFERS: --approve-declaration {} is not the digest of any jwtBearer declaration wake holds now (listen-fire connect wake --print-pin prints each); nothing was written", before.digest)
+        );
+        assert_eq!(
+            digests_given("wake", &["hunter2".to_string()], std::slice::from_ref(&now)).unwrap_err(),
+            "DECLARATION_DIGEST_DIFFERS: --approve-declaration (not a digest: 64 hexadecimal characters) is not the digest of any jwtBearer declaration wake holds now (listen-fire connect wake --print-pin prints each); nothing was written"
+        );
+
+        let declaration = read(GOOGLE);
+        let refused = not_approved(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true }, "gsa");
+        let lines: Vec<&str> = refused.lines().collect();
+        assert_eq!(lines[0], "TOKEN_DECLARATION_NOT_APPROVED: wake's credential \"gsa\" was approved for another declaration; the one printed here is a change from it:");
+        assert!(lines.contains(&"    scope: \"https://www.googleapis.com/auth/cloud-platform\""), "{refused}");
+        assert_eq!(
+            lines.last().unwrap(),
+            &"--yes and input that is not a terminal approve only a credential that was never approved, so nothing was written; to approve this declaration, read it, then pass --approve-declaration <digest> with the digest listen-fire connect wake --print-pin prints for it, or run the command at a terminal"
+        );
     }
 
     #[test]
