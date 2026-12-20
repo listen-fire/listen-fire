@@ -14,6 +14,8 @@ The text of a message that has only an HTML body now comes from a converter in t
 
 ### Breaking
 
+- An entry of `To` or `Cc` that holds more than one address (`"a@b, c@d"` in one entry) is now refused by name before anything is sent. Earlier versions split it and sent to both. Give each address as its own entry in the list.
+- A tab in a `Subject` goes out as one space; a line break or any other control character in it is refused.
 - A walk of a mailbox's messages that has read 20 pages, still has a token and holds fewer messages than it asked for now fails, saying how many pages it read and how many messages it found. Before, it returned the messages it had found.
 - The text of a message that has only an HTML body can differ from before, because a new converter makes it. It was recorded against `html-to-text` on 54 inputs a mail client sends, and it matches that package on each except these:
   - Only the 252 character names of HTML 4 (and `&apos;`) decode, each with its closing `;`. `&check;`, a name with no `;` such as `&amp`, and a number that is not a character such as `&#xD800;` stay as written. The package decodes the names of HTML 5 and turns such a number into U+FFFD.
