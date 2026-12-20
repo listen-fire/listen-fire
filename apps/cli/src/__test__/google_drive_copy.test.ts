@@ -1,17 +1,19 @@
 // Copying a Drive file with listen-fire: `write (folder-[:Files]->, template-[:Copies]->)`
 // against the fake Drive in packages/fake-channels (its files.copy), every step
 // as a person types it: listen-fire connect @lf/google-drive (pointed at the fake) →
-// listen-fire credential add --headless → the picker's grants (the module's kv) →
+// listen-fire credential add --headless → a run that grants the folder and the
+// template (`write drive-[:Grants]->`, kept as the module's state) →
 // listen-fire check → listen-fire run.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { lf as lfSync } from './example';
+import { grantByRun } from './google_drive_fixture';
 import { freePort, lf, ok } from './interactive';
 
 async function fakeChannels(): Promise<{ url: string; seed(entities: unknown[]): Promise<void>; stop(): Promise<void> }> {
@@ -43,9 +45,8 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const DOC = 'application/vnd.google-apps.document';
 
 /** A project with the Drive module installed against the fake, signed in as
- *  henry_drive, with the picker's grants kept (the module's kv): a Briefs
- *  folder and a Brief template the app was granted. The fake also holds a
- *  stranger's file the app was not granted. */
+ *  henry_drive, with a Briefs folder and a Brief template granted by a run.
+ *  The fake also holds a stranger's file the app was not granted. */
 async function driveProject(fake: Awaited<ReturnType<typeof fakeChannels>>): Promise<string> {
   const F = fake.url;
   await fake.seed([
@@ -67,10 +68,7 @@ async function driveProject(fake: Awaited<ReturnType<typeof fakeChannels>>): Pro
   adding.answer(location);
   assert.match(await ok(adding), /added henry_drive/);
 
-  // The module keeps its kv in the install's state folder ({lf}); the picker's
-  // grants are what the user chose there.
-  appendFileSync(join(dir, 'externals/google_drive/lf-external.yaml'), 'env:\n  MODULE_STATE_DIR: "{lf}"\n');
-  grant(dir, ['fold-briefs', FOLDER, 'Briefs'], ['doc-template', DOC, 'Brief template']);
+  grantByRun(dir, ['fold-briefs', 'doc-template']);
   return dir;
 }
 
@@ -154,8 +152,9 @@ test('copying a file the app was not granted fails the run with the reason', asy
   const fake = await fakeChannels();
   try {
     const dir = await driveProject(fake);
-    // A stale grant: listed here, but Drive no longer lets the app see the file.
-    grant(dir, ['fold-briefs', FOLDER, 'Briefs'], ['doc-stranger', DOC, 'Not yours']);
+    // A stale grant: granted once, but Drive no longer lets the app copy the file
+    // (the fake shows the file's fields and refuses its copy).
+    grantByRun(dir, ['doc-stranger']);
     writeFileSync(
       join(dir, 'movements/hello.mvt'),
       program(`  stranger = only(drive-[s:Files WHERE s.Name == "Not yours"]->)
@@ -169,10 +168,3 @@ test('copying a file the app was not granted fails the run with the reason', asy
     await fake.stop();
   }
 });
-
-function grant(dir: string, ...items: Array<[id: string, mimeType: string, name: string]>): void {
-  const state = join(dir, '.lf/externals/google_drive');
-  mkdirSync(state, { recursive: true });
-  const entries = items.map(([id, mimeType, name]) => ({ key: `granted/${id}`, value: { mimeType, name } }));
-  writeFileSync(join(state, 'local.json'), JSON.stringify({ entries }));
-}
