@@ -26,6 +26,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [12. A run's limits count requests, and a cut walk fails](#12-a-runs-limits-count-requests-and-a-cut-walk-fails)
 - [13. A private key in an ordinary credential field is refused](#13-a-private-key-in-an-ordinary-credential-field-is-refused)
 - [14. The host's own events are the unit `system`](#14-the-hosts-own-events-are-the-unit-system)
+- [15. `connect` asks only for what a module has no default for](#15-connect-asks-only-for-what-a-module-has-no-default-for)
 
 ## 1. How the pin moves
 
@@ -599,3 +600,13 @@ listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report
 - **What to write.** `system-[e:Events WHERE …]->` wherever you wrote `sys-[…]->`. The `Events` edge, the `Event` fields and the kinds are the same.
 - **What `listen-fire` says until you do.** `check`, `run`, `drain` and `serve` refuse a file that still imports or connects the module, at its line: `movements/report.mvt:1:1 error MODULE_RETIRED @lf/system is no longer a module: the host's own events are the unit system, in every file's scope with no import or connect. Delete the import and the connect line, and write system-[e:Events WHERE …]-> where you wrote sys-[…]->.` An import of `system` from adapters, and `connect system` with no import, name the package `@lf/system` too and are refused the same way. `connect`, `add` and `modules publish` refuse the name with the same message, and the bundled list no longer shows it. A folder under `externals/` that still runs it is refused when the project is read. `listen-fire upgrade` does not rewrite these lines.
 - **What stays.** `pollEvery: { system: 10s }` in `lf.yaml` still sets how often it is polled. A failure is reported once it is 10 seconds old.
+
+## 15. `connect` asks only for what a module has no default for
+
+`listen-fire connect <module>` used to ask one question for every setting a module declares optional, and showed the default. 0.18 modules declare many such settings (every limit has one), so connecting Slack would have meant twelve questions that all end in a return. Now a setting the module declares optional is not asked about.
+
+- **What a person sees.** The questions that remain are the ones with no default: a key, a secret, a setting the module requires. After the connect there is one line, for example `resend: 2 settings are at the default (not asked about); listen-fire modules show resend lists them; to change one: listen-fire connect resend --yes --setting <name>=<value> (--setting <name>= puts it back to the default)`.
+- **What is stored.** Nothing for a setting left at its default. The module reads its own default each time it runs, so a later release that changes the default changes it for this connection too. Connecting again keeps a setting you gave earlier.
+- **Change one later.** `listen-fire connect <module> --yes --setting <name>=<value>`. No key or secret is typed again: what is stored is kept. `--setting <name>=` removes the stored value, which puts the setting back to its default. A name the module does not declare is refused by name and nothing is written. A module that fills a role can refuse a value it cannot read at connect, by the setting's name, and writes nothing. An adapter reads its settings when it runs, and fails that run by the setting's name.
+- **Which settings there are.** `listen-fire modules show <module>` lists each setting, marks the optional ones, and prints the label, where the module names the default.
+- **A script that answered them.** A script that piped a blank line for each optional setting pipes fewer lines now: pipe none for them. A blank line left over is read as the answer to the next question. A script that gives `--setting <name>=<value>` is unchanged, and so is `--yes`.

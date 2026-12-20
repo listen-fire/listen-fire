@@ -18,7 +18,7 @@ A limiter shared by every worker is `limiter=@lf/postgres`, an installed module 
 
 ```
 listen-fire add limiter=@lf/postgres
-listen-fire connect limiter=@lf/postgres      # asks for url, and optionally schema and lf_tls_roots; creates its two tables
+listen-fire connect limiter=@lf/postgres      # asks for url; schema and lf_tls_roots are optional, so --setting gives them; creates its two tables
 ```
 
 ```yaml
@@ -37,12 +37,12 @@ name: acme_limits
 kind: core
 slot: limiter
 command: [node, limiter.mjs]   # started in this folder
-settings:                      # optional; prompted by `listen-fire connect acme_limits`
+settings:                      # optional; a setting not marked optional is asked by `listen-fire connect acme_limits`
   - { name: url, label: the Redis URL, secret: true }
 ```
 
 - lf.yaml names it for the slot: `core: { limiter: acme_limits }`.
-- `listen-fire connect acme_limits` asks its settings and opens it once.
+- `listen-fire connect acme_limits` asks the settings that are not optional and opens it once.
 
 ## The envelope
 

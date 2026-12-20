@@ -119,6 +119,8 @@ A step in an address can have a `WHERE` that compares with literal values. If yo
 
 `listen-fire connect <module> --yes` asks nothing, so it works in scripts and CI. Give each answer as a flag: `--setting <name>=<value>`, `--client-id`, `--client-secret`, `--redirect-port`, `--server-secret` or `--webhook-secret`. If you leave out the webhook secret, one is generated. If any other answer is missing, the command names the flag it needs and writes nothing. `modules show` prints the whole command under `set up`.
 
+Without `--yes`, `connect` asks only for what a module has no default for. A setting the module declares optional is left at its default and is not asked about; `connect` ends with one line saying how many settings it left and the command that changes one. To change a setting later, connect again with the flag: `listen-fire connect <module> --yes --setting <name>=<value>` keeps every key and secret already stored, and `--setting <name>=` puts the setting back to its default. `modules show <module>` lists a module's settings with the default each label names.
+
 `extract(…)` and `extractOne(…)` call AI models. `listen-fire add models=@lf/anthropic`, then `listen-fire connect models=@lf/anthropic`, stores your Anthropic API key; name it in `lf.yaml` with `core: { models: "@lf/anthropic" }`.
 
 To point a module at a fake or a proxy instead of the real provider, add `--base-url <url>`, and `--oauth-authorize-url` and `--oauth-token-url` for its sign in. [`examples/lf-attio`](../examples/lf-attio) walks through Attio end to end, against real Attio or a fake one.

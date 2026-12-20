@@ -2174,9 +2174,14 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   "settings": [{ "name": "base", "label": "The Airtable base id" }]
   ```
 
-  The host asks for them when the module is set up (`listen-fire connect`, the
-  platform's install screen) and sends them on every request as
-  `"settings": { "base": "app123" }`.
+  A setting without `optional` is asked for when the module is set up
+  (`listen-fire connect`, the platform's install screen) and is sent on every
+  request as `"settings": { "base": "app123" }`. `optional` says the module has
+  a default for it: `listen-fire connect` does not ask about it, and the setting
+  is not stored, and not sent, until a person gives it with
+  `--setting <name>=<value>`. Read an absent one as your default. A person
+  changes or removes one later by connecting again with the same flag
+  (`--setting <name>=` removes it). Put the default in the label, as `listen-fire modules show` prints the label.
   `address` is `{ "defaultPort": 5432 }`. It marks a setting whose value is a
   URL. A module that fills a role is lent connections to the URL's host and port, or to `defaultPort` when the URL names
   none; no other module is lent one ([which addresses](lent-connection.md#which-addresses)). A setting named
