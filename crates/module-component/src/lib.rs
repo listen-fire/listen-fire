@@ -275,6 +275,22 @@ fn normal_host(host: &str) -> Option<String> {
     Some(format!("[{address}]"))
 }
 
+/// Whether `uri` holds a user name or password. Such a request is never sent: the platform's own fetch refuses
+/// it with a message that repeats the address, and a module may build one from a stored address.
+pub fn holds_user_info(uri: &http::Uri) -> bool {
+    uri.authority().is_some_and(|authority| authority.as_str().contains('@'))
+}
+
+/// What is said, naming only the origin, of a request or file URL that holds a user name or password.
+const USER_INFO_NOT_SENT: &str = "a URL with a user name or password is not sent";
+
+/// What the host tells a module's log when it refuses a request whose address holds a user name or password:
+/// the origin only, never the user name, the password, the path or the query.
+fn refused_user_info(uri: &http::Uri) -> String {
+    let to = Origin::of_uri(uri).map_or_else(|| "an address that is not an http or https URL with a host".to_owned(), |origin| origin.to_string());
+    format!("listen-fire refused this module's request to {to}: {USER_INFO_NOT_SENT}")
+}
+
 /// The text an authority writes after its host's colon, if it writes one.
 fn written_port(authority: &str) -> Option<&str> {
     let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, rest)| rest);
@@ -1831,6 +1847,10 @@ impl WasiHttpHooks for Hooks {
             self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_request(request.uri(), &self.reaches, named));
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
+        if holds_user_info(request.uri()) {
+            self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_user_info(request.uri()));
+            return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
+        }
         let host = request.uri().host().unwrap_or_default().to_owned();
         let declared = match declared_length(request.headers()) {
             LengthHeaders::None => None,
@@ -1969,7 +1989,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 mod tests {
     use super::{
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        gating_of, lent_to_the_call, refused_request, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
+        gating_of, holds_user_info, lent_to_the_call, refused_request, refused_user_info, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2343,6 +2363,25 @@ mod tests {
         assert!(declared.allow(&"https://[::1]/x".parse().unwrap(), None));
         let unparsed = Reaches { declared: vec!["[fe80::1%25en0]".to_owned()], origins: Vec::new(), address_field: None, any_host: false };
         assert!(!unparsed.allow(&"https://[fe80::1]/x".parse().unwrap(), None));
+    }
+
+    #[test]
+    fn the_refusal_of_a_user_name_or_password_names_the_origin_only() {
+        let said = refused_user_info(&"https://ann:hunter2@api.example:8443/path/x?key=secret-query".parse().unwrap());
+        assert_eq!(said, "listen-fire refused this module's request to https://api.example:8443: a URL with a user name or password is not sent");
+        for held in ["ann", "hunter2", "/path", "secret-query"] {
+            assert!(!said.contains(held), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_a_user_name_or_password_is_known_by_its_authority_only() {
+        for held in ["https://user:pw@api.example/x?k=v", "http://someone@127.0.0.1:9/", "https://:pw@api.example/"] {
+            assert!(holds_user_info(&held.parse().unwrap()), "{held}");
+        }
+        for clean in ["https://api.example/a@b", "https://api.example/x?mail=a@b", "http://[::1]:9/"] {
+            assert!(!holds_user_info(&clean.parse().unwrap()), "{clean}");
+        }
     }
 
     /// An address a person types is read by the parser that reads each request, so what is printed as lent
