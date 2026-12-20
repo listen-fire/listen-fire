@@ -414,6 +414,23 @@ export function normalisedBody(payload: Partial<EmailPayload>): string {
   return '';
 }
 
+/** What the host takes of a file's name and of its content type: 1,024 and 255 bytes, no control character (docs/contracts/module-files.md). The sender writes both, and a host refusal would fail that one file's read. */
+const FILE_NAME_MAX_BYTES = 1024;
+const FILE_CONTENT_TYPE_MAX_BYTES = 255;
+
+/** `text` without control characters, cut to at most `maxBytes` of UTF-8 at a whole character. */
+function fileText(text: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  let kept = '';
+  let bytes = 0;
+  for (const character of text.replace(/\p{Cc}/gu, '')) {
+    bytes += encoder.encode(character).length;
+    if (bytes > maxBytes) break;
+    kept += character;
+  }
+  return kept;
+}
+
 /**
  * The `File` primitive for an email attachment — a `FileRef` descriptor whose
  * handle is the attachment's stable storage key, redeemed through the owner
@@ -426,8 +443,8 @@ function emailAttachmentFileRef(adapterType: string, att: Partial<EmailAttachmen
   const key = att.key;
   return {
     __brand: 'FileRef',
-    name: att.filename,
-    contentType: att.contentType,
+    name: fileText(att.filename, FILE_NAME_MAX_BYTES) || 'attachment',
+    contentType: att.contentType === undefined ? undefined : fileText(att.contentType, FILE_CONTENT_TYPE_MAX_BYTES) || undefined,
     size: att.size,
     source: ownedFileSource({ adapterType, handle: key }),
   };

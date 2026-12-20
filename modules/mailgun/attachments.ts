@@ -103,6 +103,12 @@ export async function fetchMailgunAttachment(handle: string, access: MailgunAcce
       `mailgun: the attachment at ${named(url)} has a link that is not https (or has user info in it), so nothing was requested. This module fetches an attachment only over https.`,
     );
   }
+  if (url.port !== '' && url.origin !== lentOrigin(access)) {
+    throw new Error(`mailgun: the attachment at ${named(url)} has a link on port ${url.port}, so nothing was requested. This module fetches an attachment only on the https port.`);
+  }
+  if (access.sendingDomain?.trim() === undefined || access.sendingDomain.trim() === '') {
+    throw new Error('mailgun: the credential names no sendingDomain, so no attachment is fetched.');
+  }
   if (!isStoredAttachmentOf(url, access.sendingDomain)) {
     throw new Error(`mailgun: refusing to fetch the attachment at ${named(url)}: its path is not that of a stored attachment of the credential’s sending domain (sendingDomain), /v3/domains/<sendingDomain>/messages/<key>/attachments/<n>`);
   }

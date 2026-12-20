@@ -104,9 +104,9 @@ describe('@lf/mailgun', () => {
       const keyless = load({ credential: credential({ sendingDomain: 'example.com' }) });
       await expect(keyless.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow(/no Mailgun API key/);
       const domainless = load({ credential: credential({ apiKey: 'k' }) });
-      await expect(domainless.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow(/sending domain/);
+      await expect(domainless.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow('mailgun: the credential names no sendingDomain, so no attachment is fetched.');
       const none = load({ credential: noCredential('none') });
-      await expect(none.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow(/sending domain/);
+      await expect(none.adapter.resolveFileRef?.(owned(STORED))).rejects.toThrow('mailgun: the credential names no sendingDomain, so no attachment is fetched.');
       expect([...keyless.calls, ...domainless.calls, ...none.calls]).toEqual([]);
     } finally {
       if (before === undefined) delete process.env.MAILGUN_API_KEY;

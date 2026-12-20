@@ -154,3 +154,35 @@ describe('the key goes to a stored attachment of the sending domain, and to no o
   });
 });
 
+describe('the key is kept off every other address a Mailgun link can spell', () => {
+  it('refuses a Mailgun link on another port by name, before any request', async () => {
+    const { adapter, calls } = over(() => new Response('x'));
+    await expect(adapter.resolveFileRef?.({ ref: attachment('https://storage.mailgun.net:8443/v3/domains/example.com/messages/m/attachments/0') })).rejects.toThrow(
+      'mailgun: the attachment at storage.mailgun.net:8443/v3/domains/example.com/messages/m/attachments/0 has a link on port 8443, so nothing was requested. This module fetches an attachment only on the https port.',
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('takes the https port spelled out, and a host in upper case, as the same address', async () => {
+    const { adapter, calls } = over(() => new Response('x'));
+    await downloaded(adapter, attachment('https://STORAGE.mailgun.net:443/v3/domains/example.com/messages/m/attachments/0'));
+    expect(calls[0]?.url).toBe('https://storage.mailgun.net/v3/domains/example.com/messages/m/attachments/0');
+  });
+
+  it('refuses a host with a trailing dot, which is not a mailgun.net host to this module', async () => {
+    const { adapter, calls } = over(() => new Response('x'));
+    await expect(adapter.resolveFileRef?.({ ref: attachment('https://storage.mailgun.net./v3/domains/example.com/messages/m/attachments/0') })).rejects.toThrow(/not one its owner mailgun issued/);
+    expect(calls).toEqual([]);
+  });
+
+  it('sends no key with no sendingDomain in the credential, and says so', async () => {
+    const calls: string[] = [];
+    const credential: ModuleCredential = { name: 'mailgun', fields: async () => ({ apiKey: KEY }), update: async () => {} };
+    const adapter = mailgunModule.create(
+      lentContext({ tenant: 'team-1', credential, fetch: async (url) => { calls.push(String(url)); return new Response('x'); }, log: silent, files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} }, kv: refusingKv('no kv'), validateResults: false }),
+    );
+    await expect(adapter.resolveFileRef?.({ ref: attachment(STORED) })).rejects.toThrow('mailgun: the credential names no sendingDomain, so no attachment is fetched.');
+    expect(calls).toEqual([]);
+  });
+});
+
