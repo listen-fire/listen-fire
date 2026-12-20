@@ -2,6 +2,11 @@
   "name": "@lf/postgres-limiter-module",
   "private": true,
   "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "The limiter role kept in Postgres (`limiter=@lf/postgres`): a Rust crate built to a WebAssembly component, whose connection to the database is lent by listen-fire.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
   "scripts": {
     "build:component": "node build.mjs"
   },

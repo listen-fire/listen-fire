@@ -2,7 +2,11 @@
   "name": "@lf/models-openai-module",
   "private": true,
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "The models role filled by OpenAI's Chat Completions API (`models=@lf/openai`): a TypeScript module the module kit builds into a WebAssembly component.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "jest --config jest.config.cjs",
