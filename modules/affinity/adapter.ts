@@ -134,7 +134,7 @@ function isEmployerEdge(edgeName: string): boolean {
   );
 }
 import { resolveEntity as doResolveEntity } from './resolve';
-import { DEFAULT_JUDGE_CANDIDATES } from './settings';
+import { DEFAULT_INTERACTION_WINDOWS, DEFAULT_JUDGE_CANDIDATES } from './settings';
 import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 import {
   assertCustomReference,
@@ -1060,26 +1060,45 @@ export class AffinityAdapter extends BaseAdapter {
     }
 
     if (edgeId === 'interactions') {
-      // GET /interactions takes ONE type per request and a ≤1-year range —
-      // four calls (meeting / call / chat / email) over the trailing year.
-      const endTime = new Date();
-      const startTime = new Date(endTime.getTime() - 364 * 24 * 60 * 60 * 1000);
+      // GET /interactions takes ONE type per request and a range of at most a
+      // year, so a record's interactions are read in windows of 364 days back
+      // from now, four requests (meeting / call / chat / email) for each. A
+      // window with none of the four ends the walk. The walk reads the window
+      // past `interaction_windows` only to learn whether anything is left.
+      const windows = this.host.interactionWindows?.() ?? DEFAULT_INTERACTION_WINDOWS;
       const results: RelatedResult[] = [];
-      for (const type of Object.values(INTERACTION_TYPE)) {
-        const interactions = await client.listInteractions({ type, ...scope, startTime, endTime });
-        for (const interaction of interactions) {
-          results.push({
-            position: makeStablePosition({
-              adapterType: this.adapterType,
-              recordType: ENTITY_DISPLAY_NAMES.interaction,
-              // An interaction id is unique only per type ("the combination
-              // of ID and type is unique") — the pair is the record key.
-              // Opaque: compared, never parsed.
-              recordId: `${interaction.type}:${interaction.id}`,
-              data: canonicalInteractionData(interaction),
-            }),
-          });
+      const seen = new Set<string>();
+      let endTime = new Date();
+      for (let window = 1; ; window += 1) {
+        const startTime = new Date(endTime.getTime() - 364 * 24 * 60 * 60 * 1000);
+        let found = 0;
+        for (const type of Object.values(INTERACTION_TYPE)) {
+          const interactions = await client.listInteractions({ type, ...scope, startTime, endTime });
+          for (const interaction of interactions) {
+            found += 1;
+            // An interaction id is unique only per type ("the combination
+            // of ID and type is unique") — the pair is the record key.
+            // Opaque: compared, never parsed. A window's end is the next one's start, so one on the line is read twice.
+            const recordId = `${interaction.type}:${interaction.id}`;
+            if (seen.has(recordId)) continue;
+            seen.add(recordId);
+            results.push({
+              position: makeStablePosition({
+                adapterType: this.adapterType,
+                recordType: ENTITY_DISPLAY_NAMES.interaction,
+                recordId,
+                data: canonicalInteractionData(interaction),
+              }),
+            });
+          }
         }
+        if (found === 0) break;
+        if (window > windows) {
+          throw new Error(
+            `AffinityAdapter: reading the interactions of ${parent} ${parentId} read back ${windows} windows of 364 days (to ${endTime.toISOString()}), and there are older ones. Raise the setting interaction_windows (now ${windows}) to read further back.`,
+          );
+        }
+        endTime = startTime;
       }
       return results;
     }
@@ -2081,6 +2100,8 @@ export interface AffinityHost {
   client(): Promise<AffinityAPIClient>;
   /** The most near records a fuzzy write sends to the judge; asked only when one does. */
   judgeCandidates?(): number;
+  /** The most windows of 364 days one read of a record's interactions goes back; asked when one is read. */
+  interactionWindows?(): number;
 }
 
 /**

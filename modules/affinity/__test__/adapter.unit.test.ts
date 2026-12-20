@@ -884,15 +884,15 @@ describe('AffinityAdapter.getRelated — record-scoped surfaces', () => {
     expect((positionData(related[0].position) as Record<string, unknown>).name).toBe('deck.pdf');
   });
 
-  it('org → Interactions makes one call per interaction type over ≤ a year, typed landings', async () => {
+  it('org → Interactions makes one call per interaction type and window of ≤ a year, typed landings', async () => {
     const { adapter, calls } = makeAdapter();
     const related = await adapter.getRelated({
       position: orgPosition,
       fieldId: 'Interactions',
       direction: 'outgoing',
     });
-    // Four typed calls (meeting/call/chat/email), all org-scoped.
-    expect(calls.listInteractions.map((c) => c.type).sort()).toEqual([0, 1, 2, 3]);
+    // Four typed calls (meeting/call/chat/email) for the first window, and four more for the empty one that ends the read, all org-scoped.
+    expect(calls.listInteractions.map((c) => c.type).sort()).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
     for (const call of calls.listInteractions) {
       expect(call.scope).toEqual({ organizationId: 7101 });
       const rangeMs = call.endTime.getTime() - call.startTime.getTime();

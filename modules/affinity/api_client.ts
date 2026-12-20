@@ -10,7 +10,7 @@ import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type Retr
 import { logger } from 'movement-engine/public/log';
 import { CallMemo } from './call_memo';
 import { WriteLedger } from './landed_writes';
-import { DEFAULT_SEARCH_RECORDS } from './settings';
+import { DEFAULT_INTERACTION_PAGES, DEFAULT_SEARCH_RECORDS } from './settings';
 import packageJson from './package.json';
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
@@ -512,6 +512,8 @@ interface AffinityClientOptions {
   retry?: RetryFetchOptions;
   /** The most records one search for a match reads (`search_records`). Asked as each search starts, so a bad setting fails the write that searches, naming the setting. */
   searchRecords?: () => number;
+  /** The most pages one request for interactions follows (`interaction_pages`); asked as each read starts. */
+  interactionPages?: () => number;
 }
 
 class AffinityAPIClient {
@@ -541,8 +543,11 @@ class AffinityAPIClient {
 
   private readonly searchRecords: () => number;
 
-  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry, searchRecords }: AffinityClientOptions) {
+  private readonly interactionPages: () => number;
+
+  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry, searchRecords, interactionPages }: AffinityClientOptions) {
     this.searchRecords = searchRecords ?? (() => DEFAULT_SEARCH_RECORDS);
+    this.interactionPages = interactionPages ?? (() => DEFAULT_INTERACTION_PAGES);
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
     this.schemaCache = shape ?? new Map();
@@ -1705,17 +1710,33 @@ class AffinityAPIClient {
     if (personId != null) query.person_id = String(personId);
     if (organizationId != null) query.organization_id = String(organizationId);
     if (opportunityId != null) query.opportunity_id = String(opportunityId);
-    const envelope = await this.fetch({
-      route: '/interactions',
-      query,
-      method: 'GET',
-      responseValidator: z.record(z.string(), z.unknown()),
-    });
-    const rows = Object.entries(envelope).find(
-      ([key, value]) => key !== 'next_page_token' && Array.isArray(value),
-    )?.[1];
-    if (!Array.isArray(rows)) return [];
-    return interactionValidator.array().parse(rows);
+    const limit = this.interactionPages();
+    const interactions: AffinityInteraction[] = [];
+    const tokens = new Set<string>();
+    let token: string | undefined;
+    for (let page = 1; ; page += 1) {
+      const envelope = await this.fetch({
+        route: '/interactions',
+        query: token !== undefined ? { ...query, page_token: token } : query,
+        method: 'GET',
+        responseValidator: z.record(z.string(), z.unknown()),
+      });
+      const rows = Object.entries(envelope).find(
+        ([key, value]) => key !== 'next_page_token' && Array.isArray(value),
+      )?.[1];
+      if (Array.isArray(rows)) interactions.push(...interactionValidator.array().parse(rows));
+      const next = envelope.next_page_token;
+      if (typeof next !== 'string' || next === '') return interactions;
+      const what = `the interactions of type ${String(type)} between ${startTime.toISOString()} and ${endTime.toISOString()}`;
+      if (tokens.has(next)) {
+        throw new Error(`AffinityAdapter: reading ${what} was given the same page token twice, after ${page} pages and ${interactions.length} interactions, so it cannot tell where the rest is.`);
+      }
+      if (page >= limit) {
+        throw new Error(`AffinityAdapter: reading ${what} stopped after ${page} pages (${interactions.length} interactions) with more still to read. Raise the setting interaction_pages (now ${limit}) to read more.`);
+      }
+      tokens.add(next);
+      token = next;
+    }
   }
 }
 
@@ -1761,7 +1782,7 @@ function dropSpentShapes(): void {
 /** A client for one call of the module, over that call's fetch. The
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
-const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch; searchRecords?: () => number }): AffinityAPIClient => {
+const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch; searchRecords?: () => number; interactionPages?: () => number }): AffinityAPIClient => {
   const cacheKey = shapeKeyOf(apiKey, baseUrl);
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);
@@ -1777,7 +1798,7 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
     shape = new Map();
     shapesByCredential.set(cacheKey, shape);
   }
-  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape, searchRecords: options.searchRecords });
+  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape, searchRecords: options.searchRecords, interactionPages: options.interactionPages });
 };
 
 /**
