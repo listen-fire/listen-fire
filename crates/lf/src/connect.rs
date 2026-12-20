@@ -392,7 +392,7 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
         let Some(external) = find_external(project, reference)? else {
             return Err(format!("module \"{reference}\" is not installed here; set it up first: listen-fire connect {reference}").into());
         };
-        return print_pin(project, &external, &secrets, interview.prompter).await;
+        return print_pin(project, &external, &secrets, interview.prompter, options.oauth_token_url).await;
     }
     let (external, created) = match find_external(project, reference)? {
         Some(found) => (found, false),
@@ -423,10 +423,11 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
 
 /// `connect <module> --print-pin`: each `jwtBearer` credential the module declares, as the host holds it (after
 /// the install's token address override), and the three values that pin it, one set for each entry bound to it.
-async fn print_pin(project: &Project, external: &External, secrets: &Secrets, prompter: &mut Prompter) -> Result<(), EntryError> {
+async fn print_pin(project: &Project, external: &External, secrets: &Secrets, prompter: &mut Prompter, token_url: Option<&str>) -> Result<(), EntryError> {
     let credentials = secrets.credentials();
     let name = &external.manifest.name;
-    let facts = read_manifest(project, external, install_of(credentials, name)).await?;
+    let install = with_token_address_on(install_of(credentials, name), name, token_url)?;
+    let facts = read_manifest(project, external, install.as_ref()).await?;
     let pinned: Vec<&Declaration> = facts.declarations.iter().filter(|d| d.jwt_bearer().is_some()).collect();
     if pinned.is_empty() {
         return Err(format!("{name} declares no jwtBearer credential, so there is no token declaration to pin").into());
@@ -868,6 +869,15 @@ fn with_token_address(mut settings: BTreeMap<String, String>, flag: Option<&str>
     Ok(settings)
 }
 
+/// The install a manifest is read with: the one the secrets hold, with `--oauth-token-url` laid over its token
+/// address when given (an install is made for it when the module has none), and nothing written.
+fn with_token_address_on(install: Option<&Credential>, module: &str, flag: Option<&str>) -> Result<Option<Credential>, String> {
+    let Some(flag) = flag else { return Ok(install.cloned()) };
+    let mut install = install.cloned().unwrap_or_else(|| Credential { name: module.to_string(), external: module.to_string(), binding: Binding::Install, fields: BTreeMap::new(), origin: Origin::default() });
+    install.fields = with_token_address(install.fields, Some(flag))?;
+    Ok(Some(install))
+}
+
 /// The pin was made over the declaration with the install's token address, so the entry rewritten keeps it.
 fn keep_token_address(fields: &mut Vec<(String, String)>, settings: &BTreeMap<String, String>) {
     if let Some(url) = settings.get(TOKEN_URL_OVERRIDE_FIELD) {
@@ -944,9 +954,9 @@ async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mu
         {
             // Nothing is asked here, so a field the entry does not hold would be signed from at the first run.
             return Err(format!(
-                "{written} declares the credential field {field}, and the install \"{entry}\" holds none: a script puts it in that entry of the secrets file (the field {field}) or in the environment as LF_SECRET__{}__{}, then runs connect {written} again (nothing was written)",
-                entry.to_uppercase(),
+                "{written} declares the credential field {field}, and the install \"{entry}\" holds none: a script puts it in that entry of the secrets file (the field {field}) or in the environment as LF_SECRET__{upper}__{} (with LF_SECRET__{upper}__MODULE={written}), then runs connect {written} again (nothing was written)",
                 missing.name.to_uppercase(),
+                upper = entry.to_uppercase(),
                 field = missing.name,
             )
             .into());
@@ -995,6 +1005,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     let settings = crate::core::settings_of(credentials, module)?;
     let entry_name = existing.map(|e| e.name.clone()).unwrap_or_else(|| core_entry_name(module));
     if options.print_pin {
+        let settings = with_token_address(settings, options.oauth_token_url)?;
         let Some((printing, pin)) = role_token_declaration(module, &settings)? else {
             return Err(format!("{written} declares no jwtBearer credential, so there is no token declaration to pin").into());
         };
@@ -1012,6 +1023,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
             interview.prompter.print(&line);
         }
         print_left_out(module, &settings, interview);
+        let settings = with_token_address(settings, options.oauth_token_url)?;
         if let Some((printing, pin)) = role_token_declaration(module, &settings)?
             && crate::token_pin::standing(&crate::token_pin::Approval { module: &written, credential: &existing.name, pin: &pin }, &existing.fields) != crate::token_pin::Standing::Approved
         {
@@ -1322,7 +1334,7 @@ mod tests {
         let (refused, _) = role_install(None, "", false, true, &[]).await;
         assert_eq!(
             refused.unwrap_err(),
-            "limiter=@acme/probe declares the credential field private_key, and the install \"limiter_probe\" holds none: a script puts it in that entry of the secrets file (the field private_key) or in the environment as LF_SECRET__LIMITER_PROBE__PRIVATE_KEY, then runs connect limiter=@acme/probe again (nothing was written)"
+            "limiter=@acme/probe declares the credential field private_key, and the install \"limiter_probe\" holds none: a script puts it in that entry of the secrets file (the field private_key) or in the environment as LF_SECRET__LIMITER_PROBE__PRIVATE_KEY (with LF_SECRET__LIMITER_PROBE__MODULE=limiter=@acme/probe), then runs connect limiter=@acme/probe again (nothing was written)"
         );
         // The key held and the email not: the email is named.
         let keyed = install_holding(&[("private_key".into(), "the-key".into())]);
@@ -1371,6 +1383,17 @@ mod tests {
         let first = rewritten(with_token_address(BTreeMap::new(), Some("http://127.0.0.1:9/token")).unwrap());
         assert!(first.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())), "{first:?}");
         assert_eq!(with_token_address(held, Some("ftp://x")).unwrap_err(), "--oauth-token-url must be an http(s) URL, not \"ftp://x\"");
+    }
+
+    #[test]
+    fn the_install_a_manifest_is_read_with_takes_the_flags_token_address_and_nothing_is_written() {
+        let held = Credential { name: "acme".into(), external: "acme_crm".into(), binding: Binding::Install, fields: [("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())].into(), origin: Origin::default() };
+        let address = |install: Option<Credential>| install.and_then(|i| i.fields.get("oauth_token_url").cloned());
+        assert_eq!(address(with_token_address_on(Some(&held), "acme_crm", None).unwrap()), Some("http://127.0.0.1:9/token".to_string()));
+        assert_eq!(address(with_token_address_on(Some(&held), "acme_crm", Some("http://127.0.0.1:10/token")).unwrap()), Some("http://127.0.0.1:10/token".to_string()));
+        assert_eq!(address(with_token_address_on(Some(&held), "acme_crm", Some("")).unwrap()), None);
+        assert_eq!(address(with_token_address_on(None, "acme_crm", Some("http://127.0.0.1:10/token")).unwrap()), Some("http://127.0.0.1:10/token".to_string()));
+        assert!(with_token_address_on(None, "acme_crm", None).unwrap().is_none());
     }
 
     #[test]
