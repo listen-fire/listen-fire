@@ -39,7 +39,7 @@ import {
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
-import { refuseDeclarations, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
+import { refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
@@ -835,6 +835,7 @@ function componentAdapter(input: {
     // Never a jwtBearer key, by its declaration or by its name stored on the credential, nor a host's token field.
     const credential = stored === undefined ? undefined : { name: ctx.credential.name, fields: sentFields(module, manifest.credentials ?? [], withoutStateIdField(stored)) };
     const settings = ctx.config.constructionArgs;
+    refuseKeyInSettings(module, manifest.credentials ?? [], settings);
     const envelope = {
       protocolVersion: PROTOCOL_VERSION,
       method,

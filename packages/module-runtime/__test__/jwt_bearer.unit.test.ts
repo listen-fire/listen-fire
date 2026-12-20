@@ -15,6 +15,7 @@ import {
   jwtBearerRefresher,
   pinFields,
   refuseDeclarations,
+  refuseKeyInSettings,
   refuseTokenUpdate,
   sentFields,
   signingKey,
@@ -322,6 +323,13 @@ describe('what a module is sent, and what it may change', () => {
     expect(() => sentFields('signer', [GOOGLE], { ...ALL, client_email: KEY })).toThrow(new Error(text));
     const keyFile = JSON.stringify({ type: 'service_account', private_key: KEY, client_email: 'r@example.test' });
     expect(() => sentFields('plain', [], { note: keyFile })).toThrow(new Error('PRIVATE_KEY_IN_FIELD: the field note holds a private key; plain is sent every field'));
+  });
+
+  test('a module that declares a jwtBearer credential is sent no setting shaped like a private key', () => {
+    expect(() => refuseKeyInSettings('signer', [GOOGLE], { note: KEY })).toThrow(new Error('PRIVATE_KEY_IN_FIELD: the field note holds a private key; signer is sent every field but private_key'));
+    expect(() => refuseKeyInSettings('signer', [GOOGLE], { note: 'plain' })).not.toThrow();
+    // A module that declares none keeps the settings it was given.
+    expect(() => refuseKeyInSettings('plain', [], { note: KEY })).not.toThrow();
   });
 
   test('a module cannot update a claim or address field, the key, a token field or a host field', () => {

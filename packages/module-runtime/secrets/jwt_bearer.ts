@@ -502,6 +502,15 @@ export function sentFields(module: string, declarations: readonly Declaration[],
   return sent;
 }
 
+/** A module that declares a `jwtBearer` credential is sent no setting shaped like a private key (listen-fire's role
+ *  settings, `RoleCall::Declaring`): the call fails with `PRIVATE_KEY_IN_FIELD`, never saying the value. */
+export function refuseKeyInSettings(module: string, declarations: readonly Declaration[], settings: Readonly<Record<string, string>>): void {
+  const keys = declarations.flatMap((d) => (d.kind === 'jwtBearer' ? [d.jwtBearer.key] : []));
+  if (keys.length === 0) return;
+  const holding = Object.entries(settings).find(([, value]) => holdsPrivateKey(value));
+  if (holding !== undefined) throw new Error(`${PRIVATE_KEY_IN_FIELD}: the field ${holding[0]} holds a private key; ${module} is sent every field but ${keys.join(', ')}`);
+}
+
 /** A module's update to a `jwtBearer` credential: refused by name when it names a field the signing reads, one
  *  the host writes from the exchange, the token address override or a host field. */
 export function refuseTokenUpdate(module: string, declaration: Declaration, fields: SecretFields): void {
