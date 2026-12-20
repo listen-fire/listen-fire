@@ -45,6 +45,10 @@ const grants: ModuleKv = {
     ].filter((entry) => entry.key.startsWith(prefix)),
 };
 
+/** The one sentence the plain tab's description has gained since the merge: a text is stored as the text it is. */
+const TAB_TEXT_ADDED = ' A text is stored as the text it is: a value starting with `=` is not a formula, and a date written as text stays text.';
+const withoutTabText = <T>(descriptor: T): T => JSON.parse(JSON.stringify(descriptor).split(TAB_TEXT_ADDED).join(''));
+
 const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 /** One spreadsheet with a table, a plain tab and a named cell: every kind of
@@ -180,7 +184,7 @@ describe('the merged module against the two old ones', () => {
     const union = new Map([...before[0].types, ...before[1].types]);
     expect(before[0].types.size + before[1].types.size).toBe(union.size);
     expect([...after.types.keys()].sort()).toEqual([...union.keys(), 'Grant', 'describe:Grant'].sort());
-    for (const [typeId, descriptor] of union) expect([typeId, after.types.get(typeId)]).toEqual([typeId, descriptor]);
+    for (const [typeId, descriptor] of union) expect([typeId, withoutTabText(after.types.get(typeId))]).toEqual([typeId, descriptor]);
     // The walk met every kind of node both modules have.
     expect([...after.types.keys()].filter((k) => !k.startsWith('describe:')).sort()).toEqual(
       ['Cell', 'Companies (table)', 'FX_Rate (cell)', 'File', 'Folder', 'Grant', 'Named cell', 'Notes (sheet)', 'Spreadsheet'].sort(),
@@ -194,6 +198,6 @@ describe('the merged module against the two old ones', () => {
 
     expect(after.entries).toEqual(before.entries);
     expect(after.rootEdges).toEqual(before.rootEdges);
-    expect([...after.types.entries()].sort()).toEqual([...before.types.entries()].sort());
+    expect(withoutTabText([...after.types.entries()].sort())).toEqual([...before.types.entries()].sort());
   });
 });
