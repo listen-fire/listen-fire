@@ -556,8 +556,28 @@ export class GmailPollSource {
         `@lf/gmail: message ${input.id} was not among the first ${this.settings.narrowPages} pages of the listen's search, which has more to read, and it has no Message-ID Gmail's search can be asked about, so the poll cannot tell whether the search excludes it. Raise the setting narrow_pages (now ${this.settings.narrowPages}) or narrow the listen's query. The poll's checkpoint did not move.`,
       );
     }
-    const found = await input.client.listMessages({ ...searchOf(input.plan, [input.query, `rfc822msgid:${bare}`]), maxResults: 1 });
-    return found.messages.some((message) => message.id === input.id);
+    // Two messages can share a Message-ID (a copy sent to oneself, a list's
+    // copy): the answer is read whole and matched on the message's own id.
+    const found = await this.listIds({ client: input.client, search: searchOf(input.plan, [input.query, `rfc822msgid:${bare}`]) });
+    return found.ids.has(input.id);
+  }
+
+  /**
+   * The ids a small search answers (one message's own), page by page up to
+   * `narrow_pages`. `complete` is false when pages were left unread or Gmail
+   * gave a page token twice: the caller then decides nothing from it.
+   */
+  private async listIds(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true } }): Promise<{ ids: Set<string>; complete: boolean }> {
+    const ids = new Set<string>();
+    let pageToken: string | undefined;
+    for (let page = 0; page < this.settings.narrowPages; page += 1) {
+      const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
+      for (const message of result.messages) ids.add(message.id);
+      if (result.nextPageToken === undefined) return { ids, complete: true };
+      if (result.nextPageToken === pageToken) break;
+      pageToken = result.nextPageToken;
+    }
+    return { ids, complete: false };
   }
 }
 

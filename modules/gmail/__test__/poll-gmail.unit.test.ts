@@ -111,7 +111,12 @@ function fakeClient(setup: {
       if (calls.list.length === setup.failListAt) throw new GmailApiError('other', 500, 'users.messages.list', 'boom');
       if (setup.answer !== undefined) return setup.answer(input, calls.list.length - 1);
       const byMessageId = /rfc822msgid:(\S+)/.exec(input.query ?? '')?.[1];
-      if (byMessageId !== undefined) return { messages: setup.byMessageId?.[byMessageId] ?? [] };
+      if (byMessageId !== undefined) {
+        const all = setup.byMessageId?.[byMessageId] ?? [];
+        const from = input.pageToken === undefined ? 0 : Number(input.pageToken.split(':')[1]);
+        const to = from + (input.maxResults ?? 100);
+        return { messages: all.slice(from, to), ...(to < all.length ? { nextPageToken: `msgid:${to}` } : {}) };
+      }
       if (setup.searchPages === undefined) return { messages: setup.search ?? [] };
       const index = input.pageToken === undefined ? 0 : Number(input.pageToken.split(':')[1]);
       const next = index + 1 < setup.searchPages.length ? `search:${setup.repeatToken ? 1 : index + 1}` : undefined;
@@ -589,6 +594,19 @@ describe('an arrival the search has not caught up on', () => {
         'label:INBOX -from:project-a.vc rfc822msgid:old@x',
       ]);
       expect(answer.cursor).not.toHaveProperty('pending');
+    });
+
+    it('looks for the id among every message sharing its Message-ID, not only the first Gmail answers (G4)', async () => {
+      const { source, calls } = sourceFor({
+        messages: [withMessageId('old', 'old@x')],
+        history: arrival,
+        searchPages: busy,
+        byMessageId: { 'old@x': [{ id: 'sent-copy' }, { id: 'old' }] },
+        mostLists: 4,
+      });
+      const answer = await source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK });
+      expect(ids(answer)).toEqual(['old']);
+      expect(calls.list[2]).toMatchObject({ query: 'label:INBOX -from:project-a.vc rfc822msgid:old@x', maxResults: 100 });
     });
 
     it('keeps the id pending when the search by Message-ID excludes it, and gives it up after the grace', async () => {
