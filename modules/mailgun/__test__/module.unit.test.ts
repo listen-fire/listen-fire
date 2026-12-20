@@ -149,3 +149,11 @@ describe('a replay of one signed delivery with another body', () => {
   });
 });
 
+describe('an attachment the post listed with no link', () => {
+  it('fails by name when read, and makes no request', async () => {
+    const { adapter, calls } = load({ credential: credential({ apiKey: 'k', sendingDomain: 'example.com' }) });
+    await expect(adapter.resolveFileRef?.(owned('mailgun:no-link'))).rejects.toThrow('mailgun: the post listed this attachment with no link, so there is nothing to fetch.');
+    expect(calls).toEqual([]);
+  });
+});
+

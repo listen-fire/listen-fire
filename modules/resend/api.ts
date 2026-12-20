@@ -88,11 +88,12 @@ function headerMap(value: unknown): Record<string, string> | undefined {
   return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
-function readAttachment(value: unknown): ResendAttachment | null {
+/** `position` is the attachment's place in the email's list, from 1: an attachment with no file name is called `attachment-<position>`, never dropped. */
+function readAttachment(value: unknown, position: number): ResendAttachment | null {
   const raw = asRecord(value);
   const id = str(raw.id);
-  const filename = str(raw.filename);
-  if (id === undefined || filename === undefined) return null;
+  if (id === undefined) return null;
+  const filename = str(raw.filename) ?? `attachment-${position}`;
   return {
     id,
     filename,
@@ -127,8 +128,8 @@ async function fetchReceivedEmail(api: ResendApi, emailId: string): Promise<Rese
     ...(str(raw.text) !== undefined ? { text: str(raw.text) } : {}),
     ...(headerMap(raw.headers) !== undefined ? { headers: headerMap(raw.headers) } : {}),
     ...(str(raw.message_id) !== undefined ? { message_id: str(raw.message_id) } : {}),
-    attachments: (Array.isArray(raw.attachments) ? raw.attachments : []).flatMap((entry) => {
-      const attachment = readAttachment(entry);
+    attachments: (Array.isArray(raw.attachments) ? raw.attachments : []).flatMap((entry, at) => {
+      const attachment = readAttachment(entry, at + 1);
       return attachment === null ? [] : [attachment];
     }),
   };
@@ -151,7 +152,7 @@ async function listReceivedAttachments(api: ResendApi, emailId: string): Promise
     );
     const data = Array.isArray(body.data) ? body.data : [];
     for (const entry of data) {
-      const attachment = readAttachment(entry);
+      const attachment = readAttachment(entry, attachments.length + 1);
       if (attachment !== null) attachments.push(attachment);
     }
     const cursor = attachments[attachments.length - 1]?.id;

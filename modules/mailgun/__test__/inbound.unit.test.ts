@@ -356,3 +356,21 @@ describe('@lf/mailgun refuses a post whose files come inline, by name, and start
     expect(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, 'attachment-count': '1' }, { token: 'tok-a' }), secret: 'wrong' }))).toEqual({ outcome: 'refused', status: 406 });
   });
 });
+
+describe('@lf/mailgun keeps an attachment that has no file name or no link', () => {
+  const STORED = (n: number) => `https://storage.mailgun.net/v3/domains/lf.test/messages/m/attachments/${n}`;
+  const attachmentsOf = async (listed: unknown[]) => (await landed(request({ body: delivery({ ...EMAIL, attachments: JSON.stringify(listed) }, { token: 'tok-a' }), secret: KEY })))['attachments'];
+
+  it('names an unnamed one attachment-<n>, n from 1 in the email\'s order', async () => {
+    expect(await attachmentsOf([{ url: STORED(0), 'content-type': 'image/png', size: 5 }, { url: STORED(1), name: 'deck.pdf', size: 7 }, { url: STORED(2) }])).toEqual([
+      { key: STORED(0), url: STORED(0), filename: 'attachment-1', contentType: 'image/png', size: 5 },
+      { key: STORED(1), url: STORED(1), filename: 'deck.pdf', contentType: 'application/octet-stream', size: 7 },
+      { key: STORED(2), url: STORED(2), filename: 'attachment-3', contentType: 'application/octet-stream' },
+    ]);
+  });
+
+  it('never uses the sender\'s file name as the handle of an entry with no link', async () => {
+    const hostile = STORED(0);
+    expect(await attachmentsOf([{ name: hostile }])).toEqual([{ key: 'mailgun:no-link', filename: hostile, contentType: 'application/octet-stream' }]);
+  });
+});

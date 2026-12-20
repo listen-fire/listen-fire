@@ -16,11 +16,11 @@ const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {
 
 const MESSAGE = { id: 'em_1', from: 'Ada <ada@example.com>', to: ['in+k@lf.test'], subject: 'Hello', text: 'Hi', message_id: '<m-1@example.com>' };
 
-function load(fields: CredentialFields = {}, message: Record<string, unknown> = MESSAGE) {
+function load(fields: CredentialFields = {}, message: Record<string, unknown> = MESSAGE, listing: unknown[] = []) {
   const calls: string[] = [];
   const fetch: typeof globalThis.fetch = async (url) => {
     calls.push(String(url));
-    if (String(url).includes('/attachments')) return new Response(JSON.stringify({ data: [], has_more: false }));
+    if (String(url).includes('/attachments')) return new Response(JSON.stringify({ data: listing, has_more: false }));
     return new Response(JSON.stringify(message));
   };
   const credential: ModuleCredential = { name: 'resend', fields: async () => fields, update: async () => {} };
@@ -178,5 +178,24 @@ describe('@lf/resend names an email by Resend\'s id of it, not by the header its
 
   it('one email delivered twice is one arrival', async () => {
     expect(await arrived('em_1')).toBe(await arrived('em_1'));
+  });
+});
+
+describe('@lf/resend keeps an attachment that has no file name', () => {
+  it('names it attachment-<n>, n from 1 in the email\'s order, and keeps the named ones as they are', async () => {
+    const listing = [
+      { id: 'a1', content_type: 'image/png', size: 5 },
+      { id: 'a2', filename: 'deck.pdf', content_type: 'application/pdf', size: 7 },
+      { id: 'a3', filename: '', content_type: 'image/gif' },
+    ];
+    const { adapter } = load({ apiKey: 're_1' }, MESSAGE, listing);
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    expect(arrival.landing.fields['attachments']).toEqual([
+      { key: 'resend:em_1/a1', filename: 'attachment-1', contentType: 'image/png', size: 5 },
+      { key: 'resend:em_1/a2', filename: 'deck.pdf', contentType: 'application/pdf', size: 7 },
+      { key: 'resend:em_1/a3', filename: 'attachment-3', contentType: 'image/gif' },
+    ]);
   });
 });

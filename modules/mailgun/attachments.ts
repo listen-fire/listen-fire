@@ -22,6 +22,7 @@ import type { ResolvedFileSource } from 'module-kit/define';
 import { toBase64, utf8 } from 'module-kit/hashing';
 
 import type { MailgunAccess } from './credential';
+import { NO_ATTACHMENT_LINK } from './form';
 
 /** A handle Mailgun did not issue is not fetched. The text and the code are the engine's own for a handle outside the team (`FileOutsideTeamError`), which this module cannot import: the engine's file code loads Node. */
 export class HandleNotIssuedError extends Error {
@@ -92,6 +93,9 @@ function wholeNumber(value: number): number | undefined {
 
 /** The bytes behind a stored attachment handle. */
 export async function fetchMailgunAttachment(handle: string, access: MailgunAccess): Promise<ResolvedFileSource> {
+  if (handle === NO_ATTACHMENT_LINK) {
+    throw new Error('mailgun: the post listed this attachment with no link, so there is nothing to fetch.');
+  }
   const url = URL.canParse(handle) ? new URL(handle) : undefined;
   if (url === undefined || !onAKeyHost(url, access)) throw new HandleNotIssuedError('mailgun');
   if (url.username !== '' || url.password !== '' || (url.protocol !== 'https:' && url.origin !== lentOrigin(access))) {

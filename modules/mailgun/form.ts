@@ -8,6 +8,9 @@ import { hmacSha256Hex, sameText } from 'module-kit/inbound';
 
 import type { EmailAttachment, EmailPayload } from './types';
 
+/** The handle of an attachment the post listed with no link. */
+export const NO_ATTACHMENT_LINK = 'mailgun:no-link';
+
 /** The form fields Mailgun signs a post with. They prove the post; they are not
  *  the email, so no record carries them and a kept request drops them. */
 export const MAILGUN_SIGNING_FIELDS = ['token', 'timestamp', 'signature'] as const;
@@ -103,15 +106,16 @@ export function normaliseInboundEmailPayload(
           })()
         : value;
     if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((entry): EmailAttachment[] => {
+    return parsed.flatMap((entry, at): EmailAttachment[] => {
       if (entry === null || typeof entry !== 'object') return [];
       const att = entry as Record<string, unknown>;
       const url = str(att['url']);
-      const filename = str(att['name']) ?? str(att['filename']);
-      if (!filename) return [];
+      // An attachment with no name is kept under its place in the list, from 1.
+      const filename = str(att['name']) ?? str(att['filename']) ?? `attachment-${at + 1}`;
       return [
         {
-          key: url ?? filename,
+          // The sender's filename is never a handle: an entry with no link has nothing to fetch, and fails by name when read.
+          key: url ?? NO_ATTACHMENT_LINK,
           filename,
           contentType: str(att['content-type']) ?? str(att['contentType']) ?? 'application/octet-stream',
           ...(typeof att['size'] === 'number' ? { size: att['size'] } : {}),
