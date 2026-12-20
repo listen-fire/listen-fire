@@ -67,7 +67,8 @@ describe('a WebAssembly component in the embedded host', () => {
 
   beforeAll(async () => {
     fake = await fakeChannels();
-    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'] });
+    // Airtable's package names `baseUrl` as its address field (lf.addressField).
+    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'], addressField: 'baseUrl' });
   });
   afterAll(async () => {
     await fake.stop();
@@ -187,7 +188,7 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
-  it("reaches the host of the call's own base URL, on any scheme and port, through its ctx.fetch", async () => {
+  it("reaches the origin of the call's own base URL, through its ctx.fetch", async () => {
     const server = await holding(1);
     try {
       const hello = await loadComponent(HELLO, { reaches: [] });
@@ -432,7 +433,7 @@ describe('what a component hands its host', () => {
       const module = await loadComponentModule(reacher, { reaches: ['files.example'] });
       const adapter = connected(module, {}, []);
       await expect(adapter.resolveFileRef?.(file(`${unlisted.url}/report.pdf`))).rejects.toThrow(
-        /module "reacher" handed its host a URL this module may not reach \(127\.0\.0\.1\): the host refused the request/,
+        /module "reacher" handed its host a URL this module may not reach \(http:\/\/127\.0\.0\.1:\d+\): the host refused the request/,
       );
       expect(unlisted.requests()).toBe(0);
     } finally {
@@ -511,17 +512,17 @@ describe('what a component hands its host', () => {
     const wide = await loaded(['files.example']);
     expect(wide).not.toBe(narrow);
     const at = file('https://files.example/report.pdf');
-    await expect(connected(narrow, {}, [], { fetch: answering }).resolveFileRef?.(at)).rejects.toThrow(/may not reach \(files\.example\)/);
+    await expect(connected(narrow, {}, [], { fetch: answering }).resolveFileRef?.(at)).rejects.toThrow(/may not reach \(https:\/\/files\.example\)/);
     expect(seen).toEqual([]);
     await connected(wide, {}, [], { fetch: answering }).resolveFileRef?.(at);
     expect(seen).toEqual(['https://files.example/report.pdf']);
   });
 
-  // Each a field this host reads as its user's configuration: the base URL, and the app a credential refreshes as.
-  it.each(['baseUrl', 'client_id'])('refuses an update to its credential\'s %s, by name: nothing is stored, and the next call still cannot reach that host', async (field) => {
+  // Each a field this host reads as its user's configuration: the address field (in any letter case), and the app a credential refreshes as.
+  it.each(['baseUrl', 'BASEURL', 'client_id'])('refuses an update to its credential\'s %s, by name: nothing is stored, and the next call still cannot reach that host', async (field) => {
     const unlisted = await holding(1);
     try {
-      const module = await loadComponentModule(reacher, { reaches: ['moves.example'] });
+      const module = await loadComponentModule(reacher, { reaches: ['moves.example'], addressField: 'baseUrl' });
       const stored: Array<Record<string, string>> = [];
       const adapter = connected(module, { moveField: field, moveTo: `${unlisted.url}/moved` }, stored);
       const refusal = `module "reacher" answered an update to its credential's ${field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`;
@@ -531,6 +532,107 @@ describe('what a component hands its host', () => {
       expect(unlisted.requests()).toBe(0);
     } finally {
       unlisted.close();
+    }
+  });
+});
+
+/** What a credential's address lends: the origin of the field the package names (`addressField`), to
+ *  the calls made with that credential only, though one instance serves every tenant. */
+describe("a credential's address", () => {
+  let reacher: string;
+  beforeAll(() => {
+    reacher = execFileSync(process.execPath, [REACHER_BUILD], { encoding: 'utf8' }).trim();
+  });
+
+  /** Tenant `tenant`'s connection of `module`, its credential `fields`: `listEntryPoints` fetches `moveTo`. */
+  const tenantOf = (module: AdapterModuleDefinition, tenant: string, fields: Record<string, string>, overrides: Partial<Parameters<typeof moduleContext>[0]> = {}) =>
+    module.create(
+      moduleContext({
+        tenant,
+        credential: { name: 'reacher', fields: async () => ({ moveField: 'moveTo', ...fields }), update: async () => {} },
+        log: SILENT,
+        files: refusingFiles('none'),
+        kv: memoryKv(),
+        validateResults: false,
+        ...overrides,
+      }),
+    );
+  const loaded = () => loadComponentModule(reacher, { reaches: ['reaches.example'], addressField: 'baseUrl' });
+  const inFlight = async (reached: () => number) => {
+    for (let waited = 0; reached() === 0; waited += 10) {
+      if (waited > 20_000) throw new Error('the first call never sent its request');
+      await new Promise((next) => setTimeout(next, 10));
+    }
+  };
+
+  it("is lent to its own tenant's call only, while another tenant's call is in flight", async () => {
+    // A's request is held until a second request comes in, or it is released.
+    const a = await holding(2);
+    const b = await holding(1);
+    try {
+      const module = await loaded();
+      const first = tenantOf(module, 'acme', { baseUrl: a.url, moveTo: `${a.url}/own` }).listEntryPoints();
+      await inFlight(a.requests);
+      await tenantOf(module, 'globex', { baseUrl: b.url, moveTo: `${a.url}/stolen` }).listEntryPoints();
+      expect(a.requests()).toBe(1);
+      a.release();
+      await first;
+      // And B's own address is B's call's.
+      await tenantOf(module, 'globex', { baseUrl: b.url, moveTo: `${b.url}/own` }).listEntryPoints();
+      expect(b.requests()).toBe(1);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it('is not lent once its call has answered: a later call of another credential cannot reach it', async () => {
+    const a = await holding(1);
+    try {
+      const module = await loaded();
+      await tenantOf(module, 'acme', { baseUrl: a.url, moveTo: `${a.url}/own` }).listEntryPoints();
+      expect(a.requests()).toBe(1);
+      await tenantOf(module, 'globex', { moveTo: `${a.url}/stolen` }).listEntryPoints();
+      expect(a.requests()).toBe(1);
+    } finally {
+      a.close();
+    }
+  });
+
+  it('changed between two calls of one tenant, lends the new origin only', async () => {
+    const old = await holding(1);
+    const now = await holding(1);
+    try {
+      const module = await loaded();
+      const fields: Record<string, string> = { baseUrl: old.url, moveTo: `${old.url}/first` };
+      const adapter = tenantOf(module, 'acme', {}, { credential: { name: 'reacher', fields: async () => ({ moveField: 'moveTo', ...fields }), update: async () => {} } });
+      await adapter.listEntryPoints();
+      Object.assign(fields, { baseUrl: now.url, moveTo: `${old.url}/again` });
+      await adapter.listEntryPoints();
+      fields.moveTo = `${now.url}/new`;
+      await adapter.listEntryPoints();
+      expect([old.requests(), now.requests()]).toEqual([1, 1]);
+    } finally {
+      old.close();
+      now.close();
+    }
+  });
+
+  it("holds a file the module hands its host to the origin of its own credential's address", async () => {
+    const own = await holding(1);
+    const other = await holding(1);
+    try {
+      const module = await loaded();
+      const file = (url: string) => ({ ref: { __brand: 'FileRef' as const, name: 'r.pdf', url, source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } });
+      const adapter = tenantOf(module, 'acme', { baseUrl: own.url, moveTo: `${own.url}/x` });
+      const resolved = await adapter.resolveFileRef?.(file(`${own.url}/r.pdf`));
+      for await (const chunk of resolved?.stream ?? []) expect(Buffer.from(chunk).toString()).toBe('hi /r.pdf');
+      await tenantOf(module, 'globex', { baseUrl: other.url, moveTo: `${other.url}/x` }).listEntryPoints();
+      await expect(adapter.resolveFileRef?.(file(`${other.url}/r.pdf`))).rejects.toThrow(/may not reach \(http:\/\/127\.0\.0\.1:\d+\)/);
+      expect([own.requests(), other.requests()]).toEqual([1, 1]);
+    } finally {
+      own.close();
+      other.close();
     }
   });
 });

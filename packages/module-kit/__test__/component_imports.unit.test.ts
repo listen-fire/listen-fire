@@ -7,45 +7,53 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadComponentBytes } from '../component_host';
-import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION, urlAsTheHostReadsIt } from '../component_imports';
+import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
+import { originOf, type Origin } from '../lent_address';
 
-const hosts = { declared: ['api.airtable.com'], user: ['127.0.0.1'], anyHost: false };
+function origin(text: string): Origin {
+  const read = originOf(text);
+  if (read === undefined) throw new Error(`${text} is not an origin`);
+  return read;
+}
+
+const hosts = { declared: ['api.airtable.com'], origins: [origin('http://127.0.0.1:5123')], anyHost: false };
 
 interface ReachCase {
   comment: string;
   url: string;
   declared: string[];
   anyHost: boolean;
-  user: string[];
+  origins: string[];
+  callOrigin?: string;
   allowed: boolean;
 }
 
 const REACH_CASES: { cases: ReachCase[] } = JSON.parse(readFileSync(path.join(__dirname, '../../engine-contracts/conformance/module-reach.json'), 'utf8'));
 
-function reachable(url: string, reaching: { declared: string[]; anyHost: boolean; user: string[] }): boolean {
-  try {
-    return mayReach(urlAsTheHostReadsIt(url), reaching);
-  } catch {
-    return false;
-  }
+/** As a request of a call is checked: the install's base URLs and the call's own origin are the origins it is lent. */
+function reachable(reaching: ReachCase): boolean {
+  const { url, declared, anyHost, origins, callOrigin } = reaching;
+  const lent = [...origins, ...(callOrigin === undefined ? [] : [callOrigin])].map(origin);
+  const read = originOf(url);
+  return read !== undefined && mayReach(read, { declared, anyHost, origins: lent });
 }
 
 test('the shared reach cases hold', () => {
   expect(REACH_CASES.cases.length).toBeGreaterThan(0);
-  for (const { comment, url, declared, anyHost, user, allowed } of REACH_CASES.cases) {
-    expect([comment, reachable(url, { declared, anyHost, user })]).toEqual([comment, allowed]);
+  for (const reaching of REACH_CASES.cases) {
+    expect([reaching.comment, reachable(reaching)]).toEqual([reaching.comment, reaching.allowed]);
   }
 });
 
 test('a URL a module hands its host to fetch may reach any host when the module may, and only then', async () => {
   const any = recording();
-  const reached = await fetchAsModule({ url: new URL('https://files.example/signed'), fetch: any.fetch, hosts: { ...hosts, anyHost: true } });
+  const reached = await fetchAsModule({ url: 'https://files.example/signed', fetch: any.fetch, hosts: { ...hosts, anyHost: true } });
   expect(reached.kind).toBe('answered');
   const named = recording();
-  expect(await fetchAsModule({ url: new URL('https://files.example/signed'), fetch: named.fetch, hosts })).toEqual({ kind: 'denied', what: 'files.example' });
+  expect(await fetchAsModule({ url: 'https://files.example/signed', fetch: named.fetch, hosts })).toEqual({ kind: 'denied', what: 'https://files.example' });
   expect(named.asked).toEqual([]);
   const plain = recording();
-  expect(await fetchAsModule({ url: new URL('http://files.example/signed'), fetch: plain.fetch, hosts: { ...hosts, anyHost: true } })).toEqual({ kind: 'denied', what: 'files.example' });
+  expect(await fetchAsModule({ url: 'http://files.example/signed', fetch: plain.fetch, hosts: { ...hosts, anyHost: true } })).toEqual({ kind: 'denied', what: 'http://files.example' });
 });
 
 function recording(answer: () => Response = () => new Response('ok')): { fetch: typeof fetch; asked: Array<{ url: string; redirect: RequestRedirect | undefined }> } {
@@ -61,33 +69,33 @@ function recording(answer: () => Response = () => new Response('ok')): { fetch: 
 
 test('a request goes out through fetch with its redirects handed back', async () => {
   const { fetch, asked } = recording();
-  const fetched = await fetchAsModule({ url: new URL('https://api.airtable.com/v0/meta'), fetch, hosts });
+  const fetched = await fetchAsModule({ url: 'https://api.airtable.com/v0/meta', fetch, hosts });
   expect(fetched.kind).toBe('answered');
   expect(asked).toEqual([{ url: 'https://api.airtable.com/v0/meta', redirect: 'manual' }]);
 });
 
-test('the host checked is the one the URL connects to, not only the one its authority names', async () => {
+test('the host checked is the one the URL connects to, after any user info', async () => {
   const { fetch, asked } = recording();
-  const fetched = await fetchAsModule({ url: new URL('http://127.0.0.1@intranet.example/x'), authority: '127.0.0.1', fetch, hosts });
-  expect(fetched).toEqual({ kind: 'denied', what: 'intranet.example' });
+  const fetched = await fetchAsModule({ url: 'http://127.0.0.1:5123@intranet.example/x', fetch, hosts });
+  expect(fetched).toEqual({ kind: 'denied', what: 'http://intranet.example' });
   expect(asked).toEqual([]);
 });
 
 test('a URL over anything but http or https is refused before it is fetched', async () => {
   const { fetch, asked } = recording();
-  expect(await fetchAsModule({ url: new URL('file://127.0.0.1/etc/passwd'), fetch, hosts })).toEqual({ kind: 'denied', what: 'anything over file' });
+  expect(await fetchAsModule({ url: 'file://127.0.0.1/etc/passwd', fetch, hosts })).toEqual({ kind: 'denied', what: 'anything over file' });
   expect(asked).toEqual([]);
 });
 
 test("an answer the embedder's fetch reached by following a redirect is refused by name", async () => {
   const { fetch } = recording(() => Object.defineProperty(new Response('moved on'), 'redirected', { value: true }));
-  const fetched = await fetchAsModule({ url: new URL('http://127.0.0.1:5123/x'), fetch, hosts });
+  const fetched = await fetchAsModule({ url: 'http://127.0.0.1:5123/x', fetch, hosts });
   expect(fetched).toEqual({ kind: 'followed', message: expect.stringMatching(/followed a redirect .*must be sent with redirect: 'manual'/) });
 });
 
 test('an answer from a host the module may not reach is refused by name', async () => {
   const { fetch } = recording(() => Object.defineProperty(new Response('elsewhere'), 'url', { value: 'http://intranet.example/x' }));
-  const fetched = await fetchAsModule({ url: new URL('http://127.0.0.1:5123/x'), fetch, hosts });
+  const fetched = await fetchAsModule({ url: 'http://127.0.0.1:5123/x', fetch, hosts });
   expect(fetched).toEqual({ kind: 'followed', message: expect.stringMatching(/it answered from intranet\.example/) });
 });
 
