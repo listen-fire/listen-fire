@@ -564,7 +564,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
           return fetched.response;
         // The words the component's own fetch says for the same refusal.
         case 'denied':
-          throw new Error(`module "${name}" handed its host a URL this module may not reach (${fetched.what}): the host refused the request`);
+          throw new Error(`module "${name}" handed its host a URL this module may not reach (${fetched.what}): ${fetched.why ?? 'the host refused the request'}`);
         case 'followed':
           throw new Error(`module "${name}": ${fetched.message}`);
         default:

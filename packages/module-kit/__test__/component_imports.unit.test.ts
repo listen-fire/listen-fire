@@ -86,6 +86,14 @@ test('the host checked is the one the URL connects to, after any user info', asy
   expect(asked).toEqual([]);
 });
 
+test('a URL with a user name or password is refused before the platform fetch sees it, and never repeated', async () => {
+  const { fetch, asked } = recording();
+  const fetched = await fetchAsModule({ url: 'https://ann:hunter2@api.airtable.com/v0/meta', fetch, hosts });
+  expect(fetched).toEqual({ kind: 'denied', what: 'https://api.airtable.com', why: 'a URL with a user name or password is not sent' });
+  expect(asked).toEqual([]);
+  expect(await fetchAsModule({ url: 'https://ann:hunter2@files.example/x', fetch, hosts })).toEqual({ kind: 'denied', what: 'https://files.example' });
+});
+
 test('a URL over anything but http or https is refused before it is fetched', async () => {
   const { fetch, asked } = recording();
   expect(await fetchAsModule({ url: 'file://127.0.0.1/etc/passwd', fetch, hosts })).toEqual({ kind: 'denied', what: 'anything over file' });

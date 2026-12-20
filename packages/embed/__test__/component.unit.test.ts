@@ -709,6 +709,23 @@ describe("a credential's address", () => {
     expect(refused).toBe(`module "reacher": the address in "baseUrl" may not hold a user name or password: put them in the credential's own fields`);
   });
 
+  it('never sends or repeats a stored address that holds a user name and password, in a refusal or a log line', async () => {
+    const warned: string[] = [];
+    const log: ModuleLog = { debug: (m) => warned.push(m), info: (m) => warned.push(m), warn: (m) => warned.push(m), error: (m) => warned.push(m) };
+    const module = await loaded();
+    const stored = { baseUrl: 'https://ann:hunter2@reaches.example/', moveTo: 'https://ann:hunter2@reaches.example/x' };
+    const adapter = tenantOf(module, 'acme', stored, { log });
+    await adapter.listEntryPoints();
+    const file = { ref: { __brand: 'FileRef' as const, name: 'r.pdf', url: 'https://ann:hunter2@reaches.example/r.pdf', source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } };
+    const refused = await (adapter.resolveFileRef?.(file) ?? Promise.resolve()).then(
+      () => '',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(refused).toBe('module "reacher" handed its host a URL this module may not reach (https://reaches.example): a URL with a user name or password is not sent');
+    expect(warned).toEqual(["listen-fire refused this module's request to https://reaches.example: a URL with a user name or password is not sent"]);
+    for (const line of [refused, ...warned]) expect(line).not.toMatch(/hunter2|ann:/);
+  });
+
   it("holds a file the module hands its host to the origin of its own credential's address", async () => {
     const own = await holding(1);
     const other = await holding(1);

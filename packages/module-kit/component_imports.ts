@@ -23,7 +23,7 @@ import { randomBytes, randomFillSync } from 'node:crypto';
 
 import { CALL_HEADER } from './component/call';
 import type { ModuleLog } from './define';
-import { originOf, originText, sameOrigin, urlAsTheHostReadsIt, type Origin } from './lent_address';
+import { authorityOf, originOf, originText, sameOrigin, urlAsTheHostReadsIt, type Origin } from './lent_address';
 
 /** What one call of `handle` lends the component, found by the id its requests name. */
 export interface ComponentCall {
@@ -83,8 +83,8 @@ export function mayReach(origin: Origin, hosts: ReachableHosts): boolean {
 /** What a module's request came to: its answer, or why it was refused. */
 export type ModuleFetched =
   | { kind: 'answered'; response: Response }
-  /** Never sent: `what` is the origin the module may not reach, or why the URL reaches nothing. */
-  | { kind: 'denied'; what: string }
+  /** Never sent: `what` is the origin the module may not reach, or why the URL reaches nothing; `why` is said when the origin itself is reachable. */
+  | { kind: 'denied'; what: string; why?: string }
   /** Sent, but the embedder's fetch followed a redirect anyway. */
   | { kind: 'followed'; message: string };
 
@@ -104,6 +104,8 @@ export async function fetchAsModule(input: { url: string; fetch: typeof fetch; i
   const origin = originOf(input.url);
   if (origin === undefined) return { kind: 'denied', what: 'an address that is not an http or https URL with a host' };
   if (!mayReach(origin, hosts)) return { kind: 'denied', what: originText(origin) };
+  // The platform's fetch refuses a URL that holds credentials with a message that repeats it, so it never gets one.
+  if (authorityOf(input.url).includes('@')) return { kind: 'denied', what: originText(origin), why: 'a URL with a user name or password is not sent' };
   const url = urlAsTheHostReadsIt(input.url);
   const response = await input.fetch(url.href, { ...(await input.init?.()), redirect: 'manual' });
   // An empty `url` is an answer the embedder made itself, which reached nothing. A `url` written in the
@@ -216,7 +218,7 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
         // WASI's refusal by policy: the module's fetch names the host and marks
         // it so `retryingFetch` does not ask again.
         case 'denied':
-          if (call.unlent !== undefined) call.log.warn(`listen-fire refused this module's request to ${fetched.what}: ${call.unlent}`);
+          if (fetched.why !== undefined || call.unlent !== undefined) call.log.warn(`listen-fire refused this module's request to ${fetched.what}: ${fetched.why ?? call.unlent}`);
           return refuse(shim.httpError('HTTP-request-denied'));
         case 'followed':
           return refuse(shim.httpError('internal-error', fetched.message));
