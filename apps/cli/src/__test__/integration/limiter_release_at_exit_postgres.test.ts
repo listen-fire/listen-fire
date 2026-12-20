@@ -40,13 +40,18 @@ function placesHeld(schema: string): number {
 }
 
 const projects: RoleModuleProject[] = [];
+const schemas: string[] = [];
+// Runs whether the tests passed or not: the collector's scan reads every schema of the database, and a schema left
+// here breaks a scan made by a role that cannot read it.
 after(async () => {
   await Promise.all(projects.map((at) => at.close()));
+  for (const schema of schemas) psql(`drop schema if exists "${schema}" cascade`);
 });
 
 /** The limiter project, with the counted module written to by a listen on the example's companies. */
 async function countedProject(): Promise<{ at: RoleModuleProject; schema: string }> {
   const schema = `lf_limiter_exit_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  schemas.push(schema);
   const at = await postgresLimiterProject(URL_GIVEN, { schema, cacheDir: CACHE });
   projects.push(at);
   const folder = join(at.dir, 'externals/notes');
