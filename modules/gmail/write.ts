@@ -337,17 +337,20 @@ async function resolveAttachments(
     .map(asFileValue)
     .filter((value): value is FileValue => value !== null);
 
+  // Every name and type is looked at before the first file is read: a bad one
+  // on the last file must not cost the reads of the others.
+  values.forEach((value, index) => {
+    if (value.name !== undefined && holdsControlCharacter(value.name)) {
+      refuseFiles(`Gmail: the name of file ${index + 1} holds a line break or control character, so it was not attached.`);
+    }
+    if (value.contentType !== undefined && holdsControlCharacter(value.contentType)) {
+      refuseFiles(`Gmail: the content type of file ${index + 1} holds a line break or control character, so it was not attached.`);
+    }
+  });
+
   const attachments: GmailOutboundAttachment[] = [];
   let used = 0;
   for (const [index, value] of values.entries()) {
-    // Before the name is printed in any other refusal, and before a byte is read.
-    if (value.name !== undefined && holdsControlCharacter(value.name)) {
-      // eslint-disable-next-line no-control-regex
-      refuseFiles(`Gmail: the name of file ${index + 1} ("${value.name.replace(/[\x00-\x1f\x7f]/g, '?')}", each control character shown as ?) holds a control character, so it was not attached.`);
-    }
-    if (value.contentType !== undefined && holdsControlCharacter(value.contentType)) {
-      refuseFiles(`Gmail: the content type of the file "${value.name ?? 'unnamed'}" holds a control character, so it was not attached.`);
-    }
     const named = `"${value.name ?? 'unnamed'}"`;
     const pastLimit = (): never =>
       refuseFiles(`Gmail: the file ${named} would take the files attached to this message past the ${input.limit} bytes this module attaches to one message (the setting max_attached_bytes), ${used} of them already taken.`);

@@ -57,22 +57,25 @@ describe('a control character in a file name or a content type', () => {
     ['a tab', 'a\t.pdf'],
     ['a NUL', 'a\u0000.pdf'],
     ['a DEL', 'a\u007f.pdf'],
-  ])('refuses a name with %s by naming the file, without printing the name', async (_label, name) => {
+    ['U+2028', 'a\u2028.pdf'],
+    ['U+2029', 'a\u2029.pdf'],
+    ['U+0085', 'a\u0085.pdf'],
+  ])('refuses a name with %s by its position, without printing the name', async (_label, name) => {
     const result = await sendInline({ name });
     expect(result.sent).toBe(0);
     expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
-    expect(result.error?.message).toMatch(/the name of file 1 .* holds a control character, so it was not attached\. Nothing was sent\./);
+    expect(result.error?.message).toMatch(/^Gmail: the name of file 1 holds a line break or control character, so it was not attached\. Nothing was sent\.$/);
     // eslint-disable-next-line no-control-regex
-    expect(result.error?.message).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(result.error?.message).not.toMatch(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/);
   });
 
   it('refuses a content type with a carriage return and a line feed', async () => {
     const result = await sendInline({ name: 'a.pdf', contentType: 'application/pdf\r\nBcc: x@evil.example' });
     expect(result.sent).toBe(0);
     expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
-    expect(result.error?.message).toMatch(/the content type of the file "a\.pdf" holds a control character, so it was not attached\. Nothing was sent\./);
+    expect(result.error?.message).toMatch(/^Gmail: the content type of file 1 holds a line break or control character, so it was not attached\. Nothing was sent\.$/);
     // eslint-disable-next-line no-control-regex
-    expect(result.error?.message).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(result.error?.message).not.toMatch(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/);
   });
 
   it('refuses before any file is read', async () => {

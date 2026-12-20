@@ -185,3 +185,27 @@ describe('a reply reference is a message id', () => {
     expect(result.text).toContain('References: <one@x.example> <two+tag=3@mail.gmail.com> <three@x.example> <parent@northwind.example>\r\n');
   });
 });
+
+describe('the checks of every file and field come before a file is read', () => {
+  const stored = (name: string, contentType = 'application/pdf'): FileRef => ({ ...storedFile, name, contentType });
+
+  it('refuses a bad name on the second file with no file read', async () => {
+    const result = await attempt({ fields: { files: [stored('a.pdf'), stored('b.pdf\r\nBcc: evil@evil.example')] } });
+    expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
+    expect(result.error?.message).toBe('Gmail: the name of file 2 holds a line break or control character, so it was not attached. Nothing was sent.');
+    expect(result.reads).toBe(0);
+    expect(result.sent).toBe(0);
+  });
+
+  it('refuses a bad content type on the second file with no file read', async () => {
+    const result = await attempt({ fields: { files: [stored('a.pdf'), stored('b.pdf', 'text/plain\nX: y')] } });
+    expect(result.error?.message).toBe('Gmail: the content type of file 2 holds a line break or control character, so it was not attached. Nothing was sent.');
+    expect(result.reads).toBe(0);
+  });
+
+  it('reads the files of a message whose names are all fine', async () => {
+    const result = await attempt({ fields: { files: [stored('a.pdf'), stored('b.pdf')] } });
+    expect(result.error).toBeUndefined();
+    expect(result.reads).toBe(2);
+  });
+});
