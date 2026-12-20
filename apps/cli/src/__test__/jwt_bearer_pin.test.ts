@@ -271,14 +271,17 @@ test('an entry from the environment makes no token until it holds what connect -
 });
 
 test('credential add refuses a digest that is no declaration of the module before asking anything', async () => {
+  const fake = await fakeTokenAddress();
   const dir = project();
   try {
+    await ok(connect(dir, fake.url));
     const refused = await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme', '--approve-declaration', '0'.repeat(64)], { answers: [] }).done;
     assert.notEqual(refused.code, 0, refused.out);
     assert.match(refused.out, /DECLARATION_DIGEST_DIFFERS: --approve-declaration 0{64} is not the digest of any jwtBearer declaration acme_crm holds now/);
     assert.ok(!refused.out.includes('private_key ('), `no question was asked:\n${refused.out}`);
     assert.equal(secretsFile(dir).acme, undefined, 'nothing was written');
   } finally {
+    fake.server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
