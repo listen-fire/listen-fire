@@ -54,13 +54,25 @@ describe('a domain held by more than one organisation', () => {
 });
 
 describe('two people holding one email', () => {
-  it('refuse the write', async () => {
-    const people = [
-      { id: 1, first_name: 'Jo', last_name: 'A', primary_email: 'jo@x.test', emails: ['jo@x.test'] },
-      { id: 2, first_name: 'Jo', last_name: 'B', primary_email: null, emails: ['JO@x.test'] },
-    ];
+  const person = (id: number, primary: string | null, emails: string[]) => ({ id, first_name: 'Jo', last_name: `P${id}`, primary_email: primary, emails });
+  const match = (people: ReturnType<typeof person>[]) => {
     const client = { findManyPeople: jest.fn(async () => people) } as unknown as AffinityAPIClient;
-    await expect(new AffinityOperations(client).findMatchingPerson({ name: 'Jo C', email: 'jo@x.test' })).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+    return new AffinityOperations(client).findMatchingPerson({ name: 'Jo C', email: 'jo@x.test' });
+  };
+
+  it('two who hold it as primary refuse the write', async () => {
+    await expect(match([person(1, 'jo@x.test', ['jo@x.test']), person(2, 'JO@x.test', ['JO@x.test'])])).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+  });
+
+  it('two who hold it only as a secondary email, none as primary, refuse the write', async () => {
+    await expect(match([person(1, 'a@x.test', ['a@x.test', 'jo@x.test']), person(2, null, ['JO@x.test'])])).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
+  });
+
+  it('the one who holds it as primary is adopted over one who holds it as a secondary email, in either order', async () => {
+    const primary = person(1, 'jo@x.test', ['jo@x.test']);
+    const secondary = person(2, 'other@x.test', ['other@x.test', 'jo@x.test']);
+    expect(await match([primary, secondary])).toEqual(primary);
+    expect(await match([secondary, primary])).toEqual(primary);
   });
 });
 
@@ -111,7 +123,7 @@ describe('the refusal for a tie names the tied records', () => {
 
   it('an email tie: each person by id, name and the email, and no other field', async () => {
     const people = [
-      { id: 1, first_name: 'Jo', last_name: 'A', primary_email: 'jo@x.test', emails: ['jo@x.test', 'private@x.test'] },
+      { id: 1, first_name: 'Jo', last_name: 'A', primary_email: 'other@x.test', emails: ['other@x.test', 'jo@x.test', 'private@x.test'] },
       { id: 2, first_name: 'Jo', last_name: 'B', primary_email: null, emails: ['JO@x.test'] },
     ];
     const client = { findManyPeople: jest.fn(async () => people) } as unknown as AffinityAPIClient;

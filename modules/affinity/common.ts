@@ -116,21 +116,26 @@ function namedRecords<T>(tied: T[], describe: (record: T) => string): string {
 
 /** The one record in `fitting`, null for none. Every exact rule decides
  *  through it: records of the user's own are preferred over ones only on
- *  Affinity's global list, and more than one left refuses, the text naming
- *  them with `describe`. */
+ *  Affinity's global list, then ones that hold the key as their primary value
+ *  (`isPrimary`) over ones that hold it otherwise, and more than one left
+ *  refuses, the text naming them with `describe`. */
 function theOneFitting<T>({
   fitting,
   isGlobal = () => false,
+  isPrimary = () => false,
   describe,
   refusal,
 }: {
   fitting: T[];
   isGlobal?: (record: T) => boolean;
+  isPrimary?: (record: T) => boolean;
   describe: (record: T) => string;
   refusal: (count: number) => string;
 }): T | null {
   const own = fitting.filter((record) => !isGlobal(record));
-  const standing = own.length > 0 ? own : fitting;
+  const ownOrAll = own.length > 0 ? own : fitting;
+  const primary = ownOrAll.filter(isPrimary);
+  const standing = primary.length > 0 ? primary : ownOrAll;
   if (standing.length > 1) {
     const records = namedRecords(standing, describe);
     throw new AffinityAmbiguousMatch(`${refusal(standing.length)} They are: ${records}.`, standing.length, records);

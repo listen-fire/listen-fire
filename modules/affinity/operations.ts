@@ -87,6 +87,7 @@ export class AffinityOperations {
       const people = await this.client.findManyPeople({ search: wanted, exhaustive: true });
       const person = theOneFitting({
         fitting: people.filter(holdsEmail),
+        isPrimary: (person) => normalizeEmail(person.primary_email) === wanted,
         describe: (person) => `id ${person.id} "${person.first_name} ${person.last_name}" (email ${wanted})`,
         refusal: (count) => `${count} people in Affinity hold the email "${wanted}", so the write cannot tell which one to change. Merge them in Affinity.`,
       });
