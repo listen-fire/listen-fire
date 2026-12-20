@@ -79,7 +79,7 @@ What a call may do with state depends on what the call is and where it is made. 
 - **A delivery can make a listen list its records again.** When a delivery says that the records a listen watches have changed, `listen-fire` lists them again as it handles the delivery. The module calls of that listing get nothing, and so does a function its filter calls.
 - **Two texts refuse these calls.** A call of the read, or read and write, rows made while an arrival is judged is refused with `module state is not lent while an arrival is judged`. A call of the nothing rows, such as `checkInbound` and `poll`, is refused with `module state is not lent to a "{method}" call`.
 - **Read and write needs a run.** A call of the read and write row made inside a run may read and write. Made by a command outside any run, it may only read, and a write is refused with `module state is read only in a "{method}" call`. A listen that lists its records again as `listen-fire` opens, or on its clock, does so outside any run.
-- **`check` gives reading only.** `listen-fire check` opens the state store read only, and a write in a `check` call is refused with `module state is read only in a "{method}" call`.
+- **`check` and `catalog` give reading only.** `listen-fire check` opens the state store read only, and a write in a `check` call is refused with `module state is read only in a "{method}" call`. The commands that describe modules for a catalog do the same, so a module whose description reads its state is described alike by each: `catalog`, `catalog <address>`, `upgrade` and the language server (`lsp`). Each call reads the state of the credential it carries.
 - **An inbound request, a replayed delivery, a subscription and a poll get nothing.** A module that needs a value in one of them cannot get it from state.
 - **A call that carries no credential** has no state.
 
@@ -112,9 +112,9 @@ Every refusal reaches the module as an error whose message is this text, with `{
 A project whose store cannot keep module state still runs. A store module is one such store, and a Postgres database that has not been set up with the current built in Postgres store is another. A module that asks for state in such a project gets `this command keeps no module state`.
 
 - **Commands that open the state store to write:** `run`, `resume`, `runs rerun`, `listens` when it replays, `drain` and `serve`. When the store cannot keep state, each prints one line to stderr: `listen-fire: module state is not kept: {why}`. `{why}` is `the store module "{name}" keeps no module state`, or, for a Postgres database without the tables, ``this database's lf schema has no module state tables: set the store up with `listen-fire connect store=@builtin/postgres` (it creates and migrates the schema)``.
-- **Commands that open it to read:** `check`, which prints `listen-fire: module state is not read: {why}` in the same case, and `modules state list`, which fails with `{why}`.
+- **Commands that open it to read:** `check`, `catalog`, `upgrade` and `lsp`, which print `listen-fire: module state is not read: {why}` in the same case, and `modules state list`, which fails with `{why}`.
 - **Commands that open it to delete:** `modules state delete`, `credential update` and `credential delete`.
-- **Every other command that calls a module opens no state store**, `connect` and `catalog` among them. A module's state call there gets the same text, `this command keeps no module state`.
+- **Every other command that calls a module opens no state store**, `connect` and `modules show` among them. A module's state call there gets the same text, `this command keeps no module state`.
 
 ## Limits
 

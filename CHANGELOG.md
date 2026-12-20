@@ -107,6 +107,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Fixed
 
+- **`listen-fire catalog` lends a module the state `check` lends: read only, each credential its own** (and so do `catalog <address>`, `upgrade` and the language server). Before, a module whose description reads its state could not be described there, and `listen-fire modules test` failed on it.
 - **A `/hooks` delivery past the 64 places is kept even when its sender hangs up at once** (`serve`; released before). Before, the queued delivery was kept inside its request, so a sender that hung up within a few milliseconds dropped it before it was kept, and it left no trace. Now it is kept in a task of its own, as a delivery that runs at once is.
 - **A setting of characters that show nothing is no value** (released before). A zero width space, joiner or non joiner, a word joiner or a byte order mark, alone or with white space, now counts as no value, as white space does, so a module that needs that setting is not ready.
 - **A time limit that is not whole seconds is named as it was set** (released before). A `callTimeout` or `startTimeout` of 0.3 now reads `within 0.3s`, where it read `within 0s`.

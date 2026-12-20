@@ -626,8 +626,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             [_] if args.json => Err("listen-fire catalog <address> has no --json form yet: it is not designed. Leave out --json for the text, or the address for the whole snapshot".to_string()),
             [one] => {
                 let project = load()?;
-                let tenant = backend::tenant_told(&store_of(&args, &project));
-                address::run(&project, one, &tenant, &mut out).await
+                address::run(&project, one, &store_of(&args, &project), &mut out).await
             }
             _ => {
                 eprintln!("usage: listen-fire catalog ['<address>'] [--json]");
@@ -636,8 +635,8 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         },
         "catalog" => {
             let project = load()?;
-            let tenant = backend::tenant_told(&store_of(&args, &project));
-            let opened = check::open_checking_in(&project, check::CheckingIn { scope: check::Scope::Held, tenant: &tenant }).await?;
+            let store = store_of(&args, &project);
+            let opened = check::open_checking_in(&project, check::CheckingIn { scope: check::Scope::Held, store: &store }).await?;
             match opened {
                 check::Opened::Ready(checking) => {
                     // A connection that cannot be described hides no other: the
@@ -670,8 +669,8 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         "lsp" => lsp::run(&args.dir, &mut out).await,
         "upgrade" => {
             let project = load_with(project::load_project_to_upgrade)?;
-            let tenant = backend::tenant_told(&store_of(&args, &project));
-            upgrade::run(&project, upgrade::UpgradeOptions { check_only: args.check_only, all: args.all, tenant: &tenant }, &mut out).await
+            let store = store_of(&args, &project);
+            upgrade::run(&project, upgrade::UpgradeOptions { check_only: args.check_only, all: args.all, store: &store }, &mut out).await
         }
         "run" => {
             if args.text.is_some() && (args.event.is_some() || args.poll.is_some() || args.webhook.is_some()) {
