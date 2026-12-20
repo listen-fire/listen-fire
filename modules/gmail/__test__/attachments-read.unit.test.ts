@@ -73,3 +73,60 @@ describe('an attachment read out of a message', () => {
     expect(() => gmailSettingsFrom({ max_attachment_bytes: String(100 * 1024 * 1024 + 1) })).toThrow(/max_attachment_bytes/);
   });
 });
+
+describe('an attachment Gmail answers wrongly is not stored as a whole file', () => {
+  const answer = (body: unknown) => ({ [PATH]: { status: 200, body } });
+  const bytes = Uint8Array.from({ length: 200 }, (_, i) => (i * 11) % 256);
+  const good = Buffer.from(bytes).toString('base64url');
+
+  it('refuses an answer with no data when a size above 0 is listed, giving that size', async () => {
+    const { adapter } = adapterOver({ answers: answer({ size: 200 }) });
+    await expect(adapter.download({ ref: refOf({ size: 200 }) })).rejects.toThrow(/attachment "a\.bin" of message m-1 could not be stored: Gmail answered with no bytes, and its size is 200/);
+  });
+
+  it('refuses an answer with no data and no size at all, since an empty file cannot be told from a missing one', async () => {
+    const { adapter } = adapterOver({ answers: answer({}) });
+    await expect(adapter.download({ ref: refOf() })).rejects.toThrow(/could not be stored: Gmail answered with no bytes and no size/);
+  });
+
+  it('stores a true empty attachment as 0 bytes, whether data is absent or empty', async () => {
+    for (const body of [{ size: 0 }, { size: 0, data: '' }]) {
+      const { adapter } = adapterOver({ answers: answer(body) });
+      const stored = await adapter.download({ ref: refOf({ size: 0 }) });
+      expect(stored.size).toBe(0);
+      expect(stored.source).toEqual(new Uint8Array());
+    }
+  });
+
+  it('refuses data that holds a character outside the alphabet', async () => {
+    const { adapter } = adapterOver({ answers: answer({ size: 200, data: `${good.slice(0, 50)}!${good.slice(51)}` }) });
+    await expect(adapter.download({ ref: refOf({ size: 200 }) })).rejects.toThrow(/could not be stored: its bytes are not base64 \(U\+0021 at character 51 is not in the base64 alphabet\)\.$/);
+  });
+
+  it('refuses data with an = before the end', async () => {
+    const { adapter } = adapterOver({ answers: answer({ size: 200, data: `${good.slice(0, 40)}=${good.slice(41)}` }) });
+    await expect(adapter.download({ ref: refOf({ size: 200 }) })).rejects.toThrow(/its bytes are not base64 \(U\+003D at character 41 is not in the base64 alphabet\)/);
+  });
+
+  it('refuses bytes whose length is not the size in the answer, giving both numbers', async () => {
+    const { adapter } = adapterOver({ answers: answer({ size: 300, data: good }) });
+    await expect(adapter.download({ ref: refOf() })).rejects.toThrow(/could not be stored: 200 bytes arrived, but Gmail's answer for the attachment gives its size as 300/);
+  });
+
+  it('refuses bytes whose length is not the size the message lists, when the answer gives none', async () => {
+    const { adapter } = adapterOver({ answers: answer({ data: good }) });
+    await expect(adapter.download({ ref: refOf({ size: 250 }) })).rejects.toThrow(/could not be stored: 200 bytes arrived, but the message's list of parts gives the size as 250/);
+  });
+
+  it('refuses a listed size that disagrees even when the answer\'s own size matches the bytes', async () => {
+    const { adapter } = adapterOver({ answers: answer({ size: 200, data: good }) });
+    await expect(adapter.download({ ref: refOf({ size: 250 }) })).rejects.toThrow(/200 bytes arrived, but the message's list of parts gives the size as 250/);
+  });
+
+  it('stores bytes sent in lines of 76 and padded, as the size says', async () => {
+    const lined = Buffer.from(bytes).toString('base64').replace(/(.{76})/g, '$1\r\n');
+    const { adapter } = adapterOver({ answers: answer({ size: 200, data: lined }) });
+    const stored = await adapter.download({ ref: refOf({ size: 200 }) });
+    expect(Buffer.from(stored.source as Uint8Array).equals(Buffer.from(bytes))).toBe(true);
+  });
+});

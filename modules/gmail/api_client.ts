@@ -31,7 +31,7 @@ import type { WriteOutcome } from 'engine-contracts';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { z } from 'zod';
 
-import { decodeBase64 } from './base64';
+import { decodeBase64Exactly } from './base64';
 
 /** The scopes a mailbox is reached through: read and send, and compose only
  *  where the sign-in opted into drafts (`GMAIL_DRAFTS_SCOPES`). */
@@ -783,18 +783,49 @@ export class GmailApiClient {
   /** One attachment's bytes, base64url. Fetched on demand: Gmail serves them
    *  separately from the message, so a movement that never reads a file never
    *  pays for one. Gmail answers them as text inside JSON, so they pass through
-   *  memory whole: past `maxBytes` the text is not decoded and the call fails. */
-  async getAttachment(input: { messageId: string; attachmentId: string; maxBytes: number }): Promise<Uint8Array> {
+   *  memory whole: past `maxBytes` the text is not decoded and the call fails.
+   *
+   *  The bytes are checked against the two sizes Gmail gives: the answer's own
+   *  `size` and `listedSize`, the one in the message's list of parts. Text that
+   *  is not base64, an answer with no data, or a length that is not those sizes
+   *  fails: a file that is short is never stored as the attachment. */
+  async getAttachment(input: { messageId: string; attachmentId: string; maxBytes: number; listedSize?: number }): Promise<Uint8Array> {
     const part = await this.call({
       operation: 'users.messages.attachments.get',
       scope: 'read',
       schema: attachmentSchema,
       path: mePath('messages', input.messageId, 'attachments', input.attachmentId),
     });
-    const data = part.data ?? '';
-    const bytes = decodedLength(data);
+    const sizes = [
+      ...(typeof part.size === 'number' ? [{ size: part.size, from: "Gmail's answer for the attachment gives its size as" }] : []),
+      ...(input.listedSize !== undefined ? [{ size: input.listedSize, from: "the message's list of parts gives the size as" }] : []),
+    ];
+    if (part.data === undefined || part.data === null) {
+      if (sizes.length > 0 && sizes.every(({ size }) => size === 0)) return new Uint8Array();
+      throw new GmailAttachmentUnreadableError(
+        sizes.length === 0 ? 'Gmail answered with no bytes and no size' : `Gmail answered with no bytes, and its size is ${sizes.map(({ size }) => size).join(' or ')}`,
+      );
+    }
+    const bytes = decodedLength(part.data);
     if (bytes > input.maxBytes) throw new GmailAttachmentTooLargeError(bytes, input.maxBytes);
-    return decodeBase64(data);
+    let decoded: Uint8Array;
+    try {
+      decoded = decodeBase64Exactly(part.data);
+    } catch (error) {
+      throw new GmailAttachmentUnreadableError(`its bytes are not base64 (${error instanceof Error ? error.message : String(error)})`);
+    }
+    for (const { size, from } of sizes) {
+      if (size !== decoded.length) throw new GmailAttachmentUnreadableError(`${decoded.length} bytes arrived, but ${from} ${size}`);
+    }
+    return decoded;
+  }
+}
+
+/** The attachment's bytes cannot be taken as the attachment: said in `reason`, which follows "could not be stored:". */
+export class GmailAttachmentUnreadableError extends Error {
+  constructor(readonly reason: string) {
+    super(`the attachment could not be stored: ${reason}`);
+    this.name = 'GmailAttachmentUnreadableError';
   }
 }
 

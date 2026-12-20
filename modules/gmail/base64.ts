@@ -89,3 +89,49 @@ export function decodeBase64(text: string): Uint8Array {
   }
   return out.slice(0, at);
 }
+
+const describeCharacter = (code: number): string => `U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/**
+ * The bytes of a base64 text in either alphabet, padded or not, read exactly:
+ * line breaks (CR, LF) are removed, and then every character must be in the
+ * alphabet, `=` may only end the text (one or two of them, completing the last
+ * group of four), and a last group may not be one character. Anything else
+ * throws, saying which character and where. Where `decodeBase64` shortens a
+ * damaged text without a word, this is for a text whose every byte matters.
+ */
+export function decodeBase64Exactly(text: string): Uint8Array {
+  let end = text.length;
+  while (end > 0 && (text.charCodeAt(end - 1) === CR || text.charCodeAt(end - 1) === LF)) end--;
+  let padding = 0;
+  while (end > 0 && text.charCodeAt(end - 1) === PAD) {
+    end--;
+    padding++;
+  }
+  let sextets = 0;
+  for (let i = 0; i < end; i++) {
+    const code = text.charCodeAt(i);
+    if (code === CR || code === LF) continue;
+    if ((code < 256 ? SEXTETS[code] : -1) < 0) throw new Error(`${describeCharacter(code)} at character ${i + 1} is not in the base64 alphabet`);
+    sextets++;
+  }
+  if (padding > 2) throw new Error(`more than 2 "=" at the end`);
+  if (padding > 0 && (sextets + padding) % 4 !== 0) throw new Error(`the padding does not complete the last group of 4`);
+  if (sextets % 4 === 1) throw new Error(`a last group of 1 character holds no whole byte`);
+  const out = new Uint8Array(Math.floor((sextets * 3) / 4));
+  let at = 0;
+  let bits = 0;
+  let held = 0;
+  for (let i = 0; i < end; i++) {
+    const sextet = SEXTETS[text.charCodeAt(i)];
+    if (sextet < 0) continue;
+    bits = (bits << 6) | sextet;
+    held += 6;
+    if (held >= 8) {
+      held -= 8;
+      out[at++] = (bits >> held) & 0xff;
+      bits &= (1 << held) - 1;
+    }
+  }
+  return out;
+}

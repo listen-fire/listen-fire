@@ -4,7 +4,7 @@
 
 import { toBase64 } from 'module-kit/hashing';
 
-import { decodeBase64, encodeBase64Lines, encodeBase64Url } from '../base64';
+import { decodeBase64, decodeBase64Exactly, encodeBase64Lines, encodeBase64Url } from '../base64';
 
 /** The same bytes every run: a linear congruential generator, not a clock. */
 function bytesOfLength(length: number, seed: number): Uint8Array {
@@ -74,5 +74,37 @@ describe('lines', () => {
     const lines = encodeBase64Lines(bytesOfLength(57 * 3 + 1, 5)).split('\r\n');
     expect(lines.map((line) => line.length)).toEqual([76, 76, 76, 4]);
     expect(encodeBase64Lines(new Uint8Array(57)).includes('\r\n')).toBe(false);
+  });
+});
+
+describe('decoding that refuses what it cannot read exactly', () => {
+  it.each(lengths)('gives the bytes of either alphabet, padded or not, with or without lines, for %i bytes', (length) => {
+    const bytes = bytesOfLength(length, length + 5);
+    const buffer = Buffer.from(bytes);
+    for (const text of [buffer.toString('base64'), buffer.toString('base64url'), buffer.toString('base64').replace(/=+$/, ''), encodeBase64Lines(bytes), `${encodeBase64Lines(bytes)}\r\n`]) {
+      expect(Buffer.from(decodeBase64Exactly(text)).equals(buffer)).toBe(true);
+    }
+  });
+
+  it.each([
+    ['a character in neither alphabet', 'SGVs*bG8=', /U\+002A at character 5/],
+    ['a space', 'SGVs bG8=', /U\+0020 at character 5/],
+    ['a tab', 'SGVs\tbG8=', /U\+0009 at character 5/],
+    ['a character past Latin 1', 'SGVsbG8\u00e9', /U\+00E9 at character 8/],
+    ['an = in the middle', 'SGVs=bG8=', /U\+003D at character 5/],
+    ['text after the padding', 'SGVsbG8=trailing', /U\+003D at character 8/],
+    ['three = at the end', 'SGVsb===', /more than 2/],
+    ['padding that does not complete the group', 'SGVsbG8==', /padding/],
+    ['padding after a full group', 'SGVs=', /padding/],
+    ['a last group of one character', 'SGVsb', /last group of 1 character/],
+    ['one character alone', 'S', /last group of 1 character/],
+    ['only padding', '=', /padding/],
+  ])('refuses %s, saying where', (_label, text, message) => {
+    expect(() => decodeBase64Exactly(text)).toThrow(message);
+  });
+
+  it('gives no bytes for no text, even with line breaks', () => {
+    expect(decodeBase64Exactly('')).toEqual(new Uint8Array());
+    expect(decodeBase64Exactly('\r\n')).toEqual(new Uint8Array());
   });
 });

@@ -7,7 +7,7 @@ import { collect } from 'module-kit/component/files';
 import type { ModuleContext, ModuleFileStreams, ResolvedFileSource } from 'module-kit/define';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { GmailApiError, GmailAttachmentTooLargeError, type GmailApiClient } from './api_client';
+import { GmailApiError, GmailAttachmentTooLargeError, GmailAttachmentUnreadableError, type GmailApiClient } from './api_client';
 import type { GmailSettings } from './settings';
 import { decodeAttachmentId } from './types';
 
@@ -48,9 +48,10 @@ export async function readAttachment(
   if (input.size !== undefined && input.size > limit) throw tooLarge(input.size);
   let bytes: Uint8Array;
   try {
-    bytes = await access.client.getAttachment({ ...key, maxBytes: limit });
+    bytes = await access.client.getAttachment({ ...key, maxBytes: limit, ...(input.size !== undefined ? { listedSize: input.size } : {}) });
   } catch (error) {
     if (error instanceof GmailAttachmentTooLargeError) throw tooLarge(error.bytes);
+    if (error instanceof GmailAttachmentUnreadableError) throw new Error(`Gmail: ${named} could not be stored: ${error.reason}.`);
     if (error instanceof GmailApiError && error.status === 404) {
       throw new Error(`Gmail: ${named} is not in the mailbox any more (Gmail answered 404): the message or the attachment was deleted, so there is no file to store.`);
     }
