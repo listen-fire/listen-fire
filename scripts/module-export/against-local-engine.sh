@@ -112,6 +112,11 @@ modules=()
 for dir in "$scratch/repo/modules"/*/; do modules+=("$(basename "$dir")"); done
 
 for module in "${modules[@]}"; do
+  # The move leaves NOTICE out, because it needs an install; a repository that already has one is checked as it is.
+  if [ ! -f "$scratch/repo/NOTICE" ]; then
+    echo "NOTICE: none in the folder, so it is made now with scripts/write-notice.mjs; check-module.sh then compares it with the script's output."
+    (cd "$scratch/repo" && node scripts/write-notice.mjs "modules/$module")
+  fi
   step "4. $module: scripts/check-module.sh modules/$module"
   (cd "$scratch/repo" && scripts/check-module.sh "modules/$module")
   step "5. $module: the npm tarball the check tested loads in Node"

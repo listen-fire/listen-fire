@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks one module the way a pull request does:
-#   1. installs the repository's packages from pnpm-lock.yaml;
+#   1. installs the repository's packages from pnpm-lock.yaml, and checks that NOTICE
+#      equals what scripts/write-notice.mjs makes from them;
 #   2. type-checks the module and runs its unit tests;
 #   3. builds its component and, unless its package.json says "private": true,
 #      its npm package, packs that package and checks it as npm would receive it;
@@ -47,6 +48,10 @@ step() { printf '\n== %s: %s\n' "$name" "$*"; }
 step "install"
 [ -f "$root/pnpm-lock.yaml" ] || { echo "Expected pnpm-lock.yaml in $root, which fixes every package's version; found none. Run corepack pnpm install there once, and commit the file it writes." >&2; exit 1; }
 (cd "$root" && corepack pnpm install --frozen-lockfile)
+
+step "NOTICE"
+[ -f "$root/NOTICE" ] || { echo "Expected NOTICE in $root, listing the packages this module bundles; found none. Make it with node scripts/write-notice.mjs modules/$name and commit it." >&2; exit 1; }
+node "$root/scripts/write-notice.mjs" "$folder" --stdout | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
 
 cd "$folder"
 step "type-check"

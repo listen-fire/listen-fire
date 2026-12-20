@@ -3,7 +3,7 @@
 // as the recipe in the 0.18 plan (section 5, steps 1 to 5 and 8) says.
 //
 //   node scripts/module-export/move-module.mjs --module <name> --from <checkout> --ref <commit> --target <folder>
-//        [--title <display name>] [--publish-to <address>] [--notice] [--release <x.y.z>]
+//        [--title <display name>] [--publish-to <address>] [--release <x.y.z>]
 //        [--repository <url>] --template <repository root> [--author "Name <address>"]
 //
 // It reads the module and the packages' versions at the commit, through git, so
@@ -96,7 +96,7 @@ export const ALLOWED_TEXT = [];
 export class Refusal extends Error {}
 
 const USAGE = `usage: node scripts/module-export/move-module.mjs --module <name> --from <main checkout> --ref <commit> --target <new folder>
-       [--title <display name>] [--publish-to <registry address>] [--notice] [--release <x.y.z>]
+       [--title <display name>] [--publish-to <registry address>] [--release <x.y.z>]
        [--repository <url>] --template <repository root> [--author "Name <address>"]`;
 
 // ---- git -------------------------------------------------------------------
@@ -547,7 +547,7 @@ function nextPatch(version) {
 // ---- the move ---------------------------------------------------------------
 
 function parseArgs(argv) {
-  const flags = new Set(['notice']);
+  const flags = new Set();
   const known = new Set(['module', 'from', 'ref', 'target', 'title', 'publish-to', 'release', 'repository', 'template', 'author', ...flags]);
   const options = {};
   for (let i = 0; i < argv.length; i++) {
@@ -704,7 +704,6 @@ export function moveModule(options, log = console.log) {
       programs.tooling = options.release;
     }
     written.set('programs.json', Buffer.from(`${JSON.stringify(programs, null, 2)}\n`));
-    if (options.notice) written.set('NOTICE', fromTemplate('NOTICE'));
 
     // Step 8, README and CONTRIBUTING from the templates.
     const reaches = Array.isArray(mainPackage.lf.reaches) ? mainPackage.lf.reaches : [];
@@ -759,8 +758,7 @@ export function moveModule(options, log = console.log) {
     log(`The module is ${moduleDir} at ${commit} (version ${version}).`);
     if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
-    if (options.notice) log('NOTICE is the template\'s, copied because --notice was given.');
-    else log('NOTICE was not copied: --notice was not given, and whether this repository carries one is the owner\'s to decide.');
+    log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
     else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
     log('');

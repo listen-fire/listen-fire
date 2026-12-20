@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { noticeText } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
@@ -302,7 +303,7 @@ test('the move writes the recipe\'s folder, from the commit, with one commit and
   assert.ok(!message.includes(fixture.second));
 });
 
-test('publishTo, NOTICE and the release are written only when asked for', () => {
+test('publishTo and the release are written only when asked for, and NOTICE never', () => {
   const fixture = makeMainCheckout();
   const template = makeTemplate();
   const bare = path.join(scratch(), 'bare');
@@ -312,13 +313,13 @@ test('publishTo, NOTICE and the release are written only when asked for', () => 
   assert.ok(!fs.existsSync(path.join(bare, 'NOTICE')));
   assert.equal(JSON.parse(fs.readFileSync(path.join(bare, 'programs.json'), 'utf8')).newest, '<release>');
   assert.ok(said.some((line) => /publishTo is not set/.test(line)));
-  assert.ok(said.some((line) => /NOTICE was not copied/.test(line)));
+  assert.ok(said.some((line) => /NOTICE is made by scripts\/write-notice\.mjs/.test(line)));
   assert.ok(!/add ghcr\.io/.test(fs.readFileSync(path.join(bare, 'README.md'), 'utf8')), 'no address in the pages when none was given');
 
   const full = path.join(scratch(), 'full');
-  moveModule(options(fixture, template, full, { 'publish-to': 'ghcr.io/x/modules/foo', notice: true, release: '0.18.0' }), quiet);
+  moveModule(options(fixture, template, full, { 'publish-to': 'ghcr.io/x/modules/foo', release: '0.18.0' }), quiet);
   assert.equal(JSON.parse(fs.readFileSync(path.join(full, 'modules/foo/package.json'), 'utf8')).publishTo, 'ghcr.io/x/modules/foo');
-  assert.ok(fs.existsSync(path.join(full, 'NOTICE')));
+  assert.ok(!fs.existsSync(path.join(full, 'NOTICE')), 'the template\'s list of another repository\'s packages is not copied');
   const programs = JSON.parse(fs.readFileSync(path.join(full, 'programs.json'), 'utf8'));
   assert.deepEqual([programs.newest, programs.tooling], ['0.18.0', '0.18.0']);
   assert.ok(fs.readFileSync(path.join(full, 'README.md'), 'utf8').includes('listen-fire add ghcr.io/x/modules/foo@1.2.3'));
@@ -347,8 +348,8 @@ test('a second run on the same inputs gives the same files, byte for byte', () =
   const template = makeTemplate();
   const one = path.join(scratch(), 'one');
   const two = path.join(scratch(), 'two');
-  moveModule(options(fixture, template, one, { 'publish-to': 'ghcr.io/x/foo', notice: true }), quiet);
-  moveModule(options(fixture, template, two, { 'publish-to': 'ghcr.io/x/foo', notice: true }), quiet);
+  moveModule(options(fixture, template, one, { 'publish-to': 'ghcr.io/x/foo' }), quiet);
+  moveModule(options(fixture, template, two, { 'publish-to': 'ghcr.io/x/foo' }), quiet);
   assert.deepEqual(filesOf(one), filesOf(two));
   for (const file of filesOf(one)) assert.ok(fs.readFileSync(path.join(one, file)).equals(fs.readFileSync(path.join(two, file))), file);
 });
@@ -751,4 +752,31 @@ test('with the scanner\'s rewrite on, the same move passes the second check', ()
   const fixture = makeMainCheckout();
   const target = path.join(scratch(), 'out');
   assert.doesNotThrow(() => moveModule(options(fixture, makeTemplate(), target, { ref: 'HEAD' }), quiet));
+});
+
+// ---- NOTICE ------------------------------------------------------------------
+
+const LICENSES = {
+  MIT: [
+    { name: 'zod', versions: ['4.6.7'] },
+    { name: '@scope/a', versions: ['1.0.0', '2.0.0'] },
+  ],
+  'Apache-2.0': [{ name: 'tslib', versions: ['2.8.1'] }],
+};
+
+test('NOTICE lists each bundled package once per version, sorted by name, with its licence', () => {
+  const text = noticeText(LICENSES);
+  assert.ok(text.startsWith('Listen-Fire\nCopyright 2026 Azava Limited\n'));
+  const lines = text.split('\n').filter((line) => /^\S+ \d+\.\d+\.\d+ \S+$/.test(line));
+  assert.deepEqual(lines, ['@scope/a 1.0.0 MIT', '@scope/a 2.0.0 MIT', 'tslib 2.8.1 Apache-2.0', 'zod 4.6.7 MIT']);
+  assert.ok(text.endsWith('\n') && !text.endsWith('\n\n'));
+});
+
+test('NOTICE is the same text for the same packages whatever order pnpm lists them in', () => {
+  const reversed = Object.fromEntries(Object.entries(LICENSES).reverse().map(([licence, packages]) => [licence, [...packages].reverse()]));
+  assert.equal(noticeText(reversed), noticeText(LICENSES));
+});
+
+test('NOTICE with no bundled package says so', () => {
+  assert.ok(noticeText({}).includes('This module bundles no third-party package.'));
 });
