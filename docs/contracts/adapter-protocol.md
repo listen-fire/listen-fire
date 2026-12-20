@@ -1461,12 +1461,15 @@ two fields of one credential:
   - a kept answer field is a declared field, a name used elsewhere in the
     block or a field listen-fire keeps, or there are more of them than
     `LF_TOKEN_MOST_KEPT_FIELDS` (default 4);
-  - an exchange header is one listen-fire sets or one that carries a
-    credential (`authorization`, `host`, `content-length`, `content-type`,
+  - an exchange header is one listen-fire sets, one that carries a
+    credential or one that acts on the connection, compared without case
+    (`authorization`, `host`, `content-length`, `content-type`,
     `content-encoding`, `cookie`,
     `proxy-authorization`, `x-serverless-authorization`,
-    `transfer-encoding`, `te`, `connection`, `user-agent`), or is not HTTP
-    token characters with a visible ASCII value.
+    `transfer-encoding`, `te`, `connection`, `user-agent`, `keep-alive`,
+    `proxy-connection`, `trailer`, `upgrade`), or is not HTTP
+    token characters with a visible ASCII value;
+  - `statementSeconds` is not more than `LF_TOKEN_BACKDATE_SECONDS`.
 - The install's `oauth_token_url` replaces a `jwtBearer` credential's whole
   token address, when every part of the declared one is fixed text. It may
   name any host, and plain http to this machine.
@@ -1481,6 +1484,38 @@ two fields of one credential:
 - A module's update to a `jwtBearer` credential's key, to a field a claim or
   the token address names, or to a token or kept field is refused, however
   the module is reached: `CREDENTIAL_UPDATE_REFUSED`.
+- The declaration a person read is pinned. `listen-fire credential add` and
+  `update` print how the token is made before the key is asked: the key
+  field, that every field but it is sent to the module, each claim with its
+  fixed text or field, the audience (for `none`: that the statement names no
+  receiver), the token address and its host on its own line, how the
+  statement is sent, the headers, and what is kept from the answer; for a
+  module served as its own process or reached at a URL, that listen-fire
+  holds it to no list of hosts, so the printout is the only check on where
+  the statement goes. The key is asked first, and Google's key file typed
+  there gives the key and `client_email` and nothing else. They then store on
+  the entry `lf_token_declaration` (the SHA-256, in hex, of the declaration
+  as listen-fire holds it, after the install's `oauth_token_url`, written as
+  one canonical JSON text: the wire's names, every object's keys sorted, no
+  white space, each field's `secret` and `optional` written out and its
+  `label` left out), `lf_token_key_field` and `lf_token_kept_fields` (a JSON
+  list). `listen-fire connect <module>` prints the declaration and, for each
+  credential made as it whose pin is another, approves the new one without
+  asking for the key (asked, or by `--yes`).
+  `listen-fire connect <module> --print-pin` prints the declaration and the
+  three values to set for an entry from the environment
+  (`LF_SECRET__<ENTRY>__LF_TOKEN_DECLARATION`, `…__LF_TOKEN_KEY_FIELD`,
+  `…__LF_TOKEN_KEPT_FIELDS`), and asks and writes nothing.
+- Before every exchange listen-fire digests the declaration it holds now and
+  compares it with the entry's `lf_token_declaration`, and a stored key
+  field or kept fields list with the declaration's. A credential with no
+  pin, or another one, makes no token: `TOKEN_DECLARATION_CHANGED: {module}'s
+  credential "{name}" declares a token address or claims that were not
+  approved at connect: run listen-fire connect {module} again, or set
+  LF_SECRET__{ENTRY}__LF_TOKEN_DECLARATION to what listen-fire connect
+  {module} --print-pin prints`. A token already held is used until it ends,
+  so a changed declaration is refused at the next exchange, up to one token
+  lifetime later.
 - How listen-fire makes a `jwtBearer` credential's token. Before the first
   call that has no token, and again before a call whose token ends within 30
   seconds or that the module answers `unauthorized`, it:
@@ -1493,8 +1528,11 @@ two fields of one credential:
     fails as `TOKEN_ADDRESS_REFUSED`. `aud` and where the statement goes
     both come from that one address;
   - signs the statement (RS256), its `iat` set back
-    `LF_TOKEN_BACKDATE_SECONDS` and its `exp` `statementSeconds` from now. A
-    claim's field that holds a private key fails as `PRIVATE_KEY_IN_FIELD`;
+    `LF_TOKEN_BACKDATE_SECONDS` and its `exp` `statementSeconds` after that
+    `iat`, so `exp - iat` as sent is `statementSeconds` (Google refuses more
+    than 3600). A `statementSeconds` not over `LF_TOKEN_BACKDATE_SECONDS` is
+    refused when the manifest is read. A claim's field that holds a private
+    key fails as `PRIVATE_KEY_IN_FIELD`;
   - posts it once, with `user-agent: listen-fire/<release>`, following no
     redirect, the whole call cut at `LF_TOKEN_CALL_TIMEOUT_MS`. The OAuth
     refresh and code exchange are held to the same time. An error body is
@@ -1506,19 +1544,28 @@ two fields of one credential:
     and each kept field if it is visible ASCII, at most
     `LF_TOKEN_KEPT_FIELD_BYTES`. A failure names lengths, never the value.
   - writes the time of the attempt on the entry (`lf_token_attempted_at`),
-    and its failure, redacted (`lf_token_last_failure`). Within
-    `LF_TOKEN_ATTEMPT_GAP_MS` of the last attempt, no process makes another:
-    the call fails with the last failure, or uses the token it holds.
+    and its failure, redacted (`lf_token_last_failure`), and keeps both in
+    the process's own memory too. Within `LF_TOKEN_ATTEMPT_GAP_MS` of the
+    later of the two, it makes no other: the call fails with the last
+    failure, or uses the token it holds. Another process sees an attempt
+    only once it is written: an entry from the environment, or a write that
+    failed, holds the gap in one process only.
   - counts the exchange as one of the run's requests. One made outside a run
     counts toward nothing.
 - The module is sent `access_token`, `expires_at` and the kept fields beside
   the declared fields but the key. `access_token`, `expires_at` or a kept
   field set as `LF_SECRET__<ENTRY>__<FIELD>` is refused by name.
-- A call that would carry a value shaped like a private key (a PEM private
-  key, or a Google key file) in any setting or credential field fails
-  before it is sent, for every kind of credential:
+- A call to an adapter that would carry a value shaped like a private key (a
+  PEM private key, or a Google key file) in any of its settings or
+  credential fields fails before it is sent, for every kind of credential:
   `PRIVATE_KEY_IN_FIELD: the field {field} holds a private key; {module} is
-  sent every field but {key}`.
+  sent every field but {key}`. `listen-fire credential add` and `update`
+  refuse such a value typed into any field but the key, and `listen-fire
+  connect` one typed into an adapter's setting, with the same name. A role
+  module's settings are not checked yet.
+- The key field's name stored on an entry (`lf_token_key_field`) withholds
+  that field from every call, as a setting, a credential field and the
+  bearer, the first manifest call included, before any declaration is read.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 
@@ -1527,8 +1574,8 @@ two fields of one credential:
   | `LF_TOKEN_CALL_TIMEOUT_MS` | 10000 | one token call, whole; under 25000, the credential lock's 30 second lease less five |
   | `LF_TOKEN_MOST_SECONDS` | 3600 | how long a token is kept, whatever the answer says |
   | `LF_TOKEN_SHORTEST_SECONDS` | 120 | the shortest lifetime accepted; at most `LF_TOKEN_MOST_SECONDS` |
-  | `LF_TOKEN_ATTEMPT_GAP_MS` | 10000 | the shortest time between two attempts for one entry |
-  | `LF_TOKEN_BACKDATE_SECONDS` | 60 | how far back `iat` is set |
+  | `LF_TOKEN_ATTEMPT_GAP_MS` | 10000 | the shortest time between two attempts for one entry; under `LF_TOKEN_SHORTEST_SECONDS` less the 30 second refresh window |
+  | `LF_TOKEN_BACKDATE_SECONDS` | 60 | how far back `iat` is set; a declared `statementSeconds` must be more |
   | `LF_TOKEN_MOST_BYTES` | 16384 | the token's length |
   | `LF_TOKEN_MOST_KEPT_FIELDS` | 4 | how many answer fields are kept |
   | `LF_TOKEN_KEPT_FIELD_BYTES` | 2048 | each kept field's length |
