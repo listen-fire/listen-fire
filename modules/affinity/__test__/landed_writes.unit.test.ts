@@ -174,3 +174,37 @@ describe('a write whose first data-changing request fails', () => {
     expect(writeFailureUnder(failure)?.code).toBe(WRITE_NOT_APPLIED_CODE);
   });
 });
+
+describe('a read that fails after a request that changes data has landed', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  it('may have been applied, and says what landed', async () => {
+    const fake = new FakeAffinity();
+    const adapter = adapterOn(fake);
+    const real = global.fetch;
+    let landed = false;
+    global.fetch = (async (input: URL | string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (landed && method === 'GET') return new Response('{"message":"unavailable"}', { status: 503 });
+      const answer = await real(input, init);
+      if (method !== 'GET') landed = true;
+      return answer;
+    }) as typeof fetch;
+
+    const failure: unknown = await adapter
+      .createRecord({ recordType: 'Organization', fields: { Name: 'Velth', HQ: { city: 'Berlin' } }, parentLinks: [], mutationContext: MUTATION })
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+
+    expect(fake.orgs.size).toBe(1);
+    expect(writeFailureUnder(failure)?.code).toBe(WRITE_MAY_HAVE_APPLIED_CODE);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toContain('Before this failure Affinity had already done: ');
+    expect(message).toMatch(/POST \/organizations \(answered with id \d+\)/);
+  });
+});

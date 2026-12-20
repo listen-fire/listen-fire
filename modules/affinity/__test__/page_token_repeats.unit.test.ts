@@ -8,6 +8,7 @@ jest.mock('movement-engine/public/log', () => ({
 }));
 
 import { AffinityAPIClient } from '../api_client';
+import { CallMemo } from '../call_memo';
 
 /** Affinity answering every page of `route` with one record and the same token
  *  behind it; after ten requests it ends, so a read that does not stop on the
@@ -22,7 +23,23 @@ function repeating(route: string, key: string): { client: AffinityAPIClient; req
   return { client: new AffinityAPIClient({ apiKey: 'k', baseUrl: 'https://affinity.test', fetch }), requests: () => requests };
 }
 
+/** A page already read is answered from the call's memory with no request and no timer, so a read
+ *  that does not stop on a repeated token would never end and would starve the test runner's
+ *  own timeout. The memory answers at most this many reads, then the test fails. */
+const MEMORY_READS_BOUND = 100;
+
 describe('a page token Affinity gives twice', () => {
+  beforeEach(() => {
+    const read = CallMemo.prototype.read;
+    let reads = 0;
+    jest.spyOn(CallMemo.prototype, 'read').mockImplementation(function <T>(this: CallMemo, key: string, load: () => Promise<T>) {
+      reads += 1;
+      if (reads > MEMORY_READS_BOUND) throw new Error(`the read did not stop on a repeated page token: ${reads} reads of the call's memory`);
+      return read.call(this, key, load);
+    });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
   it('stops a search for a match, by name', async () => {
     const { client, requests } = repeating('/organizations', 'organizations');
     await expect(client.findManyOrganisations({ search: 'x', includeGlobal: true })).rejects.toThrow(
