@@ -1,20 +1,29 @@
 // Attachments: an attachment's bytes are read from Gmail into the host's file
-// store when a program reads the attachment's file. A file attached to a send
-// still refuses by name until the send moves bytes too.
+// store when a program reads the attachment's file, and the bytes of a stored
+// file are read into the message when a program attaches it to a send.
 
-import type { ResolvedFileSource } from 'module-kit/define';
+import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
+import { collect } from 'module-kit/component/files';
+import type { ModuleContext, ModuleFileStreams, ResolvedFileSource } from 'module-kit/define';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { GmailApiError, GmailAttachmentTooLargeError, type GmailApiClient } from './api_client';
 import type { GmailSettings } from './settings';
 import { decodeAttachmentId } from './types';
 
-export const GMAIL_ATTACHMENTS_UNSUPPORTED =
-  'The Gmail component does not attach a file to a message yet. Give the file as inline Content, or leave it out.';
+/** A file reaches a send as bytes the host holds, or as a web address only. This module reaches only Gmail, so the second cannot be read. */
+export function stored(ref: FileRef): boolean {
+  return ref.source !== undefined && 'ownerAdapterType' in ref.source && ref.source.ownerAdapterType === DOCUMENT_STORE_OWNER;
+}
 
-/** The send path's reader of a file it was handed: nothing was sent when this refuses. */
-export async function refuseAttachedFile(): Promise<never> {
-  throw new WriteNotAppliedError(GMAIL_ATTACHMENTS_UNSUPPORTED);
+/** The bytes of a file handed to a send, read through the host's file store, at most `limit` of them: a file past it throws `FileTooLargeError` having kept nothing. */
+export async function readStoredFile(ctx: Pick<ModuleContext<ModuleFileStreams>, 'files'>, ref: FileRef, input: { limit: number }): Promise<Uint8Array> {
+  if (!stored(ref)) {
+    throw new WriteNotAppliedError(
+      `Gmail: the file${ref.name !== undefined ? ` "${ref.name}"` : ''} is held as ${typeof ref.url === 'string' ? 'a web address' : 'a file of another system'}, not in the file store, and this module reaches only Gmail, so it cannot read it. Nothing was sent.`,
+    );
+  }
+  return collect(ctx.files.read(ref), input);
 }
 
 /**

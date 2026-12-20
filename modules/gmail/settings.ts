@@ -1,5 +1,5 @@
 // The numbers an install may change about how far Gmail is read: one walk of
-// `Messages`, a poll's resync, and the bytes of an attachment. Each is read from the install's settings once per call; a value that
+// `Messages`, a poll's resync, and the bytes of the files a message carries. Each is read from the install's settings once per call; a value that
 // cannot be read fails the call naming the setting, and is never replaced by
 // the default.
 
@@ -22,6 +22,10 @@ export const GMAIL_RESYNC_HOURS_MOST = 31 * 24;
 export const GMAIL_ATTACHMENT_BYTES_DEFAULT = 25 * 1024 * 1024;
 /** The host's own limit for one stored file. */
 export const GMAIL_ATTACHMENT_BYTES_MOST = 100 * 1024 * 1024;
+/** What a 25 MiB message holds of attachments once they are base64 encoded (3 bytes become 4 characters), less its headers and body. */
+export const GMAIL_ATTACHED_BYTES_DEFAULT = 18 * 1024 * 1024;
+/** Gmail's message limit: files past it cannot be sent however they are encoded. */
+export const GMAIL_ATTACHED_BYTES_MOST = 25 * 1024 * 1024;
 export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
 export const GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT = 15 * 60;
 /** Both bound how late Gmail's search may index a message: under five of the
@@ -48,6 +52,8 @@ export interface GmailSettings {
   resyncHours: number;
   /** The most bytes of one attachment read out of a message into the file store. */
   maxAttachmentBytes: number;
+  /** The most bytes of the files attached to one message, all together. */
+  maxAttachedBytes: number;
   /** How far before the last seen time a resync's search starts, and how long after the resync the recent stretch is searched again. */
   resyncOverlapSeconds: number;
 }
@@ -62,6 +68,7 @@ export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
   pendingGraceSeconds: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
   resyncOverlapSeconds: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
   maxAttachmentBytes: GMAIL_ATTACHMENT_BYTES_DEFAULT,
+  maxAttachedBytes: GMAIL_ATTACHED_BYTES_DEFAULT,
 };
 
 export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
@@ -108,6 +115,11 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   {
     name: 'max_attachment_bytes',
     label: `The most bytes of one attachment read out of a message, 1 to ${GMAIL_ATTACHMENT_BYTES_MOST} (${GMAIL_ATTACHMENT_BYTES_DEFAULT}); the module holds the attachment whole in memory`,
+    optional: true,
+  },
+  {
+    name: 'max_attached_bytes',
+    label: `The most bytes of the files attached to one message or draft, all together, 1 to ${GMAIL_ATTACHED_BYTES_MOST} (${GMAIL_ATTACHED_BYTES_DEFAULT}); a message of more than 25 MiB is refused whatever this says`,
     optional: true,
   },
 ];
@@ -158,6 +170,11 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
       name: 'max_attachment_bytes',
       range: { least: 1, most: GMAIL_ATTACHMENT_BYTES_MOST },
       fallback: GMAIL_ATTACHMENT_BYTES_DEFAULT,
+    }),
+    maxAttachedBytes: wholeNumber(settings['max_attached_bytes'], {
+      name: 'max_attached_bytes',
+      range: { least: 1, most: GMAIL_ATTACHED_BYTES_MOST },
+      fallback: GMAIL_ATTACHED_BYTES_DEFAULT,
     }),
   };
 }

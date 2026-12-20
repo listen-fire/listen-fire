@@ -12,7 +12,7 @@ import type { FileRef } from 'movement-engine/public/adapter';
 import { defineFilesModule, type PollEdgeInput } from 'module-kit/define';
 
 import { GmailAdapter } from './adapter';
-import { refuseAttachedFile } from './attachments';
+import { readStoredFile } from './attachments';
 import { GMAIL_CREDENTIAL, GMAIL_DRAFTS_CREDENTIAL, gmailClientFrom } from './credential';
 import { GMAIL_MANIFEST } from './manifest';
 import { GmailPollSource } from './poll';
@@ -34,7 +34,7 @@ export function defineGmailModule() {
     create: (ctx) => {
       const client = gmailClientFrom(ctx);
       const settings = gmailSettingsFrom(ctx.config.constructionArgs);
-      const adapter = new GmailAdapter({ client, readFile: refuseAttachedFile, log: ctx.log, settings });
+      const adapter = new GmailAdapter({ client, readFile: (ref, input) => readStoredFile(ctx, ref, input), log: ctx.log, settings });
       const source = new GmailPollSource(client, { settings, log: ctx.log, kv: ctx.kv });
       return Object.assign(adapter, {
         // The attachment's bytes are answered as a source; the kit stores them through the host.

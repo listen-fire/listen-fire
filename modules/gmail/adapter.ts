@@ -82,7 +82,7 @@ export type GmailClientSource = () => Promise<GmailApiClient>;
 export interface GmailAdapterHost {
   client: GmailClientSource;
   /** The bytes of a file a send was handed. */
-  readFile: (ref: FileRef) => Promise<Uint8Array>;
+  readFile: (ref: FileRef, input: { limit: number }) => Promise<Uint8Array>;
   log: ModuleLog;
   /** How far one walk reads; the module's defaults when absent. */
   settings?: GmailSettings;
@@ -390,6 +390,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     const outbound = {
       client,
       readFile: this.host.readFile,
+      maxAttachedBytes: this.settings.maxAttachedBytes,
       log: this.host.log,
       fields,
       ...(parent !== undefined ? { replyTo: await this.replyTarget(parent, draft) } : {}),

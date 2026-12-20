@@ -21,6 +21,7 @@
 
 import type { FileRef, ParentLink, WriteResult } from 'movement-engine/public/adapter';
 import type { ModuleLog } from 'module-kit/define';
+import { FileTooLargeError } from 'module-kit/component/files';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import {
@@ -90,9 +91,10 @@ export function replySubject(parentSubject: string | undefined): string {
  *  `replyTo` present exactly when the write was anchored on another message. */
 export interface GmailOutboundInput {
   client: GmailApiClient;
-  /** The bytes of a file the write was handed (at its url, else through the
-   *  host's files). */
-  readFile: (ref: FileRef) => Promise<Uint8Array>;
+  /** The bytes of a file the write was handed, at most `limit` of them: past it, `FileTooLargeError`. */
+  readFile: (ref: FileRef, input: { limit: number }) => Promise<Uint8Array>;
+  /** The most bytes of the files attached, all together (`max_attached_bytes`). */
+  maxAttachedBytes: number;
   log: ModuleLog;
   fields: Record<string, unknown>;
   replyTo?: GmailReplyTarget;
@@ -146,7 +148,7 @@ async function composeOutbound(
         'Reply along a message a listener delivered or a `Messages` walk read.',
     );
   }
-  const attachments = await resolveAttachments(fields['files'], input.readFile);
+  const attachments = await resolveAttachments(fields['files'], { readFile: input.readFile, limit: input.maxAttachedBytes });
 
   const raw = buildRfc2822(
     {
@@ -309,9 +311,14 @@ function asFileValue(raw: unknown): FileValue | null {
   return raw as FileValue;
 }
 
+/** What is wrong with the files, said before anything is sent. */
+function refuseFiles(text: string): never {
+  throw new WriteNotAppliedError(`${text} Nothing was sent.`);
+}
+
 async function resolveAttachments(
   raw: unknown,
-  readFile: (ref: FileRef) => Promise<Uint8Array>,
+  input: { readFile: GmailOutboundInput['readFile']; limit: number },
 ): Promise<GmailOutboundAttachment[]> {
   if (raw === undefined || raw === null) return [];
   const values = (Array.isArray(raw) ? raw : [raw])
@@ -319,16 +326,29 @@ async function resolveAttachments(
     .filter((value): value is FileValue => value !== null);
 
   const attachments: GmailOutboundAttachment[] = [];
+  let used = 0;
   for (const value of values) {
-    const bytes = await fileBytes(value, readFile);
+    const named = `"${value.name ?? 'unnamed'}"`;
+    const pastLimit = (): never =>
+      refuseFiles(`Gmail: the file ${named} would take the files attached to this message past the ${input.limit} bytes this module attaches to one message (the setting max_attached_bytes), ${used} of them already taken.`);
+    // A size the file states is checked before a byte is read.
+    if (isServed(value) && value.size !== undefined && used + value.size > input.limit) pastLimit();
+    let bytes: { body: Uint8Array; contentType: string } | null;
+    try {
+      bytes = await fileBytes(value, { readFile: (ref) => input.readFile(ref, { limit: input.limit - used }) });
+    } catch (error) {
+      if (error instanceof FileTooLargeError) return pastLimit();
+      if (error instanceof WriteNotAppliedError) throw error;
+      // Nothing was sent: whatever the host or the store said, the message did not go.
+      refuseFiles(`Gmail: the file ${named} could not be read (${error instanceof Error ? error.message : String(error)}).`);
+    }
     if (bytes === null) {
       // Loud, and fatal: an email that silently goes out without the document
       // it was about is worse than one that does not go out at all.
-      throw new Error(
-        `GmailAdapter.createRecord: could not read the bytes of the attached file ` +
-          `"${value.name ?? 'unnamed'}", so the message was not sent.`,
-      );
+      refuseFiles(`Gmail: could not read the bytes of the attached file ${named}.`);
     }
+    used += bytes.body.length;
+    if (used > input.limit) pastLimit();
     attachments.push({
       filename: value.name ?? 'attachment',
       contentType: bytes.contentType,
@@ -346,11 +366,11 @@ function isServed(value: FileValue): boolean {
 
 async function fileBytes(
   value: FileValue,
-  readFile: (ref: FileRef) => Promise<Uint8Array>,
+  input: { readFile: (ref: FileRef) => Promise<Uint8Array> },
 ): Promise<{ body: Uint8Array; contentType: string } | null> {
   if (isServed(value)) {
     return {
-      body: await readFile(value),
+      body: await input.readFile(value),
       contentType: value.contentType ?? 'application/octet-stream',
     };
   }
