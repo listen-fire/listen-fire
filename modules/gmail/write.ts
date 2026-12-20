@@ -34,6 +34,7 @@ import {
 import {
   buildRfc2822Bytes,
   holdsControlCharacter,
+  refuseUnfitHeaders,
   toGmailRaw,
   type ComposeOptions,
   type GmailOutboundAttachment,
@@ -59,7 +60,9 @@ function str(value: unknown): string | undefined {
 function strings(value: unknown): string[] {
   if (value === undefined || value === null) return [];
   const raw = Array.isArray(value) ? value : [value];
-  return raw.flatMap((entry) => (typeof entry === 'string' ? splitAddressHeader(entry) : []));
+  // One address to an entry: an entry is not split, so a second address inside
+  // one is refused by name rather than becoming a second recipient.
+  return raw.flatMap((entry) => (typeof entry === 'string' && entry.trim() !== '' ? [entry.trim()] : []));
 }
 
 /** Read the reply's anchor off the parent link's payload — the Gmail message
@@ -149,6 +152,14 @@ async function composeOutbound(
         'Reply along a message a listener delivered or a `Messages` walk read.',
     );
   }
+  refuseUnfitHeaders({
+    from: input.client.credentials.mailbox,
+    to,
+    cc,
+    subject,
+    ...(replyTo?.rfcMessageId !== undefined ? { inReplyTo: replyTo.rfcMessageId } : {}),
+    ...(replyTo !== undefined ? { references: referenceChain(replyTo) } : {}),
+  });
   const attachments = await resolveAttachments(fields['files'], { readFile: input.readFile, limit: input.maxAttachedBytes });
 
   const raw = buildRfc2822Bytes(

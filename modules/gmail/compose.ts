@@ -13,6 +13,7 @@
 // carrying a whole SMTP client to format four headers.
 
 import { toBase64 } from 'module-kit/hashing';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
 
@@ -85,7 +86,9 @@ export function encodeAddress(address: string): string {
   const display = (match[1] ?? '').replace(/^"|"$/g, '').trim();
   const mailbox = match[2] ?? '';
   if (display === '') return `<${mailbox}>`;
-  return `${headerText(display)} <${mailbox}>`;
+  // A comma or an at sign outside quotes would read as a second address.
+  const written = isAscii(display) && /[()<>[\]:;@\\,"]/.test(display) ? `"${display}"` : headerText(display);
+  return `${written} <${mailbox}>`;
 }
 
 /** An address header, folded between addresses when the line gets long. A
@@ -135,11 +138,68 @@ function textPart(input: { mimeType: string; content: string }): Part {
   };
 }
 
-/** A character below 0x20 or DEL. In a header it ends the line, adds one, or is
- *  not text a reader can show, so a name or a type that holds one is refused. */
+/** A character below 0x20, DEL, or one of the three non ASCII line separators
+ *  (U+0085, U+2028, U+2029). In a header it ends the line, adds one, or is not
+ *  text a reader can show, so a value that holds one is refused. */
 export function holdsControlCharacter(text: string): boolean {
   // eslint-disable-next-line no-control-regex
-  return /[\x00-\x1f\x7f]/.test(text);
+  return /[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(text);
+}
+
+/** What the composer writes into a header from a value a program gave or an
+ *  email carried. */
+export type HeaderValues = Pick<GmailOutboundMessage, 'from' | 'to' | 'cc' | 'subject' | 'inReplyTo' | 'references'>;
+
+function refuseHeader(text: string): never {
+  throw new WriteNotAppliedError(`Gmail: ${text} Nothing was sent.`);
+}
+
+/** `name <a@b>` or `a@b`, and nothing that could be read as a second address.
+ *  A quoted string is set aside first, so a comma or an @ inside a quoted name passes. */
+function isOneAddress(entry: string): boolean {
+  const outside = entry.trim().replace(/"(?:[^"\\]|\\.)*"/g, '_');
+  return /^[^<>@,;"]*<[^<>\s,;@"]+@[^<>\s,;@"]+>$/.test(outside) || /^[^<>\s,;@"]+@[^<>\s,;@"]+$/.test(outside);
+}
+
+/** Message ids in angle brackets, separated by spaces. */
+const MESSAGE_IDS = /^<[^<>\s]+>(?: <[^<>\s]+>)*$/;
+
+/**
+ * The one check every header value goes through before any file is read or
+ * request made: a line break or control character is refused by the field's
+ * name (never printing the value), an address entry is one address, and a reply
+ * reference is a message id.
+ */
+export function refuseUnfitHeaders(message: HeaderValues): void {
+  const fields: Array<{ field: string; values: string[]; kind: 'address' | 'text' | 'ids' }> = [
+    { field: 'From', values: [message.from], kind: 'address' },
+    { field: 'To', values: message.to, kind: 'address' },
+    { field: 'Cc', values: message.cc ?? [], kind: 'address' },
+    { field: 'Subject', values: message.subject === undefined ? [] : [message.subject], kind: 'text' },
+    { field: 'In-Reply-To', values: message.inReplyTo === undefined ? [] : [message.inReplyTo], kind: 'ids' },
+    { field: 'References', values: message.references ?? [], kind: 'ids' },
+  ];
+  for (const { field, values, kind } of fields) {
+    if (values.some(holdsControlCharacter)) refuseHeader(`"${field}" holds a line break or control character.`);
+    switch (kind) {
+      case 'address':
+        if (!values.every(isOneAddress)) {
+          refuseHeader(`an entry of "${field}" is not one address written as name <a@b> or a@b (a comma outside quotes, or a second address, is not allowed in one entry: give each address as its own entry).`);
+        }
+        break;
+      case 'ids':
+        if (!values.every((value) => MESSAGE_IDS.test(value))) {
+          refuseHeader(`"${field}" holds something other than message ids in angle brackets separated by spaces, such as <id@host>.`);
+        }
+        break;
+      case 'text':
+        break;
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
+      }
+    }
+  }
 }
 
 /** RFC 2045's token: what a type and a subtype are made of. */
@@ -275,6 +335,8 @@ export function buildRfc2822Bytes(
 ): Uint8Array {
   const boundary = options.boundary ?? defaultBoundary;
   const attachments = message.attachments ?? [];
+
+  refuseUnfitHeaders(message);
 
   const body = bodyPart({
     bodyText: message.bodyText,

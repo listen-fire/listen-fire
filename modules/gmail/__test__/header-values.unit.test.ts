@@ -1,0 +1,187 @@
+// Every header the composer writes from a value a program gave (or read off
+// an email a stranger sent) goes through one check: a line break or control
+// character is refused by the field's name, an address entry is one address,
+// and a reply's reference is a message id. Each refusal comes before any file
+// is read and before any request.
+
+import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
+
+import { GmailApiClient } from '../api_client';
+import { buildRfc2822 } from '../compose';
+import { silentLog } from './host';
+import { draftGmailMessage, sendGmailMessage, type GmailReplyTarget } from '../write';
+
+function stub(mailbox = 'me@example.com'): { client: GmailApiClient; sent: string[] } {
+  const sent: string[] = [];
+  const client = {
+    credentials: { mailbox, method: 'delegated' },
+    async sendMessage(input: { raw: string }) {
+      sent.push(input.raw);
+      return { id: 'sent-1', threadId: 't-1', labelIds: ['SENT'] };
+    },
+    async createDraft(input: { raw: string }) {
+      sent.push(input.raw);
+      return { id: 'd-1', message: { id: 'dm-1', threadId: 't-1' } };
+    },
+  } as unknown as GmailApiClient;
+  return { client, sent };
+}
+
+const storedFile: FileRef = {
+  __brand: 'FileRef',
+  name: 'a.pdf',
+  contentType: 'application/pdf',
+  source: { ownerAdapterType: DOCUMENT_STORE_OWNER, handle: 'lf-files:a.pdf' },
+};
+
+const reply: GmailReplyTarget = { threadId: 't-1', rfcMessageId: '<parent@northwind.example>', subject: 'Question', from: 'Rita <rita@acme.example>' };
+
+interface Attempt {
+  fields?: Record<string, unknown>;
+  replyTo?: GmailReplyTarget;
+  mailbox?: string;
+  draft?: boolean;
+}
+
+/** Sends with a stored file in the message, so a read shows up in `reads`. */
+async function attempt(input: Attempt): Promise<{ text?: string; error?: Error; sent: number; reads: number }> {
+  const { client, sent } = stub(input.mailbox);
+  let reads = 0;
+  try {
+    await (input.draft ? draftGmailMessage : sendGmailMessage)({
+      client,
+      log: silentLog,
+      readFile: async () => {
+        reads += 1;
+        return new Uint8Array(3);
+      },
+      maxAttachedBytes: 1000,
+      fields: { to: ['you@example.com'], subject: 'Hi', body: 'Hello', files: storedFile, ...input.fields },
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+    });
+    return { text: Buffer.from(sent[0] ?? '', 'base64url').toString('utf8'), sent: sent.length, reads };
+  } catch (error) {
+    return { error: error instanceof Error ? error : new Error(String(error)), sent: sent.length, reads };
+  }
+}
+
+async function refused(input: Attempt, field: string): Promise<void> {
+  const result = await attempt(input);
+  expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
+  expect(result.error?.message).toContain(`"${field}"`);
+  expect(result.error?.message).toMatch(/line break or control character/);
+  expect(result.error?.message).not.toContain('evil');
+  expect(result.sent).toBe(0);
+  expect(result.reads).toBe(0);
+}
+
+const BREAKS: Array<[string, string]> = [
+  ['a carriage return and a line feed', '\r\nBcc: evil@evil.example'],
+  ['a bare line feed', '\nBcc: evil@evil.example'],
+  ['a bare carriage return', '\rBcc: evil@evil.example'],
+  ['U+2028', ' evil'],
+  ['U+2029', ' evil'],
+  ['U+0085', '\u0085evil'],
+  ['a NUL', '\u0000evil'],
+  ['a DEL', '\u007fevil'],
+];
+
+describe('a line break or control character in a header value', () => {
+  describe.each(BREAKS)('%s', (_label, tail) => {
+    it('is refused in To', async () => refused({ fields: { to: [`a@b.example${tail}`] } }, 'To'));
+    it('is refused in Cc', async () => refused({ fields: { cc: [`a@b.example${tail}`] } }, 'Cc'));
+    it('is refused in a display name', async () => refused({ fields: { to: [`"Rita${tail}" <a@b.example>`] } }, 'To'));
+    it('is refused in Subject', async () => refused({ fields: { subject: `Hi${tail}` } }, 'Subject'));
+    it('is refused in From (the connected mailbox)', async () => refused({ mailbox: `me@example.com${tail}` }, 'From'));
+    it('is refused in In-Reply-To', async () =>
+      refused({ replyTo: { ...reply, rfcMessageId: `<parent@northwind.example>${tail}` } }, 'In-Reply-To'));
+    it('is refused in References', async () =>
+      refused({ replyTo: { ...reply, rfcReferences: [`<old@northwind.example>${tail}`] } }, 'References'));
+    it('is refused in the To a reply takes from the message it answers', async () =>
+      refused({ fields: { to: undefined }, replyTo: { ...reply, from: `rita@acme.example${tail}` } }, 'To'));
+  });
+
+  it('is refused in a draft too, before a request', async () => {
+    const result = await attempt({ draft: true, fields: { to: ['a@b.example\r\nBcc: evil@evil.example'] } });
+    expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
+    expect(result.sent).toBe(0);
+    expect(result.reads).toBe(0);
+  });
+
+  it('is refused by the composer itself, not only by the write path', () => {
+    expect(() => buildRfc2822({ from: 'me@example.com', to: ['a@b.example\r\nBcc: x'] })).toThrow(/"To"/);
+  });
+});
+
+describe('an address list is one address per entry', () => {
+  it.each([
+    ['two addresses with a comma', 'a@b.example, c@d.example'],
+    ['two bare addresses with a space', 'a@b.example c@d.example'],
+    ['a name with an address in it and another', 'a@b.example <c@d.example>'],
+    ['two bracketed addresses', 'A <a@b.example>, C <c@d.example>'],
+    ['an unclosed quote', '"Rita <a@b.example>'],
+    ['no address at all', 'Rita'],
+  ])('refuses %s in one entry, by field name', async (_label, entry) => {
+    const result = await attempt({ fields: { to: [entry] } });
+    expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
+    expect(result.error?.message).toContain('"To"');
+    expect(result.error?.message).toMatch(/one address/);
+    expect(result.sent).toBe(0);
+    expect(result.reads).toBe(0);
+  });
+
+  it('refuses it in Cc by the name Cc', async () => {
+    const result = await attempt({ fields: { cc: ['a@b.example, c@d.example'] } });
+    expect(result.error?.message).toContain('"Cc"');
+  });
+
+  it.each([
+    ['a bare address', 'a@b.example', 'a@b.example'],
+    ['a name and an address', 'Rita Okoye <rita@acme.example>', 'Rita Okoye <rita@acme.example>'],
+    ['a comma inside a quoted name', '"Okoye, Rita" <rita@acme.example>', '"Okoye, Rita" <rita@acme.example>'],
+    ['an at sign inside a quoted name', '"rita@home" <rita@acme.example>', '"rita@home" <rita@acme.example>'],
+  ])('sends %s', async (_label, entry, written) => {
+    const result = await attempt({ fields: { to: [entry], files: undefined } });
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain(`To: ${written}\r\n`);
+  });
+
+  it('writes two entries as two recipients', async () => {
+    const result = await attempt({ fields: { to: ['a@b.example', 'C <c@d.example>'], files: undefined } });
+    expect(result.text).toContain('To: a@b.example, C <c@d.example>\r\n');
+  });
+
+  it('still splits the From header of the message a reply answers', async () => {
+    const result = await attempt({ fields: { to: undefined, files: undefined }, replyTo: { ...reply, from: 'Rita <rita@acme.example>, sam@acme.example' } });
+    expect(result.text).toContain('To: Rita <rita@acme.example>, sam@acme.example\r\n');
+  });
+});
+
+describe('a reply reference is a message id', () => {
+  it.each([
+    ['text with no angle brackets', 'parent@northwind.example'],
+    ['two ids with a comma', '<a@x.example>,<b@x.example>'],
+    ['an id and other text', '<a@x.example> hello'],
+    ['empty brackets', '<>'],
+    ['an id with a space inside', '<a b@x.example>'],
+  ])('refuses %s in In-Reply-To and in References', async (_label, id) => {
+    const inReplyTo = await attempt({ replyTo: { ...reply, rfcMessageId: id } });
+    expect(inReplyTo.error).toMatchObject({ writeOutcome: 'not_applied' });
+    expect(inReplyTo.error?.message).toContain('"In-Reply-To"');
+    expect(inReplyTo.error?.message).toMatch(/message ids in angle brackets/);
+    const references = await attempt({ replyTo: { ...reply, rfcReferences: [id] } });
+    expect(references.error?.message).toContain('"References"');
+    expect(inReplyTo.sent + references.sent).toBe(0);
+    expect(inReplyTo.reads + references.reads).toBe(0);
+  });
+
+  it('passes ordinary ids unchanged', async () => {
+    const result = await attempt({
+      fields: { files: undefined },
+      replyTo: { ...reply, rfcReferences: ['<one@x.example>', '<two+tag=3@mail.gmail.com> <three@x.example>'] },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain('In-Reply-To: <parent@northwind.example>\r\n');
+    expect(result.text).toContain('References: <one@x.example> <two+tag=3@mail.gmail.com> <three@x.example> <parent@northwind.example>\r\n');
+  });
+});
