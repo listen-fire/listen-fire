@@ -168,13 +168,40 @@ pub enum Lends {
     AfterManifest { project_root: PathBuf },
 }
 
+/// The install entry the token of an installed module that fills a role is made from, when its manifest answer
+/// declares a `jwtBearer` credential.
+#[derive(Clone)]
+pub enum InstallEntry {
+    /// Each call after the manifest carries the token the host makes from it, beside the settings.
+    Held(Credential),
+    /// The role has no install entry: a call that needs a token fails by name.
+    Missing,
+    /// `connect` sets the module up before it writes the entry: those calls carry no credential, and no token is made.
+    BeingWritten,
+}
+
+impl InstallEntry {
+    /// The install entry of `module` among `credentials`, as `settings_of` reads its settings.
+    pub fn of(credentials: &[Credential], module: &CoreModule) -> InstallEntry {
+        install_of(credentials, &module.written()).cloned().map_or(InstallEntry::Missing, InstallEntry::Held)
+    }
+}
+
+/// The settings an installed module that fills a role is reached under, the entry its token is made from, and what
+/// the command lends it.
+pub struct Installing<'a> {
+    pub settings: &'a BTreeMap<String, String>,
+    pub entry: InstallEntry,
+    pub lends: Lends,
+}
+
 /// An installed module that fills a role, reached over its role's slot methods: compiled and kept for the process.
-pub fn reach_installed(role: &InstalledRole, settings: &BTreeMap<String, String>, lends: Lends) -> Result<crate::slot_client::SlotClient, String> {
+pub fn reach_installed(role: &InstalledRole, installing: Installing<'_>) -> Result<crate::slot_client::SlotClient, String> {
     #[cfg(feature = "wasm")]
-    return crate::kept_module::reach(role, crate::kept_module::Reaching { settings, lends });
+    return crate::kept_module::reach(role, installing);
     #[cfg(not(feature = "wasm"))]
     {
-        let _ = (settings, lends);
+        let _ = installing;
         Err(format!("{} is an installed module, and this build of listen-fire has no WebAssembly support (install the full listen-fire)", role.module.written()))
     }
 }
@@ -648,17 +675,20 @@ pub struct SettingUp<'a> {
     /// An installed module the command has reached already under these settings, so it is compiled
     /// once (`reach_installed`); None reaches it here.
     pub reached: Option<crate::slot_client::SlotClient>,
+    /// The entry its token is made from, when it reaches the module here.
+    pub entry: InstallEntry,
 }
 
 /// A module's setup, run by `listen-fire connect` once its settings are written: what
 /// it did, line by line.
 pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<String>, String> {
-    let SettingUp { project, settings, reached } = setting_up;
+    let SettingUp { project, settings, reached, entry } = setting_up;
+    let installing = |lends: Lends| Installing { settings, entry: entry.clone(), lends };
     match (&module.fills, module.slot) {
         (Fills::Installed(role), Slot::Limiter) => {
             let client = match reached {
                 Some(client) => client,
-                None => reach_installed(role, settings, Lends::AfterManifest { project_root: project.root.clone() })?,
+                None => reach_installed(role, installing(Lends::AfterManifest { project_root: project.root.clone() }))?,
             };
             crate::limiter_module::ModuleLimiter::start(client)?;
             Ok(vec![format!("{} answered as a limiter", module.written())])
@@ -667,7 +697,7 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             // Its manifest answer is read and checked, and nothing is asked of its vendor.
             let client = match reached {
                 Some(client) => client,
-                None => reach_installed(role, settings, Lends::Nothing)?,
+                None => reach_installed(role, installing(Lends::Nothing))?,
             };
             client.declared_settings()?;
             Ok(vec![format!("{} answered as a models module", module.written())])
@@ -676,7 +706,7 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             // Its manifest answer is read and checked, and nothing is asked of the models role.
             let client = match reached {
                 Some(client) => client,
-                None => reach_installed(role, settings, Lends::Nothing)?,
+                None => reach_installed(role, installing(Lends::Nothing))?,
             };
             client.declared_settings()?;
             Ok(vec![format!("{} answered as a judge module", module.written())])
@@ -685,7 +715,7 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             // Its manifest answer is read and checked, and no file is read.
             let client = match reached {
                 Some(client) => client,
-                None => reach_installed(role, settings, Lends::Nothing)?,
+                None => reach_installed(role, installing(Lends::Nothing))?,
             };
             client.declared_settings()?;
             Ok(vec![format!("{} answered as an OCR module", module.written())])
@@ -694,7 +724,7 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             // Its manifest answer is read and checked, and no file is stored or read.
             let client = match reached {
                 Some(client) => client,
-                None => crate::remote_slots::installed_files(role, settings)?,
+                None => crate::remote_slots::installed_files(role, installing(Lends::Nothing))?,
             };
             client.declared_settings()?;
             crate::files_role::answers_every_method(&client)?;

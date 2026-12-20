@@ -858,8 +858,20 @@ impl RoleToken {
 /// declares one: its manifest read under `settings`, lent nothing.
 fn role_token_declaration(module: &crate::core::CoreModule, settings: &BTreeMap<String, String>) -> Result<Option<(RoleToken, Pin)>, EntryError> {
     let crate::core::Fills::Installed(role) = &module.fills else { return Ok(None) };
-    let reading = crate::core::reach_installed(role, settings, crate::core::Lends::Nothing)?;
+    let reading = crate::core::reach_installed(role, crate::core::Installing { settings, entry: crate::core::InstallEntry::BeingWritten, lends: crate::core::Lends::Nothing })?;
     Ok(reading.declared_credential()?.and_then(|declaration| crate::token_pin::pin_for_role(&declaration, &role.module).map(|pin| (RoleToken { declaration }, pin))))
+}
+
+/// For a module that fills a role, one line for each setting its first call leaves out for the shape of its value.
+fn print_left_out(module: &crate::core::CoreModule, settings: &BTreeMap<String, String>, interview: &mut Interview<'_>) {
+    #[cfg(feature = "wasm")]
+    if let crate::core::Fills::Installed(_) = &module.fills {
+        for line in crate::slot_client::left_out_at_first_call(&module.written(), settings) {
+            interview.prompter.print(&line);
+        }
+    }
+    #[cfg(not(feature = "wasm"))]
+    let _ = (module, settings, interview);
 }
 
 /// Whose install a role module's credential is asked for.
@@ -942,9 +954,10 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
-        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None })? {
+        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None, entry: crate::core::InstallEntry::Held(existing.clone()) })? {
             interview.prompter.print(&line);
         }
+        print_left_out(module, &settings, interview);
         if let Some((printing, pin)) = role_token_declaration(module, &settings)?
             && crate::token_pin::standing(&crate::token_pin::Approval { module: &written, credential: &existing.name, pin: &pin }, &existing.fields) != crate::token_pin::Standing::Approved
         {
@@ -968,7 +981,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // refused before this. Its operator may also name the roots its TLS connections are checked against.
     let (module, reading, token) = match &module.fills {
         crate::core::Fills::Installed(role) => {
-            let reading = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?;
+            let reading = crate::core::reach_installed(role, crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::BeingWritten, lends: crate::core::Lends::Nothing })?;
             let declared = reading.declared_settings()?;
             let token = reading.declared_credential()?.and_then(|declaration| crate::token_pin::pin_for_role(&declaration, &role.module).map(|pin| (RoleToken { declaration }, pin)));
             (std::borrow::Cow::Owned(crate::core::CoreModule { settings: std::borrow::Cow::Owned(declared), ..module.clone() }), Some(reading), token)
@@ -1013,9 +1026,10 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} must be an http(s) URL, not \"{}\"", crate::installed::shown(url)).into());
     }
     let settings = fields.iter().cloned().collect();
+    print_left_out(&module, &settings, interview);
     // The module already compiled, lent the addresses these settings give once it answers again under them.
-    let reached = reading.map(|reading| reading.kept_again(&settings, crate::core::Lends::AfterManifest { project_root: project.root.clone() })).transpose()?;
-    for line in crate::core::set_up(&module, crate::core::SettingUp { project, settings: &settings, reached })? {
+    let reached = reading.map(|reading| reading.kept_again(&settings, crate::core::InstallEntry::BeingWritten, crate::core::Lends::AfterManifest { project_root: project.root.clone() })).transpose()?;
+    for line in crate::core::set_up(&module, crate::core::SettingUp { project, settings: &settings, reached, entry: crate::core::InstallEntry::BeingWritten })? {
         interview.prompter.print(&line);
     }
     // Nothing to keep (a module with no settings, or every one left at its
@@ -1212,6 +1226,27 @@ mod tests {
         // The digest someone read approves it under --yes, asking nothing.
         let (approved, pin) = role_install(Some(&other), "", false, true, &[role_install(None, "", false, true, &[]).await.1.digest]).await;
         assert!(approved.unwrap().contains(&("lf_token_declaration".to_string(), pin.digest)));
+    }
+
+    #[tokio::test]
+    async fn connect_at_a_terminal_approves_a_changed_declaration_only_when_y_is_typed_and_piped_input_never() {
+        let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": {ROLE_GOOGLE}}}").as_bytes()).unwrap()).unwrap().remove(0);
+        let external = External { dir: std::env::temp_dir(), manifest: ExternalManifest::of_component("wake", "@acme/wake"), installed: None };
+        let other = crate::token_pin::pin_of(&declaration, "@other/wake").unwrap();
+        let origin = Origin { slot_ref: Some("gsa".into()), ..Origin::default() };
+        let credentials = vec![Credential { name: "gsa".into(), external: "wake".into(), binding: Binding::Credential("gsa".into()), fields: other.fields().into_iter().collect(), origin }];
+        let facts = ManifestFacts { declarations: vec![declaration], answer: Js::Null };
+        let options = ConnectOptions::default();
+        for (typed, approved) in [("\n", 0), ("", 0), ("n\n", 0), ("y\n", 1)] {
+            let mut prompter = Prompter::from_lines(typed, true);
+            let mut interview = Interview::new(&mut prompter, false);
+            let decided = token_approvals(&credentials, &external, &facts, &mut interview, &options).await.map_err(|error| error.refusal()).unwrap();
+            assert_eq!(decided.len(), approved, "{typed:?}");
+        }
+        let mut prompter = Prompter::from_lines("y\n", false);
+        let mut interview = Interview::new(&mut prompter, false);
+        let refused = token_approvals(&credentials, &external, &facts, &mut interview, &options).await.map_err(|error| error.refusal()).unwrap_err();
+        assert!(refused.starts_with("TOKEN_DECLARATION_NOT_APPROVED: "), "piped input never approves a changed declaration: {refused}");
     }
 
     #[tokio::test]

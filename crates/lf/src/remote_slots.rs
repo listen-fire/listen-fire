@@ -70,7 +70,7 @@ pub fn models_module(project: &crate::project::Project, credentials: &crate::sec
         crate::core::Fills::BuiltIn => return Err(format!("{} is not a models module this listen-fire has", module.written())),
         crate::core::Fills::Process(process) => SlotClient::start("models", &module.name, process, &crate::core::settings_of(credentials, module)?)?,
         // A model call needs no connection of its own: the module's web requests go to the hosts it is lent.
-        crate::core::Fills::Installed(role) => crate::core::reach_installed(role, &crate::core::settings_of(credentials, module)?, crate::core::Lends::Nothing)?
+        crate::core::Fills::Installed(role) => crate::core::reach_installed(role, crate::core::Installing { settings: &crate::core::settings_of(credentials, module)?, entry: crate::core::InstallEntry::of(credentials, module), lends: crate::core::Lends::Nothing })?
             .answering_within(crate::role_contract::MODELS.host_waits()),
     };
     let entry = crate::secrets::install_of(credentials, &module.written()).map(|entry| entry.name.clone());
@@ -87,7 +87,7 @@ pub fn ocr_module(project: &crate::project::Project, credentials: &crate::secret
         crate::core::Fills::BuiltIn => return Ok(None),
         crate::core::Fills::Process(process) => crate::ocr::OcrModule::new(Arc::new(SlotClient::start("ocr", &module.name, process, &settings)?)),
         crate::core::Fills::Installed(role) => {
-            let client = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?
+            let client = crate::core::reach_installed(role, crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::of(credentials, module), lends: crate::core::Lends::Nothing })?
                 .answering_within(crate::role_contract::OCR.wait())
                 .answering_at_most(crate::role_contract::answer_max_bytes());
             crate::ocr::OcrModule::installed(Arc::new(client), crate::role_contract::file_max_bytes())
@@ -104,7 +104,7 @@ pub fn judge_module(project: &crate::project::Project, credentials: &crate::secr
     let client = match &module.fills {
         crate::core::Fills::BuiltIn => return Ok(None),
         crate::core::Fills::Process(process) => SlotClient::start("judge", &module.name, process, &crate::core::settings_of(credentials, module)?)?,
-        crate::core::Fills::Installed(role) => crate::core::reach_installed(role, &crate::core::settings_of(credentials, module)?, crate::core::Lends::Nothing)?
+        crate::core::Fills::Installed(role) => crate::core::reach_installed(role, crate::core::Installing { settings: &crate::core::settings_of(credentials, module)?, entry: crate::core::InstallEntry::of(credentials, module), lends: crate::core::Lends::Nothing })?
             .answering_within(crate::role_contract::JUDGE.host_waits()),
     };
     Ok(Some(Arc::new(client)))
@@ -122,13 +122,13 @@ pub fn files(project: &crate::project::Project, credentials: &crate::secrets::Cr
             let client = SlotClient::start("files", &module.name, process, &crate::core::settings_of(credentials, module)?)?;
             Ok(Some(crate::documents::FilesModule::Process(client)))
         }
-        crate::core::Fills::Installed(role) => Ok(Some(crate::documents::FilesModule::Installed(installed_files(role, &crate::core::settings_of(credentials, module)?)?))),
+        crate::core::Fills::Installed(role) => Ok(Some(crate::documents::FilesModule::Installed(installed_files(role, crate::core::Installing { settings: &crate::core::settings_of(credentials, module)?, entry: crate::core::InstallEntry::of(credentials, module), lends: crate::core::Lends::Nothing })?))),
     }
 }
 
 /// An installed files module as every caller reaches it: `files`, `check` and `connect`.
-pub fn installed_files(role: &crate::core::InstalledRole, settings: &std::collections::BTreeMap<String, String>) -> Result<SlotClient, String> {
-    let client = crate::core::reach_installed(role, settings, crate::core::Lends::Nothing)?
+pub fn installed_files(role: &crate::core::InstalledRole, installing: crate::core::Installing<'_>) -> Result<SlotClient, String> {
+    let client = crate::core::reach_installed(role, installing)?
         .answering_within(crate::role_contract::FILES.wait())
         .answering_at_most(crate::role_contract::answer_max_bytes());
     crate::files_role::answers_every_method(&client)?;
@@ -525,7 +525,7 @@ mod tests {
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@acme/echo").unwrap();
-        let client = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: crate::core::Slot::Models, kept, fields: &BTreeMap::new(), lends: crate::core::Lends::Nothing, hosts: None }).unwrap();
+        let client = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: crate::core::Slot::Models, kept, fields: &BTreeMap::new(), entry: crate::core::InstallEntry::Missing, lends: crate::core::Lends::Nothing, hosts: None }).unwrap();
         let client = match host_waits {
             Some(within) => client.answering_within(within),
             None => client,

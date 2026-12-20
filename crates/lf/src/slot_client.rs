@@ -89,6 +89,13 @@ pub const UNANSWERED_CODE: &str = "unanswered";
 /// `MODULE_ERROR_CODE` instead, its text kept, so no code the host passes on misnames who failed.
 const HOST_CODES: [&str; 4] = [TRANSPORT_CODE, UNANSWERED_CODE, PROTOCOL_REFUSED_CODE, MANIFEST_REFUSED_CODE];
 
+impl From<crate::secrets_family::SecretError> for SlotError {
+    /// A token the host could not make or keep for a role module's call: refused by the host, by the error's name.
+    fn from(error: crate::secrets_family::SecretError) -> SlotError {
+        SlotError::refused_by_the_host(error.name(), error.message())
+    }
+}
+
 impl SlotError {
     fn transport(message: String) -> SlotError {
         SlotError { code: TRANSPORT_CODE.into(), message, data: None, decided: Decided::Unreached }
@@ -288,6 +295,8 @@ struct RoleStanding {
     fields: BTreeMap<String, String>,
     /// The hosts its package lists, which a `jwtBearer` credential's token address is held to; None refuses one.
     hosts: Option<crate::oauth2::PackageHosts>,
+    /// The install entry its token is made from, when it declares a `jwtBearer` credential.
+    entry: crate::core::InstallEntry,
 }
 
 /// What a module that fills a role must say of itself in its manifest answer: the role and the name
@@ -371,6 +380,20 @@ enum RoleCall<'d> {
 /// name. A module that declares none, with no pin, is sent every other field as before.
 #[cfg(feature = "wasm")]
 fn role_settings(written: &str, fields: &BTreeMap<String, String>, call: RoleCall<'_>) -> Result<Obj, SlotError> {
+    role_settings_leaving_out(written, fields, call).map(|(settings, _)| settings)
+}
+
+/// The lines `connect` prints for a module that fills a role, kept and installed under `fields`: one for each setting
+/// its first call leaves out for the shape of its value, naming it and never saying the value.
+#[cfg(feature = "wasm")]
+pub fn left_out_at_first_call(written: &str, fields: &BTreeMap<String, String>) -> Vec<String> {
+    let left_out = role_settings_leaving_out(written, fields, RoleCall::Manifest).map(|(_, left_out)| left_out).unwrap_or_default();
+    left_out.into_iter().map(|name| format!("{written}'s first call, which asks what it declares, is not sent the setting {name}: its value is shaped like a private key")).collect()
+}
+
+/// `role_settings`, and the names of the settings left out at the first call for the shape of their value.
+#[cfg(feature = "wasm")]
+fn role_settings_leaving_out(written: &str, fields: &BTreeMap<String, String>, call: RoleCall<'_>) -> Result<(Obj, Vec<String>), SlotError> {
     use crate::oauth2::{JWT_BEARER_TOKEN_FIELDS, TOKEN_HOST_FIELDS, TOKEN_KEPT_FIELDS_FIELD, TOKEN_KEY_FIELD_FIELD};
     use crate::secrets::same_name;
     let stored = |name: &str| fields.iter().find(|(field, value)| same_name(field, name) && !value.is_empty()).map(|(_, value)| value.as_str());
@@ -394,10 +417,14 @@ fn role_settings(written: &str, fields: &BTreeMap<String, String>, call: RoleCal
             || jwt.is_some_and(|jwt| jwt.answer_fields().any(|answer| same_name(answer, name)))
     };
     let mut settings = Obj::new();
+    let mut left_out = Vec::new();
     for (name, value) in sent(fields).filter(|(name, _)| !withheld(name)) {
         if crate::oauth2::holds_private_key(value) {
             match (call, key) {
-                (RoleCall::Manifest, _) => continue,
+                (RoleCall::Manifest, _) => {
+                    left_out.push(crate::installed::shown(name));
+                    continue;
+                }
                 (RoleCall::Declaring(_), Some(key)) => {
                     let message = format!("{}: the field {name} holds a private key; {written} is sent every field but {key}", crate::credential_calls::PRIVATE_KEY_IN_FIELD);
                     return Err(SlotError::refused_by_the_host(crate::credential_calls::PRIVATE_KEY_IN_FIELD, message));
@@ -407,7 +434,7 @@ fn role_settings(written: &str, fields: &BTreeMap<String, String>, call: RoleCal
         }
         settings.insert(name.clone(), Js::str(value));
     }
-    Ok(settings)
+    Ok((settings, left_out))
 }
 
 #[cfg(feature = "wasm")]
@@ -415,7 +442,54 @@ impl RoleStanding {
     fn accept(&self, manifest: &Js) -> Result<(Vec<crate::core::Setting>, Option<crate::oauth2::Declaration>), SlotError> {
         let answer = RoleAnswer { written: &self.written, name: &self.name, slot: self.slot };
         let declared = role_answer(answer, manifest)?;
-        Ok((declared, role_credential(answer, manifest, self.hosts.clone())?))
+        let mut credential = role_credential(answer, manifest, self.hosts.clone())?;
+        // The operator's token address, as an adapter's install gives it: the pin is of the declaration after it.
+        let token_url = self.fields.get(crate::externals::TOKEN_URL_OVERRIDE_FIELD).filter(|url| !url.is_empty());
+        if let (Some(url), Some(crate::oauth2::DeclarationKind::JwtBearer(jwt))) = (token_url, credential.as_mut().map(|declared| &mut declared.kind)) {
+            crate::oauth2::token_address_override(&self.written, jwt, url).map_err(|message| SlotError::refused(MANIFEST_REFUSED_CODE, message))?;
+        }
+        Ok((declared, credential))
+    }
+
+    /// One call to a module whose manifest declared the `jwtBearer` credential `declaration`, carrying the token the
+    /// host makes from its install entry, through the path an adapter's calls take: the token made before the first
+    /// call, made again when it nears its end or the module says the vendor refused it (crate::secrets_family::with_secret),
+    /// under the pin, the gap between attempts and the limits an adapter's exchange is held to.
+    async fn with_token<F, Fut>(&self, declaration: &crate::oauth2::Declaration, mut call: F) -> Result<Js, SlotError>
+    where
+        F: FnMut(Option<Js>) -> Fut,
+        Fut: std::future::Future<Output = Result<Js, SlotError>>,
+    {
+        let written = &self.written;
+        let entry = match &self.entry {
+            crate::core::InstallEntry::BeingWritten => return call(None).await,
+            crate::core::InstallEntry::Missing => {
+                let message = format!("{written} declares a jwtBearer credential, and no install entry fills it: run listen-fire connect {written}");
+                return Err(SlotError::refused_by_the_host(MANIFEST_REFUSED_CODE, message));
+            }
+            crate::core::InstallEntry::Held(entry) => entry,
+        };
+        let refused = |message: String| SlotError::refused_by_the_host(crate::oauth2::DECLARATION_REFUSED, message);
+        let jwt = declaration.jwt_bearer().ok_or_else(|| refused(format!("{written}'s credential \"{}\" is not a jwtBearer credential", declaration.name)))?;
+        crate::secret_stores::refuse_environment_token_fields(entry, jwt).map_err(refused)?;
+        let module = crate::module_name::ModuleName::parse(written).map_err(|refusal| refused(refusal.to_string()))?;
+        let pin = crate::token_pin::pin_for_role(declaration, &module).ok_or_else(|| refused(format!("{written}'s credential \"{}\" has no pin", declaration.name)))?;
+        let family = crate::secret_stores::secrets_of(entry);
+        // A role module's token exchanges are not counted toward a run's requests, as its own web requests are not.
+        let refresher = crate::credential_calls::jwt_bearer_refresher(crate::credential_calls::JwtBearerRefreshing { module: written, credential: &entry.name, jwt, pin }, None);
+        let record = family.resolve(&entry.name)?;
+        // A token is made before the first call: an entry holds none until then, and one with no end is never stale by time.
+        if !crate::oauth2::JWT_BEARER_TOKEN_FIELDS.iter().all(|field| record.fields.get(*field).is_some_and(|value| !value.is_empty())) {
+            family.refresh(&entry.name, &record.version, &refresher).await?;
+        }
+        let vendor_refused = |error: &SlotError| {
+            (error.code == "unauthorized" || error.code == crate::protocol::CREDENTIAL_REFUSED_CODE).then(|| format!("module \"{written}\" says: {}", error.message))
+        };
+        crate::secrets_family::with_secret(&family, &entry.name, Some(&refresher), vendor_refused, |record| {
+            let fields: Obj = crate::oauth2::declared_fields(declaration, &record.fields).into_iter().map(|(name, value)| (name, Js::str(&value))).collect();
+            call(Some(Js::from(obj! { "name" => Js::str(&declaration.name), "fields" => Js::from(fields) })))
+        })
+        .await
     }
 
     /// What the module is lent once its settings are known: nothing, or the addresses they give.
@@ -461,6 +535,16 @@ impl Reached {
         let package = standing.dir.as_deref().and_then(crate::protocol::Package::in_dir);
         let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
         crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError::refused(PROTOCOL_REFUSED_CODE, message))?;
+        // Its kind alone is compared: the host makes that token only for a module it keeps, whose settings it withholds.
+        let declares_jwt_bearer = manifest.get("credentials").and_then(Js::as_array).unwrap_or_default().iter().any(|declared| declared.get("kind").and_then(Js::as_str) == Some("jwtBearer"));
+        if declares_jwt_bearer {
+            let code = crate::oauth2::DECLARATION_REFUSED;
+            let message = format!(
+                "{code}: module \"{}\": a role module served as its own process cannot declare a jwtBearer credential; listen-fire makes that token only for a role module that runs as WebAssembly",
+                crate::installed::shown(&standing.name)
+            );
+            return Err(SlotError::refused(code, message));
+        }
         Ok(standing.accepted.get_or_init(|| Accepted { manifest, declared: Vec::new(), credential: None }))
     }
 
@@ -486,12 +570,23 @@ impl Reached {
         if method == "manifest" {
             return Ok(accepted.manifest.clone());
         }
-        // A module that fills a role is sent its settings as what its manifest answer declared decides.
+        // A module that fills a role is sent its settings as what its manifest answer declared decides, and the token
+        // of a `jwtBearer` credential it declared beside them.
         #[cfg(feature = "wasm")]
-        let settings = match &self.standing.role {
-            Some(role) => role_settings(&role.written, &role.fields, RoleCall::Declaring(accepted.credential.as_ref()))?,
-            None => settings,
-        };
+        if let (Some(role), Target::Kept(kept)) = (&self.standing.role, &self.target) {
+            let settings = role_settings(&role.written, &role.fields, RoleCall::Declaring(accepted.credential.as_ref()))?;
+            let post = |credential: Option<Js>| {
+                let mut body = request(method, params.clone(), &settings);
+                if let Some(credential) = credential {
+                    body.insert("credential".into(), credential);
+                }
+                kept_post(&self.label, kept, KeptCall { body: Js::from(body).to_json(), answer_most })
+            };
+            return match accepted.credential.as_ref().filter(|declared| declared.jwt_bearer().is_some()) {
+                Some(declaration) => role.with_token(declaration, post).await,
+                None => post(None).await,
+            };
+        }
         let body = request_body(method, params, &settings);
         #[cfg(feature = "wasm")]
         if let Target::Kept(kept) = &self.target {
@@ -618,10 +713,10 @@ impl SlotClient {
     /// what listen-fire keeps for itself).
     #[cfg(feature = "wasm")]
     pub fn kept(reaching: KeptReaching<'_>) -> Result<SlotClient, String> {
-        let KeptReaching { module, slot, kept, fields, lends, hosts } = reaching;
+        let KeptReaching { module, slot, kept, fields, entry, lends, hosts } = reaching;
         let written = module.written();
         let declared = role_settings(&written, fields, RoleCall::Manifest).map_err(|error| error.message)?;
-        let role = RoleStanding { written: written.clone(), name: module.name(), slot, lends, fields: fields.clone(), hosts };
+        let role = RoleStanding { written: written.clone(), name: module.name(), slot, lends, fields: fields.clone(), hosts, entry };
         let standing = Arc::new(Standing {
             name: written.clone(),
             slot: slot.name().to_string(),
@@ -637,16 +732,16 @@ impl SlotClient {
 
     /// The module this client keeps, reached again under other `fields` and lending: a command
     /// that read what the module declares, then sets it up with what it was given, compiles it once.
-    pub fn kept_again(&self, fields: &BTreeMap<String, String>, lends: crate::core::Lends) -> Result<SlotClient, String> {
+    pub fn kept_again(&self, fields: &BTreeMap<String, String>, entry: crate::core::InstallEntry, lends: crate::core::Lends) -> Result<SlotClient, String> {
         match &self.reached.target {
             #[cfg(feature = "wasm")]
             Target::Kept(kept) => {
                 let role = self.reached.standing.role.as_ref().ok_or_else(|| format!("{} fills no role", self.label))?;
                 let module = crate::module_name::ModuleName::parse(&role.written).map_err(|refusal| refusal.to_string())?;
-                SlotClient::kept(KeptReaching { module: &module, slot: role.slot, kept: kept.clone(), fields, lends, hosts: role.hosts.clone() })
+                SlotClient::kept(KeptReaching { module: &module, slot: role.slot, kept: kept.clone(), fields, entry, lends, hosts: role.hosts.clone() })
             }
             Target::Url { .. } | Target::Process { .. } => {
-                let _ = (fields, lends);
+                let _ = (fields, entry, lends);
                 Err(format!("{} is not a module listen-fire keeps", self.label))
             }
         }
@@ -847,6 +942,8 @@ pub struct KeptReaching<'a> {
     pub slot: crate::core::Slot,
     pub kept: Arc<crate::kept_module::KeptModule>,
     pub fields: &'a BTreeMap<String, String>,
+    /// The install entry its token is made from, when it declares a `jwtBearer` credential.
+    pub entry: crate::core::InstallEntry,
     pub lends: crate::core::Lends,
     /// The hosts its package lists (crate::installed::Ready), which a `jwtBearer` credential is held to.
     pub hosts: Option<crate::oauth2::PackageHosts>,
@@ -858,15 +955,18 @@ pub struct KeptReaching<'a> {
 /// its line. A request without it did not state its sender's release: a runner
 /// before 0.15.2, or a host or module that does not set it.
 pub(crate) fn request_body(method: &str, params: Obj, settings: &Obj) -> String {
-    Js::from(obj! {
+    Js::from(request(method, params, settings)).to_json()
+}
+
+fn request(method: &str, params: Obj, settings: &Obj) -> Obj {
+    obj! {
         "protocolVersion" => Js::str(PROTOCOL_VERSION),
         "method" => Js::str(method),
         "cacheScopeId" => Js::str("<slot>"),
         "params" => Js::from(params),
         "settings" => Js::from(settings.clone()),
         "hostRelease" => Js::str(env!("CARGO_PKG_VERSION")),
-    })
-    .to_json()
+    }
 }
 
 async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body: String) -> Result<Js, SlotError> {
@@ -998,11 +1098,18 @@ mod tests {
     #[cfg(feature = "serve")]
     /// A limiter module at a url that answers every request: its manifest, or `{}`.
     fn limiter_answering() -> String {
+        answering(crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"]))
+    }
+
+    #[cfg(feature = "serve")]
+    /// A module at a url that answers every request: `manifest`, or `{}`.
+    fn answering(manifest: Js) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
+                let manifest = manifest.clone();
                 std::thread::spawn(move || {
                     let mut received = Vec::new();
                     let mut chunk = [0u8; 4096];
@@ -1022,7 +1129,7 @@ mod tests {
                     };
                     let request = Js::parse(body.as_bytes()).unwrap();
                     let result = match request.get("method").and_then(Js::as_str) {
-                        Some("manifest") => crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"]),
+                        Some("manifest") => manifest,
                         _ => Js::from(Obj::new()),
                     };
                     let answer = Js::from(obj! { "ok" => Js::Bool(true), "result" => result }).to_json();
@@ -1076,7 +1183,7 @@ mod tests {
         .unwrap();
         let module = crate::module_name::ModuleName::parse("limiter=@acme/probe").unwrap();
         let fields: BTreeMap<String, String> = [("target", "tcp://127.0.0.1:9"), ("lf_tls_roots", "roots.pem")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let client = SlotClient::kept(KeptReaching { module: &module, slot: crate::core::Slot::Limiter, kept, fields: &fields, lends: crate::core::Lends::Nothing, hosts: None }).unwrap();
+        let client = SlotClient::kept(KeptReaching { module: &module, slot: crate::core::Slot::Limiter, kept, fields: &fields, entry: crate::core::InstallEntry::Missing, lends: crate::core::Lends::Nothing, hosts: None }).unwrap();
         assert_eq!(client.settings().keys().map(String::as_str).collect::<Vec<_>>(), ["target"]);
     }
 
@@ -1090,6 +1197,7 @@ mod tests {
             lends: crate::core::Lends::Nothing,
             fields: BTreeMap::new(),
             hosts: None,
+            entry: crate::core::InstallEntry::Missing,
         };
         for (answer, what) in [("[]", "a list"), ("null", "null"), ("\"limiter\"", "a text"), ("3", "a number"), ("true", "true or false")] {
             let refused = role.accept(&Js::parse(answer.as_bytes()).unwrap()).unwrap_err();
@@ -1117,9 +1225,15 @@ mod tests {
     #[cfg(feature = "wasm")]
     const PEM: &str = "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
 
-    /// The role probe kept as `limiter=@acme/probe`, its package listing Google's token host, under `fields`.
+    /// The role probe kept as `limiter=@acme/probe`, its package listing Google's token host, under `fields`, with no install entry.
     #[cfg(feature = "wasm")]
     fn probe_under(fields: &[(&str, &str)], hosts: Option<crate::oauth2::PackageHosts>) -> SlotClient {
+        probe_filled(fields, hosts, crate::core::InstallEntry::Missing)
+    }
+
+    /// `probe_under`, its token made from `entry`.
+    #[cfg(feature = "wasm")]
+    fn probe_filled(fields: &[(&str, &str)], hosts: Option<crate::oauth2::PackageHosts>, entry: crate::core::InstallEntry) -> SlotClient {
         let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/role-probe/role-probe.wasm")).expect("the role probe is built");
         let reaches = vec!["oauth2.googleapis.com".to_string()];
         let ready = crate::installed::Ready { wasm: PathBuf::from("role-probe.wasm"), reaches, reaches_any_host: None, capabilities: vec![crate::capabilities::Capability::Connect], checked: crate::installed::Checked { bytes, checksum: String::new() } };
@@ -1135,7 +1249,7 @@ mod tests {
         .unwrap();
         let module = crate::module_name::ModuleName::parse("limiter=@acme/probe").unwrap();
         let fields: BTreeMap<String, String> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        SlotClient::kept(KeptReaching { module: &module, slot: crate::core::Slot::Limiter, kept, fields: &fields, lends: crate::core::Lends::Nothing, hosts }).unwrap()
+        SlotClient::kept(KeptReaching { module: &module, slot: crate::core::Slot::Limiter, kept, fields: &fields, entry, lends: crate::core::Lends::Nothing, hosts }).unwrap()
     }
 
     #[cfg(feature = "wasm")]
@@ -1192,7 +1306,8 @@ mod tests {
         // Pinned, the stored names hold from the first call; unpinned, the declaration's do from the second, and
         // the first leaves out the value shaped like a key.
         for (fields, first) in [(&pinned[..], vec!["client_email", "credentials", "other"]), (&entry[..], vec!["access_token", "client_email", "credentials", "expires_at", "other", "token_kind"])] {
-            let client = probe_under(fields, google_hosts());
+            // The settings alone are under test: as while connect sets the module up, no token is made.
+            let client = probe_filled(fields, google_hosts(), crate::core::InstallEntry::BeingWritten);
             let every = names(client.call("probe.settings", Obj::new()).unwrap());
             assert_eq!(every, ["client_email", "credentials", "other"], "a call after the first");
             assert_eq!(names(client.call("probe.manifest_settings", Obj::new()).unwrap()), first, "the first call, which asks what it declares");
@@ -1233,6 +1348,123 @@ mod tests {
         let fields: BTreeMap<String, String> = [("service_account_key", PEM)].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         assert_eq!(sent(&fields).count(), 1, "a role module served as its own process is sent it as before");
     }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn connect_names_each_setting_the_first_call_leaves_out_for_its_shape_and_never_its_value() {
+        let fields: BTreeMap<String, String> =
+            [("service_account_key", PEM), ("private_key", PEM), ("lf_token_key_field", "private_key"), ("other", "plain")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let lines = left_out_at_first_call("limiter=@acme/probe", &fields);
+        assert_eq!(lines, ["limiter=@acme/probe's first call, which asks what it declares, is not sent the setting service_account_key: its value is shaped like a private key"]);
+        assert!(!lines.concat().contains("not-a-key"));
+    }
+
+    /// The probe's install entry under a name of its own, so no attempt of another test stands in its gap.
+    #[cfg(feature = "wasm")]
+    fn install_entry(fields: &[(&str, &str)]) -> crate::secrets::Credential {
+        crate::secrets::Credential {
+            name: format!("limiter_probe_{}", uuid::Uuid::new_v4().simple()),
+            external: "limiter=@acme/probe".into(),
+            binding: crate::secrets::Binding::Install,
+            fields: fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            origin: crate::secrets::Origin::default(),
+        }
+    }
+
+    /// The probe's install fields declaring GOOGLE: its key, the operator's token address `at`, the pin connect
+    /// writes for them, and `more`.
+    #[cfg(feature = "wasm")]
+    fn token_install(at: &str, more: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{GOOGLE}]}}").as_bytes()).unwrap()).unwrap().remove(0);
+        let crate::oauth2::DeclarationKind::JwtBearer(jwt) = &mut declaration.kind else { panic!("GOOGLE is a jwtBearer credential") };
+        crate::oauth2::token_address_override("limiter=@acme/probe", jwt, at).unwrap();
+        let module = crate::module_name::ModuleName::parse("limiter=@acme/probe").unwrap();
+        let pin = crate::token_pin::pin_for_role(&declaration, &module).unwrap();
+        let key = crate::jwt_bearer::fake::key("pkcs8_2048.pem");
+        let mut fields: Vec<(String, String)> = [("credentials", format!("[{GOOGLE}]")), ("client_email", "robot@example.test".into()), ("private_key", key), ("oauth_token_url", at.into())]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        fields.extend(pin.fields());
+        fields.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        fields
+    }
+
+    #[cfg(feature = "wasm")]
+    fn pairs(fields: &[(String, String)]) -> Vec<(&str, &str)> {
+        fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_kept_role_module_sees_a_new_token_after_expiry() {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        use crate::secrets_family::{iso_instant, now_ms};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let answer = r#"{"access_token":"ya29.made","expires_in":3599,"token_kind":"Bearer"}"#;
+            let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: answer.into() }]).await;
+            let at = format!("http://127.0.0.1:{port}/token");
+            let ended = iso_instant(now_ms() - 1_000);
+            let fields = token_install(&at, &[("access_token", "ya29.held"), ("expires_at", &ended)]);
+            let client = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(install_entry(&pairs(&fields))));
+            let first = client.call_awaited("probe.credential", Obj::new()).await.unwrap();
+            assert_eq!(first.get("token").and_then(Js::as_str), Some("ya29.made"), "the token held had ended, so the host made a new one");
+            assert_eq!(seen.borrow().len(), 1);
+            assert_eq!(names(first.get("fields").cloned().unwrap()), ["access_token", "client_email", "expires_at", "token_kind"], "never the key");
+            let again = client.call_awaited("probe.credential", Obj::new()).await.unwrap();
+            assert_eq!(again.get("token").and_then(Js::as_str), Some("ya29.made"));
+            assert_eq!(seen.borrow().len(), 1, "a token made is kept: the next call makes no other");
+            let settings = names(client.call_awaited("probe.settings", Obj::new()).await.unwrap());
+            assert!(!settings.iter().any(|name| ["access_token", "private_key", "token_kind"].contains(&name.as_str())), "{settings:?}");
+            assert!(!first.to_json().contains("PRIVATE KEY") && !again.to_json().contains("PRIVATE KEY"));
+
+            // A token that has not ended is the one sent.
+            let ends = iso_instant(now_ms() + 600_000);
+            let fields = token_install(&at, &[("access_token", "ya29.held"), ("expires_at", &ends)]);
+            let holding = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(install_entry(&pairs(&fields))));
+            let held = holding.call_awaited("probe.credential", Obj::new()).await.unwrap();
+            assert_eq!(held.get("token").and_then(Js::as_str), Some("ya29.held"));
+            assert_eq!(seen.borrow().len(), 1);
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_role_modules_token_is_made_only_from_its_install_entry_and_connect_makes_none_before_it_writes_it() {
+        let fields = token_install("http://127.0.0.1:9/token", &[]);
+        let missing = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Missing);
+        let refused = missing.call("probe.credential", Obj::new()).unwrap_err();
+        assert_eq!(refused.message, "limiter=@acme/probe declares a jwtBearer credential, and no install entry fills it: run listen-fire connect limiter=@acme/probe");
+        let setting_up = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::BeingWritten);
+        let sent = setting_up.call("probe.credential", Obj::new()).unwrap();
+        assert_eq!((sent.get("fields").cloned(), sent.get("token").cloned()), (Some(Js::Arr(Vec::new())), Some(Js::Null)), "no credential, and no token made");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_role_module_served_as_its_own_process_that_declares_a_jwt_bearer_credential_is_refused_by_name() {
+        let mut manifest = crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open"]);
+        if let Js::Obj(members) = &mut manifest {
+            members.insert("credentials".into(), Js::parse(format!("[{}]", GOOGLE_FOR_A_PROCESS).as_bytes()).unwrap());
+        }
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering(manifest)), auth_field: None };
+        let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap();
+        let refused = client.call("limiter.open", Obj::new()).unwrap_err();
+        assert_eq!(refused.code, crate::oauth2::DECLARATION_REFUSED);
+        assert!(
+            refused.message.ends_with("CREDENTIAL_DECLARATION_REFUSED: module \"acme_limits\": a role module served as its own process cannot declare a jwtBearer credential; listen-fire makes that token only for a role module that runs as WebAssembly"),
+            "{}",
+            refused.message
+        );
+        // The older role modules served as processes declare none, and are reached as before.
+        let plain = ProcessModule { url: Some(limiter_answering()), ..process };
+        assert_eq!(SlotClient::start("limiter", "acme_limits", &plain, &BTreeMap::new()).unwrap().call("limiter.open", Obj::new()), Ok(Js::from(Obj::new())));
+    }
+
+    /// A `jwtBearer` declaration, whatever else holds of it: a process's manifest is refused for its kind alone.
+    #[cfg(feature = "serve")]
+    const GOOGLE_FOR_A_PROCESS: &str = r#"{ "name": "gsa", "kind": "jwtBearer", "fields": [{ "name": "private_key" }] }"#;
 
     #[test]
     fn every_slot_request_carries_the_release_that_sent_it() {

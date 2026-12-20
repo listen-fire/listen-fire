@@ -116,7 +116,7 @@ fn kept_postgres(url: &str, schema: &str) -> SlotClient {
     let module = crate::module_name::ModuleName::parse("limiter=@lf/postgres").unwrap();
     let fields: BTreeMap<String, String> = [("url", url), ("schema", schema)].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let lends = Lends::AfterManifest { project_root: PathBuf::from("/") };
-    SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Limiter, kept, fields: &fields, lends, hosts: None }).unwrap()
+    SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Limiter, kept, fields: &fields, entry: crate::core::InstallEntry::Missing, lends, hosts: None }).unwrap()
 }
 
 fn fresh_schema() -> String {

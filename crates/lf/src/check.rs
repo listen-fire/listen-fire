@@ -643,7 +643,8 @@ pub(crate) fn installed_part_refused(project: &Project, part: &crate::core::Core
         Ok(settings) => settings,
         Err(why) => return Some(not_ready(why)),
     };
-    let declared = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing).and_then(|client| client.declared_settings());
+    let installing = crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::of(credentials, part), lends: crate::core::Lends::Nothing };
+    let declared = crate::core::reach_installed(role, installing).and_then(|client| client.declared_settings());
     let declared = match declared {
         Ok(declared) => declared,
         Err(why) => return Some(not_ready(why)),

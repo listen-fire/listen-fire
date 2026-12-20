@@ -340,12 +340,6 @@ fn keep(kept: Kept) {
     });
 }
 
-/// The settings an installed module is reached under, and what the command lends it.
-pub struct Reaching<'a> {
-    pub settings: &'a BTreeMap<String, String>,
-    pub lends: Lends,
-}
-
 /// Why a module of another role is lent no model calls: only a judge may ask the models role. A module
 /// that declares `models` for another role is refused at load, so this is never asked.
 pub const MODELS_NOT_LENT: &str = "listen-fire lends the models role only to a module that fills the judge role";
@@ -360,8 +354,8 @@ pub const LENDS_NO_CONNECTIONS: &str = "this command lends no connections";
 /// An installed module that fills a role, checked as `check` checks it, kept for the process and
 /// reached over its role's slot methods. Every call it is asked goes to the one kept module, compiled
 /// once; what it is lent is decided when its manifest answer is read (crate::slot_client).
-pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient, String> {
-    let Reaching { settings, lends } = reaching;
+pub fn reach(role: &InstalledRole, installing: crate::core::Installing<'_>) -> Result<SlotClient, String> {
+    let crate::core::Installing { settings, entry, lends } = installing;
     let written = role.module.written();
     let not_run = || crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string();
     let slot = role.module.role.ok_or_else(not_run)?;
@@ -378,7 +372,7 @@ pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient,
         base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
         asking_models: models_lent(slot),
     })?;
-    SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, lends, hosts: Some(hosts) })
+    SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, entry, lends, hosts: Some(hosts) })
 }
 
 /// What a module that fills `slot` is lent of the models role: a judge, the door this thread serves
@@ -450,7 +444,7 @@ mod tests {
 
     fn client_named(written: &str, kept: Arc<KeptModule>, fields: &BTreeMap<String, String>, lends: Lends) -> SlotClient {
         let module = crate::module_name::ModuleName::parse(written).unwrap();
-        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Limiter, kept, fields, lends, hosts: None }).unwrap()
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Limiter, kept, fields, entry: crate::core::InstallEntry::Missing, lends, hosts: None }).unwrap()
     }
 
     fn client_of(kept: Arc<KeptModule>, fields: &BTreeMap<String, String>, lends: Lends) -> SlotClient {
@@ -769,7 +763,7 @@ mod tests {
         let (port, _) = echoing();
         let reading = client_of(kept(), &fields(&[("target", "tcp://127.0.0.1:1")]), Lends::Nothing);
         reading.declared_settings().unwrap();
-        let lent = reading.kept_again(&fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends()).unwrap();
+        let lent = reading.kept_again(&fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), crate::core::InstallEntry::Missing, lends()).unwrap();
         drop(reading);
         assert_eq!(lent.call_text("probe.connect", connect_to(port)).unwrap().to_json(), r#"{"read":"ping"}"#);
     }
@@ -909,7 +903,7 @@ data: {"type":"message_stop"}"#,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@lf/anthropic").unwrap();
-        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Models, kept, fields: &fields(&[("api_key", MODELS_KEY)]), lends: Lends::Nothing, hosts: None }).unwrap()
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Models, kept, fields: &fields(&[("api_key", MODELS_KEY)]), entry: crate::core::InstallEntry::Missing, lends: Lends::Nothing, hosts: None }).unwrap()
     }
 
     fn model_call() -> crate::json::Obj {
@@ -995,7 +989,7 @@ data: {"type":"message_stop"}"#,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("judge=@acme/asker").unwrap();
-        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &fields(settings), lends: Lends::Nothing, hosts: None }).unwrap()
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &fields(settings), entry: crate::core::InstallEntry::Missing, lends: Lends::Nothing, hosts: None }).unwrap()
     }
 
     /// `probe.ask` with `params`, in a judgment of its own made for no run, as `--contract-judge-slot` makes one.
@@ -1302,7 +1296,7 @@ data: {"type":"message_stop"}"#.to_owned(),
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("judge=@lf/model").unwrap();
-        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &BTreeMap::new(), lends: Lends::Nothing, hosts: None }).unwrap().answering_within(within)
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &BTreeMap::new(), entry: crate::core::InstallEntry::Missing, lends: Lends::Nothing, hosts: None }).unwrap().answering_within(within)
     }
 
     /// A role module's log lines are taken after each of its calls, as an adapter's are, so a kept judge
@@ -1332,7 +1326,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             })
             .unwrap();
             let module = crate::module_name::ModuleName::parse("judge=@lf/model").unwrap();
-            let judge = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept: kept.clone(), fields: &BTreeMap::new(), lends: Lends::Nothing, hosts: None }).unwrap();
+            let judge = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept: kept.clone(), fields: &BTreeMap::new(), entry: crate::core::InstallEntry::Missing, lends: Lends::Nothing, hosts: None }).unwrap();
             for _ in 0..5 {
                 let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
                 assert!(answer.starts_with(r#"{"index":1"#), "{answer}");
@@ -1574,7 +1568,7 @@ data: {"type":"message_stop"}"#.to_owned(),
 
     /// The same kept judge under other settings, its client waiting `within`.
     fn same_module(judge: &SlotClient, settings: &[(&str, &str)], within: Duration) -> SlotClient {
-        judge.kept_again(&fields(settings), Lends::Nothing).unwrap().answering_within(within)
+        judge.kept_again(&fields(settings), crate::core::InstallEntry::Missing, Lends::Nothing).unwrap().answering_within(within)
     }
 
     /// The judge's instances once at most `alive` of them run (or ten seconds have passed), and how long after `started`.

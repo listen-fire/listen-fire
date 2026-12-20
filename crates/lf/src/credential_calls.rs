@@ -820,18 +820,18 @@ fn declared_refresher<'a>(
     }))
 }
 
-/// Whose `jwtBearer` credential a refresher makes the token of.
-struct JwtBearerRefreshing<'d> {
-    module: &'d str,
-    credential: &'d str,
-    jwt: &'d crate::oauth2::JwtBearerDeclaration,
+/// Whose `jwtBearer` credential a refresher makes the token of: an adapter's, or a role module's install entry's.
+pub(crate) struct JwtBearerRefreshing<'d> {
+    pub module: &'d str,
+    pub credential: &'d str,
+    pub jwt: &'d crate::oauth2::JwtBearerDeclaration,
     /// The pin of the whole declaration, after the install's token address override, compared before an exchange.
-    pin: crate::token_pin::Pin,
+    pub pin: crate::token_pin::Pin,
 }
 
 /// A `jwtBearer` credential's token, made by the host: each exchange it attempts is one of the run's requests.
 #[cfg(feature = "oauth")]
-fn jwt_bearer_refresher<'a>(refreshing: JwtBearerRefreshing<'_>, run: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
+pub(crate) fn jwt_bearer_refresher<'a>(refreshing: JwtBearerRefreshing<'_>, run: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
     let JwtBearerRefreshing { module, credential, jwt, pin } = refreshing;
     let (module, name, jwt, run) = (module.to_string(), credential.to_string(), jwt.clone(), run.cloned());
     Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
@@ -854,7 +854,7 @@ fn jwt_bearer_refresher<'a>(refreshing: JwtBearerRefreshing<'_>, run: Option<&st
 
 /// Without the `oauth` feature this listen-fire makes no token: a `jwtBearer` credential fails by name.
 #[cfg(not(feature = "oauth"))]
-fn jwt_bearer_refresher<'a>(_: JwtBearerRefreshing<'_>, _: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
+pub(crate) fn jwt_bearer_refresher<'a>(_: JwtBearerRefreshing<'_>, _: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
     Box::new(|_: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> { Box::pin(async { Err(crate::core::NO_OAUTH.into()) }) })
 }
 

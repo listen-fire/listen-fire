@@ -22,7 +22,8 @@ pub async fn serve(module: &CoreModule, credentials: &Credentials, listen: Liste
         crate::core::Fills::Process(process) => OcrModule::new(Arc::new(SlotClient::start("ocr", &module.name, process, &settings)?)),
         crate::core::Fills::BuiltIn => return Err(format!("{} is not a module listen-fire starts or reaches", module.name)),
         crate::core::Fills::Installed(role) => {
-            let client = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?
+            let installing = crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::of(credentials, module), lends: crate::core::Lends::Nothing };
+            let client = crate::core::reach_installed(role, installing)?
                 .answering_within(crate::role_contract::OCR.wait())
                 .answering_at_most(crate::role_contract::answer_max_bytes());
             OcrModule::installed(Arc::new(client), crate::role_contract::file_max_bytes())
