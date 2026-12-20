@@ -106,8 +106,9 @@ export async function fetchAsModule(input: { url: string; fetch: typeof fetch; i
   if (!mayReach(origin, hosts)) return { kind: 'denied', what: originText(origin) };
   const url = urlAsTheHostReadsIt(input.url);
   const response = await input.fetch(url.href, { ...(await input.init?.()), redirect: 'manual' });
-  // An empty `url` is an answer the embedder made itself, which reached nothing.
-  const answeredFrom = response.url === '' ? origin : originOf(response.url);
+  // An empty `url` is an answer the embedder made itself, which reached nothing. A `url` written in the
+  // platform's normal form (an IPv6 address without its leading zeros) is the request's own origin, not another's.
+  const answeredFrom = response.url === '' || sameOriginInNormalForm(response.url, url.href) ? origin : originOf(response.url);
   if (response.redirected || answeredFrom === undefined || !mayReach(answeredFrom, hosts)) {
     await response.body?.cancel().catch(() => {});
     const from = answeredFrom?.host ?? 'an address that does not parse';
@@ -117,6 +118,15 @@ export async function fetchAsModule(input: { url: string; fetch: typeof fetch; i
     };
   }
   return { kind: 'answered', response };
+}
+
+/** Whether two URLs name one origin once the platform writes both in its one normal form. */
+function sameOriginInNormalForm(one: string, other: string): boolean {
+  try {
+    return new URL(one).origin === new URL(other).origin;
+  } catch {
+    return false;
+  }
 }
 
 /** `value[name](...args)`; a component's resource without the method is refused by name. */

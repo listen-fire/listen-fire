@@ -104,6 +104,24 @@ test('an answer from a host the module may not reach is refused by name', async 
   expect(fetched).toEqual({ kind: 'followed', message: expect.stringMatching(/it answered from intranet\.example/) });
 });
 
+test('an IPv6 address written in a long form is answered from the origin that was sent to, not refused as a followed redirect', async () => {
+  // As undici answers: its `url` is the request's, written in the one normal form.
+  const normal = (input: string | URL | Request) => new URL(String(input)).href;
+  for (const [lent, url] of [
+    ['http://[0:0:0:0:0:0:0:1]:9', 'http://[0:0:0:0:0:0:0:1]:9/x'],
+    ['https://[2001:0db8::1]', 'https://[2001:0db8::1]/x'],
+  ] as const) {
+    const asked: string[] = [];
+    const answering: typeof fetch = async (input) => {
+      asked.push(String(input));
+      return Object.defineProperty(new Response('ok'), 'url', { value: normal(input) });
+    };
+    const fetched = await fetchAsModule({ url, fetch: answering, hosts: { declared: [], anyHost: false, origins: [origin(lent)] } });
+    expect([url, fetched.kind]).toEqual([url, 'answered']);
+    expect(asked).toHaveLength(1);
+  }
+});
+
 test('random bytes are as many as asked, fresh each time, and at most the limit in one answer', () => {
   expect(getRandomBytes(0n)).toEqual(new Uint8Array(0));
   const first = getRandomBytes(32n);
