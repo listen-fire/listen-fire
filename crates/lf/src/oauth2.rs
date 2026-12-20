@@ -49,7 +49,9 @@ pub enum DeclarationKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JwtBearerDeclaration {
     /// The declared field that holds the private key. A call leaves it out of the
-    /// credential and the settings it sends the module, and never sends it as a bearer.
+    /// credential and the settings it sends the module, and refuses a bearer field
+    /// that names it; the first manifest call, before this is read, tests the
+    /// bearer's value for a private key's shape instead.
     pub key: String,
     pub algorithm: SigningAlgorithm,
     /// In the order the manifest lists them.
