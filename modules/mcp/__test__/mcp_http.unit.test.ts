@@ -278,12 +278,19 @@ describe('the MCP client over fetch', () => {
       expect((await connected.listTools()).tools.map((t) => t.name)).toEqual(['caf\u00e9\u20ac']);
     });
 
-    it('never takes a request from the server for the answer, even one with the id of the request it answers', async () => {
+    it('never takes a request from the server for the answer: one it does not speak fails the request by name at once, even with the id of the request it answers', async () => {
       server.replies['tools/list'] = (res, seen) =>
-        stream(res, [event({ jsonrpc: '2.0', id: seen.body?.id, method: 'sampling/createMessage', params: {} }), event(result(seen, { tools: TOOLS }))]);
+        stream(res, [event({ jsonrpc: '2.0', id: seen.body?.id, method: 'sampling/createMessage', params: {} }), event(result(seen, { tools: TOOLS }))], { end: false });
+      const connected = client({ timeoutMs: 5000 });
+      await connected.connect();
+      await expect(connected.listTools()).rejects.toThrow('the server asked this client for sampling/createMessage while answering tools/list, which this module does not speak');
+    });
+
+    it('fails by name on a request from the server inside a JSON answer too', async () => {
+      server.replies['tools/list'] = (res, seen) => json(res, [{ jsonrpc: '2.0', id: 'e1', method: 'elicitation/create', params: {} }, result(seen, { tools: TOOLS })]);
       const connected = client();
       await connected.connect();
-      expect((await connected.listTools()).tools).toHaveLength(1);
+      await expect(connected.listTools()).rejects.toThrow('the server asked this client for elicitation/create while answering tools/list, which this module does not speak');
     });
 
     it('reads one very long line sent a byte at a time without rescanning it for every byte', async () => {

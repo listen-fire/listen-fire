@@ -449,11 +449,16 @@ function toolOf(tool: unknown): McpListedTools['tools'][number] {
 }
 
 /** What a JSON-RPC message says to this request: its result, a refusal thrown,
- *  or nothing when it is a message to ignore (a notification, a request from
- *  the server, which this client never answers). */
+ *  or nothing when it is a message to read past (a notification, or a ping).
+ *  A request from the server is never answered: this client declares no
+ *  capability a server may ask for, and a server that waits for an answer
+ *  would hold the request until the time limit, so it fails it at once. */
 function answerIn(message: unknown, request: { id: number; method: string }): { result: unknown } | undefined {
   if (!isRecord(message)) throw new McpHttpError('the server’s answer is not a JSON-RPC response');
-  if (typeof message.method === 'string') return undefined;
+  if (typeof message.method === 'string') {
+    if (!('id' in message) || message.method === 'ping') return undefined;
+    throw new McpHttpError(`the server asked this client for ${message.method} while answering ${request.method}, which this module does not speak`);
+  }
   if (!('result' in message) && !('error' in message)) throw new McpHttpError('the server’s answer is not a JSON-RPC response');
   if (message.id !== request.id) {
     throw new McpHttpError(`the server answered request ${String(message.id)}, not ${request.method} (request ${request.id})`);
