@@ -26,6 +26,12 @@ function urlOf(raw: string): URL | null {
  *  Returns null for an address that is absent or all whitespace, so callers
  *  can guard rather than compare null to null and "match" the first person
  *  with no email at all. */
+/** A name as the rules compare it: padding gone and each run of white space
+ *  one space. Case and punctuation are the rule's own. Absent is empty. */
+function plainName(name: string | null | undefined): string {
+  return (name ?? '').trim().replace(/\s+/g, ' ');
+}
+
 function normalizeEmail(email: string | null | undefined): string | null {
   const normalized = email?.trim().toLowerCase();
   return normalized ? normalized : null;
@@ -159,10 +165,11 @@ function registrableDomain(host: string): string | null {
  *  without scheme, `www.`, trailing slash or case against every domain it has:
  *  the written host itself, else the written host's registrable parent
  *  (`app.acme.com` finds the company holding `acme.com`), never a sibling
- *  host on the same parent; then an exact name, case ignored, of an
- *  organisation in the workspace. A global record is never found by its name
- *  alone: it shares that name with every company of that name. More than one
- *  workspace organisation with that exact name refuses the write. */
+ *  host on the same parent; then an exact name, case, padding and runs of
+ *  white space ignored, of an organisation in the workspace. A global record
+ *  is never found by its name alone: it shares that name with every company
+ *  of that name. More than one workspace organisation with that exact name
+ *  refuses the write. */
 async function findMatchingOrganisation(
   client: AffinityAPIClient,
   { name, domain }: { name: string; domain?: string | null },
@@ -171,7 +178,8 @@ async function findMatchingOrganisation(
     logger.info('[affinity.findMatchingOrganisation] decided', { rule, name, domain: domain ?? null, orgId: org?.id ?? null });
     return org;
   };
-  const named = (org: AffinityOrganisation) => !org.global && org.name?.toLowerCase() === name.toLowerCase();
+  const writtenName = plainName(name);
+  const named = (org: AffinityOrganisation) => !org.global && plainName(org.name).toLowerCase() === writtenName.toLowerCase();
 
   const writtenHost = domain ? domainHost(domain) : null;
   if (writtenHost) {
@@ -200,12 +208,12 @@ async function findMatchingOrganisation(
   }
 
   // An empty name would search the whole workspace.
-  if (!name.trim()) return found(null, null);
+  if (!writtenName) return found(null, null);
 
   // One search answers both sets: Affinity's name search spans the workspace
   // AND its global dataset, each record flagged `global`. No early stop on
   // the first page: a second record of that name further on refuses.
-  const orgsByName = await client.findManyOrganisations({ search: name, includeGlobal: true });
+  const orgsByName = await client.findManyOrganisations({ search: writtenName, includeGlobal: true });
   const orgByName = theOneFitting({
     fitting: orgsByName.filter(named),
     describe: (org) => `id ${org.id} "${org.name}"`,
@@ -231,4 +239,4 @@ async function findNearOrganisations(
   return [...found.filter((org) => !org.global), ...found.filter((org) => org.global)].slice(0, limit);
 }
 
-export { AffinityAmbiguousMatch, AffinityUnsearchableKey, findMatchingOrganisation, findNearOrganisations, normalizeEmail, ownsEmail, splitNameByLastToken, theOneFitting };
+export { AffinityAmbiguousMatch, AffinityUnsearchableKey, findMatchingOrganisation, findNearOrganisations, normalizeEmail, ownsEmail, plainName, splitNameByLastToken, theOneFitting };

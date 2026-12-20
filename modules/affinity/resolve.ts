@@ -194,12 +194,12 @@ async function resolvePerson(input: {
   resolve: ResolveEntityInput;
   judgeCandidates: () => number;
 }): Promise<ResolveEntityResult> {
-  const { name, email } = readPersonBuiltins(input.resolve.record);
+  const { name, email, firstName, lastName } = readPersonBuiltins(input.resolve.record);
   if (!name && !email) return { candidates: [] };
 
   // A search that fails fails the write: finding nothing would let it create a
   // record that is already there.
-  const match = await input.operations.findMatchingPerson({ name: name ?? '', email: email ?? null });
+  const match = await input.operations.findMatchingPerson({ name: name ?? '', email: email ?? null, firstName, lastName });
   if (!match) {
     if (!writesFuzzy(input.resolve.constraints)) return { candidates: [] };
     const near = await input.operations.findNearPeople({ name: name ?? '', email: email ?? null, limit: input.judgeCandidates() });

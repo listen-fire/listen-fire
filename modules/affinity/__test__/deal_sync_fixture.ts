@@ -111,7 +111,8 @@ interface Org {
 interface Person {
   id: number;
   first_name: string;
-  last_name: string;
+  /** Affinity holds no last name as null. */
+  last_name: string | null;
   primary_email: string | null;
   emails: string[];
   organization_ids: number[];
@@ -231,7 +232,7 @@ export class FakeAffinity {
     return org;
   }
 
-  person(input: { first: string; last: string; email?: string; orgIds?: number[] }): Person {
+  person(input: { first: string; last: string | null; email?: string; orgIds?: number[] }): Person {
     const person: Person = {
       id: this.id(),
       first_name: input.first,
@@ -381,7 +382,7 @@ export class FakeAffinity {
         const hits = [...this.persons.values()]
           .filter(
             (p) =>
-              `${p.first_name} ${p.last_name}`.toLowerCase().includes(term) ||
+              [p.first_name, p.last_name].filter(Boolean).join(' ').toLowerCase().includes(term) ||
               p.emails.some((e) => e.toLowerCase().includes(term)),
           )
           .map((p) => this.personBody(p));
@@ -390,7 +391,7 @@ export class FakeAffinity {
       if (path === '/persons' && method === 'POST') {
         const person = this.person({
           first: String(body.first_name),
-          last: String(body.last_name),
+          last: typeof body.last_name === 'string' && body.last_name !== '' ? body.last_name : null,
           email: (body.emails as string[] | undefined)?.[0],
           orgIds: (body.organization_ids as number[] | undefined) ?? [],
         });

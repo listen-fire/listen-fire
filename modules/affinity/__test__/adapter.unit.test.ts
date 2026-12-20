@@ -1096,7 +1096,7 @@ describe('AffinityAdapter.resolveEntity', () => {
       personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe', primary_email: 'JANE@acme.com', emails: ['jane@acme.com'] },
     });
     const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe', Email: 'jane@acme.com' });
-    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: 'jane@acme.com' }]);
+    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: 'jane@acme.com', firstName: 'Jane', lastName: 'Doe' }]);
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0].externalId).toBe('77');
     expect(result.candidates[0].data).toEqual({
@@ -1111,7 +1111,7 @@ describe('AffinityAdapter.resolveEntity', () => {
   it('the first and last name, with no email, search the two joined by one space', async () => {
     const { adapter, calls } = makeAdapter({ personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe' } });
     const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe' });
-    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: null }]);
+    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: null, firstName: 'Jane', lastName: 'Doe' }]);
     expect(result.candidates.map((c) => c.externalId)).toEqual(['77']);
   });
 
