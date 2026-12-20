@@ -338,7 +338,10 @@ export interface EmbeddedHost {
    *  `lf_token_kept_fields`): the host makes no token from a declaration whose
    *  digest the credential does not hold. `oauthTokenUrl` is the token address
    *  the credential's own `oauth_token_url` field will replace the declared one
-   *  with, which the digest covers. */
+   *  with, which the digest covers. The embedding program is the one that
+   *  approves: it shows the declaration (the token address and its host above
+   *  all) to a person, or to whatever review its operator chose, and stores
+   *  the three fields only on a yes. Storing them unread approves unread. */
   tokenDeclarationOf(module: AdapterModuleDefinition<LentFiles>, options?: { oauthTokenUrl?: string }): TokenDeclaration[];
   /** The tenant's schema changed (a field added, an option renamed): its
    *  catalog is rebuilt on next use. A connect or disconnect does this itself. */

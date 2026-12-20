@@ -173,6 +173,18 @@ The store does the counting. Its `write` checks a key's change against the limit
 
 Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; if you need more, load your own copy of the module per tenant.
 
+### A credential that signs in with a private key
+
+A module may declare a credential of kind `jwtBearer`: the host signs a short statement with the private key and exchanges it for a token, and the module is sent the token, never the key. [Signing in with a key](contracts/signing-in-with-a-key.md) has the whole page.
+
+The embedded host has no `connect`, so your program is the one that approves the declaration. `host.tokenDeclarationOf(module)` answers the declaration and the three fields that pin it. Show the declaration, above all its token address and that address's host, to a person, or to whatever review your operator chose, and store the three fields on the credential only after a yes. Storing them without showing the declaration approves it unread.
+
+```ts
+const [declared] = host.tokenDeclarationOf(module); // 1. get the declaration
+await showToPerson(declared.canonical); //            2. show it
+if (await personSaysYes()) await store(declared.fields); // 3. store the pin on a yes
+```
+
 ### Saving
 
 `host.save(tenant, { name, source })` checks the program against the customer's connections and fields. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.

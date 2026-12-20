@@ -1424,9 +1424,10 @@ two fields of one credential:
     does not send as the bearer a value that holds a private key. A module
     served as its own process on the same machine can still read the
     secrets file, and the secrets role module stores and answers every
-    field, the key included. The engine's remote host, module-kit's
-    component host and `@listen-fire/embed` refuse a `jwtBearer`
-    declaration by name until they make the token.
+    field, the key included. The Node hosts (the engine's remote host,
+    module-kit's component host and `@listen-fire/embed`) make the token
+    as listen-fire does. [Signing in with a key](signing-in-with-a-key.md)
+    says what an operator sees and what an author and an embedder do.
 - Each field is `{ name, label?, secret?, optional? }`. A field is secret
   unless it says `"secret": false`: the host keeps secret fields out of logs,
   traces and error text.
@@ -1686,9 +1687,20 @@ two fields of one credential:
     in its lf_token_declaration field`. The digest is the one listen-fire
     pins for the same declaration and module, so a credential pinned by one
     host is approved on the other.
-  - The credential's own `oauth_token_url` field is the operator's override
-    of the token address, as the install's is in listen-fire; no module may
-    update it.
+  - On a Node host the override of the token address is the credential's
+    `oauth_token_url` field; it must be an https address unless the
+    embedding program allows a local one. No module may update it.
+  - The embedding program is the one that approves a declaration: it shows
+    it (the token address and its host above all) to a person, or to
+    whatever review its operator chose, before it stores the fields
+    `tokenDeclarationOf` answers. Storing them without that approves the
+    declaration unread:
+
+    ```ts
+    const [declared] = host.tokenDeclarationOf(module); // 1. get the declaration
+    await showToPerson(declared.canonical); //            2. show it
+    if (await personSaysYes()) await store(declared.fields); // 3. store the pin on a yes
+    ```
   - `connect` reads Google's whole JSON key file typed into the key field
     into the key and `client_email`, and refuses a value shaped like a
     private key in any other field with `PRIVATE_KEY_IN_FIELD`.
