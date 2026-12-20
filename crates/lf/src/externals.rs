@@ -992,7 +992,7 @@ pub(crate) async fn start_external(starting: Starting<'_>, credentials: &Credent
     let component = hosts.as_ref().map(|(hosts, any_host)| PackageHosts { hosts, any_host: *any_host });
     let settings = setting_names(name, &raw)?;
     let position_args = position_arg_names(&raw);
-    let inputs = Inputs { settings: &settings, position_args: &position_args };
+    let inputs = Inputs { settings: &settings, position_args: &position_args, auth_field: external.manifest.auth.as_ref().map(|auth| auth.field.as_str()) };
     refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), component, methods: &manifest.methods, inputs }, &declared)?;
     let credential_declarations = with_install_endpoints(name, declared, install)?;
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;

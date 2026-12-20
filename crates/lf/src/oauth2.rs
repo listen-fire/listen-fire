@@ -241,6 +241,8 @@ pub struct Inputs<'i> {
     pub settings: &'i [String],
     /// The construction args its manifest declares as entry positions.
     pub position_args: &'i [String],
+    /// The field of its install a served module is sent as its bearer (its settings file's `auth.field`).
+    pub auth_field: Option<&'i str>,
 }
 
 /// The fields the `jwtBearer` declarations of one module name as their key. A call
@@ -300,6 +302,9 @@ pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declarati
         }
         if let Some(arg) = inputs.position_args.iter().find(is_key) {
             return Err(names_the_key("positionArgs", arg));
+        }
+        if let Some(field) = inputs.auth_field.filter(|field| *field == jwt.key) {
+            return Err(names_the_key("auth.field", field));
         }
         for other in declarations.iter().filter(|other| !std::ptr::eq(*other, declaration)) {
             if let Some(field) = other.fields.iter().find(|f| is_key(&&f.name)) {
@@ -627,6 +632,11 @@ pub fn accepted_fields(adapter_type: &str, declaration: &Declaration, fields: Fi
         return Err(format!("Remote adapter \"{adapter_type}\" answered credential fields it does not declare: {}", foreign.join(", ")));
     }
     Ok(fields)
+}
+
+/// Whether `value` holds a PEM private key: `-----BEGIN` followed by `PRIVATE KEY-----`.
+pub fn holds_private_key(value: &str) -> bool {
+    value.find("-----BEGIN").is_some_and(|at| value[at..].contains("PRIVATE KEY-----"))
 }
 
 /// The host's own registered app at the provider.

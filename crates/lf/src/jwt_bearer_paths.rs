@@ -220,3 +220,42 @@ fn the_key_is_never_among_the_settings_a_call_carries() {
         }
     });
 }
+
+#[test]
+fn an_auth_field_naming_the_key_is_refused_when_the_manifest_is_read() {
+    on_one_thread(async {
+        let refusal = "CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": auth.field: private_key names the key of the jwtBearer credential \"gsa\"; listen-fire signs with that field and does not send it to the module";
+        let declared = declaring(&format!(r#""credentials": [{GOOGLE}]"#));
+        let port = served(&declared).await;
+        let url = format!("http://127.0.0.1:{port}/");
+        let credentials = hand_written(&entry_name(), &[("private_key", THE_KEY)]);
+        let at_url = served_external(&format!("url: {url}"), Some("private_key"));
+        assert_eq!(started(&at_url, Reach::Url(url), &credentials).await.unwrap_err(), refusal, "a module at its URL");
+        let process = served_external("command: [node]", Some("private_key"));
+        assert_eq!(started(&process, process_at(port), &credentials).await.unwrap_err(), refusal, "a module served as its own process");
+    });
+}
+
+/// The manifest read refuses such a module; this is what a call does if one were started all the same.
+#[test]
+fn the_key_is_never_the_bearer() {
+    on_one_thread(async {
+        let port = served("{}").await;
+        let url = format!("http://127.0.0.1:{port}/");
+        let served_module = Reached::Served(crate::module_hosts::Lease::remote(&url));
+        let external = served_external(&format!("url: {url}"), Some("private_key"));
+        let credentials = hand_written(&entry_name(), &[("private_key", THE_KEY)]);
+        let declarations = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{GOOGLE}]}}").as_bytes()).unwrap()).unwrap();
+        let limits = ModuleLimits::default();
+        let target = Target { external: &external, reached: &served_module, declarations: &declarations, methods: &[], settings: &[], limits: &limits, inbound_url: None };
+        let sending = || Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
+        let refused: String = send(&target, &credentials, None, credentials.first(), sending()).await.unwrap_err().into();
+        assert_eq!(refused, "external \"declarer\" sends its credential's private_key as the bearer, which is the key of a jwtBearer credential; listen-fire does not send it to the module");
+        // Before any declaration is read (the start's manifest call), a value shaped like a private key is not sent either.
+        let pem = hand_written(&entry_name(), &[("private_key", "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n")]);
+        let bare = Target { declarations: &[], ..target };
+        let refused: String = send(&bare, &pem, None, pem.first(), sending()).await.unwrap_err().into();
+        assert_eq!(refused, "external \"declarer\" sends its credential's private_key as the bearer, and it holds a private key; listen-fire does not send a private key as a bearer");
+        assert!(started(&external, Reach::Url(url), &pem).await.unwrap_err().contains("holds a private key"), "the start's manifest call");
+    });
+}

@@ -314,7 +314,7 @@ async fn sent_as(
     sending: Sending<'_>,
 ) -> Result<Js, SendError> {
     let Some(credential) = credential else {
-        let bearer = bearer_of(target.external, signer.map(|s| (s.name.as_str(), current_fields(s)))).map_err(SendError::Before)?;
+        let bearer = bearer_of(target, signer.map(|s| (s.name.as_str(), current_fields(s)))).map_err(SendError::Before)?;
         return post(target, credentials, &sending, bearer.as_deref(), Presented::default()).await.answer.map_err(SendError::Rpc);
     };
     let family = secrets_of(credential);
@@ -324,7 +324,7 @@ async fn sent_as(
             Some(s) => Some((s.name.as_str(), current_fields(s))),
             None => None,
         };
-        bearer_of(target.external, signed_by).map_err(SendError::Before)
+        bearer_of(target, signed_by).map_err(SendError::Before)
     };
     // `credential_refused`: the module says the provider refused the token.
     let module = &target.external.manifest.name;
@@ -639,15 +639,26 @@ fn refuse_unstored(mut answered: Answered, method: &str, module: &str, held: &dy
 }
 
 /// The `Authorization` secret: the named field of the signing entry (externals.ts `callSecret`).
-fn bearer_of(external: &External, signer: Option<(&str, Fields)>) -> Result<Option<String>, String> {
+/// Never a field a `jwtBearer` declaration of the module names as its key, nor,
+/// before any declaration is read (the start's manifest call), a value that holds
+/// a private key.
+fn bearer_of(target: &Target<'_>, signer: Option<(&str, Fields)>) -> Result<Option<String>, String> {
+    let external = target.external;
     let Some(auth) = &external.manifest.auth else { return Ok(None) };
     let name = &external.manifest.name;
     let Some((signer, fields)) = signer else {
         return Err(format!("external \"{name}\" needs a credential (its auth field is \"{}\")", auth.field));
     };
-    match fields.get(&auth.field) {
+    let field = &auth.field;
+    if Withheld::of(target.declarations).holds(field) {
+        return Err(format!("external \"{name}\" sends its credential's {field} as the bearer, which is the key of a jwtBearer credential; listen-fire does not send it to the module"));
+    }
+    match fields.get(field) {
+        Some(secret) if crate::oauth2::holds_private_key(secret) => {
+            Err(format!("external \"{name}\" sends its credential's {field} as the bearer, and it holds a private key; listen-fire does not send a private key as a bearer"))
+        }
         Some(secret) => Ok(Some(secret.clone())),
-        None => Err(format!("credential \"{signer}\" has no \"{}\" field, which external \"{name}\" sends", auth.field)),
+        None => Err(format!("credential \"{signer}\" has no \"{field}\" field, which external \"{name}\" sends")),
     }
 }
 
