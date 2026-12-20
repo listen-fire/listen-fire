@@ -163,8 +163,8 @@ pub const DECLARATION_REFUSED: &str = "CREDENTIAL_DECLARATION_REFUSED";
 /// The error name of a module's update to a field the host signs with.
 pub const UPDATE_REFUSED: &str = "CREDENTIAL_UPDATE_REFUSED";
 
-/// Headers listen-fire sets on the exchange itself, or that carry a credential.
-const RESERVED_EXCHANGE_HEADERS: [&str; 12] = [
+/// Headers listen-fire sets on the exchange itself, that carry a credential, or that act on the connection (hop by hop).
+const RESERVED_EXCHANGE_HEADERS: [&str; 16] = [
     "authorization",
     "host",
     "content-length",
@@ -177,6 +177,10 @@ const RESERVED_EXCHANGE_HEADERS: [&str; 12] = [
     "te",
     "connection",
     "user-agent",
+    "keep-alive",
+    "proxy-connection",
+    "trailer",
+    "upgrade",
 ];
 
 /// The claims listen-fire sets from the address and the clock.
@@ -994,7 +998,7 @@ mod tests {
     #[test]
     fn a_reserved_exchange_header_is_refused() {
         let headed = |headers: &str| google(&[("exchangeHeaders", Some(headers))]);
-        for name in ["authorization", "Host", "content-length", "COOKIE", "proxy-authorization", "x-serverless-authorization", "transfer-encoding", "te", "connection", "User-Agent"] {
+        for name in ["authorization", "Host", "content-length", "COOKIE", "proxy-authorization", "x-serverless-authorization", "transfer-encoding", "te", "connection", "User-Agent", "Keep-Alive", "PROXY-CONNECTION", "trailer", "Upgrade"] {
             assert_eq!(
                 headed(&format!(r#"{{ "{name}": "x" }}"#)),
                 refusal(&format!("credentials.jwtBearer.exchangeHeaders: {name} is set by listen-fire or carries a credential, so it cannot be declared"))
