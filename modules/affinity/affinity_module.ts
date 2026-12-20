@@ -13,7 +13,7 @@ import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'm
 import { affinityAdapterPerCall } from './adapter';
 import { AFFINITY_LIMITS, affinityCredsParser, getAffinityClient, type AffinityAPIClient } from './api_client';
 import { AFFINITY_MANIFEST } from './manifest';
-import { AFFINITY_SETTING_DECLARATIONS, judgeCandidatesFrom } from './settings';
+import { AFFINITY_SETTING_DECLARATIONS, judgeCandidatesFrom, searchRecordsFrom } from './settings';
 
 /** The client the context's credential reaches Affinity with. */
 export function affinityClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Promise<AffinityAPIClient> {
@@ -22,7 +22,10 @@ export function affinityClientFrom(ctx: ModuleContext<ModuleFileStreams>): () =>
     if (!parsed.success) {
       throw new Error(`Affinity: the connected credential is malformed (${parsed.error.message}). Connect Affinity again.`);
     }
-    return getAffinityClient(parsed.data.apiKey, ctx.config.baseUrlOverride ?? parsed.data.baseUrl, { fetch: ctx.fetch });
+    return getAffinityClient(parsed.data.apiKey, ctx.config.baseUrlOverride ?? parsed.data.baseUrl, {
+      fetch: ctx.fetch,
+      searchRecords: () => searchRecordsFrom(ctx.config.constructionArgs),
+    });
   };
 }
 

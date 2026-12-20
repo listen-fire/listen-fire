@@ -76,9 +76,9 @@ describe('two people holding one email', () => {
   });
 });
 
-// The early stop used to answer from the first 50 once it held a record with
+// The early stop used to answer from the first page once it held a record with
 // the host, so a second one further on went unseen.
-describe('a second holder past the first 50 records', () => {
+describe('a second holder on a later page', () => {
   function serve(records: Record<string, unknown>[]) {
     const sizes: string[] = [];
     global.fetch = jest.fn(async (url: URL | RequestInfo) => {
@@ -99,16 +99,14 @@ describe('a second holder past the first 50 records', () => {
     Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `N${i}`, domain: holders.includes(i) ? 'acme.com' : `s${i}.acme.com.example`, domains: [], global: false }));
 
   it('is seen: the search reads on past the first page', async () => {
-    const sizes = serve(many(80, [10, 70]));
+    const sizes = serve(many(520, [10, 510]));
     await expect(findMatchingOrganisation(client(), { name: 'Acme', domain: 'acme.com' })).rejects.toBeInstanceOf(AffinityAmbiguousMatch);
-    expect(sizes).toEqual(['50', '500']);
+    expect(sizes).toEqual(['500', '500']);
   });
 
-  it('a search cut short at 500 refuses by name, since a tie cannot be ruled out', async () => {
+  it('more than 500 records that hold the domain as text do not refuse: the one that holds it is found', async () => {
     serve(many(520, [10]));
-    await expect(findMatchingOrganisation(client(), { name: 'Acme', domain: 'acme.com' })).rejects.toThrow(
-      'AffinityAdapter: Affinity holds more than 500 records for "acme.com", so the write cannot rule out a second one that fits; write a more specific Domain or Email.',
-    );
+    await expect(findMatchingOrganisation(client(), { name: 'Acme', domain: 'acme.com' })).resolves.toMatchObject({ id: 11 });
   });
 });
 

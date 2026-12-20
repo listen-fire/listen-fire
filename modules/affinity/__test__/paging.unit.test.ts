@@ -106,10 +106,9 @@ describe('AffinityAPIClient root enumerations walk every page', () => {
 
     const orgs = await client().listOrganisations({ term: 'veltha.ai' });
 
-    // A search's first ask is 50; a token behind it means the walk starts over
-    // at 500, so this one is three requests.
+    // Every page at 500, from the top: one request a page.
     expect(orgs.map((o) => o.id)).toEqual([1, 2]);
-    expect(urls).toHaveLength(3);
+    expect(urls).toHaveLength(2);
     expect(urls.every((u) => new URL(u).searchParams.get('term') === 'veltha.ai')).toBe(true);
   });
 
@@ -123,15 +122,12 @@ describe('AffinityAPIClient root enumerations walk every page', () => {
   });
 });
 
-// ── A search asks for 50 ─────────────────────────────────────────────────────
+// ── A search reads at 500, to its end ────────────────────────────────────────
 //
-// A search is asked to FIND something, and what it finds is near the top: a
-// page of 50 carries the same request count as a page of 500 and a tenth of
-// the bytes. Affinity does not document how it orders a search, so 50 is only
-// ever the whole answer when Affinity says it is (no `next_page_token`).
-// Anything else asks again — 500, from the top, since a page token is only
-// good for the page size that minted it — because a second record that fits
-// a rule refuses the write.
+// Affinity does not document how it orders a search, so a record that fits a
+// rule can sit on any page: a search for a match, and a read narrowed by a
+// term, read every page at 500 from the top. The search for a match stops at
+// the install's `search_records` (search_to_the_end.unit.test.ts).
 
 import { findMatchingOrganisation } from '../common';
 import { findMatchingPersonWith } from './paging_people';
@@ -159,76 +155,62 @@ function serveSearch(route: '/organizations' | '/persons', records: Record<strin
 const sizes = (urls: URL[]) => urls.map((u) => u.searchParams.get('page_size'));
 const orgs = (n: number, make: (i: number) => Record<string, unknown>) => Array.from({ length: n }, (_, i) => make(i));
 
-describe('an identity search asks for 50', () => {
-  it('one page of 50 when that is everything Affinity holds for the term', async () => {
+describe('an identity search reads at 500 to its end', () => {
+  it('one page when that is everything Affinity holds for the term', async () => {
     const { urls } = serveSearch('/organizations', [{ id: 1, name: 'Veltha', domain: 'veltha.ai', global: false }]);
 
     const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
 
     expect(match?.id).toBe(1);
-    expect(sizes(urls)).toEqual(['50']);
+    expect(sizes(urls)).toEqual(['500']);
   });
 
-  it('a full page that holds the domain match is still not enough: a second holder may follow', async () => {
-    const records = orgs(80, (i) => ({ id: i + 1, name: `Veltha ${i}`, domain: i === 10 ? 'veltha.ai' : `v${i}.veltha.ai.example`, global: i % 2 === 0 }));
+  it('a domain match on the third page is found, every page read from the top', async () => {
+    const records = orgs(1200, (i) => ({ id: i + 1, name: `Veltha ${i}`, domain: i === 1100 ? 'veltha.ai' : `v${i}.veltha.ai.example`, global: false }));
     const { urls } = serveSearch('/organizations', records);
 
     const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
 
-    expect(match?.id).toBe(11);
-    expect(sizes(urls)).toEqual(['50', '500']);
+    expect(match?.id).toBe(1101);
+    expect(sizes(urls)).toEqual(['500', '500', '500']);
+    expect(urls.map((u) => u.searchParams.get('page_token'))).toEqual([null, '500', '1000']);
   });
 
-  it('a domain match past the first 50 is still found, by asking for 500', async () => {
-    const records = orgs(80, (i) => ({ id: i + 1, name: `Veltha ${i}`, domain: i === 70 ? 'veltha.ai' : `v${i}.veltha.ai.example`, global: false }));
-    const { urls } = serveSearch('/organizations', records);
-
-    const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
-
-    expect(match?.id).toBe(71);
-    expect(sizes(urls)).toEqual(['50', '500']);
-    expect(urls[1].searchParams.get('page_token')).toBeNull();
-  });
-
-  // A name no record holds exactly is looked for in the whole first answer,
+  // A name no record holds exactly is looked for in the whole answer,
   // workspace and global records both, and finds none: the write creates.
-  it('a name with no exact record reads the full answer, not 50 of it, and finds none', async () => {
+  it('a name with no exact record reads the whole answer and finds none', async () => {
     const records = orgs(80, (i) => ({ id: i + 1, name: `Nova ${i}`, domain: null, global: i % 2 === 1 }));
     const { urls } = serveSearch('/organizations', records);
 
     const match = await findMatchingOrganisation(client(), { name: 'Nova' });
 
-    expect(sizes(urls)).toEqual(['50', '500']);
+    expect(sizes(urls)).toEqual(['500']);
     expect(match).toBeNull();
   });
 
-  it('a person matched by email asks for 500 once the first 50 are not everything, wherever the match is', async () => {
-    const near = serveSearch('/persons', orgs(60, (i) => ({ id: i + 1, first_name: 'Jo', last_name: `${i}`, primary_email: i === 3 ? 'jo@x.test' : `jo${i}@x.test`, emails: [] })));
-    expect((await findMatchingPersonWith(client(), { name: 'Jo', email: 'jo@x.test' }))?.id).toBe(4);
-    expect(sizes(near.urls)).toEqual(['50', '500']);
-
-    const far = serveSearch('/persons', orgs(60, (i) => ({ id: i + 1, first_name: 'Jo', last_name: `${i}`, primary_email: i === 55 ? 'jo@x.test' : `jo${i}@x.test`, emails: [] })));
-    expect((await findMatchingPersonWith(client(), { name: 'Jo', email: 'jo@x.test' }))?.id).toBe(56);
-    expect(sizes(far.urls)).toEqual(['50', '500']);
+  it('a person matched by email is found wherever the match is', async () => {
+    const far = serveSearch('/persons', orgs(600, (i) => ({ id: i + 1, first_name: 'Jo', last_name: `${i}`, primary_email: i === 555 ? 'jo@x.test' : `jo${i}@x.test`, emails: [] })));
+    expect((await findMatchingPersonWith(client(), { name: 'Jo', email: 'jo@x.test' }))?.id).toBe(556);
+    expect(sizes(far.urls)).toEqual(['500', '500']);
   });
 });
 
-describe('a read narrowed by a term walks at 500 when 50 is not everything', () => {
-  it('reads 50 and stops when that is all', async () => {
+describe('a read narrowed by a term walks at 500', () => {
+  it('reads one page and stops when that is all', async () => {
     const { urls } = serveSearch('/organizations', [{ id: 1, name: 'Veltha', domain: 'veltha.ai', global: false }]);
 
     expect((await client().listOrganisations({ term: 'veltha.ai' })).map((o) => o.id)).toEqual([1]);
-    expect(sizes(urls)).toEqual(['50']);
+    expect(sizes(urls)).toEqual(['500']);
   });
 
-  it('walks every page at 500, from the top, when 50 was not everything', async () => {
+  it('walks every page at 500, from the top', async () => {
     const { urls } = serveSearch('/organizations', orgs(1200, (i) => ({ id: i + 1, name: `Acme ${i}`, global: false })));
 
     const all = await client().listOrganisations({ term: 'Acme' });
 
     expect(all).toHaveLength(1200);
-    expect(sizes(urls)).toEqual(['50', '500', '500', '500']);
-    expect(urls.map((u) => u.searchParams.get('page_token'))).toEqual([null, null, '500', '1000']);
+    expect(sizes(urls)).toEqual(['500', '500', '500']);
+    expect(urls.map((u) => u.searchParams.get('page_token'))).toEqual([null, '500', '1000']);
   });
 
   it('the whole workspace is a list, not a search: 500 a page from the start', async () => {

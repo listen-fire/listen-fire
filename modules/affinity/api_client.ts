@@ -10,6 +10,7 @@ import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type Retr
 import { logger } from 'movement-engine/public/log';
 import { CallMemo } from './call_memo';
 import { WriteLedger } from './landed_writes';
+import { DEFAULT_SEARCH_RECORDS } from './settings';
 import packageJson from './package.json';
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
@@ -33,12 +34,6 @@ const AFFINITY_LIMITS: readonly WireDeclaredLimitShape[] = [{ scope: 'credential
  *  than a default we inherit. */
 const AFFINITY_PAGE_SIZE = 500;
 
-/** What a search that is looking for ONE record asks for first. A match is
- *  near the top or the caller's rules settle without it; the full 500 is
- *  asked for only when this page is not the whole answer and holds nothing
- *  the caller's first rule would pick (`firstPageOrAll`). */
-const SEARCH_PAGE_SIZE = 50;
-
 /** A search's query: the term (none for the whole workspace) and the page. */
 function searchQuery(term: string, pageSize: number, pageToken: string | undefined): Record<string, string> {
   return {
@@ -50,44 +45,41 @@ function searchQuery(term: string, pageSize: number, pageToken: string | undefin
 
 type SearchPage<T> = (pageSize: number, pageToken?: string) => Promise<{ records: T[]; next: string | null }>;
 
-/** A search whose answer must hold EVERY record that fits, since a second
- *  fitting record decides whether the write refuses, found more than the 500
- *  the module reads. */
-class AffinitySearchCutShort extends Error {
-  constructor(term: string) {
+/** A search for a match that Affinity had more to answer when it reached the
+ *  install's limit: a record that fits the rule may sit further on, so the
+ *  write cannot tell whether it is there or whether a second one is. Nothing
+ *  was written. */
+class AffinitySearchCutShort extends WriteNotAppliedError {
+  constructor({ term, read, limit }: { term: string; read: number; limit: number }) {
     super(
-      `AffinityAdapter: Affinity holds more than ${AFFINITY_PAGE_SIZE} records for "${term}", so the write cannot rule out a second one that fits; write a more specific Domain or Email.`,
+      `AffinityAdapter: the search of Affinity for "${term}" could not be read to its end: it stopped after ${read} records, ` +
+        `the most the setting search_records allows (${limit}), so the write cannot rule out a record further on that fits. Nothing was written. ` +
+        'Name a narrower `unique by` (the Domain of a company, the Email of a person), or raise the setting: ' +
+        `listen-fire connect @lf/affinity --setting search_records=${limit * 2}.`,
     );
     this.name = 'AffinitySearchCutShort';
   }
 }
 
 /**
- * What an identity search shows its caller: the page of 50 when it is all
- * Affinity holds for the term, otherwise the first 500, from the top. Affinity
- * does not document how it orders a search, so a page of 50 that holds a hit
- * is not trusted to hold every record that fits: a second one may follow. A
- * page token is only good for the page size that minted it, so the 500 starts
- * from the top. An `exhaustive` search whose 500 is still not everything
- * refuses by name.
+ * Every record Affinity answers a search for a match with, page by page at
+ * 500 from the top until it says there are no more. Affinity does not
+ * document how it orders a search, so a record that fits the rule (the
+ * user's own company behind the global ones, or a second holder of a domain)
+ * can sit on any page. The caller counts only the records that fit its rule
+ * exactly; Affinity's substring hits are only read. Past `limit` records with
+ * more to come, the write refuses by name.
  */
-async function firstPageOrAll<T>(page: SearchPage<T>, { term, exhaustive }: { term: string; exhaustive: boolean }): Promise<T[]> {
-  const first = await page(SEARCH_PAGE_SIZE);
-  if (!first.next) return first.records;
-  const all = await page(AFFINITY_PAGE_SIZE);
-  if (exhaustive && all.next) throw new AffinitySearchCutShort(term);
-  return all.records;
-}
-
-/** Every record a term names: 50 when that is all of them, else every page at
- *  500 from the top. No term is the whole workspace — a list, not a search —
- *  read at 500 from the start. */
-async function everyMatch<T>(term: string, page: SearchPage<T>): Promise<T[]> {
-  if (term) {
-    const first = await page(SEARCH_PAGE_SIZE);
-    if (!first.next) return first.records;
+async function everyHit<T>(page: SearchPage<T>, { term, limit }: { term: string; limit: number }): Promise<T[]> {
+  const all: T[] = [];
+  let token: string | undefined;
+  for (;;) {
+    const { records, next } = await page(AFFINITY_PAGE_SIZE, token);
+    all.push(...records);
+    if (!next) return all;
+    if (all.length >= limit) throw new AffinitySearchCutShort({ term, read: all.length, limit });
+    token = next;
   }
-  return everyPage((token) => page(AFFINITY_PAGE_SIZE, token));
 }
 
 /** Every record behind a first page, following Affinity's token page by page. */
@@ -496,6 +488,8 @@ interface AffinityClientOptions {
   /** The shape cache of this credential's workspace; a fresh one when absent. */
   shape?: WorkspaceShape;
   retry?: RetryFetchOptions;
+  /** The most records one search for a match reads (`search_records`). Asked as each search starts, so a bad setting fails the write that searches, naming the setting. */
+  searchRecords?: () => number;
 }
 
 class AffinityAPIClient {
@@ -523,7 +517,10 @@ class AffinityAPIClient {
   // and each retry asks the host's limits (`hostLimits`).
   private readonly send: StreamingFetch;
 
-  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry }: AffinityClientOptions) {
+  private readonly searchRecords: () => number;
+
+  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry, searchRecords }: AffinityClientOptions) {
+    this.searchRecords = searchRecords ?? (() => DEFAULT_SEARCH_RECORDS);
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
     this.schemaCache = shape ?? new Map();
@@ -866,23 +863,10 @@ class AffinityAPIClient {
     );
   }
 
-  async findManyOrganisations({
-    search,
-    includeGlobal,
-    exhaustive = false,
-  }: {
-    search: string;
-    includeGlobal: boolean;
-    /** The caller decides ties among what it finds: more than 500 hits refuse. */
-    exhaustive?: boolean;
-  }) {
-    // ONE page of 500 at most, deliberately. This is the create path's identity
-    // search, and `includeGlobal` points it at Affinity's whole global dataset
-    // — walking every page of that to answer "does this record already exist?"
-    // would pay an unbounded number of calls for a match that is in the first
-    // page or nowhere useful. The ROOT reads (`listOrganisations`) walk every
-    // page, because there the count IS the answer.
-    const records = await firstPageOrAll((size, token) => this.organisationSearchPage(search, size, token), { term: search, exhaustive });
+  /** Every organisation a search for a match finds (`everyHit`): its name or
+   *  domain holds the term. The caller decides which fit its rule. */
+  async findManyOrganisations({ search, includeGlobal }: { search: string; includeGlobal: boolean }) {
+    const records = await everyHit((size, token) => this.organisationSearchPage(search, size, token), { term: search, limit: this.searchRecords() });
 
     // The GLOBAL filter is ours, applied to the same answer — so both callers
     // share one search rather than each paying for the term.
@@ -903,7 +887,7 @@ class AffinityAPIClient {
    * still filters what comes back.
    */
   async listOrganisations({ term }: { term?: string } = {}) {
-    const orgs = await everyMatch(term ?? '', (size, token) => this.organisationSearchPage(term ?? '', size, token));
+    const orgs = await everyPage((token) => this.organisationSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
     return orgs.filter((org) => !org.global);
   }
 
@@ -1034,16 +1018,18 @@ class AffinityAPIClient {
     );
   }
 
-  async findManyPeople({ search, exhaustive = false }: { search: string; exhaustive?: boolean }) {
-    return firstPageOrAll((size, token) => this.personSearchPage(search, size, token), { term: search, exhaustive });
+  /** Every person a search for a match finds (`everyHit`): a name or an email holds the term. */
+  async findManyPeople({ search }: { search: string }) {
+    return everyHit((size, token) => this.personSearchPage(search, size, token), { term: search, limit: this.searchRecords() });
   }
+
 
   /** Enumerate the instance's persons — the TG root-collection read
    *  (`crm-[p:Person]-> …`), every page of it. `term` narrows it the same way
    *  the org list's does: a substring match over name and email, so a superset
    *  of any equality on either. */
   async listPersons({ term }: { term?: string } = {}) {
-    return everyMatch(term ?? '', (size, token) => this.personSearchPage(term ?? '', size, token));
+    return everyPage((token) => this.personSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
   }
 
   async getPersonById(id: number) {
@@ -1759,7 +1745,7 @@ function dropSpentShapes(): void {
 /** A client for one call of the module, over that call's fetch. The
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
-const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch }): AffinityAPIClient => {
+const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch; searchRecords?: () => number }): AffinityAPIClient => {
   const cacheKey = shapeKeyOf(apiKey, baseUrl);
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);
@@ -1775,7 +1761,7 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
     shape = new Map();
     shapesByCredential.set(cacheKey, shape);
   }
-  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape });
+  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape, searchRecords: options.searchRecords });
 };
 
 /**

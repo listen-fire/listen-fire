@@ -97,7 +97,7 @@ export class AffinityOperations {
     if (wanted) {
       const holdsEmail = (person: AffinityPersonRecord) =>
         normalizeEmail(person.primary_email) === wanted || Boolean(person.emails?.some((candidate) => normalizeEmail(candidate) === wanted));
-      const people = await this.client.findManyPeople({ search: wanted, exhaustive: true });
+      const people = await this.client.findManyPeople({ search: wanted });
       const person = theOneFitting({
         fitting: people.filter(holdsEmail),
         isPrimary: (person) => normalizeEmail(person.primary_email) === wanted,

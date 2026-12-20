@@ -194,7 +194,6 @@ async function findMatchingOrganisation(
     const orgsByDomain = await client.findManyOrganisations({
       search: parent ?? writtenHost,
       includeGlobal: true,
-      exhaustive: true,
     });
     const holders = orgsByDomain.filter(holdsHost);
     const heldDomain = holders.length > 0 ? writtenHost : (parent ?? writtenHost);
