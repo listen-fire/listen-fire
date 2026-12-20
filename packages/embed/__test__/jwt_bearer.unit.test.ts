@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { Adapter } from 'movement-engine/public/adapter';
 import { BASE_RUNTIME_CAPABILITIES, type WireCredentialDeclarationShape } from 'engine-contracts';
 import { createMemoryVault } from 'movement-engine/public/secrets';
-import { defineModule, type CredentialFields, type ModuleContext } from 'module-kit';
+import { defineModule, googleServiceAccountCredential, type CredentialFields, type ModuleContext } from 'module-kit';
 
 import { createEmbeddedHost } from '..';
 
@@ -128,6 +128,81 @@ test('an embedded adapter is handed the token the host made from the key, never 
   expect(seen[0]!.access_token).toBe('ya29.minted-1');
   expect(Object.keys(seen[0]!).filter((name) => name === 'private_key' || name.startsWith('lf_token_'))).toEqual([]);
   expectNoKey(JSON.stringify(seen));
+});
+
+test("a module that declares the kit's Google credential puts the host's token on its own request and is never sent the key", async () => {
+  const requests: { authorization: string | undefined; body: string }[] = [];
+  const vendor: Server = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk: Buffer) => (body += chunk.toString()));
+    request.on('end', () => {
+      requests.push({ authorization: request.headers.authorization, body });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('[]');
+    });
+  });
+  await new Promise<void>((listening) => vendor.listen(0, '127.0.0.1', listening));
+  const vendorUrl = `http://127.0.0.1:${(vendor.address() as AddressInfo).port}/v1/things`;
+  const scope = 'https://www.googleapis.com/auth/cloud-tasks';
+  const seen: CredentialFields[] = [];
+  const declaration = googleServiceAccountCredential(scope);
+  const caller = defineModule({
+    kind: 'adapter',
+    name: '@test/caller',
+    manifest: {
+      adapterType: 'caller',
+      displayName: 'Caller',
+      description: 'A module that calls its vendor with the token the host made.',
+      supportedTriggers: [],
+      methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated'],
+      declaredCredentials: [declaration.name],
+    },
+    credentials: [declaration],
+    create: (ctx: ModuleContext) => {
+      const adapter: Adapter = {
+        adapterType: 'caller',
+        supportedTriggers: [],
+        runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+        listEntryPoints: async () => {
+          const fields = await ctx.credential.fields();
+          seen.push(fields);
+          await fetch(vendorUrl, { headers: { authorization: `Bearer ${fields.access_token}` } });
+          return [];
+        },
+        describe: async () => null,
+        resolveEntity: async () => ({ candidates: [] }),
+        getFieldValue: async () => null,
+        getRelated: async () => [],
+        createRecord: async () => {
+          throw new Error('not used');
+        },
+        updateRecord: async () => {
+          throw new Error('not used');
+        },
+        deleteRecord: async () => {
+          throw new Error('not used');
+        },
+      };
+      return adapter;
+    },
+  });
+  try {
+    const host = createEmbeddedHost({ modules: [caller] });
+    const [declared] = host.tokenDeclarationOf(caller, { oauthTokenUrl: tokens.url });
+    await host.connect('acme', {
+      name: declaration.name,
+      module: caller,
+      credential: { client_email: 'robot@example.test', private_key: KEY, oauth_token_url: tokens.url, ...declared!.fields },
+    });
+    await host.catalog('acme');
+    expect(requests.map((request) => request.authorization)).toEqual(['Bearer ya29.minted-1']);
+    expect(tokens.statements[0]!.claims.scope).toBe(scope);
+    expect(tokens.statements[0]!.verifies).toBe(true);
+    expect(Object.keys(seen[0]!)).not.toContain('private_key');
+    expectNoKey(JSON.stringify([seen, requests]));
+  } finally {
+    await new Promise<void>((closed) => vendor.close(() => closed()));
+  }
 });
 
 test('a credential with no pin, made before the pin existed, is refused by name and nothing is signed', async () => {
