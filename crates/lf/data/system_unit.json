@@ -1,0 +1,259 @@
+{
+  "description": "The system unit: what the host-native @lf/system declares, once, for the Rust and the Node versions. Held to the TypeScript module by modules/system/__test__/description.unit.test.ts.",
+  "manifest": {
+    "adapterType": "system",
+    "displayName": "System",
+    "description": "The host running the program, as a source: a run failed or paused, a wait lost its record, a release was applied. Connect it with ``sys = connect `@lf/system` ``; it needs no credentials. Which kinds of event arrive depends on the host: it reports a kind only if it supplies the facts for it.",
+    "authoringHints": "Every event arrives on `Events`; narrow it by `Kind` (`sys-[e:Events WHERE e.Kind == \"Run Failed\"]->`). Every event carries `Automation`, `Automation Id`, `Run Id`, `Version`, `Reason`, `Url` and `At`. A program is never told about its own listen’s failures. A kind the host does not report never arrives, so a listen on it stays quiet.",
+    "handbookSection": {
+      "title": "The host’s own events (system)",
+      "content": "## The host’s own events (system)\n\n`@lf/system` runs a program when something happens to your other programs, or to the host running them: a run failed, or a wait lost its record. Post each failure to Slack:\n\n```\nsys  = connect `@lf/system`\nteam = connect `@lf/slack` using team_workspace\n\nfunction report(e: <sys-[:Events]->>) {\n  alerts = only(team-[ch:Channels WHERE ch.Name == \"alerts\"]->)\n  if (alerts == null) { fail(\"no #alerts channel\") }\n  write alerts-[:Messages]-> { Message: \"${e.Automation} failed: ${e.Reason}\" }\n}\n\nlisten to sys-[e:Events WHERE e.Kind == \"Run Failed\"]-> fire report\n```\n\n- Every event carries `Kind`, `Event Id`, `Automation`, `Automation Id`, `Run Id`, `Version`, `Reason`, `Url` and `At`. A wait that lost its record also carries `Adapter`, `Edge` and `Record Id`; an arrival not judged carries `Edge`, `Record Id`, `Listen`, `Delivery Id`, `Arrival Id` and `Attempt`.\n- Name the kinds a listen wants with `e.Kind == \"…\"` or `e.Kind IN [...]`.\n- Kinds:\n  - `Run Failed`: a run of another program ended failed.\n  - `Run Paused`: a run paused at its cost limit and waits to be resumed.\n  - `Wait Lost Its Record`: a run waits on a record that was deleted.\n  - `Arrival Not Judged`: a listen could not tell whether an arrival fires it, because its WHERE reads a field the system could not give (a lookup it did not answer). That listen ran nothing; the arrival's other listens ran. It is reported once per listen and arrival, and once more whenever a replay still cannot judge it.\n  - `Release Applied`: a new release is running.\n  - `Validation Issue`: a saved program does not validate under the running release.\n  - `Deprecated Version`: a saved program is pinned to a deprecated language version; it still runs.\n- Which kinds arrive depends on the host running the program: a host reports a kind only if it supplies the facts for it. A listen on a kind the host does not report never fires.\n- A program is never told about its own listen's failures or waits, and a rehearsal failing is not reported.\n- Events are polled: one arrives a little after it happened. Going live never replays earlier events.\n- A handler that fails on another program's failures, which fails in turn, is a chain the host pauses at its loop depth.\n- A wait whose record was deleted never ends: race it with a `sleep`, and listen for `Wait Lost Its Record` to hear of the ones that were not."
+    },
+    "triggerExpectation": "Fires on the host’s own events, which it polls: a run of another program ending failed (never a rehearsal), a run paused, a wait whose record was deleted, a listen that could not judge an arrival, a release first run, a saved program with a validation issue or a deprecated language version. The host reports the kinds it has facts for. The first poll sets the mark and emits nothing, so going live never replays past events.",
+    "supportedTriggers": [
+      "poll"
+    ],
+    "methods": [
+      "listEntryPoints",
+      "describe",
+      "getFieldValue"
+    ],
+    "listenSettingsBecome": {
+      "path": [
+        "Events"
+      ],
+      "aliases": [
+        "e"
+      ],
+      "paramFrom": "Run Failed",
+      "keys": {
+        "events": {
+          "hop": 0,
+          "field": "Kind",
+          "op": "in",
+          "absent": "Run Failed"
+        }
+      }
+    },
+    "vocabulary": {
+      "icon": {
+        "d": "M3 12 H8 L10 7 L14 17 L16 12 H21",
+        "fill": false
+      },
+      "eventPhrase": {
+        "default": [
+          {
+            "template": "When something happens to another program"
+          }
+        ]
+      }
+    }
+  },
+  "pollEverySeconds": 60,
+  "entryPoint": {
+    "typeId": "Event",
+    "displayName": "Event",
+    "collectionName": "Events",
+    "readable": false,
+    "writable": false,
+    "listenable": true,
+    "delivery": "polled",
+    "pollEverySeconds": 60,
+    "cursor": true,
+    "identity": "Event Id",
+    "attributes": true,
+    "capability": {
+      "filter": "native",
+      "supportsLimit": false
+    }
+  },
+  "eventType": {
+    "typeId": "Event",
+    "displayName": "Event",
+    "description": "Something that happened to the host’s runs, waits or releases. `Kind` says which.",
+    "fields": [
+      {
+        "fieldId": "Event Id",
+        "displayName": "Event Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "Names the event: the same on every poll that finds it."
+      },
+      {
+        "fieldId": "Kind",
+        "displayName": "Kind",
+        "kind": "enum",
+        "writable": false,
+        "required": true,
+        "description": "Which thing happened. A listen names the kinds it wants: `e.Kind == \"Run Failed\"`, or `e.Kind IN [...]`.",
+        "enumValues": [
+          "Run Failed",
+          "Run Paused",
+          "Validation Issue",
+          "Deprecated Version",
+          "Release Applied",
+          "Wait Lost Its Record",
+          "Arrival Not Judged"
+        ],
+        "capability": {
+          "filterOperators": [
+            "eq",
+            "in"
+          ]
+        }
+      },
+      {
+        "fieldId": "Automation",
+        "displayName": "Automation",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "The program the event is about (its movement); empty when it concerns none."
+      },
+      {
+        "fieldId": "Automation Id",
+        "displayName": "Automation Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "That program’s id (as the host names it)."
+      },
+      {
+        "fieldId": "Run Id",
+        "displayName": "Run Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "The run the event is about; empty when it concerns none."
+      },
+      {
+        "fieldId": "Version",
+        "displayName": "Version",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "The release involved; empty when none is."
+      },
+      {
+        "fieldId": "Reason",
+        "displayName": "Reason",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "What happened, in words: for a failed run, why it failed."
+      },
+      {
+        "fieldId": "Url",
+        "displayName": "Url",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "A link to where a person sees it; empty where the host has no such page."
+      },
+      {
+        "fieldId": "At",
+        "displayName": "At",
+        "kind": "date",
+        "writable": false,
+        "required": true,
+        "description": "When it happened (UTC)."
+      },
+      {
+        "fieldId": "Adapter",
+        "displayName": "Adapter",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "For a wait that lost its record: the module its record is in. Empty on every other kind."
+      },
+      {
+        "fieldId": "Edge",
+        "displayName": "Edge",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "For a wait that lost its record: the edge it waits on. For an arrival not judged: the edge it arrived on. Empty on every other kind."
+      },
+      {
+        "fieldId": "Record Id",
+        "displayName": "Record Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "For a wait that lost its record: the deleted record’s id. For an arrival not judged: the record that arrived. Empty on every other kind."
+      },
+      {
+        "fieldId": "Listen",
+        "displayName": "Listen",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "For an arrival not judged: the listen that could not judge it, as the host names it. Empty on every other kind."
+      },
+      {
+        "fieldId": "Delivery Id",
+        "displayName": "Delivery Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "For an arrival not judged: the delivery it came in, which the host keeps for a while; empty when the host kept none. Empty on every other kind."
+      },
+      {
+        "fieldId": "Arrival Id",
+        "displayName": "Arrival Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "For an arrival not judged: the arrival, as the listen names it (its edge, record, identity and version). Empty on every other kind."
+      },
+      {
+        "fieldId": "Attempt",
+        "displayName": "Attempt",
+        "kind": "number",
+        "writable": false,
+        "required": true,
+        "description": "For an arrival not judged: 0 when it was delivered, one more for each replay that still could not judge it. 0 on every other kind."
+      }
+    ],
+    "references": []
+  },
+  "kinds": [
+    {
+      "name": "Run Failed",
+      "id": "run_failed",
+      "description": "A run ended failed. A program is never told about the failures of its own listen, and a rehearsal (a dry run) failing is not reported."
+    },
+    {
+      "name": "Run Paused",
+      "id": "run_paused",
+      "description": "A run paused at its cost limit, and stays paused until someone resumes it. `Reason` says what it spent and the limit. Arrives only from a host that pauses runs at a cost limit."
+    },
+    {
+      "name": "Validation Issue",
+      "id": "validation_issue",
+      "description": "A saved program does not validate cleanly under the running release, so it cannot be upgraded to it yet. `Reason` lists what to repair. Arrives only from a host that checks the programs it keeps."
+    },
+    {
+      "name": "Deprecated Version",
+      "id": "deprecated_version",
+      "description": "A saved program is written in a language version the running release deprecates; it still runs. Arrives only from a host that checks the programs it keeps."
+    },
+    {
+      "name": "Release Applied",
+      "id": "release_applied",
+      "description": "A new release is running. `Version` names it. Not about one program: `Automation` and `Run Id` are empty."
+    },
+    {
+      "name": "Wait Lost Its Record",
+      "id": "wait_lost_its_record",
+      "description": "A run waits on a record that was deleted, so nothing will ever arrive on its wait (docs/contracts/stranded-waits.md). `Adapter`, `Edge` and `Record Id` say which wait; a `race` with a `sleep` is the way out. A program is never told about its own listen's waits."
+    },
+    {
+      "name": "Arrival Not Judged",
+      "id": "arrival_not_judged",
+      "description": "A listen could not tell whether something that arrived fires it: its WHERE reads a field the module could not read (the provider did not answer a lookup), or a record the arrival does not carry. That listen ran nothing for it; the arrival's other listens ran as usual. `Listen`, `Delivery Id` and `Arrival Id` say which listen, which delivery and which arrival; `Attempt` is 0 as delivered, one more for each replay. Reported once per listen and arrival, and once more for each replay that still cannot judge it (the host puts the delivery through that listen again once the provider answers). A program is never told about its own listen's arrivals."
+    }
+  ],
+  "defaultKind": "Run Failed"
+}
