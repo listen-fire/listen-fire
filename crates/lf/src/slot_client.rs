@@ -659,6 +659,13 @@ impl SlotClient {
         Ok(self.reached.standing.accepted.get().map(|accepted| accepted.declared.clone()).unwrap_or_default())
     }
 
+    /// The credential a module that fills a role declares, which its install fills, its manifest answer read for
+    /// it if it has not been yet; none for a module run as a process.
+    pub fn declared_credential(&self) -> Result<Option<crate::oauth2::Declaration>, String> {
+        self.call_text("manifest", Obj::new())?;
+        Ok(self.reached.standing.accepted.get().and_then(|accepted| accepted.credential.clone()))
+    }
+
     /// The client of `reached`, its calls made on a thread of its own.
     fn calling(calling: Calling<'_>) -> Result<SlotClient, String> {
         let Calling { name, reached, settings: declared } = calling;

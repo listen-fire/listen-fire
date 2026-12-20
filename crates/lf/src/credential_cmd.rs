@@ -119,7 +119,7 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
     let pin = crate::token_pin::pin_for(declaration, &external);
     crate::token_pin::digests_given(&module, input.approve_declarations, pin.as_slice())?;
     let asking = Asking { module: &module, external: &external, declaration, held_to_its_hosts: external.manifest.component.is_some(), print_declaration: true };
-    let mut fields: Vec<(String, String)> = ask_fields(&asking, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    let mut fields: Vec<(String, String)> = ask_fields(&asking.printing(), asking.print_declaration, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
     // What was printed before the key is what the host makes a token from.
     fields.extend(pin.map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), Some(client)) = (&declaration.kind, client) {
@@ -193,7 +193,7 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let asking = Asking { module: &credential.external, external: &external, declaration, held_to_its_hosts, print_declaration: true };
     let printed = changed_declaration_approved(&asking, credential, input.approve_declarations, prompter).await?;
     let asking = Asking { print_declaration: !printed, ..asking };
-    let mut edited = ask_fields(&asking, &credential.fields, prompter).await?;
+    let mut edited = ask_fields(&asking.printing(), asking.print_declaration, &credential.fields, prompter).await?;
     edited.extend(crate::token_pin::pin_for(declaration, &external).map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), true) = (&declaration.kind, input.reauthorize) {
         // A hand-written entry holds its own app; a bound one uses the install's.
@@ -415,6 +415,12 @@ struct Asking<'a> {
     print_declaration: bool,
 }
 
+impl<'a> Asking<'a> {
+    fn printing(&self) -> crate::token_pin::Printing<'a> {
+        crate::token_pin::Printing { module: self.module, declaration: self.declaration, held_to_its_hosts: self.held_to_its_hosts, serves_every_tenant: false }
+    }
+}
+
 /// `credential update` of an entry whose pin is another declaration's: approved by a person at a terminal (enter
 /// is no) or by the digest given, else refused before anything is asked or written. Whether the declaration was
 /// printed for the question.
@@ -445,11 +451,11 @@ async fn changed_declaration_approved(asking: &Asking<'_>, credential: &Credenti
 /// declaration is printed first and its key asked before any other field;
 /// Google's key file typed there gives the key and the email, which is then
 /// not asked. No field but the key may hold a private key.
-async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, prompter: &mut Prompter) -> Result<Fields, String> {
-    let Asking { module, declaration, held_to_its_hosts, print_declaration, .. } = *asking;
+pub(crate) async fn ask_fields(printing: &crate::token_pin::Printing<'_>, print_declaration: bool, current: &BTreeMap<String, String>, prompter: &mut Prompter) -> Result<Fields, String> {
+    let crate::token_pin::Printing { module, declaration, .. } = *printing;
     let key = declaration.jwt_bearer().map(|jwt| jwt.key.as_str());
     if print_declaration {
-        for line in crate::token_pin::printout(&crate::token_pin::Printing { module, declaration, held_to_its_hosts, serves_every_tenant: false }) {
+        for line in crate::token_pin::printout(printing) {
             prompter.print(&line);
         }
     }

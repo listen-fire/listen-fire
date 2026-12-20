@@ -43,6 +43,12 @@ pub fn pin_for(declaration: &Declaration, external: &crate::externals::External)
     pin_of(declaration, &approved_module(external))
 }
 
+/// The pin of the declaration of a module that fills a role, approved for its written name with its role
+/// (`wake=@acme/wake`): its install entry is that role's, so an approval does not carry over to another role.
+pub fn pin_for_role(declaration: &Declaration, module: &crate::module_name::ModuleName) -> Option<Pin> {
+    pin_of(declaration, &module.written())
+}
+
 /// The pin of a `jwtBearer` declaration as the host holds it (after the install's token address override), approved
 /// for `module` (`approved_module`).
 pub fn pin_of(declaration: &Declaration, module: &str) -> Option<Pin> {
@@ -264,6 +270,7 @@ fn shown_digest(digest: &str) -> String {
 
 /// What a person reads before a `jwtBearer` credential's key is asked for, or before a changed declaration is
 /// approved: everything the digest covers, in words.
+#[derive(Clone, Copy)]
 pub struct Printing<'a> {
     pub module: &'a str,
     pub declaration: &'a Declaration,

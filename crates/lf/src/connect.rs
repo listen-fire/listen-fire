@@ -12,7 +12,7 @@
 //! User credentials are not set up here: `listen-fire credential add --module <module>`.
 //! With no module named, it lists the modules it knows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::externals::{
@@ -21,7 +21,7 @@ use crate::externals::{
 use crate::http_out::{hex, random_bytes};
 use crate::json::{Js, Obj};
 use crate::obj;
-use crate::oauth2::Declaration;
+use crate::oauth2::{Declaration, TOKEN_DECLARATION_FIELD, TOKEN_KEPT_FIELDS_FIELD, TOKEN_KEY_FIELD_FIELD};
 use crate::oauth_redirect::{PUBLIC_CALLBACK_PATH, loopback_redirect_uri, public_redirect_uri};
 use crate::project::Project;
 use crate::prompt::{Ask, Prompter};
@@ -842,6 +842,76 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     Ok(facts)
 }
 
+/// The `jwtBearer` credential a module that fills a role declares, which its install entry fills.
+struct RoleToken {
+    declaration: Declaration,
+}
+
+impl RoleToken {
+    fn printing<'a>(&'a self, written: &'a str) -> crate::token_pin::Printing<'a> {
+        // A role module is always a WebAssembly module held to the hosts its package lists.
+        crate::token_pin::Printing { module: written, declaration: &self.declaration, held_to_its_hosts: true, serves_every_tenant: true }
+    }
+}
+
+/// The `jwtBearer` credential `module` declares and its pin, when it is an installed module that fills a role and
+/// declares one: its manifest read under `settings`, lent nothing.
+fn role_token_declaration(module: &crate::core::CoreModule, settings: &BTreeMap<String, String>) -> Result<Option<(RoleToken, Pin)>, EntryError> {
+    let crate::core::Fills::Installed(role) = &module.fills else { return Ok(None) };
+    let reading = crate::core::reach_installed(role, settings, crate::core::Lends::Nothing)?;
+    Ok(reading.declared_credential()?.and_then(|declaration| crate::token_pin::pin_for_role(&declaration, &role.module).map(|pin| (RoleToken { declaration }, pin))))
+}
+
+/// Whose install a role module's credential is asked for.
+struct RoleCredentialAsking<'a> {
+    written: &'a str,
+    entry: &'a str,
+    token: &'a RoleToken,
+    pin: &'a Pin,
+    existing: Option<&'a Credential>,
+}
+
+/// The fields of a role module's credential its install keeps: printed first; at a terminal its fields asked, the
+/// key before any other; then approved by the one function that asks every approval (crate::token_pin::decision),
+/// so `--yes` or input that is not a terminal pins only an install never pinned. An install not approved keeps the
+/// pin it held, so it makes no token from this declaration and a later `--yes` does not pin it.
+async fn role_credential_fields(asking: RoleCredentialAsking<'_>, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<Vec<(String, String)>, EntryError> {
+    use crate::token_pin::{Approval, Approver, Step};
+    let RoleCredentialAsking { written, entry, token, pin, existing } = asking;
+    crate::token_pin::digests_given(written, options.approve_declarations, std::slice::from_ref(pin))?;
+    let printing = token.printing(written);
+    let held: crate::secrets_family::Fields = existing.map(|e| e.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    let approver = Approver { at_a_terminal: !options.yes && interview.prompter.is_terminal(), digests: options.approve_declarations };
+    let step = crate::token_pin::step(crate::token_pin::standing(&Approval { module: written, credential: entry, pin }, &held), pin, &approver);
+    if step == Step::Refuse {
+        return Err(crate::token_pin::not_approved(&printing, entry).into());
+    }
+    let answers = match approver.at_a_terminal {
+        true => crate::credential_cmd::ask_fields(&printing, true, &held, interview.prompter).await?,
+        false => {
+            for line in crate::token_pin::printout(&printing) {
+                interview.prompter.print(&line);
+            }
+            crate::secrets_family::Fields::new()
+        }
+    };
+    let mut fields: Vec<(String, String)> =
+        token.declaration.fields.iter().filter_map(|f| answers.get(&f.name).or_else(|| held.get(&f.name)).filter(|v| !v.is_empty()).map(|v| (f.name.clone(), v.clone()))).collect();
+    let approved = crate::token_pin::decision(step, &printing, entry, interview.prompter).await?;
+    if approved {
+        fields.extend(pin.fields());
+        if step != Step::Nothing {
+            interview.prompter.print(&format!("approved for credential \"{entry}\": its next token is made from this declaration"));
+        }
+    } else {
+        fields.extend(held.iter().filter(|(name, _)| [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD].iter().any(|pinned| crate::secrets::same_name(pinned, name))).map(|(k, v)| (k.clone(), v.clone())));
+        if step != Step::Nothing {
+            interview.prompter.print(&format!("not approved: credential \"{entry}\" makes no token until it is"));
+        }
+    }
+    Ok(fields)
+}
+
 /// A built-in core module (crate::core): its settings asked for and written
 /// to its install entry, then its setup run (a store's schema created).
 async fn connect_core(project: &Project, module: &crate::core::CoreModule, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
@@ -857,6 +927,16 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     let existing = install_of(credentials, &written);
     // An entry under a built in part's old name is refused rather than left beside a new one.
     let settings = crate::core::settings_of(credentials, module)?;
+    let entry_name = existing.map(|e| e.name.clone()).unwrap_or_else(|| core_entry_name(module));
+    if options.print_pin {
+        let Some((printing, pin)) = role_token_declaration(module, &settings)? else {
+            return Err(format!("{written} declares no jwtBearer credential, so there is no token declaration to pin").into());
+        };
+        for line in crate::token_pin::printout(&printing.printing(&written)).into_iter().chain(crate::token_pin::pin_lines(&pin, &entry_name)) {
+            interview.prompter.print(&line);
+        }
+        return Ok(());
+    }
     // Settings the environment supplies (a deployed listen-fire) are not listen-fire's to
     // write: the setup alone runs, over them.
     if let Some(existing) = existing
@@ -865,26 +945,40 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None })? {
             interview.prompter.print(&line);
         }
+        if let Some((printing, pin)) = role_token_declaration(module, &settings)?
+            && crate::token_pin::standing(&crate::token_pin::Approval { module: &written, credential: &existing.name, pin: &pin }, &existing.fields) != crate::token_pin::Standing::Approved
+        {
+            for line in crate::token_pin::printout(&printing.printing(&written)) {
+                interview.prompter.print(&line);
+            }
+            interview.prompter.print(&format!("credential \"{}\" comes from the environment, which listen-fire cannot write; to approve this declaration for it, set:", existing.name));
+            for line in crate::token_pin::pin_lines(&pin, &existing.name) {
+                interview.prompter.print(&format!("  {line}"));
+            }
+        }
         interview.prompter.print(&format!("{written} is set up; its settings (\"{}\") come from the environment", existing.name));
         return Ok(());
     }
-    let install_name = match existing {
-        Some(existing) => existing.name.clone(),
-        None => core_entry_name(module),
-    };
+    let install_name = entry_name;
     if let Some(other) = credentials.iter().find(|c| c.name == install_name && c.external != written) {
         return Err(format!("the secrets entry \"{install_name}\" belongs to {}; rename it, then run listen-fire connect {written} again", other.external).into());
     }
     // An installed module declares its settings in its manifest answer, asked with what its entry holds now and
     // lent no connection; they are kept with the module. Nothing is fetched: one the lock does not hold was
     // refused before this. Its operator may also name the roots its TLS connections are checked against.
-    let (module, reading) = match &module.fills {
+    let (module, reading, token) = match &module.fills {
         crate::core::Fills::Installed(role) => {
             let reading = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?;
             let declared = reading.declared_settings()?;
-            (std::borrow::Cow::Owned(crate::core::CoreModule { settings: std::borrow::Cow::Owned(declared), ..module.clone() }), Some(reading))
+            let token = reading.declared_credential()?.and_then(|declaration| crate::token_pin::pin_for_role(&declaration, &role.module).map(|pin| (RoleToken { declaration }, pin)));
+            (std::borrow::Cow::Owned(crate::core::CoreModule { settings: std::borrow::Cow::Owned(declared), ..module.clone() }), Some(reading), token)
         }
-        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None),
+        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None, None),
+    };
+    // The credential's questions come before the module's settings, as `connect` asks an adapter's.
+    let credential_fields = match &token {
+        Some((token, pin)) => role_credential_fields(RoleCredentialAsking { written: &written, entry: &install_name, token, pin, existing }, interview, options).await?,
+        None => Vec::new(),
     };
     // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
     let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
@@ -907,6 +1001,12 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         }
     }
     interview.finish(&written)?;
+    if let Some((token, _)) = &token
+        && let Err(refused) = crate::token_pin::private_key_in(&written, token.declaration.jwt_bearer().map(|jwt| jwt.key.as_str()), &fields)
+    {
+        return Err(interview.prompter.refused(refused).into());
+    }
+    fields.extend(credential_fields);
     if let Some((_, url)) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD)
         && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
     {
@@ -1049,6 +1149,78 @@ fn resolves_from(root: &Path, reference: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The design's Google service account, its key `private_key`.
+    const ROLE_GOOGLE: &str = r#"[{ "name": "gsa", "kind": "jwtBearer",
+      "fields": [{ "name": "private_key" }, { "name": "client_email", "secret": false }],
+      "jwtBearer": { "key": "private_key", "algorithm": "RS256",
+        "claims": { "iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" } },
+        "audience": "tokenAddress", "statementSeconds": 300,
+        "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm",
+        "answer": { "token": "access_token", "expiresIn": "expires_in" } } }]"#;
+
+    /// `connect` deciding a role module's install, as `typed` answers at a terminal (or piped, or under `--yes`).
+    async fn role_install(existing: Option<&Credential>, typed: &str, terminal: bool, yes: bool, digests: &[String]) -> (Result<Vec<(String, String)>, String>, Pin) {
+        let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": {ROLE_GOOGLE}}}").as_bytes()).unwrap()).unwrap().remove(0);
+        let module = crate::module_name::ModuleName::parse("limiter=@acme/probe").unwrap();
+        let pin = crate::token_pin::pin_for_role(&declaration, &module).unwrap();
+        let token = RoleToken { declaration };
+        let mut prompter = Prompter::from_lines(typed, terminal);
+        let mut interview = Interview::new(&mut prompter, yes);
+        let options = ConnectOptions { yes, approve_declarations: digests, ..ConnectOptions::default() };
+        let asking = RoleCredentialAsking { written: "limiter=@acme/probe", entry: "limiter_probe", token: &token, pin: &pin, existing };
+        let fields = role_credential_fields(asking, &mut interview, &options).await.map_err(|error| error.refusal());
+        (fields, pin)
+    }
+
+    fn install_holding(fields: &[(String, String)]) -> Credential {
+        Credential { name: "limiter_probe".into(), external: "limiter=@acme/probe".into(), binding: Binding::Install, fields: fields.iter().cloned().collect(), origin: Origin::default() }
+    }
+
+    fn names(fields: &[(String, String)]) -> Vec<&str> {
+        let mut names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn a_role_modules_install_is_printed_and_pinned_under_the_rules_connect_has() {
+        // A first install by a script: nothing asked, the declaration printed and pinned.
+        let (fields, pin) = role_install(None, "", false, true, &[]).await;
+        let fields = fields.unwrap();
+        assert_eq!(names(&fields), ["lf_token_declaration", "lf_token_kept_fields", "lf_token_key_field"]);
+        assert!(fields.contains(&("lf_token_declaration".to_string(), pin.digest.clone())));
+
+        // At a terminal: the key asked first, then the email, then the approval of a first declaration.
+        let (fields, _) = role_install(None, "the-key\nrobot@example.test\ny\n", true, false, &[]).await;
+        let fields = fields.unwrap();
+        assert_eq!(names(&fields), ["client_email", "lf_token_declaration", "lf_token_kept_fields", "lf_token_key_field", "private_key"]);
+
+        // Pinned to another declaration: --yes and piped input refuse it, carrying the printout.
+        let other = install_holding(&[("private_key".into(), "the-key".into()), ("client_email".into(), "robot@example.test".into()), ("lf_token_declaration".into(), "0".repeat(64))]);
+        let (refused, _) = role_install(Some(&other), "", false, true, &[]).await;
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with("TOKEN_DECLARATION_NOT_APPROVED: limiter=@acme/probe's credential \"limiter_probe\" was approved for another declaration"), "{refused}");
+        assert!(refused.contains("one copy of limiter=@acme/probe serves every tenant of this host"), "{refused}");
+
+        // At a terminal, enter keeps each field and does not approve: the old pin stays, so a later --yes does not pin.
+        let (kept, _) = role_install(Some(&other), "\n\n\n", true, false, &[]).await;
+        let kept = kept.unwrap();
+        assert!(kept.contains(&("lf_token_declaration".to_string(), "0".repeat(64))), "{kept:?}");
+        assert!(kept.contains(&("private_key".to_string(), "the-key".to_string())), "the key is kept, never asked again");
+
+        // The digest someone read approves it under --yes, asking nothing.
+        let (approved, pin) = role_install(Some(&other), "", false, true, &[role_install(None, "", false, true, &[]).await.1.digest]).await;
+        assert!(approved.unwrap().contains(&("lf_token_declaration".to_string(), pin.digest)));
+    }
+
+    #[tokio::test]
+    async fn a_role_modules_install_refuses_a_private_key_typed_into_another_field() {
+        let typed = "the-key\n-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
+        let (refused, _) = role_install(None, typed, true, false, &[]).await;
+        let refused = refused.unwrap_err();
+        assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field client_email holds a private key; limiter=@acme/probe is sent every field but private_key");
+    }
 
     #[test]
     fn a_module_reference_names_its_external() {
