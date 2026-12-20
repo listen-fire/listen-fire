@@ -9,6 +9,7 @@ import type { AffinityOperations } from './operations';
 import type { ParentAssociation, ParentLink, WriteInput } from 'movement-engine/public/adapter';
 
 import { z } from 'zod';
+import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
 import { WRITE_MAY_HAVE_APPLIED_CODE, writeFailureUnder } from 'engine-contracts';
 
 import { isHostStop, valueType } from './api_client';
@@ -423,6 +424,7 @@ export async function writeCustomFieldValues(
   // A field that may have landed makes the whole write one that may have been
   // applied: the run's failure carries it, so nobody runs it again blind.
   let mayHaveApplied: unknown;
+  let written = 0;
 
   for (const { fieldDef, value, reference } of checked.values) {
     if (fieldDef.list_id && !listEntryId) continue; // list field with no entry to hang it on
@@ -454,8 +456,16 @@ export async function writeCustomFieldValues(
           entity_id: entityId,
         });
       }
+      written++;
     } catch (err) {
-      if (isHostStop(err)) throw err;
+      if (isHostStop(err)) {
+        // A field already written, or one that may have been, makes the stop
+        // part of a write that is half done: "nothing was written" would be a lie.
+        if (written > 0 || mayHaveApplied !== undefined) {
+          throw new WriteMayHaveAppliedError(`AffinityAdapter: the host ended the call part way through writing fields on ${target}; some fields may have been written`, { cause: err });
+        }
+        throw err;
+      }
       // The value may be keyed by the internal id the adapter resolved the
       // author's name to; the author wrote the field's name, so the failure
       // names that.
