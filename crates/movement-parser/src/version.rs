@@ -92,8 +92,11 @@ pub fn refusal(pin: &str, own: &str) -> Option<String> {
 /// The run host's units (Henry 2026-10-16): every file has these names in
 /// scope, each already connected — `listen to manual-[:Invocations]-> fire hello`,
 /// `listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1"]-> fire digest` — with no import
-/// and no `connect`. A file's own binding of the name replaces it.
-pub const RUN_HOST_UNITS: &[&str] = &["cron", "manual"];
+/// and no `connect`. `system` (Henry 2026-12-20) is the host's own events,
+/// `listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report`.
+/// A file's own binding of the name replaces it. packages/movement-lang/
+/// language_version.ts lists the same names (its test reads this line).
+pub const RUN_HOST_UNITS: &[&str] = &["cron", "manual", "system"];
 
 #[cfg(test)]
 mod tests {

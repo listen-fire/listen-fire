@@ -103,7 +103,7 @@ pub fn catalog_of(running: &[Rc<RunningExternal>], schemas: &IndexMap<String, Co
     let external_names: Vec<&str> = running.iter().filter(|r| !r.is_plugin()).map(|r| r.external.manifest.name.as_str()).collect();
     for unit in movement_parser::version::RUN_HOST_UNITS {
         if let Some(unit) = crate::units::unit_named(unit, external_names.iter().copied()) {
-            adapters.insert(unit.to_string(), unit_snapshot(unit));
+            adapters.insert(unit.name().to_string(), unit_snapshot(unit));
         }
     }
     for r in running.iter().filter(|r| !r.is_plugin()) {
@@ -169,7 +169,7 @@ pub fn catalog_of(running: &[Rc<RunningExternal>], schemas: &IndexMap<String, Co
 
 /// A unit's entry: credential-free, its schema projected from its own
 /// introspection as an external's is.
-fn unit_snapshot(unit: &str) -> Js {
+fn unit_snapshot(unit: crate::units::Unit) -> Js {
     let schemas: Obj = [(instance_schema_key(None), unit_schema(unit))].into_iter().collect();
     adapter_snapshot_of(AdapterDeclarations {
         package: None,
@@ -177,7 +177,7 @@ fn unit_snapshot(unit: &str) -> Js {
         listen: &crate::units::listen_vocabulary(unit),
         construction_args: Vec::new(),
         declared_credentials: &[],
-        description: None,
+        description: crate::units::description(unit),
         resend_window_seconds: None,
         schemas,
         construction_arg_options: Obj::new(),
@@ -185,11 +185,11 @@ fn unit_snapshot(unit: &str) -> Js {
 }
 
 /// A unit's schema, projected from its own introspection.
-pub fn unit_schema(unit: &str) -> Js {
+pub fn unit_schema(unit: crate::units::Unit) -> Js {
     let entries = crate::units::entry_points(unit);
     let descriptors: IndexMap<String, Js> =
         crate::units::descriptors(unit).into_iter().map(|d| (d.get("typeId").and_then(Js::as_str).unwrap_or_default().to_string(), d)).collect();
-    crate::schema::describe_external_schema(unit, &crate::schema::Introspected { entries: &entries, reached: &[], descriptors: &descriptors })
+    crate::schema::describe_external_schema(unit.name(), &crate::schema::Introspected { entries: &entries, reached: &[], descriptors: &descriptors })
 }
 
 /// A static credential every field of which may be left out. An OAuth 2
@@ -454,6 +454,19 @@ fn plugins_of(running: &[Rc<RunningExternal>]) -> Obj {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with no module installed has the system unit: its one
+    /// listenable edge, `Events`, lands on an `Event`.
+    #[test]
+    fn the_catalog_holds_the_system_unit_with_no_external() {
+        let catalog = catalog_of(&[], &IndexMap::new(), &Vec::new(), &[]);
+        let schema = catalog.get("adapters").and_then(|a| a.get("system")).and_then(|s| s.get("schemas")).and_then(|s| s.get("")).cloned().expect("the system unit's schema");
+        let events = schema.get("collections").and_then(|c| c.get("Events")).expect("the Events edge");
+        assert_eq!(events.get("target").and_then(Js::as_str), Some("Event"));
+        assert!(Js::is_true(events.get("listenable")));
+        let Some(Js::Obj(properties)) = schema.get("positions").and_then(|p| p.get("Event")).and_then(|e| e.get("properties")) else { panic!("Event's properties: {}", schema.to_json()) };
+        assert_eq!(properties.len(), 16, "{}", schema.to_json());
+    }
 
     #[test]
     fn a_connect_s_package_name_is_compared_whole_against_each_adapter_s_package() {

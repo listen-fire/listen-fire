@@ -289,7 +289,7 @@ fn refusal_detail(refusal: &Js, module_message: &str) -> Option<Js> {
 struct Instance {
     id: String,
     /// A run host unit's instance answers in-process (crate::units).
-    unit: Option<&'static str>,
+    unit: Option<crate::units::Unit>,
     running: usize,
     /// The credential it is called under, by its index in the credentials.
     credential: Option<usize>,
@@ -415,7 +415,7 @@ impl<'s> SegmentAdapters<'s> {
                 running: usize::MAX,
                 credential: None,
                 credentials_id: String::new(),
-                resolved_type: unit.to_string(),
+                resolved_type: unit.name().to_string(),
                 resolved_credential: None,
                 dry_run,
                 settings: None,
@@ -479,7 +479,7 @@ impl<'s> SegmentAdapters<'s> {
         if let Some(unit) = instance.unit {
             return Js::Obj(obj! {
                 "instance" => Js::str(&instance.id),
-                "adapterType" => Js::str(unit),
+                "adapterType" => Js::str(unit.name()),
                 "supportedTriggers" => Js::strings(["webhook"]),
                 "capabilities" => Js::Obj(Obj::new()),
                 "methods" => Js::strings(crate::units::METHODS),
