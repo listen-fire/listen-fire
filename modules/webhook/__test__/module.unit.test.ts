@@ -11,7 +11,7 @@ import { stripeSignature } from '../signing';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
-function loaded(fields: CredentialFields) {
+function loaded(fields: CredentialFields, settings: Record<string, string> = {}) {
   const credential: ModuleCredential = { name: 'StripeHook', fields: async () => fields, update: async () => {} };
   return adapterInProcess(webhookModule, {
     tenant: 'team-1',
@@ -21,6 +21,7 @@ function loaded(fields: CredentialFields) {
     files: refusingFiles('no files'),
     kv: refusingKv('no kv'),
     validateResults: true,
+    constructionArgs: settings,
   });
 }
 
@@ -32,6 +33,20 @@ function post(body: string, headers: Record<string, string> = {}, method = 'POST
 
 const BODY = '{"id":"pay_1","amount":1200}';
 const now = () => Math.floor(Date.now() / 1000);
+
+describe('the setting signature_max_age_seconds, at the door', () => {
+  const tenMinutesOld = () => post(BODY, { 'stripe-signature': stripeSignature('whsec_test', BODY, now() - 600) });
+  const fields = { scheme: 'stripe', secret: 'whsec_test' };
+
+  it('refuses a delivery signed ten minutes ago by default, and takes it when the setting allows an hour', async () => {
+    expect(await loaded(fields).adapter.checkInbound!(tenMinutesOld())).toMatchObject({ outcome: 'refused', status: 401 });
+    expect(await loaded(fields, { signature_max_age_seconds: '3600' }).adapter.checkInbound!(tenMinutesOld())).toMatchObject({ outcome: 'accepted' });
+  });
+
+  it('fails the check naming the setting when it is not a whole number of at least 1', async () => {
+    await expect(loaded(fields, { signature_max_age_seconds: '0' }).adapter.checkInbound!(tenMinutesOld())).rejects.toThrow('the setting signature_max_age_seconds must be a whole number of seconds, at least 1; it is "0"');
+  });
+});
 
 describe('checkInbound', () => {
   const stripe = load({ scheme: 'stripe', secret: 'whsec_test' });

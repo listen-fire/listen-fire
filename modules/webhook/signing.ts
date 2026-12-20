@@ -43,7 +43,7 @@ function isScheme(value: string): value is SchemeName {
 }
 
 /** The connection's signing, or why its credential does not say one. */
-export function signingOf(name: string, fields: Readonly<Record<string, string | undefined>>): Signing {
+export function signingOf(name: string, fields: Readonly<Record<string, string | undefined>>, options: { toleranceSeconds?: number } = {}): Signing {
   const scheme = (fields['scheme'] ?? '').trim();
   if (!isScheme(scheme)) {
     const wrote = scheme === '' ? 'names no scheme' : `names the scheme "${scheme}"`;
@@ -60,7 +60,7 @@ export function signingOf(name: string, fields: Readonly<Record<string, string |
     case 'none':
       return { scheme, ...(idField !== undefined ? { idField } : {}) };
     case 'stripe':
-      return { scheme, secret: needsSecret(), toleranceSeconds: STRIPE_TOLERANCE_SECONDS, idField: STRIPE_ID_FIELD };
+      return { scheme, secret: needsSecret(), toleranceSeconds: options.toleranceSeconds ?? STRIPE_TOLERANCE_SECONDS, idField: STRIPE_ID_FIELD };
     case 'hmac-sha256': {
       const header = (fields['header'] ?? '').trim().toLowerCase();
       if (header === '') throw new Error(`the webhook credential ${name} is signed with hmac-sha256 but names no header: set its "header" (e.g. x-signature)`);

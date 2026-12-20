@@ -134,6 +134,38 @@ describe('@lf/resend checks its own inbound', () => {
     expect(await adapter.checkInbound!({ ...request({ body: RECEIVED, headers: { ...stale, replayed: 'true' }, secret: SECRET }), replayed: false })).toEqual({ outcome: 'refused', status: 406 });
   });
 
+  describe('the age of a signature, signature_max_age_seconds', () => {
+    function loadWith(settings: Record<string, string>) {
+      const credential: ModuleCredential = { name: 'resend', fields: async () => ({ apiKey: 're_1' }), update: async () => {} };
+      return resendModule.create(lentContext({
+        tenant: 'team-1',
+        credential,
+        fetch: async () => new Response(JSON.stringify(MESSAGE)),
+        log: silent,
+        files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} },
+        kv: refusingKv('no kv'),
+        validateResults: true,
+        constructionArgs: settings,
+      }));
+    }
+    const tenMinutesAgo = () => {
+      const id = 'msg_1';
+      const timestamp = String(Math.floor(Date.now() / 1000) - 600);
+      return { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${svixSignature({ secret: SECRET, id, timestamp, body: RECEIVED })}` };
+    };
+
+    it('refuses a delivery signed ten minutes ago by default, and takes it when the setting allows an hour', async () => {
+      expect(await loadWith({}).checkInbound!(request({ body: RECEIVED, headers: tenMinutesAgo(), secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+      expect(await loadWith({ signature_max_age_seconds: '3600' }).checkInbound!(request({ body: RECEIVED, headers: tenMinutesAgo(), secret: SECRET }))).toMatchObject({ outcome: 'accepted' });
+    });
+
+    it('fails the check naming the setting when it is not a whole number of at least 1', async () => {
+      await expect(loadWith({ signature_max_age_seconds: '0' }).checkInbound!(request({ body: RECEIVED, headers: tenMinutesAgo(), secret: SECRET }))).rejects.toThrow(
+        '@lf/resend: the setting signature_max_age_seconds must be a whole number of seconds, at least 1; it is "0".',
+      );
+    });
+  });
+
   it('acknowledges an event that is not mail arriving, running nothing', async () => {
     const { adapter, calls } = load({ apiKey: 're_1' });
     const body = JSON.stringify({ type: 'email.delivered', data: {} });

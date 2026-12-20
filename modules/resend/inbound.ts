@@ -20,6 +20,8 @@ import { verifySvixSignature } from './svix';
 /** What checking takes besides the request: the Resend API, read per call. */
 export interface ResendInboundSources {
   access(): Promise<ResendAccess>;
+  /** The install's `signature_max_age_seconds`; throws, naming it, when the setting is bad. */
+  signatureMaxAgeSeconds(): number;
 }
 
 /** One request at Resend's door. */
@@ -31,6 +33,7 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
   if (!request.replayed) {
     if (request.secret === undefined) return refused(401);
     const verdict = verifySvixSignature({
+      toleranceSeconds: sources.signatureMaxAgeSeconds(),
       secret: request.secret,
       headers: {
         id: request.header('svix-id') ?? '',

@@ -51,6 +51,14 @@ describe('verifySvixSignature', () => {
     expect(verify(`v1,${good}`, 'soon')).toBe('malformed');
   });
 
+  it('takes the tolerance in seconds when it is given', () => {
+    const headers = { id: 'msg_1', timestamp: TS, signature: `v1,${good}` };
+    const nineMinutesLate = NOW + 9 * 60 * 1000;
+    expect(verifySvixSignature({ secret, headers, body: BODY, now: nineMinutesLate })).toBe('stale');
+    expect(verifySvixSignature({ secret, headers, body: BODY, now: nineMinutesLate, toleranceSeconds: 600 })).toBe('verified');
+    expect(verifySvixSignature({ secret, headers, body: BODY, now: NOW + 61 * 1000, toleranceSeconds: 60 })).toBe('stale');
+  });
+
   it.each([['whsec_ alone', 'whsec_'], ['an empty text', ''], ['text with no base64 characters', 'whsec_!!! ???']])('refuses every delivery when the secret decodes to no bytes (%s), even one signed with the empty key', (_name, emptySecret) => {
     const signature = createHmac('sha256', Buffer.alloc(0)).update(`msg_1.${TS}.${BODY}`).digest('base64');
     expect(verifySvixSignature({ secret: emptySecret, headers: { id: 'msg_1', timestamp: TS, signature: `v1,${signature}` }, body: BODY, now: NOW })).toBe('no-key');

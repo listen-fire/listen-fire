@@ -13,7 +13,7 @@ listen-fire credential add --module webhook StripeHook
 The credential asks for:
 
 - `scheme`, one of:
-  - `stripe`: the `Stripe-Signature` header (`t=…,v1=…`), an HMAC-SHA256 of `<t>.<body>`. A signature older than five minutes is refused.
+  - `stripe`: the `Stripe-Signature` header (`t=…,v1=…`), an HMAC-SHA256 of `<t>.<body>`. A signature older than `signature_max_age_seconds` (default 300, a whole number of at least 1) is refused: `listen-fire connect @lf/webhook --setting signature_max_age_seconds=3600`. A value that is not a whole number of at least 1 fails the check by name; it is not replaced by the default. The other schemes carry no time and ignore it.
   - `hmac-sha256`: the HMAC-SHA256 of the exact body, in a header the credential names.
   - `none`: unsigned. Any POST runs. This is a choice written down, never a default.
 - `secret`: the signing secret (for Stripe, the endpoint's `whsec_…`). Empty for `none`.

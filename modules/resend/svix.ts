@@ -19,7 +19,7 @@ import { sameText } from 'module-kit/inbound';
 
 import { lenientBase64 } from './lenient_base64';
 
-/** How far the delivery's timestamp may be from ours, in either direction. */
+/** How far the delivery's timestamp may be from ours, in either direction, unless the connection's `signature_max_age_seconds` says otherwise. */
 const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000;
 
 interface SvixHeaders {
@@ -64,6 +64,8 @@ function verifySvixSignature(input: {
   headers: SvixHeaders;
   body: string;
   now?: number;
+  /** How far the timestamp may be from `now`, in seconds; five minutes when absent. */
+  toleranceSeconds?: number;
 }): SvixVerdict {
   // A signature made with an empty key is one anybody can make, so a secret
   // that decodes to no bytes (`whsec_` alone, or text that is not base64) is no secret.
@@ -74,7 +76,8 @@ function verifySvixSignature(input: {
   const seconds = Number(timestamp);
   if (!Number.isFinite(seconds)) return 'malformed';
   const now = input.now ?? Date.now();
-  if (Math.abs(now - seconds * 1000) > TIMESTAMP_TOLERANCE_MS) return 'stale';
+  const toleranceMs = input.toleranceSeconds === undefined ? TIMESTAMP_TOLERANCE_MS : input.toleranceSeconds * 1000;
+  if (Math.abs(now - seconds * 1000) > toleranceMs) return 'stale';
 
   const expected = svixSignature({ secret: input.secret, id, timestamp, body: input.body });
   return matchesAny(signature, expected) ? 'verified' : 'bad-signature';

@@ -37,6 +37,15 @@ describe('stripe', () => {
     expect(verify(signing, signed({ 'stripe-signature': 'v0=abc' }), NOW)).toEqual({ ok: false, reason: 'the stripe-signature header has no t= and v1=' });
   });
 
+  it('takes the age from the signing when the connection sets it', () => {
+    const old = signed({ 'stripe-signature': stripeSignature('whsec_test', BODY, NOW - 3000) });
+    expect(verify(signing, old, NOW)).toEqual({ ok: false, reason: 'the signature is older than 300 seconds' });
+    const hour = signingOf('StripeHook', { scheme: 'stripe', secret: 'whsec_test' }, { toleranceSeconds: 3600 });
+    expect(verify(hour, old, NOW)).toEqual({ ok: true });
+    const minute = signingOf('StripeHook', { scheme: 'stripe', secret: 'whsec_test' }, { toleranceSeconds: 60 });
+    expect(verify(minute, signed({ 'stripe-signature': stripeSignature('whsec_test', BODY, NOW - 61) }), NOW)).toEqual({ ok: false, reason: 'the signature is older than 60 seconds' });
+  });
+
   it('refuses a stale timestamp, older than five minutes', () => {
     expect(verify(signing, signed({ 'stripe-signature': stripeSignature('whsec_test', BODY, NOW - 301) }), NOW)).toEqual({ ok: false, reason: 'the signature is older than 300 seconds' });
   });

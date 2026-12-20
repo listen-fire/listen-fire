@@ -10,7 +10,7 @@ listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
 listen-fire credential add --module resend mail
 ```
 
-`connect` asks for one optional setting, `max_attachments_per_email` (see Attachments below). Press return to take its default of 50.
+`connect` asks for two optional settings: `max_attachments_per_email` (see Attachments below), default 50, and `signature_max_age_seconds` (see the signature below), default 300. Press return to take a default.
 
 The credential asks for:
 
@@ -21,7 +21,7 @@ The module reaches `api.resend.com`, and may reach any other host over https for
 
 In Resend, add a webhook for the `email.received` event. Its address is the one `listen-fire serve` prints for the connection, under `publicUrl` when `lf.yaml` names one. Copy the webhook's signing secret (`whsec_…`) into `--webhook-secret`.
 
-The module checks each notification's Svix signature. It refuses one signed with another secret, or stamped more than five minutes from now. It answers an event that is not mail arriving and runs nothing. The module reads nothing from the process environment.
+The module checks each notification's Svix signature. It refuses one signed with another secret, or stamped more than `signature_max_age_seconds` (default 300, a whole number of at least 1) from now, in either direction: `listen-fire connect @lf/resend --setting signature_max_age_seconds=3600`. A value that is not a whole number of at least 1 fails the check by name; it is not replaced by the default. Raise it when this machine's clock runs behind. It answers an event that is not mail arriving and runs nothing. The module reads nothing from the process environment.
 
 Each email is identified by Resend's own id of it (the `email_id` in the notification), never by the `Message-ID` header, which the sender writes. A notification delivered again is one email and starts no second run, and two different emails that carry the same `Message-ID` are two runs.
 
