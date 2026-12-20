@@ -20,7 +20,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { limiterContractCases } from 'movement-engine/services/limiter/contract';
 import type { LimitGrant, LimitRequest } from 'movement-engine/services/limiter/limiter';
@@ -29,10 +28,9 @@ import { RpcLimiter } from 'movement-engine/services/limiter/rpc_limiter';
 import { lfBinary } from '../lf_bin';
 import { mostInWindow, replayBreach, throttleBreach, totalBreach, windowBreach, type Seen } from '../limiter_bounds';
 import { postgresLimiterProject, type RoleModuleProject } from '../role_module';
+import { after, before, POSTGRES_URL, test } from './pg';
 
-const given = process.env.LF_TEST_POSTGRES_URL;
-if (given === undefined || given === '') throw new Error('LF_TEST_POSTGRES_URL is not set: these tests run only against a throwaway Postgres named by it');
-const URL_GIVEN: string = given;
+const URL_GIVEN: string = POSTGRES_URL;
 const CONTAINER = process.env.LF_TEST_POSTGRES_CONTAINER;
 const NO_CONTAINER = CONTAINER === undefined || CONTAINER === '' ? 'LF_TEST_POSTGRES_CONTAINER is not set: this case restarts the server' : undefined;
 

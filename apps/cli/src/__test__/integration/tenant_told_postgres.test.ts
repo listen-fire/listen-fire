@@ -9,10 +9,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { after, test } from 'node:test';
 
 import { lf as lfSync, lfCommand } from '../example';
-import { freshTeam, POSTGRES_URL } from './pg';
+import { after, freshTeam, POSTGRES_URL, test } from './pg';
 
 const FILEKEEPER = resolve(__dirname, '../../../../../packages/module-kit/__test__/fixtures/filekeeper');
 // The default team of a Postgres store, which a command naming no `--team` is for.

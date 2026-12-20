@@ -13,15 +13,13 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { after, test } from 'node:test';
 import { parse, stringify } from 'yaml';
 
 import { lf } from '../interactive';
 import { postgresLimiterProject, type RoleModuleProject } from '../role_module';
+import { after, POSTGRES_URL, test } from './pg';
 
-const given = process.env.LF_TEST_POSTGRES_URL;
-if (given === undefined || given === '') throw new Error('LF_TEST_POSTGRES_URL is not set: these tests run only against a throwaway Postgres named by it');
-const URL_GIVEN: string = given;
+const URL_GIVEN: string = POSTGRES_URL;
 
 const CACHE = mkdtempSync(join(tmpdir(), 'lf-limiter-exit-cache-'));
 /** A second run held by a place left behind waits for its lapse: minutes, not seconds. */

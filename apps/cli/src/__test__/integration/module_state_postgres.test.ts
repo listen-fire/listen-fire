@@ -12,12 +12,11 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { test } from 'node:test';
 
 import { lf as lfSync, lfCommand } from '../example';
 import { lfBinary } from '../lf_bin';
 import { lf, ok } from '../interactive';
-import { freshTeam, POSTGRES_URL, psql } from './pg';
+import { freshTeam, POSTGRES_URL, psql, test } from './pg';
 
 const KEEPER_FIXTURE = resolve(__dirname, '../../../../../packages/module-kit/__test__/fixtures/keeper');
 const PACKAGE = { name: '@lf/keeper', version: '0.0.0', lf: { component: 'keeper.wasm', reaches: [], capabilities: ['state'] } };

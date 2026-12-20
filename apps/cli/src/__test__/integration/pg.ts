@@ -1,13 +1,28 @@
 // The Postgres database the integration tests here run against: the test
-// database (`LF_TEST_POSTGRES_URL`, else the dev loop's on 9432), reached
-// with `psql` for what a test sets up and clears. Each test owns one fresh
-// team, and every row it leaves is that team's.
+// database (`LF_TEST_POSTGRES_URL`, a throwaway one: there is no default
+// address, because a default would reach whatever else listens on the
+// machine), reached with `psql` for what a test sets up and clears. Each test
+// owns one fresh team, and every row it leaves is that team's.
 
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { after as nodeAfter, before as nodeBefore, test as nodeTest } from 'node:test';
 import { lfBinary } from '../lf_bin';
 
-export const POSTGRES_URL = process.env.LF_TEST_POSTGRES_URL ?? 'postgresql://listenfire:localdevpassword@localhost:9432/listenfire_test?sslmode=disable';
+const given = process.env.LF_TEST_POSTGRES_URL;
+const configured = given !== undefined && given !== '';
+
+export const POSTGRES_URL: string = configured ? given : '';
+
+if (!configured) console.log('skipped, every Postgres test in this file: LF_TEST_POSTGRES_URL is not set (the address of a throwaway Postgres 16, ending ?sslmode=disable)');
+
+const noHook: typeof nodeAfter = () => {};
+
+/** The test runner's own `test`, `before` and `after`, which skip or do nothing
+ *  while no database is named, so that no connection is ever opened. */
+export const test = configured ? nodeTest : nodeTest.skip;
+export const before = configured ? nodeBefore : noHook;
+export const after = configured ? nodeAfter : noHook;
 
 /** One statement's rows, tab-separated, through psql. Throws when it fails. */
 export function psql(sql: string): string[][] {

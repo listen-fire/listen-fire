@@ -7,7 +7,6 @@
 // included.
 // Every case's rows are one fresh team's, cleared after it.
 
-import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import {
   cancelContractCases,
@@ -20,7 +19,7 @@ import {
 } from 'movement-engine/services/run_host/contract';
 import { RpcStoreBackend } from 'movement-engine/services/run_host/rpc_store';
 import { lfBinary } from '../lf_bin';
-import { freshTeam, POSTGRES_URL } from './pg';
+import { freshTeam, POSTGRES_URL, test } from './pg';
 
 for (const contractCase of [...runHostContractCases, ...cancelContractCases]) {
   test(contractCase.name, async () => {

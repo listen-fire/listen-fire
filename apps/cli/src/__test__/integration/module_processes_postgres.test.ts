@@ -2,12 +2,11 @@
 // lf.module_processes, its fourth migration): written by compare-and-set on
 // its version, one list per tenant.
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { RpcStoreBackend } from 'movement-engine/services/run_host/rpc_store';
 import { lfBinary } from '../lf_bin';
-import { freshTeam, POSTGRES_URL } from './pg';
+import { freshTeam, POSTGRES_URL, test } from './pg';
 
 const List = z.object({ processes: z.array(z.unknown()), version: z.number() });
 

@@ -3,12 +3,11 @@
 // with the run naming its delivery, its listen's replay runs again, and the drain forgets
 // the settled deliveries after their days. Needs a Postgres (pg.ts) and psql.
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lfCommand, served } from '../example';
 import { COMPLETING, type DeliveryDoc, post, receiptProject } from '../deliveries_fixture';
-import { freshTeam, POSTGRES_URL, psql } from './pg';
+import { freshTeam, POSTGRES_URL, psql, test } from './pg';
 
 test('a doors-only serve keeps a webhook once, a worker runs it, and its listen\'s replay runs it again', async () => {
   const { team, clear } = freshTeam();

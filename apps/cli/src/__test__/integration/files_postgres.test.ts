@@ -12,11 +12,10 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { after, test } from 'node:test';
 
 import { lf as lfSync, lfCommand } from '../example';
 import { lf, ok } from '../interactive';
-import { freshTeam, POSTGRES_URL, psql } from './pg';
+import { after, freshTeam, POSTGRES_URL, psql, test } from './pg';
 
 const FIXTURES = resolve(__dirname, '../../../../../packages/module-kit/__test__/fixtures');
 const KEEPER = resolve(__dirname, '../files_keeper_module');
