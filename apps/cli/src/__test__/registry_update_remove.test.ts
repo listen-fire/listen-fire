@@ -244,7 +244,7 @@ test('an update to a version that names a credential field for its address, or a
   assert.equal(lockText(at.dir), before);
   assert.deepEqual(fileRequests(fake).filter((path) => path.includes('0.14.4')), []);
   const taken = await runAdvice(at, run.out);
-  assert.ok(taken.out.includes('It may also send requests to the address you give in its credential field "url", over that address\'s own scheme and port.'), taken.out);
+  assert.ok(taken.out.includes('It may also send requests to the address you give in its credential field "url", over that address\'s own scheme and port, in the calls made with that credential.'), taken.out);
   assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.addressField, 'url');
 
 });

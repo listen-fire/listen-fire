@@ -1061,7 +1061,7 @@ mod tests {
             lines[3..],
             [
                 "It may send requests to no host of its own.".to_string(),
-                "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port.".to_string()
+                "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port, in the calls made with that credential.".to_string()
             ]
         );
         let none = entry_of(manifest_of(serde_json::json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component"})));

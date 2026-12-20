@@ -1,6 +1,6 @@
 // A module's package names the credential field that holds its address
-// (`lf.addressField`); listen-fire lets the module reach that address's scheme,
-// host and port, read from each credential, and shows it to the person who
+// (`lf.addressField`); listen-fire lends that address's scheme, host and port per
+// call: to the calls made with that credential only. It shows it to the person who
 // types it at `credential add` and `credential update`. A field that the package
 // does not name lends nothing, whatever it is called. Run against module-kit's
 // reacher fixture, installed as a built-in module of a modules folder of its
@@ -136,18 +136,18 @@ function entry(dir: string, name: string): Record<string, string> {
 
 const BEFORE = 'reacher sends requests to the address you type for "baseUrl" (its scheme, host and port).';
 
-test('each credential lends its own address: that scheme, host and port, and no other port or scheme of the host', async () => {
+test("a call made with a credential reaches that credential's address: its scheme, host and port, and no other port or scheme of the host", async () => {
   const [a, b, c] = [await counting(), await counting(), await counting()];
   try {
     const at = reacherProject({ addressField: 'baseUrl' });
     const first = await added(at, 'first', { baseUrl: `${a.url}/api`, moveField: 'moveField', moveTo: `${a.url}/x` });
     assert.ok(first.includes(`${BEFORE}\n`), first);
-    assert.ok(first.includes(`reacher may reach ${a.url} for first.`), first);
+    assert.ok(first.includes(`reacher may reach ${a.url} in the calls made with first.`), first);
     const second = await added(at, 'second', { baseUrl: `${b.url}/api`, moveField: 'moveField', moveTo: `${c.url}/x` });
-    assert.ok(second.includes(`reacher may reach ${b.url} for second.`), second);
+    assert.ok(second.includes(`reacher may reach ${b.url} in the calls made with second.`), second);
     // Its user name and password are not printed, nor its path: only what is lent.
     const third = await added(at, 'third', { baseUrl: `http://me:hunter2@127.0.0.1:${b.port}/api?key=1`, moveField: 'moveField', moveTo: `https://127.0.0.1:${b.port}/x` });
-    assert.ok(third.includes(`reacher may reach ${b.url} for third.`), third);
+    assert.ok(third.includes(`reacher may reach ${b.url} in the calls made with third.`), third);
     assert.ok(!third.includes('hunter2') && !third.includes('key=1'), third);
 
     connecting(at.dir, ['first', 'second', 'third']);
@@ -208,12 +208,12 @@ test('an address changed by credential update is said again, and the old one is 
     const unchanged = await lf(at.dir, ['credential', 'update', 'moving'], { answers: ['', '', '', '', '', 'moveField', ''], env: at.env }).done;
     assert.equal(unchanged.code, 0, unchanged.out);
     assert.ok(unchanged.out.includes(`${BEFORE}\n`), unchanged.out);
-    assert.ok(unchanged.out.includes(`reacher may reach ${a.url} for moving.`), unchanged.out);
+    assert.ok(unchanged.out.includes(`reacher may reach ${a.url} in the calls made with moving.`), unchanged.out);
 
     // A scheme or a port is part of the address: each change is said.
     const moved = await lf(at.dir, ['credential', 'update', 'moving'], { answers: [`${d.url}/v2`, '', '', '', '', 'moveField', ''], env: at.env }).done;
     assert.equal(moved.code, 0, moved.out);
-    assert.ok(moved.out.includes(`reacher may reach ${d.url} instead of ${a.url} for moving.`), moved.out);
+    assert.ok(moved.out.includes(`reacher may reach ${d.url} instead of ${a.url} in the calls made with moving.`), moved.out);
     const rechecked = await check(at);
     assert.equal(entry(at.dir, 'moving').moveField, `${a.url}/x`, rechecked.out);
     assert.equal(a.opened(), 1, `the old address was not reached again: ${rechecked.out}`);

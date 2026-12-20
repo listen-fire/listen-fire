@@ -467,8 +467,8 @@ impl<'a> Address<'a> {
         let shown = |origin: &str| crate::installed::escaped(origin);
         let module = self.module;
         prompter.print(&match before {
-            Some(before) if before != origin => format!("{module} may reach {} instead of {} for {credential}.", shown(&origin), shown(&before)),
-            _ => format!("{module} may reach {} for {credential}.", shown(&origin)),
+            Some(before) if before != origin => format!("{module} may reach {} instead of {} in the calls made with {credential}.", shown(&origin), shown(&before)),
+            _ => format!("{module} may reach {} in the calls made with {credential}.", shown(&origin)),
         });
         Ok(())
     }

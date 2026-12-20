@@ -891,7 +891,7 @@ impl Summary {
             line(format!("credential: {credential}"));
         }
         if let Some(field) = &self.address_field {
-            line(format!("reaches: the address you give in its credential field \"{field}\", over that address's own scheme and port"));
+            line(format!("reaches: the address you give in its credential field \"{field}\", over that address's own scheme and port, in the calls made with that credential"));
         }
         for setting in &self.settings {
             line(format!("setting: {setting}"));

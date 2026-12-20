@@ -233,7 +233,7 @@ pub(crate) const ADDRESS_FIELD_OF_A_ROLE: &str = "lf.addressField names an adapt
 /// credential field, or the one given at `connect --base-url`.
 pub(crate) fn address_line(address_field: Option<&str>) -> String {
     match address_field {
-        Some(field) => format!("It may also send requests to the address you give in its credential field \"{field}\", over that address's own scheme and port."),
+        Some(field) => format!("It may also send requests to the address you give in its credential field \"{field}\", over that address's own scheme and port, in the calls made with that credential."),
         None => "It may also send requests to an address you give at listen-fire connect --base-url.".to_string(),
     }
 }
@@ -1811,7 +1811,7 @@ mod tests {
 
     #[test]
     fn add_says_what_a_module_may_reach_beyond_its_hosts() {
-        assert_eq!(address_line(Some("url")), "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port.");
+        assert_eq!(address_line(Some("url")), "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port, in the calls made with that credential.");
         assert_eq!(address_line(None), "It may also send requests to an address you give at listen-fire connect --base-url.");
     }
 
