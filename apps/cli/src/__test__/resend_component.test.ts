@@ -91,21 +91,25 @@ async function resendStandIn(): Promise<StandIn> {
   const emails = new Map<string, { key: string; attachments: Held[] }>();
   const asked: Asked[] = [];
   let origin = '';
-  const handle = (request: IncomingMessage, response: ServerResponse) => {
+  const handle = (request: IncomingMessage, response: ServerResponse): void => {
     const url = new URL(request.url ?? '/', 'http://stand-in');
     asked.push({ path: `${url.pathname}${url.search}`, authorization: request.headers.authorization });
     const json = (value: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const parts = url.pathname.split('/').filter((part) => part !== '');
     if (parts[0] === 'emails' && parts[1] === 'receiving' && parts[2] !== undefined) {
       const held = emails.get(parts[2]);
-      if (held === undefined) return response.writeHead(404).end();
+      if (held === undefined) {
+        response.writeHead(404).end();
+        return;
+      }
       if (parts[3] === 'attachments') {
-        return json({
+        json({
           data: held.attachments.map((a) => ({ id: a.id, filename: a.filename, content_type: 'text/plain', size: a.bytes.length, download_url: a.link ?? `${origin}/dl/${parts[2]}/${a.id}` })),
           has_more: false,
         });
+        return;
       }
-      return json({
+      json({
         id: parts[2],
         from: 'Ada <ada@example.com>',
         to: [`inbox+${held.key}@acme.test`],
@@ -114,12 +118,20 @@ async function resendStandIn(): Promise<StandIn> {
         message_id: `<${parts[2]}@example.com>`,
         attachments: held.attachments.map((a) => ({ id: a.id, filename: a.filename, content_type: 'text/plain', size: a.bytes.length })),
       });
+      return;
     }
     if (parts[0] === 'dl' && parts[1] !== undefined && parts[2] !== undefined) {
       const file = emails.get(parts[1])?.attachments.find((a) => a.id === parts[2]);
-      if (file === undefined) return response.writeHead(404).end();
-      if (file.status !== undefined) return response.writeHead(file.status).end();
-      return response.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(file.bytes.length) }).end(file.bytes);
+      if (file === undefined) {
+        response.writeHead(404).end();
+        return;
+      }
+      if (file.status !== undefined) {
+        response.writeHead(file.status).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(file.bytes.length) }).end(file.bytes);
+      return;
     }
     response.writeHead(404).end();
   };
