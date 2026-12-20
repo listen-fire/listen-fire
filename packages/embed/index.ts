@@ -248,11 +248,12 @@ export interface EmbeddedHostOptions {
    *  here is read from the environment, else its default; read once, and a
    *  value that cannot be read refuses `createEmbeddedHost` by name. */
   tokenSettings?: Readonly<Record<string, string | number>>;
-  /** Let a `jwtBearer` credential's own `oauth_token_url` name plain http to this machine, or a port. Default off:
-   *  that field is the tenant's on a host that serves many tenants, so the override obeys the rules of a declared
-   *  address (https, no port, not this machine). A program that points a credential at a local token address
-   *  (a test, a developer's machine) sets it: `createEmbeddedHost({ allowLocalTokenAddress: true })`. */
-  allowLocalTokenAddress?: boolean;
+  /** Honour a `jwtBearer` credential's own `oauth_token_url`. Default off: that field is the tenant's on a host that
+   *  serves many tenants, so a credential whose field differs from the module's declared token address is refused by
+   *  name. Set only by the embedding program's own code: `createEmbeddedHost({ allowTokenAddressOverride: true })`
+   *  then takes the field as the operator's own typed address (https, or http to this machine), and what a tenant
+   *  types is the program's to bound. */
+  allowTokenAddressOverride?: boolean;
   /** Where the host says what it did not run: an arrival a listen's judge
    *  could not decide, one that fits no node its listens state, a listen
    *  this host does not fire as written, a program it cannot read, a
@@ -345,7 +346,7 @@ export interface EmbeddedHost {
    *  `lf_token_kept_fields`): the host makes no token from a declaration whose
    *  digest the credential does not hold. `oauthTokenUrl` is the token address
    *  the credential's own `oauth_token_url` field will replace the declared one
-   *  with, which the digest covers; it is held to the rules of `allowLocalTokenAddress`. The embedding program is the one that
+   *  with, which the digest covers; it is refused unless `allowTokenAddressOverride` is on. The embedding program is the one that
    *  approves: it shows the declaration (the token address and its host above
    *  all) to a person, or to whatever review its operator chose, and stores
    *  the three fields only on a yes. Storing them unread approves unread. */
@@ -427,7 +428,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     modules.set(adapterType, module);
   }
   const packages = new Map(registered.flatMap(({ module, package: name }) => (name !== undefined ? [[module.manifest.adapterType, approvedModuleName(name)] as const] : [])));
-  const tokenSettings: TokenSettings = { ...tokenSettingsOf((name) => options.tokenSettings?.[name] ?? process.env[name]), allowLocalTokenAddress: options.allowLocalTokenAddress === true };
+  const tokenSettings: TokenSettings = { ...tokenSettingsOf((name) => options.tokenSettings?.[name] ?? process.env[name]), allowTokenAddressOverride: options.allowTokenAddressOverride === true };
   /** The name a module's jwtBearer declaration is approved for: its package, as listen-fire names an installed one, else its name. */
   const approvedFor = (module: AdapterModuleDefinition<LentFiles>): string => packages.get(module.manifest.adapterType) ?? module.name;
   /** listen-fire's rules on what a module's credentials may declare, for code run in this process. */
@@ -1408,7 +1409,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       const named = approvedFor(module);
       return module.credentials.flatMap((declared) => {
         if (declared.kind !== 'jwtBearer') return [];
-        const declaration = given.oauthTokenUrl === undefined ? declared : withTokenAddressOverride(module.name, declared, given.oauthTokenUrl, { allowLocal: tokenSettings.allowLocalTokenAddress });
+        const declaration = given.oauthTokenUrl === undefined ? declared : withTokenAddressOverride(module.name, declared, given.oauthTokenUrl, { allowOverride: tokenSettings.allowTokenAddressOverride });
         const pin = tokenPinOf(declaration, named);
         return [{ credential: declared.name, module: named, declaration, canonical: canonicalDeclaration(declaration, named), digest: pin.digest, fields: pinFields(pin) }];
       });

@@ -45,8 +45,9 @@ const OTHER_TOKEN_FIELDS: readonly string[] = ['refresh_token', 'id_token'];
 
 export interface TokenSettings {
   /** Not an `LF_TOKEN_` variable: the embedding program's own option, because on a Node host the credential's
-   *  `oauth_token_url` is a field a tenant may type. Off: an override obeys the rules of a declared address. */
-  allowLocalTokenAddress: boolean;
+   *  `oauth_token_url` is a field a tenant may type. Off: a credential whose `oauth_token_url` differs from the
+   *  declared address is refused by name. */
+  allowTokenAddressOverride: boolean;
   callTimeoutMs: number;
   mostSeconds: number;
   shortestSeconds: number;
@@ -57,7 +58,7 @@ export interface TokenSettings {
   keptFieldBytes: number;
 }
 
-type NumberedSetting = Exclude<keyof TokenSettings, 'allowLocalTokenAddress'>;
+type NumberedSetting = Exclude<keyof TokenSettings, 'allowTokenAddressOverride'>;
 
 const SETTING_VARIABLES: Readonly<Record<NumberedSetting, { name: string; what: string; default: number }>> = {
   callTimeoutMs: { name: 'LF_TOKEN_CALL_TIMEOUT_MS', what: 'how many milliseconds one token call may take, whole', default: 10_000 },
@@ -73,7 +74,7 @@ const SETTING_VARIABLES: Readonly<Record<NumberedSetting, { name: string; what: 
 const SETTING_KEYS: readonly NumberedSetting[] = ['callTimeoutMs', 'mostSeconds', 'shortestSeconds', 'attemptGapMs', 'backdateSeconds', 'mostBytes', 'mostKeptFields', 'keptFieldBytes'];
 
 export const DEFAULT_TOKEN_SETTINGS: TokenSettings = {
-  allowLocalTokenAddress: false,
+  allowTokenAddressOverride: false,
   callTimeoutMs: SETTING_VARIABLES.callTimeoutMs.default,
   mostSeconds: SETTING_VARIABLES.mostSeconds.default,
   shortestSeconds: SETTING_VARIABLES.shortestSeconds.default,
@@ -395,31 +396,34 @@ export function refuseDeclarations(
 }
 
 /** The credential's `oauth_token_url` in place of the declared token address. listen-fire's own host takes the
- *  override from an install field an operator typed, so it may name plain HTTP to this machine. On a Node host the
- *  field is stored with the credential, which a tenant may set: it obeys the rules of a declared address (https,
- *  no port, not this machine) unless the embedding program allows a local one (`allowLocalTokenAddress`). */
-export function withTokenAddressOverride(module: string, declaration: JwtBearerCredential, url: string, options: { allowLocal?: boolean } = {}): JwtBearerCredential {
+ *  override from an install field an operator typed, so it may name any https address or plain HTTP to this machine.
+ *  On a Node host the field is stored with the credential, which a tenant may set: it is used only when the
+ *  embedding program switched overrides on (`allowTokenAddressOverride`, set by its own code), and a field that
+ *  differs from the declared address is otherwise refused by name, so a tenant who typed one learns it does nothing. */
+export function withTokenAddressOverride(module: string, declaration: JwtBearerCredential, url: string, options: { allowOverride?: boolean } = {}): JwtBearerCredential {
   const field = TOKEN_URL_OVERRIDE_FIELD;
+  if (options.allowOverride !== true) {
+    const declared = declaration.jwtBearer.tokenAddress;
+    const [only] = declared;
+    if (declared.length === 1 && only !== undefined && 'text' in only && only.text === url) return declaration;
+    throw new Error(
+      `module "${module}": the credential's ${field} is not accepted on this host; the host's operator sets allowTokenAddressOverride to accept it (for example createEmbeddedHost({ allowTokenAddressOverride: true }))`,
+    );
+  }
   if (declaration.jwtBearer.tokenAddress.some((part) => 'field' in part)) {
     throw new Error(`module "${module}": the credential's ${field} replaces the whole token address, so it is taken only when every part of the declared address is fixed text`);
   }
   const parsed = wholeOrigin(url);
   if (parsed === undefined) throw new Error(`module "${module}": the credential's ${field} must start with the whole origin, https://host/`);
   const loopback = parsed.hostname === 'localhost' || parsed.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(parsed.hostname);
-  if (options.allowLocal === true) {
-    if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback))) {
-      throw new Error(`module "${module}": the credential's ${field} must be https, or http to this machine (127.0.0.1, [::1] or localhost)`);
-    }
-  } else if (parsed.protocol !== 'https:' || parsed.port !== '' || loopback) {
-    throw new Error(
-      `module "${module}": the credential's ${field} must be https://host/ with no port and not this machine; the embedding program sets allowLocalTokenAddress to take another (for example createEmbeddedHost({ allowLocalTokenAddress: true }))`,
-    );
+  if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback))) {
+    throw new Error(`module "${module}": the credential's ${field} must be https, or http to this machine (127.0.0.1, [::1] or localhost)`);
   }
   return { ...declaration, jwtBearer: { ...declaration.jwtBearer, tokenAddress: [{ text: url }] } };
 }
 
 /** The declaration as the host holds it for a credential: after the credential's `oauth_token_url`, if set. */
-export function heldDeclaration(module: string, declaration: JwtBearerCredential, fields: SecretFields, options: { allowLocal?: boolean } = {}): JwtBearerCredential {
+export function heldDeclaration(module: string, declaration: JwtBearerCredential, fields: SecretFields, options: { allowOverride?: boolean } = {}): JwtBearerCredential {
   const override = fieldOf(fields, TOKEN_URL_OVERRIDE_FIELD);
   return override === undefined || override === '' ? declaration : withTokenAddressOverride(module, declaration, override, options);
 }
@@ -853,7 +857,7 @@ export function jwtBearerRefresher(input: {
   const credential = input.declaration.name;
   return async (current: SecretRecord) => {
     const nowMs = now();
-    const held = heldDeclaration(input.module, input.declaration, current.fields, { allowLocal: settings.allowLocalTokenAddress });
+    const held = heldDeclaration(input.module, input.declaration, current.fields, { allowOverride: settings.allowTokenAddressOverride });
     refuseUnapproved({ module: input.module, credential, pin: tokenPinOf(held, input.module) }, current.fields);
     const attempted = Date.parse(fieldOf(current.fields, TOKEN_ATTEMPTED_AT_FIELD) ?? '');
     if (!Number.isNaN(attempted) && nowMs - attempted >= 0 && nowMs - attempted < settings.attemptGapMs) {

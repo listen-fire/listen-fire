@@ -1690,11 +1690,14 @@ two fields of one credential:
     pins for the same declaration and module, so a credential pinned by one
     host is approved on the other.
   - On a Node host the override of the token address is the credential's
-    `oauth_token_url` field, which a tenant may be the one to set. It must be
-    an https address with no port that is not this machine, unless the
-    embedding program sets `allowLocalTokenAddress` (for example
-    `createEmbeddedHost({ allowLocalTokenAddress: true })`). No module may
-    update it.
+    `oauth_token_url` field, which a tenant may be the one to set. The host
+    honours it only when the embedding program's own code sets
+    `allowTokenAddressOverride` (for example
+    `createEmbeddedHost({ allowTokenAddressOverride: true })`); the field is
+    then an address an operator typed, https or http to this machine. With the
+    option off, a credential whose `oauth_token_url` differs from the declared
+    token address is refused by name before anything is signed or requested.
+    No module may update it.
   - The embedding program is the one that approves a declaration: it shows
     it (the token address and its host above all) to a person, or to
     whatever review its operator chose, before it stores the fields

@@ -653,9 +653,9 @@ describe('a jwtBearer credential: the host makes its token, and a module on this
   });
 
   it('is sent the token made before its first call, and an update to a claim field is refused', async () => {
-    const pin = pinFields(tokenPinOf(withTokenAddressOverride('remote-email', gsa, 'http://127.0.0.1:9/token', { allowLocal: true }), 'remote-email'));
+    const pin = pinFields(tokenPinOf(withTokenAddressOverride('remote-email', gsa, 'http://127.0.0.1:9/token', { allowOverride: true }), 'remote-email'));
     const vault = createMemoryVault({ gsa: { client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:9/token', ...pin } });
-    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: vault }), ref: 'gsa', tokenSettings: { ...DEFAULT_TOKEN_SETTINGS, allowLocalTokenAddress: true } };
+    const binding = { name: 'gsa', secrets: createSecretsFamily({ backend: vault }), ref: 'gsa', tokenSettings: { ...DEFAULT_TOKEN_SETTINGS, allowTokenAddressOverride: true } };
     const realFetch = global.fetch;
     const exchanges: string[] = [];
     global.fetch = (async (url: string | URL | Request) => {

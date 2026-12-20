@@ -87,7 +87,7 @@ describe('the declarations listen-fire reads on both hosts', () => {
     const accepted = shared.accepted[at]!;
     const declaration = jwtBearerOf(accepted.declaration);
     expect(() => refuseDeclarations({ module: 'm', package: accepted.module, reaching: { kind: 'inProcess' }, methods: [] }, [declaration])).not.toThrow();
-    const held = accepted.override === undefined ? declaration : withTokenAddressOverride('m', declaration, accepted.override, { allowLocal: true });
+    const held = accepted.override === undefined ? declaration : withTokenAddressOverride('m', declaration, accepted.override, { allowOverride: true });
     const pin = tokenPinOf(held, accepted.module);
     expect(pin).toEqual({ digest: accepted.digest, keyField: accepted.keyField, keptFields: accepted.keptFields });
     if (accepted.sameAs !== undefined) expect(pin.digest).toBe(shared.accepted[accepted.sameAs]!.digest);
@@ -155,7 +155,7 @@ function familyOver(fields: Record<string, string>) {
 async function refresh(input: { fields: Record<string, string>; answer?: (seen: Seen) => { status: number; body: unknown }; settings?: TokenSettings; now?: number; declaration?: JwtBearerCredential }) {
   const { vault, family } = familyOver(input.fields);
   const tokens = fakeTokenAddress(input.answer ?? OK);
-  const refresher = jwtBearerRefresher({ module: MODULE, declaration: input.declaration ?? GOOGLE, fetch: tokens.fetch, now: () => input.now ?? NOW, settings: input.settings ?? { ...DEFAULT_TOKEN_SETTINGS, allowLocalTokenAddress: true } });
+  const refresher = jwtBearerRefresher({ module: MODULE, declaration: input.declaration ?? GOOGLE, fetch: tokens.fetch, now: () => input.now ?? NOW, settings: input.settings ?? { ...DEFAULT_TOKEN_SETTINGS, allowTokenAddressOverride: true } });
   const outcome = await family.refresh('gsa', { seenVersion: (await family.resolve('gsa')).version, refresher }).then(
     (record) => ({ ok: true as const, record }),
     (error: unknown) => ({ ok: false as const, error }),
@@ -222,11 +222,11 @@ describe('the token a Node host makes', () => {
     expect(messageOf(one.outcome)).toContain(`TOKEN_DECLARATION_CHANGED: @acme/wake's credential "gsa" declares a token address or claims that were not approved`);
     expect(one.seen).toHaveLength(0);
     // Pinned with the override at one address; the entry's override now names another.
-    const atNine = pinned({ client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:10/token' }, withTokenAddressOverride(MODULE, GOOGLE, 'http://127.0.0.1:9/token', { allowLocal: true }));
+    const atNine = pinned({ client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:10/token' }, withTokenAddressOverride(MODULE, GOOGLE, 'http://127.0.0.1:9/token', { allowOverride: true }));
     const two = await refresh({ fields: atNine });
     expect(messageOf(two.outcome)).toContain('TOKEN_DECLARATION_CHANGED');
     expect(two.seen).toHaveLength(0);
-    const right = pinned({ client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:9/token' }, withTokenAddressOverride(MODULE, GOOGLE, 'http://127.0.0.1:9/token', { allowLocal: true }));
+    const right = pinned({ client_email: 'robot@example.test', private_key: KEY, oauth_token_url: 'http://127.0.0.1:9/token' }, withTokenAddressOverride(MODULE, GOOGLE, 'http://127.0.0.1:9/token', { allowOverride: true }));
     const three = await refresh({ fields: right });
     expect(three.outcome.ok).toBe(true);
     expect(three.seen[0]!.url).toBe('http://127.0.0.1:9/token');
