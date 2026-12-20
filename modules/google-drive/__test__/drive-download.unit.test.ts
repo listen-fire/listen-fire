@@ -24,6 +24,7 @@ function adapterOver(answer: (url: URL) => Response): { adapter: GoogleDriveFile
   const adapter = new GoogleDriveFilesAdapter({
     client: async () => client,
     kv: refusingKv('no grants in these tests'),
+    files: { read: () => { throw new Error('nothing is read from the file store here'); } },
     readFile: async () => { throw new Error('nothing is fetched at a url'); },
     log: quiet,
   });

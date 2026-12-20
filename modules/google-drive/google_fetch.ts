@@ -10,6 +10,8 @@
 // A 401 is the token refused: the host is told, so it can sign in again.
 
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+import type { StreamingFetch } from 'module-kit/request_body';
+
 import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 /** Google answered a request with a status that is not a success. */
@@ -44,7 +46,8 @@ export function googleSaid(status: number, text: string): string {
 
 /** The host's fetch, sent again where the kit's standard says it may be; a
  *  token Google refuses throws `CredentialRefusedError`. */
-export function googleFetch(fetchImpl: typeof fetch, retry?: RetryFetchOptions): typeof fetch {
+export function googleFetch<F extends StreamingFetch>(fetchImpl: F, retry?: RetryFetchOptions): F;
+export function googleFetch(fetchImpl: StreamingFetch, retry?: RetryFetchOptions): StreamingFetch {
   const send = retryingFetch(fetchImpl, retry);
   return async (input, init) => {
     const response = await send(input, init);

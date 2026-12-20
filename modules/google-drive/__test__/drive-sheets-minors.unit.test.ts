@@ -22,6 +22,7 @@ function adapterOver(kv: ModuleKv, client: unknown = {}): GoogleDriveAdapter {
       throw new Error('no Sheets request here');
     },
     kv,
+    files: { read: () => { throw new Error('nothing is read from the file store here'); } },
     readFile: async () => {
       throw new Error('no files');
     },

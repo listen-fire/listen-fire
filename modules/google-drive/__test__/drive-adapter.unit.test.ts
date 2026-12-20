@@ -4,7 +4,7 @@
 //      foreign/malformed ids.
 //   2. describe — field mapping for each write type; null for foreign ids.
 //   3. createRecord — folder (create + by-name reuse), document (writes
-//      PROVIDED content, NO LLM), upload (inline + objectUri), honouring
+//      PROVIDED content, NO LLM), upload (inline + at a url), honouring
 //      parentLink / `parent` field. Throws on unrecognised recordType.
 //   4. create-only updateRecord / deleteRecord throw.
 //   5. resolveEntity — bridge-only (linked_object dedup, else 0 candidates).
@@ -64,6 +64,7 @@ function makeAdapter(options?: { existingFolderId?: string; copyError?: Error })
   const adapter = new GoogleDriveFilesAdapter({
     client: async () => fakeClient as unknown as GoogleDriveClient,
     kv: refusingKv('no grants in these tests'),
+    files: { read: () => { throw new Error('nothing is read from the file store here'); } },
     readFile: async (ref) => {
       const bytes = handedFiles.get(ref.name ?? '');
       if (bytes === undefined) throw new Error(`no bytes for ${ref.name ?? 'an unnamed file'}`);
@@ -91,8 +92,8 @@ function makeAdapter(options?: { existingFolderId?: string; copyError?: Error })
       calls.createDocument.push(args);
       return { id: 'docNEW01', webViewLink: 'https://docs.google.com/document/d/docNEW01' };
     },
-    uploadFile: async (args: { name: string; parentId: string; body: Uint8Array | string; mimeType?: string }) => {
-      const body = typeof args.body === 'string' ? args.body : new TextDecoder().decode(args.body);
+    uploadFile: async (args: { name: string; parentId: string; body: unknown; mimeType?: string }) => {
+      const body = args.body instanceof Uint8Array ? new TextDecoder().decode(args.body) : 'not bytes';
       calls.uploadFile.push({ name: args.name, parentId: args.parentId, mimeType: args.mimeType, body });
       return { id: 'fileNEW01', webViewLink: 'https://drive.google.com/file/d/fileNEW01' };
     },
@@ -302,12 +303,12 @@ describe('GoogleDriveFilesAdapter.createRecord — file (one noun, two byte chan
     expect(result.externalId).toBe('fileNEW01');
   });
 
-  it('File streams the bytes its descriptor is redeemed for', async () => {
+  it('File uploads the bytes fetched at its url', async () => {
     const { adapter, calls } = makeAdapter();
     await adapter.createRecord({
       recordType: FILE_TYPE,
       fields: {
-        file: { __brand: 'FileRef', name: 'report.pdf', contentType: 'application/pdf', source: { store: 'document', objectUri: 'mem://report' } },
+        file: { __brand: 'FileRef', name: 'report.pdf', contentType: 'application/pdf', url: 'https://www.googleapis.com/drive/v3/files/x?alt=media' },
       },
       mutationContext: {} as never,
       parentLinks: [{ recordType: FOLDER_TYPE, externalId: PARENT_FOLDER, edgeName: 'Files' }],

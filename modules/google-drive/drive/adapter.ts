@@ -39,7 +39,7 @@ import type {
 import type { ResolvedFileSource } from 'module-kit/define';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { DriveItem, GoogleDriveClient } from './drive_client';
-import type { ReadHandedFile } from './write';
+import type { HandedFileStreams, ReadHandedFile } from './write';
 
 import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
@@ -109,13 +109,15 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
   private readonly getClient: GoogleDriveClientSource;
   private readonly grants: DriveGrants;
   private readonly readFile: ReadHandedFile;
+  private readonly files: HandedFileStreams;
   private readonly log: ModuleLog;
 
-  constructor(input: { client: GoogleDriveClientSource; kv: ModuleKv; readFile: ReadHandedFile; log: ModuleLog }) {
+  constructor(input: { client: GoogleDriveClientSource; kv: ModuleKv; readFile: ReadHandedFile; files: HandedFileStreams; log: ModuleLog }) {
     super();
     this.getClient = input.client;
     this.grants = driveGrants(input.kv);
     this.readFile = input.readFile;
+    this.files = input.files;
     this.log = input.log;
   }
 
@@ -302,7 +304,7 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
 
   async createRecord(input: WriteInput): Promise<WriteResult> {
     const client = await this.getClient();
-    return writeCreateRecord({ client, readFile: this.readFile, grants: this.grants, log: this.log, write: await this.toInternalWrite(input) });
+    return writeCreateRecord({ client, readFile: this.readFile, files: this.files, grants: this.grants, log: this.log, write: await this.toInternalWrite(input) });
   }
 
   async updateRecord(input: UpdateInput): Promise<UpdateResult> {

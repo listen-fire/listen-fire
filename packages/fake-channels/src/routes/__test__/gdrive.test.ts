@@ -133,3 +133,55 @@ test('gdrive list: pageSize pages the children with nextPageToken, and with no p
     await close();
   }
 });
+
+/** A resumable session opened as Google documents it: the metadata posted, the session's URI in `Location`. */
+async function openSession(baseUrl: string, input: { metadata: Record<string, unknown>; type?: string; length?: number }): Promise<string> {
+  const opened = await fetch(`${baseUrl}/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json; charset=UTF-8',
+      ...(input.type !== undefined ? { 'x-upload-content-type': input.type } : {}),
+      ...(input.length !== undefined ? { 'x-upload-content-length': String(input.length) } : {}),
+    },
+    body: JSON.stringify(input.metadata),
+  });
+  assert.equal(opened.status, 200);
+  const location = opened.headers.get('location');
+  assert.ok(location !== null && location.startsWith(`${baseUrl}/upload/drive/v3/files?uploadType=resumable&upload_id=`), String(location));
+  return location;
+}
+
+test('gdrive resumable upload: a session opened with the metadata takes the whole file in one PUT, byte for byte', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    // Larger than one read chunk, and patterned so that a cut or a reorder shows.
+    const bytes = Buffer.alloc(3 * 1024 * 1024 + 7, 0);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + (i >> 16)) & 0xff;
+    const session = await openSession(baseUrl, { metadata: { name: 'big.bin', parents: ['fold-x'] }, type: 'application/x-test', length: bytes.length });
+    const put = await fetch(session, { method: 'PUT', headers: { 'content-type': 'application/x-test' }, body: bytes });
+    assert.equal(put.status, 200);
+    const created = (await put.json()) as { id: string; name: string; mimeType: string; parents: string[]; size: number; sha256Checksum: string };
+    assert.deepEqual([created.name, created.mimeType, created.parents, created.size], ['big.bin', 'application/x-test', ['fold-x'], bytes.length]);
+    assert.equal(created.sha256Checksum, createHash('sha256').update(bytes).digest('hex'));
+    const served = Buffer.from(await (await fetch(`${baseUrl}/drive/v3/files/${created.id}?alt=media`)).arrayBuffer());
+    assert.ok(served.equals(bytes));
+    // The session is spent: a second PUT to it finds none.
+    assert.equal((await fetch(session, { method: 'PUT', headers: { 'content-type': 'application/x-test' }, body: bytes })).status, 404);
+  } finally {
+    await close();
+  }
+});
+
+test('gdrive resumable upload: a PUT of another length than the session declared is refused, and makes no file', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    const session = await openSession(baseUrl, { metadata: { name: 'short.bin', parents: ['fold-y'] }, length: 10 });
+    const put = await fetch(session, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.alloc(9) });
+    assert.equal(put.status, 400);
+    assert.match(((await put.json()) as { error: { message: string } }).error.message, /declared 10 bytes and sent 9/);
+    const listed = (await (await fetch(`${baseUrl}/drive/v3/files?q=${encodeURIComponent("'fold-y' in parents")}`)).json()) as { files: unknown[] };
+    assert.deepEqual(listed.files, []);
+  } finally {
+    await close();
+  }
+});

@@ -65,12 +65,30 @@
     ],
     [
      "uploadType",
-     "multipart"
+     "resumable"
     ]
    ],
-   "contentType": "multipart/related; boundary=BOUNDARY",
+   "contentType": "application/json; charset=UTF-8",
    "authorization": "Bearer tok-drive",
-   "bodyBase64": "LS1CT1VOREFSWQ0KY29udGVudC10eXBlOiBhcHBsaWNhdGlvbi9qc29uDQoNCnsibmFtZSI6InJlcG9ydC5wZGYiLCJwYXJlbnRzIjpbImZvbGQtYnJpZWZzIl19DQotLUJPVU5EQVJZDQpjb250ZW50LXR5cGU6IGFwcGxpY2F0aW9uL3BkZg0KDQolUERGAP8NCg0KLS1CT1VOREFSWS0t"
+   "body": "{\"name\":\"report.pdf\",\"parents\":[\"fold-briefs\"]}"
+  },
+  {
+   "call": "drive.uploadFile",
+   "method": "PUT",
+   "path": "/upload/drive/v3/files",
+   "query": [
+    [
+     "uploadType",
+     "resumable"
+    ],
+    [
+     "upload_id",
+     "upload-1"
+    ]
+   ],
+   "contentType": "application/pdf",
+   "authorization": "Bearer tok-drive",
+   "bodyBase64": "JVBERgD/DQo="
   },
   {
    "call": "drive.uploadFile untyped",
@@ -83,12 +101,30 @@
     ],
     [
      "uploadType",
-     "multipart"
+     "resumable"
     ]
    ],
-   "contentType": "multipart/related; boundary=BOUNDARY",
+   "contentType": "application/json; charset=UTF-8",
    "authorization": "Bearer tok-drive",
-   "body": "--BOUNDARY\r\ncontent-type: application/json\r\n\r\n{\"name\":\"blob\",\"parents\":[\"fold-briefs\"]}\r\n--BOUNDARY\r\ncontent-type: application/octet-stream\r\n\r\nplain text\r\n--BOUNDARY--"
+   "body": "{\"name\":\"blob\",\"parents\":[\"fold-briefs\"]}"
+  },
+  {
+   "call": "drive.uploadFile untyped",
+   "method": "PUT",
+   "path": "/upload/drive/v3/files",
+   "query": [
+    [
+     "uploadType",
+     "resumable"
+    ],
+    [
+     "upload_id",
+     "upload-2"
+    ]
+   ],
+   "contentType": "application/octet-stream",
+   "authorization": "Bearer tok-drive",
+   "body": "plain text"
   },
   {
    "call": "drive.copyFile",

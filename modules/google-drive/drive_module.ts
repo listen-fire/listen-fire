@@ -59,6 +59,7 @@ export const googleDriveModule = defineFilesModule({
       sheetsClient: googleSheetsClientFrom(ctx),
       kv: ctx.kv,
       readFile: (ref) => readFileAtUrl(ctx.fetch, ref),
+      files: { read: (ref) => ctx.files.read(ref) },
       log: ctx.log,
       tenant: ctx.config.tenant,
       ...(spreadsheet !== undefined ? { spreadsheet } : {}),

@@ -103,6 +103,7 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
           throw new Error('the Drive bench reaches no spreadsheet');
         },
         kv: grants,
+        files: { read: () => { throw new Error('nothing is read from the file store here'); } },
         readFile: async () => {
           throw new Error('the bench uploads no file listen-fire holds');
         },

@@ -4,6 +4,7 @@
 // keeps it fresh (the module's host, or the platform's own client for the
 // platform's callers). Every id and name goes into a path or a query encoded.
 
+import type { RequestBodySource, StreamingFetch } from 'module-kit/request_body';
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
@@ -28,7 +29,8 @@ const ITEM_FIELDS = 'id,name,mimeType,webViewLink,size';
 export interface GoogleDriveClientOptions {
   /** The current access token, asked for per call. */
   accessToken: () => Promise<string>;
-  fetch: typeof fetch;
+  /** The host's fetch; a component's also sends a streamed body (an upload). */
+  fetch: StreamingFetch;
   /** The test harness redirect (the dev loop's fake): Google's root URL. */
   baseUrl?: string;
   /** The kit's retry options, for a test to collapse the waits. */
@@ -68,7 +70,7 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
 
 export class GoogleDriveClient {
   private readonly root: string;
-  private readonly send: typeof fetch;
+  private readonly send: StreamingFetch;
 
   constructor(private readonly options: GoogleDriveClientOptions) {
     this.root = (options.baseUrl ?? DRIVE_ROOT).replace(/\/+$/, '');
@@ -79,24 +81,34 @@ export class GoogleDriveClient {
    *  what was asked and what Drive said. */
   private async request(input: {
     what: string;
-    method: 'GET' | 'POST';
-    path: string;
+    method: 'GET' | 'POST' | 'PUT';
+    /** A path under Google's root, or a whole URL Google answered with. */
+    path: string | URL;
     query?: Record<string, string | number | undefined>;
+    headers?: Record<string, string>;
     json?: unknown;
     body?: { contentType: string; bytes: Uint8Array };
+    /** A body sent with the length it declares, opened again for each send. */
+    stream?: { contentType: string; length: number; source: RequestBodySource };
     /** The failure's words, from Google's own; else what was asked and what Google said. */
     failed?: (said: string) => string;
   }): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.options.accessToken()}` };
-    let body: Uint8Array | string | undefined;
+    let body: RequestBodySource | string | undefined;
     if (input.json !== undefined) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(input.json);
     } else if (input.body !== undefined) {
       headers['Content-Type'] = input.body.contentType;
       body = input.body.bytes;
+    } else if (input.stream !== undefined) {
+      headers['Content-Type'] = input.stream.contentType;
+      headers['Content-Length'] = String(input.stream.length);
+      body = input.stream.source;
     }
-    const response = await this.send(`${this.root}${input.path}${queryString(input.query ?? {})}`, {
+    Object.assign(headers, input.headers);
+    const url = input.path instanceof URL ? input.path.href : `${this.root}${input.path}${queryString(input.query ?? {})}`;
+    const response = await this.send(url, {
       method: input.method,
       headers,
       ...(body !== undefined ? { body } : {}),
@@ -176,19 +188,45 @@ export class GoogleDriveClient {
     });
   }
 
-  /** A file's bytes, uploaded as they are. The metadata names no type, so
-   *  Drive takes the media part's. */
+  /** A file's bytes, uploaded as they are, in Google's resumable upload: one
+   *  request opens the session with the metadata, and one `PUT` sends the
+   *  whole file to it with its length. Google documents its single request
+   *  (`multipart`) upload for 5 MB or less, and the resumable one for larger
+   *  files; a file the host holds may be up to 100 MiB. The metadata names no
+   *  type, so Drive takes the one the upload states. `body` is opened again
+   *  for each send. */
   async uploadFile(options: {
     name: string;
     parentId: string;
-    body: Uint8Array | string;
+    body: RequestBodySource;
+    length: number;
     mimeType?: string;
   }): Promise<{ id: string; webViewLink: string }> {
-    return this.createWithMedia({
-      what: 'uploading a file',
-      metadata: { name: options.name, parents: [options.parentId] },
-      media: { contentType: options.mimeType ?? 'application/octet-stream', body: options.body },
+    const contentType = options.mimeType ?? 'application/octet-stream';
+    const failed = (said: string) => `Google Drive: uploading '${options.name}' failed: Google answered ${said}`;
+    const opened = await this.request({
+      what: `uploading '${options.name}'`,
+      method: 'POST',
+      path: '/upload/drive/v3/files',
+      query: { fields: 'id,webViewLink', uploadType: 'resumable' },
+      headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': contentType, 'X-Upload-Content-Length': String(options.length) },
+      json: { name: options.name, parents: [options.parentId] },
+      failed,
     });
+    const location = opened.headers.get('location');
+    if (location === null || location === '') {
+      throw new Error(`Google Drive: uploading '${options.name}' failed: Google opened no upload session (its answer named no Location). Nothing was sent.`);
+    }
+    const sent = await this.request({
+      what: `uploading '${options.name}'`,
+      method: 'PUT',
+      path: new URL(location, `${this.root}/`),
+      stream: { contentType, length: options.length, source: options.body },
+      failed,
+    });
+    const answer = (await sent.json()) as DriveFileAnswer;
+    if (!answer.id) throw new Error(`Google Drive: uploading '${options.name}' answered no id`);
+    return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
   /** `files.copy`: a copy of a file the app may read, placed in `parentId`.

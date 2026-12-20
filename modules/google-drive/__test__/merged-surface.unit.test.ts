@@ -162,6 +162,7 @@ describe('the merged module against the two old ones', () => {
       },
       sheetsClient: async () => sheetsClient as never,
       kv: grants,
+      files: { read: () => { throw new Error('nothing is read from the file store here'); } },
       readFile: async () => {
         throw new Error('a walk reads no file');
       },

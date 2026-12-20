@@ -1,7 +1,7 @@
 // A PDF attached to a Gmail message, filed in Drive with listen-fire, against the fake
 // Gmail and fake Drive in packages/fake-channels: the bytes arrive exactly,
-// and Drive takes the file's type from the upload's media part (the module
-// names no type in the metadata), so it stays application/pdf.
+// and Drive takes the file's type from the upload, which states the file's own
+// (the module names no type in the metadata), so it stays application/pdf.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

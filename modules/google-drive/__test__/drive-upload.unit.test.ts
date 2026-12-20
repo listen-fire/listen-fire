@@ -1,0 +1,155 @@
+// A file listen-fire holds is uploaded to Drive in Google's resumable upload:
+// one request opens the session with the metadata, and one PUT streams the
+// file from the host's file store with its length. The fetch here stands in
+// for a component's, which takes a function that opens a source as a body.
+
+import type { ModuleLog } from 'module-kit';
+import type { FileRef, WriteInput } from 'movement-engine/public/adapter';
+
+import { refusingKv } from 'module-kit';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
+import { GoogleDriveFilesAdapter } from '../drive/adapter';
+import { GoogleDriveClient } from '../drive/drive_client';
+
+const quiet: ModuleLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+interface Sent {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body: Uint8Array | null;
+}
+
+/** A body as a component's fetch sends it: a function is opened, a source read to its end. */
+async function bytesOf(body: unknown): Promise<Uint8Array | null> {
+  if (body === undefined || body === null) return null;
+  const source: unknown = typeof body === 'function' ? body() : body;
+  if (typeof source === 'string') return new TextEncoder().encode(source);
+  if (source instanceof Uint8Array) return source;
+  if (typeof source === 'object' && source !== null && Symbol.asyncIterator in source) {
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of source as AsyncIterable<Uint8Array>) chunks.push(chunk);
+    return new Uint8Array(Buffer.concat(chunks));
+  }
+  throw new Error('a body this fetch cannot read');
+}
+
+const SESSION = 'https://drive.test/upload/drive/v3/files?uploadType=resumable&upload_id=s-1';
+
+function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[] }) {
+  const sent: Sent[] = [];
+  const opened: FileRef[] = [];
+  const answers = [...input.answers];
+  const fetcher: typeof fetch = async (url, init) => {
+    const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([name, value]) => [name.toLowerCase(), value]));
+    const request: Sent = { method: init?.method ?? 'GET', url: String(url), headers, body: await bytesOf(init?.body) };
+    sent.push(request);
+    const answer = answers.shift();
+    if (answer === undefined) throw new Error(`no answer scripted for ${request.method} ${request.url}`);
+    return answer(request);
+  };
+  const chunks = input.chunks ?? [];
+  const client = new GoogleDriveClient({ accessToken: async () => 'tok', fetch: fetcher, baseUrl: 'https://drive.test', retry: { sleep: async () => {} } });
+  const adapter = new GoogleDriveFilesAdapter({
+    client: async () => client,
+    kv: refusingKv('no grants in these tests'),
+    files: {
+      read: (ref) => {
+        opened.push(ref);
+        return (async function* () {
+          yield* chunks;
+        })();
+      },
+    },
+    readFile: async () => {
+      throw new Error('nothing is fetched at a url');
+    },
+    log: quiet,
+  });
+  return { adapter, sent, opened };
+}
+
+const write = (file: unknown, name = 'report.pdf'): WriteInput =>
+  ({
+    recordType: 'File',
+    fields: { name, file },
+    mutationContext: {} as never,
+    parentLinks: [{ recordType: 'Folder', externalId: 'fold-1', edgeName: 'Files' }],
+  }) as WriteInput;
+
+const stored = (size?: number): Record<string, unknown> => ({
+  __brand: 'FileRef',
+  name: 'report.pdf',
+  contentType: 'application/pdf',
+  ...(size !== undefined ? { size } : {}),
+  source: { ownerAdapterType: 'document-store', handle: 'doc-1' },
+});
+
+const opensSession = (): Response => new Response(null, { status: 200, headers: { Location: SESSION } });
+const madeFile = (): Response => Response.json({ id: 'up-1', webViewLink: 'https://drive.google.com/file/d/up-1' });
+
+describe('an upload of a file listen-fire holds', () => {
+  it('opens a session with the metadata, then streams the whole file from the store with its length', async () => {
+    const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5]), new Uint8Array([6])];
+    const { adapter, sent, opened } = harness({ answers: [opensSession, madeFile], chunks });
+    const result = await adapter.createRecord(write(stored(6)));
+    expect(result.externalId).toBe('up-1');
+    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(['POST https://drive.test/upload/drive/v3/files?fields=id%2CwebViewLink&uploadType=resumable', `PUT ${SESSION}`]);
+    const [open, put] = sent;
+    expect(open.headers).toMatchObject({ 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/pdf', 'x-upload-content-length': '6', authorization: 'Bearer tok' });
+    expect(JSON.parse(new TextDecoder().decode(open.body ?? new Uint8Array()))).toEqual({ name: 'report.pdf', parents: ['fold-1'] });
+    expect(put.headers).toMatchObject({ 'content-type': 'application/pdf', 'content-length': '6', authorization: 'Bearer tok' });
+    expect(put.body).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6]));
+    expect(opened).toHaveLength(1);
+  });
+
+  it('sends the whole file again from the start when Google asks it to slow down, opening the store anew', async () => {
+    const chunks = [new Uint8Array([7, 8]), new Uint8Array([9])];
+    const slowDown = (): Response => Response.json({ error: { code: 429, message: 'Rate limit exceeded' } }, { status: 429 });
+    const { adapter, sent, opened } = harness({ answers: [opensSession, slowDown, madeFile], chunks });
+    await adapter.createRecord(write(stored(3)));
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT', 'PUT']);
+    expect(sent[1].body).toEqual(new Uint8Array([7, 8, 9]));
+    expect(sent[2].body).toEqual(new Uint8Array([7, 8, 9]));
+    expect(opened).toHaveLength(2);
+  });
+
+  it('is refused by name as not applied when the file value carries no length, and nothing is sent', async () => {
+    const { adapter, sent, opened } = harness({ answers: [] });
+    const upload = adapter.createRecord(write(stored()));
+    await expect(upload).rejects.toThrow("Google Drive cannot upload 'report.pdf': the file value carries no length, and the upload declares the file's length before it sends it. Nothing was sent.");
+    await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect([sent, opened]).toEqual([[], []]);
+  });
+
+  it("fails with Google's words when Google will not open the session", async () => {
+    const full = (): Response => Response.json({ error: { code: 403, message: 'The user has exceeded their Drive storage quota', errors: [{ reason: 'storageQuotaExceeded' }] } }, { status: 403 });
+    const { adapter, sent } = harness({ answers: [full] });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toThrow(
+      "Google Drive: uploading 'report.pdf' failed: Google answered HTTP 403, storageQuotaExceeded: The user has exceeded their Drive storage quota",
+    );
+    expect(sent).toHaveLength(1);
+  });
+
+  it('fails by name when Google opens no session, and sends no bytes', async () => {
+    const { adapter, sent, opened } = harness({ answers: [() => new Response(null, { status: 200 })] });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toThrow(
+      "Google Drive: uploading 'report.pdf' failed: Google opened no upload session (its answer named no Location). Nothing was sent.",
+    );
+    expect([sent.length, opened.length]).toEqual([1, 0]);
+  });
+
+  it("fails with Google's words when the session has gone (Google answers 404)", async () => {
+    const gone = (): Response => Response.json({ error: { code: 404, message: 'Not Found', errors: [{ reason: 'notFound' }] } }, { status: 404 });
+    const { adapter } = harness({ answers: [opensSession, gone], chunks: [new Uint8Array(6)] });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toThrow("Google Drive: uploading 'report.pdf' failed: Google answered HTTP 404, notFound: Not Found");
+  });
+
+  it('sends inline text given as the File in the same upload', async () => {
+    const { adapter, sent, opened } = harness({ answers: [opensSession, madeFile] });
+    await adapter.createRecord(write('hello world', 'notes.txt'));
+    expect(sent[0].headers).toMatchObject({ 'x-upload-content-type': 'text/plain', 'x-upload-content-length': '11' });
+    expect(new TextDecoder().decode(sent[1].body ?? new Uint8Array())).toBe('hello world');
+    expect(opened).toEqual([]);
+  });
+});
