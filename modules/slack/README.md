@@ -39,8 +39,12 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 | `lookup_timeout_ms` | 2000 | how long one lookup may take (at least 1) |
 | `lookup_retries` | 0 | how many times a failed lookup is asked again, waiting 1 second, then 2, then 4; a rate-limited one never is |
 | `lookup_failure_cache_ms` | 5000 | how long a failed lookup answers its failure before Slack is asked again, so an outage is not asked once per delivery (0: not kept) |
+| `member_pages` | 100 | the most pages of 1000 members one read of a channel's `Members` takes (at least 1) |
+| `user_pages` | 50 | the most pages of 1000 users one read of `Users`, or of the roster behind `Members` and an `@[Name]` mention, takes (at least 1) |
 
 Deliveries arriving together that need the same lookup ask Slack once.
+
+A read that comes in pages returns every page, or fails naming what it was reading, how many pages it took and the setting that raises the limit. It never returns the pages it had. A channel with 10,000 members takes 10 requests for `Members` and 10 more for the users behind them. A message with an `@[Name]` mention reads the same two lists, and fails when either is longer than its setting allows.
 
 ## Files
 

@@ -106,6 +106,7 @@ import {
   type SlackUserRecord,
 } from './read_graph';
 import { downloadSlackFile, type SlackDownload } from './file_bodies';
+import { DEFAULT_SLACK_READ_LIMITS, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
 
@@ -412,6 +413,10 @@ export class SlackAdapter extends BaseAdapter {
 
   constructor(private readonly sources: SlackSources) {
     super();
+  }
+
+  private get readLimits(): SlackReadLimits {
+    return this.sources.readLimits ?? DEFAULT_SLACK_READ_LIMITS;
   }
 
   // ── 1. Schema introspection ────────────────────────────────────────────
@@ -1502,9 +1507,8 @@ export class SlackAdapter extends BaseAdapter {
 
   private async listUserPositions(): Promise<RelatedResult[]> {
     const client = await this.requireSlackApiClient('getRelated(Users)');
-    const listed = await client.api.users.list({ limit: 1000 });
     const results: RelatedResult[] = [];
-    for (const raw of listed.members ?? []) {
+    for (const raw of await readAllUsers({ client, limits: this.readLimits })) {
       if ((raw as { deleted?: boolean }).deleted === true) continue;
       const position = await this.userPosition(normalizeUser(raw as Record<string, unknown>));
       if (position) results.push(position);
@@ -1761,14 +1765,12 @@ export class SlackAdapter extends BaseAdapter {
 
   private async channelMembers(channelId: string): Promise<RelatedResult[]> {
     const client = await this.requireSlackApiClient('getRelated(members)');
-    const memberIds = new Set(
-      ((await client.api.conversations.members({ channel: channelId })).members ?? []).filter((id): id is string => typeof id === 'string'),
-    );
+    const memberIds = new Set(await readChannelMemberIds({ client, channelId, limits: this.readLimits }));
     if (memberIds.size === 0) return [];
     // One users.list (client-cached) enriches every member; ids the roster
     // doesn't return (rare races) still yield a bare-id record.
     const roster = new Map<string, SlackUserRecord>();
-    for (const raw of (await client.api.users.list({ limit: 1000 })).members ?? []) {
+    for (const raw of await readAllUsers({ client, limits: this.readLimits })) {
       const record = normalizeUser(raw as Record<string, unknown>);
       if (record) roster.set(record.id, record);
     }

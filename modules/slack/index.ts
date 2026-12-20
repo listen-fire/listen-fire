@@ -22,6 +22,7 @@ export * from './handbook_section';
 export * from './history_window';
 export * from './inbound';
 export * from './manifest';
+export * from './paged_reads';
 export * from './mentions';
 export * from './read_graph';
 export * from './types';

@@ -18,6 +18,7 @@
 import { z } from 'zod';
 import type { ModuleLog } from 'module-kit/define';
 import type { SlackAPIClient } from './api_client';
+import { SlackPageLimitError, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
 
 type SlackClient = SlackAPIClient;
 
@@ -113,20 +114,20 @@ const rosterUser = z.object({
   profile: z.object({ display_name: z.unknown() }).optional(),
 });
 
-async function fetchChannelRoster(client: SlackClient, channelId: string, log: ModuleLog): Promise<RosterMember[]> {
+async function fetchChannelRoster(input: { client: SlackClient; channelId: string; limits: SlackReadLimits; log: ModuleLog }): Promise<RosterMember[]> {
+  const { client, channelId, limits, log } = input;
   try {
-    const [users, channelMembers] = await Promise.all([
-      client.api.users.list({}),
-      client.api.conversations.members({ channel: channelId }),
-    ]);
-    const memberIds = new Set((channelMembers.members ?? []).filter((id): id is string => typeof id === 'string'));
-    return (users.members ?? []).flatMap((raw) => {
+    const [users, channelMembers] = await Promise.all([readAllUsers({ client, limits }), readChannelMemberIds({ client, channelId, limits })]);
+    const memberIds = new Set(channelMembers);
+    return users.flatMap((raw) => {
       const user = rosterUser.safeParse(raw);
       if (!user.success || user.data.deleted || user.data.is_bot || !memberIds.has(user.data.id)) return [];
       const { id, name, real_name, profile } = user.data;
       return [{ id, names: [name, real_name, profile?.display_name].filter((n): n is string => typeof n === 'string' && n.length > 0) }];
     });
   } catch (error) {
+    // A roster longer than the pages allowed is not a failed fetch: tagging someone past it would silently fail, so the write says so.
+    if (error instanceof SlackPageLimitError) throw error;
     log.warn('[SlackAdapter] failed to fetch channel roster for mention resolution', { error });
     return [];
   }
@@ -143,8 +144,9 @@ export async function finalizeMessageText(input: {
   channelId: string;
   text: string;
   log: ModuleLog;
+  limits: SlackReadLimits;
 }): Promise<string> {
   const hasMentions = /@\[[^\]]+\]/.test(input.text);
-  const roster = hasMentions ? await fetchChannelRoster(input.client, input.channelId, input.log) : [];
+  const roster = hasMentions ? await fetchChannelRoster({ client: input.client, channelId: input.channelId, limits: input.limits, log: input.log }) : [];
   return normalizeMrkdwn(resolveMentions(input.text, roster));
 }

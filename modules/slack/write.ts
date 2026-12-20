@@ -21,6 +21,7 @@ import type { FileRef, WriteResult } from 'movement-engine/public/adapter';
 
 import { SLACK_ADAPTER_TYPE } from './types';
 import { finalizeMessageText } from './mentions';
+import { DEFAULT_SLACK_READ_LIMITS, type SlackReadLimits } from './paged_reads';
 import { SLACK_MAX_TOPIC_LENGTH, SLACK_TOPIC_BLOCK_PREFIX, slackMessageKey, slackTopicBlockId } from './inbound';
 
 type SlackClient = SlackAPIClient;
@@ -138,6 +139,8 @@ export function reservedBlockId(blockId: string): string {
  *  another system owns, stored by the host before the write is sent). */
 export interface SlackWriteHost {
   log: ModuleLog;
+  /** How many pages a roster read takes; the defaults when absent. */
+  readLimits?: SlackReadLimits;
   fetch: StreamingFetch;
   files: {
     /** The bytes of a stored file, opened again by each call. */
@@ -189,7 +192,7 @@ export async function createUnifiedMessage(input: {
   // Resolve @[Name] mention tokens against the channel roster + mrkdwn
   // safety net — the channel is known here. Blocks are NOT touched: verbatim
   // means verbatim, and mention/mrkdwn finalisation is a Message-text concern.
-  const finalText = text ? await finalizeMessageText({ client, channelId, text, log: host.log }) : undefined;
+  const finalText = text ? await finalizeMessageText({ client, channelId, text, log: host.log, limits: host.readLimits ?? DEFAULT_SLACK_READ_LIMITS }) : undefined;
   const threadTs = anchor.kind === 'reply' ? anchor.threadTs : undefined;
 
   if (upload) {
