@@ -475,7 +475,7 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
         let ask = Ask { secret: field.secret != Some(false), default: now.map(String::as_str), optional: field.optional == Some(true), flag: None };
         let answer = prompter.ask(&question, ask).await?;
         // At once, so that no answer is printed back and no further question is asked after a key typed in the wrong place.
-        crate::token_pin::private_key_in(module, key, &[(field.name.clone(), answer.clone())])?;
+        prompter.settle(crate::token_pin::private_key_in(module, key, &[(field.name.clone(), answer.clone())]))?;
         let read = match crate::token_pin::from_key_file(declaration, &answer).filter(|_| Some(field.name.as_str()) == key) {
             Some(kept) => {
                 from_file = kept.iter().map(|(name, _)| name.clone()).collect();
@@ -495,7 +495,7 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
         .iter()
         .filter_map(|f| answers.get(&f.name).or_else(|| current.get(&f.name)).map(|value| (f.name.clone(), value.clone())))
         .collect();
-    crate::token_pin::private_key_in(module, key, &after)?;
+    prompter.settle(crate::token_pin::private_key_in(module, key, &after))?;
     if declaration.jwt_bearer().is_some() {
         for line in crate::token_pin::as_typed(declaration, &after.into_iter().collect()) {
             prompter.print(&line);

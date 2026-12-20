@@ -718,7 +718,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     }
 
     if let Some((setting, _)) = fields.iter().find(|(field, value)| declared_settings.iter().any(|s| s.get("name").and_then(Js::as_str) == Some(field.as_str())) && crate::oauth2::holds_private_key(value)) {
-        return Err(format!("{}: the setting {setting} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD).into());
+        return Err(interview.prompter.refused(format!("{}: the setting {setting} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD)).into());
     }
 
     if let Some(field) = inbound_secret_field(external, &facts.answer) {

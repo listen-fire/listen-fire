@@ -41,7 +41,7 @@ required-features = ["cli"]
 # `listen-fire check` and a manual run with. Each omitted piece refuses by name when a
 # project asks for it.
 default = ["cli", "oauth", "postgres", "serve", "pdf", "wasm", "kit", "registry"]
-cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify", "dep:semver"]
+cli = ["dep:module-wire", "dep:serde", "dep:serde_json", "dep:serde_yaml", "dep:indexmap", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:hmac", "dep:base64", "dep:http-body-util", "dep:bytes", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:sha2", "dep:jiff", "dep:url", "dep:notify", "dep:semver", "dep:libc"]
 # HTTPS out, pure-Rust TLS: the pieces below that speak to a provider, a token
 # endpoint or a database over TLS need it; nothing else does.
 tls = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots"]
@@ -136,7 +136,8 @@ url = { version = "2", optional = true }
 # A PDF's pages and the text its fonts draw (src/pdf_text.rs). Its default
 # features are dates and threads listen-fire does not need.
 lopdf = { version = "0.42", default-features = false, optional = true }
-# The PDF reader child's address-space limit (setrlimit before exec).
+# The PDF reader child's address-space limit (setrlimit before exec); the unread input of a terminal, flushed when a question is
+# refused (src/prompt.rs).
 libc = { version = "0.2", optional = true }
 # Versions of a registry module: which tag a range picks (src/registry.rs).
 semver = { version = "1", optional = true }

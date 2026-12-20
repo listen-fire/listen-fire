@@ -97,7 +97,7 @@ impl Prompter {
                 echo(true);
                 write_out("\n");
             }
-            let read = read?;
+            let read = self.settle(read)?;
             if !self.terminal {
                 write_out("\n");
             }
@@ -171,11 +171,45 @@ impl Prompter {
         self.terminal
     }
 
+    /// An outcome of a question or of what was typed at it: a refusal discards what the person pasted and the
+    /// command did not read, so that it does not go to the shell once the command exits.
+    pub fn settle<T>(&self, outcome: Result<T, String>) -> Result<T, String> {
+        if discards_unread(self.terminal, outcome.is_err()) {
+            discard_unread_input();
+        }
+        outcome
+    }
+
+    /// `why`, as the refusal of a question, after the terminal's unread input is discarded (`settle`).
+    pub fn refused(&self, why: String) -> String {
+        self.settle::<()>(Err(why)).err().unwrap_or_default()
+    }
+
     /// A line of progress, between questions.
     pub fn print(&self, line: &str) {
         write_out(&format!("{line}\n"));
     }
 }
+
+/// Whether the input queued on the terminal is thrown away: a question was refused and the command is about to
+/// end at a terminal. Piped input closes with the command, and a command that ends well has read what it was given.
+fn discards_unread(terminal: bool, refused: bool) -> bool {
+    terminal && refused
+}
+
+/// The input queued on the terminal, never read, is thrown away. A paste is delivered a line at a time, so what
+/// follows a refused line would otherwise reach the shell, as commands, once this one has ended. A platform
+/// without the call does nothing.
+#[cfg(unix)]
+fn discard_unread_input() {
+    // SAFETY: tcflush takes a descriptor and a queue selector and reads or writes no memory of ours.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+}
+
+#[cfg(not(unix))]
+fn discard_unread_input() {}
 
 fn input_ended(question: &str, flag: Option<&str>) -> String {
     match flag {
@@ -207,6 +241,14 @@ mod tests {
 
     fn piped(input: String) -> Prompter {
         Prompter::reading(Box::new(std::io::Cursor::new(input.into_bytes())), false)
+    }
+
+    #[test]
+    fn unread_input_is_discarded_only_when_a_terminal_command_is_refused() {
+        assert!(discards_unread(true, true));
+        assert!(!discards_unread(true, false), "a command that goes on has read what it was given");
+        assert!(!discards_unread(false, true), "piped input closes with the command");
+        assert!(!discards_unread(false, false));
     }
 
     const SECRET: Ask<'static> = Ask { default: None, secret: true, optional: false, flag: None };
