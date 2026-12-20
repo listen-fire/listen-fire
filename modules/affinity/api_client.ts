@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { writeFailureUnder, type WireDeclaredLimitShape } from 'engine-contracts';
 import { toBase64, utf8 } from 'module-kit/hashing';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+import { multipartForm, type MultipartFile, type MultipartForm } from 'module-kit/multipart';
+import type { StreamingFetch } from 'module-kit/request_body';
 import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { logger } from 'movement-engine/public/log';
@@ -468,7 +470,7 @@ interface AffinityClientOptions {
   apiKey: string;
   baseUrl?: string;
   /** What every request goes through: the call's `ctx.fetch`. */
-  fetch: typeof fetch;
+  fetch: StreamingFetch;
   /** The shape cache of this credential's workspace; a fresh one when absent. */
   shape?: WorkspaceShape;
   retry?: RetryFetchOptions;
@@ -494,7 +496,7 @@ class AffinityAPIClient {
   // or it never reached Affinity. A write that may have reached Affinity fails
   // with `WriteMayHaveAppliedError`. Through the call's fetch, each request
   // and each retry asks the host's limits (`hostLimits`).
-  private readonly send: typeof fetch;
+  private readonly send: StreamingFetch;
 
   constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry }: AffinityClientOptions) {
     this.apiKey = apiKey;
@@ -648,14 +650,14 @@ class AffinityAPIClient {
     route,
     method,
     body,
-    formData,
+    multipart,
     query,
     responseValidator,
   }: {
     route: string;
     method: string;
     body?: U;
-    formData?: FormData;
+    multipart?: MultipartForm;
     query?: Record<string, string>;
     responseValidator?: z.ZodType<T>;
     payloadValidator?: z.ZodType<U>;
@@ -670,6 +672,7 @@ class AffinityAPIClient {
     if (body) {
       headers['Content-Type'] = 'application/json';
     }
+    if (multipart) Object.assign(headers, multipart.headers);
 
     logger.info(url.toString());
     const write = method !== 'GET';
@@ -677,7 +680,7 @@ class AffinityAPIClient {
     const response = await this.send(url, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : formData,
+      body: body ? JSON.stringify(body) : multipart?.body,
     });
 
     if (response.status >= 400) {
@@ -1192,21 +1195,19 @@ class AffinityAPIClient {
      *  of organization_id / person_id / opportunity_id. Defaults to
      *  organization (the legacy call shape). */
     entityType?: 'organization' | 'person' | 'opportunity';
-    file: File;
+    /** One multipart part: Affinity takes a file in one request, so its length is declared first. */
+    file: Pick<MultipartFile, 'filename' | 'contentType' | 'length' | 'source'>;
   }) {
-    const formData = new FormData();
-    formData.append('file', file);
     const paramKey = {
       organization: 'organization_id',
       person: 'person_id',
       opportunity: 'opportunity_id',
     }[entityType];
-    formData.append(paramKey, entity.id.toString());
 
     return this.fetch({
       route: `/entity-files`,
       method: 'POST',
-      formData,
+      multipart: multipartForm({ fields: { [paramKey]: entity.id.toString() }, files: [{ name: 'file', ...file }] }),
     });
   }
 
@@ -1681,7 +1682,7 @@ function dropSpentShapes(): void {
 /** A client for one call of the module, over that call's fetch. The
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
-const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: typeof fetch }): AffinityAPIClient => {
+const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch }): AffinityAPIClient => {
   const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);

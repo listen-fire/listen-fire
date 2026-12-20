@@ -12,17 +12,13 @@ import { AffinityAdapter } from './adapter';
 /** Files the host holds, by handle: what `ctx.files.read` redeems. */
 const heldFiles = new Map<string, Uint8Array>();
 const testFiles = {
-  put: async (): Promise<never> => {
-    throw new Error('no put in this test');
-  },
-  read: async (ref: FileRef): Promise<Uint8Array> => {
+  read: (ref: FileRef): AsyncIterable<Uint8Array> => {
     const source = ref.source;
     const bytes = source !== undefined && 'handle' in source && typeof source.handle === 'string' ? heldFiles.get(source.handle) : undefined;
     if (bytes === undefined) throw new Error(`no such file: ${ref.name ?? '(unnamed)'}`);
-    return bytes;
-  },
-  expose: async (): Promise<never> => {
-    throw new Error('no expose in this test');
+    return (async function* () {
+      yield bytes;
+    })();
   },
 };
 
@@ -30,8 +26,9 @@ export function testFileStore(): { file(text: string, meta: { name: string; cont
   return {
     file(text, meta) {
       const handle = `held-${heldFiles.size + 1}`;
-      heldFiles.set(handle, new TextEncoder().encode(text));
-      return { __brand: 'FileRef', ...meta, source: { adapterType: 'test', handle } };
+      const bytes = new TextEncoder().encode(text);
+      heldFiles.set(handle, bytes);
+      return { __brand: 'FileRef', ...meta, size: bytes.length, source: { adapterType: 'test', handle } };
     },
   };
 }
@@ -265,7 +262,6 @@ export function makeAdapter(input?: {
       throw new Error('this test replaces the client');
     },
     files: testFiles,
-    fetch,
   });
   const calls: FakeCalls = {
     findMatchingOrganisation: [],
@@ -375,7 +371,7 @@ export function makeAdapter(input?: {
       calls.deleteFieldValue.push(args);
       return {};
     },
-    uploadEntityFile: async (args: { entity: { id: number }; entityType?: string; file: File }) => { calls.uploadEntityFile.push({ entityId: args.entity.id, entityType: args.entityType, fileName: args.file.name }); },
+    uploadEntityFile: async (args: { entity: { id: number }; entityType?: string; file: { filename: string } }) => { calls.uploadEntityFile.push({ entityId: args.entity.id, entityType: args.entityType, fileName: args.file.filename }); },
     // Read surfaces (scoped enumerations + fetch-by-id).
     listNotes: async (filter: { personId?: number; organizationId?: number; opportunityId?: number } = {}) =>
       NOTES.filter((n) => {

@@ -426,17 +426,10 @@ export function adapterOver(fake: FakeAffinity): AffinityAdapter {
     tenant: `team-deal-sync-${tenants}`,
     client: async () => new AffinityAPIClient({ apiKey, baseUrl: 'https://affinity.test', fetch: globalFetch, shape }),
     files: {
-      put: async () => {
-        throw new Error('no files in a deal sync');
-      },
-      read: async () => {
-        throw new Error('no files in a deal sync');
-      },
-      expose: async () => {
+      read: () => {
         throw new Error('no files in a deal sync');
       },
     },
-    fetch,
   });
 }
 

@@ -10,7 +10,8 @@
 // The host supplies the client (from the install's credential) and its files;
 // the adapter builds the operations wrapper over the client on first use.
 
-import type { EnsureEdgeSubscriptionInput, ModuleContext, RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { EnsureEdgeSubscriptionInput, RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { ModuleFileStreams } from 'module-kit/define';
 import type { ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
 import type {
   Adapter,
@@ -2059,7 +2060,9 @@ function isGoneRecord(err: unknown): boolean {
 
 /** What the adapter is built over: the client for the install's credential,
  *  and the host's tenant, files and fetch. */
-export interface AffinityHost extends Pick<ModuleContext, 'files' | 'fetch'> {
+export interface AffinityHost {
+  /** The bytes of a file a write carries, opened as a stream. */
+  files: Pick<ModuleFileStreams, 'read'>;
   /** The tenant the install belongs to. */
   tenant: string;
   /** A client for the install's credential, asked for once by each adapter: each answer a new client. */

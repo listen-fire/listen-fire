@@ -7,15 +7,15 @@
 //     TGs the author writes an expression that produces the content, so the
 //     adapter just persists what it's handed.)
 //   • File  — lifts v3 `executeFile`: a File-typed value (a Resource handle)
-//     is fetched and uploaded to the parent organization.
+//     is read from the host and uploaded to the parent organization.
 
 import type { AffinityOperations } from './operations';
 import type { FileRef, WriteInput, WriteResult } from 'movement-engine/public/adapter';
-import type { ModuleContext } from 'module-kit';
+import type { ModuleFileStreams } from 'module-kit/define';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { singleParentLink } from 'movement-engine/public/adapter';
 import { logger } from 'movement-engine/public/log';
-import { isHostStop } from './api_client';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE } from './types';
 import { createNoopTracer } from './shared';
 
@@ -70,8 +70,8 @@ export async function createNote(input: {
 
 /** The File-typed value the engine delivers — a branded `FileRef` descriptor
  *  (adapter.ts), redeemed for its bytes here on the host side, with `name` /
- *  `contentType` metadata top-level. Inline `content` is the fallback for text composed in
- *  the program body. `url` is display-only — never the bytes. */
+ *  `contentType` metadata top-level. Inline `content` is text composed in
+ *  the program body, for a file with no `source`. `url` is display-only — never the bytes. */
 interface FileValue extends FileRef {
   url?: string | null;
   content?: string;
@@ -84,9 +84,8 @@ function asFileValue(raw: unknown): FileValue | null {
 
 export async function createFile(input: {
   operations: AffinityOperations;
-  /** Where the `File` value's bytes come from: the host's files, or the URL
-   *  a file sent over the wire carries. */
-  host: Pick<ModuleContext, 'files' | 'fetch'>;
+  /** Where the `File` value's bytes come from: the host's files, read as a stream. */
+  host: { files: Pick<ModuleFileStreams, 'read'> };
   write: WriteInput;
 }): Promise<WriteResult> {
   const { operations, host, write } = input;
@@ -116,19 +115,9 @@ export async function createFile(input: {
     return { adapterType: AFFINITY_ADAPTER_TYPE, externalId: '', data: {} };
   }
 
-  const blob = await fetchFileBlob(fileValue, host);
-  if (!blob) {
-    logger.warn('[AffinityAdapter.createFile] could not retrieve file bytes — skipping upload', {
-      name: fileValue.name,
-    });
-    return { adapterType: AFFINITY_ADAPTER_TYPE, externalId: '', data: {} };
-  }
-
   const fileName = fileValue.name ?? 'file';
-  const file = new File([blob.blob], encodeURIComponent(fileName), { type: blob.contentType });
-  await operations
-    .getClient()
-    .uploadEntityFile({ entity: { id: parentId }, entityType: parentEntity, file });
+  const part = uploadPart({ fileValue, fileName, host });
+  await operations.getClient().uploadEntityFile({ entity: { id: parentId }, entityType: parentEntity, file: part });
   logger.info(`[AffinityAdapter.createFile] uploaded "${fileName}" to ${parentEntity} ${parentId}`);
 
   return {
@@ -138,44 +127,25 @@ export async function createFile(input: {
   };
 }
 
-async function redeemedBytes(ref: FileRef, host: Pick<ModuleContext, 'files' | 'fetch'>): Promise<Uint8Array> {
-  try {
-    return await host.files.read(ref);
-  } catch (error) {
-    if (typeof ref.url !== 'string') throw error;
-    return new Uint8Array(await (await host.fetch(ref.url)).arrayBuffer());
+/**
+ * The file as one multipart part. Affinity takes a file in one request that
+ * declares its length, so a file with no length is refused before anything is
+ * sent. Text composed in the program body is its UTF-8 bytes; any other file is
+ * read from the host as a stream, opened again for each attempt.
+ */
+function uploadPart({ fileValue, fileName, host }: { fileValue: FileValue; fileName: string; host: { files: Pick<ModuleFileStreams, 'read'> } }) {
+  // Encoded as it was before the part was a stream, so Affinity sees the same name.
+  const filename = encodeURIComponent(fileName);
+  if (fileValue.source === undefined && typeof fileValue.content === 'string') {
+    const bytes = new TextEncoder().encode(fileValue.content);
+    return { filename, contentType: fileValue.contentType ?? 'text/plain', length: bytes.length, source: bytes };
   }
-}
-
-async function fetchFileBlob(
-  fileValue: FileValue,
-  host: Pick<ModuleContext, 'files' | 'fetch'>,
-): Promise<{ blob: Blob; contentType: string } | null> {
-  // The bytes, buffered into the Blob the Affinity upload needs: redeemed from
-  // the host's files, or — served as a process, where the host holds them —
-  // fetched from the URL the file was sent over the wire with.
-  if (fileValue.source !== undefined) {
-    try {
-      const bytes = await redeemedBytes(fileValue, host);
-      const contentType = fileValue.contentType ?? 'application/octet-stream';
-      return { blob: new Blob([bytes], { type: contentType }), contentType };
-    } catch (err) {
-      // The inline text below stands in for bytes that cannot be read, not for a call the host ended.
-      if (isHostStop(err)) throw err;
-      logger.warn('[AffinityAdapter.createFile] file retrieval failed', {
-        name: fileValue.name,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+  const { size } = fileValue;
+  if (fileValue.source === undefined || size === undefined || !Number.isSafeInteger(size) || size < 0) {
+    throw new WriteNotAppliedError(
+      `AffinityAdapter.createFile: the file "${fileName}" carries no length, and Affinity takes a file in one request that declares its length. ` +
+        'A file made from a web address has no length: pass a file that came from a module or was stored instead.',
+    );
   }
-
-  // Fallback: inline text content composed in the program body.
-  if (typeof fileValue.content === 'string') {
-    return {
-      blob: new Blob([fileValue.content], { type: fileValue.contentType ?? 'text/plain' }),
-      contentType: fileValue.contentType ?? 'text/plain',
-    };
-  }
-
-  return null;
+  return { filename, contentType: fileValue.contentType ?? 'application/octet-stream', length: size, source: () => host.files.read(fileValue) };
 }

@@ -25,8 +25,11 @@ function adapterAnswering(organization: () => Response): AffinityAdapter {
   return new AffinityAdapter({
     tenant: 'team-related',
     client: async () => client,
-    files: { put: async () => Promise.reject(new Error('unused')), read: async () => Promise.reject(new Error('unused')), expose: async () => Promise.reject(new Error('unused')) },
-    fetch,
+    files: {
+      read: () => {
+        throw new Error('unused');
+      },
+    },
   });
 }
 
