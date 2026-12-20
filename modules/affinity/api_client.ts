@@ -72,25 +72,45 @@ class AffinitySearchCutShort extends WriteNotAppliedError {
  */
 async function everyHit<T>(page: SearchPage<T>, { term, limit }: { term: string; limit: number }): Promise<T[]> {
   const all: T[] = [];
+  const tokens = new PageTokens(`the search for "${term}"`);
   let token: string | undefined;
   for (;;) {
     const { records, next } = await page(AFFINITY_PAGE_SIZE, token);
     all.push(...records);
     if (!next) return all;
     if (all.length >= limit) throw new AffinitySearchCutShort({ term, read: all.length, limit });
-    token = next;
+    token = tokens.follow(next, all.length);
   }
 }
 
 /** Every record behind a first page, following Affinity's token page by page. */
-async function everyPage<T>(page: (pageToken?: string) => Promise<{ records: T[]; next: string | null }>): Promise<T[]> {
+async function everyPage<T>(what: string, page: (pageToken?: string) => Promise<{ records: T[]; next: string | null }>): Promise<T[]> {
   const all: T[] = [];
+  const tokens = new PageTokens(what);
   let token: string | undefined;
   for (;;) {
     const { records, next } = await page(token);
     all.push(...records);
     if (!next) return all;
-    token = next;
+    token = tokens.follow(next, all.length);
+  }
+}
+
+/** The page tokens one read has followed. A token Affinity gives a second time
+ *  leads back to pages already read, and a page already read is answered from
+ *  the call's memory without a request, so nothing else would ever stop it. */
+class PageTokens {
+  private readonly seen = new Set<string>();
+  constructor(private readonly what: string) {}
+
+  follow(token: string, read: number): string {
+    if (this.seen.has(token)) {
+      throw new Error(
+        `AffinityAdapter: Affinity gave the same page token twice while reading ${this.what}, so the read would never end; it was stopped after ${read} records.`,
+      );
+    }
+    this.seen.add(token);
+    return token;
   }
 }
 
@@ -828,6 +848,7 @@ class AffinityAPIClient {
     select: (page: P) => T[];
   }): Promise<T[]> {
     const all: T[] = [];
+    const tokens = new PageTokens(route);
     let pageToken: string | undefined;
     for (;;) {
       const page = await this.fetch({
@@ -843,7 +864,7 @@ class AffinityAPIClient {
       all.push(...select(page));
       const next = page.next_page_token;
       if (!next) return all;
-      pageToken = next;
+      pageToken = tokens.follow(next, all.length);
     }
   }
 
@@ -895,7 +916,7 @@ class AffinityAPIClient {
    * still filters what comes back.
    */
   async listOrganisations({ term }: { term?: string } = {}) {
-    const orgs = await everyPage((token) => this.organisationSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
+    const orgs = await everyPage(term ? `the organizations that hold "${term}"` : 'the organizations', (token) => this.organisationSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
     return orgs.filter((org) => !org.global);
   }
 
@@ -1037,7 +1058,7 @@ class AffinityAPIClient {
    *  the org list's does: a substring match over name and email, so a superset
    *  of any equality on either. */
   async listPersons({ term }: { term?: string } = {}) {
-    return everyPage((token) => this.personSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
+    return everyPage(term ? `the persons that hold "${term}"` : 'the persons', (token) => this.personSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
   }
 
   async getPersonById(id: number) {
