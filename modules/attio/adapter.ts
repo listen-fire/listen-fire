@@ -290,11 +290,69 @@ const NOTES_PAGE_SIZE = 50;
 /** GET /v2/threads caps `limit` at 50, same as notes. */
 const THREADS_PAGE_SIZE = 50;
 
+const META_ENTRY_POINTS: readonly SchemaEntryPoint[] = [
+  {
+    typeId: ATTIO_LIST_ENTRY_TYPE_ID,
+    displayName: 'List Entry',
+    labelTemplate: 'List Entry — {listId}',
+    // Read-only: the legacy generic list-entry type was published
+    // writable while its create threw "not yet implemented". List writes
+    // are covered by the dynamic PER-LIST entry types above — author
+    // against those; this type remains for reads/traversal only.
+    writable: false,
+    // A GENERIC list entry has no root read — "which list?" has no answer
+    // from the meta node. The PER-LIST entries above carry the real root
+    // reads; this type stays traversable (webhook event's `Entry` edge)
+    // via the derived position.
+    readable: false,
+  },
+  // Records OWN their tasks and notes — the natural CRM graph is objects +
+  // event, and a task/note hangs off the record it belongs to. The API's
+  // workspace-wide GET /v2/tasks + GET /v2/notes is API-SHAPE, which rule 0
+  // reverses: access lives where access is real, on the record edge. Both
+  // are reached AND created via `record-[:Tasks]->` / `record-[:Notes]->`
+  // (ATTACHABLE_TO_RECORDS, creatable). No root promise; a read that still
+  // arrives at the old root redirects loudly (relatedPageFromMeta).
+  // (The low-level createRecord still tolerates a parentless task — the
+  // Attio API allows it — but the SURFACE no longer offers a root task
+  // create; every edge write supplies its record parent.)
+  { typeId: ATTIO_TASK_TYPE_ID, displayName: 'Task', writable: false, readable: false },
+  { typeId: ATTIO_NOTE_TYPE_ID, displayName: 'Note', writable: false, readable: false },
+  // Comment is reachable ONLY through its record: no list-comments
+  // endpoint (threads scope to a record or entry), and a parentless
+  // create throws — reads AND writes both live on the record
+  // (`record-[:Comments]->`). No root promise at all (rule 0).
+  { typeId: ATTIO_COMMENT_TYPE_ID, displayName: 'Comment', writable: false, readable: false },
+  // Lists live under their PARENT OBJECT (rule 0: a list is created with
+  // one required parent object — single-parent in practice, however
+  // workspace-wide GET /v2/lists is). Reached via `record-[:Lists]->`;
+  // the root offers nothing.
+  { typeId: ATTIO_LIST_TYPE_ID, displayName: 'List', writable: false, readable: false },
+  // File exists only on its record (GET /v2/files REQUIRES object +
+  // record_id; upload attaches to a record) — reads and writes both live
+  // on `record-[:Files]->`. No root promise (rule 0).
+  { typeId: ATTIO_FILE_TYPE_ID, displayName: 'File', writable: false, readable: false },
+];
+
+/** The type names the module knows from its objects alone (each object, its
+ *  change type and its list membership type, and the fixed types): never a
+ *  list's name, so resolving one needs no read of the lists. */
+function fixedTypeNames(objects: readonly ChangedObject[]): Set<string> {
+  const names = new Set<string>();
+  for (const entry of META_ENTRY_POINTS) names.add(entry.typeId).add(entry.displayName);
+  for (const obj of objects) {
+    names.add(obj.name).add(listMembershipTypeId(obj)).add(listMembershipDisplayName(obj));
+    const change = changeEntryPoint(obj);
+    names.add(change.typeId).add(change.displayName);
+  }
+  return names;
+}
+
 type AttioApiClient = Awaited<ReturnType<typeof getAttioClient>>;
 
 /**
  * In-memory lookup catalog for Attio objects, keyed by team.
- * Populated as a side effect of `warmCatalogs`; consumed by a future
+ * Populated as a side effect of `warmObjects`; consumed by a future
  * `narrowReferenceType` (kept warm so narrowing needs no per-call API
  * round trip) and by `describeOpaqueId` for object-id → name resolution.
  * The contract relies on the catalog being warmed before narrowing is
@@ -308,7 +366,7 @@ const objectCatalogCache = new LRUCache<string, Map<string, AttioObjectInfo>>({
 
 /**
  * Per-team list catalog keyed by team. Populated as a side effect of
- * `warmCatalogs`; consumed by `describe` (lazy per-list field fetch),
+ * `warmLists`; consumed by `describe` (lazy per-list field fetch),
  * `getRelated` (per-list traversal), and `createRecord` (per-list
  * child writes) — all of which need to map a list name back to its
  * id + parent_object without firing another `/v2/lists` call.
@@ -684,7 +742,8 @@ export class AttioAdapter extends BaseAdapter {
   //     (team, typeId) per cache window.
 
   async listEntryPoints(): Promise<SchemaEntryPoint[]> {
-    const { objects, lists } = await this.warmCatalogs();
+    const objects = await this.warmObjects();
+    const lists = await this.listsIfReadable('listEntryPoints');
 
     const recordEntries: SchemaEntryPoint[] = objects.map((obj) => ({
       // The framework identity IS the pretty object name — the structured
@@ -696,7 +755,7 @@ export class AttioAdapter extends BaseAdapter {
       writable: true,
       readable: true,
     }));
-    const perListEntries: SchemaEntryPoint[] = lists.map((list) => ({
+    const perListEntries: SchemaEntryPoint[] = (lists ?? []).map((list) => ({
       // Same: the list's display name is its framework identity; the list id
       // rides `externalId` (and the private cache).
       typeId: list.name,
@@ -720,49 +779,6 @@ export class AttioAdapter extends BaseAdapter {
       writable: false,
       readable: true,
     }));
-    const meta: SchemaEntryPoint[] = [
-      {
-        typeId: ATTIO_LIST_ENTRY_TYPE_ID,
-        displayName: 'List Entry',
-        labelTemplate: 'List Entry — {listId}',
-        // Read-only: the legacy generic list-entry type was published
-        // writable while its create threw "not yet implemented". List writes
-        // are covered by the dynamic PER-LIST entry types above — author
-        // against those; this type remains for reads/traversal only.
-        writable: false,
-        // A GENERIC list entry has no root read — "which list?" has no answer
-        // from the meta node. The PER-LIST entries above carry the real root
-        // reads; this type stays traversable (webhook event's `Entry` edge)
-        // via the derived position.
-        readable: false,
-      },
-      // Records OWN their tasks and notes — the natural CRM graph is objects +
-      // event, and a task/note hangs off the record it belongs to. The API's
-      // workspace-wide GET /v2/tasks + GET /v2/notes is API-SHAPE, which rule 0
-      // reverses: access lives where access is real, on the record edge. Both
-      // are reached AND created via `record-[:Tasks]->` / `record-[:Notes]->`
-      // (ATTACHABLE_TO_RECORDS, creatable). No root promise; a read that still
-      // arrives at the old root redirects loudly (relatedPageFromMeta).
-      // (The low-level createRecord still tolerates a parentless task — the
-      // Attio API allows it — but the SURFACE no longer offers a root task
-      // create; every edge write supplies its record parent.)
-      { typeId: ATTIO_TASK_TYPE_ID, displayName: 'Task', writable: false, readable: false },
-      { typeId: ATTIO_NOTE_TYPE_ID, displayName: 'Note', writable: false, readable: false },
-      // Comment is reachable ONLY through its record: no list-comments
-      // endpoint (threads scope to a record or entry), and a parentless
-      // create throws — reads AND writes both live on the record
-      // (`record-[:Comments]->`). No root promise at all (rule 0).
-      { typeId: ATTIO_COMMENT_TYPE_ID, displayName: 'Comment', writable: false, readable: false },
-      // Lists live under their PARENT OBJECT (rule 0: a list is created with
-      // one required parent object — single-parent in practice, however
-      // workspace-wide GET /v2/lists is). Reached via `record-[:Lists]->`;
-      // the root offers nothing.
-      { typeId: ATTIO_LIST_TYPE_ID, displayName: 'List', writable: false, readable: false },
-      // File exists only on its record (GET /v2/files REQUIRES object +
-      // record_id; upload attaches to a record) — reads and writes both live
-      // on `record-[:Files]->`. No root promise (rule 0).
-      { typeId: ATTIO_FILE_TYPE_ID, displayName: 'File', writable: false, readable: false },
-    ];
     // One list-membership target per object — edge-creatable meta types (no
     // root promise, like the generic `List`): the create shape rides each
     // object's `Lists` edge, its enum filtered to that object's lists. Present
@@ -777,7 +793,11 @@ export class AttioAdapter extends BaseAdapter {
     // Each object's change type, which its records' `Changes` land on: named
     // so the resolver knows it, never listed (changes.ts).
     const changeEntries = objects.map(changeEntryPoint);
-    return [...recordEntries, ...perListEntries, ...meta, ...membershipEntries, ...changeEntries];
+    if (lists === undefined) {
+      const needsLists = new Set<string>([ATTIO_LIST_TYPE_ID]);
+      return [...recordEntries, ...META_ENTRY_POINTS.filter((entry) => !needsLists.has(entry.typeId)), ...changeEntries];
+    }
+    return [...recordEntries, ...perListEntries, ...META_ENTRY_POINTS, ...membershipEntries, ...changeEntries];
   }
 
   /**
@@ -818,10 +838,10 @@ export class AttioAdapter extends BaseAdapter {
    *  reading it again. */
   private async objectNamedById(objectId: string): Promise<AttioObjectInfo | undefined> {
     const named = (objects: AttioObjectInfo[]) => objects.find((o) => o.id === objectId || o.slug === objectId);
-    const held = named((await this.warmCatalogs()).objects);
+    const held = named((await this.warmObjects()));
     if (held !== undefined) return held;
     objectCatalogCache.delete(this.teamId);
-    return named((await this.warmCatalogs()).objects);
+    return named((await this.warmObjects()));
   }
 
   /** An object's attributes, as its record type and change type are built from. */
@@ -894,8 +914,7 @@ export class AttioAdapter extends BaseAdapter {
     if (position.recordType !== ATTIO_LISTS_EDGE) return undefined;
     const listId = positionRecordId(position);
     if (listId === undefined) return undefined;
-    const { lists } = await this.warmCatalogs();
-    return lists.find((l) => l.id === listId)?.name;
+    return (await this.warmLists()).find((l) => l.id === listId)?.name;
   }
 
   /**
@@ -919,7 +938,8 @@ export class AttioAdapter extends BaseAdapter {
     if (!listsRef) return hop;
     const objectSlug = await this.resolveObjectSlugFromRecordType(hop.descriptor.typeId);
     if (!objectSlug) return hop;
-    const { lists } = await this.warmCatalogs();
+    const lists = await this.listsIfReadable('edgesFrom');
+    if (lists === undefined) return hop;
     const joinable = lists.filter((l) => l.parentObjectSlugs.includes(objectSlug));
     if (joinable.length === 0) return hop;
 
@@ -962,16 +982,15 @@ export class AttioAdapter extends BaseAdapter {
     // constant first — before the name cache. The remaining names (object
     // record types + per-list types) carry their pretty display name.
     if (typeId === ATTIO_LIST_TYPE_ID) {
-      const { lists } = await this.warmCatalogs();
-      return describeListMeta(lists);
+      return describeListMeta(await this.warmLists());
     }
     // Per-object membership target — the `<Object> List` an object's `Lists`
     // edge lands on. Its enum + variants are filtered to that object's lists.
     if (typeId.startsWith(ATTIO_LIST_MEMBERSHIP_PREFIX)) {
       const slug = typeId.slice(ATTIO_LIST_MEMBERSHIP_PREFIX.length);
-      const { objects, lists } = await this.warmCatalogs();
-      const obj = objects.find((o) => (o.slug ?? o.id) === slug);
+      const obj = (await this.warmObjects()).find((o) => (o.slug ?? o.id) === slug);
       if (!obj) return null;
+      const lists = await this.warmLists();
       return describeListMeta(lists, {
         typeId,
         displayName: listMembershipDisplayName(obj),
@@ -985,7 +1004,7 @@ export class AttioAdapter extends BaseAdapter {
     if (typeId === ATTIO_NOTE_TYPE_ID) return describeNoteMeta();
     if (typeId === ATTIO_COMMENT_TYPE_ID) return describeCommentMeta();
     if (typeId === ATTIO_FILE_TYPE_ID) return describeFileMeta();
-    const changed = objectOfChangeType((await this.warmCatalogs()).objects, typeId);
+    const changed = objectOfChangeType((await this.warmObjects()), typeId);
     if (changed) return describeChange(changed, await this.objectAttributes(changed));
     // Object record types: the name resolves to its structured identifier via
     // the private cache, then a lazy per-type attribute fetch builds the
@@ -998,42 +1017,55 @@ export class AttioAdapter extends BaseAdapter {
     return null;
   }
 
-  /** Fetch + cache the workspace-level catalogs the schema methods
-   *  depend on (objects + lists). Called by `listEntryPoints` and
-   *  `describe` so they share state. */
-  private async warmCatalogs(): Promise<{
-    objects: AttioObjectInfo[];
-    lists: AttioListInfo[];
-  }> {
-    const cachedObjects = objectCatalogCache.get(this.teamId);
-    const cachedLists = listsCache.get(this.teamId);
-    if (cachedObjects && cachedLists) {
-      return {
-        objects: Array.from(cachedObjects.values()),
-        lists: cachedLists,
-      };
-    }
+  /** The workspace's objects, read once per cache window. Loaded apart from
+   *  the lists: a key that cannot read the lists still reads and writes
+   *  every object. */
+  private async warmObjects(): Promise<AttioObjectInfo[]> {
+    const cached = objectCatalogCache.get(this.teamId);
+    if (cached) return Array.from(cached.values());
     const client = await this.getApiClient();
-    const objects = cachedObjects
-      ? Array.from(cachedObjects.values())
-      : await client.listObjects();
-    if (!cachedObjects) {
-      const map = new Map<string, AttioObjectInfo>();
-      for (const obj of objects) map.set(obj.id, obj);
-      objectCatalogCache.set(this.teamId, map);
+    const objects = await client.listObjects();
+    const map = new Map<string, AttioObjectInfo>();
+    for (const obj of objects) map.set(obj.id, obj);
+    objectCatalogCache.set(this.teamId, map);
+    return objects;
+  }
+
+  /** The workspace's lists, for what needs a list. A failure is never kept as
+   *  "no lists": that would drop every list type until the cache expired, and
+   *  a check would not say why. */
+  private async warmLists(): Promise<AttioListInfo[]> {
+    const cached = listsCache.get(this.teamId);
+    if (cached) return cached;
+    const client = await this.getApiClient();
+    let lists: AttioListInfo[];
+    try {
+      lists = await client.listLists();
+    } catch (err) {
+      throw new Error(`AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
-    let lists = cachedLists ?? [];
-    if (!cachedLists) {
-      // A failure kept as "no lists" would drop every list type from the
-      // catalog until the cache expired, and a check would not say why.
-      try {
-        lists = await client.listLists();
-      } catch (err) {
-        throw new Error(`AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-      }
-      listsCache.set(this.teamId, lists);
+    listsCache.set(this.teamId, lists);
+    return lists;
+  }
+
+  /** A name that may be a list's, read while the lists cannot be read, fails
+   *  with Attio's reason rather than as a type the connection does not know. */
+  private async failUnlessListsReadable(name: string): Promise<void> {
+    await this.structuredListFor(name);
+  }
+
+  /** The lists for the catalog itself (the entry points, the root, a record's
+   *  edges): when they cannot be read, the list types are left out with a
+   *  warning and the objects are still served, since failing here would fail
+   *  every read, write and check of the workspace. A program that names a list
+   *  then reaches `warmLists` and fails by name with Attio's reason. */
+  private async listsIfReadable(where: string): Promise<AttioListInfo[] | undefined> {
+    try {
+      return await this.warmLists();
+    } catch (err) {
+      logger.warn(`[AttioAdapter.${where}] the list types are left out: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
     }
-    return { objects, lists };
   }
 
   // ── Name → structured-identifier cache ──────────────────────────────────
@@ -1042,7 +1074,7 @@ export class AttioAdapter extends BaseAdapter {
   // `recordType` every position carries and the `typeId` `listEntryPoints` /
   // `describe` publish. The Attio API, by contrast, routes on the object's
   // slug/UUID (or the list's id). These helpers are the PRIVATE map between
-  // the two, derived from the SAME `warmCatalogs` introspection that lists
+  // the two, derived from the SAME `warmObjects` / `warmLists` introspection that lists
   // entry points (cache-backed per team) — so every read/write/traverse
   // recovers its routing id from the recordType NAME here, on its first line,
   // never by parsing an `attio:<slug>` magic string. The slug-stringly
@@ -1053,8 +1085,7 @@ export class AttioAdapter extends BaseAdapter {
    *  when the name isn't a known object (the caller decides graceful-empty vs
    *  hard error). */
   private async structuredIdFor(name: string): Promise<AttioObjectInfo | undefined> {
-    const { objects } = await this.warmCatalogs();
-    return objects.find((o) => o.name === name);
+    return (await this.warmObjects()).find((o) => o.name === name);
   }
 
   /** The write/read variant: a name that doesn't resolve is a hard error (the
@@ -1082,8 +1113,11 @@ export class AttioAdapter extends BaseAdapter {
   /** Resolve a per-list type's pretty NAME (the list's display name) to its
    *  list catalog entry. undefined when the name isn't a known list. */
   private async structuredListFor(name: string): Promise<AttioListInfo | undefined> {
-    const { lists } = await this.warmCatalogs();
-    return lists.find((l) => l.name === name);
+    // A name the module knows without the lists (an object, a change type, a
+    // fixed type) is never a list, so asking for it must not need them.
+    const objects = await this.warmObjects();
+    if (fixedTypeNames(objects).has(name)) return undefined;
+    return (await this.warmLists()).find((l) => l.name === name);
   }
 
   /**
@@ -1095,7 +1129,8 @@ export class AttioAdapter extends BaseAdapter {
    * entries, notes, tasks and lists.
    */
   private async describeMeta(): Promise<SchemaTypeDescriptor> {
-    const { objects, lists } = await this.warmCatalogs();
+    const objects = await this.warmObjects();
+    const lists = (await this.listsIfReadable('describe')) ?? [];
     const objectReferences: SchemaReferenceDescriptor[] = objects.map((obj) => {
       // The collection edge + its target are both named by the object's
       // display name — the framework identity. A top-level object collection
@@ -1146,12 +1181,13 @@ export class AttioAdapter extends BaseAdapter {
    *  per-list refs (lists scoped to this object) and Notes/Tasks/
    *  Comments attachable refs. */
   private async describeRecord(obj: AttioObjectInfo): Promise<SchemaTypeDescriptor | null> {
-    const { objects, lists } = await this.warmCatalogs();
+    const objects = await this.warmObjects();
+    const lists = await this.listsIfReadable('describe');
     const objectsById = new Map<string, AttioObjectInfo>();
     for (const o of objects) objectsById.set(o.id, o);
     const client = await this.getApiClient();
     const base = await buildTypeDescriptor(client, obj, objectsById);
-    const matchingLists = obj.slug
+    const matchingLists = obj.slug && lists !== undefined
       ? lists.filter((l) => l.parentObjectSlugs.includes(obj.slug!))
       : [];
     const perListRefs: SchemaReferenceDescriptor[] = matchingLists.map((list) => ({
@@ -1184,29 +1220,34 @@ export class AttioAdapter extends BaseAdapter {
         ...perListRefs,
         ...ATTACHABLE_TO_RECORDS,
         changesEdge(obj),
-        {
-          // Lists live under their PARENT OBJECT (rule 0): `record-[:Lists]->`
-          // lands on the List nodes whose parent object is this record's —
-          // filtered from the same /v2/lists catalog the instance already
-          // holds, no extra call. READABLE ("which lists is this record in")
-          // AND CREATABLE: `write <record>-[:Lists]-> { listName: "VC Deal
-          // Flow" }` adds THIS record (the write's subject, hence the parent)
-          // to the NAMED list, minting a list entry via `createListEntry`. The
-          // list is NAMED in the body (`listName`, a required enum), not by a
-          // WHERE — a WHERE on a write edge is silently dropped before the
-          // adapter sees it (`singleWriteEdge` keeps only the edge name), and a
-          // create names its target rather than filtering it. Creating the LIST
-          // ITSELF is still schema administration the adapter doesn't offer (a
-          // write here only ever attaches to an existing list). Rule 6: one
-          // edge, read + create.
-          fieldId: ATTIO_LISTS_EDGE,
-          // This object's OWN membership type — so `write <record>-[:Lists]->`
-          // offers only lists this object can join (layer 12), not every
-          // workspace list.
-          targetTypeId: listMembershipTypeId(obj),
-          cardinality: 'many' as const,
-          writable: true,
-        },
+        // Left out with the membership type it lands on when the lists cannot be read.
+        ...(lists === undefined
+          ? []
+          : [
+            {
+              // Lists live under their PARENT OBJECT (rule 0): `record-[:Lists]->`
+              // lands on the List nodes whose parent object is this record's —
+              // filtered from the same /v2/lists catalog the instance already
+              // holds, no extra call. READABLE ("which lists is this record in")
+              // AND CREATABLE: `write <record>-[:Lists]-> { listName: "VC Deal
+              // Flow" }` adds THIS record (the write's subject, hence the parent)
+              // to the NAMED list, minting a list entry via `createListEntry`. The
+              // list is NAMED in the body (`listName`, a required enum), not by a
+              // WHERE — a WHERE on a write edge is silently dropped before the
+              // adapter sees it (`singleWriteEdge` keeps only the edge name), and a
+              // create names its target rather than filtering it. Creating the LIST
+              // ITSELF is still schema administration the adapter doesn't offer (a
+              // write here only ever attaches to an existing list). Rule 6: one
+              // edge, read + create.
+              fieldId: ATTIO_LISTS_EDGE,
+              // This object's OWN membership type — so `write <record>-[:Lists]->`
+              // offers only lists this object can join (layer 12), not every
+              // workspace list.
+              targetTypeId: listMembershipTypeId(obj),
+              cardinality: 'many' as const,
+              writable: true,
+            },
+          ]),
         {
           // Files (`record-[:Files]->`) — one `attio:file` position per
           // file-shaped value scanned out of the record's attribute envelope.
@@ -1245,7 +1286,7 @@ export class AttioAdapter extends BaseAdapter {
       // program's check say the list is unknown and never say why.
       if (!attrs) throw err;
     }
-    const { objects } = await this.warmCatalogs();
+    const objects = await this.warmObjects();
     return buildPerListTypeDescriptor(list, attrs, objects);
   }
 
@@ -1497,7 +1538,7 @@ export class AttioAdapter extends BaseAdapter {
 
   async getFieldValue(input: GetFieldValueInput): Promise<unknown> {
     // A change (an arrival's landing) holds its fields flat, by their names.
-    const changed = objectOfChangeType((await this.warmCatalogs()).objects, input.position.recordType);
+    const changed = objectOfChangeType((await this.warmObjects()), input.position.recordType);
     if (changed) return changeFieldOf(positionData(input.position), input.fieldId);
     if (!isStablePosition(input.position)) {
       if (input.position.adapterType !== this.adapterType) {
@@ -1588,6 +1629,7 @@ export class AttioAdapter extends BaseAdapter {
       // Meta-root hop: the NATURAL edge name is the target type's display
       // name (`Companies`, `People`, …). Resolve it to the internal typeId
       // `getRelatedFromMeta` scans (`attio:companies`).
+      await this.failUnlessListsReadable(naturalName(input.fieldId));
       const recordType = (await this.resolver()).collectionTypeId(naturalName(input.fieldId));
       // Push the hop's WHERE down to the records-query API so an unbounded
       // collection never pages every record (chunk 7). Falls back to a
@@ -1602,7 +1644,7 @@ export class AttioAdapter extends BaseAdapter {
     }
 
     // A change → the record it changed, read from Attio now.
-    const changed = objectOfChangeType((await this.warmCatalogs()).objects, input.position.recordType);
+    const changed = objectOfChangeType((await this.warmObjects()), input.position.recordType);
     if (changed) {
       if (naturalName(input.fieldId) !== changed.singular) return [];
       return this.changedRecord(changed, positionData(input.position));
@@ -1914,7 +1956,7 @@ export class AttioAdapter extends BaseAdapter {
     if (rawValue == null) return [];
     const valueEntries = Array.isArray(rawValue) ? rawValue : [rawValue];
 
-    const { objects } = await this.warmCatalogs();
+    const objects = await this.warmObjects();
     const client = await this.getApiClient();
     const results: RelatedResult[] = [];
     for (const entry of valueEntries) {
@@ -2005,6 +2047,7 @@ export class AttioAdapter extends BaseAdapter {
     if (input.position.recordType === META_RECORD_TYPE) {
       // Meta-root hop: resolve the NATURAL target-type name → internal typeId,
       // matching the eager `getRelated` path.
+      await this.failUnlessListsReadable(naturalName(input.fieldId));
       const recordType = (await this.resolver()).collectionTypeId(naturalName(input.fieldId));
       return this.relatedPageFromMeta({
         edgeFieldId: recordType,
@@ -2121,7 +2164,7 @@ export class AttioAdapter extends BaseAdapter {
   private async getListsForRecord(position: SourcePosition): Promise<RelatedResult[]> {
     const naturalType = naturalName(position.recordType ?? '');
     const obj = await this.requireStructuredId(naturalType, 'getRelated');
-    const { lists } = await this.warmCatalogs();
+    const lists = await this.warmLists();
     // Land on THIS object's membership type — the same type the `Lists` edge
     // targets — so the declared target and the read positions agree.
     const recordType = listMembershipDisplayName(obj);
@@ -2345,7 +2388,7 @@ export class AttioAdapter extends BaseAdapter {
     displayName: string,
   ): Promise<AttioObjectInfo | null> {
     if (!objectCatalogCache.get(this.teamId)) {
-      await this.warmCatalogs();
+      await this.warmObjects();
     }
     const catalog = objectCatalogCache.get(this.teamId);
     if (!catalog) return null;
@@ -2368,11 +2411,17 @@ export class AttioAdapter extends BaseAdapter {
     recordType: string | null;
     edgeName: string;
   }): Promise<AttioListInfo | null> {
-    if (!listsCache.get(this.teamId)) {
-      await this.warmCatalogs();
-    }
-    const lists = listsCache.get(this.teamId) ?? [];
     if (input.recordType === null) return null;
+    let lists: AttioListInfo[];
+    try {
+      lists = await this.warmLists();
+    } catch (err) {
+      // The record's own edges are read without the lists; only a name that
+      // may be a list's fails, with Attio's reason.
+      const described = await this.describe(input.recordType);
+      if (described?.references.some((r) => r.fieldId === input.edgeName || r.name === input.edgeName)) return null;
+      throw err;
+    }
     // Resolve the record's object slug from its NATURAL recordType (the
     // object's display name); per-list scoping keys on slug.
     const recordSlug = await this.resolveObjectSlugFromRecordType(
@@ -2496,7 +2545,7 @@ export class AttioAdapter extends BaseAdapter {
     objectId: string,
   ): Promise<string | null> {
     if (!objectCatalogCache.get(this.teamId)) {
-      await this.warmCatalogs();
+      await this.warmObjects();
     }
     const obj = objectCatalogCache.get(this.teamId)?.get(objectId);
     return obj?.name ?? null;

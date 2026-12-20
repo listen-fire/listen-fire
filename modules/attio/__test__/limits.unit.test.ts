@@ -2,6 +2,7 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+import { makeMetaPosition } from 'movement-engine/public/catalog';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { AttioAdapter } from '../adapter';
@@ -198,5 +199,63 @@ describe('a list whose type cannot be built', () => {
   it('fails naming why when the lists cannot be read, and does not keep an empty list of lists', async () => {
     const adapter = adapterWithList({ lists: new Error('Attio Error: 503 (Service Unavailable): down') });
     await expect(adapter.describe('Big List')).rejects.toThrow('AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: Attio Error: 503 (Service Unavailable): down');
+  });
+});
+
+describe('a key that can never read the lists still reads, writes and checks every object (C1)', () => {
+  const refused = 'Attio Error: 403 (Forbidden): the token lacks the list_configuration:read scope';
+  function adapterRefusedLists() {
+    const adapter = new AttioAdapter(testHost('team-c1'));
+    const created: string[] = [];
+    const listReads: number[] = [];
+    const client = {
+      listObjects: async () => [{ id: 'obj-companies', name: 'Companies', singular: 'Company', slug: 'companies' }],
+      listLists: async () => {
+        listReads.push(1);
+        throw new Error(refused);
+      },
+      listAttributes: async () => [{ id: 'attr-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false, isUnique: true }],
+      queryRecordsWithFilter: async () => [],
+      createRecord: async ({ objectId }: { objectId: string }) => {
+        created.push(objectId);
+        return { id: { record_id: 'rec-acme' }, values: {}, web_url: 'https://app.attio.com/rec-acme' };
+      },
+    };
+    Reflect.set(adapter, 'getApiClient', async () => client);
+    return { adapter, created, listReads };
+  }
+
+  it('writes a company, its unique by search included', async () => {
+    const { adapter, created } = adapterRefusedLists();
+    const resolved = await adapter.resolveEntity({ recordType: 'Companies', candidates: [], constraints: { any: [{ all: [{ field: 'name' }] }] }, record: { name: 'Acme' } } as never);
+    expect(resolved.candidates).toEqual([]);
+    const written = await adapter.createRecord({ recordType: 'Companies', fields: { name: 'Acme' }, mutationContext: { source: { adapterType: 'attio' } } } as never);
+    expect(written.externalId).toBe('rec-acme');
+    expect(created).toEqual(['companies']);
+  });
+
+  it('describes every entry point a check asks for, with the list types left out', async () => {
+    const { adapter } = adapterRefusedLists();
+    const entries = await adapter.listEntryPoints();
+    const names = entries.map((entry) => entry.displayName);
+    expect(names).toContain('Companies');
+    expect(names).not.toContain('List');
+    expect(names).not.toContain('Companies List');
+    for (const entry of entries) await expect(adapter.describe(entry.typeId)).resolves.not.toBeUndefined();
+    const companies = await adapter.describe('Companies');
+    expect(companies?.references.map((r) => r.fieldId)).not.toContain('Lists');
+    const root = await adapter.edgesFrom(makeMetaPosition('attio'));
+    expect(root?.descriptor.references.map((r) => r.fieldId)).toEqual(['Companies']);
+  });
+
+  it('fails a read or describe of a list type by name, with Attio’s reason, every time it is asked', async () => {
+    const { adapter, listReads } = adapterRefusedLists();
+    const reason = `AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: ${refused}`;
+    await expect(adapter.describe('Big List')).rejects.toThrow(reason);
+    await expect(adapter.getRelated({ position: makeMetaPosition('attio'), fieldId: 'Big List', direction: 'outgoing' })).rejects.toThrow(reason);
+    await expect(adapter.createRecord({ recordType: 'Big List', fields: {}, mutationContext: { source: { adapterType: 'attio' } } } as never)).rejects.toThrow(reason);
+    const before = listReads.length;
+    await expect(adapter.describe('Big List')).rejects.toThrow(reason);
+    expect(listReads.length).toBeGreaterThan(before);
   });
 });
