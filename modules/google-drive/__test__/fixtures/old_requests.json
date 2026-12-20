@@ -200,7 +200,7 @@
    "query": [
     [
      "fields",
-     "id,name,mimeType,webViewLink,size"
+     "id,name,mimeType,webViewLink,size,trashed"
     ]
    ],
    "contentType": null,
@@ -213,7 +213,7 @@
    "query": [
     [
      "fields",
-     "id,name,mimeType,webViewLink,size"
+     "id,name,mimeType,webViewLink,size,trashed"
     ]
    ],
    "contentType": null,

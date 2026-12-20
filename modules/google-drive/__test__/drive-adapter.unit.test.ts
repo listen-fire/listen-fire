@@ -513,7 +513,7 @@ describe('GoogleDriveFilesAdapter create-only writes', () => {
     ).rejects.toThrow(/create-only/);
   });
 
-  it('deleteRecord throws a create-only error', async () => {
+  it('deleteRecord of a folder or a file is refused, saying what can be deleted', async () => {
     const { adapter } = makeAdapter();
     await expect(
       adapter.deleteRecord({
@@ -521,7 +521,7 @@ describe('GoogleDriveFilesAdapter create-only writes', () => {
         externalId: 'whatever',
         mutationContext: {} as never,
       } as DeleteInput),
-    ).rejects.toThrow(/create-only/);
+    ).rejects.toThrow(/does not delete folders or files/);
   });
 });
 

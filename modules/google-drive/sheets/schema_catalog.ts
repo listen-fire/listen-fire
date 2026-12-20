@@ -503,8 +503,9 @@ export async function loadSpreadsheetSurface(input: {
     if (err instanceof CredentialRefusedError) throw err;
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Google Sheets: spreadsheet ${spreadsheetId} could not be introspected — ${reason}. ` +
-        'If it was deleted or access was revoked, the grant is stale: re-pick the spreadsheet or revoke it.',
+      `Google Sheets: spreadsheet ${spreadsheetId} is granted here, but could not be read — ${reason}. ` +
+        'If Google no longer shows it (deleted, trashed, or access revoked), restore it and grant it again in a run ' +
+        '(write drive-[:Grants]-> { Id }), or stop reading it by deleting its Grant.',
     );
   }
 }

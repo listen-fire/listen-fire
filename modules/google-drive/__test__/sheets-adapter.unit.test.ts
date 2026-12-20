@@ -390,7 +390,7 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
   it('a stale grant hop errors honestly instead of walking to a leafless node', async () => {
     // "No leaves" and "the spreadsheet is gone" are different facts. The
     // grant hop is STRICT: a failed introspection propagates with the
-    // stale-grant hint, never degrades to an empty surface.
+    // granted-here-but-gone text, never degrades to an empty surface.
     grantedSpreadsheetIds.push('spr-GONE');
     const { adapter } = makeAdapter();
     const failing = {
@@ -409,7 +409,7 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
         recordType: 'Spreadsheet',
         identity: { kind: 'stable', recordId: 'spr-GONE', data: { Title: 'Sheet spr-GONE' } },
       }),
-    ).rejects.toThrow(/stale/);
+    ).rejects.toThrow(/spr-GONE is granted here, but could not be read.*deleting its Grant/s);
   });
 
 

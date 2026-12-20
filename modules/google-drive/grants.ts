@@ -47,12 +47,15 @@ export interface DriveGrants {
   /** In the order the host lists its keys. */
   list(): Promise<GrantedDriveItem[]>;
   grant(item: GrantedDriveItem): Promise<void>;
+  /** Forgets the item; one that was not granted is left as it is. */
+  revoke(itemId: string): Promise<void>;
 }
 
 export function driveGrants(kv: ModuleKv): DriveGrants {
   return {
     list: () => grantedItems(kv),
     grant: ({ itemId, mimeType, name }) => kv.set(`${GRANTED_PREFIX}${itemId}`, { mimeType, name }),
+    revoke: (itemId) => kv.delete(`${GRANTED_PREFIX}${itemId}`),
   };
 }
 

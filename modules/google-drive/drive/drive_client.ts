@@ -16,6 +16,8 @@ export interface DriveItem {
   mimeType: string;
   webViewLink: string | null;
   size: number | null;
+  /** In Google's trash. Only a read of one item asks for it. */
+  trashed?: boolean;
 }
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -49,6 +51,7 @@ interface DriveFileAnswer {
   mimeType?: string | null;
   webViewLink?: string | null;
   size?: string | number | null;
+  trashed?: boolean | null;
 }
 
 function toDriveItem(f: DriveFileAnswer): DriveItem {
@@ -58,6 +61,7 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
     mimeType: f.mimeType ?? '',
     webViewLink: f.webViewLink ?? null,
     size: f.size != null ? Number(f.size) : null,
+    ...(f.trashed != null ? { trashed: f.trashed } : {}),
   };
 }
 
@@ -253,7 +257,7 @@ export class GoogleDriveClient {
         what: `reading ${options.fileId}`,
         method: 'GET',
         path: `/drive/v3/files/${encodeURIComponent(options.fileId)}`,
-        query: { fields: ITEM_FIELDS },
+        query: { fields: `${ITEM_FIELDS},trashed` },
       });
       return answer.id ? toDriveItem(answer) : null;
     } catch (err) {

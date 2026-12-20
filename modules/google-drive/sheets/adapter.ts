@@ -84,6 +84,14 @@ import {
   listCollection as rowListCollection,
 } from './row';
 
+/** A spreadsheet the connection holds no grant for (never granted, or its Grant deleted). */
+function notGranted(spreadsheetId: string): Error {
+  return new Error(
+    `Google Sheets: the spreadsheet "${spreadsheetId}" is not granted here. Nothing was read or written. ` +
+      'Grant it in a run (write drive-[:Grants]-> { Id }) first.',
+  );
+}
+
 /** The catalog a leaf write resolves against, and the one spreadsheet it is in
  *  (undefined when the leaf is in none). */
 interface LeafScope {
@@ -216,10 +224,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     if (spreadsheetId !== undefined) {
       const grants = await this.grants.list();
       if (!grants.some((g) => g.spreadsheetId === spreadsheetId)) {
-        throw new Error(
-          `Google Sheets: the spreadsheet "${spreadsheetId}" is not granted here, so "${name}" was not written. ` +
-            'Grant it in a run (write drive-[:Grants]-> { Id }) first.',
-        );
+        throw notGranted(spreadsheetId);
       }
       const client = await this.getApiClient();
       return { catalog: await loadSpreadsheetSurface({ client, spreadsheetId }), spreadsheetId };
@@ -573,7 +578,11 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     if (input.position.identity.kind !== 'stable') return [];
     const spreadsheetId = input.position.identity.recordId;
     const grants = await this.grants.list();
-    if (!grants.some((g) => g.spreadsheetId === spreadsheetId)) return [];
+    if (!grants.some((g) => g.spreadsheetId === spreadsheetId)) {
+      // A spreadsheet node whose grant is gone (deleted, or never made) is a read of something not granted; any other position (a row, a cell) has no edges here.
+      if (input.position.recordType === SPREADSHEET_META_TYPE) throw notGranted(spreadsheetId);
+      return [];
+    }
     if (input.fieldId === NAMED_CELLS_EDGE) return this.namedCellReads(spreadsheetId);
     if (input.fieldId === CELLS_EDGE) return this.cellReads(spreadsheetId, input.where);
     return this.tableRows(spreadsheetId, input.fieldId);

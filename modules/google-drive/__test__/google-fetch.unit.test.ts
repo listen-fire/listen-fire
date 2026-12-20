@@ -52,7 +52,7 @@ describe('ids and names reach Google as themselves', () => {
     await drive.findFolder({ name: awkward, parentId: awkward });
     await drive.copyFile({ fileId: awkward, parentId: 'p' });
     expect(sent[0].url.pathname).toBe('/drive/v3/files/it\'s%20a%2Fb%3Fc%23d%20%5C%20e');
-    expect(sent[0].url.search).toBe('?fields=id%2Cname%2CmimeType%2CwebViewLink%2Csize');
+    expect(sent[0].url.search).toBe('?fields=id%2Cname%2CmimeType%2CwebViewLink%2Csize%2Ctrashed');
     expect(sent[1].url.searchParams.get('q')).toBe(
       "name = 'it\\'s a/b?c#d \\\\ e' and 'it\\'s a/b?c#d \\\\ e' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
     );

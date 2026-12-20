@@ -197,7 +197,9 @@ function describeGrant(): SchemaTypeDescriptor {
       '(`write drive-[:Grants]-> { Id: "…" }`) asks Drive for the id and keeps ' +
       'it only if Drive shows it to this connection; a granted folder then ' +
       'reads under `Folders`, a granted file under `Files`, a granted ' +
-      'spreadsheet under `Spreadsheet`. Writing an id again reads it again.',
+      'spreadsheet under `Spreadsheet`. Writing an id again reads it again. ' +
+      'Deleting a Grant (`delete g`) makes this connection stop reading the item; ' +
+      'the item itself is not touched in Drive.',
     fields: [
       field('id', {
         displayName: 'Id',
@@ -211,6 +213,7 @@ function describeGrant(): SchemaTypeDescriptor {
     references: [],
     uniquenessConstraints: undefined,
     uniquenessAuthorable: false,
+    deletable: true,
   };
 }
 

@@ -172,7 +172,7 @@ export function gdriveRoutes(store: EntityStore): Router {
 
   r.get('/drive/v3/files/:id', (req, res) => {
     const file = store.get(SVC, 'file', req.params.id);
-    if (!file) return res.status(404).json({ error: 'not found' });
+    if (!file || file.data.granted === false) return res.status(404).json({ error: 'not found' });
     if (req.query.alt === 'media') {
       res.setHeader(
         'Content-Type',

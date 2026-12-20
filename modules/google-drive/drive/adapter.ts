@@ -172,6 +172,9 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
       const folder = positionData(input.position) as DriveItem | null;
       if (!folder?.id) return [];
       const edgeId = await this.resolveEdgeReadId(input.position.recordType, input.fieldId);
+      if (edgeId === DRIVE_FOLDER_EDGES.folders || edgeId === DRIVE_FOLDER_EDGES.files) {
+        await this.requireStillShown(client, folder.id);
+      }
       if (edgeId === DRIVE_FOLDER_EDGES.folders) {
         return this.itemPositions(await client.listChildren({ parentId: folder.id, kind: 'folder' }));
       }
@@ -182,6 +185,21 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
     }
 
     return []; // files carry no outgoing edges
+  }
+
+  /** A granted folder is checked with Google before its children are read: one
+   *  Google no longer shows the connection (deleted, trashed, access revoked)
+   *  fails the read by name, where its listing might come back empty. A child
+   *  folder is not a grant, so it is not checked. */
+  private async requireStillShown(client: GoogleDriveClient, folderId: string): Promise<void> {
+    if (!(await this.grants.list()).some((g) => g.itemId === folderId)) return;
+    const shown = await client.getFile({ fileId: folderId });
+    if (shown === null || shown.trashed === true) {
+      throw new Error(
+        `Google Drive: ${folderId} is granted here, but Google no longer shows it to this connection (deleted, trashed, or access revoked). Nothing was read. ` +
+          'Restore it in Drive and grant it again in a run (write drive-[:Grants]-> { Id }), or stop reading it by deleting its Grant.',
+      );
+    }
   }
 
   private itemPositions(items: DriveItem[]): RelatedResult[] {
@@ -250,7 +268,7 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
   }
 
   async deleteRecord(input: DeleteInput): Promise<DeleteResult> {
-    return writeDeleteRecord({ del: input });
+    return writeDeleteRecord({ del: input, grants: this.grants, log: this.log });
   }
 
   /**

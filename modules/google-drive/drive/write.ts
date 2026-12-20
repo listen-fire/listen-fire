@@ -91,6 +91,14 @@ export async function createRecord(input: {
  *  before it reaches a path. */
 const DRIVE_ID = /^[A-Za-z0-9_-]+$/;
 
+/** A Grant's Id, or a refusal naming what it must be. */
+function grantIdOf(id: unknown): string {
+  if (typeof id !== 'string' || !DRIVE_ID.test(id)) {
+    throw new Error(`Google Drive: a Grant's Id is a Drive file or folder id: letters, digits, - and _ only; got ${JSON.stringify(id ?? null)}`);
+  }
+  return id;
+}
+
 /** Grant an item: Drive is asked for it with this connection's token, and it
  *  is kept only if Drive shows it, so a grant never names an item the
  *  connection cannot read. Writing a granted id again keeps what Drive
@@ -102,13 +110,13 @@ async function createGrant(input: {
   write: WriteInput;
 }): Promise<WriteResult> {
   const { client, grants, log, write } = input;
-  const id = write.fields.id;
-  if (typeof id !== 'string' || !DRIVE_ID.test(id)) {
-    throw new Error(`Google Drive: a Grant's Id is a Drive file or folder id: letters, digits, - and _ only; got ${JSON.stringify(id ?? null)}`);
-  }
+  const id = grantIdOf(write.fields.id);
   const item = await client.getFile({ fileId: id });
   if (item === null) {
     throw new Error(`Google Drive cannot grant ${id}: Drive does not show this connection that file or folder. Nothing was granted.`);
+  }
+  if (item.trashed === true) {
+    throw new Error(`Google Drive cannot grant ${id}: it is in Google's trash. Nothing was granted.`);
   }
   await grants.grant({ itemId: id, mimeType: item.mimeType, name: item.name });
   log.info(`[GDrive] Granted ${id} (${item.mimeType})`);
@@ -373,11 +381,21 @@ export async function updateRecord(_input: { update: UpdateInput }): Promise<Upd
   );
 }
 
-export async function deleteRecord(_input: { del: DeleteInput }): Promise<DeleteResult> {
-  throw new Error(
-    'Google Drive is create-only — deleteRecord is not supported. Created ' +
-      'folders/files have no delete path through this adapter.',
-  );
+/** A Grant is deleted by forgetting its id: reads of the item then fail as for
+ *  one never granted. Nothing is asked of Drive, and the item is not touched
+ *  there. Folders and files cannot be deleted. */
+export async function deleteRecord(input: { del: DeleteInput; grants: DriveGrants; log: ModuleLog }): Promise<DeleteResult> {
+  const { del, grants, log } = input;
+  if (requireStructuredId(del.recordType, 'deleteRecord') !== 'grant') {
+    throw new Error(
+      'Google Drive does not delete folders or files: this adapter creates them only. ' +
+        'To stop reading a granted folder or file, delete its Grant (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`).',
+    );
+  }
+  const id = grantIdOf(del.externalId);
+  await grants.revoke(id);
+  log.info(`[GDrive] Revoked ${id}`);
+  return {};
 }
 
 // ── resolveEntity — always empty (Drive is create-only) ────────────────────────
