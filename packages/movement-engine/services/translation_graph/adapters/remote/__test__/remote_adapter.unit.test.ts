@@ -615,6 +615,39 @@ describe('fetchRemoteManifest refuses an older server', () => {
   });
 });
 
+describe('a jwtBearer credential, whose token this host does not make yet', () => {
+  const gsa = {
+    name: 'gsa',
+    kind: 'jwtBearer' as const,
+    fields: [{ name: 'client_email', secret: false }, { name: 'private_key' }],
+    jwtBearer: {
+      key: 'private_key',
+      algorithm: 'RS256' as const,
+      claims: { iss: { field: 'client_email' } },
+      audience: 'tokenAddress' as const,
+      statementSeconds: 300,
+      tokenAddress: [{ text: 'https://oauth2.googleapis.com/token' }],
+      statementIn: 'assertionForm' as const,
+      answer: { token: 'access_token' },
+    },
+  };
+  const refusal = 'declares credential "gsa" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet';
+
+  it('is refused by name when the manifest is read', async () => {
+    postRpcMock.mockResolvedValueOnce({ protocolVersion: 2, protocolMinor: 14, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [], credentials: [gsa] });
+    await expect(fetchRemoteManifest(config, 's3cr3t')).rejects.toThrow(`Remote adapter "remote-email" at ${config.baseUrl} ${refusal}`);
+  });
+
+  it('is refused when bound, whatever methods the module lists', () => {
+    for (const methods of [ALL_METHODS, [...ALL_METHODS, 'refreshCredential']]) {
+      const binding = { name: 'gsa', secrets: {} as never, ref: 'gsa' };
+      expect(() =>
+        createRemoteAdapter({ documents, config, secret: 's3cr3t', cacheScopeId: CACHE_SCOPE, manifest: { ...manifest(methods), credentials: [gsa] }, credential: binding }),
+      ).toThrow(`Remote adapter "remote-email" ${refusal}`);
+    }
+  });
+});
+
 describe('RemoteAdapter.resolveFileRef (url→stream)', () => {
   const ref: FileRef = {
     __brand: 'FileRef',

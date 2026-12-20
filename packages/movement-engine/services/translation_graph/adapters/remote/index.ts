@@ -231,6 +231,8 @@ export async function fetchRemoteManifest(
     method: 'manifest',
     adapter: config.adapterType,
   });
+  const jwtBearer = jwtBearerDeclared(result.credentials);
+  if (jwtBearer !== undefined) throw new Error(`Remote adapter "${config.adapterType}" at ${config.baseUrl} ${jwtBearerRefusal(jwtBearer)}`);
   return {
     adapterType: result.adapterType,
     // Sole sanctioned boundary `as`: validated wire value → branded domain.
@@ -242,6 +244,16 @@ export async function fetchRemoteManifest(
     ...(result.credentials !== undefined ? { credentials: result.credentials } : {}),
     ...(result.limits !== undefined ? { limits: result.limits } : {}),
   };
+}
+
+/** A `jwtBearer` declaration among `credentials`: this host does not make its token yet, and holds none of
+ *  its rules, so it refuses the module rather than hand it the key. */
+function jwtBearerDeclared(credentials: readonly WireCredentialDeclarationShape[] | undefined): WireCredentialDeclarationShape | undefined {
+  return credentials?.find((credential) => credential.kind === 'jwtBearer');
+}
+
+function jwtBearerRefusal(declaration: WireCredentialDeclarationShape): string {
+  return `declares credential "${declaration.name}" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet`;
 }
 
 interface RemoteAdapterInput {
@@ -326,6 +338,8 @@ export class RemoteAdapter implements Adapter {
     if (declaration === undefined) {
       throw new Error(`Remote adapter "${this.config.adapterType}" declares no credential "${binding.name}"; it is not sent one`);
     }
+    const jwtBearer = jwtBearerDeclared(manifest.credentials);
+    if (jwtBearer !== undefined) throw new Error(`Remote adapter "${this.config.adapterType}" ${jwtBearerRefusal(jwtBearer)}`);
     if (!isCredentialChannel(this.config.baseUrl)) throw new CredentialChannelRefused(this.config.adapterType, this.config.baseUrl);
     const refresher = this.advertised.has('refreshCredential')
       ? this.moduleRefresher(declaration)

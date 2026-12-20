@@ -576,6 +576,9 @@ async function readManifest(component: LoadedComponent): Promise<WireManifestRes
   const manifest = METHODS.manifest.result.safeParse(body.result);
   if (!manifest.success) throw new ModuleAnswerInvalid(component.name, 'manifest', issueOf(manifest.error));
   if (manifest.data.plugins !== undefined) throw new Error(`module "${component.name}" offers functions (a plugin module), and this loader loads adapters only: run it in listen-fire, which runs a plugin module's component`);
+  // This host sends a component every stored field, so it would hand over the key: refused until it makes the token itself.
+  const jwtBearer = manifest.data.credentials?.find((credential) => credential.kind === 'jwtBearer');
+  if (jwtBearer !== undefined) throw new Error(`module "${component.name}" declares credential "${jwtBearer.name}" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet`);
   return manifest.data;
 }
 
