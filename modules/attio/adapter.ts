@@ -1024,13 +1024,12 @@ export class AttioAdapter extends BaseAdapter {
     }
     let lists = cachedLists ?? [];
     if (!cachedLists) {
+      // A failure kept as "no lists" would drop every list type from the
+      // catalog until the cache expired, and a check would not say why.
       try {
         lists = await client.listLists();
       } catch (err) {
-        logger.warn('[AttioAdapter.warmCatalogs] /v2/lists failed; per-list edges will be unavailable', {
-          teamId: this.teamId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        throw new Error(`AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
       }
       listsCache.set(this.teamId, lists);
     }
@@ -1242,14 +1241,9 @@ export class AttioAdapter extends BaseAdapter {
       // attribute-cache read stays cheap on repeat describes.
       attrs = await withAttributeOptions(client, { listId: list.id }, attrs);
     } catch (err) {
-      if (!attrs) {
-        logger.warn('[AttioAdapter.describePerList] failed to fetch list attributes', {
-          listId: list.id,
-          listName: list.name,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return null;
-      }
+      // With nothing kept from before, leaving the type out would make a
+      // program's check say the list is unknown and never say why.
+      if (!attrs) throw err;
     }
     const { objects } = await this.warmCatalogs();
     return buildPerListTypeDescriptor(list, attrs, objects);

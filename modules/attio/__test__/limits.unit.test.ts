@@ -171,3 +171,32 @@ describe('a write whose search for a match found more records than the judge tak
     expect(result.candidates).toHaveLength(25);
   });
 });
+
+describe('a list whose type cannot be built', () => {
+  function adapterWithList(failing: { lists?: Error; attributes?: Error }) {
+    const adapter = new AttioAdapter(testHost(`team-a3-${failing.lists ? 'lists' : 'attributes'}`));
+    const client = {
+      listObjects: async () => [{ id: 'deals', name: 'Deal', singular: 'Deal', slug: 'deals' }],
+      listLists: async () => {
+        if (failing.lists) throw failing.lists;
+        return [{ id: 'list-big', name: 'Big List', parentObjectSlugs: ['deals'], apiSlug: 'big_list' }];
+      },
+      listAttributes: async ({ listId }: { listId?: string }) => {
+        if (listId !== undefined && failing.attributes) throw failing.attributes;
+        return [{ id: 'a-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false }];
+      },
+    };
+    Reflect.set(adapter, 'getApiClient', async () => client);
+    return adapter;
+  }
+
+  it('fails the describe naming why, when the list\'s attributes cannot be read, rather than leave the type out (A3)', async () => {
+    const cut = new Error('@lf/attio: reading the attributes of the list list-big stopped after 20 pages (10000 attributes) with more still to read. Raise the setting attribute_pages (now 20) to read more.');
+    await expect(adapterWithList({ attributes: cut }).describe('Big List')).rejects.toThrow('Raise the setting attribute_pages (now 20)');
+  });
+
+  it('fails naming why when the lists cannot be read, and does not keep an empty list of lists', async () => {
+    const adapter = adapterWithList({ lists: new Error('Attio Error: 503 (Service Unavailable): down') });
+    await expect(adapter.describe('Big List')).rejects.toThrow('AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: Attio Error: 503 (Service Unavailable): down');
+  });
+});
