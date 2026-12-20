@@ -4,6 +4,24 @@ Google Drive with Google Sheets inside it, as one module: granted folders and fi
 
 The module is built as a WebAssembly component (`dist/google-drive.wasm`) and reaches `www.googleapis.com` and `sheets.googleapis.com`, plus the host of a base URL you give it.
 
+## Granting
+
+- A run grants a folder, file or spreadsheet by writing it: `write drive-[:Grants]-> { Id: "…" }`. The module asks Google for the id and keeps the grant only if Google shows it to the connection.
+- Google decides what it shows by the Google account that signed in and the app (the OAuth client), not by the connection. Two credentials signed in with one account and one app see the same items, so each can grant what the other created or was given, and a granted folder also lists the files the other made in it.
+- Under Google's narrow `drive.file` permission, Google shows only what the app created or a person picked with Google's picker. A spreadsheet made by hand is refused until it is picked, or you make a new one in a run and copy the data in.
+- A grant is removed by deleting it: `delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`. The item itself is not touched in Drive.
+- A granted folder or spreadsheet that Google no longer shows the connection (deleted, trashed, or access revoked) fails a read of it by name. Restore it and grant it again, or delete its Grant.
+- Items on a shared drive are not read in this release, and a grant of one is refused.
+- Signing in to the credential again (for example after a 401) gives it a new state and forgets every grant kept for the old one. Grant each item again in a run.
+
+## Reading folders
+
+- A folder's children are read page by page, 200 to a page, up to the `folder_pages` setting (50, so 10,000 children). A folder with more fails the read by name, and a page token Google gives twice does too. A short list is never answered.
+
+## Files at a url
+
+- A file given at a url is fetched through listen-fire, which sends a request only to `www.googleapis.com`, `sheets.googleapis.com` and the host of a base URL given to the module. A url on any other host is refused by name, and nothing is sent to Drive.
+
 ## Writing text to a spreadsheet
 
 - A text a program writes to a plain tab is stored as the text it is. A value that starts with `=` is not a formula, and a date written as text stays text. A number written as a number stays a number.

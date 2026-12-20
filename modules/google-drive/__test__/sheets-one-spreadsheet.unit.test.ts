@@ -176,7 +176,7 @@ describe('a connection positioned at a spreadsheet', () => {
 });
 
 describe('a token Google refuses (401) while the Sheets write looks up its table', () => {
-  const refused = () => new CredentialRefusedError('Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential.');
+  const refused = () => new CredentialRefusedError('Google refused the access token (HTTP 401): sign in to the @lf/google-drive credential again. Signing in again forgets every grant kept for it, so grant each item again in a run (write drive-[:Grants]-> { Id: "…" }).');
 
   it.each([
     ['with a parent link', write('A'), {}],

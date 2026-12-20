@@ -181,7 +181,7 @@ test('Google Drive as a component: a grant Drive refuses keeps nothing, and a fi
 
     const refused = await run(dir, 'run', 'stranger');
     assert.notEqual(refused.code, 0, refused.out);
-    assert.ok(refused.out.includes('Google Drive cannot grant doc-gone: Drive does not show this connection that file or folder. Nothing was granted.'), refused.out);
+    assert.ok(refused.out.includes('Google Drive cannot grant doc-gone: Drive does not show this connection that file or folder, or it is on a shared drive (shared drives are not read in this release). Nothing was granted.'), refused.out);
     assert.deepEqual(stateKeys(dir, 'henry_drive'), []);
 
     assert.equal((await run(dir, 'run', 'grant')).code, 0);

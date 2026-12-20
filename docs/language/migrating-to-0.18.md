@@ -153,7 +153,19 @@ The spreadsheets a Sheets connection was granted are not carried over either. Gr
 write drive-[:Grants]-> { Id: "1AbC…" }
 ```
 
-Drive must show the spreadsheet to the connection: the connection asks Google for it, and keeps nothing if Google does not answer.
+The module asks Google for the id and keeps the grant only if Google shows the spreadsheet to the connection. Google decides that by the Google account that signed in and the app (the OAuth client), not by the connection, and under Google's narrow `drive.file` permission it shows only what that app created or was given through Google's picker. So:
+
+- A spreadsheet you made by hand in Google Sheets or Drive is not shown, and granting it in a run is refused with "Drive does not show this connection that file or folder". Pick it where your host offers Google's picker, or make a new spreadsheet in a run and copy the data into it:
+
+  ```
+  write drive-[:Spreadsheet]-> { Title: "Pipeline Sheet" }
+  ```
+
+- A spreadsheet the old Sheets connection was given is shown to the Drive connection only when both signed in with the same Google account and the same OAuth client id. With a different client id it is refused the same way.
+- Two credentials signed in with one Google account and one OAuth client see the same items, so each can grant what the other was shown, and a granted folder also lists the files the other made in it.
+- Items on a shared drive are not read in this release, and a grant of one is refused.
+
+Grants made the old way are not carried over. The Sheets module's grants are not (above), and neither are the grants a served Google Drive module kept in its state folder. After upgrading, grant each folder, file and spreadsheet again: in a run with one `write drive-[:Grants]-> { Id: "…" }` for each, or through Google's picker where your host offers it. A grant is removed by deleting it (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`). Signing in to the credential again also forgets every grant kept for it, so grant them again after that too.
 
 ### Retries
 

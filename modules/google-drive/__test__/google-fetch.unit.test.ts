@@ -130,7 +130,7 @@ describe('each source of a wait', () => {
 });
 
 describe('a token Google refuses', () => {
-  const REFUSED = 'Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential.';
+  const REFUSED = 'Google refused the access token (HTTP 401): sign in to the @lf/google-drive credential again. Signing in again forgets every grant kept for it, so grant each item again in a run (write drive-[:Grants]-> { Id: "…" }).';
 
   it('Drive and Sheets both report the credential refused, so the host can sign in again', async () => {
     const drive = new GoogleDriveClient({ accessToken: async () => 't', fetch: scripted([json(401, { error: { code: 401 } })]).fetch });

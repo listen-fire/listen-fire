@@ -113,7 +113,7 @@ async function createGrant(input: {
   const id = grantIdOf(write.fields.id);
   const item = await client.getFile({ fileId: id });
   if (item === null) {
-    throw new Error(`Google Drive cannot grant ${id}: Drive does not show this connection that file or folder. Nothing was granted.`);
+    throw new Error(`Google Drive cannot grant ${id}: Drive does not show this connection that file or folder, or it is on a shared drive (shared drives are not read in this release). Nothing was granted. A run can grant only an item this app created or one a person picked with Google's picker: create it in a run, or pick it where your host offers the picker.`);
   }
   if (item.trashed === true) {
     throw new Error(`Google Drive cannot grant ${id}: it is in Google's trash. Nothing was granted.`);

@@ -30,7 +30,7 @@ export function googleFetch(fetchImpl: typeof fetch, retry?: RetryFetchOptions):
   return async (input, init) => {
     const response = await send(input, init);
     if (response.status === 401) {
-      throw new CredentialRefusedError('Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential.');
+      throw new CredentialRefusedError('Google refused the access token (HTTP 401): sign in to the @lf/google-drive credential again. Signing in again forgets every grant kept for it, so grant each item again in a run (write drive-[:Grants]-> { Id: "…" }).');
     }
     return response;
   };

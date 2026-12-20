@@ -92,7 +92,9 @@ describe('the grant write', () => {
   it('a grant Drive does not answer for keeps nothing and says so', async () => {
     const { adapter, held } = makeAdapter();
     await expect(adapter.createRecord(grantWrite('not-there'))).rejects.toThrow(
-      'Google Drive cannot grant not-there: Drive does not show this connection that file or folder. Nothing was granted.',
+      'Google Drive cannot grant not-there: '+
+        'Drive does not show this connection that file or folder, or it is on a shared drive (shared drives are not read in this release). Nothing was granted. ' +
+        "A run can grant only an item this app created or one a person picked with Google's picker: create it in a run, or pick it where your host offers the picker.",
     );
     expect([...held.keys()]).toEqual([]);
   });

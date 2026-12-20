@@ -195,11 +195,13 @@ function describeGrant(): SchemaTypeDescriptor {
     description:
       'A Drive file or folder this connection reads from. Writing one ' +
       '(`write drive-[:Grants]-> { Id: "…" }`) asks Drive for the id and keeps ' +
-      'it only if Drive shows it to this connection; a granted folder then ' +
+      'it only if Google shows it to the Google account and app this connection ' +
+      'signed in with (two connections signed in with one account and one app see ' +
+      'the same items, and each can grant what the other was shown); a granted folder then ' +
       'reads under `Folders`, a granted file under `Files`, a granted ' +
       'spreadsheet under `Spreadsheet`. Writing an id again reads it again. ' +
       'Deleting a Grant (`delete g`) makes this connection stop reading the item; ' +
-      'the item itself is not touched in Drive.',
+      'the item itself is not touched in Drive. Items on a shared drive are not read in this release.',
     fields: [
       field('id', {
         displayName: 'Id',
