@@ -12,7 +12,21 @@ import { lfBinary } from '../lf_bin';
 const given = process.env.LF_TEST_POSTGRES_URL;
 const configured = given !== undefined && given !== '';
 
-export const POSTGRES_URL: string = configured ? given : '';
+/** A database of this file's own, inside the server the variable names: test files run side by side, and what one
+ *  creates, counts or scans (schemas, sessions, DDL) must not be seen by another. Dropped when the file's process ends,
+ *  however its tests ended. */
+function ownDatabase(server: string): string {
+  const name = `lf_test_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const own = new URL(server);
+  own.pathname = `/${name}`;
+  psqlOn(server, `create database "${name}"`);
+  process.on('exit', () => {
+    spawnSync('psql', [server, '-X', '-q', '-c', `drop database if exists "${name}" with (force)`], { encoding: 'utf8' });
+  });
+  return own.toString();
+}
+
+export const POSTGRES_URL: string = configured ? ownDatabase(given) : '';
 
 if (!configured) console.log('skipped, every Postgres test in this file: LF_TEST_POSTGRES_URL is not set (the address of a throwaway Postgres 16, ending ?sslmode=disable)');
 
@@ -26,7 +40,11 @@ export const after = configured ? nodeAfter : noHook;
 
 /** One statement's rows, tab-separated, through psql. Throws when it fails. */
 export function psql(sql: string): string[][] {
-  const run = spawnSync('psql', [POSTGRES_URL, '-X', '-q', '-A', '-t', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', sql], { encoding: 'utf8' });
+  return psqlOn(POSTGRES_URL, sql);
+}
+
+function psqlOn(url: string, sql: string): string[][] {
+  const run = spawnSync('psql', [url, '-X', '-q', '-A', '-t', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', sql], { encoding: 'utf8' });
   if (run.error !== undefined || run.status !== 0) throw new Error(`psql failed: ${run.error?.message ?? run.stderr}`);
   return run.stdout
     .split('\n')

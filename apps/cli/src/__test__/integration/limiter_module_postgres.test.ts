@@ -113,7 +113,7 @@ async function moduleSessionsWaiting(watcher: Session, options: { count: number;
   const { count, withinMs } = options;
   let waiting = 0;
   for (const started = Date.now(); waiting < count && Date.now() - started < withinMs; ) {
-    waiting = Number(await watcher.run(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and wait_event_type = 'Lock';`));
+    waiting = Number(await watcher.run(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database() and wait_event_type = 'Lock';`));
   }
   assert.equal(waiting, count, `${waiting} of the module's sessions were seen waiting on a lock within ${withinMs}ms`);
 }
@@ -164,12 +164,12 @@ function messageOf(error: unknown): string {
 }
 
 function moduleSessions(): number {
-  return Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}'`));
+  return Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database()`));
 }
 
 /** The backend pids of the module's sessions: a count cannot tell a connection kept from one remade. */
 function moduleSessionPids(): string[] {
-  return psql(`select pid from pg_stat_activity where application_name = '${APPLICATION}' order by pid`).map((row) => nth(row, 0));
+  return psql(`select pid from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database() order by pid`).map((row) => nth(row, 0));
 }
 
 /** The container named by LF_TEST_POSTGRES_CONTAINER, once it is seen to publish the address
@@ -390,7 +390,7 @@ test('case 4: a row held 6 s costs each acquire on it a refusal within twice the
     await Promise.all([...limiters.slice(0, CALLERS).map(heldCaller), freeCaller(nth(limiters, CALLERS))]);
     await holder.run('commit;');
     await sleep(300);
-    waitingAfter = Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and wait_event_type = 'Lock'`));
+    waitingAfter = Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database() and wait_event_type = 'Lock'`));
   } finally {
     holder.close();
   }
@@ -418,7 +418,7 @@ test('a statement cancelled while it runs (57014) fails its call, and the connec
     );
     let cancelled = '0';
     for (const started = Date.now(); cancelled === '0' && Date.now() - started < 400; ) {
-      cancelled = await canceller.run(`select count(pg_cancel_backend(pid)) from pg_stat_activity where application_name = '${APPLICATION}' and wait_event_type = 'Lock';`);
+      cancelled = await canceller.run(`select count(pg_cancel_backend(pid)) from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database() and wait_event_type = 'Lock';`);
     }
     assert.equal(cancelled, '1', 'the acquire was seen waiting, and cancelled');
     assert.match(await acquiring, /: the database refused a statement: the statement ran past this module's 10 s limit, or was cancelled \(SQLSTATE 57014\)$/);
@@ -574,7 +574,7 @@ test("a worker stopped by SIGSTOP inside setup holds up no other worker's setup:
       (error: unknown) => messageOf(error),
     );
     const took = Date.now() - committed;
-    const idle = one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and state = 'idle in transaction'`);
+    const idle = one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database() and state = 'idle in transaction'`);
     console.log(`finding 4: the second worker answered ${took}ms after the lock was let go: ${answer}; module sessions idle in a transaction: ${idle}`);
     assert.match(answer, /"granted":true/, answer);
     assert.ok(took < 5_000, `the second worker waited ${took}ms on the stopped one`);
@@ -906,7 +906,7 @@ test('the connection is kept: 20 acquires and releases through one bridge use on
     assert.ok(grant.granted);
     await limiter.release(grant.permit);
   }
-  const [count, oldest] = psql(`select count(*), extract(epoch from min(backend_start)) * 1000 from pg_stat_activity where application_name = '${APPLICATION}'`)[0] ?? [];
+  const [count, oldest] = psql(`select count(*), extract(epoch from min(backend_start)) * 1000 from pg_stat_activity where application_name = '${APPLICATION}' and datname = current_database()`)[0] ?? [];
   console.log(`kept: ${count} connections after 20 acquires and releases`);
   assert.equal(Number(count), 1, `${count} connections`);
   assert.ok(Number(oldest) < afterFirst, 'the connection was opened before the second acquire');
