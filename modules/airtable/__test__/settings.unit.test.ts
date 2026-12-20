@@ -82,6 +82,18 @@ describe('retry_attempts', () => {
   });
 });
 
+describe('a request that runs out of tries', () => {
+  it('says the settings that raise them', async () => {
+    const airtable = await failingAirtable();
+    try {
+      const client = new AirtableAPIClient({ baseUrl: airtable.baseUrl, tokens: { accessToken: async () => 'fake', refresh: async () => undefined }, retry: { sleep: async () => undefined, random: () => 0 } });
+      await expect(client.listBases()).rejects.toThrow('(raise the settings retry_attempts and retry_budget_seconds)');
+    } finally {
+      await airtable.close();
+    }
+  });
+});
+
 describe('retry_budget_seconds', () => {
   it('ends the tries when the waits would pass it', async () => {
     const airtable = await failingAirtable();

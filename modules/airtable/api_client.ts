@@ -405,7 +405,8 @@ class AirtableAPIClient {
       } catch (e) {
         // The cause keeps a write error's code: the protocol looks for it down the cause chain.
         if (e instanceof RetriesExhaustedError || e instanceof WriteNotAppliedError || e instanceof WriteMayHaveAppliedError) {
-          throw new Error(`Airtable ${method} ${url.pathname} failed: ${e.message}`, { cause: e });
+          const raise = e instanceof RetriesExhaustedError ? ' (raise the settings retry_attempts and retry_budget_seconds)' : '';
+          throw new Error(`Airtable ${method} ${url.pathname} failed: ${e.message}${raise}`, { cause: e });
         }
         // The host refused to send it, so Airtable never saw it.
         if (write && isPolicyRefusal(e)) {
