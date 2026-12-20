@@ -779,9 +779,9 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   copyFileSync(join(__dirname, 'pure_filter_module/team.ts'), join(team, 'team.ts'));
   writeFileSync(join(team, 'lf-external.yaml'), stringify({ name: 'team', kind: 'plugin', module: './team.ts', env: { LF_TEST_MODULE_KIT: join(REPO, 'packages/module-kit') } }));
   writeFileSync(join(team, 'members.json'), JSON.stringify([]));
-  // Affinity installed as its own tests install it: from the module's folder, keyed to its fake.
+  // Affinity installed as its own tests install it: the component it ships, keyed to its fake.
   mkdirSync(join(dir, 'externals/affinity'), { recursive: true });
-  writeFileSync(join(dir, 'externals/affinity/lf-external.yaml'), `name: affinity\nkind: adapter\nprotocol: 2\nmodule: ${join(REPO, 'modules/affinity')}\n`);
+  writeFileSync(join(dir, 'externals/affinity/lf-external.yaml'), 'name: affinity\ncomponent: "@lf/affinity"\n');
   const secrets = join(dir, '.lf/secrets.yaml');
   writeFileSync(secrets, `${readFileSync(secrets, 'utf8')}crm_affinity:\n  module: affinity\n  credential: affinity\n  apiKey: test-key\n  baseUrl: ${affinity.url}\n`);
   chmodSync(secrets, 0o600);
@@ -799,6 +799,9 @@ test("migration guide's listen examples check clean", async () => {
 
   const fake = await fakeChannels();
   const affinity = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-docs-affinity-')));
+  // The fixtures above refuse serve-module (their modules run as components); the guide's team plugin is a Node module and needs it.
+  const refusing = process.env.LF_SERVE_MODULE;
+  process.env.LF_SERVE_MODULE = join(REPO, 'apps/cli/node_modules/.bin/serve-module');
   try {
     const dir = await listensProject(fake, affinity);
     const file = join(dir, 'movements', 'shown.mvt');
@@ -815,6 +818,8 @@ test("migration guide's listen examples check clean", async () => {
     }
     assert.deepEqual(refused, []);
   } finally {
+    if (refusing === undefined) delete process.env.LF_SERVE_MODULE;
+    else process.env.LF_SERVE_MODULE = refusing;
     await affinity.stop();
     await fake.stop();
   }
