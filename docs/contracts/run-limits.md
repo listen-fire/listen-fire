@@ -42,6 +42,7 @@ One run may make `maxRunRequests` requests to outside systems (default 10,000, s
 What counts as a request:
 
 - A call to an adapter or plugin served by a Node module counts what the module states in its answer (`requests`), or 1 when it states nothing. The count is taken on the module's word.
+- A walk over a module that streams, in a block's head or inside an expression, asks the module one page at a time. A module that states no request count is counted one request per call, so such a walk counts one request per page.
 - A WebAssembly module's web requests are counted by the host, one by one, whether or not the module declares `hostLimits`.
 - The host's read of a file link counts 1.
 - A token refresh the host sends counts 1. It is not held to the module's own limits.
