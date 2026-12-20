@@ -17,6 +17,7 @@ import { test } from 'node:test';
 
 import { affinityProject, fakeAffinity } from './affinity_fixture';
 import { lf } from './example';
+import { withModelsModule } from './models_module/project';
 
 const movement = (body: string) => `import { affinity } from adapters
 import { Affinity } from credentials
@@ -347,6 +348,8 @@ node Place: "where the company is based" {
 }
 `,
     );
+    // The check refuses a program that asks a model while nothing fills the models role.
+    withModelsModule(dir);
     const checked = lf(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
   } finally {
