@@ -17,6 +17,9 @@
 // a note and its reply, a file, a reminder, a meeting and a relationship strength.
 // `organisations` and `people` are further records of
 // the workspace, after the deals: two records of one name, say. With
+// `valueFields` the workspace has the company fields Stage (350), Headcount (351)
+// and Founded (352), and `heldValues` gives a company of the workspace, by name,
+// a value on one of them. With
 // `personLocation` a person has a location field, `Based in`. With
 // `withoutReferenceFields` the workspace has no field that points at a person or
 // an organization.
@@ -57,12 +60,14 @@ interface Plan {
   withoutReferenceFields?: boolean;
   personList?: boolean;
   history?: boolean;
+  valueFields?: boolean;
+  heldValues?: Array<{ organisation: string; fieldId: number; value: unknown }>;
 }
 
 const [planFile, logFile] = process.argv.slice(2);
 const plan = JSON.parse(readFileSync(planFile, 'utf8')) as Plan;
 
-const fake = new FakeAffinity({ portfolio: plan.portfolio, opportunityList: plan.opportunityList || plan.history, personList: plan.personList, personLocation: plan.personLocation, withoutReferenceFields: plan.withoutReferenceFields });
+const fake = new FakeAffinity({ portfolio: plan.portfolio, opportunityList: plan.opportunityList || plan.history, personList: plan.personList, valueFields: plan.valueFields, personLocation: plan.personLocation, withoutReferenceFields: plan.withoutReferenceFields });
 const { owners } = seedWorkspace(fake, plan.owners);
 let history = false;
 for (const deal of plan.deals) {
@@ -81,6 +86,11 @@ for (const deal of plan.deals) {
 }
 for (const org of plan.organisations ?? []) fake.org(org);
 for (const person of plan.people ?? []) fake.person(person);
+for (const held of plan.heldValues ?? []) {
+  const org = [...fake.orgs.values()].find((o) => o.name === held.organisation);
+  if (!org) throw new Error(`heldValues: no organisation named ${held.organisation}`);
+  fake.value({ fieldId: held.fieldId, entityId: org.id, entityType: 1, value: held.value });
+}
 if (plan.twinPersons) {
   for (const org of [...fake.orgs.values()]) {
     fake.persons.set(org.id, { id: org.id, first_name: 'Twin', last_name: org.name, primary_email: null, emails: [], organization_ids: [] });

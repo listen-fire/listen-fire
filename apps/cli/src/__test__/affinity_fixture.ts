@@ -44,6 +44,9 @@ export interface FakeAffinityOptions {
   people?: Array<{ first: string; last: string; email?: string }>;
   /** A person location field, `Based in`. */
   personLocation?: boolean;
+  /** The company fields Stage, Headcount and Founded, and a value a company holds on one. */
+  valueFields?: boolean;
+  heldValues?: Array<{ organisation: string; fieldId: number; value: unknown }>;
 }
 
 export async function fakeAffinity(dir: string, options: FakeAffinityOptions = {}): Promise<Fake> {
