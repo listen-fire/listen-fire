@@ -1,3 +1,2 @@
-# Built by build.mjs.
-models-openai.wasm
-models-openai.wasm.*
+# Built by `corepack pnpm build:component`.
+dist

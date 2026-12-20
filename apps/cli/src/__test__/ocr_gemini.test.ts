@@ -1,6 +1,6 @@
 // The installed ocr module role-modules/ocr-gemini (ocr=@lf/gemini) through the real binary, added from
 // a fake registry, named by lf.yaml's `core: { ocr: ... }` and connected to a fake Gemini API on
-// loopback by the operator's base URL (built with `node role-modules/ocr-gemini/build.mjs` before the
+// loopback by the operator's base URL (built with `corepack pnpm build:component` in role-modules/ocr-gemini before the
 // tests and never by them). A run reads a deck of screenshots compiled into a PDF (no text layer)
 // through it. No request leaves this machine and no key is real.
 

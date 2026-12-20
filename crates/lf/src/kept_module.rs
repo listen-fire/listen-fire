@@ -815,8 +815,8 @@ mod tests {
 
     /// models=@lf/anthropic (role-modules/models-anthropic), as its folder and built file say.
     fn models_anthropic(reaches: &[&str]) -> crate::installed::Ready {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/models-anthropic/models-anthropic.wasm");
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node role-modules/models-anthropic/build.mjs): {e}", path.display()));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/models-anthropic/dist/models-anthropic.wasm");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (`corepack pnpm build:component` in role-modules/models-anthropic): {e}", path.display()));
         crate::installed::Ready { wasm: path, reaches: reaches.iter().map(|host| host.to_string()).collect(), reaches_any_host: None, address_field: None, capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } }
     }
 
@@ -1294,11 +1294,11 @@ data: {"type":"message_stop"}"#.to_owned(),
         assert!(!refused.chars().any(char::is_control), "{refused:?}");
     }
 
-    /// judge=@lf/model (role-modules/judge-model, `node build.mjs`), kept under the judge's contract and
+    /// judge=@lf/model (role-modules/judge-model, `corepack pnpm build:component`), kept under the judge's contract and
     /// lent `asking_models`, its client waiting `within` for an answer.
     fn judge_model(asking_models: AskingModels, within: Duration) -> SlotClient {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/judge-model.wasm");
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node role-modules/judge-model/build.mjs): {e}", path.display()));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/dist/judge-model.wasm");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (`corepack pnpm build:component` in role-modules/judge-model): {e}", path.display()));
         let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, address_field: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
         let kept = KeptModule::start(Keeping {
             written: "judge=@lf/model",
@@ -1327,7 +1327,7 @@ data: {"type":"message_stop"}"#.to_owned(),
                     let _ = answer.send(Ok(format!(r#"{{"text":{},"data":{verdict},"cost":[]}}"#, crate::json::Js::str(verdict).to_json())));
                 }
             });
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/judge-model.wasm");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/dist/judge-model.wasm");
             let bytes = std::fs::read(&path).unwrap();
             let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), reaches_any_host: None, address_field: None, capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
             let kept = KeptModule::start(Keeping {

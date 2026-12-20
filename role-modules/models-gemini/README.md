@@ -50,8 +50,8 @@ listen-fire ends a call at 600 seconds, with `the module did not answer within 6
 ## Building and testing
 
 ```
-node role-modules/models-gemini/build.mjs
+corepack pnpm --filter @lf/models-gemini-module build:component
 pnpm --filter @lf/models-gemini-module test
 ```
 
-The build writes `models-gemini.wasm` beside this file. The tests run against a fake Gemini API on this machine, against the repository's own fake Gemini (`modules/models/__test__/fake_vendors.ts`), and against the provider itself running through the Google SDK, to hold the requests and the replies equal; no test calls Google. `crates/module-component/tests/models_gemini.rs` loads the built component with the module runtime's own loader.
+The build writes `dist/models-gemini.wasm`. The tests run against a fake Gemini API on this machine, against the repository's own fake Gemini (`modules/models/__test__/fake_vendors.ts`), and against the provider itself running through the Google SDK, to hold the requests and the replies equal; no test calls Google. `crates/module-component/tests/models_gemini.rs` loads the built component with the module runtime's own loader.

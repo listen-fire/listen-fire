@@ -7,13 +7,13 @@
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "jest --config jest.config.cjs",
-    "build:component": "node build.mjs"
+    "build:component": "lf-build-component"
   },
   "type": "commonjs",
   "lf": {
     "name": "@lf/s3",
     "role": "files",
-    "component": "files-s3.wasm",
+    "component": "dist/files-s3.wasm",
     "reaches": [],
     "reachesAnyHost": "An S3 bucket's address holds its bucket and region, which the operator chooses."
   },

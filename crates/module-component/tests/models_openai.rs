@@ -25,13 +25,16 @@ const KEY: &str = "sk-proj-made-up-for-the-runtime-test";
 fn models_openai() -> Vec<u8> {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let path = BUILT.get_or_init(|| {
-        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/models-openai/build.mjs");
+        // The module kit's own build command, which writes the file `lf.component` names.
+        let module = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/models-openai");
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/component/build.mjs");
         let output = Command::new("node")
             .arg(&script)
+            .arg(&module)
             .output()
             .unwrap_or_else(|e| panic!("running `node {}` (needs Node and `pnpm install`): {e}", script.display()));
         assert!(output.status.success(), "`node {}` failed:\n{}", script.display(), String::from_utf8_lossy(&output.stderr));
-        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+        module.join("dist/models-openai.wasm")
     });
     std::fs::read(path).unwrap()
 }

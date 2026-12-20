@@ -49,8 +49,8 @@ listen-fire ends a call at 600 seconds, with `the module did not answer within 6
 ## Building and testing
 
 ```
-node role-modules/models-openai/build.mjs
+corepack pnpm --filter @lf/models-openai-module build:component
 pnpm --filter @lf/models-openai-module test
 ```
 
-The build writes `models-openai.wasm` beside this file. The tests run against a fake Chat Completions API on this machine, and against the repository's own fake OpenAI (`modules/models/__test__/fake_vendors.ts`); no test calls OpenAI. `crates/module-component/tests/models_openai.rs` loads the built component with the module runtime's own loader.
+The build writes `dist/models-openai.wasm`. The tests run against a fake Chat Completions API on this machine, and against the repository's own fake OpenAI (`modules/models/__test__/fake_vendors.ts`); no test calls OpenAI. `crates/module-component/tests/models_openai.rs` loads the built component with the module runtime's own loader.

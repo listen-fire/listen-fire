@@ -1,7 +1,7 @@
 // files=@lf/s3 (role-modules/files-s3) through the real tool: `listen-fire run` stores a file and a later
 // run reads it back, with the module installed from its folder's build and a fake S3 on loopback that
 // checks every request's signature. No AWS account, key or bucket: the keys are made up in fake_s3.ts.
-// The module's built component must exist: node role-modules/files-s3/build.mjs.
+// The module's built component must exist: `corepack pnpm build:component` in role-modules/files-s3.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

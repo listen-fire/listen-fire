@@ -46,8 +46,8 @@ A put may have stored the object when its request was sent and not answered (the
 ## Building and testing
 
 ```
-node role-modules/files-s3/build.mjs
+corepack pnpm --filter @lf/files-s3-module build:component
 pnpm --filter @lf/files-s3-module test
 ```
 
-The build writes `files-s3.wasm` beside this file. The tests run against a fake S3 on this machine (`__test__/fake_s3.ts`) that checks every request's signature against made up keys; no test calls AWS. The signing is checked against the worked examples of the S3 API reference. The tool tests (`apps/cli/src/__test__/files_s3.test.ts`, and the files cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.
+The build writes `dist/files-s3.wasm`. The tests run against a fake S3 on this machine (`__test__/fake_s3.ts`) that checks every request's signature against made up keys; no test calls AWS. The signing is checked against the worked examples of the S3 API reference. The tool tests (`apps/cli/src/__test__/files_s3.test.ts`, and the files cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.

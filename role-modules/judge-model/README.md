@@ -17,5 +17,5 @@ The judge role answered by a language model, as a TypeScript module that the mod
 
 ## Build and test
 
-- `node build.mjs` writes `judge-model.wasm` beside this file.
+- `corepack pnpm build:component` writes `dist/judge-model.wasm`.
 - `pnpm test` plays the recording through this module's rules, and serves the judge slot's conformance cases.

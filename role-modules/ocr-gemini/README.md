@@ -43,11 +43,11 @@ listen-fire ends an ocr call at 600 seconds (`LF_ROLE_OCR_DEADLINE_MS`), and sen
 ## Building and testing
 
 ```
-node role-modules/ocr-gemini/build.mjs
+corepack pnpm --filter @lf/ocr-gemini-module build:component
 pnpm --filter @lf/ocr-gemini-module test
 ```
 
-The build writes `ocr-gemini.wasm` beside this file. The tests run against a fake Gemini API on this machine (`__test__/fake_gemini_api.ts`); no test calls Google. The tool tests (`apps/cli/src/__test__/ocr_gemini.test.ts`, and the ocr cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.
+The build writes `dist/ocr-gemini.wasm`. The tests run against a fake Gemini API on this machine (`__test__/fake_gemini_api.ts`); no test calls Google. The tool tests (`apps/cli/src/__test__/ocr_gemini.test.ts`, and the ocr cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.
 
 ## Licence
 
