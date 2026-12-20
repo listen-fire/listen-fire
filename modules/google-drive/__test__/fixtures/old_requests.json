@@ -129,7 +129,7 @@
     ],
     [
      "fields",
-     "files(id,name,mimeType,webViewLink,size)"
+     "nextPageToken,files(id,name,mimeType,webViewLink,size)"
     ],
     [
      "pageSize",
@@ -154,7 +154,7 @@
     ],
     [
      "fields",
-     "files(id,name,mimeType,webViewLink,size)"
+     "nextPageToken,files(id,name,mimeType,webViewLink,size)"
     ],
     [
      "pageSize",
@@ -179,7 +179,7 @@
     ],
     [
      "fields",
-     "files(id,name,mimeType,webViewLink,size)"
+     "nextPageToken,files(id,name,mimeType,webViewLink,size)"
     ],
     [
      "pageSize",

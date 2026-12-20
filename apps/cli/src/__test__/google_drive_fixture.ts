@@ -69,13 +69,13 @@ export async function addDriveCredential(dir: string, name: string): Promise<voi
   assert.match(await ok(adding), new RegExp(`added ${name}`));
 }
 
-/** A project with Google Drive connected to the fake and `credentials` signed in (henry_drive unless named). Nothing is granted yet. */
-export async function driveProject(fake: DriveFake, credentials: string[] = ['henry_drive']): Promise<string> {
+/** A project with Google Drive connected to the fake (with the install's `settings`) and `credentials` signed in (henry_drive unless named). Nothing is granted yet. */
+export async function driveProject(fake: DriveFake, credentials: string[] = ['henry_drive'], settings: Record<string, string> = {}): Promise<string> {
   const F = fake.url;
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-drive-')), 'drive-project');
   assert.equal(lfSync(join(dir, '..'), 'init', 'drive-project').code, 0);
   const connected = await ok(
-    lf(dir, ['connect', '@lf/google-drive', '--yes', '--base-url', F, '--oauth-authorize-url', `${F}/oauth/authorize`, '--oauth-token-url', `${F}/oauth/token`, '--client-id', 'lf-drive-app', '--client-secret', 'lf-drive-secret', '--redirect-port', '0']),
+    lf(dir, ['connect', '@lf/google-drive', '--yes', '--base-url', F, '--oauth-authorize-url', `${F}/oauth/authorize`, '--oauth-token-url', `${F}/oauth/token`, '--client-id', 'lf-drive-app', '--client-secret', 'lf-drive-secret', '--redirect-port', '0', ...Object.entries(settings).flatMap(([key, value]) => ['--setting', `${key}=${value}`])]),
   );
   assert.match(connected, /installed @lf\/google-drive as externals\/google_drive/);
   for (const name of credentials) await addDriveCredential(dir, name);

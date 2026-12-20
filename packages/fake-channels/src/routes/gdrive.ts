@@ -100,7 +100,15 @@ export function gdriveRoutes(store: EntityStore): Router {
       .list(SVC, 'file')
       .filter((f) => matchesQuery(f.data, q))
       .map((f) => fileOut(f.data));
-    res.json({ files });
+    // Pages as Drive's list does: `pageSize` children at a time and a
+    // `nextPageToken` while more remain. With no `pageSize` every match is one
+    // page (Drive's own default is 100), so other fakes' readers stay unpaged.
+    const pageSize = Number(req.query.pageSize);
+    if (!Number.isInteger(pageSize) || pageSize < 1) return res.json({ files });
+    const from = req.query.pageToken === undefined ? 0 : Number(String(req.query.pageToken).replace(/^page-/, ''));
+    if (!Number.isInteger(from) || from < 0) return res.status(400).json({ error: { code: 400, message: 'Invalid Value', status: 'INVALID_ARGUMENT' } });
+    const next = from + pageSize;
+    res.json({ files: files.slice(from, next), ...(next < files.length ? { nextPageToken: `page-${next}` } : {}) });
   });
 
   // Metadata-only create (folders).

@@ -14,6 +14,7 @@ import { GoogleDriveClient } from './drive/drive_client';
 import { readFileAtUrl } from './files';
 import { GOOGLE_DRIVE_FILE_CREDENTIAL } from './google_oauth';
 import { GOOGLE_DRIVE_MANIFEST } from './manifest';
+import { DRIVE_SETTING_DECLARATIONS, driveSettingsFrom } from './settings';
 import { GoogleSheetsApiClient } from './sheets/api_client';
 
 /** A client per credential: a host hands back the same fields until the
@@ -35,7 +36,8 @@ function clientFrom<C>(ctx: ModuleContext, make: (input: { token: string; baseUr
 
 /** The client the context's credential reaches Google Drive with. */
 export function googleDriveClientFrom(ctx: ModuleContext): GoogleDriveClientSource {
-  return clientFrom(ctx, ({ token, baseUrl }) => new GoogleDriveClient({ accessToken: async () => token, fetch: ctx.fetch, ...(baseUrl !== undefined ? { baseUrl } : {}) }));
+  const { folderPages } = driveSettingsFrom(ctx.config.constructionArgs);
+  return clientFrom(ctx, ({ token, baseUrl }) => new GoogleDriveClient({ accessToken: async () => token, fetch: ctx.fetch, folderPages, ...(baseUrl !== undefined ? { baseUrl } : {}) }));
 }
 
 /** The client the context's credential reaches Google Sheets with. */
@@ -47,6 +49,7 @@ export const googleDriveModule = defineModule({
   kind: 'adapter',
   name: '@lf/google-drive',
   manifest: GOOGLE_DRIVE_MANIFEST,
+  settings: DRIVE_SETTING_DECLARATIONS,
   credentials: [GOOGLE_DRIVE_FILE_CREDENTIAL],
   create: (ctx) => {
     const spreadsheet = ctx.config.constructionArgs.spreadsheet;
