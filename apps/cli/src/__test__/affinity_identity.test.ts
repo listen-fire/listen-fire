@@ -85,6 +85,18 @@ test('two organisations of the written name and no domain written: the run fails
   }
 });
 
+test('a domain two of the workspace companies hold refuses the write, naming both, and creates nothing', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { organisations: [{ name: 'Veltha Twin', domain: 'veltha.example' }] });
+  try {
+    const refused = lf(affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", Domain: "www.veltha.example" }')), 'run', 'Deal Date');
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /2 organisations in Affinity hold the domain "veltha\.example", so the write cannot tell which one to change\. Merge them in Affinity\. They are: id 5003 "Veltha" \(domain veltha\.example\); id \d+ "Veltha Twin" \(domain veltha\.example\)\./);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
 test('two people of the written name and no email written: the run fails with the refusal and writes nothing', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
   try {

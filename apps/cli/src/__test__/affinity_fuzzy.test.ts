@@ -31,15 +31,6 @@ listen to manual-[:Invocations]-> fire \`Deal Date\`
 const created = (requests: string[], path: string) => requests.filter((r) => r.startsWith(`POST ${path}`)).length;
 const changes = (requests: string[]) => requests.filter((r) => !r.startsWith('GET '));
 
-/** The run's id from `run --json`: the document is the first line, anything after it is the tool's other output. */
-function runIdOf(out: string): string | undefined {
-  try {
-    return (JSON.parse(out.slice(out.indexOf('{')).split('\n')[0]!) as { runs?: Array<{ runId: string }> }).runs?.[0]?.runId;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The program run against a fake Affinity, with the judge answering `answer` (none installed when it is left out). */
 async function ran(
   program: string,
