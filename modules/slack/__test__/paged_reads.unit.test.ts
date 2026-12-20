@@ -223,7 +223,7 @@ describe('the read settings', () => {
     expect(readLimitsFrom({})).toEqual({ memberPages: 100, userPages: 50, historyPages: 25, repliesPages: 25, channelPages: 50 });
   });
 
-  it.each(['0', 'many', '1.5', ''])('refuse member_pages %j naming it', (raw) => {
+  it.each(['0', 'many', '1.5', '', '1e3', '0x10', ' 7'])('refuse member_pages %j naming it', (raw) => {
     expect(() => readLimitsFrom({ member_pages: raw })).toThrow(/the setting member_pages must be a whole number, at least 1/);
   });
 });

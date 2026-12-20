@@ -43,8 +43,8 @@ export function readLimitsFrom(settings: Readonly<Record<string, string | undefi
   const setting = (name: string, fallback: number) => {
     const raw = settings[name];
     if (raw === undefined) return fallback;
-    const parsed = raw.trim() === '' ? NaN : Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 1) {
+    const parsed = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
       throw new Error(`@lf/slack: the setting ${name} must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
     }
     return parsed;
