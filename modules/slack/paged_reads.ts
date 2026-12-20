@@ -23,14 +23,20 @@ export interface SlackReadLimits {
   userPages: number;
   /** `history_pages`: pages of 200 messages of one channel's history. */
   historyPages: number;
+  /** `replies_pages`: pages of 200 replies of one thread. */
+  repliesPages: number;
+  /** `channel_pages`: pages of 1000 channels of the workspace. */
+  channelPages: number;
 }
 
-export const DEFAULT_SLACK_READ_LIMITS: SlackReadLimits = { memberPages: 100, userPages: 50, historyPages: 25 };
+export const DEFAULT_SLACK_READ_LIMITS: SlackReadLimits = { memberPages: 100, userPages: 50, historyPages: 25, repliesPages: 25, channelPages: 50 };
 
 export const SLACK_READ_LIMIT_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   { name: 'member_pages', label: `The most pages of 1000 members one read of a channel's members takes (${DEFAULT_SLACK_READ_LIMITS.memberPages})`, optional: true },
   { name: 'user_pages', label: `The most pages of 1000 users one read of the workspace's users takes (${DEFAULT_SLACK_READ_LIMITS.userPages})`, optional: true },
   { name: 'history_pages', label: `The most pages of 200 messages one read of a channel's Messages takes (${DEFAULT_SLACK_READ_LIMITS.historyPages})`, optional: true },
+  { name: 'replies_pages', label: `The most pages of 200 replies one read of a thread's Replies takes (${DEFAULT_SLACK_READ_LIMITS.repliesPages})`, optional: true },
+  { name: 'channel_pages', label: `The most pages of 1000 channels one read of the workspace's channels takes (${DEFAULT_SLACK_READ_LIMITS.channelPages})`, optional: true },
 ];
 
 export function readLimitsFrom(settings: Readonly<Record<string, string | undefined>>): SlackReadLimits {
@@ -47,6 +53,8 @@ export function readLimitsFrom(settings: Readonly<Record<string, string | undefi
     memberPages: setting('member_pages', DEFAULT_SLACK_READ_LIMITS.memberPages),
     userPages: setting('user_pages', DEFAULT_SLACK_READ_LIMITS.userPages),
     historyPages: setting('history_pages', DEFAULT_SLACK_READ_LIMITS.historyPages),
+    repliesPages: setting('replies_pages', DEFAULT_SLACK_READ_LIMITS.repliesPages),
+    channelPages: setting('channel_pages', DEFAULT_SLACK_READ_LIMITS.channelPages),
   };
 }
 

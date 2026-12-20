@@ -106,7 +106,7 @@ import {
   type SlackUserRecord,
 } from './read_graph';
 import { downloadSlackFile, type SlackDownload } from './file_bodies';
-import { DEFAULT_SLACK_READ_LIMITS, readAllPages, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
+import { DEFAULT_SLACK_READ_LIMITS, SlackPageLimitError, readAllPages, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
 
@@ -168,10 +168,6 @@ export const SLACK_REACTION_EDGE_NAMES = {
   reactor: 'Reactor',
 } as const;
 
-/** Safety bound on cursor pagination of `conversations.list` — 50 pages ×
- *  1000 = up to 50k channels before we stop and log the truncation. */
-const MAX_CONVERSATION_PAGES = 50;
-
 /** A field's value, held on the position or still to ask Slack for. */
 type FieldReading = { value: unknown } | { ask: () => Promise<unknown> };
 
@@ -195,12 +191,8 @@ type SlackConversationsReplies = (
   args: { channel: string; ts: string; limit: number; cursor?: string },
 ) => Promise<{ messages?: unknown[]; response_metadata?: { next_cursor?: string } }>;
 
-/** Same bound as history, over a thread's replies instead of a channel's
- *  top-level messages — a bare `Replies` read is now unbounded (it reads
- *  everything posted so far), so it needs the same loud cap `pageHistory`
- *  applies rather than silently stopping at Slack's first-page default. */
+/** One replies request's size. */
 const REPLIES_PAGE_SIZE = 200;
-const MAX_REPLIES_PAGES = 25;
 
 /**
  * Per-attachment record type. One position per file attached to a Slack
@@ -1439,38 +1431,23 @@ export class SlackAdapter extends BaseAdapter {
 
   /**
    * Page through `conversations.list` following `response_metadata.next_cursor`
-   * until it's empty — Slack returns ONE page per call, so a single request
-   * silently drops every channel past the first page (the "known channel X
-   * isn't listed" class). Bounded by `MAX_CONVERSATION_PAGES`; if that cap is
-   * hit with a cursor still pending we LOG the truncation rather than pretend
-   * the list is complete.
+   * until it's empty — Slack returns ONE page per call. A workspace with more
+   * channels than `channel_pages` allows fails by name: a channel past the
+   * cut would otherwise read as "not found".
    */
   private async pageConversations(
     client: { api: { conversations: { list: SlackConversationsList } } },
     types: string,
   ): Promise<unknown[]> {
-    const all: unknown[] = [];
-    let cursor: string | undefined;
-    let pages = 0;
-    do {
-      const listed = await client.api.conversations.list({
-        types,
-        limit: 1000,
-        ...(cursor ? { cursor } : {}),
-      });
-      all.push(...(listed.channels ?? []));
-      cursor = listed.response_metadata?.next_cursor || undefined;
-      pages += 1;
-      if (cursor && pages >= MAX_CONVERSATION_PAGES) {
-        this.sources.log.warn('[SlackAdapter] conversations.list truncated at the page cap', {
-          teamId: this.sources.tenant,
-          pages,
-          listed: all.length,
-        });
-        break;
-      }
-    } while (cursor);
-    return all;
+    return readAllPages<unknown>({
+      what: "the workspace's channels",
+      setting: 'channel_pages',
+      pages: this.readLimits.channelPages,
+      read: async (cursor) => {
+        const listed = await client.api.conversations.list({ types, limit: 1000, ...(cursor !== undefined ? { cursor } : {}) });
+        return { items: listed.channels ?? [], next: listed.response_metadata?.next_cursor };
+      },
+    });
   }
 
   private enrichListError(err: unknown): Error {
@@ -1800,40 +1777,28 @@ export class SlackAdapter extends BaseAdapter {
       }));
   }
 
-  /** Pages `conversations.replies` to the cap, following
-   *  `response_metadata.next_cursor` the way `pageHistory` follows it over
-   *  channel history — logging and stopping at the cap rather than silently
-   *  truncating a thread that outgrows one page. */
+  /** Every page of `conversations.replies`, following the cursor the way
+   *  `pageHistory` follows it over channel history; a thread longer than
+   *  `replies_pages` fails by name. */
   private async pageReplies(input: {
     client: { api: { conversations: { replies: SlackConversationsReplies } } };
     channelId: string;
     rootTs: string;
   }): Promise<unknown[]> {
-    const all: unknown[] = [];
-    let cursor: string | undefined;
-    let pages = 0;
-    do {
-      const page = await input.client.api.conversations.replies({
-        channel: input.channelId,
-        ts: input.rootTs,
-        limit: REPLIES_PAGE_SIZE,
-        ...(cursor ? { cursor } : {}),
-      });
-      all.push(...(page.messages ?? []));
-      cursor = page.response_metadata?.next_cursor || undefined;
-      pages += 1;
-      if (cursor && pages >= MAX_REPLIES_PAGES) {
-        this.sources.log.warn('[SlackAdapter] conversations.replies truncated at the page cap', {
-          teamId: this.sources.tenant,
-          channelId: input.channelId,
-          rootTs: input.rootTs,
-          pages,
-          fetched: all.length,
+    return readAllPages<unknown>({
+      what: `the replies to ${input.rootTs} in channel ${input.channelId}`,
+      setting: 'replies_pages',
+      pages: this.readLimits.repliesPages,
+      read: async (cursor) => {
+        const page = await input.client.api.conversations.replies({
+          channel: input.channelId,
+          ts: input.rootTs,
+          limit: REPLIES_PAGE_SIZE,
+          ...(cursor !== undefined ? { cursor } : {}),
         });
-        break;
-      }
-    } while (cursor);
-    return all;
+        return { items: page.messages ?? [], next: page.response_metadata?.next_cursor };
+      },
+    });
   }
 
   /** `msg-[u:author]->` — the posting user, resolved via users.info. */
@@ -1994,6 +1959,7 @@ export class SlackAdapter extends BaseAdapter {
         ),
       };
     } catch (err) {
+      if (err instanceof SlackPageLimitError) return withNote(`Channel listing unavailable: ${err.message}`);
       const code =
         (err as { data?: { error?: string } } | undefined)?.data?.error ??
         (err instanceof Error && /\((\w+)\)/.test(err.message)

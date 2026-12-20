@@ -110,9 +110,53 @@ describe('the history of a channel with no time bound', () => {
   });
 });
 
+const reply = (n: number) => ({ ts: `1700000000.${String(n).padStart(6, '0')}`, thread_ts: '1700000000.000000', user: 'U1', text: `reply ${n}` });
+const root = makeStablePosition({ adapterType: 'slack', recordType: 'Message', recordId: 'C1:1700000000.000000', data: { channel: 'C1', ts: '1700000000.000000', text: 'root' } });
+
+describe('the replies to a message', () => {
+  const read = (adapter: ReturnType<ReturnType<typeof pagedSlack>['adapterWith']>) => adapter.getRelated({ position: root, fieldId: 'Replies', direction: 'outgoing' });
+
+  it('are every page, the root left out', async () => {
+    const slack = pagedSlack({ replies: [{ ts: '1700000000.000000', text: 'root' }, ...Array.from({ length: 450 }, (_, n) => reply(n + 1))] });
+    expect(await read(slack.adapterWith())).toHaveLength(450);
+    expect(slack.count('conversations.replies')).toBe(3);
+  });
+
+  it('past replies_pages fail naming the thread, the pages and the setting', async () => {
+    const slack = pagedSlack({ replies: Array.from({ length: 900 }, (_, n) => reply(n)) });
+    await expect(read(slack.adapterWith(limits({ repliesPages: 2 })))).rejects.toThrow(
+      /reading the replies to 1700000000.000000 in channel C1 stopped after 2 pages \(400 items\) with more still to read.*replies_pages \(now 2\)/,
+    );
+    expect(slack.count('conversations.replies')).toBe(2);
+  });
+
+  it('given a cursor twice fail by name', async () => {
+    const slack = pagedSlack({ replies: Array.from({ length: 900 }, (_, n) => reply(n)), repeatsCursorOn: 'conversations.replies' });
+    await expect(read(slack.adapterWith())).rejects.toThrow(/was given the same cursor twice/);
+  });
+});
+
+describe('the workspace\'s channels', () => {
+  const channels = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `C${n}`, name: `channel-${n}` }));
+  const read = (adapter: ReturnType<ReturnType<typeof pagedSlack>['adapterWith']>) => adapter.getRelated({ position: makeMetaPosition('slack'), fieldId: 'Channels', direction: 'outgoing' });
+
+  it('are every page of conversations.list', async () => {
+    const slack = pagedSlack({ channels: channels(2300) });
+    expect(await read(slack.adapterWith())).toHaveLength(2300);
+    expect(slack.count('conversations.list')).toBe(3);
+  });
+
+  it('past channel_pages fail naming the setting, and are not read as a list with channels missing', async () => {
+    const slack = pagedSlack({ channels: channels(2300) });
+    await expect(read(slack.adapterWith(limits({ channelPages: 2 })))).rejects.toThrow(
+      /reading the workspace's channels stopped after 2 pages \(2000 items\) with more still to read.*channel_pages \(now 2\)/,
+    );
+  });
+});
+
 describe('the read settings', () => {
-  it('default to 100 pages of members, 50 of users and 25 of history', () => {
-    expect(readLimitsFrom({})).toEqual({ memberPages: 100, userPages: 50, historyPages: 25 });
+  it('default to 100 pages of members, 50 of users, 25 of history, 25 of replies and 50 of channels', () => {
+    expect(readLimitsFrom({})).toEqual({ memberPages: 100, userPages: 50, historyPages: 25, repliesPages: 25, channelPages: 50 });
   });
 
   it.each(['0', 'many', '1.5', ''])('refuse member_pages %j naming it', (raw) => {
