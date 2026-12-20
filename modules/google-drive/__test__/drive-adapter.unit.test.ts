@@ -151,11 +151,11 @@ describe('Google Drive name → kind map', () => {
 // ---------------------------------------------------------------------------
 
 describe('GoogleDriveFilesAdapter schema introspection', () => {
-  it('lists the two nouns, readable at the root but NOT root-writable (rule 0 — creates live on the folder edges)', async () => {
+  it('lists the two nouns, readable at the root but NOT root-writable (rule 0 — creates live on the folder edges), and the grants', async () => {
     const { adapter } = makeAdapter();
     const entries = await adapter.listEntryPoints();
     const byId = new Map(entries.map((e) => [e.typeId, e]));
-    expect(byId.size).toBe(2);
+    expect(byId.size).toBe(3);
     expect(byId.get(FOLDER_TYPE)).toMatchObject({
       writable: false,
       readable: true,
@@ -165,6 +165,12 @@ describe('GoogleDriveFilesAdapter schema introspection', () => {
       writable: false,
       readable: true,
       collectionName: 'Files',
+    });
+    // A grant names no parent, so it is written at the root (grant-write.unit.test.ts).
+    expect(byId.get('Grant')).toMatchObject({
+      writable: true,
+      readable: true,
+      collectionName: 'Grants',
     });
   });
 

@@ -56,6 +56,8 @@ import {
   DRIVE_FILES_COLLECTION,
   DRIVE_FILE_TYPE,
   DRIVE_FOLDERS_COLLECTION,
+  DRIVE_GRANTS_COLLECTION,
+  DRIVE_GRANT_TYPE,
   DRIVE_FOLDER_EDGES,
   DRIVE_FOLDER_TYPE,
   listEntryPoints as catalogListEntryPoints,
@@ -159,6 +161,11 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
       if (collection === DRIVE_FILES_COLLECTION || collection === DRIVE_FILE_TYPE) {
         return this.itemPositions(files.map(grantedToDriveItem));
       }
+      if (collection === DRIVE_GRANTS_COLLECTION || collection === DRIVE_GRANT_TYPE) {
+        return granted.map((g) => ({
+          position: makeStablePosition({ adapterType: this.adapterType, recordType: DRIVE_GRANT_TYPE, recordId: g.itemId, data: grantedToDriveItem(g) }),
+        }));
+      }
       return [];
     }
 
@@ -248,7 +255,7 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
 
   async createRecord(input: WriteInput): Promise<WriteResult> {
     const client = await this.getClient();
-    return writeCreateRecord({ client, readFile: this.readFile, log: this.log, write: await this.toInternalWrite(input) });
+    return writeCreateRecord({ client, readFile: this.readFile, grants: this.grants, log: this.log, write: await this.toInternalWrite(input) });
   }
 
   async updateRecord(input: UpdateInput): Promise<UpdateResult> {

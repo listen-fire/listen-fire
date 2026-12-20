@@ -1,5 +1,6 @@
 // The merged module shows every record type, edge and field the two old
-// modules showed, and nothing else. The old Drive and Sheets adapters are read
+// modules showed, and nothing else but the grants (a `Grants` collection of
+// `Grant` records, added with the grant write). The old Drive and Sheets adapters are read
 // from git as they were before the merge, built over the same grants and the
 // same spreadsheet, and walked from the root the way a catalog walks a module:
 // the entry points, then every node `edgesFrom` hands a path to, then
@@ -166,20 +167,23 @@ describe('the merged module against the two old ones', () => {
     });
   }
 
-  it('unpositioned: every entry, root edge, type, edge and field of both, and nothing else', async () => {
+  it('unpositioned: every entry, root edge, type, edge and field of both, the grants, and nothing else', async () => {
     const { drive, sheets } = oldAdapters();
     const before = [await surfaceOf(drive, 'google_drive'), await surfaceOf(sheets, 'google_sheets')];
     const after = await surfaceOf(merged(), 'google_drive');
 
-    expect(after.entries).toEqual([...before[0].entries, ...before[1].entries]);
-    expect(after.rootEdges).toEqual([...before[0].rootEdges, ...before[1].rootEdges]);
+    const isGrant = (json: string) => JSON.parse(json).typeId === 'Grant' || JSON.parse(json).targetTypeId === 'Grant';
+    expect(after.entries.filter((e) => !isGrant(e))).toEqual([...before[0].entries, ...before[1].entries]);
+    expect(after.entries.filter(isGrant).map((e) => JSON.parse(e).collectionName)).toEqual(['Grants']);
+    expect(after.rootEdges.filter((e) => !isGrant(e))).toEqual([...before[0].rootEdges, ...before[1].rootEdges]);
+    expect(after.rootEdges.filter(isGrant).map((e) => JSON.parse(e).name)).toEqual(['Grants']);
     const union = new Map([...before[0].types, ...before[1].types]);
     expect(before[0].types.size + before[1].types.size).toBe(union.size);
-    expect([...after.types.keys()].sort()).toEqual([...union.keys()].sort());
+    expect([...after.types.keys()].sort()).toEqual([...union.keys(), 'Grant', 'describe:Grant'].sort());
     for (const [typeId, descriptor] of union) expect([typeId, after.types.get(typeId)]).toEqual([typeId, descriptor]);
     // The walk met every kind of node both modules have.
     expect([...after.types.keys()].filter((k) => !k.startsWith('describe:')).sort()).toEqual(
-      ['Cell', 'Companies (table)', 'FX_Rate (cell)', 'File', 'Folder', 'Named cell', 'Notes (sheet)', 'Spreadsheet'].sort(),
+      ['Cell', 'Companies (table)', 'FX_Rate (cell)', 'File', 'Folder', 'Grant', 'Named cell', 'Notes (sheet)', 'Spreadsheet'].sort(),
     );
   });
 

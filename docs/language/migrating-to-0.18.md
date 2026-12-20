@@ -147,7 +147,13 @@ listen-fire credential add --module @lf/google-drive <name>
 
 Use the name your programs give after `using`, so they need no other change. If the project already connects `@lf/google-drive`, its credential reaches the spreadsheets as well, and the second command is not needed.
 
-The spreadsheets a Sheets connection was granted are not carried over either. Grant them to the Google Drive connection again, where your host offers Google's picker.
+The spreadsheets a Sheets connection was granted are not carried over either. Grant them to the Google Drive connection again: through Google's picker where your host offers it, or in a run, by each spreadsheet's id:
+
+```
+write drive-[:Grants]-> { Id: "1AbC…" }
+```
+
+Drive must show the spreadsheet to the connection: the connection asks Google for it, and keeps nothing if Google does not answer.
 
 ### Retries
 

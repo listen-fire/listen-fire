@@ -1,8 +1,9 @@
 // The Drive items granted to this install, kept in its kv. Under the
 // `drive.file` scope a token sees only the files the user picked (or the app
-// created), so the grants are the only roots there are. The host keeps them:
-// on the platform, the grants table the picker writes; under serve-module,
-// its state directory. Keys `granted/<itemId>` hold `{ mimeType, name }`.
+// created), so the grants are the only roots there are. The host keeps them
+// (its kept state for the module; on the platform, the grants table its
+// picker writes), and a run adds one by writing a `Grant` (drive/write.ts).
+// Keys `granted/<itemId>` hold `{ mimeType, name }`.
 //
 // One store, two views of it: Drive reads every grant (a folder or any file),
 // Sheets reads only the spreadsheets (a spreadsheet is a Drive file too).
@@ -43,12 +44,16 @@ async function grantedItems(kv: ModuleKv): Promise<GrantedDriveItem[]> {
 
 /** Drive's view: every grant. */
 export interface DriveGrants {
-  /** In grant order. */
+  /** In the order the host lists its keys. */
   list(): Promise<GrantedDriveItem[]>;
+  grant(item: GrantedDriveItem): Promise<void>;
 }
 
 export function driveGrants(kv: ModuleKv): DriveGrants {
-  return { list: () => grantedItems(kv) };
+  return {
+    list: () => grantedItems(kv),
+    grant: ({ itemId, mimeType, name }) => kv.set(`${GRANTED_PREFIX}${itemId}`, { mimeType, name }),
+  };
 }
 
 /** Sheets' view: the granted spreadsheets, and the spreadsheets it creates. */
