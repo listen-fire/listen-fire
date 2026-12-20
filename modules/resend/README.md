@@ -15,7 +15,7 @@ The credential asks for:
 - `apiKey`: a Resend API key. Resend's webhook carries only the message's id, so the module fetches each message and its attachments with this key.
 - `baseUrl`: leave it empty for Resend's own API.
 
-The module reaches `api.resend.com`.
+The module reaches `api.resend.com`, and may reach any other host over https for an attachment's download link (see Attachments below). It receives email and does not send it: no node of the module writes.
 
 In Resend, add a webhook for the `email.received` event. Its address is the one `listen-fire serve` prints for the connection, under `publicUrl` when `lf.yaml` names one. Copy the webhook's signing secret (`whsec_…`) into `--webhook-secret`.
 
@@ -36,6 +36,16 @@ listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 - `Emails` is the edge each message arrives on. A listen names the keys it takes: `e.Key` is the plus suffix of the address, lower case, and `""` for mail sent to the address itself.
 - An `Email` has `Message Id`, `Key`, `Subject`, `From`, `To`, `HTML Body`, `Plain Body`, `Body` (plain text, made from the HTML when there is no plain part) and `Forwarded Through` (the inboxes that forwarded it, from its forwarding headers).
 - `m-[:Attachments]->` reaches each `Attachment`: `Name`, `Content Type`, `Size` and `File`.
+
+## Attachments
+
+The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a file's bytes as a stream.
+
+- **Read a file.** A program reads an attachment's text with `File.read(attachment.File)`, or passes the file on to another system. The module asks Resend for the message's attachment list with the API key, takes the download link Resend gives, and hands the link's response body to listen-fire, which stores it as it arrives. The module never holds the whole file.
+- **The download link.** Resend does not document which host the link is on, so the package declares `lf.reachesAnyHost` beside `lf.reaches`, and listen-fire shows the sentence of why when you add the module. The API key goes to Resend's API only, never to the download link, which is fetched with no header. The module fetches a link only over https with no user info in it, or on the origin of the API base address in use. A link that is not https fails that file by name, with no request made. A redirect from the link is not followed.
+- **A failed download.** A link that answers an error, or a redirect, fails with the attachment's id, the email's id and the link's host. The query part of the link, which carries its signature, is left out of every text.
+- **The size.** The module gives listen-fire the length the link states (the length the attachment list gave when the link states none). A download that ends at another length fails to store, and listen-fire names the file and both lengths. A file over listen-fire's limit for one stored file (104,857,600 bytes) fails by name; no setting of this module changes that limit.
+- **Served by Node.** A module served as a Node process cannot read a file's bytes in this release; built as a component it can.
 
 ## Known gaps
 

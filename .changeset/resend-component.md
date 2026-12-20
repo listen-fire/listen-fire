@@ -1,0 +1,19 @@
+---
+"@listen-fire/resend": minor
+---
+
+`@lf/resend` is built as a WebAssembly component that declares `files`, so a program can read an attachment that comes on an email with `File.read(attachment.File)`, or pass it on to another system. The module hands the response body of the attachment's download link to listen-fire, which stores it as it arrives; it never holds the whole file. A file over listen-fire's limit for one file (104,857,600 bytes) fails by name.
+
+Resend does not document which host an attachment's download link is on, so the package declares `lf.reachesAnyHost`: listen-fire lets the module's requests go to any host over https on port 443, and shows the sentence of why when you run `listen-fire add @lf/resend`. The API key goes to Resend's API only; the download link is fetched with no header. A link that is not https, or has user info in it, fails that file by name before any request, unless it is on the origin of the API base address in use. A redirect from the link is not followed.
+
+An email now arrives as a record that names itself (its message id), so its attachments' `File` fields are files a program can read. Before, they were plain data, and `File.read` on one failed.
+
+The `Body` of an email that has only an HTML part is now made by the converter `@lf/gmail` uses, not the `html-to-text` package, which cannot be built into a component. The text matches the package's on the inputs `@lf/gmail`'s changeset recorded, except where that changeset lists a difference (only HTML 4's entity names decode, and an HTML body over 16 MiB is cut with a line saying so). `html-to-text` is no longer a dependency.
+
+The module receives email and does not send it.
+
+### Breaking
+
+- A module served as a Node process cannot read an attachment's bytes in this release; the first read fails by name. Install the component with `listen-fire add @lf/resend`.
+- `fetchResendAttachment` answers `{ source, size, contentType }` (the response body) and no longer a Node `Readable`. The shared adapter's own `resolveFileRef` is replaced in `defineResendModule`.
+- `resendModule` is built by `defineResendModule()`; `ResendAdapter` and `resendSourcesFrom` moved out of `index.ts` (`resendSourcesFrom` is gone).
