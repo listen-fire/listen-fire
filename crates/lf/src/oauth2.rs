@@ -162,8 +162,20 @@ pub const DECLARATION_REFUSED: &str = "CREDENTIAL_DECLARATION_REFUSED";
 pub const UPDATE_REFUSED: &str = "CREDENTIAL_UPDATE_REFUSED";
 
 /// Headers listen-fire sets on the exchange itself, or that carry a credential.
-const RESERVED_EXCHANGE_HEADERS: [&str; 10] =
-    ["authorization", "host", "content-length", "cookie", "proxy-authorization", "x-serverless-authorization", "transfer-encoding", "te", "connection", "user-agent"];
+const RESERVED_EXCHANGE_HEADERS: [&str; 12] = [
+    "authorization",
+    "host",
+    "content-length",
+    "content-type",
+    "content-encoding",
+    "cookie",
+    "proxy-authorization",
+    "x-serverless-authorization",
+    "transfer-encoding",
+    "te",
+    "connection",
+    "user-agent",
+];
 
 /// The claims listen-fire sets from the address and the clock.
 const HOST_CLAIMS: [&str; 4] = ["aud", "iat", "exp", "nbf"];
@@ -581,6 +593,9 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
             "credentials.jwtBearer.tokenAddress: the address must be https; plain http is taken only from the install's {}",
             crate::externals::TOKEN_URL_OVERRIDE_FIELD
         ));
+    }
+    if first.port().is_some() {
+        return refused(format!("credentials.jwtBearer.tokenAddress: the first part names a port, which only the install's {} may", crate::externals::TOKEN_URL_OVERRIDE_FIELD));
     }
 
     let statement_in = closed(raw, "statementIn", &[("assertionForm", StatementIn::AssertionForm), ("bearerHeader", StatementIn::BearerHeader)])?;
@@ -1088,5 +1103,23 @@ mod tests {
             refuse_declarations(&declaring(&[], Reaching::Component(None)), &read).unwrap_err(),
             "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: listen-fire was given no list of the hosts @lf/cloud-tasks reaches, so it cannot hold a jwtBearer credential's token address to it"
         );
+    }
+
+    /// Review M-1 and M-2: the token address's port is the vendor's default, and the exchange's content
+    /// headers are listen-fire's to set.
+    #[test]
+    fn a_port_in_the_token_address_or_a_content_header_is_refused() {
+        assert_eq!(
+            google(&[("tokenAddress", Some(r#"[{ "text": "https://oauth2.googleapis.com:8443/token" }]"#))]),
+            refusal("credentials.jwtBearer.tokenAddress: the first part names a port, which only the install's oauth_token_url may")
+        );
+        // https's own port written out is not the whole origin as it is written, and was refused before.
+        assert!(google(&[("tokenAddress", Some(r#"[{ "text": "https://oauth2.googleapis.com:443/token" }]"#))]).is_err());
+        for name in ["content-type", "Content-Encoding"] {
+            assert_eq!(
+                google(&[("exchangeHeaders", Some(&format!(r#"{{ "{name}": "x" }}"#)))]),
+                refusal(&format!("credentials.jwtBearer.exchangeHeaders: {name} is set by listen-fire or carries a credential, so it cannot be declared"))
+            );
+        }
     }
 }

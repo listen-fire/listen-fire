@@ -695,6 +695,30 @@ pub fn plugin_entries(declared: Option<&Js>) -> Vec<(String, Js)> {
         .collect()
 }
 
+/// A module's manifest answer as listen-fire reads it, and what it knows of the module beside it.
+pub(crate) struct ManifestRead<'m> {
+    pub module: &'m str,
+    /// The package a refusal names, else the module's name.
+    pub package: &'m str,
+    pub reaching: Reaching,
+    pub methods: &'m [String],
+    /// A served module's settings file's `auth.field`.
+    pub auth_field: Option<&'m str>,
+    pub raw: &'m Js,
+}
+
+/// A manifest answer's credential declarations, held to every rule listen-fire holds them to when it
+/// reads a manifest, and the settings it declares: the start of a module and `modules publish` read alike.
+pub(crate) fn declarations_held(read: ManifestRead<'_>) -> Result<(Vec<Declaration>, Vec<String>), String> {
+    let ManifestRead { module, package, reaching, methods, auth_field, raw } = read;
+    let declared = declarations_of(raw).map_err(|error| error.text(module, |expected| shape_error("manifest", module, raw, expected)))?;
+    let settings = setting_names(module, raw)?;
+    let position_args = position_arg_names(raw);
+    let inputs = Inputs { settings: &settings, position_args: &position_args, auth_field };
+    refuse_declarations(&DeclaredBy { module, package, reaching, methods, inputs }, &declared)?;
+    Ok((declared, settings))
+}
+
 /// The names of the construction args a manifest answer declares as entry positions (`positionArgs`).
 fn position_arg_names(manifest: &Js) -> Vec<String> {
     manifest.get("positionArgs").and_then(Js::as_array).into_iter().flatten().filter_map(|arg| arg.get("name").and_then(Js::as_str).map(str::to_string)).collect()
@@ -997,11 +1021,14 @@ pub(crate) async fn start_external(starting: Starting<'_>, credentials: &Credent
     if manifest.adapter_type != *name {
         return Err(format!("external folder \"{name}\" serves \"{}\"; the names must agree", manifest.adapter_type));
     }
-    let declared = declarations_of(&raw).map_err(|error| error.text(name, |expected| shape_error("manifest", name, &raw, expected)))?;
-    let settings = setting_names(name, &raw)?;
-    let position_args = position_arg_names(&raw);
-    let inputs = Inputs { settings: &settings, position_args: &position_args, auth_field: external.manifest.auth.as_ref().map(|auth| auth.field.as_str()) };
-    refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), reaching: reach.reaching(), methods: &manifest.methods, inputs }, &declared)?;
+    let (declared, settings) = declarations_held(ManifestRead {
+        module: name,
+        package: external.package().unwrap_or(name),
+        reaching: reach.reaching(),
+        methods: &manifest.methods,
+        auth_field: external.manifest.auth.as_ref().map(|auth| auth.field.as_str()),
+        raw: &raw,
+    })?;
     let credential_declarations = with_install_endpoints(name, declared, install)?;
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if let Some(refusal) = retired_setting_refusal(&manifest.listen, install) {

@@ -1444,8 +1444,8 @@ two fields of one credential:
   - a claim or the token address names a field that is not declared with
     `"secret": false`, or names the key, or a field listen-fire keeps;
   - the token address's first part is not fixed text that starts with the
-    whole origin and `/` (`https://oauth2.googleapis.com/token`), or is not
-    https;
+    whole origin and `/` (`https://oauth2.googleapis.com/token`), names a
+    port, or is not https;
   - a WebAssembly module's package does not list the token address's host
     in `lf.reaches`, or declares `lf.reachesAnyHost`;
   - the module is reached at a URL that is not this machine (a loopback
@@ -1460,7 +1460,8 @@ two fields of one credential:
     block or a field listen-fire keeps, or there are more of them than
     `LF_TOKEN_MOST_KEPT_FIELDS` (default 4);
   - an exchange header is one listen-fire sets or one that carries a
-    credential (`authorization`, `host`, `content-length`, `cookie`,
+    credential (`authorization`, `host`, `content-length`, `content-type`,
+    `content-encoding`, `cookie`,
     `proxy-authorization`, `x-serverless-authorization`,
     `transfer-encoding`, `te`, `connection`, `user-agent`), or is not HTTP
     token characters with a visible ASCII value.

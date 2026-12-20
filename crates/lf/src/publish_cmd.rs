@@ -220,6 +220,22 @@ async fn manifest_answer_within(starting: Starting<'_>, limit: Duration) -> Resu
     Ok(answer)
 }
 
+/// The module's credential declarations, held to the rules every host holds them to as it reads the
+/// manifest: one every host would refuse is not published.
+fn credentials_held(module: &ModuleFolder, answer: &Js) -> Result<(), String> {
+    let methods: Vec<String> = answer.get("methods").and_then(Js::as_array).into_iter().flatten().filter_map(Js::as_str).map(str::to_string).collect();
+    let hosts = crate::oauth2::PackageHosts { hosts: module.reaches.clone(), any_host: module.reaches_any_host.is_some() };
+    let read = crate::externals::ManifestRead {
+        module: &external_name_of(&module.name),
+        package: &module.name,
+        reaching: crate::oauth2::Reaching::Component(Some(hosts)),
+        methods: &methods,
+        auth_field: None,
+        raw: answer,
+    };
+    crate::externals::declarations_held(read).map(drop)
+}
+
 /// `starting_loading`, for the contract of the role `slot`, lending no connection.
 fn role_loading(slot: Slot, limit: Duration) -> Loading {
     Loading {
@@ -653,6 +669,7 @@ async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
         None => {
             let answer = manifest_answer_of(starting).await.map_err(started)?;
             let stated = Stated::of_answer(&answer).map_err(|refused| not_started(&refused.message))?;
+            credentials_held(&module, &answer).map_err(|refused| not_started(&refused))?;
             name_agrees(&module, &stated)?;
             stated
         }
@@ -1455,5 +1472,24 @@ mod tests {
                 assert_eq!(error, refused.message);
             }
         }
+    }
+
+    /// Review M-3: a module every host would refuse for its credential declaration is not published.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_credential_declaration_every_host_refuses_is_not_published() {
+        let build = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/declarer/build.mjs");
+        let output = std::process::Command::new("node").arg(&build).output().expect("running node (needs Node and `pnpm install`)");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let bytes = std::fs::read(String::from_utf8(output.stdout).unwrap().trim()).unwrap();
+        let module = ModuleFolder { name: "@acme/declarer".into(), reaches: vec!["www.googleapis.com".into()], ..airtable() };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let answer = tokio::task::LocalSet::new().block_on(&runtime, async { manifest_answer_of(Starting { module: &module, bytes: &bytes }).await.ok().expect("the declarer answers its manifest") });
+        assert_eq!(
+            credentials_held(&module, &answer).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @acme/declarer lists"
+        );
+        let listing = ModuleFolder { reaches: vec!["oauth2.googleapis.com".into()], ..module };
+        assert_eq!(credentials_held(&listing, &answer), Ok(()));
     }
 }
