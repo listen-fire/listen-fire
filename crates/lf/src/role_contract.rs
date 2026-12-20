@@ -536,8 +536,8 @@ mod tests {
     #[test]
     fn the_postgres_limiter_module_offers_the_limiter_contract_imports_the_connection_and_agrees_with_its_package() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/limiter-postgres");
-        let wasm = folder.join("limiter-postgres.wasm");
-        let bytes = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{} is not built (node role-modules/limiter-postgres/build.mjs): {e}", wasm.display()));
+        let wasm = folder.join("dist/limiter-postgres.wasm");
+        let bytes = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{} is not built (`corepack pnpm build:component` in role-modules/limiter-postgres): {e}", wasm.display()));
         let module = crate::publish_cmd::read_module_folder(&folder).unwrap();
         assert_eq!((module.name.as_str(), module.role, module.written()), ("@lf/postgres", Some(Slot::Limiter), "limiter=@lf/postgres".to_string()));
 

@@ -71,7 +71,7 @@ async function fakeMessagesApi(text = extractionReply(ANSWER)): Promise<{ url: s
  *  replaced by `lent`'s) and connected with `settings` (none: added, not connected). */
 async function anthropicProject(settings?: Record<string, string>, lent?: { reaches: string[] }): Promise<RoleModuleProject> {
   const wasm = join(MODELS_ANTHROPIC, 'dist/models-anthropic.wasm');
-  assert.ok(existsSync(wasm), `${wasm} is not built: run `corepack pnpm build:component` in role-modules/models-anthropic`);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run corepack pnpm build:component in role-modules/models-anthropic`);
   const { lf: declared } = Package.parse(JSON.parse(readFileSync(join(MODELS_ANTHROPIC, 'package.json'), 'utf8')));
   const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: lent?.reaches ?? declared.reaches, role: declared.role, capabilities: [] };
   const made = await roleModuleProject({ wasm, written: `${declared.role}=${declared.name}`, manifest, settings, listed: declared.reaches });

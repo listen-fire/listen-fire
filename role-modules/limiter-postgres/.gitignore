@@ -1,2 +1,3 @@
-limiter-postgres.wasm
+# Built by `corepack pnpm build:component`.
+dist
 target

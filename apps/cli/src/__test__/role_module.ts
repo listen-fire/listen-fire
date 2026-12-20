@@ -96,7 +96,7 @@ const LIMITER_POSTGRES = join(REPOSITORY, 'role-modules/limiter-postgres');
 /** The module's package `lf`, as `listen-fire publish` reads it. */
 const LimiterPackage = z.object({ lf: z.object({ name: z.string(), role: z.string(), capabilities: z.array(z.string()), reaches: z.array(z.string()) }) });
 
-/** limiter=@lf/postgres, built (node role-modules/limiter-postgres/build.mjs) before the tests and
+/** limiter=@lf/postgres, built (`corepack pnpm build:component` in role-modules/limiter-postgres) before the tests and
  *  never by them, added from the fake registry with its package's `lf` as its manifest, and
  *  connected to `url` in `schema` (`connect: false` leaves it added and not connected).
  *  `tlsRoots` is the operator's certificate authorities, the install field `lf_tls_roots`. */
@@ -104,8 +104,8 @@ export async function postgresLimiterProject(
   url: string,
   options: { schema: string; cacheDir?: string; connect?: boolean; tlsRoots?: string },
 ): Promise<RoleModuleProject> {
-  const wasm = join(LIMITER_POSTGRES, 'limiter-postgres.wasm');
-  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/limiter-postgres/build.mjs`);
+  const wasm = join(LIMITER_POSTGRES, 'dist/limiter-postgres.wasm');
+  assert.ok(existsSync(wasm), `${wasm} is not built: run corepack pnpm build:component in role-modules/limiter-postgres`);
   const { lf: declared } = LimiterPackage.parse(JSON.parse(readFileSync(join(LIMITER_POSTGRES, 'package.json'), 'utf8')));
   const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, role: declared.role, capabilities: declared.capabilities };
   const settings: Record<string, string> = { url, schema: options.schema };
@@ -136,7 +136,7 @@ export interface AnthropicModels {
 export function anthropicModelsModule(options: AnthropicModels = {}): RoleModule {
   const { lf: declared } = ModelsPackage.parse(JSON.parse(readFileSync(join(MODELS_ANTHROPIC, 'package.json'), 'utf8')));
   const wasm = join(MODELS_ANTHROPIC, declared.component);
-  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/models-anthropic/build.mjs`);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run corepack pnpm build:component in role-modules/models-anthropic`);
   const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: options.reaches ?? declared.reaches, role: declared.role, capabilities: [] };
   const settings: Record<string, string> = { api_key: options.apiKey ?? 'test-key' };
   if (options.baseUrl !== undefined) settings.base_url_override = options.baseUrl;
@@ -166,7 +166,7 @@ export interface GeminiOcr {
 export function geminiOcrModule(options: GeminiOcr): RoleModule {
   const { lf: declared } = ModelsPackage.parse(JSON.parse(readFileSync(join(OCR_GEMINI, 'package.json'), 'utf8')));
   const wasm = join(OCR_GEMINI, declared.component);
-  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/ocr-gemini/build.mjs`);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run corepack pnpm build:component in role-modules/ocr-gemini`);
   const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, role: declared.role, capabilities: [] };
   const settings: Record<string, string> = { api_key: options.apiKey ?? 'test-key-not-real', base_url_override: options.baseUrl, ...options.settings };
   return { wasm, written: `${declared.role}=${declared.name}`, manifest, settings, listed: declared.reaches };
@@ -188,7 +188,7 @@ export interface FilesS3 {
 export function filesS3Module(options: FilesS3): RoleModule {
   const { lf: declared } = FilesS3Package.parse(JSON.parse(readFileSync(join(FILES_S3, 'package.json'), 'utf8')));
   const wasm = join(FILES_S3, declared.component);
-  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/files-s3/build.mjs`);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run corepack pnpm build:component in role-modules/files-s3`);
   const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, reachesAnyHost: declared.reachesAnyHost, role: declared.role, capabilities: [] };
   const settings: Record<string, string> = {
     bucket: TEST_BUCKET,

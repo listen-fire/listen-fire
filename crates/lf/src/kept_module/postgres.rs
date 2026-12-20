@@ -5,7 +5,7 @@
 //!
 //! Each test needs `LF_TEST_POSTGRES_URL` naming a throwaway Postgres 16 (its address ends
 //! `?sslmode=disable`: the module sends no plain text unless the address says so) and the module
-//! built (`node role-modules/limiter-postgres/build.mjs`). Without the URL it says it is skipped past the
+//! built (`corepack pnpm build:component` in role-modules/limiter-postgres). Without the URL it says it is skipped past the
 //! test harness's capture; with the URL and no module it fails. psql holds a row, reads
 //! `pg_stat_activity`, and cancels or ends the module's session.
 //! The tests take turns (`take_turn`): each counts the module's sessions by application name in a
@@ -94,8 +94,8 @@ fn module_sessions(url: &str) -> Vec<String> {
 
 /// The module, kept as `listen-fire` keeps an installed limiter, lent the address of `url`.
 fn kept_postgres(url: &str, schema: &str) -> SlotClient {
-    let wasm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/limiter-postgres/limiter-postgres.wasm");
-    let bytes = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{} is not built (node role-modules/limiter-postgres/build.mjs): {e}", wasm.display()));
+    let wasm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/limiter-postgres/dist/limiter-postgres.wasm");
+    let bytes = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{} is not built (`corepack pnpm build:component` in role-modules/limiter-postgres): {e}", wasm.display()));
     let ready = crate::installed::Ready {
         wasm: PathBuf::from("limiter-postgres.wasm"),
         reaches: Vec::new(),

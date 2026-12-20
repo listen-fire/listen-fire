@@ -86,11 +86,11 @@ The URL begins with `postgres://` or `postgresql://`; any other is refused. A re
 ## Building
 
 ```
-node role-modules/limiter-postgres/build.mjs
+corepack pnpm --filter @lf/postgres-limiter-module build:component
 ```
 
-It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
+It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
-cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --target-dir target --lib
+cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --lib
 ```

@@ -2,10 +2,13 @@
   "name": "@lf/postgres-limiter-module",
   "private": true,
   "version": "0.1.0",
+  "scripts": {
+    "build:component": "node build.mjs"
+  },
   "lf": {
     "name": "@lf/postgres",
     "role": "limiter",
-    "component": "limiter-postgres.wasm",
+    "component": "dist/limiter-postgres.wasm",
     "capabilities": ["connect"],
     "reaches": []
   }
