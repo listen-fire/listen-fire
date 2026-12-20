@@ -1030,6 +1030,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An exchange the host makes for a `jwtBearer` credential inside a run is one of the run's requests; inside
+    /// the gap after it, no exchange is made and nothing is counted.
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn a_jwt_bearer_exchange_in_a_run_counts_as_one_request_and_none_inside_the_gap() {
+        use crate::jwt_bearer::fake::{Reply, key, token_address};
+        use crate::run_requests::{Opening, RunRequests};
+        use crate::secrets_family::{Fields, Record};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (port, seen) = token_address(vec![Reply::Answer { status: 500, body: String::new() }]).await;
+            let google = r#"{"credentials": [{ "name": "gsa", "kind": "jwtBearer",
+              "fields": [{ "name": "client_email", "secret": false }, { "name": "private_key" }],
+              "jwtBearer": { "key": "private_key", "algorithm": "RS256", "claims": { "iss": { "field": "client_email" } },
+                "audience": "tokenAddress", "statementSeconds": 300, "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }],
+                "statementIn": "assertionForm", "answer": { "token": "access_token", "expiresIn": "expires_in" } } }]}"#;
+            let mut declarations = crate::oauth2::declarations_of(&crate::json::Js::parse(google.as_bytes()).unwrap()).unwrap();
+            let crate::oauth2::DeclarationKind::JwtBearer(jwt) = &mut declarations[0].kind else { panic!("a jwtBearer declaration") };
+            crate::oauth2::token_address_override("wake", jwt, &format!("http://127.0.0.1:{port}/token")).unwrap();
+            let run = std::sync::Arc::new(RunRequests::open(Opening { run_id: "r-1", limit: 10, before: 3, env: &|_| None }).unwrap());
+            let refresher = super::jwt_bearer_refresher("gsa", jwt, Some(&run));
+            let fields = Fields::from([("client_email".to_string(), "wake@p.example".to_string()), ("private_key".to_string(), key("pkcs8_2048.pem"))]);
+            let failed = refresher(Record::of(fields.clone())).await.unwrap_err();
+            assert_eq!((run.made_here(), run.made()), (1, 4), "the exchange is one of the run's requests");
+            let mut marked = fields;
+            marked.extend(failed.written);
+            refresher(Record::of(marked)).await.unwrap_err();
+            assert_eq!(seen.borrow().len(), 1, "no exchange inside the gap");
+            assert_eq!(run.made_here(), 1, "and nothing counted for it");
+        });
+    }
+
     #[tokio::test]
     async fn a_token_refresh_the_host_sends_in_a_run_counts_as_one_request() {
         use crate::run_requests::{Opening, RunRequests};
