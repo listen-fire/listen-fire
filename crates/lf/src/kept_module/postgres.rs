@@ -260,7 +260,13 @@ fn the_one_connection_is_kept_across_calls_and_opened_again_after_it_is_lost_nee
     drop(client);
     psql(&url, &format!(r#"drop schema if exists "{schema}" cascade"#));
     eprintln!("lost: met {met:?}, then {served:?} on session {opened:?} (was {first:?})");
-    assert!(met.iter().all(|answer| matches!(answer, Err(error) if error.code == "transport")), "the call that met the lost session: {met:?}");
+    // The module answers a lost connection as `transport`; the host keeps that code for its own
+    // faults, so a module's arrives as `module_error` (SlotError::of_the_module). The text without
+    // "refused a statement" says the module took the session as gone, not the statement as refused.
+    assert!(
+        met.iter().all(|answer| matches!(answer, Err(error) if error.code == "module_error" && error.message.starts_with("the database: ") && error.message.contains("SQLSTATE 57P01"))),
+        "the call that met the lost session: {met:?}"
+    );
     assert_eq!(opened.len(), 1, "one session: {opened:?}");
     assert_ne!(opened, first, "a new session after the old one ended");
 }
