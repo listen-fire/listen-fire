@@ -1688,6 +1688,10 @@ function refuseUnlentAddress(module: AdapterModuleDefinition<LentFiles>, given: 
   const field = module.addressField;
   const address = field === undefined ? undefined : addressIn(given, field);
   if (field === undefined || address === undefined || address === '') return;
+  // Which of two spellings a call reads would depend on the order the vault stores them in.
+  if (Object.keys(given).filter((name) => name.toLowerCase() === field.toLowerCase()).length > 1) {
+    throw new Error(`module "${module.name}": the credential has more than one field named "${field}" (names differing only in letter case)`);
+  }
   const lent = lentAddress({ module: module.name, field, address, lendAnyAddress: module.lendAnyAddress === true });
   if (lent.kind === 'refused') throw new Error(lent.why);
 }

@@ -191,7 +191,7 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
       const named = headers.find(([name]) => name.toLowerCase() === CALL_HEADER)?.[1];
       const call = named === undefined ? undefined : calls.running.get(named);
       if (call === undefined) {
-        const why = named === undefined ? 'this one names no call' : 'the call it names has answered';
+        const why = named === undefined ? 'this one names no call' : 'the call it names is not running';
         return refuse(shim.httpError('internal-error', `a WebAssembly module's request must go through its call's ctx.fetch: ${why}`));
       }
       let fetched: ModuleFetched;

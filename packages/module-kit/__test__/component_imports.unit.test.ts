@@ -243,9 +243,9 @@ test("a request reaches only the origins lent to the call it names, and a reques
   // Tenant A's address on tenant B's call, while both are in flight.
   expect(await send('http://127.0.0.1:5123/stolen', 'call-b')).toEqual({ tag: 'HTTP-request-denied', val: undefined });
   expect(await send('http://127.0.0.1:5123/x')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/this one names no call/) });
-  expect(await send('http://127.0.0.1:5123/x', 'made-up')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names has answered/) });
+  expect(await send('http://127.0.0.1:5123/x', 'made-up')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names is not running/) });
   running.delete('call-a');
-  expect(await send('http://127.0.0.1:5123/x', 'call-a')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names has answered/) });
+  expect(await send('http://127.0.0.1:5123/x', 'call-a')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names is not running/) });
   expect([a.asked.map(({ url }) => url), b.asked]).toEqual([['http://127.0.0.1:5123/own'], []]);
 });
 

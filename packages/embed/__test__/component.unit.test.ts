@@ -737,6 +737,14 @@ describe("a credential's address", () => {
     for (const line of [refused, ...warned]) expect(line).not.toMatch(/hunter2|ann:/);
   });
 
+  it('is refused at connect when two fields differ only in letter case, since the order a vault stores them in would pick the address', async () => {
+    const module = await loaded(true);
+    const host = createEmbeddedHost({ modules: [module] });
+    await expect(host.connect('acme', { name: 'work', module, credential: { baseUrl: 'https://a.example', BASEURL: 'https://b.example', moveTo: 'x' } })).rejects.toThrow(
+      'module "reacher": the credential has more than one field named "baseUrl" (names differing only in letter case)',
+    );
+  });
+
   it("holds a file the module hands its host to the origin of its own credential's address", async () => {
     const own = await holding(1);
     const other = await holding(1);

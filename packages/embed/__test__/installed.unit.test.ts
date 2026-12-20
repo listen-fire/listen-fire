@@ -437,6 +437,19 @@ describe('loadInstalledModules', () => {
     expect(fromBytes).not.toHaveBeenCalled();
   });
 
+  it('a manifest that fills a role and names an address field is refused by name, as listen-fire refuses it', async () => {
+    const manifest = { ...HELLO_MANIFEST, name: '@lf/postgres', role: 'limiter', addressField: 'baseUrl' };
+    const dir = freshFolder();
+    writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { 'limiter=@lf/postgres': { ...HELLO_ENTRY, manifest } } }, null, 2));
+    const folder = join(dir, 'lf-modules', 'limiter=@lf', 'postgres');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(manifest, null, 2));
+    writeFileSync(join(folder, 'module.wasm'), HELLO);
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toThrow(
+      "the manifest's addressField names an adapter's credential field; a module that fills a role is lent the address given at listen-fire connect --base-url",
+    );
+  });
+
   it('one changed byte refuses the load and loads nothing', async () => {
     const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
     const dir = airtableProject({ also: '@lf/notes', changed: '@lf/notes' });

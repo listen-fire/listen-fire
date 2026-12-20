@@ -562,6 +562,10 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
     // As listen-fire reads it: only a component's, after its reaches.
     const capabilities = runs === 'component' ? readCapabilities(fields.get('capabilities'), notManifest) : [];
     if (protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
+    // As listen-fire reads it: a module that fills a role is lent the address its install was given.
+    if (role !== undefined && addressField !== null) {
+      throw notManifest("the manifest's addressField names an adapter's credential field; a module that fills a role is lent the address given at listen-fire connect --base-url");
+    }
     locked = { runs, manifest: { ...read, protocol, reaches, reachesAnyHost, addressField, capabilities } };
   }
   if (written !== name) throw lockUnreadable(`the manifest for ${name} names ${written}`);
