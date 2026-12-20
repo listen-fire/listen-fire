@@ -269,7 +269,7 @@ export class GmailPollSource {
     }
 
     const messages = watch.edge === GMAIL_MESSAGES_COLLECTION;
-    const { refs, labelled, historyId } = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
+    const { refs, labelled, historyId, complete } = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
 
     let arrivals: Arrival[];
     let pending: GmailPendingArrival[] = [];
@@ -301,11 +301,14 @@ export class GmailPollSource {
 
     // `lastSeenAt` is the moment this poll LOOKED, not the newest message's own
     // date: a resync from it asks Gmail for everything since the last look,
-    // which is the question the missing marker left unanswered. Anything the
-    // overlap re-delivers is dropped by its identity.
+    // which is the question the missing marker left unanswered. It moves only
+    // when the poll took everything: past a poll that stopped short it would
+    // pass the messages left for the next poll, which a resync would then
+    // never ask for. Anything the overlap re-delivers is dropped by its identity.
+    const lastSeenAt = complete ? new Date(now).toISOString() : mark.lastSeenAt;
     const cursor: GmailCheckpoint = {
       historyId: historyId ?? mark.historyId,
-      lastSeenAt: new Date(now).toISOString(),
+      ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
       ...(pending.length > 0 ? { pending } : {}),
     };
     return { arrivals, cursor };
@@ -330,7 +333,7 @@ export class GmailPollSource {
     messages: boolean;
     query: string | undefined;
     now: number;
-  }): Promise<{ refs: GmailMessageRef[]; labelled: GmailLabelAddition[]; historyId?: string }> {
+  }): Promise<TakenChanges> {
     const { client, plan } = input;
     try {
       const reads: LabelHistory[] = [];
@@ -343,11 +346,11 @@ export class GmailPollSource {
     }
 
     const profile = await client.getProfile();
-    if (!input.messages) return { refs: [], labelled: [], historyId: profile.historyId };
+    if (!input.messages) return { refs: [], labelled: [], historyId: profile.historyId, complete: true };
     const sinceMs = input.lastSeenAt ? Date.parse(input.lastSeenAt) : NaN;
     const since = Number.isNaN(sinceMs) ? input.now - RESYNC_FALLBACK_MS : sinceMs;
     const messages = await this.resyncMessages({ client, search: searchOf(plan, [afterTerm(since), input.query]), since });
-    return { refs: dedupe(messages), labelled: [], historyId: profile.historyId };
+    return { refs: dedupe(messages), labelled: [], historyId: profile.historyId, complete: true };
   }
 
   /**
@@ -643,10 +646,18 @@ function lastOrder(read: LabelHistory): bigint | undefined {
  * next tick starts there; whatever it re-reads was already delivered and is
  * dropped by its identity.
  */
+/** What one poll took, and whether that was everything there was to take. */
+interface TakenChanges {
+  refs: GmailMessageRef[];
+  labelled: GmailLabelAddition[];
+  historyId?: string;
+  complete: boolean;
+}
+
 function takeChanges(
   reads: LabelHistory[],
   wanted: { arrivals: boolean; counts: (label: string) => boolean },
-): { refs: GmailMessageRef[]; labelled: GmailLabelAddition[]; historyId?: string } {
+): TakenChanges {
   const seen = new Set<string>();
   const all: HistoryChange[] = [];
   for (const read of reads) {
@@ -699,11 +710,11 @@ function takeChanges(
   const everything = frontier === undefined && taken.length === ordered.length;
   if (everything) {
     const marker = minOrder(reads.map((read) => historyOrder(read.historyId)));
-    return { refs, labelled, ...(marker !== undefined ? { historyId: String(marker) } : {}) };
+    return { refs, labelled, ...(marker !== undefined ? { historyId: String(marker) } : {}), complete: true };
   }
   const next = historyOrder(eligible[taken.length]?.ref.historyId);
   const resume = next !== undefined ? next - 1n : frontier;
-  return { refs, labelled, ...(resume !== undefined ? { historyId: String(resume) } : {}) };
+  return { refs, labelled, ...(resume !== undefined ? { historyId: String(resume) } : {}), complete: false };
 }
 
 /** A message by id, or null when it has been deleted since history saw it. */

@@ -93,8 +93,9 @@ export interface GmailCheckpoint {
   /** Covers arrivals and label additions alike: Gmail's history ids are one
    *  sequence for every kind of change. */
   historyId?: string;
-  /** ISO instant — the newest message already delivered, or the moment the
-   *  listener went live. */
+  /** ISO instant: the start of the last poll that took everything (or the
+   *  moment the listener went live). Every message Gmail received before it
+   *  was taken, so a resync asks from here. */
   lastSeenAt?: string;
   /**
    * Arrivals history reported that the listen's search did not yet admit.

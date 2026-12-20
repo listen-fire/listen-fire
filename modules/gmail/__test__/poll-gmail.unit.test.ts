@@ -328,6 +328,25 @@ describe('reading history to the end', () => {
     expect(answer.cursor).toMatchObject({ historyId: '4100' });
   });
 
+  it('keeps the last seen time when it stopped short, so a resync after Gmail drops the marker still reaches what it left (G2)', async () => {
+    const first = Array.from({ length: 100 }, (_, i) => added(`a${i}`, String(4001 + i)));
+    const left = Array.from({ length: 200 }, (_, i) => added(`b${i}`, String(4101 + i)));
+    const { source } = pollWith({
+      messages: [...first, ...left].map((ref) => wireMessage(ref.id)),
+      history: { INBOX: [{ added: first }, { added: left }, { added: [], historyId: '5000' }] },
+    });
+    const stopped = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+    expect(stopped.arrivals).toHaveLength(100);
+    expect(stopped.cursor).toMatchObject({ historyId: '4100', lastSeenAt: MARK.lastSeenAt });
+
+    // Gmail then drops the marker: the resync searches from the time kept, which the 200 left behind were received after.
+    const expired = pollWith({ messages: left.map((ref) => wireMessage(ref.id)), historyExpired: true, search: left.map(({ id }) => ({ id })) });
+    const resynced = await expired.source.poll({ edge: 'Messages', filter: INBOX, cursor: stopped.cursor });
+    const after = Number(/after:(\d+)/.exec(expired.calls.list[0]?.query ?? '')?.[1]);
+    expect(after).toBeLessThanOrEqual(Date.parse(MARK.lastSeenAt) / 1000);
+    expect(ids(resynced)).toHaveLength(200);
+  });
+
   it('caps the union across the labels a labeling listen names and resumes from the first change not taken', async () => {
     const labelled = (prefix: string, label: string, start: number) =>
       Array.from({ length: 60 }, (_, i) => ({ id: `${prefix}${i}`, threadId: 't', historyId: String(start + 2 * i), label }));
