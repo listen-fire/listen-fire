@@ -105,7 +105,7 @@ it('sends what the old clients sent, request for request', async () => {
     ['getFile', () => drive.getFile({ fileId: 'doc-template' })],
     ['getFile missing', () => drive.getFile({ fileId: 'nope' })],
     ['downloadFile', async () => {
-      const body = await drive.downloadFile({ fileId: 'doc-template' });
+      const { body } = await drive.downloadFile({ fileId: 'doc-template' });
       return new TextDecoder().decode(await new Response(body).arrayBuffer());
     }],
   ];

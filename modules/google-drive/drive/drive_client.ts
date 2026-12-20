@@ -7,7 +7,7 @@
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
-import { GoogleApiError, googleFetch, multipartRelated, queryString } from '../google_fetch';
+import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
 
 /** One Drive item as the read surface projects it. */
 export interface DriveItem {
@@ -84,6 +84,8 @@ export class GoogleDriveClient {
     query?: Record<string, string | number | undefined>;
     json?: unknown;
     body?: { contentType: string; bytes: Uint8Array };
+    /** The failure's words, from Google's own; else what was asked and what Google said. */
+    failed?: (said: string) => string;
   }): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.options.accessToken()}` };
     let body: Uint8Array | string | undefined;
@@ -101,7 +103,8 @@ export class GoogleDriveClient {
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new GoogleApiError(`Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`, response.status);
+      const message = input.failed !== undefined ? input.failed(googleSaid(response.status, text)) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
+      throw new GoogleApiError(message, response.status);
     }
     return response;
   }
@@ -267,16 +270,19 @@ export class GoogleDriveClient {
     }
   }
 
-  /** The file's bytes, as they arrive (binary content; Docs native files
-   *  can't be fetched this way — export is a follow-up). */
-  async downloadFile(options: { fileId: string }): Promise<ReadableStream<Uint8Array>> {
+  /** The file's bytes, as they arrive, and the length Google states. Only a
+   *  file with binary content has them: a Google native file is exported,
+   *  which this client does not do. A refusal is Google's own words. */
+  async downloadFile(options: { fileId: string }): Promise<{ body: ReadableStream<Uint8Array>; size?: number }> {
     const response = await this.request({
       what: `downloading ${options.fileId}`,
       method: 'GET',
       path: `/drive/v3/files/${encodeURIComponent(options.fileId)}`,
       query: { alt: 'media' },
+      failed: (said) => `Google answered ${said}`,
     });
     if (response.body === null) throw new Error('Google Drive: the download answered no body');
-    return response.body;
+    const stated = Number(response.headers.get('content-length'));
+    return { body: response.body, ...(response.headers.has('content-length') && Number.isSafeInteger(stated) && stated >= 0 ? { size: stated } : {}) };
   }
 }

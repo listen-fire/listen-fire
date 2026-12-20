@@ -4,8 +4,8 @@
 // and their metadata, writes a row to the spreadsheet's table and reads the rows back; each run
 // is read back with `listen-fire runs show --json`. Then what the module refuses: a grant of an
 // item Drive does not show the connection keeps nothing, `check` grants nothing, another
-// credential of the module sees none of the first one's grants, and a read of a Drive file's
-// bytes is refused by name.
+// credential of the module sees none of the first one's grants. A Drive file's bytes are read
+// into the host's file store.
 
 import './no_module_process';
 
@@ -173,7 +173,7 @@ test('Google Drive as a component: a grant in one run, then reads, a row and its
   }
 });
 
-test('Google Drive as a component: a grant Drive refuses keeps nothing, and a file read is refused by name', { timeout: 5 * 60_000 }, async () => {
+test("Google Drive as a component: a grant Drive refuses keeps nothing, and a file's bytes are read", { timeout: 5 * 60_000 }, async () => {
   const fake = await driveFake();
   try {
     await seeded(fake);
@@ -187,8 +187,8 @@ test('Google Drive as a component: a grant Drive refuses keeps nothing, and a fi
 
     assert.equal((await run(dir, 'run', 'grant')).code, 0);
     const bytes = await run(dir, 'run', 'bytes');
-    assert.notEqual(bytes.code, 0, bytes.out);
-    assert.ok(bytes.out.includes('The Google Drive module does not move file bytes yet'), bytes.out);
+    assert.equal(bytes.code, 0, bytes.out);
+    assert.deepEqual((await shown(dir, 'bytes')).value, { text: 'Acme memo' });
   } finally {
     await fake.stop();
   }

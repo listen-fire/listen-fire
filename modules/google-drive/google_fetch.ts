@@ -23,6 +23,25 @@ export class GoogleApiError extends Error {
   }
 }
 
+/** What Google said of a failed request, as its error answer words it
+ *  (`HTTP 403, cannotDownloadAbusiveFile: …`); an answer that is not Google's
+ *  error shape is given as its first 300 characters. */
+export function googleSaid(status: number, text: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  const error = typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'error') : undefined;
+  const message = typeof error === 'object' && error !== null ? Reflect.get(error, 'message') : undefined;
+  if (typeof message !== 'string') return `HTTP ${status}: ${text.slice(0, 300)}`;
+  const errors: unknown = Reflect.get(error, 'errors');
+  const first: unknown = Array.isArray(errors) ? errors[0] : undefined;
+  const reason = typeof first === 'object' && first !== null ? Reflect.get(first, 'reason') : undefined;
+  return `HTTP ${status}${typeof reason === 'string' && reason !== '' ? `, ${reason}` : ''}: ${message}`;
+}
+
 /** The host's fetch, sent again where the kit's standard says it may be; a
  *  token Google refuses throws `CredentialRefusedError`. */
 export function googleFetch(fetchImpl: typeof fetch, retry?: RetryFetchOptions): typeof fetch {

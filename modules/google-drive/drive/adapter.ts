@@ -45,8 +45,9 @@ import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-eng
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
+import { fileHandle } from 'engine-contracts/adapter';
 import { DRIVE_FOLDER_MIME } from './drive_client';
-import { GOOGLE_DRIVE_FILES_UNSUPPORTED } from '../files';
+import { GoogleApiError } from '../google_fetch';
 import { driveGrants, type DriveGrants, type GrantedDriveItem } from '../grants';
 import { GOOGLE_DRIVE_ADAPTER_TYPE } from './types';
 import {
@@ -75,6 +76,26 @@ import {
 // null here. Module-level (not a method) so `itemPositions` stays untouched.
 function grantedToDriveItem(g: GrantedDriveItem): DriveItem {
   return { id: g.itemId, name: g.name ?? g.itemId, mimeType: g.mimeType, webViewLink: null, size: null };
+}
+
+const GOOGLE_NATIVE_PREFIX = 'application/vnd.google-apps.';
+
+/** What a Google native file is called, by its type; a file with bytes has
+ *  none of these types. */
+function nativeKind(contentType: string | undefined): string | undefined {
+  if (contentType === undefined || !contentType.startsWith(GOOGLE_NATIVE_PREFIX)) return undefined;
+  switch (contentType) {
+    case 'application/vnd.google-apps.document':
+      return 'a Google Doc';
+    case 'application/vnd.google-apps.spreadsheet':
+      return 'a Google Sheet';
+    case 'application/vnd.google-apps.presentation':
+      return 'a Google Slides presentation';
+    case DRIVE_FOLDER_MIME:
+      return 'a folder';
+    default:
+      return `a Google Workspace file of type ${contentType}`;
+  }
 }
 
 export class GoogleDriveFilesAdapter extends BaseAdapter {
@@ -251,9 +272,30 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
     });
   }
 
-  /** A Drive file's bytes are not read out yet (`files.ts`). */
-  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolvedFileSource> {
-    throw new Error(GOOGLE_DRIVE_FILES_UNSUPPORTED);
+  /** A Drive file's bytes: the download's body, which the kit stores through
+   *  the host as it arrives, so the module never holds the whole file. */
+  async resolveFileRef(input: { ref: FileRef }): Promise<ResolvedFileSource> {
+    const { ref } = input;
+    const named = ref.name !== undefined ? `'${ref.name}'` : 'a file';
+    const id = fileHandle(ref);
+    if (id === undefined || id === '') throw new Error(`Google Drive cannot download ${named}: the file value names no Drive file.`);
+    const native = nativeKind(ref.contentType);
+    if (native !== undefined) {
+      throw new Error(`Google Drive cannot download ${named} (${id}): it is ${native}, which has no bytes to download, and exporting it to another format is not supported yet.`);
+    }
+    const client = await this.getClient();
+    let download;
+    try {
+      download = await client.downloadFile({ fileId: id });
+    } catch (err) {
+      if (err instanceof GoogleApiError) throw new Error(`Google Drive cannot download ${named} (${id}): ${err.message}`, { cause: err });
+      throw err;
+    }
+    return {
+      source: download.body,
+      ...(download.size !== undefined ? { size: download.size } : {}),
+      ...(ref.contentType !== undefined ? { contentType: ref.contentType } : {}),
+    };
   }
 
   // ── 5. Writes ───────────────────────────────────────────────────────────

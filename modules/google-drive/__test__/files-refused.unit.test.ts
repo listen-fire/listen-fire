@@ -1,5 +1,5 @@
-// Until the module moves file bytes: a read of a Drive file's bytes and an
-// upload of a file listen-fire holds are refused by name, and nothing is sent;
+// Until the module uploads a file listen-fire holds: such an upload is
+// refused by name, and nothing is sent;
 // a file at a url on a host the module reaches is fetched and uploaded; on any
 // other host it is refused by name. The fetch in these tests applies the rule
 // the host applies (crates/module-component), since the real host is not here.
@@ -8,7 +8,6 @@ import type { ModuleLog } from 'module-kit';
 import type { WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
-import { moduleFileRef } from 'module-kit/files';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 import { FetchFailure } from 'module-kit/component/web';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
@@ -23,9 +22,6 @@ function makeAdapter(fetcher: typeof fetch): { adapter: GoogleDriveFilesAdapter;
     uploadFile: async (args: { name: string; body: Uint8Array | string }) => {
       uploads.push({ name: args.name, body: typeof args.body === 'string' ? args.body : new TextDecoder().decode(args.body) });
       return { id: 'up-1', webViewLink: 'https://drive.google.com/file/d/up-1' };
-    },
-    downloadFile: async () => {
-      throw new Error('a read of bytes must not reach Drive');
     },
   };
   const adapter = new GoogleDriveFilesAdapter({
@@ -50,11 +46,6 @@ const refusingFetch: typeof fetch = async () => {
 };
 
 describe('file bytes, until the module moves them', () => {
-  it("a read of a Drive file's bytes is refused by name", async () => {
-    const { adapter } = makeAdapter(refusingFetch);
-    await expect(adapter.resolveFileRef({ ref: moduleFileRef({ adapterType: 'google_drive', handle: 'f-1', name: 'report.pdf' }) })).rejects.toThrow(GOOGLE_DRIVE_FILES_UNSUPPORTED);
-  });
-
   it('an upload of a file listen-fire holds is refused by name as not applied, and nothing is sent', async () => {
     const { adapter, uploads } = makeAdapter(refusingFetch);
     const write = adapter.createRecord(upload({ name: 'report.pdf', contentType: 'application/pdf', source: { adapterType: 'gmail', handle: 'att-1' } }));

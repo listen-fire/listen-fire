@@ -4,8 +4,9 @@
 // spreadsheets the connection was granted, and the team's emails a created
 // spreadsheet is shared with) and the `spreadsheet:` construction argument.
 // `ctx.config.baseUrlOverride` (the dev loop's fake) replaces Google's root
-// URLs, Drive's and Sheets' alike. A file's bytes are not moved yet
-// (`files.ts`): only text and a file at a url are uploaded.
+// URLs, Drive's and Sheets' alike. A Drive file's bytes are read out into
+// the host's file store as they arrive (`resolveFileRef`); a file listen-fire
+// holds is not uploaded yet (`files.ts`).
 
 import { defineFilesModule, type CredentialFields, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
