@@ -135,7 +135,7 @@ impl Bench<'_> {
     /// A delivery the module must refuse, sent once on a fresh fake with nothing troubled.
     async fn refused(&self, delivery: &facts::RefusedDelivery) -> Result<RefusalReport, Stop> {
         let reported = |failures: Vec<String>, note: Option<String>| RefusalReport { name: delivery.name.clone(), failures, note };
-        let external = self.external.ok_or_else(|| Stop::Module(format!("lf.kit.deliveries.refused names {}, and the kit tests this module by its functions, which take no delivery", delivery.name)))?;
+        let external = self.external.ok_or_else(|| Stop::Module(functions_take_no_delivery(&delivery.name)))?;
         let fake = match self.fresh_fake().await? {
             Ok(fake) => fake,
             Err(why) => return Ok(reported(vec![why], None)),
@@ -191,6 +191,10 @@ impl Bench<'_> {
         fake.stop().await;
         checked
     }
+}
+
+fn functions_take_no_delivery(name: &str) -> String {
+    format!("lf.kit.deliveries.refused names {name}, and the kit tests this module by its functions, which take no delivery: take the declaration out, or declare it on a module that receives deliveries")
 }
 
 /// A delivery the module is expected to refuse passes when its door refused it (4xx) with the code expected and nothing reached the fake but what `may_reach` allows.

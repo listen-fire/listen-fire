@@ -20,9 +20,18 @@ pub fn offers_functions(show: &Js) -> bool {
     show.get("kind").and_then(Js::as_str) == Some("plugin")
 }
 
+/// A delivery needs a door and a listen to take it, which a module that offers functions lacks: a declaration that would go unjudged is refused by name.
+fn refuse_declared_deliveries(facts: &Facts) -> Result<(), Stop> {
+    match facts.deliveries.refused.first() {
+        Some(delivery) => Err(Stop::Module(super::functions_take_no_delivery(&delivery.name))),
+        None => Ok(()),
+    }
+}
+
 pub(super) async fn tested_with_vendor(vendor: &Vendor<'_>, options: &KitOptions) -> Result<i32, Stop> {
     let bench = vendor.bench;
     let (facts, tool) = (bench.facts, bench.tool);
+    refuse_declared_deliveries(facts)?;
     let programs = calls_in_place(tool, facts).await?;
     let declared = declared_functions(tool, &facts.module).await?;
     let mut runs = Vec::new();
@@ -41,6 +50,7 @@ pub(super) async fn tested_with_vendor(vendor: &Vendor<'_>, options: &KitOptions
 
 /// A module with no fake: it must offer functions, and none of them may call a vendor.
 pub(super) async fn tested_without_vendor(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
+    refuse_declared_deliveries(facts)?;
     let tool = Tool::in_temp_project(facts)?;
     // Whether a module may lack a fake is known only from what it says it is, so the module is asked first, in a bare project: nothing is connected or added
     // before an adapter without its fake is told so.
@@ -97,4 +107,26 @@ async fn calls_in_place(tool: &Tool, facts: &Facts) -> Result<Vec<String>, Stop>
         return Err(format!("the programs from {folder} do not check:\n{}", tool.detail(&format!("{}{}", checked.out, checked.err))).into());
     }
     Ok(found.into_iter().map(|program| program.function).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_module_that_offers_functions_and_declares_a_delivery_to_refuse_is_told_by_name() {
+        let dir = std::env::temp_dir().join(format!("lf-kit-functions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = |deliveries: &str| format!(r#"{{ "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}{deliveries} }} }} }}"#);
+        std::fs::write(dir.join("package.json"), manifest(r#", "deliveries": { "webhookSecret": "s", "refused": { "bad_signature": { "fakeMakes": "bad_signature" } } }"#)).unwrap();
+        let facts = super::super::facts::facts_in("@lf/x", &dir).unwrap();
+        match refuse_declared_deliveries(&facts) {
+            Err(Stop::Module(why)) => assert_eq!(why, "lf.kit.deliveries.refused names bad_signature, and the kit tests this module by its functions, which take no delivery: take the declaration out, or declare it on a module that receives deliveries"),
+            other => panic!("a declared refusal on the functions path went unjudged: {other:?}"),
+        }
+        std::fs::write(dir.join("package.json"), manifest("")).unwrap();
+        let none = super::super::facts::facts_in("@lf/x", &dir).unwrap();
+        assert!(refuse_declared_deliveries(&none).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -2922,6 +2922,8 @@ The kit sends it once, after the clean run, on a fresh fake, with nothing troubl
 - It fails when the door answers a server error, since a door that failed did not refuse.
 - It fails for each request that reached the fake. A door that must read the vendor before it can refuse lists what it may send in `mayReach`, as `onlyReads` does: `"mayReach": [{ "method": "GET", "path": "/emails/{id}" }]`.
 
+A module the kit tests by its functions (a plugin module) takes no delivery, so a `refused` declaration there stops the kit: `lf.kit.deliveries.refused names bad_signature, and the kit tests this module by its functions, which take no delivery: take the declaration out, or declare it on a module that receives deliveries`.
+
 The report counts them in a line of their own, `refused deliveries  2 of 2 refused as expected`, and names each that failed. In `kit-report.json`, `refusedDeliveries` lists each, with `name`, `ok`, `failures` and `note` (the status and the code it was refused with: `refused (401 signature_invalid)`). The member is there only when the module declares a refused delivery.
 
 To tell a refusal from a door that failed, `listen-fire run --webhook --json` prints the door's status and its refusal code beside the error when a door answered: `{ "code": "signature_invalid", "error": "signature did not verify for external \"kit_inbox\" (401)", "status": 401 }`.
