@@ -2,9 +2,9 @@
 // Moves one module out of listen-fire's main repository into a folder of its own,
 // as the recipe in the 0.18 plan (section 5, steps 1 to 5 and 8) says.
 //
-//   node scripts/move-module.mjs --module <name> --from <checkout> --ref <commit> --target <folder>
+//   node scripts/module-export/move-module.mjs --module <name> --from <checkout> --ref <commit> --target <folder>
 //        [--title <display name>] [--publish-to <address>] [--notice] [--release <x.y.z>]
-//        [--repository <url>] [--template <repository root>] [--author "Name <address>"]
+//        [--repository <url>] --template <repository root> [--author "Name <address>"]
 //
 // It reads the module and the packages' versions at the commit, through git, so
 // nothing untracked and nothing half written comes along. It writes the folder
@@ -95,9 +95,9 @@ export const ALLOWED_TEXT = [];
 
 export class Refusal extends Error {}
 
-const USAGE = `usage: node scripts/move-module.mjs --module <name> --from <main checkout> --ref <commit> --target <new folder>
+const USAGE = `usage: node scripts/module-export/move-module.mjs --module <name> --from <main checkout> --ref <commit> --target <new folder>
        [--title <display name>] [--publish-to <registry address>] [--notice] [--release <x.y.z>]
-       [--repository <url>] [--template <repository root>] [--author "Name <address>"]`;
+       [--repository <url>] --template <repository root> [--author "Name <address>"]`;
 
 // ---- git -------------------------------------------------------------------
 
@@ -239,7 +239,7 @@ const insideModule = (resolved, moduleDir) => resolved === moduleDir || resolved
 
 function leavingRefusal(where, found, resolved) {
   return new Refusal(
-    `${where} names ${found}, which leaves the module's folder (it is ${resolved} from the repository root), and the recipe has no rewrite for it. Give the file a path inside the module, or add a rule to LEAVING_REWRITES in scripts/move-module.mjs.`,
+    `${where} names ${found}, which leaves the module's folder (it is ${resolved} from the repository root), and the recipe has no rewrite for it. Give the file a path inside the module, or add a rule to LEAVING_REWRITES in scripts/module-export/move-module.mjs.`,
   );
 }
 
@@ -263,7 +263,7 @@ function tripleSlashEdits(source, { file, moduleDir, heads }) {
         if (mapped !== undefined) edits.push({ start: offset + from, end: offset + to, replacement: mapped });
         else if (heads.has(text.split('/')[0])) {
           throw new Refusal(
-            `${where} refers to '${text}', a name that exists only inside the main repository, and the recipe has no rewrite for it. Add a rule to IMPORT_MAP in scripts/move-module.mjs, or change the reference in main.`,
+            `${where} refers to '${text}', a name that exists only inside the main repository, and the recipe has no rewrite for it. Add a rule to IMPORT_MAP in scripts/module-export/move-module.mjs, or change the reference in main.`,
           );
         }
       }
@@ -290,7 +290,7 @@ export function rewriteSource(source, { file, moduleDir, extraAliasHeads = new S
         edits.push({ start: token.start, end: token.end, replacement: `${quote}${mapped}${quote}` });
       } else if (heads.has(token.text.split('/')[0])) {
         throw new Refusal(
-          `${where} imports '${token.text}', a name that exists only inside the main repository, and the recipe has no rewrite for it. Add a rule to IMPORT_MAP in scripts/move-module.mjs, or change the import in main.`,
+          `${where} imports '${token.text}', a name that exists only inside the main repository, and the recipe has no rewrite for it. Add a rule to IMPORT_MAP in scripts/module-export/move-module.mjs, or change the import in main.`,
         );
       }
       continue;
@@ -445,7 +445,7 @@ export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryF
       if (repositoryFiles ? repositoryFiles.has(resolved) : ROOT_FILES_A_MODULE_MAY_NAME.some((allowed) => allowed.test(resolved))) continue;
       const index = text.indexOf(`${JSON.stringify(name)}:`);
       throw new Refusal(
-        `${file}${index < 0 ? '' : ` line ${lineOf(text, index)}`}: scripts.${name} names '${match[1]}', which leaves the module's folder (it is ${resolved} from the repository root), and the recipe has no rewrite for it. Give the command a path inside the module, or add a rule to PACKAGE_RULES in scripts/move-module.mjs.`,
+        `${file}${index < 0 ? '' : ` line ${lineOf(text, index)}`}: scripts.${name} names '${match[1]}', which leaves the module's folder (it is ${resolved} from the repository root), and the recipe has no rewrite for it. Give the command a path inside the module, or add a rule to PACKAGE_RULES in scripts/module-export/move-module.mjs.`,
       );
     }
   }
@@ -566,13 +566,21 @@ function parseArgs(argv) {
   return options;
 }
 
-const repositoryRootOfThisScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const folderOfThisScript = path.dirname(fileURLToPath(import.meta.url));
+
+// The scripts a moved repository carries live beside this one, not in the template.
+const scriptsBesideThisOne = () =>
+  fs.readdirSync(folderOfThisScript, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => `scripts/${entry.name}`)
+    .filter((file) => !SCRIPTS_NOT_COPIED.some((skip) => skip.test(file)));
 
 export function moveModule(options, log = console.log) {
   const name = options.module;
   const checkout = path.resolve(options.from);
   const target = path.resolve(options.target);
-  const templateRoot = path.resolve(options.template ?? repositoryRootOfThisScript);
+  if (!options.template) throw new Refusal(`--template is required: the repository that holds the workflows and root files.\n${USAGE}`);
+  const templateRoot = path.resolve(options.template);
   const moduleDir = `modules/${name}`;
 
   let identity;
@@ -628,7 +636,8 @@ export function moveModule(options, log = console.log) {
     return fs.readFileSync(path.join(templateRoot, file));
   };
   const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
-  const copiedScripts = templateFiles.filter((file) => file.startsWith('scripts/') && !SCRIPTS_NOT_COPIED.some((skip) => skip.test(file)));
+  const copiedScripts = scriptsBesideThisOne();
+  const readScript = (file) => fs.readFileSync(path.join(folderOfThisScript, path.basename(file)));
   refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${moduleDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]) });
 
   // Read the module at the commit into a scratch folder through git archive.
@@ -683,8 +692,8 @@ export function moveModule(options, log = console.log) {
     // Step 2, root files.
     const rootFiles = [...ROOT_FILES, ...copiedScripts];
     for (const file of rootFiles) {
-      written.set(file, fromTemplate(file));
-      if (file.startsWith('scripts/')) modes.set(file, fs.statSync(path.join(templateRoot, file)).mode & 0o777);
+      written.set(file, file.startsWith('scripts/') ? readScript(file) : fromTemplate(file));
+      if (file.startsWith('scripts/')) modes.set(file, fs.statSync(path.join(folderOfThisScript, path.basename(file))).mode & 0o777);
     }
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
@@ -722,7 +731,7 @@ export function moveModule(options, log = console.log) {
       hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/__test__/`) && file.endsWith('.unit.test.ts')),
     };
     for (const page of ['README.md', 'CONTRIBUTING.md']) {
-      const template = fs.readFileSync(path.join(templateRoot, 'scripts/templates', page), 'utf8');
+      const template = fs.readFileSync(path.join(folderOfThisScript, 'templates', page), 'utf8');
       written.set(page, Buffer.from(render(template, values)));
     }
 

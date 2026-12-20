@@ -245,6 +245,11 @@ test('a template block is kept or dropped by its key, and a missing value is ref
 
 // ---- the move ---------------------------------------------------------------
 
+// A moved repository's scripts come from the folder beside the script, not from the template.
+const scriptsBesideTheScript = fs.readdirSync(here, { withFileTypes: true })
+  .filter((entry) => entry.isFile() && !/^move-module(\.test)?\.mjs$/.test(entry.name))
+  .map((entry) => `scripts/${entry.name}`);
+
 test('the move writes the recipe\'s folder, from the commit, with one commit and no remote', () => {
   const fixture = makeMainCheckout();
   const template = makeTemplate();
@@ -273,7 +278,7 @@ test('the move writes the recipe\'s folder, from the commit, with one commit and
     'package.json',
     'pnpm-workspace.yaml',
     'programs.json',
-    'scripts/check-module.sh',
+    ...scriptsBesideTheScript,
   ]);
   // Read at the first commit, not the working files and not the second commit.
   assert.equal(fs.readFileSync(path.join(target, 'modules/foo/index.ts'), 'utf8'), 'export const a = 1;\n');
@@ -525,8 +530,9 @@ test('a test seen through the real move: a path that leaves in any form stops th
   assert.ok(!fs.existsSync(target));
 });
 
-test('the template\'s check.yml names no module', () => {
-  assert.ok(!/only module/i.test(fs.readFileSync(path.join(here, '../.github/workflows/check.yml'), 'utf8')));
+// The workflow lives in the template repository, not beside this script.
+test('the template\'s check.yml names no module', { skip: !process.env.LF_MODULE_TEMPLATE && 'LF_MODULE_TEMPLATE names no template repository' }, () => {
+  assert.ok(!/only module/i.test(fs.readFileSync(path.join(process.env.LF_MODULE_TEMPLATE, '.github/workflows/check.yml'), 'utf8')));
 });
 
 // ---- the second pass: a plain pattern over the result, no scanner -------------
