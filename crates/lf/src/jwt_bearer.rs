@@ -727,6 +727,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_names_the_token_address_without_its_query() {
+        on_one_thread(async {
+            let (port, _) = fake_address(vec![Reply::Hang { seconds: 30 }]).await;
+            let address = format!("http://127.0.0.1:{port}/token");
+            let refused = mint(&google(&format!("{address}?api_key=hunter2")), &google_entry(), Settings { call_timeout_ms: 300, ..Settings::default() }).await.unwrap_err();
+            assert_eq!(refused, format!("{address}: no whole answer within 300 ms (LF_TOKEN_CALL_TIMEOUT_MS)"));
+        });
+    }
+
+    #[test]
     fn an_echoed_assertion_is_redacted_and_control_characters_stripped() {
         on_one_thread(async {
             let fields = google_entry();

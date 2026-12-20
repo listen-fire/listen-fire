@@ -105,6 +105,15 @@ describe('the token call against a real server', () => {
     expect(written).toBeLessThan(total / 2);
   });
 
+  test('an answer over 1 MiB names the address by its scheme, host and path, never its query', async () => {
+    const big = await listening((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(Buffer.alloc(2 * 1024 * 1024, 0x61));
+    });
+    const outcome = await refreshedAt(`http://127.0.0.1:${big.port}/token?api_key=hunter2#frag`);
+    expect(outcome).toEqual({ ok: false, why: expect.stringContaining(`http://127.0.0.1:${big.port}/token: the answer was longer than 1 MiB`) });
+    if (!outcome.ok) expect(outcome.why).not.toMatch(/hunter2|api_key|frag/);
+  });
+
   test('an override is refused by name unless the embedding program switched overrides on, and then no request is made', async () => {
     const local = await listening((_request, response) => {
       response.writeHead(500, { 'content-type': 'text/plain' }).end('internal reply the tenant must not read');

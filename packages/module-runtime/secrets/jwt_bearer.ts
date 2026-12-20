@@ -731,8 +731,8 @@ export function signedStatement(input: { credential: string; jwt: JwtBearerBlock
 class AnswerTooLong extends Error {}
 
 /** The answer's body read as it arrives, and cut off once it is past the cap, so a long one is never held. */
-async function readWithinCap(response: Response, address: string): Promise<string> {
-  const tooLong = () => new AnswerTooLong(`${address}: the answer was longer than ${MOST_TOKEN_ANSWER_BYTES >> 20} MiB`);
+async function readWithinCap(response: Response, shownAddress: string): Promise<string> {
+  const tooLong = () => new AnswerTooLong(`${shownAddress}: the answer was longer than ${MOST_TOKEN_ANSWER_BYTES >> 20} MiB`);
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MOST_TOKEN_ANSWER_BYTES) {
     await response.body?.cancel();
@@ -840,7 +840,7 @@ async function minted(input: { credential: string; jwt: JwtBearerBlock; fields: 
     const signal = AbortSignal.timeout(settings.callTimeoutMs);
     const response = await input.fetch(address.href, { method: 'POST', headers, body, redirect: 'manual', signal });
     status = response.status;
-    text = await readWithinCap(response, address.href);
+    text = await readWithinCap(response, `${address.origin}${address.pathname}`);
   } catch (error) {
     // A timeout's reason is a DOMException, which another realm's `instanceof Error` does not recognise.
     if (error instanceof AnswerTooLong) throw new Error(redactSecrets(error.message, hidden));
