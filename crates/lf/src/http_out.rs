@@ -140,7 +140,7 @@ mod request {
 pub use request::{post, post_within};
 #[cfg(any(feature = "kit", feature = "registry"))]
 pub use request::{send, send_as_host, Answer, Outgoing};
-#[cfg(feature = "registry")]
+#[cfg(any(feature = "kit", feature = "registry"))]
 pub use request::{sent, Failure};
 
 /// The TLS client every HTTPS call out uses (a token endpoint, a remote module).

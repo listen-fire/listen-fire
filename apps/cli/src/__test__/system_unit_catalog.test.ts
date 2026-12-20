@@ -1,18 +1,16 @@
 // The system unit's catalog: `system` is in every file's scope with no
 // import or connect, as `cron` and `manual` are, and `listen-fire check` types
 // a listen on its `Events` from crates/lf/data/system_unit.json with no module
-// installed. Polling it is not built into this build yet: polling it fails
-// by name.
+// installed. Its events are polled in process (system_module.test.ts).
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import { lf, lfCommand } from './example';
-import { lf as lfAsked, ok } from './interactive';
 
 const REPO = resolve(__dirname, '../../../..');
 process.env.LF_MODULES_DIR ??= join(REPO, 'modules');
@@ -61,15 +59,18 @@ test('a file that binds the name system itself reads its own, as with cron', () 
   const own = 'function f(system: <number>) {\n  return system\n}\nfunction g() {\n  system = "mine"\n  return system\n}\n';
   const run = checked(own);
   assert.equal(run.code, 0, run.out);
+  // With no import and no `#`, `connect system` names the package `@lf/system`, which is retired.
   const connected = checked('sys = connect system\n');
   assert.equal(connected.code, 1, connected.out);
-  assert.match(connected.out, /MOV_CONSTRUCT_NOT_ADAPTER 'system' is one of the run host's units/);
+  assert.match(connected.out, /report\.mvt:1:7 error MODULE_RETIRED @lf\/system is no longer a module/);
 });
 
 test('the catalog has the unit, as @lf/system describes its events', async () => {
   const unit = initialised();
   const module = initialised();
-  await ok(lfAsked(module, ['connect', '@lf/system', '--yes']));
+  // `connect @lf/system` is refused (MODULE_RETIRED), so the module is run from its folder, as a project's own.
+  mkdirSync(join(module, 'externals/system'), { recursive: true });
+  writeFileSync(join(module, 'externals/system/lf-external.yaml'), `name: system\nkind: adapter\nprotocol: 2\nmodule: ${join(REPO, 'modules/system')}\n`);
   const adapter = (dir: string) => {
     const run = lf(dir, 'catalog', '--json');
     assert.equal(run.code, 0, run.out);
@@ -83,12 +84,33 @@ test('the catalog has the unit, as @lf/system describes its events', async () =>
   assert.equal(asUnit.package, undefined, 'a unit is installed from no package');
 });
 
-test('until its events are built in, polling system fails by name', () => {
+const RETIRED =
+  "@lf/system is no longer a module: the host's own events are the unit system, in every file's scope with no import or connect. Delete the import and the connect line, and write system-[e:Events WHERE …]-> where you wrote sys-[…]->.";
+
+test('check refuses @lf/system with MODULE_RETIRED and the file and line', () => {
+  const listen = 'function report(e: <sys-[:Events]->>) {\n  return e.Reason\n}\nlisten to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire report\n';
+  // The place is the import, or the connect itself (after `sys = `).
+  for (const [spelling, header, place] of [
+    ['import', 'import { `@lf/system` as system } from adapters\n\nsys = connect system\n', '1:1'],
+    ['direct connect', '\nsys = connect `@lf/system`\n', '2:7'],
+  ] as const) {
+    const run = checked(`${header}\n${listen}`);
+    assert.equal(run.code, 1, `${spelling}: ${run.out}`);
+    assert.ok(run.out.includes(`movements/report.mvt:${place} error MODULE_RETIRED ${RETIRED}`), `${spelling}: ${run.out}`);
+  }
+  const dir = initialised();
+  const connected = lf(dir, 'connect', '@lf/system', '--yes');
+  assert.notEqual(connected.code, 0, connected.out);
+  assert.ok(connected.out.includes(`${RETIRED} (MODULE_RETIRED)`), connected.out);
+  const listed = lf(dir, 'modules');
+  assert.equal(listed.code, 0, listed.out);
+  assert.doesNotMatch(listed.out, /@lf\/system/);
+});
+
+test('polling system is built in: its first poll arms the listen, with no module', () => {
   const dir = initialised();
   writeFileSync(join(dir, 'movements/report.mvt'), report('Run Failed'));
-  const polled = lf(dir, 'run', '--poll', 'report');
-  assert.notEqual(polled.code, 0, polled.out);
-  assert.match(polled.out, /system: the unit's events are not built into this build yet, so its edge 'Events' is not polled/);
   const drained = spawnSync(...lfCommand(['drain', '--until-idle']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
-  assert.match(`${drained.stdout}${drained.stderr}`, /system: the unit's events are not built into this build yet, so its edge 'Events' is not polled/);
+  assert.equal(drained.status, 0, `${drained.stdout}${drained.stderr}`);
+  assert.match(`${drained.stdout}${drained.stderr}`, /system: report:report armed; it fires on changes from now/);
 });

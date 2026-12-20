@@ -119,6 +119,8 @@ A step in an address can have a `WHERE` that compares with literal values. If yo
 
 `listen-fire connect <module> --yes` asks nothing, so it works in scripts and CI. Give each answer as a flag: `--setting <name>=<value>`, `--client-id`, `--client-secret`, `--redirect-port`, `--server-secret` or `--webhook-secret`. If you leave out the webhook secret, one is generated. If any other answer is missing, the command names the flag it needs and writes nothing. `modules show` prints the whole command under `set up`.
 
+Without `--yes`, `connect` asks only for what a module has no default for. A setting the module declares optional is left at its default and is not asked about; `connect` ends with one line saying how many settings it left and the command that changes one. To change a setting later, connect again with the flag: `listen-fire connect <module> --yes --setting <name>=<value>` keeps every key and secret already stored, and `--setting <name>=` puts the setting back to its default. `modules show <module>` lists a module's settings with the default each label names.
+
 `extract(…)` and `extractOne(…)` call AI models. `listen-fire add models=@lf/anthropic`, then `listen-fire connect models=@lf/anthropic`, stores your Anthropic API key; name it in `lf.yaml` with `core: { models: "@lf/anthropic" }`.
 
 To point a module at a fake or a proxy instead of the real provider, add `--base-url <url>`, and `--oauth-authorize-url` and `--oauth-token-url` for its sign in. [`examples/lf-attio`](../examples/lf-attio) walks through Attio end to end, against real Attio or a fake one.
@@ -245,6 +247,7 @@ listen-fire serve [--port N]
 
 - It starts only once `listen-fire check` passes. Otherwise it prints each error and stops. `listen-fire drain`, `listen-fire run --webhook` and `listen-fire resume` with no run id do the same.
 - An edit to a program takes effect within about a second. If the edit has an error, listen-fire prints it once and keeps running the programs it had.
+- A credential that another command changes, with `listen-fire credential update` say, is not read again: a running `listen-fire serve` keeps the old value, its address and key included, until it is restarted.
 - Set `publicUrl` in `lf.yaml` when the outside world reaches your machine at another address.
 - `listen-fire cancel <run-id>` stops a run that is running or waiting.
 - With `LF_LOG=debug`, listen-fire also says why something ran nothing when nothing went wrong, such as a record your listen's `WHERE` didn't match.
@@ -310,7 +313,7 @@ listen-fire keeps a receipt of each delivery, from a webhook or a poll: the even
 
 If a provider sends a delivery id, a repeat delivery gets a 200 with `duplicate: true` and runs nothing. For a module you added yourself, name the header in its `lf-external.yaml`: `webhook: { deliveryIdHeader: x-github-delivery }`.
 
-Sometimes a listen can't judge a new record, because its filter reads a field the module couldn't fetch (for example, when Slack's `conversations.info` fails). That listen runs nothing, and `@lf/system` reports `Arrival Not Judged`, naming the listen and the delivery. Once the provider answers again, put the delivery through that listen:
+Sometimes a listen can't judge a new record, because its filter reads a field the module couldn't fetch (for example, when Slack's `conversations.info` fails). That listen runs nothing, and the unit `system` reports `Arrival Not Judged`, naming the listen and the delivery. Once the provider answers again, put the delivery through that listen:
 
 ```
 listen-fire listens replay <file>:<function> --delivery <id>

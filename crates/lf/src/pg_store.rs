@@ -368,6 +368,13 @@ impl PgStore {
         Ok(self.query(sql, params)?.into_iter().next())
     }
 
+    /// How many writes the ledger keeps for `run_id`, in this tenant.
+    #[cfg(test)]
+    pub(crate) fn ledger_rows_of(&self, run_id: &str) -> Result<i64> {
+        let row = self.query_opt("select count(*) from lf.write_ledger where team_id = $1::text::uuid and run_id = $2::text", &[&self.tenant, &run_id])?;
+        Ok(row.map_or(0, |r| r.get(0)))
+    }
+
     /// One transaction around `body`, rolled back when it fails. Calls are
     /// one at a time, so nothing else runs on the connection meanwhile.
     fn transaction<T>(&self, body: impl FnOnce() -> Result<T>) -> Result<T> {

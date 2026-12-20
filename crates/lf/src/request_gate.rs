@@ -595,26 +595,30 @@ pub(crate) mod tests {
 
     /// An unnamed request asks under the newest call in flight; when that call answers first, the request is
     /// cut with it, so the place its call's ticket gave back is not still in use at the vendor.
+    /// Every step is at least 300 ms from the next, so a loaded machine does not reorder them.
     #[test]
     fn an_unnamed_request_ends_with_the_call_it_was_placed_under() {
         on_one_thread(async {
-            let (address, most) = serve_until_closed(Duration::from_millis(2_000)).await;
+            let (address, most) = serve_until_closed(Duration::from_millis(5_000)).await;
             let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
             let module = hello_component();
             let (older_gate, _older_ticket) = gate_over(&concurrent(1), limiter.clone());
             let older = tokio::task::spawn_local({
                 let module = module.clone();
-                let envelope = format!(r#"{{"url":"http://{address}/slow","untagged":true,"after":300}}"#);
+                let envelope = format!(r#"{{"url":"http://{address}/slow","untagged":true,"after":800}}"#);
                 async move { call(&module, &envelope, RequestLimits::Counted(Arc::new(older_gate))).await }
             });
             // The newer call begins once the older one has, is in flight when the older one's unnamed request
-            // asks, and answers at 700 ms with a request its host may not reach, which asks for no place.
+            // asks at 800 ms, and answers at 1,300 ms with a request its host may not reach, which asks for no place.
             tokio::time::sleep(Duration::from_millis(100)).await;
             let (newer_gate, newer_ticket) = gate_over(&concurrent(1), limiter.clone());
-            let newer = call(&module, r#"{"url":"http://not-reached.example/x","after":600}"#, RequestLimits::Counted(Arc::new(newer_gate))).await;
+            let newer = call(&module, r#"{"url":"http://not-reached.example/x","after":1200}"#, RequestLimits::Counted(Arc::new(newer_gate))).await;
             assert!(newer.contains("error"), "{newer}");
             // As listen-fire does when a call answers: its ticket ends, giving back the places on it.
             drop(newer_ticket);
+            // The cut request's connection is closed by now; the vendor is given time to see it close, so the
+            // third request cannot reach it first. Uncut, the request would still be held until 5 s.
+            tokio::time::sleep(Duration::from_millis(300)).await;
             let (third_gate, _third_ticket) = gate_over(&concurrent(1), limiter.clone());
             let third = call(&module, &format!(r#"{{"url":"http://{address}/third"}}"#), RequestLimits::Counted(Arc::new(third_gate))).await;
             assert_eq!(third, "hi");

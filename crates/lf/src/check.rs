@@ -88,6 +88,28 @@ pub fn check_parsed(file: &MovementFile, parsed: &Result<Program, ParseError>, c
             hint: None,
         }]);
     }
+    // A retired module is refused where it is named: the checker alone would read the name as
+    // whatever serves it now (`system` reads as the unit), and pass the file.
+    let retired = parsed.as_ref().map(crate::externals::retired_in).unwrap_or_default();
+    if !retired.is_empty() {
+        return Ok(retired
+            .into_iter()
+            .map(|(span, module)| {
+                let refusal = module.refusal();
+                FileDiagnostic {
+                    line: span.start.line,
+                    column: span.start.col,
+                    end_line: span.end.line,
+                    end_column: span.end.col,
+                    code: refusal.code.into(),
+                    message: refusal.message,
+                    severity: "error",
+                    fix: None,
+                    hint: None,
+                }
+            })
+            .collect());
+    }
     let addable = parsed.as_ref().map(crate::externals::addable_adapters).unwrap_or_default();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     let diagnostics = movement_checker::check_source(&file.source, catalog, options)

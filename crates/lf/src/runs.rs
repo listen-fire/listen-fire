@@ -1542,7 +1542,7 @@ impl Session {
         let secrets = self.secrets();
         let credentials = secrets.credentials();
         let running = set.running.iter().find(|r| !r.is_plugin() && r.external.manifest.name == key.adapter);
-        // The cron unit's clock, answered in process.
+        // The cron unit's clock and the system unit's events, answered in process.
         let (answer, credential, resend_manifest) = match running {
             None if key.adapter == crate::units::CRON && key.edge == crate::units::TICKS => {
                 let every_ms = crate::edge_polls::interval_ms(&self.project.poll_every, key, None, shared.declared.as_ref())?;
@@ -1552,10 +1552,15 @@ impl Session {
                 }
                 (ticked.answer, None, Js::Null)
             }
-            // Until the system unit's poll is built in, a listen on it fails
-            // by name rather than never firing.
+            // The host's own events, read from its own store in process.
             None if key.adapter == crate::system_unit::SYSTEM && key.edge == crate::system_unit::EVENTS => {
-                return Err(format!("{}: the unit's events are not built into this build yet, so its edge '{}' is not polled", key.adapter, key.edge));
+                let filter = key.filter();
+                let asked = crate::system_unit::PollAsked { filter: filter.as_ref(), cursor, now_ms: self.now_ms() };
+                let polled = crate::system_unit::poll(&crate::system_unit::DoorRecords, &asked)?;
+                for line in &polled.passed_over {
+                    eprintln!("listen-fire: {line}");
+                }
+                (polled.answer, None, Js::Null)
             }
             None => return Err(format!("{}: not running, so its polled edge '{}' is not polled", key.adapter, key.edge)),
             Some(running) => {

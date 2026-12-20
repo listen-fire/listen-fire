@@ -175,8 +175,12 @@ pub struct BundledModule {
 /// copying that file, and the built-in core modules need no install, so
 /// neither is one `connect @lf/<folder>` installs.
 pub fn bundled_packages() -> Vec<BundledModule> {
-    let Some(root) = crate::externals::bundled_modules_root() else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(&root) else { return Vec::new() };
+    crate::externals::bundled_modules_root().map_or_else(Vec::new, |root| bundled_packages_in(&root))
+}
+
+/// The modules bundled in `root`, as `bundled_packages` lists them.
+fn bundled_packages_in(root: &Path) -> Vec<BundledModule> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
     let mut modules: Vec<BundledModule> = entries
         .filter_map(Result::ok)
         .filter(|e| !e.path().join(EXTERNAL_MANIFEST).exists())
@@ -187,7 +191,8 @@ pub fn bundled_packages() -> Vec<BundledModule> {
             let first = description.split_once(". ").map_or(description, |(first, _)| first).trim_end_matches('.');
             // packages/anthropic is the TypeScript model client other modules share, no module `connect`
             // installs: its name is the installed models module's, models=@lf/anthropic.
-            (crate::core::retired(&reference).is_none() && reference != "@lf/anthropic").then(|| BundledModule { reference, description: first.to_string() })
+            let listed = crate::core::retired(&reference).is_none() && crate::core::retired_module(&reference).is_none() && reference != "@lf/anthropic";
+            listed.then(|| BundledModule { reference, description: first.to_string() })
         })
         .collect();
     modules.sort_by(|a, b| a.reference.cmp(&b.reference));
@@ -382,6 +387,9 @@ impl<'p> Interview<'p> {
 }
 
 pub async fn connect_module(project: &Project, reference: &str, prompter: &mut Prompter, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
+    if let Some(retired) = crate::core::retired_module(reference) {
+        return Err(retired.refusal().to_string().into());
+    }
     let mut interview = Interview::new(prompter, options.yes);
     if let Some(module) = named_module_part(project, reference, "connect")? {
         return connect_core(project, &module, &mut interview, options).await;
@@ -771,6 +779,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         redirect_port = Some(port);
     }
 
+    let mut left_at_default = 0;
     for setting in declared_settings {
         let Some(field) = setting.get("name").and_then(Js::as_str) else { continue };
         let label = setting.get("label").and_then(Js::as_str).unwrap_or(field);
@@ -780,6 +789,13 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             default: None,
             flag: None,
         };
+        if ask.optional && options.given.setting(field).is_none() {
+            // The entry keeps what it holds: a setting not asked about is neither cleared nor made one.
+            if current(&fields, field).is_none() {
+                left_at_default += 1;
+            }
+            continue;
+        }
         let now = current(&fields, field);
         let question = Question {
             text: format!("{label} (setting \"{field}\")"),
@@ -793,6 +809,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         }
         if answer.is_empty() {
             fields.retain(|(k, _)| k != field);
+            cleared.insert(field.to_string());
         } else {
             put(&mut fields, field, answer);
         }
@@ -836,6 +853,9 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         interview.prompter.print(&format!("installed {reference} as externals/{name}"));
     }
     interview.prompter.print(&format!("connected {name}: its install is \"{install_name}\" in {}", secrets.store().label()));
+    if let Some(line) = settings_at_default_line(name, left_at_default) {
+        interview.prompter.print(&line);
+    }
     if facts.declarations.iter().all(crate::catalog::optional_credential) {
         if !facts.declarations.is_empty() {
             interview.prompter.print(&format!("{name} works without a user credential; what needs one asks for it by name: listen-fire credential add --module {name} <name>"));
@@ -845,6 +865,19 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         interview.prompter.print(&format!("next, a user credential: listen-fire credential add --module {name} <name>"));
     }
     Ok(facts)
+}
+
+/// The one line after a connect that did not ask about settings that have a default: how many, where they are
+/// read with their defaults, and the command that changes one or puts it back.
+fn settings_at_default_line(module: &str, left: usize) -> Option<String> {
+    let (count, were) = match left {
+        0 => return None,
+        1 => ("1 setting".to_string(), "is"),
+        n => (format!("{n} settings"), "are"),
+    };
+    Some(format!(
+        "{module}: {count} {were} at the default (not asked about); listen-fire modules show {module} lists them; to change one: listen-fire connect {module} --yes --setting <name>=<value> (--setting <name>= puts it back to the default)"
+    ))
 }
 
 /// What `connect` says a `--base-url` lends: its origin only, to every call of the install.
@@ -1078,9 +1111,18 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
     options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
+    let mut left_at_default = 0;
     for setting in &asked {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
+        if setting.optional && options.given.setting(&setting.name).is_none() {
+            // This entry is written whole from the answers, so what it holds of a setting not asked about is kept.
+            match now {
+                Some(held) => fields.push((setting.name.to_string(), held)),
+                None => left_at_default += 1,
+            }
+            continue;
+        }
         let question = Question {
             text: format!("{label} (setting \"{}\")", setting.name),
             flag: format!("--setting {}=<value>", setting.name),
@@ -1119,6 +1161,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // default) and no entry to change: the secrets file is not touched.
     if fields.is_empty() && existing.is_none() {
         interview.prompter.print(&format!("connected {written}: it has no settings to keep"));
+        if let Some(line) = settings_at_default_line(&written, left_at_default) {
+            interview.prompter.print(&line);
+        }
         return Ok(());
     }
     let content = entry_content(&written, &Binding::Install, &fields);
@@ -1127,6 +1172,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&line);
     }
     interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
+    if let Some(line) = settings_at_default_line(&written, left_at_default) {
+        interview.prompter.print(&line);
+    }
     let filling = match module.slot {
         crate::core::Slot::Store => Some(&project.core.store),
         crate::core::Slot::Models => project.core.models.as_ref(),
@@ -1249,6 +1297,18 @@ fn resolves_from(root: &Path, reference: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bundled_list_skips_a_retired_module() {
+        let root = std::env::temp_dir().join(format!("lf-bundled-{}", uuid::Uuid::new_v4()));
+        for (folder, description) in [("airtable", "Airtable bases and records."), ("system", "The host's own events.")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("package.json"), format!("{{\"description\": \"{description}\"}}")).unwrap();
+        }
+        let listed: Vec<String> = bundled_packages_in(&root).into_iter().map(|m| m.reference).collect();
+        assert_eq!(listed, ["@lf/airtable"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn the_base_url_line_says_the_origin_lent() {

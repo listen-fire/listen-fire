@@ -51,7 +51,7 @@ test('the Attio walkthrough, end to end against the fake Attio', async () => {
 
     // 3. Henry signs in, headless: the browser's redirect pasted back.
     const signInPort = await freePort();
-    const adding = lf(dir, ['credential', 'add', '--module', '@lf/attio', 'henry_attio', '--credential', 'attio', '--headless', '--redirect-port', String(signInPort)], { answers: ['', ''] });
+    const adding = lf(dir, ['credential', 'add', '--module', '@lf/attio', 'henry_attio', '--credential', 'attio', '--headless', '--redirect-port', String(signInPort)], { answers: ['', ''], more: true });
     const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
     assert.equal(new URL(authorize).searchParams.get('redirect_uri'), `http://127.0.0.1:${signInPort}/callback`);
     const consent = await fetch(authorize, { redirect: 'manual' });

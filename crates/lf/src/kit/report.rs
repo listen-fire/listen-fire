@@ -17,6 +17,15 @@ pub struct Report {
     pub passes: Vec<PassReport>,
     /// The programs a delivery started, in every pass, rather than a run by hand.
     pub delivered: Vec<String>,
+    /// The deliveries the module is expected to refuse (`lf.kit.deliveries.refused`), each sent once.
+    pub refused: Vec<RefusalReport>,
+}
+
+pub struct RefusalReport {
+    pub name: String,
+    pub failures: Vec<String>,
+    /// What the door answered, when it refused as expected.
+    pub note: Option<String>,
 }
 
 /// What vouches for the fake.
@@ -170,7 +179,8 @@ impl Report {
     pub fn failure_count(&self) -> usize {
         let messages = self.messages.as_ref().map_or(0, |m| m.failures.len() + usize::from(m.error.is_some()));
         let none_ran = self.passes.iter().filter(|p| p.none_ran()).count();
-        self.coverage.failures().len() + messages + none_ran + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
+        let refused = self.refused.iter().map(|r| r.failures.len()).sum::<usize>();
+        self.coverage.failures().len() + messages + none_ran + refused + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
     }
 
     pub fn ok(&self) -> bool {
@@ -237,6 +247,15 @@ impl Report {
         }
         if !self.delivered.is_empty() {
             out.push_str(&line("started by a delivery", &self.delivered.join(", ")));
+        }
+        if !self.refused.is_empty() {
+            let as_expected = self.refused.iter().filter(|r| r.failures.is_empty()).count();
+            out.push_str(&line("refused deliveries", &format!("{as_expected} of {} refused as expected", self.refused.len())));
+            for refusal in &self.refused {
+                for failure in &refusal.failures {
+                    out.push_str(&format!("  FAIL  {}: {failure}\n", refusal.name));
+                }
+            }
         }
         for pass in &self.passes {
             out.push_str(&line(pass.pass.label(), &pass.summary()));
@@ -335,6 +354,10 @@ impl Report {
             }),
             "passes" => Js::Arr(passes),
         });
+        if let (false, Js::Obj(report)) = (self.refused.is_empty(), &mut report) {
+            let refused = self.refused.iter().map(|r| Js::Obj(obj! { "name" => Js::str(&r.name), "ok" => Js::Bool(r.failures.is_empty()), "failures" => Js::strings(&r.failures), "note" => text_or_null(r.note.as_ref()) })).collect();
+            report.insert("refusedDeliveries".into(), Js::Arr(refused));
+        }
         if let (RestsOn::NoVendor, Js::Obj(report)) = (&self.rests_on, &mut report) {
             let passes = TROUBLE_PASSES.iter().map(|pass| Js::str(pass.json_name())).collect();
             report.insert("notApplicable".into(), Js::Obj(obj! { "passes" => Js::Arr(passes), "why" => Js::str(NO_VENDOR) }));
@@ -360,6 +383,7 @@ mod tests {
             }),
             coverage: Covered::Adapter(Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: SecondPage::NotSeen, failures: coverage_failures }),
             delivered: vec![],
+            refused: vec![],
             passes: vec![PassReport {
                 pass: Pass::Clean,
                 programs: vec![
@@ -598,6 +622,22 @@ mod tests {
         assert!(text.contains("covered                     0 of 0 collections, 0 of 0 links, 1 of 1 creates\nsecond page                 not applicable: the module has no collection a program can read, so it has no list to page\n"), "{text}");
         let coverage = report.to_json().get("coverage").unwrap().to_json();
         assert_eq!(coverage, r#"{"collections":{"done":0,"of":0},"links":{"done":0,"of":0},"writes":{"done":1,"of":1},"secondPage":null,"failures":[],"secondPageNotApplicable":"the module has no collection a program can read, so it has no list to page"}"#);
+    }
+
+    #[test]
+    fn a_delivery_that_was_to_be_refused_is_counted_and_its_failure_named() {
+        let mut report = report(vec![], vec![]);
+        report.refused = vec![
+            RefusalReport { name: "bad_signature".into(), failures: vec![], note: Some("refused (406)".into()) },
+            RefusalReport { name: "stale".into(), failures: vec!["the module took the delivery".into()], note: None },
+        ];
+        let text = report.to_text();
+        assert!(text.contains("\nrefused deliveries          1 of 2 refused as expected\n  FAIL  stale: the module took the delivery\n"), "{text}");
+        assert_eq!(report.failure_count(), 1);
+        let json = report.to_json();
+        let refused = json.get("refusedDeliveries").and_then(Js::as_array).unwrap();
+        assert_eq!((refused[0].get("ok"), refused[0].get("note")), (Some(&Js::Bool(true)), Some(&Js::str("refused (406)"))));
+        assert_eq!(refused[1].get("ok"), Some(&Js::Bool(false)));
     }
 
     #[test]

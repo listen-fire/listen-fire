@@ -295,10 +295,7 @@ test('live shapes are recorded from a stand-in vendor and then hold the fake to 
   try {
     const env = { LF_MODULES_DIR: modules, LF_CACHE_DIR: cache, HOME: home };
     live = lf(FIXTURE, ['modules', 'test', '@lf/kit-fixture', '--live', '--vendor-url', standIn.url], { env });
-    await live.line(/fault/i);
-    live.answer('');
-    await live.line(/repeat_header|header to send/i);
-    live.answer('');
+    // Its optional settings (fault, repeat_header) are not asked about: the first question is the token.
     await live.line(/token/i);
     live.answer(TOKEN);
     const { code, out } = await live.done;

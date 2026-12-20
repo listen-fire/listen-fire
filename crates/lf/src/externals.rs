@@ -475,6 +475,13 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
             not_builtin(field, value)?;
         }
     }
+    // A retired module (`connect` installed it before 0.18) would replace the unit that took its place.
+    for (field, value) in [("module", &manifest.module), ("component", &manifest.component)] {
+        if let Some(retired) = value.as_deref().and_then(crate::core::retired_module) {
+            let refusal = retired.refusal();
+            return Err(format!("{field}: {} Delete this external's folder too. ({})", refusal.message, refusal.code));
+        }
+    }
     let component = manifest.component.as_deref().and_then(|component| crate::module_name::ModuleName::parse(component).ok());
     if let Some((component, role)) = component.and_then(|component| component.role.map(|role| (component, role))) {
         return Err(format!("component: {} fills the {} role; a settings file under externals/ runs an adapter or a plugin", component.written(), role.name()));
@@ -555,6 +562,9 @@ pub struct RunningExternal {
     /// serves. None when it takes none, or nothing serves its door. Sent on
     /// each call (`inbound`), so a module can hand out a link to itself.
     pub inbound_url: Option<String>,
+    /// A served module's `lf.addressField`, read from the package it is served from: the field its update may
+    /// not change, as a component's may not. None for any other module.
+    pub served_address_field: Option<String>,
 }
 
 /// How an external is reached.
@@ -820,6 +830,7 @@ pub async fn rpc_reaching(running: &RunningExternal, call: ModuleCall<'_>) -> Re
         settings: &running.settings,
         limits: &running.limits,
         inbound_url: running.inbound_url.as_deref(),
+        served_address_field: running.served_address_field.as_deref(),
     };
     call_reaching(&target, call).await
 }
@@ -857,6 +868,39 @@ fn imported_names(program: &Program) -> Vec<(bool, String)> {
     }
     imported.extend(crate::secrets::Named::of(program).adapters().map(|adapter| (false, adapter)));
     imported
+}
+
+/// Each place a program imports or connects a retired module (crate::core::RETIRED_MODULES), with
+/// the module. The parser reads `` `@lf/system` `` as `system`, in an import from adapters and after
+/// `connect` alike, so a bare name there is read as a module of the `@lf` scope, as
+/// `addable_adapters` reads it. A connect of a name an import binds is the import's, and one
+/// written with `#` is the project's own module.
+pub fn retired_in(program: &Program) -> Vec<(movement_parser::ast::Span, &'static crate::core::RetiredModule)> {
+    let package = |name: &str| if name.starts_with('@') { name.to_string() } else { format!("@lf/{name}") };
+    let mut found = Vec::new();
+    let mut imported: Vec<&str> = Vec::new();
+    for statement in &program.statements {
+        let Statement::Import(import) = statement else { continue };
+        let ImportSource::Builtin { namespace } = &import.source else { continue };
+        if namespace != "adapters" && namespace != "plugins" {
+            continue;
+        }
+        for name in &import.names {
+            imported.push(name.alias.as_deref().unwrap_or(&name.name));
+            let module = if namespace == "adapters" { package(&name.name) } else { name.name.clone() };
+            if let Some(retired) = crate::core::retired_module(&module) {
+                found.push((import.span, retired));
+            }
+        }
+    }
+    let named = crate::secrets::Named::of(program);
+    for construct in named.constructs.iter().filter(|c| !c.own && !imported.contains(&c.callee.as_str())) {
+        if let Some(retired) = crate::core::retired_module(&package(&construct.callee)) {
+            found.push((construct.span, retired));
+        }
+    }
+    found.sort_by_key(|(span, _)| (span.start.line, span.start.col));
+    found
 }
 
 /// An adapter a program names that might be a module from the registry: the name as the
@@ -965,7 +1009,12 @@ pub async fn start_externals(project: &Project, externals: &[External], credenti
         if let (Some(runtime), None) = (external.manifest.runtime(), &external.manifest.url) {
             crate::module_hosts::check_runtime(&external.manifest.name, runtime)?;
         }
-        starting.push(Starting { external, reach: reach(project, external, credentials)?, package: package_of(&project.root, external) });
+        starting.push(Starting {
+            external,
+            reach: reach(project, external, credentials)?,
+            package: package_of(&project.root, external),
+            served_address_field: served_address_field(&project.root, external)?,
+        });
     }
     let started = movement_engine::executor::join_all(starting.into_iter().map(|starting| start_external(starting, credentials, tenant)).collect()).await;
     let base = project.public_url.as_deref().or(crate::serve::host_url());
@@ -996,7 +1045,7 @@ fn inbound_url(base: &str, running: &RunningExternal, credentials: &Credentials)
 /// to be asked what it states (`modules show <module folder>`).
 #[cfg(feature = "wasm")]
 pub async fn start_component_alone(external: &External, component: Rc<ComponentModule>) -> Result<RunningExternal, String> {
-    let starting = Starting { external, reach: Reach::Component(component), package: Package::in_dir(&external.dir) };
+    let starting = Starting { external, reach: Reach::Component(component), package: Package::in_dir(&external.dir), served_address_field: None };
     start_external(starting, &Vec::new(), crate::check::LOCAL_TENANT).await
 }
 
@@ -1005,15 +1054,16 @@ pub(crate) struct Starting<'e> {
     pub(crate) external: &'e External,
     pub(crate) reach: Reach,
     pub(crate) package: Option<Package>,
+    pub(crate) served_address_field: Option<String>,
 }
 
 /// One external's process started and its manifest read.
 pub(crate) async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenant: &str) -> Result<RunningExternal, String> {
-    let Starting { external, reach, package } = starting;
+    let Starting { external, reach, package, served_address_field } = starting;
     let name = &external.manifest.name;
     let install = install_of(credentials, name);
     let reached = reach.lease().await?;
-    let target = Target { external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits: &crate::limiter::ModuleLimits::default(), inbound_url: None };
+    let target = Target { external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits: &crate::limiter::ModuleLimits::default(), inbound_url: None, served_address_field: served_address_field.as_deref() };
     let raw = call(&target, credentials, tenant, "manifest", json!({})).await?;
     drop(reached);
     crate::protocol::protocol_standing(&raw, &Speaker { name, slot: None, package })?;
@@ -1053,7 +1103,19 @@ pub(crate) async fn start_external(starting: Starting<'_>, credentials: &Credent
         inbound: manifest.inbound,
         poll_interval_seconds: manifest.poll_interval_seconds,
         inbound_url: None,
+        served_address_field,
     })
+}
+
+/// A served module's `lf.addressField`, from the package it is served from (`package_of`'s folder): the release's
+/// or the kit's folder for its module, else its own folder. A module that is not served (a component reads its
+/// own; a process or a URL declares none), or a package that names none, has none.
+fn served_address_field(project_root: &Path, external: &External) -> Result<Option<String>, String> {
+    let Some(module) = external.manifest.module.as_deref().filter(|_| external.installed.is_none()) else { return Ok(None) };
+    let folder = bundled_module(project_root, module).map(PathBuf::from).unwrap_or_else(|| external.dir.clone());
+    let Some(package) = std::fs::read(folder.join("package.json")).ok().and_then(|bytes| Js::parse(&bytes).ok()) else { return Ok(None) };
+    let Some(declared) = package.get("lf").and_then(|lf| lf.get("addressField")) else { return Ok(None) };
+    crate::installed::address_field_name(declared.as_str()).map(Some).map_err(|why| format!("external \"{}\": {module}: {why}", external.manifest.name))
 }
 
 /// The package an external serves, for a refusal to name: its built-in
@@ -2143,6 +2205,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_program_that_imports_or_connects_a_retired_module_is_found_at_each_line() {
+        let lines = |source: &str| -> Vec<usize> { retired_in(&crate::check::parse(source).unwrap_or_else(|e| panic!("{source:?} does not parse: {} at {}:{}", e.message, e.line, e.column))).iter().map(|(span, _)| span.start.line).collect() };
+        assert_eq!(lines("import { `@lf/system` as system } from adapters\n\nsys = connect system\n"), [1]);
+        assert_eq!(lines("\nsys = connect `@lf/system`\n"), [2]);
+        // The parser reads `@lf/system` as `system`: a bare name imported, or connected with no import, is the package.
+        assert_eq!(lines("import { system } from adapters\n\nsys = connect system\n"), [1]);
+        assert_eq!(lines("sys = connect system\n"), [1]);
+        assert_eq!(lines("import { `@acme/system` as system } from adapters\n\na = connect system\nb = connect #system\n"), Vec::<usize>::new(), "another publisher's module, and the project's own");
+    }
+
+    #[test]
+    fn a_settings_file_that_runs_a_retired_module_is_refused_with_its_replacement() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        let retired = crate::core::retired_module("@lf/system").unwrap().refusal().message;
+        assert_eq!(refusal("name: system\nmodule: \"@lf/system\"\n"), format!("module: {retired} Delete this external's folder too. (MODULE_RETIRED)"));
+        assert_eq!(refusal("name: system\ncomponent: \"@lf/system\"\n"), format!("component: {retired} Delete this external's folder too. (MODULE_RETIRED)"));
+        assert!(validate(&serde_yaml::from_str("name: system\nmodule: \"@acme/system\"\n").unwrap()).is_ok(), "another publisher's module may still take the unit's name");
+    }
+
+    #[test]
     fn a_settings_file_component_under_builtin_is_reserved_as_name_and_module_are() {
         let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
         assert_eq!(refusal("name: bx\ncomponent: \"@builtin/sqlite\"\n"), "component: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)");
@@ -2258,6 +2340,24 @@ pub(crate) mod tests {
         let running = dictionary_started_as_installed();
         assert!(running.is_plugin());
         assert_eq!(running.plugin_package(), Some("@acme/dictionary"));
+    }
+
+    /// A served module's address field is read from the package in the folder it is served from; a component's
+    /// is not this one (its reach reads its own), and a name the rule refuses stops the start by name.
+    #[test]
+    fn a_served_modules_address_field_is_read_from_its_package() {
+        let dir = std::env::temp_dir().join(format!("lf-served-address-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let external = |manifest: &str| External { dir: dir.clone(), manifest: serde_yaml::from_str(manifest).unwrap(), installed: None };
+        let served = external("name: crm\nmodule: ./crm.ts\n");
+        let root = Path::new("/nowhere");
+        assert_eq!(served_address_field(root, &served), Ok(None), "no package");
+        std::fs::write(dir.join("package.json"), r#"{"name":"crm","lf":{"addressField":"baseUrl"}}"#).unwrap();
+        assert_eq!(served_address_field(root, &served), Ok(Some("baseUrl".to_string())));
+        assert_eq!(served_address_field(root, &external("name: crm\ncomponent: \"@acme/crm\"\n")), Ok(None), "a component's is its reach's");
+        std::fs::write(dir.join("package.json"), r#"{"name":"crm","lf":{"addressField":"base url"}}"#).unwrap();
+        assert!(served_address_field(root, &served).unwrap_err().starts_with("external \"crm\": ./crm.ts: lf.addressField"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

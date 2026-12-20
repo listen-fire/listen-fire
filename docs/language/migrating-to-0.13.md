@@ -200,7 +200,7 @@ The body ran when the person acted. Write it after the wait instead, in the arm 
 
 - When the record a wait hangs off is deleted, the wait keeps waiting: the code after the `await` never runs, and the run stays parked. Many systems cannot say a record went, so no module is relied on to.
 - So race every wait on a person or a system with a `sleep`: `race(() => { return await msg-[:Replies]-> }, () => { await sleep(2d) })`. A deleted record's arm never settles, and the `sleep` takes the race.
-- `listen-fire runs` lists a run parked on a deleted record as `parked (stranded)`. A program hears of it on `@lf/system`: `listen to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire f`.
+- `listen-fire runs` lists a run parked on a deleted record as `parked (stranded)`. A program hears of it on the unit `system` (`@lf/system` before 0.18): `listen to system-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire f`.
 - `listen-fire upgrade` lists each `await` no `sleep` races as a warning (`MOV_AWAIT_MAY_HANG`), showing the race to write. A wait inside a function is listed once, at the unraced call that reaches it, with the calls down to the wait: race the call, and the wait inside is raced. The pin stays until you have raced the wait or decided it can wait forever, and run `listen-fire upgrade --all`.
 - What `await` binds is typed present. A guard after it can never run: delete it.
 
@@ -382,12 +382,13 @@ Each entry shows a 0.12 listen, the 0.13 listen `listen-fire upgrade` writes for
 - A message and a reaction carry their channel, and a press carries its channel and the message pressed, so a filter on those hops is judged on the arrival. A listen naming no events heard messages and reactions: write one listen for each.
 - A message written with `Buttons` may carry a `Topic`, which a press carries back: [the lunch poll](#many-answers-the-lunch-poll) below listens on it.
 
-#### `@lf/system`
+#### `system`
 
 - 0.12: `listen to sys {} fire report`
-- 0.13: `listen to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire report`, parameter `<sys-[:Events]->>`
+- 0.13: `listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report`, parameter `<system-[:Events]->>`
 - 0.12: `listen to sys { events: ["Run Failed", "Wait Lost Its Record"] } fire report`
-- 0.13: `listen to sys-[e:Events WHERE e.Kind IN ["Run Failed", "Wait Lost Its Record"]]-> fire report`, parameter `<sys-[:Events]->>`
+- 0.13: `listen to system-[e:Events WHERE e.Kind IN ["Run Failed", "Wait Lost Its Record"]]-> fire report`, parameter `<system-[:Events]->>`
+- From 0.13 to 0.17 these listens were on the module `@lf/system`, connected as `sys`. From 0.18 the host's own events are the unit `system`, which needs no import and no connect line, so the lines above are written as 0.18 writes them ([Migrating to 0.18](migrating-to-0.18.md#14-the-hosts-own-events-are-the-unit-system)).
 - One `Events` edge carries every kind. listen-fire reports `Run Failed`, `Wait Lost Its Record` (a wait whose record was deleted), `Arrival Not Judged` (a listen that could not tell whether an arrival fires it) and `Release Applied`.
 
 ### `suppress_self` is gone

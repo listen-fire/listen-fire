@@ -37,7 +37,7 @@ function installed(dir: string): string[] {
   return readdirSync(join(dir, 'externals')).sort();
 }
 
-const BUNDLED = ['affinity', 'airtable', 'attio', 'dealroom', 'dropbox', 'evertrace', 'github', 'gmail', 'google-drive', 'granola', 'jev', 'mailgun', 'mcp', 'pdf', 'resend', 'slack', 'stripe', 'system', 'telegram', 'web', 'webhook', 'whatsapp'];
+const BUNDLED = ['affinity', 'airtable', 'attio', 'dealroom', 'dropbox', 'evertrace', 'github', 'gmail', 'google-drive', 'granola', 'jev', 'mailgun', 'mcp', 'pdf', 'resend', 'slack', 'stripe', 'telegram', 'web', 'webhook', 'whatsapp'];
 
 // ── the list ─────────────────────────────────────────────────────────────────
 
@@ -48,6 +48,7 @@ test('listen-fire modules lists every bundled module with what it is, and marks 
   for (const name of BUNDLED) assert.match(before.out, new RegExp(`^@lf/${name} {2}not installed - \\S`, 'm'), `${name} is listed with a description`);
   assert.match(before.out, /^@lf\/stripe {2}not installed - Stripe \(customers, invoices, subscriptions\b/m);
   assert.doesNotMatch(before.out, /^@lf\/(s3-files|document-ai|wake-cloud-tasks)/m, 'slot modules installed by copying a file are not what connect @lf/<name> installs');
+  assert.doesNotMatch(before.out, /^@lf\/system\b/m, 'a retired module is not offered (MODULE_RETIRED)');
 
   const bare = lfSync(dir, 'connect');
   assert.equal(bare.out, before.out, 'a bare connect lists the same modules');

@@ -14,6 +14,7 @@
 // What reaching the API takes (the key, where, the fetch) is the connection's
 // credential and the host's fetch (`credential.ts`).
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import type { AdapterModuleDefinition } from 'module-kit/define';
 
 import { BODY_TEXT_CHARACTERS_DEFAULT, BODY_TEXT_CHARACTERS_MOST } from './html_text';
@@ -45,13 +46,28 @@ const DEFAULT_MAX_ATTACHMENTS_PER_EMAIL = 50;
 /** `signature_max_age_seconds`: how far a delivery's signed time may be from the module's clock, in either direction (300). */
 const DEFAULT_SIGNATURE_MAX_AGE_SECONDS = 300;
 
+/** `read_retry_seconds`: the most time the reads of one call spend waiting to try again after Resend slowed them down or failed (20 s). Resend's door reads the email before it answers a notification, so this is the most a vendor outage holds that notification up. */
+const DEFAULT_READ_RETRY_SECONDS = 20;
+
 /** The settings an install may give, all optional. */
 const RESEND_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   { name: 'max_attachments_per_email', label: 'Most attachments of one email whose files can be read (50)', optional: true },
   { name: 'attachment_pages', label: `Most pages of 100 an email's attachment listing may take, 1 to ${MOST_ATTACHMENT_PAGES} (${DEFAULT_ATTACHMENT_PAGES})`, optional: true },
   { name: 'signature_max_age_seconds', label: 'Seconds a delivery\'s signed time may differ from this clock (300)', optional: true },
   { name: 'body_text_characters', label: `Most characters of text made from an email that has only an HTML body, 1 to ${BODY_TEXT_CHARACTERS_MOST} (${BODY_TEXT_CHARACTERS_DEFAULT})`, optional: true },
+  { name: 'read_retry_seconds', label: 'Most seconds one call waits to read Resend again after a slow down or an error (20)', optional: true },
 ];
+
+/** The waiting limit from an install's settings, in milliseconds. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
+function readRetryMsFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['read_retry_seconds'];
+  if (raw === undefined) return DEFAULT_READ_RETRY_SECONDS * 1000;
+  const seconds = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seconds) || seconds < 1) {
+    throw new Error(`@lf/resend: the setting read_retry_seconds must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
+  }
+  return seconds * 1000;
+}
 
 /** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
 function signatureMaxAgeFrom(settings: Readonly<Record<string, string | undefined>>): number {
@@ -145,6 +161,9 @@ interface ResendReceivedEmail {
 async function getJson(api: ResendApi, path: string): Promise<unknown> {
   const url = `${api.baseUrl}${path}`;
   const res = await api.fetch(url, { headers: { Authorization: `Bearer ${api.apiKey}` } });
+  if (res.status === 401) {
+    throw new CredentialRefusedError(`Resend ${path} was refused (401): Resend refused the API key; update the credential's apiKey.`);
+  }
   if (!res.ok) {
     throw new Error(`Resend ${path} failed (status ${res.status}).`);
   }
@@ -436,6 +455,7 @@ export {
   attachmentPagesFrom,
   signatureMaxAgeFrom,
   DEFAULT_SIGNATURE_MAX_AGE_SECONDS,
+  readRetryMsFrom,
   fetchReceivedEmail,
   listReceivedAttachments,
   mintAttachmentDownloadUrl,

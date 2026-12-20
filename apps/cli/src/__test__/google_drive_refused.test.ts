@@ -101,7 +101,7 @@ test('Google Drive as a component: signing in to the credential again forgets it
     assert.deepEqual(stateKeys(dir, 'henry_drive'), ['granted/fold-briefs']);
 
     // A new sign in is a new account's state: nothing is granted.
-    const again = lf(dir, ['credential', 'update', 'henry_drive', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+    const again = lf(dir, ['credential', 'update', 'henry_drive', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true });
     const authorize = (await again.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
     const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
     assert.ok(location !== null, 'the fake provider redirects back with a code');

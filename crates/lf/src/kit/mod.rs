@@ -26,7 +26,7 @@ use facts::Facts;
 use programs::{ConnectLine, ReadPlan};
 use passes::{Observed, Pass, TROUBLE_PASSES};
 use proxy::{Classify, Proxy, Trouble, Upstream};
-use report::{Covered, Messages, PassReport, ProgramReport, Recorded, Report, RestsOn};
+use report::{Covered, Messages, PassReport, ProgramReport, Recorded, RefusalReport, Report, RestsOn};
 use shapes::Shapes;
 use tool::{LiveSetup, Setup, Tool};
 
@@ -83,9 +83,38 @@ impl Bench<'_> {
     async fn run(&self, program: &str, trouble: Option<Trouble>) -> Result<ProgramRun, Stop> {
         let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
         let start = programs::start_of(program, &self.facts.deliveries, self.external).map_err(Stop::Module)?;
-        let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
+        let fake = match self.fresh_fake().await? {
             Ok(fake) => fake,
             Err(why) => return Ok(ran(Err(why.into()), Vec::new())),
+        };
+        let side = if programs::is_read_program(program) { proxy::Side::Reads } else { proxy::Side::Writes };
+        let result = match start {
+            programs::Start::Manual => {
+                self.proxy.trouble_program(trouble, side);
+                tool::run_program(self.tool, program).await
+            }
+            programs::Start::Delivery { external, delivery } => match self.sent(&fake, &delivery.content).await {
+                Ok(sent) => {
+                    self.proxy.trouble_program(trouble, side);
+                    tool::run_delivery(self.tool, &tool::DeliveryRun { program, external, sent: &sent, door_reads: delivery.door_reads }).await
+                }
+                Err(no_run) => Err(no_run),
+            },
+        };
+        let exchanges = self.proxy.take();
+        fake.stop().await;
+        if let Err(NoRun::Kit(why)) = result {
+            return Err(Stop::Kit(why));
+        }
+        Ok(ran(result, exchanges))
+    }
+
+    /// A fake started afresh behind the proxy, signed in again where the module signs in with OAuth.
+    /// A fake that does not start is the caller's to report; a sign in that fails stops the kit.
+    async fn fresh_fake(&self) -> Result<Result<fake::Fake, String>, Stop> {
+        let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
+            Ok(fake) => fake,
+            Err(why) => return Ok(Err(why)),
         };
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
         if self.facts.oauth.is_some() {
@@ -100,18 +129,48 @@ impl Bench<'_> {
                 });
             }
         }
-        let side = if programs::is_read_program(program) { proxy::Side::Reads } else { proxy::Side::Writes };
-        self.proxy.trouble_program(trouble, side);
-        let result = match start {
-            programs::Start::Manual => tool::run_program(self.tool, program).await,
-            programs::Start::Delivery { external, delivery } => tool::run_delivery(self.tool, &tool::DeliveryRun { program, external, delivery }).await,
+        Ok(Ok(fake))
+    }
+
+    /// A delivery the module must refuse, sent once on a fresh fake with nothing troubled.
+    async fn refused(&self, delivery: &facts::RefusedDelivery) -> Result<RefusalReport, Stop> {
+        let reported = |failures: Vec<String>, note: Option<String>| RefusalReport { name: delivery.name.clone(), failures, note };
+        let external = self.external.ok_or_else(|| Stop::Module(functions_take_no_delivery(&delivery.name)))?;
+        let fake = match self.fresh_fake().await? {
+            Ok(fake) => fake,
+            Err(why) => return Ok(reported(vec![why], None)),
+        };
+        self.proxy.trouble(None);
+        let answered = match self.sent(&fake, &delivery.content).await {
+            Ok(sent) => tool::refused_delivery(self.tool, external, &sent).await,
+            Err(no_run) => Err(no_run),
         };
         let exchanges = self.proxy.take();
         fake.stop().await;
-        if let Err(NoRun::Kit(why)) = result {
-            return Err(Stop::Kit(why));
+        match answered {
+            Err(NoRun::Kit(why)) => Err(Stop::Kit(why)),
+            Err(no_run) => Ok(reported(vec![no_run.why().to_string()], None)),
+            Ok(refusal) => {
+                let failures = refusal_failures(&refusal, &exchanges, delivery);
+                let note = match &refusal {
+                    tool::Refusal::Refused { status, code, .. } if failures.is_empty() => Some(format!("refused ({status} {code})")),
+                    _ => None,
+                };
+                Ok(reported(failures, note))
+            }
         }
-        Ok(ran(result, exchanges))
+    }
+
+    /// A delivery as the kit sends it: committed, or made by the running fake now, for the address the module is lent.
+    async fn sent(&self, fake: &fake::Fake, content: &facts::Content) -> Result<tool::Sent, NoRun> {
+        match content {
+            facts::Content::Committed { body, headers } => Ok(tool::Sent::committed(body, headers)),
+            facts::Content::FakeMakes(name) => {
+                let base_url = format!("{}{}", self.proxy.url, fake.path);
+                let made = fake.made_delivery(&fake::Ask { name, base_url: &base_url, webhook_secret: self.facts.deliveries.webhook_secret.as_deref() }).await.map_err(NoRun::Unreadable)?;
+                tool::Sent::made(self.tool, made)
+            }
+        }
     }
 
     /// `listen-fire check`, on a freshly started fake: the fakes of the clean runs are stopped, and a module whose types
@@ -132,6 +191,29 @@ impl Bench<'_> {
         fake.stop().await;
         checked
     }
+}
+
+fn functions_take_no_delivery(name: &str) -> String {
+    format!("lf.kit.deliveries.refused names {name}, and the kit tests this module by its functions, which take no delivery: take the declaration out, or declare it on a module that receives deliveries")
+}
+
+/// A delivery the module is expected to refuse passes when its door refused it (4xx) with the code expected and nothing reached the fake but what `may_reach` allows.
+fn refusal_failures(refusal: &tool::Refusal, exchanges: &[proxy::Exchange], delivery: &facts::RefusedDelivery) -> Vec<String> {
+    let facts::RefusedDelivery { may_reach, expect, .. } = delivery;
+    let change = "make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken";
+    let mut failures = match refusal {
+        tool::Refusal::Refused { code, .. } if code == expect => Vec::new(),
+        tool::Refusal::Refused { status, code, .. } => {
+            let came = if code.is_empty() { format!("no code ({status})") } else { format!("the code {code} ({status})") };
+            vec![format!("the door refused the delivery with {came}, and the declaration expects {expect}: a refusal for another reason does not show the module checks what this delivery gets wrong; make the delivery wrong in that one way, or name the code with expect")]
+        }
+        tool::Refusal::Failed { said } => vec![format!("the delivery was not refused, the door failed: {said}; a refusal answers 4xx")],
+        tool::Refusal::Taken { started } if started.is_empty() => vec![format!("the module took the delivery, which it is expected to refuse (it started no program): {change}")],
+        tool::Refusal::Taken { started } => vec![format!("the module took the delivery, which it is expected to refuse, and it started {}: {change}", started.join(", "))],
+    };
+    let reached: std::collections::BTreeSet<String> = exchanges.iter().filter(|e| !may_reach.iter().any(|allowed| allowed.matches(&e.method, &e.path))).map(|e| format!("{} {}", e.method, e.path)).collect();
+    failures.extend(reached.into_iter().map(|request| format!("{request} reached the vendor while the module took a delivery it is to refuse: refuse it before any request, or allow the request with mayReach")));
+    failures
 }
 
 /// One program's run in one pass, and its clean run to compare it with.
@@ -159,6 +241,7 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
         module: &facts.module,
         refresh_path,
         refusals: judging.refusals,
+        state_write: facts.state_writes.contains(&run.program),
     };
     match (&clean.result, &run.result) {
         (Err(no_run), _) => failed(no_run.why()),
@@ -167,10 +250,14 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
             let troubled_nothing = judged.failures.is_empty() && passes::troubled_nothing(pass, &run.exchanges);
             ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), skipped: false, failures: judged.failures, note: judged.note, troubled_nothing }
         }
-        (Ok(clean_result), Err(NoRun::BeforeStart { error, took, .. })) if pass.expects_failure(refresh_path.is_some()) => {
+        (Ok(clean_result), Err(NoRun::BeforeStart { error, took, door, .. })) if pass.expects_failure(refresh_path.is_some()) => {
             let stopped = passes::stopped_before_start(error, *took);
-            let judged = passes::judge(pass, &observed(clean_result, &stopped));
-            let note = judged.note.map(|note| format!("{note}, before the run started"));
+            let mut judged = passes::judge(pass, &observed(clean_result, &stopped));
+            // A door that reads the vendor says which credential the vendor refused; the module's own name is in any error its crash makes.
+            if *door && pass == Pass::NotSignedIn && refresh_path.is_none() && !error.contains(tool::CREDENTIAL) && judged.failures.is_empty() {
+                judged.failures.push(format!("the door's error does not name the connection {}: a door that reads the vendor says which credential the vendor refused", tool::CREDENTIAL));
+            }
+            let note = judged.note.filter(|_| judged.failures.is_empty()).map(|note| format!("{note}, before the run started"));
             ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: judged.failures, note, troubled_nothing: false }
         }
         (Ok(_), Err(no_run)) => failed(no_run.why()),
@@ -372,10 +459,15 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let mut passes = vec![clean_judged];
     passes.extend(trouble_passes(&bench, &every_program, &plan.refusals).await?);
 
+    let mut refused = Vec::new();
+    for delivery in &facts.deliveries.refused {
+        refused.push(bench.refused(delivery).await?);
+    }
+
     let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
     let (rests_on, messages) = vouched(&vendor, &with_second_read).await;
     let delivered = facts.deliveries.programs.iter().map(|delivery| delivery.program.clone()).collect();
-    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered }, options)
+    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused }, options)
 }
 
 /// The second read program, written and run only when the first left a link landing nothing: the links only records one level down have.
@@ -655,6 +747,44 @@ mod tests {
     use super::*;
     use super::tool::Place;
 
+    fn to_refuse(expect: &str, may_reach: Vec<facts::RequestPattern>) -> facts::RefusedDelivery {
+        facts::RefusedDelivery { name: "bad_signature".into(), content: facts::Content::FakeMakes("bad_signature".into()), may_reach, expect: expect.into() }
+    }
+
+    #[test]
+    fn a_delivery_to_be_refused_passes_on_a_refusal_that_reached_nothing_and_fails_otherwise() {
+        let refused = tool::Refusal::Refused { status: 401, code: "signature_invalid".into(), said: "signature did not verify for external \"kit_inbox\" (401)".into() };
+        let delivery = to_refuse("signature_invalid", vec![]);
+        assert_eq!(refusal_failures(&refused, &[], &delivery), Vec::<String>::new());
+        let at = std::time::Instant::now();
+        let read = passes::tests::exchange("GET", "/emails/e1", "", proxy::Answered::Passed { status: 200, headers: Vec::new(), body: Vec::new(), at });
+        assert_eq!(
+            refusal_failures(&refused, std::slice::from_ref(&read), &delivery),
+            vec!["GET /emails/e1 reached the vendor while the module took a delivery it is to refuse: refuse it before any request, or allow the request with mayReach".to_string()]
+        );
+        let reading = to_refuse("signature_invalid", vec![facts::RequestPattern { method: "GET".into(), path: "/emails/{id}".into() }]);
+        assert_eq!(refusal_failures(&refused, std::slice::from_ref(&read), &reading), Vec::<String>::new());
+        let taken = tool::Refusal::Taken { started: vec!["'read_attachment'".into()] };
+        assert_eq!(refusal_failures(&taken, &[], &delivery), vec!["the module took the delivery, which it is expected to refuse, and it started 'read_attachment': make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken".to_string()]);
+        assert!(refusal_failures(&tool::Refusal::Taken { started: vec![] }, &[], &delivery)[0].starts_with("the module took the delivery, which it is expected to refuse (it started no program)"));
+        let failed = tool::Refusal::Failed { said: "delivery refused: internal (500)".into() };
+        assert_eq!(refusal_failures(&failed, &[], &delivery), vec!["the delivery was not refused, the door failed: delivery refused: internal (500); a refusal answers 4xx".to_string()]);
+    }
+
+    #[test]
+    fn a_refusal_for_another_reason_than_the_expected_code_is_not_a_pass() {
+        let refused = |status: u16, code: &str| tool::Refusal::Refused { status, code: code.into(), said: format!("delivery refused: {code} ({status})") };
+        let delivery = to_refuse("signature_invalid", vec![]);
+        for (status, code) in [(400, "payload_mismatch"), (404, "subscription_not_found"), (404, "unknown_provider"), (400, "provider_mismatch"), (405, "method_not_allowed"), (413, "too_large")] {
+            assert_eq!(
+                refusal_failures(&refused(status, code), &[], &delivery),
+                vec![format!("the door refused the delivery with the code {code} ({status}), and the declaration expects signature_invalid: a refusal for another reason does not show the module checks what this delivery gets wrong; make the delivery wrong in that one way, or name the code with expect")]
+            );
+        }
+        assert!(refusal_failures(&refused(401, ""), &[], &delivery)[0].contains("with no code (401)"));
+        assert_eq!(refusal_failures(&refused(400, "payload_mismatch"), &[], &to_refuse("payload_mismatch", vec![])), Vec::<String>::new());
+    }
+
     #[test]
     fn the_closing_text_counts_the_fields_the_fake_lacks_and_says_nothing_for_none() {
         assert_eq!(unrecorded_text(14).as_deref(), Some("the real account answered 14 fields your fake does not; they are not recorded"));
@@ -730,7 +860,7 @@ mod tests {
     }
 
     fn stopped(error: &str, exchanges: Vec<proxy::Exchange>) -> ProgramRun {
-        ProgramRun { program: "kit_reads".into(), result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(3), said: format!("listen-fire run kit_reads: {error}") }), exchanges }
+        ProgramRun { program: "kit_reads".into(), result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(3), said: format!("listen-fire run kit_reads: {error}"), door: false }), exchanges }
     }
 
     fn clean_reads() -> ProgramRun {
@@ -748,6 +878,25 @@ mod tests {
         let refused = stopped("credential \"kit_test\" was refused — module \"@lf/x\" says: refused (401)", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]);
         let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &refused });
         assert_eq!((report.failures, report.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_door_that_failed_under_not_signed_in_passes_only_when_its_error_names_the_credential() {
+        let (facts, folder) = facts_with("");
+        let door = |error: &str| ProgramRun {
+            result: Err(NoRun::BeforeStart { error: error.into(), took: Duration::from_secs(1), said: format!("the delivery for 'kit_reads' was not taken: {error}"), door: true }),
+            ..stopped("", vec![passes::tests::exchange("GET", "/emails/e1", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })])
+        };
+        let judged = |error: &str| program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &door(error) });
+        let named = judged("delivery refused: internal (500): credential \"kit_test\" was refused");
+        assert_eq!((named.failures, named.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
+        // A crash in the module's own code names the module and no credential.
+        let crashed = judged("delivery refused: internal (500): module \"@lf/x\" threw TypeError: x is undefined");
+        assert_eq!((crashed.failures, crashed.note), (vec!["the door's error does not name the connection kit_test: a door that reads the vendor says which credential the vendor refused".to_string()], None));
+        // A program run by hand keeps the module's name as enough.
+        let by_hand = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("module \"@lf/x\" says: refused", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]) });
+        assert_eq!(by_hand.failures, Vec::<String>::new());
         let _ = std::fs::remove_dir_all(folder);
     }
 

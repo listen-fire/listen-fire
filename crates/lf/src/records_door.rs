@@ -1,9 +1,9 @@
 //! The records door (docs/contracts/system-events.md, "The records door"):
-//! facts about this host's runs and waits, read by a module listen-fire
-//! started, at `{host}/api/public/adapter/{module}/records` under the host
-//! token, beside the models, OCR and limits doors. It names no event kind:
-//! which facts are events, and what they say, is the reading module's
-//! (`@lf/system`).
+//! facts about this host's runs and waits, read in process by the system
+//! unit's poll (crate::system_unit, through `read`), and by a module
+//! listen-fire started at `{host}/api/public/adapter/{module}/records` under
+//! the host token, beside the models, OCR and limits doors. It names no event
+//! kind: which facts are events, and what they say, is the reader's.
 //!
 //! Every fact about a run it hands out is also kept in the write ledger
 //! (crate::loop_breaker) as a write of that run, about the host's own
@@ -249,24 +249,33 @@ pub fn note_release(store: &dyn RunHostStore, at: &str) -> std::result::Result<(
 /// The door's answer to `body` (`{ method, params }`): its status and JSON.
 /// The caller has checked the host token.
 pub fn answer(body: &Js) -> (u16, Js) {
-    let Some(Open { store, kept_ms }) = OPEN.with(|open| open.borrow().clone()) else {
-        return refuse(503, "unavailable", "the records door opens with listen-fire's session; ask again".into());
-    };
     let params = body.get("params").cloned().unwrap_or(Js::Obj(Default::default()));
-    let answered = match body.get("method").and_then(Js::as_str) {
-        Some("records.failedRuns") => failed_runs(&*store, kept_ms, &params),
-        Some("records.pausedRuns") => Ok(Js::Arr(Vec::new())),
-        Some("records.strandedWaits") => stranded_waits(&*store, kept_ms, &params),
-        Some("records.releases") => releases(&*store, &params),
-        Some("records.unjudgedArrivals") => unjudged_arrivals(&*store, kept_ms, &params),
-        Some("records.webBaseUrl") => Ok(Js::Null),
-        Some(other) => return refuse(400, "bad_request", format!("the records door has no method {other} ({METHODS})")),
-        None => return refuse(400, "bad_request", format!("expected `method` ({METHODS})")),
+    let Some(method) = body.get("method").and_then(Js::as_str) else {
+        return refuse(400, "bad_request", format!("expected `method` ({METHODS})"));
     };
-    match answered {
+    match read(method, &params) {
         Ok(result) => (200, Js::Obj(obj! { "result" => result })),
+        Err(Failure::Closed(message)) => refuse(503, "unavailable", message),
         Err(Failure::Params(message)) => refuse(400, "bad_request", message),
         Err(Failure::Store(message)) => refuse(502, "store_failed", message),
+    }
+}
+
+/// One read of the door's facts, `method` with `params`: what the HTTP door
+/// answers, and what the system unit's poll reads in process
+/// (crate::system_unit::poll).
+pub(crate) fn read(method: &str, params: &Js) -> std::result::Result<Js, Failure> {
+    let Some(Open { store, kept_ms }) = OPEN.with(|open| open.borrow().clone()) else {
+        return Err(Failure::Closed("the records door opens with listen-fire's session; ask again".into()));
+    };
+    match method {
+        "records.failedRuns" => failed_runs(&*store, kept_ms, params),
+        "records.pausedRuns" => Ok(Js::Arr(Vec::new())),
+        "records.strandedWaits" => stranded_waits(&*store, kept_ms, params),
+        "records.releases" => releases(&*store, params),
+        "records.unjudgedArrivals" => unjudged_arrivals(&*store, kept_ms, params),
+        "records.webBaseUrl" => Ok(Js::Null),
+        other => Err(Failure::Params(format!("the records door has no method {other} ({METHODS})"))),
     }
 }
 
@@ -276,9 +285,19 @@ fn refuse(status: u16, error: &str, message: String) -> (u16, Js) {
     (status, Js::Obj(obj! { "error" => Js::str(error), "message" => Js::Str(message) }))
 }
 
-enum Failure {
+pub(crate) enum Failure {
+    /// No session has opened the door.
+    Closed(String),
     Params(String),
     Store(String),
+}
+
+impl Failure {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Failure::Closed(message) | Failure::Params(message) | Failure::Store(message) => message,
+        }
+    }
 }
 
 impl From<StoreError> for Failure {

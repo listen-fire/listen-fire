@@ -40,6 +40,7 @@ This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that
 ```
 
 - `entry` is `fired`, `resumed` or `rerun`. `status` is `completed`, `parked`, `failed` or `leaseLost`.
+- A delivery `run --webhook` did not take prints `{ "error": "…", "status": 406 }`, where `status` is what the module's door answered. A delivery no door answered (the connection takes no webhooks, the body file cannot be read) has no `status`.
 - `ok` is false when any run failed. `dryRunWrites` is an array only under `--dry-run`.
 - When a run fails and its files name an adapter that nothing supplies, and the name could be a registry module, the run's `error` text ends with the same hint `check` gives (`If <name> is a module from the registry, run listen-fire add <module name>.`), one line for each such adapter. This holds for `run`, `resume` and `rerun`. The hint is not stored with the run, so `runs show` does not print it.
 - `writeFailed` says whether the write the run failed on was applied:

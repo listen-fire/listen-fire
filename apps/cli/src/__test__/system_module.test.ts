@@ -1,7 +1,7 @@
-// `@lf/system` end to end: the host as an ordinary module. It polls
-// listen-fire's records door for facts about runs and waits and reports
-// them on its `Events` edge, which a listen narrows by `Kind`
-// (docs/contracts/system-events.md). A program is never told about its own
+// The unit `system` end to end: the host's own events, in every file's scope
+// with no import or connect, polled in process from listen-fire's own facts
+// about runs and waits and reported on its `Events` edge, which a listen
+// narrows by `Kind` (docs/contracts/system-events.md). A program is never told about its own
 // listen's failures (`notFor`), and failure handlers failing on each other's
 // failures are a chain the loop breaker caps.
 
@@ -16,19 +16,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { until } from './attio_fixture';
 import { RELEASE_RE } from './release';
 import { externalPort, lf, lfCommand, project, served, type Served } from './example';
-import { lf as lfAsked, ok } from './interactive';
 import { HEADER, botMessages, deliver, eventCallback, parkedRun, seedSlack, slackWorld } from './slack_world';
 
 const REPO = resolve(__dirname, '../../../..');
 process.env.LF_MODULES_DIR ??= join(REPO, 'modules');
 process.env.LF_SERVE_MODULE ??= join(REPO, 'apps/cli/node_modules/.bin/serve-module');
 
-const SYSTEM = 'import { `@lf/system` as system } from adapters\n\nsys = connect system\n';
+/** A fact is reported once it is this old (the unit's settle lag): a drain
+ *  judges what is due this far ahead and more. */
+const SETTLE_MS = 10_000;
 
-/** `@lf/system` connected in `dir`, polled every second with no settle lag. */
-async function withSystem(dir: string, lfYaml = ''): Promise<void> {
-  await ok(lfAsked(dir, ['connect', '@lf/system', '--yes']));
-  appendFileSync(join(dir, 'externals/system/lf-external.yaml'), '\nenv:\n  SYSTEM_SETTLE_SECONDS: "0"\n');
+/** The unit `system` polled every second in `dir`. */
+function withSystem(dir: string, lfYaml = ''): void {
   appendFileSync(join(dir, 'lf.yaml'), `\npollEvery:\n  system: 1s\n${lfYaml}`);
 }
 
@@ -36,14 +35,14 @@ async function withSystem(dir: string, lfYaml = ''): Promise<void> {
 async function systemProject(lfYaml = ''): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-system-')), 'ops');
   assert.equal(lf(join(dir, '..'), 'init', 'ops').code, 0);
-  await withSystem(dir, lfYaml);
+  withSystem(dir, lfYaml);
   writeFileSync(join(dir, 'movements/ops.mvt'), 'function breaks(run: <manual-[:Invocations]->>) {\n  fail("broken on purpose")\n}\nlisten to manual-[:Invocations]-> fire breaks\n');
   return dir;
 }
 
 /** A handler in its own file that fails saying what it was told. */
 const reporter = (name: string, where: string) =>
-  `${SYSTEM}\nfunction ${name}(e: <sys-[:Events]->>) {\n  fail("${name} saw \${e.Kind} of \${e.Automation}")\n}\nlisten to sys-[e:Events WHERE ${where}]-> fire ${name}\n`;
+  `function ${name}(e: <system-[:Events]->>) {\n  fail("${name} saw \${e.Kind} of \${e.Automation}")\n}\nlisten to system-[e:Events WHERE ${where}]-> fire ${name}\n`;
 
 /** `listen-fire drain --until-idle`, judging what is due `aheadMs` from now. */
 function drain(dir: string, aheadMs: number): string {
@@ -76,10 +75,10 @@ test('a Run Failed listen runs when another movement fails, never for its own fa
   const broke = lf(dir, 'run', 'breaks');
   assert.match(broke.out, /broken on purpose/);
 
-  const told = drain(dir, 5_000);
+  const told = drain(dir, SETTLE_MS + 5_000);
   assert.deepEqual(saw(told, 'report'), ['Run Failed of breaks'], told);
   // report's own failure is found by the next poll, and is not report's to hear.
-  const again = drain(dir, 10_000);
+  const again = drain(dir, 2 * SETTLE_MS + 10_000);
   assert.deepEqual(saw(again, 'report'), [], again);
   const runs = query<{ movement: string; status: string }>(dir, 'select movement, status from run order by started_at');
   assert.deepEqual(runs, [
@@ -99,7 +98,7 @@ test('failure handlers failing on each other’s failures are a chain the loop b
   // of the other's failure, never its own: that would be the third run of a
   // chain (breaks, a or b, …), so both listens pause, whichever poll finds
   // the other's failure first.
-  const told = drain(dir, 5_000) + drain(dir, 10_000);
+  const told = drain(dir, SETTLE_MS + 5_000) + drain(dir, 2 * SETTLE_MS + 10_000);
   assert.deepEqual([saw(told, 'a'), saw(told, 'b')], [['Run Failed of breaks'], ['Run Failed of breaks']], told);
   assert.match(told, /LISTEN_LOOP: a:a is paused: this arrival would start run 3 of a chain of writes and arrivals \(\S+, \S+\)/);
   assert.match(told, /LISTEN_LOOP: b:b is paused: this arrival would start run 3/);
@@ -126,10 +125,10 @@ listen to manual-[:Invocations]-> fire decide
 
 test('a wait whose message is deleted is reported to a Wait Lost Its Record listen, with its Edge and Record Id', async () => {
   const world = await slackWorld(PRESS);
-  await withSystem(world.dir);
+  withSystem(world.dir);
   writeFileSync(
     join(world.dir, 'movements/lost.mvt'),
-    `${SYSTEM}\nfunction lost(e: <sys-[:Events]->>) {\n  fail("lost saw \${e.Kind} on \${e.Adapter} \${e.Edge} \${e.\`Record Id\`} of \${e.Automation} in \${e.\`Run Id\`}")\n}\nlisten to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire lost\n`,
+    `function lost(e: <system-[:Events]->>) {\n  fail("lost saw \${e.Kind} on \${e.Adapter} \${e.Edge} \${e.\`Record Id\`} of \${e.Automation} in \${e.\`Run Id\`}")\n}\nlisten to system-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire lost\n`,
   );
   const serving = await served(world.dir);
   try {
@@ -153,10 +152,10 @@ test("a listen-started run's wait on its own trigger's record names that record 
   // The wait is opened by the delivery that starts the run, before the run
   // reaches its `await`; the run's own open then names the record.
   const dir = project('await_delivered');
-  await withSystem(dir);
+  withSystem(dir);
   writeFileSync(
     join(dir, 'movements/lost.mvt'),
-    `${SYSTEM}\nfunction lost(e: <sys-[:Events]->>) {\n  fail("lost saw \${e.Kind} on \${e.Adapter} \${e.Edge} \${e.\`Record Id\`} in \${e.\`Run Id\`}")\n}\nlisten to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire lost\n`,
+    `function lost(e: <system-[:Events]->>) {\n  fail("lost saw \${e.Kind} on \${e.Adapter} \${e.Edge} \${e.\`Record Id\`} in \${e.\`Run Id\`}")\n}\nlisten to system-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire lost\n`,
   );
   const serving = await served(dir);
   try {
@@ -193,10 +192,10 @@ listen to chat-[:Channels]->-[:Messages]-> fire every
 
 test('in a Slack outage of auth.test the message is taken; the listen reading Mentions App is reported once as Arrival Not Judged, the other runs', async () => {
   const world = await slackWorld(ASKED);
-  await withSystem(world.dir);
+  withSystem(world.dir);
   writeFileSync(
     join(world.dir, 'movements/noted.mvt'),
-    `${SYSTEM}\nfunction noted(e: <sys-[:Events]->>) {\n  fail("noted saw \${e.Kind} of \${e.Automation} on \${e.Edge} \${e.\`Record Id\`} listen \${e.Listen} delivery \${e.\`Delivery Id\`} arrival \${e.\`Arrival Id\`}: \${e.Reason}")\n}\nlisten to sys-[e:Events WHERE e.Kind == "Arrival Not Judged"]-> fire noted\n`,
+    `function noted(e: <system-[:Events]->>) {\n  fail("noted saw \${e.Kind} of \${e.Automation} on \${e.Edge} \${e.\`Record Id\`} listen \${e.Listen} delivery \${e.\`Delivery Id\`} arrival \${e.\`Arrival Id\`}: \${e.Reason}")\n}\nlisten to system-[e:Events WHERE e.Kind == "Arrival Not Judged"]-> fire noted\n`,
   );
   await seedSlack(world.channels, [{ entity_type: 'channel', id: 'C0DEALS', data: { id: 'C0DEALS', name: 'deals', is_private: false, is_member: true } }]);
   const serving = await served(world.dir);
@@ -236,7 +235,8 @@ test('in a Slack outage of auth.test the message is taken; the listen reading Me
     // more polls: still one fact and one event.
     const again = await deliver(serving, eventCallback(message), 'application/json');
     assert.ok(again.status >= 200 && again.status < 300, again.body);
-    await new Promise((settle) => setTimeout(settle, 3_500));
+    // A second event would be reported once settled, so wait past the settle lag.
+    await new Promise((settle) => setTimeout(settle, SETTLE_MS + 3_500));
     assert.equal(query(world.dir, 'select 1 from arrival_unjudged').length, 1);
     assert.equal(serving.lines.filter((said) => said.includes('noted saw Arrival Not Judged')).length, 1, serving.lines.join('\n'));
     assert.equal(ran(serving, 'asked'), 0, serving.lines.join('\n'));
@@ -249,11 +249,11 @@ test('in a Slack outage of auth.test the message is taken; the listen reading Me
 test('`listen to sys {}` from 0.12 is rewritten to e.Kind == "Run Failed", and a listen naming two kinds to e.Kind IN [...]', async () => {
   const dir = await systemProject();
   const file = join(dir, 'movements/report.mvt');
-  const old = (listen: string) => `${SYSTEM}\nfunction report(e: <sys-[:\`Run Failed\`]->>) {\n  return e.Reason\n}\n${listen}\n`;
-  const now = (where: string) => `${SYSTEM}\nfunction report(e: <sys-[:Events]->>) {\n  return e.Reason\n}\nlisten to sys-[e:Events WHERE ${where}]-> fire report\n`;
+  const old = (listen: string) => `function report(e: <system-[:\`Run Failed\`]->>) {\n  return e.Reason\n}\n${listen}\n`;
+  const now = (where: string) => `function report(e: <system-[:Events]->>) {\n  return e.Reason\n}\nlisten to system-[e:Events WHERE ${where}]-> fire report\n`;
   for (const [listen, where] of [
-    ['listen to sys {} fire report', 'e.Kind == "Run Failed"'],
-    ['listen to sys { events: ["Run Failed", "Wait Lost Its Record"] } fire report', 'e.Kind IN ["Run Failed", "Wait Lost Its Record"]'],
+    ['listen to system {} fire report', 'e.Kind == "Run Failed"'],
+    ['listen to system { events: ["Run Failed", "Wait Lost Its Record"] } fire report', 'e.Kind IN ["Run Failed", "Wait Lost Its Record"]'],
   ]) {
     writeFileSync(file, old(listen));
     const yaml = join(dir, 'lf.yaml');

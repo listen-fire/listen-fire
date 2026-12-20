@@ -138,7 +138,7 @@ fn process_at(port: u16) -> Reach {
 
 /// The manifest read at start, as `listen-fire run` reads it: Ok, or the refusal.
 async fn started(external: &External, reach: Reach, credentials: &Credentials) -> Result<(), String> {
-    start_external(Starting { external, reach, package: None }, credentials, "local").await.map(drop)
+    start_external(Starting { external, reach, package: None, served_address_field: None }, credentials, "local").await.map(drop)
 }
 
 /// A hand written entry: both the module's install and its credential.
@@ -161,7 +161,7 @@ async fn one_call(external: &External, reached: &Reached, settings: &[&str], cre
     let declarations = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{GOOGLE}]}}").as_bytes()).unwrap()).unwrap();
     let settings: Vec<String> = settings.iter().map(|s| s.to_string()).collect();
     let limits = ModuleLimits::default();
-    let target = Target { external, reached, declarations: &declarations, methods: &[], settings: &settings, limits: &limits, inbound_url: None };
+    let target = Target { external, reached, declarations: &declarations, methods: &[], settings: &settings, limits: &limits, inbound_url: None, served_address_field: None };
     let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
     send(&target, credentials, None, None, sending).await.unwrap()
 }
@@ -247,7 +247,7 @@ fn the_key_is_never_the_bearer() {
         let credentials = hand_written(&entry_name(), &[("private_key", THE_KEY)]);
         let declarations = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{GOOGLE}]}}").as_bytes()).unwrap()).unwrap();
         let limits = ModuleLimits::default();
-        let target = Target { external: &external, reached: &served_module, declarations: &declarations, methods: &[], settings: &[], limits: &limits, inbound_url: None };
+        let target = Target { external: &external, reached: &served_module, declarations: &declarations, methods: &[], settings: &[], limits: &limits, inbound_url: None, served_address_field: None };
         let sending = || Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
         let refused: String = send(&target, &credentials, None, credentials.first(), sending()).await.unwrap_err().into();
         assert_eq!(refused, "external \"declarer\" sends its credential's private_key as the bearer, which is the key of a jwtBearer credential; listen-fire does not send it to the module");
@@ -374,7 +374,7 @@ async fn one_call_as(declarations: &[crate::oauth2::Declaration], settings: &[&s
     let external = served_external(&format!("url: {url}"), None);
     let settings: Vec<String> = settings.iter().map(|s| s.to_string()).collect();
     let limits = ModuleLimits::default();
-    let target = Target { external: &external, reached: &reached, declarations, methods: &[], settings: &settings, limits: &limits, inbound_url: None };
+    let target = Target { external: &external, reached: &reached, declarations, methods: &[], settings: &settings, limits: &limits, inbound_url: None, served_address_field: None };
     let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
     send(&target, credentials, credentials.first(), None, sending).await.map_err(String::from)
 }
@@ -547,7 +547,7 @@ fn the_stored_key_field_is_withheld_before_any_declaration_is_read() {
         let external = served_external(&format!("url: {url}"), None);
         let settings = ["region".to_string(), "private_key".to_string()];
         let limits = ModuleLimits::default();
-        let bare = Target { external: &external, reached: &served_module, declarations: &[], methods: &[], settings: &settings, limits: &limits, inbound_url: None };
+        let bare = Target { external: &external, reached: &served_module, declarations: &[], methods: &[], settings: &settings, limits: &limits, inbound_url: None, served_address_field: None };
         for credentials in [credentials, from_the_environment(&entry_name(), &stored)] {
             let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
             let answer = send(&bare, &credentials, None, None, sending).await.unwrap();
@@ -566,7 +566,7 @@ async fn one_call_of(external: &External, declarations: &[crate::oauth2::Declara
     let port = served("{}").await;
     let reached = Reached::Served(crate::module_hosts::Lease::remote(&format!("http://127.0.0.1:{port}/")));
     let limits = ModuleLimits::default();
-    let target = Target { external, reached: &reached, declarations, methods: &[], settings: &[], limits: &limits, inbound_url: None };
+    let target = Target { external, reached: &reached, declarations, methods: &[], settings: &[], limits: &limits, inbound_url: None, served_address_field: None };
     let sending = Sending { tenant: "local", method: "describe", cache_scope_id: "s", params: json!({}), settings: None, kit_label: None, origin: CallOrigin::Command(StateOf::none()) };
     send(&target, credentials, credentials.first(), None, sending).await.map_err(String::from)
 }

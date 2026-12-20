@@ -516,6 +516,7 @@ pub fn write_programs(folder: &Path) -> Result<Vec<WriteProgram>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::facts::Content;
 
     fn show(json: &str) -> Js {
         Js::parse(json.as_bytes()).unwrap()
@@ -767,8 +768,8 @@ mod tests {
 
     #[test]
     fn a_program_with_a_declared_delivery_is_started_by_it_and_one_without_by_hand() {
-        let reply = DeclaredDelivery { program: "reply".into(), body: "/m/kit-deliveries/reply.json".into(), headers: vec![] };
-        let deliveries = Deliveries { webhook_secret: Some("s".into()), programs: vec![reply] };
+        let reply = DeclaredDelivery { program: "reply".into(), content: Content::Committed { body: "/m/kit-deliveries/reply.json".into(), headers: vec![] }, door_reads: false };
+        let deliveries = Deliveries { webhook_secret: Some("s".into()), programs: vec![reply], refused: vec![] };
         assert_eq!(start_of("reply", &deliveries, Some("kit_inbox")), Ok(Start::Delivery { external: "kit_inbox", delivery: &deliveries.programs[0] }));
         assert_eq!(start_of("create_thing", &deliveries, Some("kit_inbox")), Ok(Start::Manual));
         assert_eq!(start_of(READ_FUNCTION, &deliveries, Some("kit_inbox")), Ok(Start::Manual));

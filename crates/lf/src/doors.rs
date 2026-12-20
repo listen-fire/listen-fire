@@ -718,6 +718,7 @@ impl SessionReader<'_> {
             settings: &running.settings,
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
+            served_address_field: running.served_address_field.as_deref(),
         };
         let sending = Sending { tenant: self.session.store.tenant(), method, cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label(method), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(install), sending).await.map_err(Unanswered::of)?;
@@ -791,6 +792,7 @@ impl Reader for SessionReader<'_> {
             settings: &running.settings,
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
+            served_address_field: running.served_address_field.as_deref(),
         };
         let sending = Sending { tenant: self.session.store.tenant(), method: "checkInbound", cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label("checkInbound"), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(Some(install)), sending).await.map_err(Unanswered::of)?;
@@ -1084,13 +1086,29 @@ pub struct Webhook<'a> {
     pub headers: &'a [(String, String)],
 }
 
+/// A delivery `run --webhook` did not take: what it says, and the status the door answered when it reached one.
+#[derive(Debug)]
+pub struct NotTaken {
+    /// None when no door answered (the external takes no webhooks, the body could not be read).
+    pub status: Option<u16>,
+    /// The door's own refusal code (`signature_invalid`, `payload_mismatch`), beside the status; none when no door answered.
+    pub code: Option<String>,
+    pub said: String,
+}
+
+impl From<String> for NotTaken {
+    fn from(said: String) -> NotTaken {
+        NotTaken { status: None, code: None, said }
+    }
+}
+
 /// `listen-fire run --webhook`: a delivery taken as production takes one, its runs
 /// returned (a duplicate's: none, and the line saying so); a refusal is an
 /// error (`receiveWebhook`).
-pub async fn receive_webhook(session: &Session, webhook: Webhook<'_>) -> Result<Fired, String> {
+pub async fn receive_webhook(session: &Session, webhook: Webhook<'_>) -> Result<Fired, NotTaken> {
     let Webhook { external, install, raw_body, headers } = webhook;
     let Some((provider, subscription_id)) = hook_target(session, external, install) else {
-        return Err(format!("external \"{external}\" takes no webhooks"));
+        return Err(format!("external \"{external}\" takes no webhooks").into());
     };
     let delivery = Delivery { provider: &provider, subscription_id: &subscription_id, raw_body, headers, method: "POST", path: "", query: "", source: DeliverySource::Cli };
     let (answer, fired) = deliver_inline(session, delivery, &|| {}).await;
@@ -1098,13 +1116,14 @@ pub async fn receive_webhook(session: &Session, webhook: Webhook<'_>) -> Result<
         return Ok(fired);
     }
     let code = answer.body.get("error").and_then(Js::as_str).unwrap_or("unreadable");
-    Err(if code == "signature_invalid" {
+    let said = if code == "signature_invalid" {
         format!("signature did not verify for external \"{external}\" ({})", answer.status)
     } else if let Some(message) = answer.body.get("message").and_then(Js::as_str) {
         format!("delivery refused: {message} ({})", answer.status)
     } else {
         format!("delivery refused: {code} ({})", answer.status)
-    })
+    };
+    Err(NotTaken { status: Some(answer.status), code: Some(code.to_string()), said })
 }
 
 #[cfg(test)]

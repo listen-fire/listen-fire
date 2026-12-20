@@ -42,6 +42,9 @@ impl Asked {
         if crate::module_name::is_meant_as_a_name(text) {
             let (name, version) = ModuleName::with_range(text)?;
             name.installable()?;
+            if let Some(retired) = crate::core::retired_module(&name.written()) {
+                return Err(retired.refusal());
+            }
             return Ok(Asked { wanted: Wanted::Named { name }, range: range_in(version)? });
         }
         // An address's version starts at the first `@` after its first character.
@@ -982,6 +985,16 @@ mod tests {
         for text in ["limiter=@lf/postgres@", "limiter=@lf/postgres@x"] {
             assert_eq!(Asked::parse(text).unwrap_err().code, "MODULE_VERSION_INVALID", "{text}");
         }
+    }
+
+    /// `add` reads what it was asked before it reads the modules list (crate::install_cmd::add).
+    #[test]
+    fn adding_a_retired_module_is_refused_before_the_list_is_read() {
+        for text in ["@lf/system", "@lf/system@0.17"] {
+            let refused = Asked::parse(text).unwrap_err();
+            assert_eq!(refused.to_string(), crate::core::retired_module("@lf/system").unwrap().refusal().to_string(), "{text}");
+        }
+        assert!(Asked::parse("@acme/system").is_ok(), "another publisher's module of that name is still added");
     }
 
     #[test]

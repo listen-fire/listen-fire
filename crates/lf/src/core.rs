@@ -388,6 +388,32 @@ fn bundled_judge_retired(at: &str, old: &str) -> String {
     )
 }
 
+/// A module the releases before 0.18 bundled whose job is now the host's own,
+/// so nothing installs it again (Henry 2026-12-20). Kept only to refuse the
+/// name with what to write instead: wherever a program imports or connects it,
+/// and in `connect`, `add`, `modules publish` and a project's external.
+pub struct RetiredModule {
+    pub old: &'static str,
+    /// What replaces it, and how a program written for it changes.
+    pub instead: &'static str,
+}
+
+pub const RETIRED_MODULES: &[RetiredModule] = &[RetiredModule {
+    old: "@lf/system",
+    instead: "the host's own events are the unit system, in every file's scope with no import or connect. Delete the import and the connect line, and write system-[e:Events WHERE …]-> where you wrote sys-[…]->.",
+}];
+
+/// The retired module `name` names, written as a module (`@lf/system`).
+pub fn retired_module(name: &str) -> Option<&'static RetiredModule> {
+    RETIRED_MODULES.iter().find(|r| r.old == name)
+}
+
+impl RetiredModule {
+    pub fn refusal(&self) -> crate::installed::Refusal {
+        crate::installed::Refusal { code: "MODULE_RETIRED", message: format!("{} is no longer a module: {}", self.old, self.instead) }
+    }
+}
+
 pub fn retired(old: &str) -> Option<&'static Retired> {
     RETIRED.iter().find(|r| r.old == old)
 }
@@ -810,6 +836,17 @@ fn state_file_at(root: &std::path::Path, lf_dir: &std::path::Path, setting: Opti
 mod tests {
     use super::*;
     use crate::secrets::Origin;
+
+    #[test]
+    fn a_retired_module_names_its_replacement() {
+        let system = retired_module("@lf/system").expect("@lf/system is retired");
+        assert_eq!(
+            system.refusal().to_string(),
+            "@lf/system is no longer a module: the host's own events are the unit system, in every file's scope with no import or connect. Delete the import and the connect line, and write system-[e:Events WHERE …]-> where you wrote sys-[…]->. (MODULE_RETIRED)"
+        );
+        assert!(retired_module("@acme/system").is_none(), "another publisher's module of that name is still a module");
+        assert!(retired_module("system").is_none());
+    }
 
     fn named(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

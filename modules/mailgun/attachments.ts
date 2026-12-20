@@ -18,6 +18,7 @@
 // them through the host's file door as they arrive, so nothing here holds the
 // file.
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import type { ResolvedFileSource } from 'module-kit/define';
 import { toBase64, utf8 } from 'module-kit/hashing';
 
@@ -127,6 +128,9 @@ export async function fetchMailgunAttachment(handle: string, access: MailgunAcce
   }
   if (response.status >= 300 && response.status < 400) {
     throw new Error(`mailgun: the download of the attachment at ${named(url)} answered ${response.status}, a redirect this module does not follow.`);
+  }
+  if (response.status === 401) {
+    throw new CredentialRefusedError(`mailgun: the download of the attachment at ${named(url)} was refused (401): Mailgun refused the API key; update the credential's apiKey.`);
   }
   if (!response.ok || response.body === null) {
     throw new Error(`mailgun: the download of the attachment at ${named(url)} failed (status ${response.status}).`);

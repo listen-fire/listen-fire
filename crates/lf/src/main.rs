@@ -682,7 +682,15 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 let store = store_of(&args, &project)?;
                 let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record);
                 let delivery = serve::WebhookFile { external, install: args.install.as_deref(), body, headers: &args.headers };
-                return report_fired(&serve::receive_webhook(&session, delivery).await?, args.json, &mut out);
+                return match serve::receive_webhook(&session, delivery).await {
+                    Ok(fired) => report_fired(&fired, args.json, &mut out),
+                    // The status and the code let a caller (the module test kit) tell a door's refusal from a door that failed, and which refusal it was.
+                    Err(doors::NotTaken { status: Some(status), code, said }) if args.json => {
+                        let code = code.unwrap_or_default();
+                        lfjson::emit(&mut out, &json::Js::Obj(crate::obj! { "error" => json::Js::str(&said), "status" => json::Js::Num(status.into()), "code" => json::Js::str(&code) }), 1)
+                    }
+                    Err(not_taken) => Err(not_taken.said),
+                };
             }
             if let Some(movement) = &args.poll {
                 let project = load()?;

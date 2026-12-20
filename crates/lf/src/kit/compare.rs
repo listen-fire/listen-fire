@@ -20,13 +20,16 @@ pub struct RunResult {
     /// Each function of a module the run called, by its catalog key (`@acme/dictionary/define`), in the order its trace has them.
     pub functions_called: Vec<String>,
     pub took: Duration,
+    /// The module state the host keeps for the kit's credential differs after the run.
+    pub state_changed: bool,
 }
 
 /// Why the kit has no run of a program to read back.
 #[derive(Debug)]
 pub enum NoRun {
     /// `listen-fire run` failed before a run existed, as it does when the module's types come from the account and reading them failed.
-    BeforeStart { error: String, took: Duration, said: String },
+    /// `door`: a delivery's door answered a server error before the program's run (the module declared that its door reads the vendor).
+    BeforeStart { error: String, took: Duration, said: String, door: bool },
     /// It never started, printed no JSON, ran past its limit, or could not be read back.
     Unreadable(String),
     /// The kit could not start its own `listen-fire`: never judged, it stops the kit.
@@ -122,6 +125,7 @@ pub(crate) mod tests {
             write_refused: None,
             functions_called: vec![],
             took: Duration::from_millis(100),
+            state_changed: false,
         }
     }
 

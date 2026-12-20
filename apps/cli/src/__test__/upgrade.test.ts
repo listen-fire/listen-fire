@@ -457,7 +457,7 @@ test('upgrade rewrites a Mailgun email listen by its plus-suffix lowercased, one
   const intake = (listen: string) =>
     ['import { `@lf/mailgun` as email } from adapters', '', 'inbox = connect email', '', 'function deal(m: <inbox-[:Email]->>) {', '  return m.Subject', '}', listen, ''].join('\n');
   const { dir, file } = only012('intake', intake('listen to inbox { key: "deals" } fire deal'));
-  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [] }));
   const becomes = (where: string) => intake(`listen to inbox-[e:Emails WHERE ${where}]-> fire deal`).replace('<inbox-[:Email]->>', '<inbox-[:Emails]->>');
   upgradesTo(dir, file, becomes('e.Key == "deals"'));
   // 0.12 compared a key without case, and a key holds what a plus-suffix can.
@@ -654,7 +654,7 @@ const CONNECTIONS: Record<string, Record<string, string>> = {
   },
   '@lf/airtable': { hiring: 'import { `@lf/airtable` as airtable } from adapters\nimport { team_airtable } from credentials\n\nhiring = connect airtable using team_airtable { base: "Hiring" }\n' },
   '@lf/slack': { chat: 'import { `@lf/slack` as slack } from adapters\nimport { team_slack } from credentials\n\nchat = connect slack using team_slack\n' },
-  '@lf/system': { sys: 'import { `@lf/system` as system } from adapters\n\nsys = connect system\n' },
+  system: { system: '' },
 };
 
 interface Example {
@@ -738,8 +738,8 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   assert.equal(seeded.status, 200, await seeded.text());
 
   const { dir } = await gmailProject(fake as Parameters<typeof gmailProject>[0], 'gmail', 'mail_key');
-  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
-  await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: ['', ''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [] }));
+  await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'resend', 'mail'], { answers: ['re_test_key', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/webhook', '--yes'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'webhook', 'hook_key'], { answers: ['none', '', '', '', ''] }));
@@ -758,7 +758,6 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'telegram', 'tg_bot', '--credential', 'telegram'], { answers: ['123:BOT', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/whatsapp', '--yes', '--webhook-secret', 'meta-app-secret'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'whatsapp', 'wa_number', '--credential', 'whatsapp'], { answers: ['EAAtoken', 'PN-1', '', '', ''] }));
-  await ok(lfAsked(dir, ['connect', '@lf/system', '--yes']));
   await ok(lfAsked(dir, ['connect', '@lf/slack', '--yes', '--webhook-secret', 'slack-signing-secret']));
   await ok(lfAsked(dir, ['credential', 'add', '--module', '@lf/slack', 'team_slack'], { answers: ['xoxb-test', '', '', `${F}/slack/`] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', '@lf/slack', 'team_workspace'], { answers: ['xoxb-test', '', '', `${F}/slack/`] }));
@@ -767,7 +766,7 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   await ok(
     lfAsked(dir, ['connect', '@lf/airtable', '--yes', '--base-url', `${F}/airtable`, '--oauth-authorize-url', `${F}/oauth/authorize`, '--oauth-token-url', `${F}/oauth/token`, '--client-id', 'lf-airtable-app', '--client-secret', 'lf-airtable-secret', '--redirect-port', '0']),
   );
-  const adding = lfAsked(dir, ['credential', 'add', '--module', '@lf/airtable', 'team_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+  const adding = lfAsked(dir, ['credential', 'add', '--module', '@lf/airtable', 'team_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''], more: true });
   const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
   const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
   assert.ok(location !== null);
@@ -780,9 +779,9 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   copyFileSync(join(__dirname, 'pure_filter_module/team.ts'), join(team, 'team.ts'));
   writeFileSync(join(team, 'lf-external.yaml'), stringify({ name: 'team', kind: 'plugin', module: './team.ts', env: { LF_TEST_MODULE_KIT: join(REPO, 'packages/module-kit') } }));
   writeFileSync(join(team, 'members.json'), JSON.stringify([]));
-  // Affinity installed as its own tests install it: from the module's folder, keyed to its fake.
+  // Affinity installed as its own tests install it: the component it ships, keyed to its fake.
   mkdirSync(join(dir, 'externals/affinity'), { recursive: true });
-  writeFileSync(join(dir, 'externals/affinity/lf-external.yaml'), `name: affinity\nkind: adapter\nprotocol: 2\nmodule: ${join(REPO, 'modules/affinity')}\n`);
+  writeFileSync(join(dir, 'externals/affinity/lf-external.yaml'), 'name: affinity\ncomponent: "@lf/affinity"\n');
   const secrets = join(dir, '.lf/secrets.yaml');
   writeFileSync(secrets, `${readFileSync(secrets, 'utf8')}crm_affinity:\n  module: affinity\n  credential: affinity\n  apiKey: test-key\n  baseUrl: ${affinity.url}\n`);
   chmodSync(secrets, 0o600);
@@ -800,6 +799,9 @@ test("migration guide's listen examples check clean", async () => {
 
   const fake = await fakeChannels();
   const affinity = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-docs-affinity-')));
+  // The fixtures above refuse serve-module (their modules run as components); the guide's team plugin is a Node module and needs it.
+  const refusing = process.env.LF_SERVE_MODULE;
+  process.env.LF_SERVE_MODULE = join(REPO, 'apps/cli/node_modules/.bin/serve-module');
   try {
     const dir = await listensProject(fake, affinity);
     const file = join(dir, 'movements', 'shown.mvt');
@@ -816,6 +818,8 @@ test("migration guide's listen examples check clean", async () => {
     }
     assert.deepEqual(refused, []);
   } finally {
+    if (refusing === undefined) delete process.env.LF_SERVE_MODULE;
+    else process.env.LF_SERVE_MODULE = refusing;
     await affinity.stop();
     await fake.stop();
   }

@@ -10,7 +10,7 @@ listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
 listen-fire credential add --module resend mail
 ```
 
-`connect` asks for four optional settings: `max_attachments_per_email` (see Attachments below), default 50, `attachment_pages` (see Attachments below), default 100, `signature_max_age_seconds` (see the signature below), default 300, and `body_text_characters` (see The text of an HTML email below), default 16,777,216. Press return to take a default.
+`connect` asks nothing about the five optional settings; each starts at its default: `max_attachments_per_email` (see Attachments below), default 50, `attachment_pages` (see Attachments below), default 100, `signature_max_age_seconds` (see the signature below), default 300, `body_text_characters` (see The text of an HTML email below), default 16,777,216, and `read_retry_seconds` (see When Resend is slow or down below), default 20. To change one, connect again with `--yes --setting <name>=<value>`; `--setting <name>=` puts it back to its default.
 
 The credential asks for:
 
@@ -64,6 +64,14 @@ The module is built as a WebAssembly component and declares `files`, so listen-f
 - **Names can repeat.** Two attachments of one email can have the same name, because a name is cut at 1,024 bytes and a sender can call a file `attachment-1`. Each attachment is told apart by its own handle, not by its name.
 - **The size.** The module gives listen-fire the length the link states (the length the attachment list gave when the link states none). A download that ends at another length fails to store, and listen-fire names the file and both lengths. A file over listen-fire's limit for one stored file (104,857,600 bytes) fails by name; no setting of this module changes that limit.
 - **Served by Node.** A module served as a Node process cannot read a file's bytes in this release; built as a component it can.
+
+## When Resend is slow or down
+
+Resend's notification carries only the email's id, so the door reads the email from Resend's API before it answers the notification. Every request the module makes to Resend is a read, so it is sent again after a slow down (429), a server error (5xx but 501) or a lost answer: at most 4 tries of a request, waiting at most 8 seconds before one, and as long as Resend's `Retry-After` asks when that fits.
+
+- The waiting of all the requests one call makes (the email, then its attachment list) is held to the setting `read_retry_seconds`, a whole number of at least 1, 20 by default: `listen-fire connect @lf/resend --setting read_retry_seconds=10`. A value that is not one fails by name; it is not replaced by the default. A `Retry-After` that asks for more than is left fails the read at once.
+- What the sender of the webhook sees: during a Resend outage the door holds the notification for up to that many seconds, then answers 500. Resend sends it again later, and the door keeps deliveries, so nothing is lost. A sender whose own timeout is shorter than the setting gives up first and sends it again, which is also safe. Lower the setting to answer sooner.
+- A 401 from Resend is not retried: it fails as a refused credential naming the connection, so update `apiKey`.
 
 ## Known gaps
 

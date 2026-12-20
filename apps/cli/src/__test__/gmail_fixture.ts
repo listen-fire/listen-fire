@@ -72,6 +72,7 @@ export async function gmailProject(fake: Fake, credential: 'gmail' | 'gmail_draf
   const optional = credential === 'gmail' ? 4 : 6;
   const adding = lf(dir, ['credential', 'add', '--module', 'gmail', name, '--credential', credential, '--headless', '--redirect-port', String(await freePort())], {
     answers: [MAILBOX, ...Array<string>(optional).fill('')],
+    more: true,
   });
   const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
   const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');

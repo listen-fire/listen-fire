@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::compare::{NoRun, RunResult};
-use super::facts::{CredentialFacts, DeclaredDelivery, Facts};
+use super::facts::{CredentialFacts, Facts};
 use super::Stop;
 use crate::http_out::{send, Outgoing};
 use crate::json::Js;
@@ -291,21 +291,35 @@ pub fn seed_state(tool: &Tool, facts: &Facts) -> Result<(), Stop> {
     if facts.state.is_empty() {
         return Ok(());
     }
-    let secrets = tool.secrets_file();
-    let text = std::fs::read_to_string(&secrets).map_err(|e| Stop::Kit(format!("cannot read {}: {e}", secrets.display())))?;
-    let entries: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| Stop::Kit(format!("{} is not YAML: {e}", secrets.display())))?;
-    let state_id = entries
-        .get(CREDENTIAL)
-        .and_then(|entry| entry.get(crate::secrets::STATE_ID_FIELD))
-        .and_then(serde_yaml::Value::as_str)
-        .filter(|id| !id.is_empty())
+    let state_id = state_id(tool)
+        .map_err(Stop::Kit)?
         .ok_or_else(|| Stop::Kit(format!("lf.kit.state needs the credential {CREDENTIAL} to have a state id, and it has none: does the module declare lf.capabilities [\"state\"]?")))?;
-    let at = StateAt { state_id: state_id.to_string(), module: facts.module.clone() };
+    let at = StateAt { state_id, module: facts.module.clone() };
     let store = crate::module_state::ModuleStateStore::open(&crate::backend::StoreSpec::Sqlite(tool.dir().join(".lf").join("state.db"))).map_err(Stop::Kit)?;
     for (key, value) in &facts.state {
         store.set(&at, key, &value.to_string()).map_err(|why| Stop::Kit(format!("lf.kit.state \"{key}\": {why}")))?;
     }
     Ok(())
+}
+
+/// The state id of the credential `kit_test`; none for a module that keeps no state.
+fn state_id(tool: &Tool) -> Result<Option<String>, String> {
+    let secrets = tool.secrets_file();
+    let text = match std::fs::read_to_string(&secrets) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", secrets.display())),
+    };
+    let entries: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| format!("{} is not YAML: {e}", secrets.display()))?;
+    Ok(entries.get(CREDENTIAL).and_then(|entry| entry.get(crate::secrets::STATE_ID_FIELD)).and_then(serde_yaml::Value::as_str).filter(|id| !id.is_empty()).map(str::to_string))
+}
+
+/// The module state the store at `store` keeps for the credential `kit_test`, every module's, key and value.
+fn module_state(tool: &Tool, store: &std::path::Path) -> Result<Vec<(String, String, String)>, NoRun> {
+    let Some(state_id) = state_id(tool).map_err(NoRun::Kit)? else { return Ok(Vec::new()) };
+    let kit = |why: String| NoRun::Kit(format!("cannot read the module state in {}: {why}", store.display()));
+    let store = crate::module_state::ModuleStateStore::open_reading(&crate::backend::StoreSpec::Sqlite(store.to_path_buf())).map_err(kit)?;
+    Ok(store.entries_of(&state_id).map_err(kit)?.into_iter().map(|(module, entry)| (module, entry.key, entry.value)).collect())
 }
 
 fn credential_add(facts: &Facts, credential: &CredentialFacts) -> Vec<String> {
@@ -477,10 +491,10 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
         let error = tool.detail(error);
-        return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took });
+        return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took, door: false });
     }
     let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", tool.said(&ran)))?.to_string();
-    read_back(tool, &ReadBack { function, run_id: &run_id, took, store: Some(&store_path) }).await
+    read_back(tool, &ReadBack { function, run_id: &run_id, took, store: &store }).await
 }
 
 /// A program a delivery starts, and the delivery the module declares for it.
@@ -488,7 +502,36 @@ pub struct DeliveryRun<'a> {
     pub program: &'a str,
     /// The module's connection as `run --webhook` addresses it.
     pub external: &'a str,
-    pub delivery: &'a DeclaredDelivery,
+    pub sent: &'a Sent,
+    /// The module declares (`doorReads`) that its door reads the vendor before it takes a delivery, so a door that answers a server error is the vendor's failure and not the module's crash.
+    pub door_reads: bool,
+}
+
+/// A delivery's body and headers as the kit sends them. A body the fake made is kept in the project until it is sent, and removed with this.
+pub struct Sent {
+    body: PathBuf,
+    headers: Vec<(String, String)>,
+    made: bool,
+}
+
+impl Sent {
+    pub fn committed(body: &std::path::Path, headers: &[(String, String)]) -> Sent {
+        Sent { body: body.to_path_buf(), headers: headers.to_vec(), made: false }
+    }
+
+    pub fn made(tool: &Tool, made: super::fake::Made) -> Result<Sent, NoRun> {
+        let body = tool.dir.join(".lf").join(format!("made-delivery-{}.body", uuid::Uuid::new_v4()));
+        std::fs::write(&body, &made.body).map_err(|e| NoRun::Kit(format!("cannot write the delivery the fake made to {}: {e}", body.display())))?;
+        Ok(Sent { body, headers: made.headers, made: true })
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        if self.made {
+            let _ = std::fs::remove_file(&self.body);
+        }
+    }
 }
 
 /// The project's run store as it was just before a delivery run, removed when dropped.
@@ -538,45 +581,101 @@ impl Tool {
     }
 }
 
-/// `run --webhook <external> --body <file> --header <name>:<value>… --store <a copy of the project's store> --json`, then that program's run read back from the same store.
-/// A delivery the host refuses, or one that starts any other program than its own, is that program's failure.
-pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResult, NoRun> {
-    let DeliveryRun { program, external, delivery } = *run;
-    let store = tool.store_copy()?;
-    tool.fresh_files()?;
-    let (body, store_path) = (delivery.body.display().to_string(), store.path.display().to_string());
+/// `run --webhook <external> --body <file> --header <name>:<value>… --store <store> --json`.
+fn webhook_arguments(tool: &Tool, external: &str, sent: &Sent, store: &StoreCopy) -> Vec<String> {
+    let (body, store_path) = (sent.body.display().to_string(), store.path.display().to_string());
     let mut args: Vec<String> = ["run", "--webhook", external, "--body", &body, "--store", &store_path, "--json"].map(str::to_string).to_vec();
     if !tool.withholding {
         args.extend(["--record".to_string(), "values".to_string()]);
     }
-    for (name, value) in &delivery.headers {
+    for (name, value) in &sent.headers {
         args.extend(["--header".to_string(), format!("{name}:{value}")]);
     }
+    args
+}
+
+/// `run --webhook … --store <a copy of the project's store>`, then that program's run read back from the same store.
+/// A delivery the host refuses, or one that starts any other program than its own, is that program's failure.
+pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResult, NoRun> {
+    let DeliveryRun { program, external, sent, door_reads } = *run;
+    let store = tool.store_copy()?;
+    tool.fresh_files()?;
+    let args = webhook_arguments(tool, external, sent, &store);
     let started = Instant::now();
     let ran = tool.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), &[], RUN_LIMIT).await?;
     let took = started.elapsed();
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run --webhook {external}, the delivery for '{program}', printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
+        // A door that reads the vendor answers a server error when that read fails, and the vendor sends the delivery again:
+        // like a run that stopped before it started, a pass that expects a failure judges it by its error. The host says why only on its error output.
+        // A module that does not say its door reads the vendor has no such failure to survive, so a 5xx from its door is a crash and fails the step.
+        if door_reads && door_status(&document).is_some_and(|status| status >= 500) {
+            let error = tool.detail(&[error, ran.err.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(": "));
+            return Err(NoRun::BeforeStart { said: format!("the delivery for '{program}' was not taken: {error}"), error, took, door: true });
+        }
         return Err(NoRun::Unreadable(format!("the delivery for '{program}' was not taken: {}", tool.detail(error))));
     }
     let run_id = delivered_run(program, &document)?;
-    read_back(tool, &ReadBack { function: program, run_id: &run_id, took, store: Some(&store_path) }).await
+    read_back(tool, &ReadBack { function: program, run_id: &run_id, took, store: &store }).await
 }
 
-/// A run to read back with `runs show`, from the store it ran in when that is not the project's own.
+/// What became of a delivery the module is expected to refuse.
+#[derive(Debug, PartialEq)]
+pub enum Refusal {
+    /// The module's door refused it with this status (4xx) and this code (empty when the door gave none).
+    Refused { status: u16, code: String, said: String },
+    /// The door answered a server error, or no door answered: not a refusal.
+    Failed { said: String },
+    /// It was taken: the programs it started, none if it started nothing.
+    Taken { started: Vec<String> },
+}
+
+/// `run --webhook` with a delivery the module is expected to refuse, on a copy of the project's store.
+pub async fn refused_delivery(tool: &Tool, external: &str, sent: &Sent) -> Result<Refusal, NoRun> {
+    let store = tool.store_copy()?;
+    tool.fresh_files()?;
+    let args = webhook_arguments(tool, external, sent, &store);
+    let ran = tool.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), &[], RUN_LIMIT).await?;
+    let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run --webhook {external} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
+    Ok(refusal_of(&document, tool))
+}
+
+/// The status a module's door answered a delivery `run --webhook` did not take with; none when no door answered.
+fn door_status(document: &Js) -> Option<u16> {
+    match document.get("status") {
+        Some(Js::Num(n)) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
+        _ => None,
+    }
+}
+
+fn refusal_of(document: &Js, tool: &Tool) -> Refusal {
+    if let Some(error) = document.get("error").and_then(Js::as_str) {
+        let said = tool.detail(error);
+        return match door_status(document) {
+            Some(status) if (400..500).contains(&status) => Refusal::Refused { status, code: document.get("code").and_then(Js::as_str).unwrap_or_default().to_string(), said },
+            _ => Refusal::Failed { said },
+        };
+    }
+    let mut started: Vec<String> = document.get("runs").and_then(Js::as_array).unwrap_or_default().iter().filter_map(|run| run.get("movement").and_then(Js::as_str).map(|m| format!("'{m}'"))).collect();
+    started.sort();
+    started.dedup();
+    Refusal::Taken { started }
+}
+
+/// A run to read back with `runs show`, from the copy of the project's store it ran in.
 struct ReadBack<'a> {
     function: &'a str,
     run_id: &'a str,
     took: Duration,
-    store: Option<&'a str>,
+    store: &'a StoreCopy,
 }
 
 async fn read_back(tool: &Tool, back: &ReadBack<'_>) -> Result<RunResult, NoRun> {
     let ReadBack { function, run_id, took, store } = *back;
-    let mut args = vec!["runs", "show", run_id, "--json"];
-    if let Some(store) = store {
-        args.extend(["--store", store]);
-    }
+    // The copy was the project's store before the run, so a difference is the run's doing.
+    let state_changed = module_state(tool, &tool.store())? != module_state(tool, &store.path)?;
+    let store_path = store.path.display().to_string();
+    let args = vec!["runs", "show", run_id, "--json", "--store", &store_path];
     let shown = tool.run(&args, &[], SET_UP_LIMIT).await?;
     let document = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire runs show {run_id} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&shown)))?;
     let run = document.get("run").ok_or_else(|| format!("listen-fire runs show {run_id}: {}", tool.said(&shown)))?;
@@ -596,6 +695,7 @@ async fn read_back(tool: &Tool, back: &ReadBack<'_>) -> Result<RunResult, NoRun>
         write_refused: WriteRefused::of_outcome(run),
         functions_called: functions_called(run),
         took,
+        state_changed,
     })
 }
 
@@ -665,6 +765,68 @@ mod tests {
     fn fired(runs: &[(&str, &str)], redelivered: &[&str]) -> Js {
         let runs = runs.iter().map(|(id, movement)| Js::Obj(crate::obj! { "runId" => Js::str(*id), "movement" => Js::str(*movement) })).collect();
         Js::Obj(crate::obj! { "ok" => Js::Bool(true), "runs" => Js::Arr(runs), "redelivered" => Js::strings(redelivered.iter().map(|line| line.to_string()).collect::<Vec<_>>()) })
+    }
+
+    #[tokio::test]
+    async fn a_delivery_whose_door_failed_stopped_before_its_run_started_and_one_refused_was_not_taken() {
+        use std::os::unix::fs::PermissionsExt;
+        // A tool removes its project when it is dropped, so each gets a project of its own.
+        let tool_answering = |status: u16| {
+            let dir = std::env::temp_dir().join(format!("lf-kit-door-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(dir.join(".lf")).unwrap();
+            let exe = dir.join(format!("door-{status}.sh"));
+            let script = format!("#!/bin/sh\necho 'Webhook sync endpoint error: credential \"kit_test\" was refused' >&2\necho '{{\"error\":\"delivery refused: internal ({status})\",\"status\":{status}}}'\n");
+            std::fs::write(&exe, script).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Tool::placed(Place { exe, dir }, UnderTest { module: "@lf/x", folder: std::path::Path::new("/nowhere") })
+        };
+        let body = std::env::temp_dir().join(format!("lf-kit-door-body-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&body, "{}").unwrap();
+        let sent = Sent::committed(&body, &[]);
+        let failed = run_delivery(&tool_answering(500), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent, door_reads: true }).await;
+        match failed {
+            Err(NoRun::BeforeStart { error, .. }) => assert_eq!(error, "delivery refused: internal (500): Webhook sync endpoint error: credential \"kit_test\" was refused"),
+            Err(other) => panic!("a door that failed is a run that stopped before it started: {other:?}"),
+            Ok(_) => panic!("a door that failed started a run"),
+        }
+        // The same 500 from a door the module does not declare reads the vendor is a crash: the step fails, as any delivery the host did not take does.
+        let sent_to_a_door_that_reads_nothing = run_delivery(&tool_answering(500), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent, door_reads: false }).await;
+        match sent_to_a_door_that_reads_nothing {
+            Err(NoRun::Unreadable(why)) => assert_eq!(why, "the delivery for 'reply' was not taken: delivery refused: internal (500)"),
+            Err(other) => panic!("a door that does not read the vendor and answers 500 is the program's failure: {other:?}"),
+            Ok(_) => panic!("a door that failed started a run"),
+        }
+        match run_delivery(&tool_answering(406), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent, door_reads: true }).await {
+            Err(NoRun::Unreadable(why)) => assert_eq!(why, "the delivery for 'reply' was not taken: delivery refused: internal (406)"),
+            Err(other) => panic!("a refused delivery is that program's failure: {other:?}"),
+            Ok(_) => panic!("a refused delivery started a run"),
+        }
+        let _ = std::fs::remove_file(&body);
+    }
+
+    #[test]
+    fn a_refusal_is_a_door_that_answered_4xx_and_anything_else_is_not() {
+        let facts = crate::kit::facts::facts_of(crate::kit::facts::Declared { module: "@lf/x", folder: std::path::Path::new("/nonexistent/x"), package: &serde_json::json!({ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }) }).unwrap();
+        let tool = Tool::at(Place { exe: PathBuf::from("/nonexistent/lf"), dir: std::env::temp_dir().join(format!("lf-kit-none-{}", uuid::Uuid::new_v4())) }, &facts);
+        let error = |status: Option<u32>| {
+            let mut doc = crate::obj! { "error" => Js::str("delivery refused: unreadable (406)") };
+            if let Some(status) = status {
+                doc.insert("status".into(), Js::Num(status.into()));
+                doc.insert("code".into(), Js::str("unreadable"));
+            }
+            refusal_of(&Js::Obj(doc), &tool)
+        };
+        assert_eq!(error(Some(406)), Refusal::Refused { status: 406, code: "unreadable".into(), said: "delivery refused: unreadable (406)".into() });
+        assert_eq!(error(Some(500)), Refusal::Failed { said: "delivery refused: unreadable (406)".into() });
+        // The range is exactly 400 to 499: a redirect is no refusal, and neither is a server error.
+        for (status, refused) in [(302, false), (399, false), (400, true), (499, true), (500, false), (503, false)] {
+            assert_eq!(matches!(error(Some(status)), Refusal::Refused { .. }), refused, "status {status}");
+        }
+        assert_eq!(error(None), Refusal::Failed { said: "delivery refused: unreadable (406)".into() });
+        let no_code = refusal_of(&Js::Obj(crate::obj! { "error" => Js::str("refused"), "status" => Js::Num(401u32.into()) }), &tool);
+        assert_eq!(no_code, Refusal::Refused { status: 401, code: String::new(), said: "refused".into() });
+        assert_eq!(refusal_of(&fired(&[("r1", "reply"), ("r2", "reply")], &[]), &tool), Refusal::Taken { started: vec!["'reply'".into()] });
+        assert_eq!(refusal_of(&fired(&[], &[]), &tool), Refusal::Taken { started: vec![] });
     }
 
     #[test]
