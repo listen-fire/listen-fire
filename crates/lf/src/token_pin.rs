@@ -37,18 +37,21 @@ impl Pin {
     }
 }
 
-/// The pin of a `jwtBearer` declaration as the host holds it (after the install's token address override).
-pub fn pin_of(declaration: &Declaration) -> Option<Pin> {
+/// The pin of a `jwtBearer` declaration as the host holds it (after the install's token address override), approved
+/// for `module` (`approved_module`).
+pub fn pin_of(declaration: &Declaration, module: &str) -> Option<Pin> {
     let jwt = declaration.jwt_bearer()?;
-    let digest = crate::http_out::hex(&Sha256::digest(canonical(declaration)?.as_bytes()));
+    let digest = crate::http_out::hex(&Sha256::digest(canonical(declaration, module)?.as_bytes()));
     Some(Pin { digest, key_field: jwt.key.clone(), kept_fields: Value::from(jwt.answer.keep.clone()).to_string() })
 }
 
 /// The declaration as one canonical JSON text: the wire's names, every object's keys sorted (serde_json's map
 /// is ordered; `preserve_order` stays off), no white space. A field's flags are written whole (`secret` true
 /// unless declared false, `optional` false unless declared true), and its label, which decides nothing signed,
-/// is left out. The Node embedder must write the same text for the same declaration.
-pub fn canonical(declaration: &Declaration) -> Option<String> {
+/// is left out. The module it was approved for is written beside the declaration's own name, so that an approval
+/// does not carry over to another module installed under the same name. The Node embedder must write the same
+/// text for the same declaration.
+pub fn canonical(declaration: &Declaration, module: &str) -> Option<String> {
     let jwt = declaration.jwt_bearer()?;
     let fields: Vec<Value> = declaration.fields.iter().map(|f| json!({ "name": f.name, "secret": f.secret != Some(false), "optional": f.optional == Some(true) })).collect();
     let claims: Map<String, Value> = jwt
@@ -88,7 +91,17 @@ pub fn canonical(declaration: &Declaration) -> Option<String> {
         "exchangeHeaders": headers,
         "answer": answer,
     });
-    Some(json!({ "name": declaration.name, "kind": "jwtBearer", "fields": fields, "jwtBearer": block }).to_string())
+    Some(json!({ "module": module, "name": declaration.name, "kind": "jwtBearer", "fields": fields, "jwtBearer": block }).to_string())
+}
+
+/// The module a declaration is approved for: its written name, publisher and name without a version, or for a
+/// module with none (one served from a command or a URL) the name it is installed under.
+pub fn approved_module(external: &crate::externals::External) -> String {
+    let manifest = &external.manifest;
+    match manifest.module_name() {
+        Some(written) => crate::module_name::ModuleName::with_range(written).map(|(name, _)| name.written()).unwrap_or_else(|_| written.to_string()),
+        None => manifest.name.clone(),
+    }
 }
 
 fn algorithm_name(algorithm: SigningAlgorithm) -> &'static str {
@@ -413,8 +426,11 @@ mod tests {
         crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{declaration}]}}").as_bytes()).unwrap()).unwrap().remove(0)
     }
 
+    /// The module the test declarations are approved for.
+    const MODULE: &str = "@acme/wake";
+
     fn digest(declaration: &str) -> String {
-        pin_of(&read(declaration)).unwrap().digest
+        pin_of(&read(declaration), MODULE).unwrap().digest
     }
 
     #[test]
@@ -428,15 +444,25 @@ mod tests {
           "kind": "jwtBearer", "name": "gsa" }"#;
         assert_eq!(digest(GOOGLE), digest(reordered), "key order, a field's label and a secret flag written out change nothing");
         assert_eq!(digest(GOOGLE).len(), 64);
-        let canonical = canonical(&read(GOOGLE)).unwrap();
+        let canonical = canonical(&read(GOOGLE), MODULE).unwrap();
         assert!(canonical.starts_with(r#"{"fields":[{"name":"client_email","optional":false,"secret":false},"#), "{canonical}");
         assert!(!canonical.contains(' '), "no white space, and no label: {canonical}");
-        assert!(pin_of(&read(r#"{ "name": "plain", "kind": "static", "fields": [{ "name": "api_key" }] }"#)).is_none());
+        assert!(pin_of(&read(r#"{ "name": "plain", "kind": "static", "fields": [{ "name": "api_key" }] }"#), MODULE).is_none());
+    }
+
+    #[test]
+    fn one_declaration_approved_for_one_module_is_not_approved_for_another_installed_under_its_name() {
+        let declaration = read(GOOGLE);
+        let here = pin_of(&declaration, "@acme/wake").unwrap();
+        let other = pin_of(&declaration, "@other/wake").unwrap();
+        assert_ne!(here.digest, other.digest);
+        assert!(approved(&Approval { module: "wake", credential: "gsa", pin: &other }, &here.fields().into_iter().collect()).is_err());
+        assert!(canonical(&declaration, "@acme/wake").unwrap().contains(r#""module":"@acme/wake""#));
     }
 
     #[test]
     fn a_changed_audience_or_header_is_refused_like_a_changed_address() {
-        let pinned = pin_of(&read(GOOGLE)).unwrap();
+        let pinned = pin_of(&read(GOOGLE), MODULE).unwrap();
         let changes = [
             (r#""https://oauth2.googleapis.com/token""#, r#""https://oauth2.googleapis.com/token2""#),
             (r#""audience": "tokenAddress""#, r#""audience": "none""#),
@@ -457,7 +483,7 @@ mod tests {
         for (from, to) in changes {
             assert!(GOOGLE.contains(from), "{from}");
             let changed = read(&GOOGLE.replacen(from, to, 1));
-            let now = pin_of(&changed).unwrap();
+            let now = pin_of(&changed, MODULE).unwrap();
             assert_ne!(now.digest, pinned.digest, "{from} -> {to}");
             let refused = approved(&Approval { module: "wake", credential: "gsa", pin: &now }, &pinned.fields().into_iter().collect()).unwrap_err();
             assert_eq!(
@@ -473,7 +499,7 @@ mod tests {
 
     #[test]
     fn a_credential_with_no_pin_is_refused() {
-        let pin = pin_of(&read(GOOGLE)).unwrap();
+        let pin = pin_of(&read(GOOGLE), MODULE).unwrap();
         let approval = Approval { module: "wake", credential: "gsa", pin: &pin };
         let refused = approved(&approval, &Fields::from([("client_email".into(), "a@b.example".into())])).unwrap_err();
         assert!(refused.starts_with("TOKEN_DECLARATION_CHANGED: wake's credential \"gsa\" declares a token address or claims"), "{refused}");
@@ -534,8 +560,8 @@ mod tests {
 
     #[test]
     fn yes_or_piped_input_approves_only_an_entry_never_pinned_and_a_changed_declaration_needs_its_digest() {
-        let now = pin_of(&read(GOOGLE)).unwrap();
-        let before = pin_of(&read(&GOOGLE.replace("cloud-platform\"", "cloud-platform.read-only\""))).unwrap();
+        let now = pin_of(&read(GOOGLE), MODULE).unwrap();
+        let before = pin_of(&read(&GOOGLE.replace("cloud-platform\"", "cloud-platform.read-only\"")), MODULE).unwrap();
         let approval = Approval { module: "wake", credential: "gsa", pin: &now };
         let fields = |pin: Option<&Pin>| -> Fields {
             let mut fields = Fields::from([("client_email".into(), "a@b.example".into())]);
@@ -618,7 +644,7 @@ mod tests {
 
     #[test]
     fn print_pin_prints_the_digest_for_an_environment_entry() {
-        let pin = pin_of(&read(GOOGLE)).unwrap();
+        let pin = pin_of(&read(GOOGLE), MODULE).unwrap();
         assert_eq!(
             pin_lines(&pin, "gsa"),
             [

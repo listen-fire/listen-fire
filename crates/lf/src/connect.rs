@@ -435,7 +435,7 @@ async fn print_pin(project: &Project, external: &External, secrets: &Secrets, pr
         for line in crate::token_pin::printout(&crate::token_pin::Printing { module: name, declaration, held_to_its_hosts: external.manifest.component.is_some() }) {
             prompter.print(&line);
         }
-        let Some(pin) = crate::token_pin::pin_of(declaration) else { continue };
+        let Some(pin) = crate::token_pin::pin_of(declaration, &crate::token_pin::approved_module(external)) else { continue };
         let entries: Vec<&str> = bound_to(credentials, name, &facts.declarations, declaration).map(|c| c.name.as_str()).collect();
         let entries = if entries.is_empty() { vec!["<ENTRY>"] } else { entries };
         for entry in entries {
@@ -470,7 +470,8 @@ async fn token_approvals<'s>(secrets: &'s Secrets, external: &External, facts: &
     use crate::token_pin::{Approval, Approver, Printing, Standing, Step};
     let name = &external.manifest.name;
     let held_to_its_hosts = external.manifest.component.is_some();
-    let declared: Vec<(&Declaration, Pin)> = facts.declarations.iter().filter_map(|d| crate::token_pin::pin_of(d).map(|pin| (d, pin))).collect();
+    let approved_module = crate::token_pin::approved_module(external);
+    let declared: Vec<(&Declaration, Pin)> = facts.declarations.iter().filter_map(|d| crate::token_pin::pin_of(d, &approved_module).map(|pin| (d, pin))).collect();
     let pins: Vec<Pin> = declared.iter().map(|(_, pin)| pin.clone()).collect();
     crate::token_pin::digests_given(name, options.approve_declarations, &pins)?;
     let approver = Approver { at_a_terminal: !options.yes && interview.prompter.is_terminal(), digests: options.approve_declarations };

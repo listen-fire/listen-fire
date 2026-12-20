@@ -783,7 +783,7 @@ fn declared_refresher<'a>(
     sending: &'a Sending<'a>,
     bearer_for: &'a (dyn Fn(&Record) -> Result<Option<String>, SendError> + 'a),
 ) -> Option<Box<Refresher<'a>>> {
-    if let (Some(jwt), Some(pin)) = (declaration.jwt_bearer(), crate::token_pin::pin_of(declaration)) {
+    if let (Some(jwt), Some(pin)) = (declaration.jwt_bearer(), crate::token_pin::pin_of(declaration, &crate::token_pin::approved_module(target.external))) {
         return Some(jwt_bearer_refresher(JwtBearerRefreshing { module: &target.external.manifest.name, credential: &credential.name, jwt, pin }, sending.origin.run_requests()));
     }
     if target.methods.iter().any(|m| m == "refreshCredential") {
@@ -1091,7 +1091,7 @@ mod tests {
             let mut declarations = crate::oauth2::declarations_of(&crate::json::Js::parse(google.as_bytes()).unwrap()).unwrap();
             let crate::oauth2::DeclarationKind::JwtBearer(jwt) = &mut declarations[0].kind else { panic!("a jwtBearer declaration") };
             crate::oauth2::token_address_override("wake", jwt, &format!("http://127.0.0.1:{port}/token")).unwrap();
-            let pin = crate::token_pin::pin_of(&declarations[0]).unwrap();
+            let pin = crate::token_pin::pin_of(&declarations[0], "@acme/wake").unwrap();
             let run = std::sync::Arc::new(RunRequests::open(Opening { run_id: "r-1", limit: 10, before: 3, env: &|_| None }).unwrap());
             let refreshing = super::JwtBearerRefreshing { module: "wake", credential: "gsa", jwt: declarations[0].jwt_bearer().unwrap(), pin: pin.clone() };
             let refresher = super::jwt_bearer_refresher(refreshing, Some(&run));

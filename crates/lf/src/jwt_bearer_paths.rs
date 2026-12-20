@@ -389,7 +389,7 @@ fn bound(name: &str, fields: &[(&str, &str)]) -> Credentials {
 /// `bound`, its entry holding the pin of `declarations[0]` as `credential add` writes it.
 fn pinned(declarations: &[crate::oauth2::Declaration], name: &str, fields: &[(&str, &str)]) -> Credentials {
     let mut credentials = bound(name, fields);
-    credentials[0].fields.extend(crate::token_pin::pin_of(&declarations[0]).unwrap().fields());
+    credentials[0].fields.extend(crate::token_pin::pin_of(&declarations[0], "declarer").unwrap().fields());
     credentials
 }
 
@@ -458,7 +458,7 @@ fn an_environment_entry_never_connected_with_a_private_key_in_a_field_fails_the_
         let (port, _) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
         let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
         let key = test_key();
-        let pin = crate::token_pin::pin_of(&declarations[0]).unwrap();
+        let pin = crate::token_pin::pin_of(&declarations[0], "declarer").unwrap();
         let mut credentials = from_the_environment(
             &entry_name(),
             &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key), ("lf_token_declaration", &pin.digest), ("lf_token_key_field", &pin.key_field)],
