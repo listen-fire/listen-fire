@@ -659,7 +659,8 @@ class AffinityAPIClient {
     let value: Promise<T>;
     value = load().catch((err) => {
       if (this.schemaCache.get(key)?.value === value) this.schemaCache.delete(key);
-      this.failedSchemaReads.set(key, err);
+      // A host stop ends THIS call and says nothing about the read: the stop is rethrown, never kept as the read's answer.
+      if (!isHostStop(err)) this.failedSchemaReads.set(key, err);
       if (err instanceof CredentialRefusedError) this.keepRefusal(key, err);
       throw err;
     });
@@ -1698,6 +1699,9 @@ const whoamiValidator = z.object({
  *  credentials holds at most: a shape is a field catalog, so 256 of them is
  *  a few megabytes, and a credential dropped early only pays for its shape again. */
 const MAX_HELD_SHAPES = 256;
+
+/** A key and a base address are two things: spelled together with a separator, a key that holds the separator could name another credential's shape. */
+const shapeKeyOf = (apiKey: string, baseUrl: string | undefined): string => JSON.stringify([apiKey, baseUrl ?? null]);
 const shapesByCredential = new Map<string, WorkspaceShape>();
 
 function dropSpentShapes(): void {
@@ -1714,7 +1718,7 @@ function dropSpentShapes(): void {
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
 const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch }): AffinityAPIClient => {
-  const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
+  const cacheKey = shapeKeyOf(apiKey, baseUrl);
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);
   if (shape) {
@@ -1740,7 +1744,7 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
  * the old answer. A key we have never used has nothing to forget.
  */
 const forgetAffinityWorkspace = (apiKey: string, baseUrl?: string): void => {
-  const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
+  const cacheKey = shapeKeyOf(apiKey, baseUrl);
   shapesByCredential.get(cacheKey)?.clear();
 };
 

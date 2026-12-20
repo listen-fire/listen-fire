@@ -7,6 +7,8 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+import { isLimitReached, LIMIT_REACHED_CODE } from 'module-kit/retry_fetch';
+
 import { AffinityAPIClient } from '../api_client';
 
 function down(counter: { n: number }): typeof globalThis.fetch {
@@ -36,5 +38,22 @@ describe('a schema read that failed', () => {
     const afterFirst = sent.n;
     await clientOver(down(sent)).getAllLists().catch(() => undefined);
     expect(sent.n).toBeGreaterThan(afterFirst);
+  });
+
+  it('is not remembered when the host ended the call: the stop is rethrown and a later ask is sent', async () => {
+    let sent = 0;
+    let stopFirst = true;
+    const fetch: typeof globalThis.fetch = async () => {
+      sent++;
+      if (stopFirst) throw Object.assign(new Error('limit'), { code: LIMIT_REACHED_CODE });
+      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const client = clientOver(fetch);
+    const first: unknown = await client.getAllLists().catch((e: unknown) => e);
+    expect(isLimitReached(first)).toBe(true);
+    stopFirst = false;
+    const before = sent;
+    await expect(client.getAllLists()).resolves.toEqual([]);
+    expect(sent).toBeGreaterThan(before);
   });
 });

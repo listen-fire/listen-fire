@@ -8,7 +8,7 @@ jest.mock('movement-engine/public/log', () => ({
 
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 
-import { AffinityAPIClient, getAffinityClient } from '../api_client';
+import { AffinityAPIClient, getAffinityClient, heldShapeCount, MAX_HELD_SHAPES } from '../api_client';
 
 const clientOver = (fetch: typeof globalThis.fetch) => new AffinityAPIClient({ apiKey: 'k', baseUrl: 'https://affinity.test', fetch, retry: { sleep: async () => undefined } });
 const refused: typeof globalThis.fetch = async () => new Response('bad key', { status: 401, statusText: 'Unauthorized' });
@@ -54,5 +54,27 @@ describe('a 401 from Affinity', () => {
     await getAffinityClient('refused-key', undefined, { fetch }).getAllLists().catch(() => undefined);
     expect(sent).toBeGreaterThan(afterFirst);
     now.mockRestore();
+  });
+
+  it('is never answered to another key, another base address, or a key that spells the two together', async () => {
+    const sent = { n: 0 };
+    const fetch: typeof globalThis.fetch = async () => {
+      sent.n++;
+      return new Response('bad key', { status: 401 });
+    };
+    await getAffinityClient('shared-name', 'https://one.test', { fetch }).getAllLists().catch(() => undefined);
+    for (const [key, base] of [['other-key', 'https://one.test'], ['shared-name', 'https://two.test'], ['shared-name', undefined], ['shared-name:https://one.test', undefined]] as const) {
+      const before = sent.n;
+      await getAffinityClient(key, base, { fetch }).getAllLists().catch(() => undefined);
+      expect(sent.n).toBeGreaterThan(before);
+    }
+  });
+
+  it('is held within the same cap as every other credential', async () => {
+    const fetch: typeof globalThis.fetch = async () => new Response('bad key', { status: 401 });
+    for (let i = 0; i < MAX_HELD_SHAPES + 5; i++) {
+      await getAffinityClient(`refused-${i}`, undefined, { fetch }).getAllLists().catch(() => undefined);
+    }
+    expect(heldShapeCount()).toBeLessThanOrEqual(MAX_HELD_SHAPES);
   });
 });
