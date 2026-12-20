@@ -62,6 +62,18 @@ write company-[:Files]-> { File: source.File }
 `pnpm build:component` makes `dist/attio.wasm`. `listen-fire modules test .`, run in this folder, runs the programs in
 `kit-writes/` against the fake Attio, among them one that reads a file and one that attaches a file to a record.
 
+## Settings
+
+Give a setting at connect: `listen-fire connect @lf/attio --setting judge_candidates=25`. Each is a whole number of at
+least 1; a value that is not one fails the call naming the setting, and is never replaced by the default.
+
+| Setting | Default | What it bounds |
+| --- | --- | --- |
+| `judge_candidates` | 10 | The most records one write's search for a match may find. More than this and the write fails, naming the setting, and writes nothing: a list cut at the number could hide the record the write should have changed, and the write would make a second one. |
+| `attribute_pages` | 20 | The most pages of 500 attributes one object or list is read in (10,000 attributes). A longer one fails the read, naming the object or list, the pages read and the setting. |
+
+Reading the attributes of an object of 10,000 takes 21 requests (20 pages and one that shows nothing is left).
+
 ## Listening
 
 A record's changes arrive on its `Changes`, one record type per object (a deal's

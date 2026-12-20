@@ -1,0 +1,129 @@
+jest.mock('movement-engine/public/log', () => ({
+  logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import { AttioAdapter } from '../adapter';
+import { AttioAPIClient } from '../api_client';
+import { attributePagesFrom, judgeCandidatesFrom } from '../settings';
+import { testHost } from './fake_host';
+
+const PAGE = 500;
+
+/** An Attio that holds this many attributes and answers pages of them, and none past what it holds. A broken loop fails in seconds: it answers at most `mostRequests`. */
+function attioWith(attributes: number, mostRequests = 30) {
+  const offsets: number[] = [];
+  const fetchMock = jest.fn(async (input: unknown) => {
+    const url = new URL(String(input));
+    const offset = Number(url.searchParams.get('offset'));
+    offsets.push(offset);
+    if (offsets.length > mostRequests) throw new Error('the fake answers no more requests');
+    const count = Math.max(0, Math.min(PAGE, attributes - offset));
+    const data = Array.from({ length: count }, (_, n) => ({
+      id: { workspace_id: 'w', object_id: 'o', attribute_id: `a${offset + n}` },
+      api_slug: `slug_${offset + n}`,
+      title: `Title ${offset + n}`,
+      description: null,
+      type: 'text',
+      is_multiselect: false,
+      is_unique: false,
+      is_required: false,
+      is_writable: true,
+      is_system_attribute: false,
+      relationship: null,
+      config: {},
+    }));
+    return new Response(JSON.stringify({ data }), { status: 200 });
+  });
+  global.fetch = fetchMock as unknown as typeof fetch;
+  return { offsets };
+}
+
+function clientWith(attributePages?: number) {
+  return new AttioAPIClient(
+    { accessToken: 't', baseUrl: 'http://attio.test' },
+    { retry: { sleep: async () => undefined }, ...(attributePages !== undefined ? { attributePages: () => attributePages } : {}) },
+  );
+}
+
+describe('the attributes of an object are read to the end', () => {
+  it('reads every page up to the ceiling, with the one request that shows nothing is left', async () => {
+    const { offsets } = attioWith(1000);
+    const attributes = await clientWith(2).listAttributes({ objectId: 'o' });
+    expect(attributes).toHaveLength(1000);
+    expect(offsets).toEqual([0, 500, 1000]);
+  });
+
+  it('fails by name past attribute_pages, saying how far it got and the setting that raises it', async () => {
+    const { offsets } = attioWith(1500);
+    await expect(clientWith(2).listAttributes({ objectId: 'o' })).rejects.toThrow(
+      '@lf/attio: reading the attributes of the object o stopped after 2 pages (1000 attributes) with more still to read. Raise the setting attribute_pages (now 2) to read more.',
+    );
+    expect(offsets).toEqual([0, 500, 1000]);
+  });
+
+  it('names the list when it is a list that is cut', async () => {
+    attioWith(1500);
+    await expect(clientWith(1).listAttributes({ listId: 'l' })).rejects.toThrow('the attributes of the list l stopped after 1 pages (500 attributes)');
+  });
+
+  it('keeps 20 pages (10,000 attributes) as the default, where it used to stop without a word', async () => {
+    const { offsets } = attioWith(10_500, 40);
+    await expect(clientWith().listAttributes({ objectId: 'o' })).rejects.toThrow('stopped after 20 pages (10000 attributes)');
+    expect(offsets).toHaveLength(21);
+  });
+
+  it('reads the setting as a whole number of at least 1, and fails naming it otherwise', () => {
+    expect(attributePagesFrom({})).toBe(20);
+    expect(attributePagesFrom({ attribute_pages: '3' })).toBe(3);
+    expect(() => attributePagesFrom({ attribute_pages: '0' })).toThrow('the setting attribute_pages must be a whole number, at least 1; it is "0"');
+    expect(() => judgeCandidatesFrom({ judge_candidates: 'x' })).toThrow('the setting judge_candidates must be a whole number, at least 1; it is "x"');
+    expect(judgeCandidatesFrom({})).toBe(10);
+  });
+});
+
+describe('a write whose search for a match found more records than the judge takes', () => {
+  function adapterFinding(count: number, judgeCandidates?: number) {
+    const requested: number[] = [];
+    const host = { ...testHost('team-judge'), ...(judgeCandidates !== undefined ? { judgeCandidates: () => judgeCandidates } : {}) };
+    const adapter = new AttioAdapter(host);
+    const client = {
+      listObjects: async () => [{ id: 'obj-deals', name: 'Deals', singular: 'Deal', slug: 'deals' }],
+      listLists: async () => [],
+      listAttributes: async () => [{ id: 'attr-dname', name: 'Name', type: 'text', apiSlug: 'name', isMulti: false }],
+      queryRecordsWithFilter: async ({ limit }: { limit: number }) => {
+        requested.push(limit);
+        return Array.from({ length: Math.min(count, limit) }, (_, n) => ({ id: { record_id: `rec-${n}` }, values: {} }));
+      },
+    };
+    Reflect.set(adapter, 'getApiClient', async () => client);
+    return { adapter, requested };
+  }
+  const resolve = (adapter: AttioAdapter) =>
+    adapter.resolveEntity({ recordType: 'Deals', candidates: [], constraints: { any: [{ all: [{ field: 'name' }] }] }, record: { name: 'Series A' } } as never);
+
+  it('asks for one more than the judge takes, and hands over exactly the judge’s number when no more fit', async () => {
+    const { adapter, requested } = adapterFinding(10);
+    const result = await resolve(adapter);
+    expect(requested).toEqual([11]);
+    expect(result.candidates).toHaveLength(10);
+  });
+
+  it('refuses the write by name when more fit than the judge takes', async () => {
+    const { adapter } = adapterFinding(50);
+    const failure = await resolve(adapter).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WriteNotAppliedError);
+    expect(String(failure)).toContain(
+      'more than 10 Deals records in Attio fit the written unique by fields, and the judge takes at most 10 candidates (the setting judge_candidates)',
+    );
+    expect(String(failure)).toContain('listen-fire connect @lf/attio --setting judge_candidates=20');
+  });
+
+  it('takes the judge’s number from the setting', async () => {
+    const { adapter, requested } = adapterFinding(25, 30);
+    const result = await resolve(adapter);
+    expect(requested).toEqual([31]);
+    expect(result.candidates).toHaveLength(25);
+  });
+});

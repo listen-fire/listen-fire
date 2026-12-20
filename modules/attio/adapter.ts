@@ -143,6 +143,7 @@ function listMembershipDisplayName(obj: { name: string }): string {
 }
 
 import { ATTIO_MANIFEST } from './manifest';
+import { DEFAULT_JUDGE_CANDIDATES } from './settings';
 export { ATTIO_MANIFEST };
 
 /** Synthetic target-type ids for the non-record meta-edges above.
@@ -1450,17 +1451,15 @@ export class AttioAdapter extends BaseAdapter {
         ? filterBranches[0]
         : { $or: filterBranches };
 
+    const judgeCandidates = this.host.judgeCandidates?.() ?? DEFAULT_JUDGE_CANDIDATES;
     let matches: AttioRecord[];
     try {
       const client = await this.getApiClient();
-      // Fetch a wider shortlist (was 2) so the engine's LLM judge has the
-      // full picture when the constraint is already violated in Attio.
-      // Cap is small enough that the prompt stays compact and the API
-      // round-trip stays cheap.
+      // One more than the judge takes, so a list that was cut is told from one that was not.
       matches = await client.queryRecordsWithFilter({
         objectId: obj.id,
         filter,
-        limit: 10,
+        limit: judgeCandidates + 1,
       });
     } catch (err) {
       logger.warn('[AttioAdapter.resolveByConstraints] filter query failed', {
@@ -1471,6 +1470,13 @@ export class AttioAdapter extends BaseAdapter {
     }
 
     if (matches.length === 0) return { candidates: [] };
+    // A cut list would let the write create a record that is already there.
+    if (matches.length > judgeCandidates) {
+      throw new WriteNotAppliedError(
+        `AttioAdapter: more than ${judgeCandidates} ${input.recordType} records in Attio fit the written unique by fields, and the judge takes at most ${judgeCandidates} candidates (the setting judge_candidates), so the write cannot offer them all. Nothing was written. ` +
+          `Name a narrower unique by, or raise the setting: listen-fire connect @lf/attio --setting judge_candidates=${judgeCandidates * 2}.`,
+      );
+    }
 
     // Flatten each returned record's attribute values into the flat
     // currency's `data` bag. No linked_object bridge yet — this is the
@@ -4639,6 +4645,8 @@ export interface AttioHost {
   client(): Promise<AttioApiClient>;
   /** The bytes of a file a write carries, opened as a stream. */
   files: Pick<ModuleFileStreams, 'read'>;
+  /** The most records a search for a match may find before the write refuses; read at each use. */
+  judgeCandidates?(): number;
 }
 
 /** The rest of a write call after its first request was applied. A failure

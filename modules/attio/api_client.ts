@@ -16,12 +16,11 @@ import { multipartForm, type MultipartForm } from 'module-kit/multipart';
 import { fetchWithoutStreamedBodies, type RequestBodySource, type StreamingFetch, type StreamingRequestInit } from 'module-kit/request_body';
 
 import packageJson from './package.json';
+import { DEFAULT_ATTRIBUTE_PAGES } from './settings';
 
 /** Attio's own page cap for attribute listings is generous; this is well under
  *  it and keeps a wide object to a couple of round trips. */
 const ATTIO_ATTRIBUTE_PAGE_SIZE = 500;
-/** A backstop so a server that ignores `offset` can't spin the loop forever. */
-const ATTIO_ATTRIBUTE_MAX_OFFSET = 10_000;
 
 type CustomRetryHandler<U> = (options: {
   error: Error;
@@ -566,6 +565,8 @@ export interface AttioClientOptions {
   retry?: RetryFetchOptions;
   /** What every request goes through; the global `fetch` when absent. A component's fetch also takes a source as a request body. */
   fetch?: StreamingFetch;
+  /** The most pages of attributes one object or list is read in; read at each use. */
+  attributePages?: () => number;
 }
 
 /** A file as an upload sends it: its bytes as a source opened again for each attempt, and their exact length. */
@@ -593,9 +594,12 @@ class AttioAPIClient implements AttioConfigurer {
 
   private readonly declared: DeclaredRequests;
 
+  private readonly attributePages: () => number;
+
   constructor(creds: z.infer<typeof attioCredsParser>, options: AttioClientOptions = {}) {
     this.declared = options.retry?.declared ?? declaredRequests(packageJson);
     this.transportFetch = retryingFetch(options.fetch ?? fetchWithoutStreamedBodies((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
+    this.attributePages = options.attributePages ?? (() => DEFAULT_ATTRIBUTE_PAGES);
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
   }
@@ -904,8 +908,10 @@ class AttioAPIClient implements AttioConfigurer {
   }): Promise<AttioAttribute[]> {
     const route = `/v2/${objectId ? 'objects' : 'lists'}/${objectId || listId}/attributes`;
     const raw: z.infer<typeof attributeValidator>[] = [];
-    for (let offset = 0; ; offset += ATTIO_ATTRIBUTE_PAGE_SIZE) {
-      const page = await this.fetch({
+    const pages = this.attributePages();
+    for (let page = 1; ; page += 1) {
+      const offset = (page - 1) * ATTIO_ATTRIBUTE_PAGE_SIZE;
+      const answer = await this.fetch({
         route,
         method: 'GET',
         query: { limit: String(ATTIO_ATTRIBUTE_PAGE_SIZE), offset: String(offset) },
@@ -913,15 +919,15 @@ class AttioAPIClient implements AttioConfigurer {
           data: z.array(attributeValidator),
         }),
       });
-      raw.push(...page.data);
-      if (page.data.length < ATTIO_ATTRIBUTE_PAGE_SIZE) break;
-      if (offset >= ATTIO_ATTRIBUTE_MAX_OFFSET) {
-        logger.warn(`Attio attribute pagination hit its cap at ${route}`, {
-          route,
-          fetched: raw.length,
-        });
-        break;
+      if (answer.data.length === 0) break;
+      // The page past the ceiling is read only to learn whether anything is left.
+      if (page > pages) {
+        throw new Error(
+          `@lf/attio: reading the attributes of ${objectId ? `the object ${objectId}` : `the list ${listId}`} stopped after ${pages} pages (${raw.length} attributes) with more still to read. Raise the setting attribute_pages (now ${pages}) to read more.`,
+        );
       }
+      raw.push(...answer.data);
+      if (answer.data.length < ATTIO_ATTRIBUTE_PAGE_SIZE) break;
     }
 
     // An attribute type we don't map still becomes a (string) field — but say
