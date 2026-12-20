@@ -590,7 +590,7 @@ impl Reach {
             Reach::Url(url) => Reaching::Url { this_machine: on_this_machine(url) },
             Reach::Process(_) => Reaching::Process,
             #[cfg(feature = "wasm")]
-            Reach::Component(module) => Reaching::Component(crate::oauth2::PackageHosts { hosts: module.reaches().declared.clone(), any_host: module.reaches().any_host }),
+            Reach::Component(module) => Reaching::Component(Some(crate::oauth2::PackageHosts { hosts: module.reaches().declared.clone(), any_host: module.reaches().any_host })),
         }
     }
 

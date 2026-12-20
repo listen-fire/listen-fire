@@ -296,3 +296,61 @@ fn a_module_reached_at_a_url_is_on_this_machine_only_at_a_loopback_address_or_so
         assert_eq!(started(&served_external(&format!("url: {url}"), None), Reach::Url(url), &Vec::new()).await, Ok(()));
     });
 }
+
+/// GOOGLE with its token address's parts replaced by `parts`.
+fn google_posting_to(parts: &str) -> String {
+    GOOGLE.replacen(r#""tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }]"#, &format!(r#""tokenAddress": {parts}"#), 1)
+}
+
+const NOT_A_WHOLE_ORIGIN: &str = "CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": credentials.jwtBearer.tokenAddress: the first part must be fixed text that starts with the whole origin, https://host/";
+const NOT_HTTPS: &str = "CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": credentials.jwtBearer.tokenAddress: the address must be https; plain http is taken only from the install's oauth_token_url";
+
+/// Each declaration that breaks a rule of the token address, with its refusal, for every kind of module.
+fn breaking_every_kind() -> Vec<(String, &'static str)> {
+    vec![
+        (google_posting_to(r#"[{ "text": "https://oauth2.googleapis.com" }]"#), NOT_A_WHOLE_ORIGIN),
+        (google_posting_to(r#"[{ "field": "client_email" }, { "text": "/token" }]"#), NOT_A_WHOLE_ORIGIN),
+        (google_posting_to(r#"[{ "text": "https://user@oauth2.googleapis.com/token" }]"#), NOT_A_WHOLE_ORIGIN),
+        (google_posting_to(r#"[{ "text": "http://oauth2.googleapis.com/token" }]"#), NOT_HTTPS),
+    ]
+}
+
+#[test]
+fn a_webassembly_modules_token_address_is_held_to_every_rule_when_its_manifest_is_read() {
+    on_one_thread(async {
+        let listed = ["oauth2.googleapis.com"];
+        for (credential, refusal) in breaking_every_kind() {
+            let component = Reach::Component(declarer(&declaring(&format!(r#""credentials": [{credential}]"#)), &listed, false));
+            assert_eq!(started(&component_external(), component, &Vec::new()).await.unwrap_err(), refusal, "{credential}");
+        }
+        let google = declaring(&format!(r#""credentials": [{GOOGLE}]"#));
+        let unlisted = Reach::Component(declarer(&google, &["www.googleapis.com"], false));
+        assert_eq!(
+            started(&component_external(), unlisted, &Vec::new()).await.unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @acme/declarer lists"
+        );
+        let any_host = Reach::Component(declarer(&google, &listed, true));
+        assert_eq!(
+            started(&component_external(), any_host, &Vec::new()).await.unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"declarer\": credentials.kind: @acme/declarer may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent"
+        );
+        assert_eq!(started(&component_external(), Reach::Component(declarer(&google, &listed, false)), &Vec::new()).await, Ok(()));
+        // The operator's install override may name a host the package does not list, or plain http to this machine.
+        for moved in ["https://unlisted.example/token", "http://127.0.0.1:9/token"] {
+            let install = hand_written(&entry_name(), &[("oauth_token_url", moved)]);
+            assert_eq!(started(&component_external(), Reach::Component(declarer(&google, &listed, false)), &install).await, Ok(()), "{moved}");
+        }
+    });
+}
+
+#[test]
+fn a_served_modules_token_address_is_held_to_every_rule_when_its_manifest_is_read() {
+    on_one_thread(async {
+        for (credential, refusal) in breaking_every_kind() {
+            let port = served(&declaring(&format!(r#""credentials": [{credential}]"#))).await;
+            let url = format!("http://127.0.0.1:{port}/");
+            assert_eq!(started(&served_external(&format!("url: {url}"), None), Reach::Url(url), &Vec::new()).await.unwrap_err(), refusal, "at its URL: {credential}");
+            assert_eq!(started(&served_external("command: [node]", None), process_at(port), &Vec::new()).await.unwrap_err(), refusal, "as a process: {credential}");
+        }
+    });
+}

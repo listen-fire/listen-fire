@@ -273,8 +273,9 @@ pub struct PackageHosts {
 
 /// How a module is reached, as far as what its credentials may declare.
 pub enum Reaching {
-    /// A WebAssembly module, held to the hosts its package lists.
-    Component(PackageHosts),
+    /// A WebAssembly module, held to the hosts its package lists; None when none were given, which
+    /// refuses a `jwtBearer` declaration rather than let it pass unheld.
+    Component(Option<PackageHosts>),
     /// Served as its own process on this machine, which can read the secrets file anyway.
     Process,
     /// Reached at its URL: on this machine (a loopback address or a socket), or not.
@@ -335,7 +336,10 @@ pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declarati
             return Err(refused(format!("credentials.kind: {package} answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes")));
         }
         let hosts = match reaching {
-            Reaching::Component(hosts) => hosts,
+            Reaching::Component(Some(hosts)) => hosts,
+            Reaching::Component(None) => {
+                return Err(refused(format!("credentials.kind: listen-fire was given no list of the hosts {package} reaches, so it cannot hold a jwtBearer credential's token address to it")));
+            }
             Reaching::Process | Reaching::Url { this_machine: true } => continue,
             Reaching::Url { this_machine: false } => {
                 return Err(refused(format!("credentials.kind: {package} is reached at a URL that is not this machine, so it cannot declare a jwtBearer credential")));
@@ -899,7 +903,7 @@ mod tests {
         let read = vec![google(&[]).unwrap()];
         let listed = ["cloudtasks.googleapis.com".to_string(), "OAuth2.googleapis.com".to_string()];
         let unlisted = ["cloudtasks.googleapis.com".to_string()];
-        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Reaching::Component(PackageHosts { hosts: hosts.to_vec(), any_host: false })), &read);
+        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: hosts.to_vec(), any_host: false }))), &read);
         assert_eq!(check(&listed), Ok(()));
         assert_eq!(check(&unlisted).unwrap_err(), "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @lf/cloud-tasks lists");
         assert_eq!(refuse_declarations(&declaring(&[], Reaching::Process), &read), Ok(()), "a module served as its own process names no hosts");
@@ -925,11 +929,11 @@ mod tests {
         let read = vec![google(&[]).unwrap()];
         let hosts = ["oauth2.googleapis.com".to_string()];
         assert_eq!(
-            refuse_declarations(&declaring(&[], Reaching::Component(PackageHosts { hosts: hosts.to_vec(), any_host: true })), &read).unwrap_err(),
+            refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: hosts.to_vec(), any_host: true }))), &read).unwrap_err(),
             "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent"
         );
         let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "token" }] }]"#).unwrap();
-        assert_eq!(refuse_declarations(&declaring(&[], Reaching::Component(PackageHosts { hosts: Vec::new(), any_host: true })), &static_only), Ok(()));
+        assert_eq!(refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: Vec::new(), any_host: true }))), &static_only), Ok(()));
     }
 
     #[test]
@@ -1074,5 +1078,14 @@ mod tests {
         assert_eq!(at(true), Ok(()), "a module at a URL on this machine is held as a process is");
         let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "k" }] }]"#).unwrap();
         assert_eq!(refuse_declarations(&DeclaredBy { reaching: Reaching::Url { this_machine: false }, ..declaring(&[], Reaching::Process) }, &static_only), Ok(()));
+    }
+
+    #[test]
+    fn a_webassembly_module_given_no_package_hosts_cannot_declare_jwt_bearer() {
+        let read = vec![google(&[]).unwrap()];
+        assert_eq!(
+            refuse_declarations(&declaring(&[], Reaching::Component(None)), &read).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: listen-fire was given no list of the hosts @lf/cloud-tasks reaches, so it cannot hold a jwtBearer credential's token address to it"
+        );
     }
 }
