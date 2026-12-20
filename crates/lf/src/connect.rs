@@ -710,6 +710,9 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             ask: Ask { default: now.as_deref(), ..ask },
         };
         let answer = interview.answer(question).await?;
+        if crate::oauth2::holds_private_key(&answer) {
+            return Err(interview.prompter.refused(format!("{}: the setting {field} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD)).into());
+        }
         if answer.is_empty() {
             fields.retain(|(k, _)| k != field);
         } else {

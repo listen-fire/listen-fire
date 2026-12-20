@@ -469,7 +469,7 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
             None => shown(&field.name),
         };
         let question = match Some(field.name.as_str()) == key {
-            true => format!("{question} (the key: paste its PEM, or a Google service account's whole JSON key file)"),
+            true => format!("{question} (the key: paste its PEM, or a Google service account's whole JSON key file, of which only the private_key and client_email are kept)"),
             false => question,
         };
         let ask = Ask { secret: field.secret != Some(false), default: now.map(String::as_str), optional: field.optional == Some(true), flag: None };
@@ -479,7 +479,7 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
         let read = match crate::token_pin::from_key_file(declaration, &answer).filter(|_| Some(field.name.as_str()) == key) {
             Some(kept) => {
                 from_file = kept.iter().map(|(name, _)| name.clone()).collect();
-                prompter.print(&format!("  read as Google's key file: its private_key and client_email are kept, the rest is not ({})", from_file.join(", ")));
+                prompter.print(&format!("  read as Google's key file: kept {}; the rest of the file is not kept", from_file.join(" and ")));
                 kept
             }
             None => vec![(field.name.clone(), answer)],
@@ -882,6 +882,23 @@ mod tests {
             assert!(fields.contains_key(crate::oauth2::TOKEN_DECLARATION_FIELD), "the entry is as it was");
         }
         assert_eq!(updated_at_a_terminal("y\n").await.0, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn credential_update_with_the_digest_of_the_declaration_approves_it_without_a_question_and_another_digest_is_refused() {
+        let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{WAKE}]}}").as_bytes()).unwrap()).unwrap().remove(0);
+        let external = crate::externals::External { dir: std::env::temp_dir(), manifest: crate::externals::ExternalManifest::of_component("wake", "@acme/wake"), installed: None };
+        let held = crate::token_pin::pin_of(&declaration, "@other/wake").unwrap();
+        let now = crate::token_pin::pin_for(&declaration, &external).unwrap();
+        let credential = Credential { name: "gsa".into(), external: "wake".into(), binding: Binding::Credential("gsa".into()), fields: held.fields().into_iter().collect(), origin: Default::default() };
+        let asking = Asking { module: "wake", external: &external, declaration: &declaration, held_to_its_hosts: true, print_declaration: true };
+        // Piped input and the digest the person read: approved, nothing asked (the declaration is printed by the fields' own question).
+        let approved = changed_declaration_approved(&asking, &credential, std::slice::from_ref(&now.digest), &mut Prompter::from_lines("", false)).await;
+        assert_eq!(approved, Ok(false));
+        let refused = changed_declaration_approved(&asking, &credential, &["0".repeat(64)], &mut Prompter::from_lines("", false)).await.unwrap_err();
+        assert!(refused.starts_with("DECLARATION_DIGEST_DIFFERS: --approve-declaration 0000"), "{refused}");
+        let unread = changed_declaration_approved(&asking, &credential, &[], &mut Prompter::from_lines("", false)).await.unwrap_err();
+        assert!(unread.starts_with("TOKEN_DECLARATION_NOT_APPROVED"), "{unread}");
     }
 
     #[test]

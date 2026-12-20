@@ -1511,8 +1511,10 @@ two fields of one credential:
   piped input alike, and the command says only how many lines it read; one
   still open after 200 lines or 64 KiB, or whose input ends first, is refused
   as `PASTED_VALUE_INCOMPLETE`. A private key typed at any other question is
-  refused as `PRIVATE_KEY_IN_FIELD` at once, before anything typed is printed
-  or the next question asked.
+  refused as `PRIVATE_KEY_IN_FIELD` as soon as that answer is read (in `connect`, for a
+  setting, as well as in `credential add` and `update`), before anything typed
+  is printed or the next question asked, and the input still waiting on a
+  terminal is then discarded, so the rest of a paste does not reach the shell.
 - The pin. `credential add` and `update` store on the entry
   `lf_token_declaration` (the SHA-256, in hex, of the declaration as
   listen-fire holds it, after the install's `oauth_token_url`, written as one

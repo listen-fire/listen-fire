@@ -34,7 +34,7 @@ impl Opened {
     fn by(first: &str, secret: bool) -> Option<Opened> {
         if first.starts_with("-----BEGIN") {
             Some(Opened::Pem)
-        } else if secret && first.starts_with('{') {
+        } else if secret && opens_object(first) {
             Some(Opened::JsonObject)
         } else {
             None
@@ -47,6 +47,12 @@ impl Opened {
             Opened::JsonObject => crate::json::Js::parse(text.as_bytes()).is_ok(),
         }
     }
+}
+
+/// A line that opens a JSON object (a brace alone, or before a quoted member), as opposed to a secret that merely
+/// starts with one: `{abc}` and `{{token}}` are answers, not a file to read on for.
+fn opens_object(first: &str) -> bool {
+    first.strip_prefix('{').is_some_and(|rest| rest.trim_start().is_empty() || rest.trim_start().starts_with('"'))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -128,6 +134,10 @@ impl Prompter {
         let Some(opened) = Opened::by(first, ask.secret) else { return Ok(ReadAnswer { text: first.to_string(), lines: 1 }) };
         let mut text = first.to_string();
         let mut lines = 1;
+        if matches!(opened, Opened::JsonObject) && !opened.complete(&text) {
+            // Echo is off for a secret, so without this the command looks stopped.
+            write_out("\n  reading until the JSON object closes; end the input (ctrl-D) to stop\n");
+        }
         while !opened.complete(&text) {
             if lines >= ANSWER_LINES_MOST {
                 return Err(format!("{PASTED_VALUE_INCOMPLETE}: the value typed for \"{question}\" was not complete after {lines} lines, the most one answer is read over; nothing was written"));
@@ -274,6 +284,13 @@ mod tests {
         let file = format!("{{\n  \"type\": \"service_account\",\n  \"private_key\": {},\n  \"client_email\": \"wake@p.example\"\n}}", serde_json::Value::from(pem()));
         let mut prompter = piped(format!("{file}\nnext\n"));
         assert_eq!(prompter.ask("private_key", SECRET).await.unwrap(), file);
+        assert_eq!(prompter.ask("subject", PLAIN).await.unwrap(), "next");
+        // A secret that only starts with a brace is one line: nothing waits for the object to close.
+        let mut prompter = piped("{abc}\nnext\n".to_string());
+        assert_eq!(prompter.ask("private_key", SECRET).await.unwrap(), "{abc}");
+        assert_eq!(prompter.ask("subject", PLAIN).await.unwrap(), "next");
+        let mut prompter = piped("{\"type\": \"service_account\"}\nnext\n".to_string());
+        assert_eq!(prompter.ask("private_key", SECRET).await.unwrap(), "{\"type\": \"service_account\"}", "a first line that already parses is complete");
         assert_eq!(prompter.ask("subject", PLAIN).await.unwrap(), "next");
         // A field not secret takes one line, whatever it starts with.
         let mut prompter = piped("{ not json\nnext\n".to_string());
