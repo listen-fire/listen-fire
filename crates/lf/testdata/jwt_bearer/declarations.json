@@ -32,22 +32,6 @@
       "keptFields": "[\"token_type\"]"
     },
     {
-      "about": "the same declaration, its statementSeconds written 300.0: the JSON number 300",
-      "module": "@acme/wake",
-      "declaration": { "name": "gsa", "kind": "jwtBearer",
-        "fields": [{ "name": "client_email", "secret": false, "label": "the account's email" }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }],
-        "jwtBearer": { "key": "private_key", "algorithm": "RS256",
-          "claims": { "iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true } },
-          "audience": "tokenAddress", "statementSeconds": 300.0,
-          "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm",
-          "exchangeHeaders": { "accept": "application/json" },
-          "answer": { "token": "access_token", "expiresIn": "expires_in", "keep": ["token_type"] } } },
-      "sameAs": 0,
-      "digest": "9de53476d8bd2e6160046c665af1207240f403722c2050d221e4862f4e2c30c9",
-      "keyField": "private_key",
-      "keptFields": "[\"token_type\"]"
-    },
-    {
       "about": "the operator's override of the token address, plain http to this machine",
       "module": "@acme/wake",
       "override": "http://127.0.0.1:9/token",
@@ -128,6 +112,22 @@
       "digest": "2d80b7aeb0023b333cfd8be307328fd6b4a5663ec76ed611406e00412177c6cb",
       "keyField": "private_key",
       "keptFields": "[\"instance_url\"]"
+    },
+    {
+      "about": "the same declaration, its statementSeconds written 300.0: the JSON number 300",
+      "module": "@acme/wake",
+      "declaration": { "name": "gsa", "kind": "jwtBearer",
+        "fields": [{ "name": "client_email", "secret": false, "label": "the account's email" }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }],
+        "jwtBearer": { "key": "private_key", "algorithm": "RS256",
+          "claims": { "iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true } },
+          "audience": "tokenAddress", "statementSeconds": 300.0,
+          "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm",
+          "exchangeHeaders": { "accept": "application/json" },
+          "answer": { "token": "access_token", "expiresIn": "expires_in", "keep": ["token_type"] } } },
+      "sameAs": 0,
+      "digest": "9de53476d8bd2e6160046c665af1207240f403722c2050d221e4862f4e2c30c9",
+      "keyField": "private_key",
+      "keptFields": "[\"token_type\"]"
     }
   ],
   "refused": [
