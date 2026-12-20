@@ -38,10 +38,10 @@ describe('creating a note', () => {
   });
 
   it('a note whose parent was merged away fails the write as not applied, with the message kept', async () => {
-    const client = clientOver(async () => new Response('organization_ids: 3 no longer exists as it has been merged into 8', { status: 422 }));
+    const client = clientOver(async () => new Response('organization_id: 3 no longer exists as it has been merged into 8', { status: 422 }));
     const error: unknown = await client.createNote(note).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(WriteNotAppliedError);
-    expect(error).toMatchObject({ message: expect.stringContaining('merged into 8'), status: 422 });
+    expect(error).toMatchObject({ message: expect.stringMatching(/^Affinity Error: 422: Affinity entity organization_id 3 has been merged into 8/), status: 422 });
     expect(reported).toHaveLength(0);
   });
 
