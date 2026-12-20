@@ -308,6 +308,11 @@ describe('@lf/mailgun names an email by what it says, not by the header its send
     expect(await identityOf(replayed.toString())).not.toBe(await identityOf(signed.toString()));
   });
 
+  it('text moved between neighbouring fields is another email', async () => {
+    const first = await identityOf(delivery({ ...EMAIL, subject: 'ab', 'body-plain': 'c' }, { token: 'tok-a' }));
+    expect(await identityOf(delivery({ ...EMAIL, subject: 'a', 'body-plain': 'bc' }, { token: 'tok-a' }))).not.toBe(first);
+  });
+
   it('a different attachment name or size, or an attachment link that changed, is told apart as the email says', async () => {
     const withFiles = (attachments: unknown) => delivery({ ...EMAIL, attachments: JSON.stringify(attachments) }, { token: 'tok-a' });
     const link = (host: string, size: number, name = 'a.pdf') => [{ url: `https://${host}/v3/domains/lf.test/messages/m/attachments/0`, name, size }];

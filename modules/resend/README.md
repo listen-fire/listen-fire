@@ -10,6 +10,8 @@ listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
 listen-fire credential add --module resend mail
 ```
 
+`connect` asks for one optional setting, `max_attachments_per_email` (see Attachments below). Press return to take its default of 50.
+
 The credential asks for:
 
 - `apiKey`: a Resend API key. Resend's webhook carries only the message's id, so the module fetches each message and its attachments with this key.
@@ -48,7 +50,10 @@ The module is built as a WebAssembly component and declares `files`, so listen-f
 - **A failed download.** A link that answers an error, or a redirect, fails with the attachment's id, the email's id and the link's host. The query part of the link, which carries its signature, is left out of every text.
 - **File names and types.** A file's name is cut to 1,024 bytes and its type to 255 bytes, and control characters are removed from both, because that is what listen-fire takes of them.
 - **An attachment with no file name** is kept and called `attachment-<n>`, where n is its place in the email's list, from 1.
-- **How many attachments one email may list.** Reading one attachment lists the email's attachments again, so the calls to Resend grow with the square of the count, and the sender chooses the count. An email that lists more than 50 is refused by name with a 406 and starts no run; a read of such an email fails by name. The limit is the setting `max_attachments_per_email` (a whole number of at least 1): `listen-fire connect @lf/resend --setting max_attachments_per_email=100`. A value that is not one fails by name; it is not replaced by the default. A listing still going after 100 pages of 100 also fails by name, and is never kept short.
+- **How many attachments one email can have read.** An email arrives with every attachment Resend lists, in order, each with its name. The first 50 can be read as files. A read of one after the 50th fails by name, naming the email, the attachment's place, the limit and the setting, and makes no request. The limit is the setting `max_attachments_per_email` (a whole number of at least 1): `listen-fire connect @lf/resend --setting max_attachments_per_email=100`. A value that is not one fails by name; it is not replaced by the default. Reading one of the first attachments lists the email's attachments again, up to the limit, so a read makes at most the pages of 100 that the limit needs, plus the download.
+- **A listing that cannot be read to its end.** The listing is read in pages of 100, and every page is read before the email arrives. A listing still going after 100 pages, or one that says more follows when its last entry has no id to continue from, fails the notification by name. No record is made, and the host answers with an error, so Resend sends the notification again.
+- **An entry the module cannot read.** An entry of Resend's list with no id, or that is not an object, is kept in its place with the name `attachment-<n>` (or its name, when it has one). A read of it fails by name and makes no request.
+- **Names can repeat.** Two attachments of one email can have the same name, because a name is cut at 1,024 bytes and a sender can call a file `attachment-1`. Each attachment is told apart by its own handle, not by its name.
 - **The size.** The module gives listen-fire the length the link states (the length the attachment list gave when the link states none). A download that ends at another length fails to store, and listen-fire names the file and both lengths. A file over listen-fire's limit for one stored file (104,857,600 bytes) fails by name; no setting of this module changes that limit.
 - **Served by Node.** A module served as a Node process cannot read a file's bytes in this release; built as a component it can.
 

@@ -20,7 +20,7 @@ The module receives email and does not send it.
 
 Posts and attachments, as they change for a person:
 
-- A post whose files come inline (a forward route, which posts a multipart form, or a form that counts files and lists none) is refused with a 406 that says the route posts files inline and that this module reads stored attachments, so change the route to a store route. Before, it started a run with no attachments and no word.
-- An attachment with no file name is kept as `attachment-<n>` (its place in the email's list, from 1); before, it was left out. One listed with no link fails by name when read, and the sender's file name is never used as its link.
+- A post whose files come inline (a forward route, which posts a multipart form) is refused with a 406 that says the route posts files inline and that this module reads stored attachments, so change the route to a store route. Before, it started a run with no attachments and no word.
+- An attachment with no file name is kept as `attachment-<n>` (its place in the email's list, from 1); before, it was left out. One listed with no link fails by name when read, and the sender's file name is never used as its link. An entry of the list that is not an object is kept in its place the same way; before, it was left out.
 - A file's name is cut to 1,024 bytes and its type to 255, with control characters removed.
 - The key is not sent to a link on a port other than 443, or when the credential names no `sendingDomain`; each fails that file by name.
