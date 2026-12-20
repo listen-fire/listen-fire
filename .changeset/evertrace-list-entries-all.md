@@ -2,4 +2,8 @@
 "@listen-fire/evertrace": patch
 ---
 
-A listen on `List Entries` no longer loses entries when a list gets more than 2,000 new ones between two looks. Before, it read the 2,000 newest, moved its mark past them, and the older new entries never arrived. Now each look reads as far as the new setting `list_pages` allows (20 pages of 100 entries by default) and the next look carries on from where it stopped, so every new entry arrives once. A look that fails part way keeps the mark where it was.
+A listen on `List Entries` no longer loses entries when a list gets more than 2,000 new ones between two looks, when entries are removed from a list while it waits to be read, or when a list is missing from one answer of Evertrace's list of lists. Before, it read the 2,000 newest, moved its mark past them, and the older new entries never arrived. Now each list keeps its own place. A list with more new entries than one look reads is read oldest first, as far as the new setting `list_pages` allows (20 pages of 100 entries by default), and the next look carries on from that place. A look that fails part way keeps every place where it was.
+
+A look that cannot deliver any of a list's waiting entries now fails and names the list and `list_pages`, and so do more than 1,000 entries added to one list in the same millisecond.
+
+An entry arrives a second time only in two cases: on the first look after this upgrade, an entry made in the same millisecond as the last one delivered before it; and when Evertrace answers that a list is not found and the list later comes back, every entry added to it since the listen went live. Going back to an earlier version also delivers again every entry since the listen went live.

@@ -262,3 +262,60 @@ test('Evertrace as its WebAssembly component: reads, each write, and two polls',
     await fake.stop();
   }
 });
+
+// The LIMITS-A review's E1 sequence through the built listen-fire: a list
+// with more new entries than one poll reads, and delivered entries removed
+// before the next poll. Every entry still arrives, once.
+const ENTRY_ID = `ev = connect \`@lf/evertrace\` using my_evertrace
+
+function entry_id(e: <ev-[:\`List Entries\`]->>) {
+  return e.Id
+}
+
+listen to ev-[e:\`List Entries\`]-> fire entry_id
+`;
+
+/** The entries a `run --poll` of entry_id fired runs for, by what each run returned. */
+const firedFor = (out: string): string[] => [...out.matchAll(/^ {2}returned "(list_1:entry_new_\d{3})"$/gm)].map((m) => m[1]!);
+
+test('Evertrace as its WebAssembly component: a list that shrank between two polls still delivers every new entry once', { timeout: 8 * 60_000 }, async () => {
+  assert.ok(existsSync(WASM_PATH), `${WASM_PATH} is not built: build it: corepack pnpm --filter @lf/evertrace build:component`);
+  const fake = await fakeChannels();
+  try {
+    const dir = join(mkdtempSync(join(tmpdir(), 'lf-evertrace-shrank-')), 'evertrace');
+    assert.equal(lfSync(join(dir, '..'), 'init', 'evertrace').code, 0);
+    await ok('connect', lf(dir, ['connect', '@lf/evertrace', '--yes', '--setting', 'list_pages=2']));
+    await ok('credential add', lf(dir, ['credential', 'add', '--module', '@lf/evertrace', 'my_evertrace'], { answers: [KEY, `${fake.url}/evertrace`] }));
+    writeFileSync(join(dir, 'movements', 'entry_id.mvt'), ENTRY_ID);
+    const armed = await run(dir, 'run', '--poll', 'entry_id');
+    assert.equal(armed.code, 0, armed.out);
+
+    const ids = Array.from({ length: 250 }, (_, i) => `entry_new_${String(i).padStart(3, '0')}`);
+    await fake.seed(
+      ...ids.map((id, i) => ({
+        entity_type: 'listEntry',
+        id,
+        data: { id, workspaceId: 'ws_dev_loop', listId: 'list_1', signalId: 'sig_2', addedBy: 'usr_1', createdAt: LATER + i, updatedAt: LATER + i },
+      })),
+    );
+    const first = await run(dir, 'run', '--poll', 'entry_id');
+    assert.equal(first.code, 0, first.out);
+    const fired = firedFor(first.out);
+    assert.ok(fired.length > 160 && fired.length < ids.length, `two pages of 250 new entries: ${fired.length} runs\n${first.out}`);
+
+    // 160 of the delivered entries go (the list is read oldest first, so they are the oldest new ones).
+    for (const id of ids.slice(0, 160)) {
+      assert.ok(fired.includes(`list_1:${id}`), `${id} was delivered`);
+      const removed = await fetch(`${fake.url}/evertrace/lists/list_1/entries/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${KEY}`, 'x-api-version': '2026-03-11' } });
+      assert.equal(removed.status, 200, await removed.text());
+    }
+    for (let polls = 0; polls < 3; polls++) {
+      const next = await run(dir, 'run', '--poll', 'entry_id');
+      assert.equal(next.code, 0, next.out);
+      fired.push(...firedFor(next.out));
+    }
+    assert.deepEqual([...fired].sort(), ids.map((id) => `list_1:${id}`), 'each of the 250 new entries fired one run');
+  } finally {
+    await fake.stop();
+  }
+});

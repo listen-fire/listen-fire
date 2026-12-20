@@ -4,11 +4,11 @@
 
 import type { AdapterModuleDefinition } from 'module-kit/define';
 
-/** A page holds 100 entries, so one poll reads up to 2,000 new entries of a list before it carries on at the next poll. */
+/** A page holds up to 100 entries, so one poll delivers up to about 2,000 new entries of a list before it carries on at the next poll. */
 export const EVERTRACE_LIST_PAGES_DEFAULT = 20;
 
 export interface EvertraceSettings {
-  /** The most pages of one list's entries one poll reads. */
+  /** The most pages of one list's entries one poll delivers from (finding where to read is counted apart). */
   listPages: number;
 }
 
@@ -17,7 +17,7 @@ export const EVERTRACE_DEFAULT_SETTINGS: EvertraceSettings = { listPages: EVERTR
 export const EVERTRACE_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   {
     name: 'list_pages',
-    label: `The most pages of one list's entries one poll reads, 100 entries each; the rest is read at the next poll (${EVERTRACE_LIST_PAGES_DEFAULT})`,
+    label: `The most pages of one list's entries one poll delivers from, 100 entries or fewer each; the rest is read at the next poll (${EVERTRACE_LIST_PAGES_DEFAULT})`,
     optional: true,
   },
 ];
