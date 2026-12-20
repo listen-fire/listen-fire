@@ -21,8 +21,7 @@ The text of a message that has only an HTML body now comes from a converter in t
   - An HTML body longer than 16 MiB is read to 16 MiB, and a body whose text would pass 16 MiB (counting the quote and list prefixes each line gains) is read only until it does; either way the text ends with a line saying the rest is not shown. The package cut it without a word in the text.
   - Compared with the first converter this module had: a list inside a list is indented, a head with no end no longer swallows the body, `<h4>` to `<h6>` sit two lines from what is above them, and a quotation keeps its `> ` on the blank lines inside it.
 
-- An attachment can no longer be read out of a Gmail message, and a file can no longer be attached to a message you send. Each fails with "The Gmail component does not support attachments yet", the attachment as an error and the send as a write that was not applied, before anything is sent. A message's list of attachments (name, type, size) still reads.
-- `GmailAdapter.resolveFileRef` always refuses, and `GmailAdapter.fetchAttachment` is gone. The Gmail client's `getAttachment` still works.
+- `GmailAdapter.fetchAttachment` is gone: an attachment's bytes are read into listen-fire's file store through `resolveFileRef`, and the client's `getAttachment` takes the most bytes it may decode (`maxBytes`).
 - `gmailModule` is made by the new `defineGmailModule`, and is a module that declares files (`defineFilesModule`). It no longer reads a file through `readHandedFile`.
 - `GmailApiError` has a `writeOutcome` and a `detail`, and a new `failure` named `rate_limited`. A send refused for a missing scope is now a `WriteNotAppliedError` rather than a plain `Error`.
 - listen-fire loads Gmail only as the component, and its form served by Node is not tested. The `bench` script and `bench/hosted_bench.ts`, which measured the Node form in process, are gone.
@@ -31,4 +30,9 @@ The text of a message that has only an HTML body now comes from a converter in t
 
 ### New
 
-- `defineGmailModule`, `GMAIL_ATTACHMENTS_UNSUPPORTED`, `refuseAttachedFile`, `htmlText`, and `outcomeOfStatus`.
+- `defineGmailModule`, `htmlText`, and `outcomeOfStatus`.
+- An attachment is read out of a Gmail message into listen-fire's file store (`File.read` on it, or passing it to another system), and a file listen-fire holds is attached to a message or a draft you send (`Files`, one or a list). Gmail answers an attachment as text inside JSON and the message goes as one request, so each is held whole in the module and has a limit, each a setting:
+  - `max_attachment_bytes`: one attachment read out of a message, 1 to 104,857,600, default 26,214,400 (25 MiB, Gmail's limit for a message).
+  - `max_attached_bytes`: the files attached to one message or draft together, 1 to 26,214,400, default 18,874,368 (18 MiB, about what a 25 MiB message holds once encoded).
+  - A message of more than 25 MiB is refused whatever the settings say.
+  - A file or message past a limit, an attachment Gmail no longer has (404), and a file held only as a web address fail by name, before anything is sent or stored. Nothing is cut short.

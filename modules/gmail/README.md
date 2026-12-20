@@ -36,13 +36,30 @@ The walk reads the five newest messages whose subject is `Invoice`.
 
 ## Attachments
 
-The Gmail component does not move attachments yet.
+The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to read and store a file's bytes.
 
-- Reading an attachment out of a message (`File.read` on it, or passing it to another system) fails with
-  "The Gmail component does not support attachments yet".
-- Attaching a file to a message fails the same way, as a write that was not applied, before anything is sent. This holds
-  for a file from another message and for a file a program makes with `File.from`.
-- Listing a message's attachments (name, type, size) works.
+Say a supplier emails you an invoice as a PDF, and you want it forwarded to your accountant. A program reads the attachment and sends it on:
+
+```
+pdf = first(msg-[a:Attachments]->)
+write mail-[:Messages]-> { To: ["accounts@example.com"], Subject: "Invoice", Body: "Attached.", Files: pdf.File }
+```
+
+- **Read an attachment.** `File.read` on an attachment's `File`, or passing it to another system, fetches it from Gmail and stores it. Listing a message's attachments (name, type, size) needs no request for the bytes.
+- **Attach a file.** A file listen-fire holds (from another system, from another message, or made with `File.from`) goes on a message or a draft as `Files`, one file or a list. The message is built in the module and sent in the one request Gmail's `messages.send` takes, with the message base64url encoded in `raw`.
+- **Whole in memory.** Gmail answers an attachment as text inside a JSON answer, and the module builds a message as one text, so each is held whole while it is read or sent. This is why each has a limit.
+- **Which parts are attachments.** A part of a message that has a file name is an attachment, inline images with a file name included. A part with no file name is not listed.
+
+Refusals, each before anything is sent or stored:
+
+- An attachment longer than `max_attachment_bytes` (from 1 to 104,857,600, default 26,214,400, which is 25 MiB): `Gmail: attachment "a.bin" of message m-1 is 300 bytes, past the 100 bytes this module reads for one attachment (the setting max_attachment_bytes), so it was not stored.` A size Gmail lists past the limit makes no request.
+- An attachment Gmail no longer has: `Gmail: attachment "a.bin" of message m-1 is not in the mailbox any more (Gmail answered 404): the message or the attachment was deleted, so there is no file to store.` An email record is never given a file it cannot read: the record lists the attachment, and the failure comes when its file is read.
+- Files attached to one message longer together than `max_attached_bytes` (from 1 to 26,214,400, default 18,874,368, which is 18 MiB, about what a 25 MiB message holds once base64 encoded): `Gmail: the file "b.pdf" would take the files attached to this message past the 100 bytes this module attaches to one message (the setting max_attached_bytes), 60 of them already taken. Nothing was sent.` Files given as text count too. A file whose size is known to be past the limit is refused before its bytes are read.
+- A message of more than 25 MiB, whatever `max_attached_bytes` says (Google's page on attachments gives 25 MB for a personal account): `Gmail users.messages.send: the message is N bytes and the module sends at most 26214400 bytes (25 MiB) in one message, so nothing was sent`.
+- A file that is held only as a web address, or in another system: `Gmail: the file "l.pdf" is held as a web address, not in the file store, and this module reaches only Gmail, so it cannot read it. Nothing was sent.`
+- A file the file store cannot read: `Gmail: the file "x.pdf" could not be read (the file store failed: no stored document). Nothing was sent.`
+
+Nothing is cut short: a file or message past a limit fails, and a write that fails here was not applied.
 
 ## Mail written in HTML
 
@@ -62,7 +79,7 @@ a list more than 16 deep reads as part of the one around it.
 - A `LIMIT` above the ceiling is refused before any request, with the ceiling in the message; ask for the ceiling or fewer, or narrow the search.
 - Gmail may answer in pages smaller than asked for; the walk follows each page's token. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for fails, saying how many pages and messages. The `search_pages` setting (a whole number of at least 1) changes the 20.
 - A setting that is not a whole number in its range fails the call, naming the setting and the value; it never falls back to the default.
-- A message to send is at most 25 MiB.
+- A message to send is at most 25 MiB. One attachment read is at most `max_attachment_bytes` and the files attached to one message at most `max_attached_bytes` (see Attachments).
 
 ## How a listen on `Messages` finds new messages
 
