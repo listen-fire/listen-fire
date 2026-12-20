@@ -13,7 +13,7 @@ import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'm
 import { affinityAdapterPerCall } from './adapter';
 import { AFFINITY_LIMITS, affinityCredsParser, getAffinityClient, type AffinityAPIClient } from './api_client';
 import { AFFINITY_MANIFEST } from './manifest';
-import { AFFINITY_SETTING_DECLARATIONS, interactionPagesFrom, interactionWindowsFrom, judgeCandidatesFrom, searchRecordsFrom } from './settings';
+import { AFFINITY_SETTING_DECLARATIONS, heldShapesFrom, interactionPagesFrom, interactionWindowsFrom, judgeCandidatesFrom, pageSizeFrom, refusedKeySecondsFrom, schemaCacheSecondsFrom, searchRecordsFrom } from './settings';
 
 /** The client the context's credential reaches Affinity with. */
 export function affinityClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Promise<AffinityAPIClient> {
@@ -26,6 +26,10 @@ export function affinityClientFrom(ctx: ModuleContext<ModuleFileStreams>): () =>
       fetch: ctx.fetch,
       searchRecords: () => searchRecordsFrom(ctx.config.constructionArgs),
       interactionPages: () => interactionPagesFrom(ctx.config.constructionArgs),
+      schemaCacheSeconds: () => schemaCacheSecondsFrom(ctx.config.constructionArgs),
+      refusedKeySeconds: () => refusedKeySecondsFrom(ctx.config.constructionArgs),
+      heldShapes: () => heldShapesFrom(ctx.config.constructionArgs),
+      pageSize: () => pageSizeFrom(ctx.config.constructionArgs),
     });
   };
 }

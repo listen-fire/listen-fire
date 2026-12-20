@@ -31,6 +31,10 @@ Four settings, each any whole number of at least 1. Give one at connect:
 | `search_records` | 5000 | How many records one search for an existing record reads before the write refuses. |
 | `interaction_windows` | 5 | How many windows of 364 days a read of a record's `Interactions` goes back. |
 | `interaction_pages` | 20 | How many pages one request for interactions follows (Affinity's `next_page_token`); a read past it fails, naming the setting. |
+| `schema_cache_seconds` | 300 | How long, in seconds, the workspace's fields, lists and key owner answer a call before they are read again (1 to 86400). A field added in Affinity shows up within this time. |
+| `refused_key_seconds` | 10 | How long, in seconds, Affinity's refusal of an API key answers the calls that follow it, so they are not each sent again (0 to 3600). |
+| `held_shapes` | 256 | How many credentials' workspace shapes one process holds (1 to 10000). Past it the oldest is dropped and read again. |
+| `page_size` | 500 | How many records one request of a search or a list asks for (1 to 500). |
 
 Affinity takes at most a year of interactions in one request, so a read of `Interactions` asks for one window of 364 days
 at a time, four requests (meeting, call, chat, email) each, back from now. It reads all `interaction_windows` windows,
