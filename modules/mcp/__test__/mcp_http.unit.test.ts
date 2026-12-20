@@ -713,3 +713,83 @@ describe('an answer cut off before it is whole', () => {
   });
 });
 
+
+describe('the numbers an install may set name their setting when a call reaches them', () => {
+  let server: Scripted;
+  beforeEach(async () => {
+    server = await scripted();
+  });
+  afterEach(() => server.close());
+
+  const tools = (seen: Seen): unknown => result(seen, { tools: TOOLS });
+  const toolListRequests = (): number => server.seen.filter((s) => s.body?.method === 'tools/list').length;
+
+  it('redirects: five are followed, the sixth fails naming the setting', async () => {
+    server.replies['tools/list'] = (res, seen) => (toolListRequests() <= 5 ? void res.writeHead(307, { location: '/moved' }).end() : json(res, tools(seen)));
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch });
+    await connected.connect();
+    await expect(connected.listTools()).resolves.toMatchObject({ tools: [{ name: 'one' }] });
+
+    server.seen.length = 0;
+    server.replies['tools/list'] = (res) => void res.writeHead(307, { location: '/moved' }).end();
+    await expect(connected.listTools()).rejects.toThrow('the server redirected the request 6 times; this client follows 5 (raise the setting redirects)');
+    expect(toolListRequests()).toBe(6);
+  });
+
+  it('redirects: a raised number follows further, and 0 follows none', async () => {
+    server.replies['tools/list'] = (res, seen) => (toolListRequests() <= 7 ? void res.writeHead(307, { location: '/moved' }).end() : json(res, tools(seen)));
+    const raised = new McpHttpClient({ url: server.url, headers: {}, fetch, maxRedirects: 8 });
+    await raised.connect();
+    await expect(raised.listTools()).resolves.toMatchObject({ tools: [{ name: 'one' }] });
+
+    server.seen.length = 0;
+    const none = new McpHttpClient({ url: server.url, headers: {}, fetch, maxRedirects: 0 });
+    await none.connect();
+    await expect(none.listTools()).rejects.toThrow('this client follows 0 (raise the setting redirects)');
+  });
+
+  it('answer_bytes: the text names the setting, and a raised number reads the same answer', async () => {
+    server.replies['tools/list'] = (res, seen) => json(res, result(seen, { tools: [{ name: 'x'.repeat(5000), inputSchema: {} }] }));
+    const small = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 1000 });
+    await small.connect();
+    await expect(small.listTools()).rejects.toThrow('this client reads (raise the setting answer_bytes)');
+    const raised = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 10_000 });
+    await raised.connect();
+    await expect(raised.listTools()).resolves.toMatchObject({ tools: [{ inputSchema: {} }] });
+  });
+
+  it('event_bytes: the text names the setting, and a raised number reads the same event', async () => {
+    server.replies['tools/list'] = (res, seen) => stream(res, [event(result(seen, { tools: [{ name: 'x'.repeat(2000), inputSchema: {} }] }))]);
+    const small = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 1000 });
+    await small.connect();
+    await expect(small.listTools()).rejects.toThrow('in one event (raise the setting event_bytes)');
+    const raised = new McpHttpClient({ url: server.url, headers: {}, fetch, maxAnswerBytes: 100_000, maxEventBytes: 5000 });
+    await raised.connect();
+    await expect(raised.listTools()).resolves.toMatchObject({ tools: [{ inputSchema: {} }] });
+  });
+
+  it('request_timeout_ms: the text names the setting', async () => {
+    server.replies['tools/list'] = (res) => stream(res, [': still working\n\n'], { end: false });
+    const connected = new McpHttpClient({ url: server.url, headers: {}, fetch, timeoutMs: 80 });
+    await connected.connect();
+    await expect(connected.listTools()).rejects.toThrow('within 80 ms (raise the setting request_timeout_ms)');
+  });
+
+  it('tool_pages: a connection reads that many pages, then fails naming the setting; a raised number reads on', async () => {
+    const connectionOf = (options: { maxToolPages: number }): McpConnection => new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: server.url, token: 't' }), fetch, options);
+    server.replies['tools/list'] = (res, seen) => {
+      const page = Number(seen.body?.params?.cursor ?? 0);
+      json(res, result(seen, { tools: [{ name: `t${page}`, inputSchema: {} }], ...(page < 3 ? { nextCursor: String(page + 1) } : {}) }));
+    };
+    await expect(connectionOf({ maxToolPages: 3 }).listTools()).rejects.toThrow('the server listed more than 3 pages of tools (raise the setting tool_pages)');
+    expect(toolListRequests()).toBe(3);
+    await expect(connectionOf({ maxToolPages: 4 }).listTools()).resolves.toHaveLength(4);
+  });
+
+  it('tools_listed: a connection keeps that many tools, then fails naming the setting; a raised number keeps more', async () => {
+    const connectionOf = (options: { maxTools: number }): McpConnection => new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: server.url, token: 't' }), fetch, options);
+    server.replies['tools/list'] = (res, seen) => json(res, result(seen, { tools: Array.from({ length: 6 }, (_, i) => ({ name: `t${i}`, inputSchema: {} })) }));
+    await expect(connectionOf({ maxTools: 5 }).listTools()).rejects.toThrow('the server listed more than 5 tools (raise the setting tools_listed)');
+    await expect(connectionOf({ maxTools: 6 }).listTools()).resolves.toHaveLength(6);
+  });
+});
