@@ -190,7 +190,7 @@ test('`Full name` is read only: a set or a match by it is refused by check, a re
     const filtered = lf(
       affinityProject(
         fake,
-        movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+        movement(`  person = match crm-[:Person]-> { unique by (\`First name\`, \`Last name\`), \`First name\`: "Ada", \`Last name\`: "Veltha" }
   if (person == null) {
     return "nobody"
   } else {
@@ -288,7 +288,7 @@ test('a program that must not create reads first: a match by name finds the comp
   try {
     const noted = affinityProject(
       fake,
-      movement(`  company = match crm-[:Organization]-> { Name: run.Text }
+      movement(`  company = match crm-[:Organization]-> { unique by (Name), Name: run.Text }
   if (company != null) {
     write company-[:Notes]-> { Content: "Seen again" }
   }`),
@@ -297,7 +297,7 @@ test('a program that must not create reads first: a match by name finds the comp
     assert.equal(checked.code, 0, checked.out);
 
     const program = (name: string) =>
-      movement(`  company = match crm-[:Organization]-> { Name: "${name}" }
+      movement(`  company = match crm-[:Organization]-> { unique by (Name), Name: "${name}" }
   if (company == null) {
     return "nothing"
   } else {
@@ -318,7 +318,7 @@ test('a program that must not create reads first: a match by name finds the comp
 test('a match of a person by a name two people share fails the run with the refusal', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
   try {
-    const program = movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+    const program = movement(`  person = match crm-[:Person]-> { unique by (\`First name\`, \`Last name\`), \`First name\`: "Ada", \`Last name\`: "Veltha" }
   return person != null`);
     const refused = lf(affinityProject(fake, program), 'run', 'Deal Date');
     assert.notEqual(refused.code, 0, refused.out);
