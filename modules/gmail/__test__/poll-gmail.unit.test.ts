@@ -541,6 +541,31 @@ describe('an expired change marker', () => {
     });
   });
 
+  it('fails the resync with no checkpoint, and the poll from the checkpoint the host kept delivers every message', async () => {
+    const pages = resyncPages([100, 100, 40]);
+    const failing = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, failListAt: 2, mostLists: 8 });
+    const failed = await failing.source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(String(failed)).toMatch(/messages.list failed/);
+    // The host keeps the cursor it had: the next poll is handed MARK again.
+    const again = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 8 });
+    const answer = await again.source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+    expect(new Set(ids(answer)).size).toBe(240);
+    expect(again.calls.list[0]?.query).toBe(failing.calls.list[0]?.query);
+  });
+
+  it('skips a message deleted between history and its fetch, rather than failing every poll on it', async () => {
+    const { source } = pollWith({
+      messages: [wireMessage('kept')],
+      history: { INBOX: [{ added: [added('gone', '4001'), added('kept', '4002')], historyId: '5000' }] },
+    });
+    const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+    expect(ids(answer)).toEqual(['kept']);
+    expect(answer.cursor).toMatchObject({ historyId: '5000' });
+  });
+
   it('never replays label additions: the resync skips them and marks from now', async () => {
     const { source, calls } = pollWith({ messages: [wireMessage('m1')], historyExpired: true });
     const answer = await source.poll({ edge: 'Labelings', filter: cmp('Label', 'eq', 'Deals'), cursor: MARK });
@@ -642,6 +667,11 @@ describe('an arrival the search has not caught up on', () => {
         'label:INBOX -from:project-a.vc rfc822msgid:old@x',
       ]);
       expect(answer.cursor).not.toHaveProperty('pending');
+    });
+
+    it('fails the poll, with no checkpoint, when the lookup by Message-ID fails', async () => {
+      const { source } = sourceFor({ messages: [withMessageId('old', 'old@x')], history: arrival, searchPages: busy, failListAt: 3, mostLists: 4 });
+      await expect(source.poll({ edge: 'Messages', filter: QUERY, cursor: MARK })).rejects.toThrow(/messages.list failed/);
     });
 
     it('looks for the id among every message sharing its Message-ID, not only the first Gmail answers (G4)', async () => {
