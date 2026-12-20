@@ -11,7 +11,7 @@ A file goes to Affinity as one multipart part that states its length, read from 
 ### Breaking
 
 - A `match` on an Affinity company or person with no `unique by` now fails `listen-fire check` (`MOV_MATCH_NO_IDENTITY`). Add `unique by (…)` naming a field above. A write with no `unique by` still uses Affinity's own rules.
-- A company found by its name that holds other domains and not the written one is no longer adopted: `{ Name: "Apollo", Domain: "apollo.com" }` does not find the `Apollo` that holds `apollo.io`. With `FUZZY Name` it goes to the judge with the near names; without it the write creates a new company. Before, the name adopted it and the written domain was dropped.
+- A company found by its name that holds other domains and not the written one is no longer adopted: `{ Name: "Apollo", Domain: "apollo.com" }` does not find the `Apollo` that holds `apollo.io`. With `FUZZY Name` it goes to the judge with the near names; without it the write creates a new company. Before, the name adopted it and the written domain was dropped. If more companies than `judge_candidates` carry that exact name with other domains, the write fails and says so, and the judge is not asked: put the Domain in `unique by` so the domain decides, or raise `judge_candidates`.
 - Two records that match equally now refuse the write. Before, the first record in Affinity's order was adopted. Two companies holding one domain, and two people holding one email, are refused; merge them in Affinity.
 - A write whose search for the existing record fails now fails. Before, a failed search read as "no candidates" and the write created a record.
 - A company whose domain Affinity refuses now fails the write as not applied. Before, it was written without the domain.
