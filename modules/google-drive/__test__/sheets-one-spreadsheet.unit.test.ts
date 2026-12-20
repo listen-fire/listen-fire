@@ -6,6 +6,8 @@
 import type { ModuleKv } from 'module-kit';
 import type { ResolveEntityInput, WriteInput } from 'movement-engine/public/adapter';
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+
 import { GoogleSheetsAdapter } from '../sheets/adapter';
 import { SPREADSHEET_META_TYPE } from '../sheets/schema_catalog';
 
@@ -170,5 +172,23 @@ describe('a connection positioned at a spreadsheet', () => {
     const { adapter, calls } = build({ granted: { A: 'One', B: 'Two' }, tablesIn: ['B'] });
     await adapter.createRecord(write());
     expect(calls.addTableRow.map((c) => c.spreadsheetId)).toEqual(['B']);
+  });
+});
+
+describe('a token Google refuses (401) while the Sheets write looks up its table', () => {
+  const refused = () => new CredentialRefusedError('Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential.');
+
+  it.each([
+    ['with a parent link', write('A'), {}],
+    ['with no spreadsheet named', write(), {}],
+    ['on a connection set to a spreadsheet', write(), { spreadsheet: 'One' }],
+  ])('reaches the host as the credential refused, %s', async (_case, input, options) => {
+    const { adapter } = build({ granted: { A: 'One', B: 'Two' }, ...options });
+    (adapter as unknown as { getApiClient: () => Promise<unknown> }).getApiClient = async () => ({
+      listTables: async () => {
+        throw refused();
+      },
+    });
+    await expect(adapter.createRecord(input)).rejects.toBeInstanceOf(CredentialRefusedError);
   });
 });

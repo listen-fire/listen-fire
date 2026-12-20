@@ -23,6 +23,7 @@ import type {
   SchemaTypeDescriptor,
 } from 'movement-engine/public/catalog';
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { writableColumnNames } from './columns';
 import {
   GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -498,6 +499,8 @@ export async function loadSpreadsheetSurface(input: {
         })),
     };
   } catch (err) {
+    // A refused token is not a stale grant: the host must see it as the credential refused.
+    if (err instanceof CredentialRefusedError) throw err;
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(
       `Google Sheets: spreadsheet ${spreadsheetId} could not be introspected — ${reason}. ` +
@@ -531,6 +534,7 @@ export async function loadTableCatalog(input: {
       merged.tabs.push(...surface.tabs);
       merged.ranges.push(...surface.ranges);
     } catch (err) {
+      if (err instanceof CredentialRefusedError) throw err;
       input.log.warn('[GoogleSheetsAdapter.loadTableCatalog] failed to enumerate spreadsheet', {
         spreadsheetId: grant.spreadsheetId,
         error: err instanceof Error ? err.message : String(err),

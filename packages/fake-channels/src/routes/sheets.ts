@@ -1,10 +1,21 @@
-import { Router, Request } from 'express';
+import { Router, Request, type RequestHandler } from 'express';
 import type { EntityStore } from '../store';
+import { bearerOf, isRefusedBearer } from './oauth';
 
 const SVC = 'sheets';
 
 export function sheetsRoutes(store: EntityStore): Router {
   const r = Router();
+
+  // Like the real API, refuse an access token the fake OAuth provider has
+  // expired; a token it never issued is a fixture credential and passes.
+  const refuseExpired: RequestHandler = (req, res, next) => {
+    if (isRefusedBearer(store, bearerOf(req))) {
+      return res.status(401).json({ error: { code: 401, message: 'Request had invalid authentication credentials.', status: 'UNAUTHENTICATED' } });
+    }
+    next();
+  };
+  r.use('/v4/spreadsheets', refuseExpired);
 
   // GET spreadsheet metadata
   r.get('/v4/spreadsheets/:spreadsheetId', (req, res) => {
