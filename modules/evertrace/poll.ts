@@ -387,19 +387,19 @@ function pageAt(offset: number): { page: number; limit: number; start: number } 
  * place moves to its newest time, and the ids read at that time are the ones
  * delivered there. An answer only older than the place leaves it as it is.
  */
-function advanced(place: Place, read: readonly EvertraceListEntry[], list: EvertraceList): Place {
+function advanced(place: Place, read: readonly EvertraceListEntry[], options: { list: EvertraceList; log: ModuleLog }): Place {
   if (read.length === 0) return place;
   const newest = Math.max(...read.map((entry) => entry.createdAt));
   if (newest < place.after) return place;
   const atNewest = read.filter((entry) => entry.createdAt === newest).map((entry) => entry.id);
   const seen = new Set(newest === place.after ? [...place.seen, ...atNewest] : atNewest);
-  if (seen.size > SEEN_MOST) {
-    throw new Error(
-      `@lf/evertrace: list "${list.name}" (${list.id}) has more than ${SEEN_MOST} entries made in the same millisecond (${new Date(newest).toISOString()}), ` +
-        `more than the checkpoint keeps apart; the poll stops rather than deliver them again. Nothing was skipped.`,
-    );
-  }
-  return { after: newest, seen };
+  if (seen.size <= SEEN_MOST) return { after: newest, seen };
+  // A failing poll would fail again at the same place for good. Reading is oldest first, so the newest ids are the ones the next read meets again.
+  options.log.warn(
+    `[evertrace] list "${options.list.name}" (${options.list.id}): more than ${SEEN_MOST} entries made in the same millisecond (${new Date(newest).toISOString()}); ` +
+      `the checkpoint keeps the newest ${SEEN_MOST} ids, so an entry whose id was dropped can arrive a second time`,
+  );
+  return { after: newest, seen: new Set([...seen].slice(-SEEN_MOST)) };
 }
 
 /**
@@ -420,7 +420,7 @@ async function readList(input: {
   if (newest.length < PAGE_SIZE || newest.some((entry) => entry.createdAt < place.after)) {
     const fresh = newest.filter((entry) => unreadAt(place, entry));
     const settled = { after: place.after, seen: place.seen };
-    return { entries: fresh, place: fresh.length === 0 ? settled : advanced(settled, newest, input.list) };
+    return { entries: fresh, place: fresh.length === 0 ? settled : advanced(settled, newest, { list: input.list, log: input.log }) };
   }
   return readBehind(input);
 }
@@ -482,7 +482,7 @@ async function readBehind(input: {
     }
     pages += 1;
     for (const entry of read) if (unreadAt(place, entry)) delivered.set(entry.id, entry);
-    place = advanced(place, read, list);
+    place = advanced(place, read, { list, log: input.log });
     if (read.length < request.limit) return { entries: [...delivered.values()], place };
     offset = request.start + read.length - OVERLAP;
     before = undefined;

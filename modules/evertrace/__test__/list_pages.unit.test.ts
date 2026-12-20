@@ -10,6 +10,9 @@ const MARK = Date.UTC(2026, 7, 16, 9, 0, 0);
 const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 /** The fake answers this many requests and then fails the test, so a broken walk ends in seconds. */
 const REQUESTS_ANSWERED = 600;
+/** Of 1,100 entries at one time, how many the next polls hand over a second time once the checkpoint keeps only the newest 1,000 ids. */
+const ARRIVING_TWICE_WHEN_NOTHING_IS_REMOVED = 0;
+const ARRIVING_TWICE_WHEN_THE_KEPT_IDS_ARE_REMOVED = 200;
 
 function entry(n: number, options: { listId?: string; at?: number } = {}): EvertraceListEntry {
   const createdAt = options.at ?? MARK + n;
@@ -189,10 +192,39 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     expectEachOnce([...first.delivered, ...all], group);
   });
 
-  it('more entries in one millisecond than the checkpoint keeps apart fail the poll by name', async () => {
+  it('C1: 1,100 entries made in one millisecond are all delivered, the poll goes on, and the checkpoint keeps 1,000 ids', async () => {
     const T = MARK + 1;
-    const { client } = listOf([...older(10), ...Array.from({ length: 1100 }, (_, i) => entry(i + 1, { at: T }))]);
-    await expect(poll(client, { createdAfter: MARK })).rejects.toThrow(/more than 1000 entries made in the same millisecond/);
+    const group = Array.from({ length: 1100 }, (_, i) => entry(i + 1, { at: T }));
+    const { client } = listOf([...older(10), ...group]);
+    const first = await poll(client, { createdAfter: MARK });
+    expect(first.delivered.sort()).toEqual(named(group));
+    const kept = (first.cursor as { lists: { 'lst-1': { seen: string[] } } }).lists['lst-1'].seen;
+    expect(kept).toHaveLength(1000);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(/list "Pipeline" \(lst-1\).*1000 ids/));
+    const rest = await pollUntilQuiet(client, first.cursor);
+    expect(rest.all).toHaveLength(ARRIVING_TWICE_WHEN_NOTHING_IS_REMOVED);
+  });
+
+  it('C1: the same 1,100 read 3 pages at a poll: none lost, and the number that arrive a second time is the one stated', async () => {
+    const T = MARK + 1;
+    const group = Array.from({ length: 1100 }, (_, i) => entry(i + 1, { at: T }));
+    const { client } = listOf([...older(10), ...group]);
+    const { all } = await pollUntilQuiet(client, { createdAfter: MARK }, { listPages: 3, most: 30 });
+    expect(new Set(all)).toEqual(new Set(named(group)));
+    expect(all.length - 1100).toBe(ARRIVING_TWICE_WHEN_NOTHING_IS_REMOVED);
+  });
+
+  it('C1: when the delivered ones that the checkpoint kept are removed, the ones whose ids it dropped arrive a second time (200 here), and nothing is lost', async () => {
+    const T = MARK + 1;
+    const group = Array.from({ length: 1100 }, (_, i) => entry(i + 1, { at: T }));
+    const { client, store } = listOf([...older(10), ...group]);
+    const first = await poll(client, { createdAfter: MARK });
+    // Entries 101 to 1,100 are the ones the checkpoint kept; processed entries leaving the list is ordinary.
+    store.entries = store.entries.filter((e) => e.createdAt < T || Number(e.id.slice(1)) <= 200);
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    // Going back to the start of the list puts the delivered 1 to 100 first among the kept ids, so the next 101 to 200 fall out of them and come again.
+    expect(all.sort()).toEqual(named(group.slice(0, 200)));
+    expect(all).toHaveLength(ARRIVING_TWICE_WHEN_THE_KEPT_IDS_ARE_REMOVED);
   });
 
   it('E4: an entry removed between two page requests does not let the next one slip between them', async () => {
