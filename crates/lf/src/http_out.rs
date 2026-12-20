@@ -30,10 +30,25 @@ mod request {
         pub body: Vec<u8>,
     }
 
-    /// POST `body` to `url` with `headers`; the answer whatever its status.
+    /// POST `body` to a token address with `headers`; the answer whatever its status, within the
+    /// operator's `LF_TOKEN_CALL_TIMEOUT_MS`.
     #[cfg(feature = "oauth")]
     pub async fn post(url: &str, headers: &[(String, String)], body: String) -> Result<Answer, String> {
-        send(Outgoing { method: "POST", url, headers, body: body.into_bytes(), most_answer_bytes: MOST_TOKEN_ANSWER_BYTES }).await
+        post_within(url, headers, body, std::time::Duration::from_millis(crate::token_settings::settings().call_timeout_ms)).await
+    }
+
+    /// `post`, with one total time for the connection, TLS, the headers and the body: a token
+    /// address that trickles its answer in is cut at `within`. Every token call names listen-fire
+    /// and its release, and nothing about the tenant.
+    #[cfg(feature = "oauth")]
+    pub async fn post_within(url: &str, headers: &[(String, String)], body: String, within: std::time::Duration) -> Result<Answer, String> {
+        let mut headers = headers.to_vec();
+        headers.push(("user-agent".to_string(), format!("listen-fire/{}", env!("CARGO_PKG_VERSION"))));
+        let outgoing = Outgoing { method: "POST", url, headers: &headers, body: body.into_bytes(), most_answer_bytes: MOST_TOKEN_ANSWER_BYTES };
+        match tokio::time::timeout(within, send(outgoing)).await {
+            Ok(answered) => answered,
+            Err(_) => Err(format!("{url}: no whole answer within {} ms ({})", within.as_millis(), crate::token_settings::CALL_TIMEOUT_ENV)),
+        }
     }
 
     /// Why a request got no answer to hand back.
@@ -118,7 +133,7 @@ mod request {
 }
 
 #[cfg(feature = "oauth")]
-pub use request::post;
+pub use request::{post, post_within};
 #[cfg(any(feature = "kit", feature = "registry"))]
 pub use request::{send, send_as_host, Answer, Outgoing};
 #[cfg(feature = "registry")]
