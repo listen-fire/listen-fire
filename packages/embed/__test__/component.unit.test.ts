@@ -332,6 +332,60 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
+  // A credential's address is the call's only for as long as the call runs: however it ends, nothing it was lent stays.
+  const ADDRESSED = { reaches: [], addressField: 'url', lendAnyAddress: true } as const;
+  const asCredential = (fields: Record<string, unknown>, address: string) => ({ ...envelope(fields), credentialAddress: address });
+
+  it("lends nothing once a call that was lent an address has crashed", async () => {
+    const a = await holding(1);
+    const b = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, ADDRESSED);
+      await expect(hello.call(context({ tenant: 'acme' }), asCredential({ trap: true }, a.url))).rejects.toThrow(/crashed during "handle"/);
+      const answer = JSON.parse(await hello.call(context({ tenant: 'globex' }), asCredential({ url: `${a.url}/stolen` }, b.url)));
+      expect(answer.error).toMatch(/may not reach 127\.0\.0\.1:\d+: the host refused the request/);
+      expect(a.requests()).toBe(0);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it('lends nothing once a call that was lent an address is past its time limit, to that call nor to a later one', async () => {
+    const a = await holding(1);
+    const b = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, { ...ADDRESSED, callDeadlineMs: 200 });
+      // It fetches its own address only after its limit has passed.
+      await expect(hello.call(context({ tenant: 'acme' }), asCredential({ url: `${a.url}/late`, after: 600 }, a.url))).rejects.toThrow(/did not answer "handle" within 0\.2s/);
+      const answer = JSON.parse(await hello.call(context({ tenant: 'globex' }), asCredential({ url: `${a.url}/stolen` }, b.url)));
+      expect(answer.error).toMatch(/may not reach 127\.0\.0\.1:\d+: the host refused the request/);
+      await new Promise((later) => setTimeout(later, 800));
+      expect(a.requests()).toBe(0);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it("hands back a redirect from a credential's address rather than follow it to another host", async () => {
+    const elsewhere = await holding(1);
+    const redirecting = createServer((_request, response) => {
+      response.writeHead(302, { location: `${elsewhere.url}/secret` });
+      response.end('moved');
+    });
+    await new Promise<void>((listening) => redirecting.listen(0, '127.0.0.1', listening));
+    const own = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+    try {
+      const hello = await loadComponent(HELLO, ADDRESSED);
+      expect(await hello.call(context(), asCredential({ url: `${own}/go` }, own))).toBe('moved');
+      expect(elsewhere.requests()).toBe(0);
+    } finally {
+      redirecting.close();
+      elsewhere.close();
+    }
+  });
+
   it('answers a crash as a crashed module, and the next call starts afresh', async () => {
     const hello = await loadComponent(HELLO, { reaches: [] });
     expect(await hello.call(context(), envelope({ count: true }))).toBe('1');

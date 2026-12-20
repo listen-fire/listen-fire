@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadComponentBytes } from '../component_host';
-import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
+import { componentImports, fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION, type ComponentCall, type HttpShim } from '../component_imports';
 import { lentAddress, originOf, type Origin } from '../lent_address';
 
 function origin(text: string): Origin {
@@ -152,4 +152,61 @@ test('a component that imports the random interface with no version is refused b
   await expect(loadComponentBytes(componentImporting(['wasi:random/random']), { name: 'bare', shown: 'bare.wasm' })).rejects.toThrow(
     /imports wasi:random\/random at version \(none\), and this host lends it at version/,
   );
+});
+
+/** `wasi:http/client`'s `send` over calls `running`, with a shim whose refusals are plain objects. */
+function sender(running: Map<string, ComponentCall>) {
+  const shim: HttpShim = {
+    types: { Fields: {}, Request: {}, RequestOptions: {}, Response: {} },
+    httpError: (tag, message) => ({ payload: { tag, val: message } }),
+    httpErrorFrom: (error) => ({ payload: { tag: 'internal-error', val: String(error) } }),
+    response: ({ status }) => ({ status }),
+    schemeToString: (scheme) => scheme,
+    consumeBody: () => null,
+  };
+  const client: unknown = componentImports({ shim, reaches: [], reachesAnyHost: false, calls: { running } })['wasi:http/client'];
+  const send: unknown = typeof client === 'object' && client !== null ? Reflect.get(client, 'send') : undefined;
+  if (typeof send !== 'function') throw new Error('no send');
+  return (url: string, call?: string): Promise<unknown> => {
+    const { protocol, host, pathname } = new URL(url);
+    const headers: Array<[string, Uint8Array]> = call === undefined ? [] : [['lf-call', new TextEncoder().encode(call)]];
+    const request = {
+      getScheme: () => protocol.slice(0, -1),
+      getAuthority: () => host,
+      getPathWithQuery: () => pathname,
+      getHeaders: () => ({ copyAll: () => headers }),
+      getMethod: () => ({ tag: 'GET' }),
+      _resolve: () => {},
+    };
+    return Reflect.apply(send, client, [request]).then(
+      (answer: unknown) => answer,
+      (error: unknown) => (typeof error === 'object' && error !== null ? Reflect.get(error, 'payload') : error),
+    );
+  };
+}
+
+test("a request reaches only the origins lent to the call it names, and a request of no running call is never sent", async () => {
+  const a = recording();
+  const b = recording();
+  const running = new Map<string, ComponentCall>([
+    ['call-a', { fetch: a.fetch, lent: [origin('http://127.0.0.1:5123')], log: { warn: () => {} } }],
+    ['call-b', { fetch: b.fetch, lent: [origin('http://127.0.0.1:5124')], log: { warn: () => {} } }],
+  ]);
+  const send = sender(running);
+  expect(await send('http://127.0.0.1:5123/own', 'call-a')).toEqual({ status: 200 });
+  // Tenant A's address on tenant B's call, while both are in flight.
+  expect(await send('http://127.0.0.1:5123/stolen', 'call-b')).toEqual({ tag: 'HTTP-request-denied', val: undefined });
+  expect(await send('http://127.0.0.1:5123/x')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/this one names no call/) });
+  expect(await send('http://127.0.0.1:5123/x', 'made-up')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names has answered/) });
+  running.delete('call-a');
+  expect(await send('http://127.0.0.1:5123/x', 'call-a')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names has answered/) });
+  expect([a.asked.map(({ url }) => url), b.asked]).toEqual([['http://127.0.0.1:5123/own'], []]);
+});
+
+test("a request a call's unlent address refuses says why in that call's log, by name", async () => {
+  const warned: string[] = [];
+  const unlent = 'module "mcp": the address in "url" is http://127.0.0.1:9001; this host lends a credential\'s address over https on port 443 only (the embedding program allows others with lendAnyAddress)';
+  const running = new Map<string, ComponentCall>([['call', { fetch: recording().fetch, lent: [], unlent, log: { warn: (message) => warned.push(message) } }]]);
+  expect(await sender(running)('http://127.0.0.1:9001/mcp', 'call')).toEqual({ tag: 'HTTP-request-denied', val: undefined });
+  expect(warned).toEqual([`listen-fire refused this module's request to http://127.0.0.1:9001: ${unlent}`]);
 });
