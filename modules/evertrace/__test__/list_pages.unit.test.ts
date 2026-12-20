@@ -25,6 +25,8 @@ interface Store {
   /** Lists left out of the answer of `/lists`, though they exist. */
   unlisted: Set<string>;
   requests: number;
+  /** The page size of every entries request. */
+  limits: number[];
   failAtRequest?: number;
   /** Runs after each entries request is answered: the list changing between two requests. */
   afterRequest?: (request: number) => void;
@@ -35,7 +37,7 @@ interface Store {
  * request; entries made at the same time keep the order they were added in.
  */
 function listOf(entries: EvertraceListEntry[], options: { failAtRequest?: number; lists?: Array<{ id: string; name: string }> } = {}) {
-  const store: Store = { entries, lists: options.lists ?? [{ id: 'lst-1', name: 'Pipeline' }], unlisted: new Set(), requests: 0, failAtRequest: options.failAtRequest };
+  const store: Store = { entries, lists: options.lists ?? [{ id: 'lst-1', name: 'Pipeline' }], unlisted: new Set(), requests: 0, limits: [], failAtRequest: options.failAtRequest };
   const listed = (list: { id: string; name: string }) => ({
     id: list.id, workspaceId: 'ws', createdBy: null, name: list.name, createdAt: MARK, updatedAt: MARK,
     entriesCount: store.entries.filter((e) => e.listId === list.id).length,
@@ -50,6 +52,7 @@ function listOf(entries: EvertraceListEntry[], options: { failAtRequest?: number
     },
     listListEntries: async (listId: string, input: { page?: number; limit?: number; sortOrder?: 'asc' | 'desc' }) => {
       store.requests += 1;
+      store.limits.push(input.limit ?? 100);
       if (store.requests > REQUESTS_ANSWERED) throw new Error('the fake answers no more requests');
       if (store.failAtRequest !== undefined && store.requests === store.failAtRequest) throw new Error('Evertrace answered 500');
       const page = input.page ?? 1;
@@ -275,17 +278,29 @@ describe('a list that changes between polls or while it is read (LIMITS-A review
     expectEachOnce([...all, ...rest.all], range(1, next - 1));
   });
 
-  it('E3: a list that is behind and gets nothing delivered fails the poll by name, and the checkpoint stays', async () => {
+  it('C2: every request for entries asks for pages of 100, wherever the read starts', async () => {
+    const { client, store } = listOf([...range(1, 1234), ...older(300)]);
+    const first = await poll(client, { createdAfter: MARK }, 4);
+    const done = new Set(first.delivered);
+    store.entries = store.entries.filter((e) => !done.has(`lst-1:${e.id}`) || Number(e.id.slice(1)) % 7 !== 0);
+    const { all } = await pollUntilQuiet(client, first.cursor, { listPages: 4 });
+    expectEachOnce([...first.delivered, ...all], range(1, 1234));
+    expect(store.limits.length).toBeGreaterThan(10);
+    expect(new Set(store.limits)).toEqual(new Set([100]));
+  });
+
+  it('E3: a place inside delivered ties of the list start, with one page allowed: the page that finds the place again does not use up the poll', async () => {
     const T = MARK + 5;
     const group = Array.from({ length: 400 }, (_, i) => entry(i + 1, { at: T }));
     const { client } = listOf([...older(20), ...group]);
-    // The first 300 of the group were delivered, and the last read stopped at the list's start: one page cannot get past them.
+    // The first 300 of the group were delivered, and the last read stopped at the list's start.
     const cursor = { createdAfter: MARK, lists: { 'lst-1': { after: T, seen: group.slice(0, 300).map((e) => e.id), from: 0 } } };
     const before = JSON.stringify(cursor);
-    await expect(poll(client, cursor, 1)).rejects.toThrow(/list "Pipeline" \(lst-1\).*list_pages/s);
+    const answer = await poll(client, cursor, 1);
+    expect(answer.delivered.length).toBeGreaterThan(0);
     expect(JSON.stringify(cursor)).toBe(before);
-    const { all } = await pollUntilQuiet(client, cursor, { listPages: 5 });
-    expectEachOnce(all, group.slice(300));
+    const { all } = await pollUntilQuiet(client, answer.cursor, { listPages: 1 });
+    expectEachOnce([...answer.delivered, ...all], group.slice(300));
   });
 
   it('E5: a list left out of one answer of the list of lists loses nothing', async () => {

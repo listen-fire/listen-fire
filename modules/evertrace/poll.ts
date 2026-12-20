@@ -354,10 +354,6 @@ async function entriesSinceCreation(input: {
 
 const entryKey = (entry: EvertraceListEntry): string => encodeListEntryId({ listId: entry.listId, entryId: entry.id });
 
-/** The smallest page asked for when a read picks its page size to start where it wants. */
-const SMALLEST_PAGE = 50;
-/** Entries each page of a list read oldest first shares with the page before, so a few removed meanwhile skip nothing. */
-const OVERLAP = 10;
 /** Requests one poll may spend per list finding where its unread entries begin. */
 const FIND_REQUESTS = 40;
 /** The most ids of one creation millisecond a place keeps. */
@@ -368,18 +364,27 @@ async function readPage(client: EvertraceApiClient, list: EvertraceList, request
   return data;
 }
 
+/** The page of `PAGE_SIZE` entries that holds `offset`. Evertrace pages by number, so only whole pages are asked for. */
+function pageAt(offset: number): { page: number; start: number } {
+  const start = offset - (offset % PAGE_SIZE);
+  return { page: start / PAGE_SIZE + 1, start };
+}
+
+/** A page of a list read oldest first that is already known to lie at or before the place. */
+interface Settled {
+  start: number;
+  length: number;
+  lastId: string;
+}
+
 /**
- * The request whose page starts at or before `offset` and reaches furthest
- * past it. Evertrace pages by number, so a page starts where a multiple of its
- * size does; a size between 50 and 100 lets a read start near any place.
+ * Whether the page just before the one read next still ends with the entry it
+ * ended with. No entry was removed from before it in between, so the next page
+ * starts where this one ended and nothing slipped between them.
  */
-function pageAt(offset: number): { page: number; limit: number; start: number } {
-  let best = { page: 1, limit: PAGE_SIZE, start: 0 };
-  for (let limit = PAGE_SIZE; limit >= SMALLEST_PAGE; limit--) {
-    const start = offset - (offset % limit);
-    if (start + limit > best.start + best.limit) best = { page: start / limit + 1, limit, start };
-  }
-  return best;
+async function stillEndsWith(client: EvertraceApiClient, list: EvertraceList, settled: Settled): Promise<boolean> {
+  const again = await readPage(client, list, { page: pageAt(settled.start).page, limit: PAGE_SIZE, order: 'asc' });
+  return again.length === settled.length && again.at(-1)?.id === settled.lastId;
 }
 
 /**
@@ -431,18 +436,21 @@ const unreadAt = (place: Place, entry: EvertraceListEntry): boolean =>
 /**
  * A list with more to deliver than its newest page holds, read oldest first
  * from its place, so what it still owes is always one piece: everything after
- * the place. A page counts only when it shows where it stands: it starts the
- * list, or it holds an entry made strictly before the place. Such a page is
- * one answer, so it holds every entry between its oldest and its newest, and
- * whatever was added or removed between two requests cannot hide one. A page
- * that does not count was asked for too far on (entries below were removed),
- * and the read steps back; one that lies wholly before the place jumps on.
- * Page numbers only aim the requests.
+ * the place. Only whole pages of `PAGE_SIZE` are asked for, and each is judged
+ * by what it holds. A page counts when it shows where it stands: it starts the
+ * list, or it holds an entry made strictly before the place, or it directly
+ * follows a page already known to lie at or before the place and asking for
+ * that page again still ends with the same entry (`stillEndsWith`). Such a page
+ * is one answer, so it holds every entry between its oldest and its newest,
+ * and whatever was added or removed between two requests cannot hide one. A
+ * page that does not count was asked for too far on (entries below were
+ * removed), and the read steps back; one that lies wholly before the place
+ * jumps on. Page numbers only aim the requests.
  *
  * More entries in one creation millisecond than a page holds cannot be passed
  * that way. Inside them, a page also counts when its first entry is one already
  * delivered at the place's time: that relies on Evertrace answering entries of
- * one time in the same order each time, and adding a new one after them.
+ * one time in the same order on every request, which has not been tried.
  */
 async function readBehind(input: {
   client: EvertraceApiClient;
@@ -458,33 +466,44 @@ async function readBehind(input: {
   let before: number | undefined;
   let beyond: number | undefined;
   let back = PAGE_SIZE;
+  let settled: Settled | undefined;
   let pages = 0;
   for (let finds = 0; pages < input.pages && finds < FIND_REQUESTS; ) {
     const request = pageAt(offset);
-    const read = await readPage(input.client, list, { page: request.page, limit: request.limit, order: 'asc' });
-    const counts = request.start === 0 || read.some((entry) => entry.createdAt < place.after) || place.seen.has(read[0]?.id ?? '');
+    const read = await readPage(input.client, list, { page: request.page, limit: PAGE_SIZE, order: 'asc' });
+    let counts = request.start === 0 || read.some((entry) => entry.createdAt < place.after) || place.seen.has(read[0]?.id ?? '');
+    if (!counts && read.length > 0 && settled !== undefined && request.start === settled.start + settled.length) {
+      counts = await stillEndsWith(input.client, list, settled);
+      if (!counts) settled = undefined;
+    }
     if (!counts || read.length === 0) {
       if (request.start === 0) return { entries: [...delivered.values()], place };
       finds += 1;
       beyond = request.start;
       // Entries removed meanwhile can leave what an earlier page said out of date.
-      if (before !== undefined && before > beyond) before = undefined;
+      if (before !== undefined && before >= beyond) before = undefined;
       offset = before !== undefined ? between(before, beyond) : Math.max(0, request.start - back);
       back *= 2;
       continue;
     }
-    if (read.length === request.limit && Math.max(...read.map((entry) => entry.createdAt)) < place.after) {
+    const last = read[read.length - 1];
+    if (last === undefined) throw new Error('@lf/evertrace: a page that counts holds an entry');
+    settled = { start: request.start, length: read.length, lastId: last.id };
+    if (read.length === PAGE_SIZE && Math.max(...read.map((entry) => entry.createdAt)) < place.after) {
       finds += 1;
       before = request.start + read.length;
       if (beyond !== undefined && beyond < before) beyond = undefined;
       offset = beyond !== undefined ? between(before, beyond) : before * 2;
       continue;
     }
-    pages += 1;
+    const held = delivered.size;
     for (const entry of read) if (unreadAt(place, entry)) delivered.set(entry.id, entry);
     place = advanced(place, read, { list, log: input.log });
-    if (read.length < request.limit) return { entries: [...delivered.values()], place };
-    offset = request.start + read.length - OVERLAP;
+    // A first page that delivers nothing only finds the place again; it must not use up the poll's pages.
+    if (delivered.size > held || pages > 0) pages += 1;
+    else finds += 1;
+    if (read.length < PAGE_SIZE) return { entries: [...delivered.values()], place };
+    offset = request.start + read.length;
     before = undefined;
     beyond = undefined;
     back = PAGE_SIZE;
@@ -497,16 +516,17 @@ async function readBehind(input: {
     );
   }
   input.log.warn(`[evertrace] list "${list.name}" (${list.id}): ${delivered.size} entries delivered, more remain for the next poll (list_pages ${input.pages})`);
-  return { entries: [...delivered.values()], place: { ...place, from: Math.max(0, offset) } };
+  // The next poll starts at the last page read, which counts again by what it holds.
+  return { entries: [...delivered.values()], place: { ...place, from: settled?.start ?? Math.max(0, offset) } };
 }
 
 /**
  * Where to ask next when a page ending at `before` lay wholly before the place
- * and one starting at `beyond` lay wholly after it: halfway, and once they are
- * close, a page that starts before `before` and so holds both sides.
+ * and one starting at `beyond` lay wholly after it: the page halfway, which at
+ * the end is the page that directly follows the one before.
  */
 function between(before: number, beyond: number): number {
-  return beyond - before > 2 * OVERLAP ? Math.floor((before + beyond) / 2) : Math.max(0, before - OVERLAP);
+  return before + PAGE_SIZE * Math.floor((beyond - before) / (2 * PAGE_SIZE));
 }
 
 /** A list named by its id or by its exact name. */
