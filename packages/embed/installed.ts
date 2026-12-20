@@ -68,7 +68,7 @@ export async function verifyInstalled(folder: string): Promise<Map<string, Modul
 }
 
 /** Every module `listen-fire install` placed, ready for `createEmbeddedHost`, in byte order of names. The first refused module throws before any component loads, and each is loaded from the bytes that were checked. */
-export async function loadInstalledModules(folder: string): Promise<PackagedModule[]> {
+export async function loadInstalledModules(folder: string, options: { lendAnyAddress?: boolean } = {}): Promise<PackagedModule[]> {
   const verdicts = await verifyInstalled(folder);
   const ready: VerifiedModule[] = [];
   for (const verdict of verdicts.values()) {
@@ -92,7 +92,7 @@ export async function loadInstalledModules(folder: string): Promise<PackagedModu
         shown: `lf-modules/${name}/module.wasm`,
         reaches,
         reachesAnyHost: reachesAnyHost !== null,
-        ...(addressField !== null ? { addressField } : {}),
+        ...(addressField !== null ? { addressField, lendAnyAddress: options.lendAnyAddress === true } : {}),
         declared: { package: name, capabilities },
       });
       return { module, package: name };

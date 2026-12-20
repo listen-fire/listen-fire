@@ -124,6 +124,7 @@ import {
 
 import { MANUAL, MANUAL_MANIFEST, invocationOf, manualAdapter } from './manual';
 import { shown } from './installed_lock';
+import { addressIn, lentAddress } from 'module-kit/lent_address';
 
 type CatalogSnapshot = RunInput['catalog'];
 
@@ -1375,6 +1376,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       const given = withKeyFileRead(module, credential);
       // Before anything is stored: a key in a field the module is sent is refused by name, never said.
       sentFields(module.name, module.credentials, given);
+      refuseUnlentAddress(module, given);
       stored.credentialRef = connectionKey(tenant, name);
       const kept = await withStateId({ tenant, name, module, ref: stored.credentialRef, credential: given });
       leftBehind = kept.leftBehind;
@@ -1677,6 +1679,17 @@ function followingOwnWrites(backend: SecretsBackend, record: { version: string |
     exclusive: (ref, body) => (store.exclusive === undefined ? body(store) : store.exclusive(ref, (view) => body(following(view)))),
   });
   return following(backend);
+}
+
+/** A credential whose address (its module's `addressField`) the module's loader will not lend is refused by name, as
+ *  each call would refuse it: a tenant's address is lent over https on port 443 only, unless the embedding program
+ *  loaded the module with `lendAnyAddress`. */
+function refuseUnlentAddress(module: AdapterModuleDefinition<LentFiles>, given: SecretFields): void {
+  const field = module.addressField;
+  const address = field === undefined ? undefined : addressIn(given, field);
+  if (field === undefined || address === undefined || address === '') return;
+  const lent = lentAddress({ module: module.name, field, address, lendAnyAddress: module.lendAnyAddress === true });
+  if (lent.kind === 'refused') throw new Error(lent.why);
 }
 
 /** A credential as given at connect, with Google's whole key file in a jwtBearer key field read into the

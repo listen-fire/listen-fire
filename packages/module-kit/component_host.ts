@@ -64,6 +64,12 @@ export interface ComponentLoading {
    *  its server's address (`lf.addressField`). Its origin is lent to the calls
    *  made with that credential only. */
   addressField?: string;
+  /** Lend a credential's address on any scheme and port. Default false: only
+   *  over https on port 443, since a credential's fields are a tenant's and
+   *  one Node host serves many tenants; any other address is refused by name.
+   *  Set only by the embedding program's own code, never from a credential, a
+   *  tenant's setting or the module. */
+  lendAnyAddress?: boolean;
   /** The package declares `lf.reachesAnyHost`: its requests may go to any host
    *  over HTTPS on the default port. Default false. */
   reachesAnyHost?: boolean;
@@ -112,6 +118,8 @@ export interface LoadedComponent {
   readonly package: string | undefined;
   /** The credential field whose address a call is lent (`ComponentLoading.addressField`). */
   readonly addressField: string | undefined;
+  /** `ComponentLoading.lendAnyAddress`. */
+  readonly lendAnyAddress: boolean;
 }
 
 // ── Loading ─────────────────────────────────────────────────────────────────
@@ -353,7 +361,7 @@ function loadingKey(source: ComponentSource, options: ComponentLoading): string 
     logId = logIds.get(log) ?? ++logsSeen;
     logIds.set(log, logId);
   }
-  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.addressField ?? null, options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, logId]);
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.addressField ?? null, options.lendAnyAddress === true, options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, logId]);
 }
 
 /**
@@ -446,7 +454,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     const base = ctx.config.baseUrlOverride === undefined ? undefined : originOf(ctx.config.baseUrlOverride);
     const lent = base === undefined ? [] : [base];
     if (loading.addressField === undefined || credentialAddress === undefined || credentialAddress === '') return { lent };
-    const address = lentAddress({ module: declared?.package ?? name, field: loading.addressField, address: credentialAddress });
+    const address = lentAddress({ module: name, field: loading.addressField, address: credentialAddress, lendAnyAddress: loading.lendAnyAddress === true });
     return address.kind === 'lent' ? { lent: [...lent, address.origin] } : { lent, unlent: address.why };
   };
   const imports = componentImports({ shim: (await loadTools()).shim, reaches, reachesAnyHost, calls, ...(log !== undefined ? { log } : {}) });
@@ -492,6 +500,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     keepsState,
     package: declared?.package,
     addressField: loading.addressField,
+    lendAnyAddress: loading.lendAnyAddress === true,
     async call(ctx, request) {
       const instance = live();
       const handle = await instance;
@@ -663,7 +672,7 @@ function adapterDefinition(component: LoadedComponent, manifest: WireManifestRes
     ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
     ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
     ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
-    ...(component.addressField !== undefined ? { addressField: component.addressField } : {}),
+    ...(component.addressField !== undefined ? { addressField: component.addressField, lendAnyAddress: component.lendAnyAddress } : {}),
     create: (ctx, creation) => componentAdapter({ component, manifest, ctx, creation }),
   };
 }

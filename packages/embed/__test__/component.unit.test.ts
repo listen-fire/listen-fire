@@ -67,8 +67,8 @@ describe('a WebAssembly component in the embedded host', () => {
 
   beforeAll(async () => {
     fake = await fakeChannels();
-    // Airtable's package names `baseUrl` as its address field (lf.addressField).
-    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'], addressField: 'baseUrl' });
+    // Airtable's package names `baseUrl` as its address field (lf.addressField); the fake is plain http.
+    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'], addressField: 'baseUrl', lendAnyAddress: true });
   });
   afterAll(async () => {
     await fake.stop();
@@ -557,7 +557,9 @@ describe("a credential's address", () => {
         ...overrides,
       }),
     );
-  const loaded = () => loadComponentModule(reacher, { reaches: ['reaches.example'], addressField: 'baseUrl' });
+  // Each fake is plain http on loopback, which only an embedding program that sets lendAnyAddress lends.
+  const loaded = (lendAnyAddress = true) => loadComponentModule(reacher, { reaches: ['reaches.example'], addressField: 'baseUrl', lendAnyAddress });
+  const LENDS_HTTPS_ONLY = "this host lends a credential's address over https on port 443 only (the embedding program allows others with lendAnyAddress)";
   const inFlight = async (reached: () => number) => {
     for (let waited = 0; reached() === 0; waited += 10) {
       if (waited > 20_000) throw new Error('the first call never sent its request');
@@ -616,6 +618,41 @@ describe("a credential's address", () => {
       old.close();
       now.close();
     }
+  });
+
+  it('over plain http or another port is refused by name unless the embedding program sets lendAnyAddress', async () => {
+    const server = await holding(1);
+    try {
+      const warned: string[] = [];
+      const log: ModuleLog = { ...SILENT, warn: (message) => warned.push(message) };
+      await tenantOf(await loaded(false), 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }, { log }).listEntryPoints();
+      expect(server.requests()).toBe(0);
+      expect(warned).toEqual([`listen-fire refused this module's request to ${server.url}: module "reacher": the address in "baseUrl" is ${server.url}; ${LENDS_HTTPS_ONLY}`]);
+      await tenantOf(await loaded(true), 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }).listEntryPoints();
+      expect(server.requests()).toBe(1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('is refused by name at connect unless lent, and never repeated with its user name or password', async () => {
+    const strict = await loaded(false);
+    const host = createEmbeddedHost({ modules: [strict] });
+    await expect(host.connect('acme', { name: 'work', module: strict, credential: { baseUrl: 'http://127.0.0.1:9001/mcp?key=k', moveTo: 'x' } })).rejects.toThrow(
+      `module "reacher": the address in "baseUrl" is http://127.0.0.1:9001; ${LENDS_HTTPS_ONLY}`,
+    );
+    await expect(host.connect('acme', { name: 'work', module: strict, credential: { BASEURL: 'https://mcp.acme.com:8443', moveTo: 'x' } })).rejects.toThrow(
+      `module "reacher": the address in "baseUrl" is https://mcp.acme.com:8443; ${LENDS_HTTPS_ONLY}`,
+    );
+    await host.connect('acme', { name: 'work', module: strict, credential: { baseUrl: 'https://mcp.acme.com/v1', moveTo: 'x' } });
+    const any = await loaded(true);
+    const lending = createEmbeddedHost({ modules: [any] });
+    await lending.connect('acme', { name: 'work', module: any, credential: { baseUrl: 'http://127.0.0.1:9001', moveTo: 'x' } });
+    const refused = await lending.connect('acme', { name: 'work', module: any, credential: { baseUrl: 'https://ann:hunter2@mcp.acme.com/', moveTo: 'x' } }).then(
+      () => '',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(refused).toBe(`module "reacher": the address in "baseUrl" may not hold a user name or password: put them in the credential's own fields`);
   });
 
   it("holds a file the module hands its host to the origin of its own credential's address", async () => {

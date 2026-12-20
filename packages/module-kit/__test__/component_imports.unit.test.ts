@@ -8,7 +8,7 @@ import path from 'node:path';
 
 import { loadComponentBytes } from '../component_host';
 import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
-import { originOf, type Origin } from '../lent_address';
+import { lentAddress, originOf, type Origin } from '../lent_address';
 
 function origin(text: string): Origin {
   const read = originOf(text);
@@ -25,15 +25,17 @@ interface ReachCase {
   anyHost: boolean;
   origins: string[];
   callOrigin?: string;
+  lendAnyAddress?: boolean;
   allowed: boolean;
 }
 
 const REACH_CASES: { cases: ReachCase[] } = JSON.parse(readFileSync(path.join(__dirname, '../../engine-contracts/conformance/module-reach.json'), 'utf8'));
 
-/** As a request of a call is checked: the install's base URLs and the call's own origin are the origins it is lent. */
-function reachable(reaching: ReachCase): boolean {
+/** As a request of a call is checked: the base URLs every call is lent, and the call's credential address as this host lends it. */
+function reachable(reaching: ReachCase, lendAnyAddress: boolean): boolean {
   const { url, declared, anyHost, origins, callOrigin } = reaching;
-  const lent = [...origins, ...(callOrigin === undefined ? [] : [callOrigin])].map(origin);
+  const lentToTheCall = callOrigin === undefined ? undefined : lentAddress({ module: 'm', field: 'url', address: callOrigin, lendAnyAddress });
+  const lent = [...origins.map(origin), ...(lentToTheCall?.kind === 'lent' ? [lentToTheCall.origin] : [])];
   const read = originOf(url);
   return read !== undefined && mayReach(read, { declared, anyHost, origins: lent });
 }
@@ -41,7 +43,10 @@ function reachable(reaching: ReachCase): boolean {
 test('the shared reach cases hold', () => {
   expect(REACH_CASES.cases.length).toBeGreaterThan(0);
   for (const reaching of REACH_CASES.cases) {
-    expect([reaching.comment, reachable(reaching)]).toEqual([reaching.comment, reaching.allowed]);
+    // A case that names no host setting holds on both.
+    for (const lendAnyAddress of reaching.lendAnyAddress === undefined ? [false, true] : [reaching.lendAnyAddress]) {
+      expect([reaching.comment, lendAnyAddress, reachable(reaching, lendAnyAddress)]).toEqual([reaching.comment, lendAnyAddress, reaching.allowed]);
+    }
   }
 });
 

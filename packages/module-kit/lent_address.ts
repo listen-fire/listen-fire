@@ -3,8 +3,9 @@
 // listen-fire's host reads it (module-component's `Origin::of`), so both lend
 // the same origin for the same text. One Node host serves many tenants, and a
 // credential's fields are a tenant's, so what a tenant types is lent to that
-// tenant's call only. Nothing here checks whether an address is on a private
-// network.
+// tenant's call only, and over https on port 443 only unless the embedding
+// program's own code sets `lendAnyAddress`. Nothing here checks whether an
+// address is on a private network.
 
 /** An origin as listen-fire's host compares one: scheme and host in lower case, the port always written. */
 export interface Origin {
@@ -116,16 +117,20 @@ export type AddressLent = { kind: 'lent'; origin: Origin } | { kind: 'refused'; 
 
 /**
  * What the address `address` in the credential field `field` lends a call of module `module`. Refused, by
- * name: an address with a user name or password, one that is no http or https URL with a host, and one
- * whose port is no port. The texts are listen-fire's (`typed_address_origin`), after the module's name.
+ * name: an address with a user name or password, one that is no http or https URL with a host, one whose
+ * port is no port (the texts of these three are listen-fire's `typed_address_origin`, after the module's
+ * name), and, unless `lendAnyAddress`, any but https on port 443.
  */
-export function lentAddress(input: { module: string; field: string; address: string }): AddressLent {
-  const { module, field, address } = input;
+export function lentAddress(input: { module: string; field: string; address: string; lendAnyAddress: boolean }): AddressLent {
+  const { module, field, address, lendAnyAddress } = input;
   const refused = (why: string): AddressLent => ({ kind: 'refused', why: `module "${module}": the address in "${field}" ${why}` });
   const authority = authorityOf(address);
   if (authority.includes('@')) return refused("may not hold a user name or password: put them in the credential's own fields");
   const origin = originOf(address);
   if (origin === undefined) return refused(writesAPortThatIsNone(authority) ? 'must write its port as a number from 1 to 65535' : 'must be an http or https URL with a host');
+  if (!lendAnyAddress && !(origin.scheme === 'https' && origin.port === 443)) {
+    return refused(`is ${originText(origin)}; this host lends a credential's address over https on port 443 only (the embedding program allows others with lendAnyAddress)`);
+  }
   return { kind: 'lent', origin };
 }
 
