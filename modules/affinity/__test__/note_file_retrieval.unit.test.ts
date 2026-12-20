@@ -30,6 +30,7 @@ function setup(failure: Error) {
     recordType: 'File',
     fields: { file: { name: 'a.txt', source: { adapterType: 'x', handle: 'h' }, content: 'inline text' } },
     parentLinks: [{ recordType: 'Organization', externalId: '3', edgeName: 'Files' }],
+    mutationContext: {} as never,
   };
   return { operations: new AffinityOperations(client), host, write, uploads };
 }
