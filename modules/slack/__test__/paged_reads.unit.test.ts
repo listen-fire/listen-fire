@@ -69,9 +69,50 @@ describe('the roster a mention is resolved against', () => {
   });
 });
 
+const message = (n: number) => ({ ts: `${1700000000 + n}.000100`, user: 'U1', text: `message ${n}` });
+const history = (count: number) => Array.from({ length: count }, (_, n) => message(count - n));
+
+describe('the history of a channel with no time bound', () => {
+  const read = (adapter: ReturnType<ReturnType<typeof pagedSlack>['adapterWith']>, limit?: number) =>
+    adapter.getRelated({ position: channel, fieldId: 'Messages', direction: 'outgoing', ...(limit !== undefined ? { limit } : {}) });
+
+  it('is every page, where it used to be the first 200', async () => {
+    const slack = pagedSlack({ history: history(450) });
+    expect(await read(slack.adapterWith())).toHaveLength(450);
+    expect(slack.count('conversations.history')).toBe(3);
+  });
+
+  it('stops at the LIMIT the program gave, after the page that holds it', async () => {
+    const slack = pagedSlack({ history: history(5000) });
+    expect(await read(slack.adapterWith(), 10)).toHaveLength(10);
+    expect(slack.count('conversations.history')).toBe(1);
+  });
+
+  it('read past history_pages fails naming the channel, the pages and the setting', async () => {
+    const slack = pagedSlack({ history: history(900) });
+    await expect(read(slack.adapterWith(limits({ historyPages: 3 })))).rejects.toThrow(
+      /reading the history of channel C1 stopped after 3 pages \(600 items\) with more still to read.*history_pages \(now 3\)/,
+    );
+    expect(slack.count('conversations.history')).toBe(3);
+  });
+
+  it('read with a cursor Slack gives twice fails by name', async () => {
+    const slack = pagedSlack({ history: history(900), repeatsCursorOn: 'conversations.history' });
+    await expect(read(slack.adapterWith())).rejects.toThrow(/reading the history of channel C1 was given the same cursor twice/);
+  });
+
+  it('is 5000 messages at the default, and the 5001st fails the read', async () => {
+    const slack = pagedSlack({ history: history(5000) });
+    expect(await read(slack.adapterWith())).toHaveLength(5000);
+    expect(slack.count('conversations.history')).toBe(25);
+    const more = pagedSlack({ history: history(5001) });
+    await expect(read(more.adapterWith())).rejects.toThrow(/history_pages \(now 25\)/);
+  });
+});
+
 describe('the read settings', () => {
-  it('default to 100 pages of members and 50 of users', () => {
-    expect(readLimitsFrom({})).toEqual({ memberPages: 100, userPages: 50 });
+  it('default to 100 pages of members, 50 of users and 25 of history', () => {
+    expect(readLimitsFrom({})).toEqual({ memberPages: 100, userPages: 50, historyPages: 25 });
   });
 
   it.each(['0', 'many', '1.5', ''])('refuse member_pages %j naming it', (raw) => {

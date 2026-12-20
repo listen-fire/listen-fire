@@ -41,10 +41,11 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 | `lookup_failure_cache_ms` | 5000 | how long a failed lookup answers its failure before Slack is asked again, so an outage is not asked once per delivery (0: not kept) |
 | `member_pages` | 100 | the most pages of 1000 members one read of a channel's `Members` takes (at least 1) |
 | `user_pages` | 50 | the most pages of 1000 users one read of `Users`, or of the roster behind `Members` and an `@[Name]` mention, takes (at least 1) |
+| `history_pages` | 25 | the most pages of 200 messages one read of a channel's `Messages` takes (at least 1) |
 
 Deliveries arriving together that need the same lookup ask Slack once.
 
-A read that comes in pages returns every page, or fails naming what it was reading, how many pages it took and the setting that raises the limit. It never returns the pages it had. A channel with 10,000 members takes 10 requests for `Members` and 10 more for the users behind them. A message with an `@[Name]` mention reads the same two lists, and fails when either is longer than its setting allows.
+A read that comes in pages returns every page, or fails naming what it was reading, how many pages it took and the setting that raises the limit. It never returns the pages it had. A channel with 10,000 members takes 10 requests for `Members` and 10 more for the users behind them. Reading 10,000 messages of a channel's history takes 50 requests, which is past `history_pages` at its default (5,000 messages): a `LIMIT` of 5,000 or less stops at the page that holds it. A message with an `@[Name]` mention reads the same two lists, and fails when either is longer than its setting allows.
 
 ## Files
 

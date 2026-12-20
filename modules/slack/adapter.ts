@@ -106,7 +106,7 @@ import {
   type SlackUserRecord,
 } from './read_graph';
 import { downloadSlackFile, type SlackDownload } from './file_bodies';
-import { DEFAULT_SLACK_READ_LIMITS, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
+import { DEFAULT_SLACK_READ_LIMITS, readAllPages, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
 
@@ -188,10 +188,8 @@ type SlackConversationsHistory = (
   args: { channel: string; limit: number; cursor?: string; oldest?: string; latest?: string },
 ) => Promise<{ messages?: unknown[]; response_metadata?: { next_cursor?: string } }>;
 
-/** One history request's size, and the ceiling on how many a single bounded
- *  hop may issue. Slack caps `limit` at 1000 but recommends no more than 200. */
+/** One history request's size. Slack caps `limit` at 1000 but recommends no more than 200. */
 const HISTORY_PAGE_SIZE = 200;
-const MAX_HISTORY_PAGES = 25;
 
 type SlackConversationsReplies = (
   args: { channel: string; ts: string; limit: number; cursor?: string },
@@ -1721,12 +1719,10 @@ export class SlackAdapter extends BaseAdapter {
   }
 
   /**
-   * The history pages behind one `Messages` hop. WITHOUT a time bound we take
-   * ONE page and stop — an unfiltered walk has no natural end, and paging a
-   * busy channel back to its beginning to throw nearly all of it away is the
-   * very cost the bound exists to avoid. WITH a bound the window IS the end
-   * condition, so the cursor is followed to it (loudly capped, never silently
-   * truncated).
+   * The history pages behind one `Messages` hop: every page, newest first, to
+   * the end of the window (or of the channel when the hop has no time bound),
+   * or to the program's LIMIT when it gave one in Slack's own order. A read
+   * longer than `history_pages` fails by name; it never returns the pages it had.
    */
   private async pageHistory(input: {
     client: { api: { conversations: { history: SlackConversationsHistory } } };
@@ -1734,33 +1730,23 @@ export class SlackAdapter extends BaseAdapter {
     window: SlackHistoryWindow;
     cap: number | undefined;
   }): Promise<unknown[]> {
-    const bounded = input.window.oldest !== undefined || input.window.latest !== undefined;
-    const all: unknown[] = [];
-    let cursor: string | undefined;
-    let pages = 0;
-    do {
-      const page = await input.client.api.conversations.history({
-        channel: input.channelId,
-        limit: HISTORY_PAGE_SIZE,
-        ...input.window,
-        ...(cursor ? { cursor } : {}),
-      });
-      all.push(...(page.messages ?? []));
-      cursor = page.response_metadata?.next_cursor || undefined;
-      pages += 1;
-      if (!bounded) break;
-      if (input.cap !== undefined && all.length >= input.cap) break;
-      if (cursor && pages >= MAX_HISTORY_PAGES) {
-        this.sources.log.warn('[SlackAdapter] conversations.history truncated at the page cap', {
-          teamId: this.sources.tenant,
-          channelId: input.channelId,
-          pages,
-          fetched: all.length,
+    const { cap } = input;
+    const all = await readAllPages<unknown>({
+      what: `the history of channel ${input.channelId}`,
+      setting: 'history_pages',
+      pages: this.readLimits.historyPages,
+      ...(cap !== undefined ? { enough: (read: number) => read >= cap } : {}),
+      read: async (cursor) => {
+        const page = await input.client.api.conversations.history({
+          channel: input.channelId,
+          limit: HISTORY_PAGE_SIZE,
+          ...input.window,
+          ...(cursor !== undefined ? { cursor } : {}),
         });
-        break;
-      }
-    } while (cursor);
-    return input.cap !== undefined ? all.slice(0, input.cap) : all;
+        return { items: page.messages ?? [], next: page.response_metadata?.next_cursor };
+      },
+    });
+    return cap !== undefined ? all.slice(0, cap) : all;
   }
 
   private async channelMembers(channelId: string): Promise<RelatedResult[]> {

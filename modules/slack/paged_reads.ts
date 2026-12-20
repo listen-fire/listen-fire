@@ -21,13 +21,16 @@ export interface SlackReadLimits {
   memberPages: number;
   /** `user_pages`: pages of 1000 users of the workspace. */
   userPages: number;
+  /** `history_pages`: pages of 200 messages of one channel's history. */
+  historyPages: number;
 }
 
-export const DEFAULT_SLACK_READ_LIMITS: SlackReadLimits = { memberPages: 100, userPages: 50 };
+export const DEFAULT_SLACK_READ_LIMITS: SlackReadLimits = { memberPages: 100, userPages: 50, historyPages: 25 };
 
 export const SLACK_READ_LIMIT_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   { name: 'member_pages', label: `The most pages of 1000 members one read of a channel's members takes (${DEFAULT_SLACK_READ_LIMITS.memberPages})`, optional: true },
   { name: 'user_pages', label: `The most pages of 1000 users one read of the workspace's users takes (${DEFAULT_SLACK_READ_LIMITS.userPages})`, optional: true },
+  { name: 'history_pages', label: `The most pages of 200 messages one read of a channel's Messages takes (${DEFAULT_SLACK_READ_LIMITS.historyPages})`, optional: true },
 ];
 
 export function readLimitsFrom(settings: Readonly<Record<string, string | undefined>>): SlackReadLimits {
@@ -43,6 +46,7 @@ export function readLimitsFrom(settings: Readonly<Record<string, string | undefi
   return {
     memberPages: setting('member_pages', DEFAULT_SLACK_READ_LIMITS.memberPages),
     userPages: setting('user_pages', DEFAULT_SLACK_READ_LIMITS.userPages),
+    historyPages: setting('history_pages', DEFAULT_SLACK_READ_LIMITS.historyPages),
   };
 }
 
