@@ -669,8 +669,10 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
                 fields.retain(|(k, _)| k != field);
                 cleared.insert(field.to_string());
             }
-            Some(url) if url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") => put(&mut fields, field, url.to_string()),
-            Some(url) => return Err(format!("{flag} must be an http(s) URL, not \"{url}\"").into()),
+            Some(url) => {
+                http_url_given(flag, url)?;
+                put(&mut fields, field, url.to_string());
+            }
         }
     }
     if let Some(url) = current(&fields, BASE_URL_OVERRIDE_FIELD) {
@@ -842,6 +844,37 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     Ok(facts)
 }
 
+fn http_url_given(flag: &str, url: &str) -> Result<(), String> {
+    match url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") {
+        true => Ok(()),
+        false => Err(format!("{flag} must be an http(s) URL, not \"{url}\"")),
+    }
+}
+
+/// A role module's install settings with the operator's token address: the one the entry holds, unless
+/// `--oauth-token-url` gives another (an empty one goes back to the declaration's own). The module is read under
+/// these, so the pin is of the declaration with the address, and the entry is written with it.
+fn with_token_address(mut settings: BTreeMap<String, String>, flag: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    match flag {
+        None => {}
+        Some("") => {
+            settings.remove(TOKEN_URL_OVERRIDE_FIELD);
+        }
+        Some(url) => {
+            http_url_given("--oauth-token-url", url)?;
+            settings.insert(TOKEN_URL_OVERRIDE_FIELD.to_string(), url.to_string());
+        }
+    }
+    Ok(settings)
+}
+
+/// The pin was made over the declaration with the install's token address, so the entry rewritten keeps it.
+fn keep_token_address(fields: &mut Vec<(String, String)>, settings: &BTreeMap<String, String>) {
+    if let Some(url) = settings.get(TOKEN_URL_OVERRIDE_FIELD) {
+        fields.push((TOKEN_URL_OVERRIDE_FIELD.to_string(), url.clone()));
+    }
+}
+
 /// The `jwtBearer` credential a module that fills a role declares, which its install entry fills.
 struct RoleToken {
     declaration: Declaration,
@@ -979,6 +1012,10 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // An installed module declares its settings in its manifest answer, asked with what its entry holds now and
     // lent no connection; they are kept with the module. Nothing is fetched: one the lock does not hold was
     // refused before this. Its operator may also name the roots its TLS connections are checked against.
+    let settings = match &module.fills {
+        crate::core::Fills::Installed(_) => with_token_address(settings, options.oauth_token_url)?,
+        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => settings,
+    };
     let (module, reading, token) = match &module.fills {
         crate::core::Fills::Installed(role) => {
             let reading = crate::core::reach_installed(role, crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::BeingWritten, lends: crate::core::Lends::Nothing })?;
@@ -988,6 +1025,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         }
         crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None, None),
     };
+    if options.oauth_token_url.is_some() && token.is_none() {
+        return Err(format!("--oauth-token-url: {written} declares no jwtBearer credential, so it has no token address to replace").into());
+    }
     // The credential's questions come before the module's settings, as `connect` asks an adapter's.
     let credential_fields = match &token {
         Some((token, pin)) => role_credential_fields(RoleCredentialAsking { written: &written, entry: &install_name, token, pin, existing }, interview, options).await?,
@@ -1020,6 +1060,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         return Err(interview.prompter.refused(refused).into());
     }
     fields.extend(credential_fields);
+    if token.is_some() {
+        keep_token_address(&mut fields, &settings);
+    }
     if let Some((_, url)) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD)
         && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
     {
@@ -1255,6 +1298,29 @@ mod tests {
         let (refused, _) = role_install(None, typed, true, false, &[]).await;
         let refused = refused.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field client_email holds a private key; limiter=@acme/probe is sent every field but private_key");
+    }
+
+    #[test]
+    fn a_role_modules_token_address_is_kept_across_connects_and_given_by_the_flag() {
+        let entry = |fields: &[(&str, &str)]| -> BTreeMap<String, String> { fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let rewritten = |settings: BTreeMap<String, String>| {
+            let mut fields = vec![("private_key".to_string(), "k".to_string())];
+            keep_token_address(&mut fields, &settings);
+            fields
+        };
+        let held = entry(&[("oauth_token_url", "http://127.0.0.1:9/token"), ("private_key", "k")]);
+        // A later connect without the flag keeps what the entry holds.
+        let kept = rewritten(with_token_address(held.clone(), None).unwrap());
+        assert!(kept.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())), "{kept:?}");
+        // The flag replaces it, as an adapter's connect does; an empty one goes back to the declaration's own.
+        let given = rewritten(with_token_address(held.clone(), Some("http://127.0.0.1:10/token")).unwrap());
+        assert!(given.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:10/token".to_string())), "{given:?}");
+        let cleared = rewritten(with_token_address(held.clone(), Some("")).unwrap());
+        assert!(!cleared.iter().any(|(name, _)| name == "oauth_token_url"), "{cleared:?}");
+        // A first connect with the flag writes it; one that is no address is refused by the flag's name.
+        let first = rewritten(with_token_address(BTreeMap::new(), Some("http://127.0.0.1:9/token")).unwrap());
+        assert!(first.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())), "{first:?}");
+        assert_eq!(with_token_address(held, Some("ftp://x")).unwrap_err(), "--oauth-token-url must be an http(s) URL, not \"ftp://x\"");
     }
 
     #[test]
