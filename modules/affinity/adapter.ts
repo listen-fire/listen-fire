@@ -47,7 +47,7 @@ import { logger } from 'movement-engine/public/log';
 import {
   AffinityAPIClient,
   INTERACTION_TYPE,
-  isHostStop,
+  AffinityRequestError,
 } from './api_client';
 import { AffinityOperations } from './operations';
 import { AFFINITY_MANIFEST } from './manifest';
@@ -910,7 +910,7 @@ export class AffinityAdapter extends BaseAdapter {
             try {
               results.push(this.noteLanding(await client.getNoteById(id)));
             } catch (err) {
-              if (isHostStop(err)) throw err;
+              if (!isGoneRecord(err)) throw err;
               logger.warn('[AffinityAdapter.getRelated] failed to fetch interaction note', { id, err });
             }
           }
@@ -982,7 +982,7 @@ export class AffinityAdapter extends BaseAdapter {
       try {
         results.push({ position: await this.personLanding(id, client) });
       } catch (err) {
-        if (isHostStop(err)) throw err;
+        if (!isGoneRecord(err)) throw err;
         logger.warn('[AffinityAdapter.getRelated] failed to fetch person', { id, err });
       }
     }
@@ -995,7 +995,7 @@ export class AffinityAdapter extends BaseAdapter {
       try {
         results.push({ position: await this.orgLanding(id, client) });
       } catch (err) {
-        if (isHostStop(err)) throw err;
+        if (!isGoneRecord(err)) throw err;
         logger.warn('[AffinityAdapter.getRelated] failed to fetch organization', { id, err });
       }
     }
@@ -1008,7 +1008,7 @@ export class AffinityAdapter extends BaseAdapter {
       try {
         results.push({ position: await this.opportunityLanding(id, client) });
       } catch (err) {
-        if (isHostStop(err)) throw err;
+        if (!isGoneRecord(err)) throw err;
         logger.warn('[AffinityAdapter.getRelated] failed to fetch opportunity', { id, err });
       }
     }
@@ -1347,7 +1347,7 @@ export class AffinityAdapter extends BaseAdapter {
       if (edge === 'person') return [{ position: await this.personLanding(id, client) }];
       return [{ position: await this.opportunityLanding(id, client) }];
     } catch (err) {
-      if (isHostStop(err)) throw err;
+      if (!isGoneRecord(err)) throw err;
       logger.warn('[AffinityAdapter.getRelated] failed to fetch list-entry parent', { edge, id, err });
       return [];
     }
@@ -2045,10 +2045,18 @@ function strField(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
+/** Whether Affinity says the record is gone. A related record that is gone is
+ *  left out of the answer; any other failure (a server error, an answer that
+ *  cannot be read, the host ending the call) fails the read, so records are
+ *  never dropped without a word. */
+function isGoneRecord(err: unknown): boolean {
+  return err instanceof AffinityRequestError && err.status === 404;
+}
+
 /** What the adapter is built over: the client for the install's credential,
  *  and the host's tenant, files and fetch. */
 export interface AffinityHost extends Pick<ModuleContext, 'files' | 'fetch'> {
-  /** The tenant the install belongs to; the catalog caches by it. */
+  /** The tenant the install belongs to. */
   tenant: string;
   /** A client for the install's credential, asked for once by each adapter: each answer a new client. */
   client(): Promise<AffinityAPIClient>;
