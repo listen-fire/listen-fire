@@ -177,10 +177,10 @@ test('a person written with a fuzzy first and last name is updated when the judg
 });
 
 test('a unique by naming a field Affinity cannot search fails the run by name, with no request', async () => {
-  const r = await ran('write crm-[:Organization]-> { unique by (Website), Name: "Veltha", Website: "veltha.example" }');
+  const r = await ran('write crm-[:Organization]-> { unique by (HQ), Name: "Veltha", HQ: { city: "London" } }');
   try {
     assert.notEqual(r.code, 0, r.out);
-    assert.match(r.out, /'unique by' names "Website", which Affinity cannot search/);
+    assert.match(r.out, /'unique by' names "HQ", which Affinity cannot search/);
     assert.deepEqual(changes(r.fake.requests()), []);
   } finally {
     await r.fake.stop();
