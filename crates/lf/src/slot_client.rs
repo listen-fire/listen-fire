@@ -1384,6 +1384,21 @@ mod tests {
         assert!(first(&[("other", "plain"), ("private_key", "not-shaped-like-one"), ("lf_token_key_field", "private_key")]).is_empty(), "the stored key field name");
     }
 
+    #[test]
+    fn a_process_role_module_is_sent_every_setting_of_its_install_after_its_first_call() {
+        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: Some("server_secret".into()), env: BTreeMap::new() };
+        let fields: BTreeMap<String, String> =
+            [("model", "m"), ("region", "eu"), ("project", "p"), ("server_secret", "proves-listen-fire"), ("outgoing_token", "held-back"), ("credentials", "named like a declaration")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let client = SlotClient::start("ocr", "probe", &process, &fields).unwrap();
+        let sent: Vec<String> = client.settings().keys().cloned().collect();
+        assert_eq!(sent, ["credentials", "model", "project", "region"], "the install's own proof and outgoing auth are the only fields held back");
+        let first: Vec<String> = match Js::parse(client.reached.standing.manifest_body.as_bytes()).unwrap().get("settings") {
+            Some(Js::Obj(settings)) => settings.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(first, sent, "the first call asks with the same settings when no key is held");
+    }
+
     #[cfg(feature = "wasm")]
     #[test]
     fn a_role_module_that_declares_a_credential_of_another_kind_is_refused_by_name() {
