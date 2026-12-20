@@ -604,6 +604,12 @@ pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResul
     let took = started.elapsed();
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run --webhook {external}, the delivery for '{program}', printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
+        // A door that failed (a 5xx) is a delivery the vendor sends again, as when the door's own read of the vendor failed:
+        // like a run that stopped before it started, a pass that expects a failure judges it by its error. The host says why only on its error output.
+        if door_status(&document).is_some_and(|status| status >= 500) {
+            let error = tool.detail(&[error, ran.err.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(": "));
+            return Err(NoRun::BeforeStart { said: format!("the delivery for '{program}' was not taken: {error}"), error, took });
+        }
         return Err(NoRun::Unreadable(format!("the delivery for '{program}' was not taken: {}", tool.detail(error))));
     }
     let run_id = delivered_run(program, &document)?;
@@ -631,14 +637,18 @@ pub async fn refused_delivery(tool: &Tool, external: &str, sent: &Sent) -> Resul
     Ok(refusal_of(&document, tool))
 }
 
+/// The status a module's door answered a delivery `run --webhook` did not take with; none when no door answered.
+fn door_status(document: &Js) -> Option<u16> {
+    match document.get("status") {
+        Some(Js::Num(n)) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
+        _ => None,
+    }
+}
+
 fn refusal_of(document: &Js, tool: &Tool) -> Refusal {
     if let Some(error) = document.get("error").and_then(Js::as_str) {
         let said = tool.detail(error);
-        let status = match document.get("status") {
-            Some(Js::Num(n)) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
-            _ => None,
-        };
-        return match status {
+        return match door_status(document) {
             Some(status) if (400..500).contains(&status) => Refusal::Refused { status, said },
             _ => Refusal::Failed { said },
         };
@@ -752,6 +762,36 @@ mod tests {
     fn fired(runs: &[(&str, &str)], redelivered: &[&str]) -> Js {
         let runs = runs.iter().map(|(id, movement)| Js::Obj(crate::obj! { "runId" => Js::str(*id), "movement" => Js::str(*movement) })).collect();
         Js::Obj(crate::obj! { "ok" => Js::Bool(true), "runs" => Js::Arr(runs), "redelivered" => Js::strings(redelivered.iter().map(|line| line.to_string()).collect::<Vec<_>>()) })
+    }
+
+    #[tokio::test]
+    async fn a_delivery_whose_door_failed_stopped_before_its_run_started_and_one_refused_was_not_taken() {
+        use std::os::unix::fs::PermissionsExt;
+        // A tool removes its project when it is dropped, so each gets a project of its own.
+        let tool_answering = |status: u16| {
+            let dir = std::env::temp_dir().join(format!("lf-kit-door-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(dir.join(".lf")).unwrap();
+            let exe = dir.join(format!("door-{status}.sh"));
+            let script = format!("#!/bin/sh\necho 'Webhook sync endpoint error: credential \"kit_test\" was refused' >&2\necho '{{\"error\":\"delivery refused: internal ({status})\",\"status\":{status}}}'\n");
+            std::fs::write(&exe, script).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Tool::placed(Place { exe, dir }, UnderTest { module: "@lf/x", folder: std::path::Path::new("/nowhere") })
+        };
+        let body = std::env::temp_dir().join(format!("lf-kit-door-body-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&body, "{}").unwrap();
+        let sent = Sent::committed(&body, &[]);
+        let failed = run_delivery(&tool_answering(500), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent }).await;
+        match failed {
+            Err(NoRun::BeforeStart { error, .. }) => assert_eq!(error, "delivery refused: internal (500): Webhook sync endpoint error: credential \"kit_test\" was refused"),
+            Err(other) => panic!("a door that failed is a run that stopped before it started: {other:?}"),
+            Ok(_) => panic!("a door that failed started a run"),
+        }
+        match run_delivery(&tool_answering(406), &DeliveryRun { program: "reply", external: "kit_inbox", sent: &sent }).await {
+            Err(NoRun::Unreadable(why)) => assert_eq!(why, "the delivery for 'reply' was not taken: delivery refused: internal (406)"),
+            Err(other) => panic!("a refused delivery is that program's failure: {other:?}"),
+            Ok(_) => panic!("a refused delivery started a run"),
+        }
+        let _ = std::fs::remove_file(&body);
     }
 
     #[test]

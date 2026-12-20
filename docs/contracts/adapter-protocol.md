@@ -2930,6 +2930,8 @@ To tell a refusal from a door that failed, `listen-fire run --webhook --json` pr
 
 A program a delivery starts may only read: a module that only receives, such as an email module, has nothing to write. Such a program checks what it read itself, and fails when it is wrong. It is judged as any program is.
 
+A module's door may read the vendor before it takes a delivery: Resend's notification carries only an id, and the door fetches the email. When that read fails, the door answers a server error, so the vendor sends the delivery again later, and no run starts. The kit judges that as a run that stopped before it started, with the error the host gave: in a pass that expects a failure (fails every time, not signed in) by that pass's rules on tries and on naming the connection, and in any other pass as the program's failure.
+
 The run the delivery starts is judged as a program run by hand is, in the clean run and in every pass. The report names the programs a delivery started: `started by a delivery  reply`. In `kit-report.json`, each program says `"startedBy": "delivery"` or `"startedBy": "hand"`.
 
 A delivery runs every listen on its edge, and the kit's project holds all of the module's write programs. So a declared delivery must start exactly the one program it is declared for. When it starts none, or another one too, that program fails by name: `the delivery for 'reply' also started 'shout': make each program's listen match only its own delivery`. Narrow each listen with a `WHERE`, as `reply` does above.
