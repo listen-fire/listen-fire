@@ -15,6 +15,7 @@ import type { ModuleContext } from 'module-kit';
 
 import { singleParentLink } from 'movement-engine/public/adapter';
 import { logger } from 'movement-engine/public/log';
+import { isHostStop } from './api_client';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE } from './types';
 import { createNoopTracer } from './shared';
 
@@ -159,6 +160,8 @@ async function fetchFileBlob(
       const contentType = fileValue.contentType ?? 'application/octet-stream';
       return { blob: new Blob([bytes], { type: contentType }), contentType };
     } catch (err) {
+      // The inline text below stands in for bytes that cannot be read, not for a call the host ended.
+      if (isHostStop(err)) throw err;
       logger.warn('[AffinityAdapter.createFile] file retrieval failed', {
         name: fileValue.name,
         error: err instanceof Error ? err.message : String(err),
