@@ -173,7 +173,7 @@ describe('Gmail settings', () => {
   });
 
   it('reads the defaults when nothing is set and the numbers when they are', () => {
-    expect(gmailSettingsFrom({})).toEqual({ searchCeiling: 100, searchPages: 20, resyncPages: 100, narrowPages: 5, pollBatch: 100, resyncHours: 24, pendingGraceSeconds: 900, resyncOverlapSeconds: 900, maxAttachmentBytes: 26214400, maxAttachedBytes: 18874368 });
-    expect(gmailSettingsFrom({ search_ceiling: '500', search_pages: '1' })).toEqual({ searchCeiling: 500, searchPages: 1, resyncPages: 100, narrowPages: 5, pollBatch: 100, resyncHours: 24, pendingGraceSeconds: 900, resyncOverlapSeconds: 900, maxAttachmentBytes: 26214400, maxAttachedBytes: 18874368 });
+    expect(gmailSettingsFrom({})).toEqual({ searchCeiling: 100, searchPages: 20, resyncPages: 100, narrowPages: 5, pollBatch: 100, resyncHours: 24, pendingGraceSeconds: 900, resyncOverlapSeconds: 900, maxAttachmentBytes: 26214400, maxAttachedBytes: 18874368, bodyTextCharacters: 16777216 });
+    expect(gmailSettingsFrom({ search_ceiling: '500', search_pages: '1' })).toEqual({ searchCeiling: 500, searchPages: 1, resyncPages: 100, narrowPages: 5, pollBatch: 100, resyncHours: 24, pendingGraceSeconds: 900, resyncOverlapSeconds: 900, maxAttachmentBytes: 26214400, maxAttachedBytes: 18874368, bodyTextCharacters: 16777216 });
   });
 });

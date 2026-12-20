@@ -270,7 +270,10 @@ const SILENT: ModuleLog = { debug: () => undefined, info: () => undefined, warn:
 /** One poll's messages by id, each fetched at most once (null: deleted). */
 class Fetched {
   private readonly held = new Map<string, Promise<GmailMessage | null>>();
-  constructor(private readonly client: GmailApiClient) {}
+  constructor(
+    private readonly client: GmailApiClient,
+    private readonly bodyTextCharacters: number,
+  ) {}
 
   raw(id: string): Promise<GmailMessage | null> {
     let message = this.held.get(id);
@@ -283,7 +286,7 @@ class Fetched {
 
   async record(id: string): Promise<GmailMessageRecord | null> {
     const message = await this.raw(id);
-    return message === null ? null : decodeGmailMessage(message);
+    return message === null ? null : decodeGmailMessage(message, { bodyTextCharacters: this.bodyTextCharacters });
   }
 }
 
@@ -327,7 +330,7 @@ export class GmailPollSource {
     }
 
     const messages = watch.edge === GMAIL_MESSAGES_COLLECTION;
-    const fetch = new Fetched(client);
+    const fetch = new Fetched(client, this.settings.bodyTextCharacters);
     const taken = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
 
     // The stretch around a resync is searched again (`recheck`); a resync in

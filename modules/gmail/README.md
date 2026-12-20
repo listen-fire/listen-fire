@@ -67,7 +67,7 @@ A message that has only an HTML body gets its text from a converter in this modu
 line, writes headings in capitals, follows a link with its address in square brackets, numbers lists and indents a list
 inside a list, puts `> ` before each line of a quotation, and wraps lines at 80 columns. A table is read as running
 text. It reads the HTML in one pass, so a message with tags that never end costs time in step with its size, and it reads
-at most 16 MiB of it, ending the text with a line that says the rest is not shown.
+at most `body_text_characters` characters of text (a whole number from 1 to 67,108,864, default 16,777,216): `listen-fire connect @lf/gmail --setting body_text_characters=1000000`. When the text is longer, `Body` ends with the line `[The rest of this message is not shown: it is longer than 1000000 characters. The setting body_text_characters sets this limit.]`, so a program that reads it can tell. A value that is not a whole number in that range fails the call by name; it is not replaced by the default.
 
 It matches what the `html-to-text` package made for the mail it was recorded against (`__test__/fixtures`), except that
 only the character names of HTML 4 decode (a name from HTML 5, or one with no `;`, stays as written), and a quotation or

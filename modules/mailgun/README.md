@@ -10,7 +10,7 @@ listen-fire connect @lf/mailgun --webhook-secret <your HTTP webhook signing key>
 listen-fire credential add --module mailgun mail
 ```
 
-`connect` asks for one optional setting, `signature_max_age_seconds` (see What the signature covers below). Press return to take its default of 300.
+`connect` asks for two optional settings: `signature_max_age_seconds` (see What the signature covers below), default 300, and `body_text_characters` (see The text of an HTML email below), default 16,777,216. Press return to take a default.
 
 Receiving needs only the webhook signing key, given to `--webhook-secret`. The credential is for attachments, and both its fields may be left empty when the program reads none:
 
@@ -46,6 +46,14 @@ listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 ```
 
 The `Emails` edge, the `Email` record and its `Attachments` are the same as `@lf/resend`'s; the `@lf/resend` README lists them.
+
+## The text of an HTML email
+
+An email that has only an HTML body gets its `Body` from a converter in this module: paragraphs are set apart by a blank line, headings are in capitals, a link is followed by its address in square brackets, and lines wrap at 80 columns. The text is at most `body_text_characters` characters (a whole number from 1 to 67,108,864, default 16,777,216): `listen-fire connect @lf/mailgun --setting body_text_characters=1000000`. When the text is longer, `Body` ends with this line, so a program that reads it can tell:
+
+`[The rest of this message is not shown: it is longer than 1000000 characters. The setting body_text_characters sets this limit.]`
+
+A value that is not a whole number in that range fails the check by name; it is not replaced by the default.
 
 ## Attachments
 

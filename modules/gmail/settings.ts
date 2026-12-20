@@ -5,6 +5,8 @@
 
 import type { AdapterModuleDefinition } from 'module-kit/define';
 
+import { BODY_TEXT_CHARACTERS_DEFAULT, BODY_TEXT_CHARACTERS_MOST } from './html_text';
+
 export const GMAIL_SEARCH_CEILING_DEFAULT = 100;
 /** Every message is its own request, so the ceiling stays well under what one list page may hold. */
 export const GMAIL_SEARCH_CEILING_MOST = 500;
@@ -56,6 +58,8 @@ export interface GmailSettings {
   maxAttachedBytes: number;
   /** How far before the last seen time a resync's search starts, and how long after the resync the recent stretch is searched again. */
   resyncOverlapSeconds: number;
+  /** The most characters of text made from a message that has only an HTML body; past it the text ends with a line that says so. */
+  bodyTextCharacters: number;
 }
 
 export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
@@ -69,6 +73,7 @@ export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
   resyncOverlapSeconds: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
   maxAttachmentBytes: GMAIL_ATTACHMENT_BYTES_DEFAULT,
   maxAttachedBytes: GMAIL_ATTACHED_BYTES_DEFAULT,
+  bodyTextCharacters: BODY_TEXT_CHARACTERS_DEFAULT,
 };
 
 export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
@@ -120,6 +125,11 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   {
     name: 'max_attached_bytes',
     label: `The most bytes of the files attached to one message or draft, all together, 1 to ${GMAIL_ATTACHED_BYTES_MOST} (${GMAIL_ATTACHED_BYTES_DEFAULT}); a message of more than 25 MiB is refused whatever this says`,
+    optional: true,
+  },
+  {
+    name: 'body_text_characters',
+    label: `The most characters of text made from a message that has only an HTML body, 1 to ${BODY_TEXT_CHARACTERS_MOST} (${BODY_TEXT_CHARACTERS_DEFAULT}); past it the Body ends with a line that says the rest is not shown`,
     optional: true,
   },
 ];
@@ -175,6 +185,11 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
       name: 'max_attached_bytes',
       range: { least: 1, most: GMAIL_ATTACHED_BYTES_MOST },
       fallback: GMAIL_ATTACHED_BYTES_DEFAULT,
+    }),
+    bodyTextCharacters: wholeNumber(settings['body_text_characters'], {
+      name: 'body_text_characters',
+      range: { least: 1, most: BODY_TEXT_CHARACTERS_MOST },
+      fallback: BODY_TEXT_CHARACTERS_DEFAULT,
     }),
   };
 }

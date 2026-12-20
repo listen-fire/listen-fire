@@ -183,9 +183,9 @@ function walk(part: GmailPart | null | undefined, into: Walked): void {
   for (const child of part.parts ?? []) walk(child, into);
 }
 
-function stripHtml(html: string): string {
+function stripHtml(html: string, cap: number | undefined): string {
   try {
-    return htmlText(html);
+    return htmlText(html, cap === undefined ? {} : { cap });
   } catch {
     return html;
   }
@@ -204,13 +204,13 @@ function messageDate(message: GmailMessage): string | null {
 }
 
 /** Flatten one Gmail message into the record the adapter publishes. */
-export function decodeGmailMessage(message: GmailMessage): GmailMessageRecord {
+export function decodeGmailMessage(message: GmailMessage, options: { bodyTextCharacters?: number } = {}): GmailMessageRecord {
   const collected: Walked = { text: [], html: [], attachments: [] };
   walk(message.payload, collected);
 
   const bodyText = collected.text.join('\n').trim();
   const bodyHtml = collected.html.join('\n').trim();
-  const body = bodyText !== '' ? bodyText : bodyHtml !== '' ? stripHtml(bodyHtml) : '';
+  const body = bodyText !== '' ? bodyText : bodyHtml !== '' ? stripHtml(bodyHtml, options.bodyTextCharacters) : '';
 
   const attachments: GmailAttachmentRef[] = collected.attachments.map((attachment) => ({
     ...attachment,

@@ -16,6 +16,7 @@
 
 import type { AdapterModuleDefinition } from 'module-kit/define';
 
+import { BODY_TEXT_CHARACTERS_DEFAULT, BODY_TEXT_CHARACTERS_MOST } from './html_text';
 import type { EmailAttachment, EmailPayload } from './types';
 
 const DEFAULT_API_BASE_URL = 'https://api.resend.com';
@@ -49,6 +50,7 @@ const RESEND_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings
   { name: 'max_attachments_per_email', label: 'Most attachments of one email whose files can be read (50)', optional: true },
   { name: 'attachment_pages', label: `Most pages of 100 an email's attachment listing may take, 1 to ${MOST_ATTACHMENT_PAGES} (${DEFAULT_ATTACHMENT_PAGES})`, optional: true },
   { name: 'signature_max_age_seconds', label: 'Seconds a delivery\'s signed time may differ from this clock (300)', optional: true },
+  { name: 'body_text_characters', label: `Most characters of text made from an email that has only an HTML body, 1 to ${BODY_TEXT_CHARACTERS_MOST} (${BODY_TEXT_CHARACTERS_DEFAULT})`, optional: true },
 ];
 
 /** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
@@ -80,6 +82,17 @@ function attachmentPagesFrom(settings: Readonly<Record<string, string | undefine
   const count = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isSafeInteger(count) || count < 1 || count > MOST_ATTACHMENT_PAGES) {
     throw new Error(`@lf/resend: the setting attachment_pages must be a whole number from 1 to ${MOST_ATTACHMENT_PAGES}; it is ${JSON.stringify(raw)}.`);
+  }
+  return count;
+}
+
+/** The limit from an install's settings. A value that is not a whole number from 1 to the most throws, naming the setting: it is never replaced by the default. */
+export function bodyTextCharactersFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['body_text_characters'];
+  if (raw === undefined) return BODY_TEXT_CHARACTERS_DEFAULT;
+  const count = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(count) || count < 1 || count > BODY_TEXT_CHARACTERS_MOST) {
+    throw new Error(`@lf/resend: the setting body_text_characters must be a whole number from 1 to ${BODY_TEXT_CHARACTERS_MOST}; it is ${JSON.stringify(raw)}.`);
   }
   return count;
 }

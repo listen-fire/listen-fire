@@ -10,7 +10,7 @@ listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
 listen-fire credential add --module resend mail
 ```
 
-`connect` asks for two optional settings: `max_attachments_per_email` (see Attachments below), default 50, and `signature_max_age_seconds` (see the signature below), default 300. Press return to take a default.
+`connect` asks for four optional settings: `max_attachments_per_email` (see Attachments below), default 50, `attachment_pages` (see Attachments below), default 100, `signature_max_age_seconds` (see the signature below), default 300, and `body_text_characters` (see The text of an HTML email below), default 16,777,216. Press return to take a default.
 
 The credential asks for:
 
@@ -40,6 +40,14 @@ listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 - `Emails` is the edge each message arrives on. A listen names the keys it takes: `e.Key` is the plus suffix of the address, lower case, and `""` for mail sent to the address itself.
 - An `Email` has `Message Id`, `Key`, `Subject`, `From`, `To`, `HTML Body`, `Plain Body`, `Body` (plain text, made from the HTML when there is no plain part) and `Forwarded Through` (the inboxes that forwarded it, from its forwarding headers).
 - `m-[:Attachments]->` reaches each `Attachment`: `Name`, `Content Type`, `Size` and `File`.
+
+## The text of an HTML email
+
+An email that has only an HTML body gets its `Body` from a converter in this module: paragraphs are set apart by a blank line, headings are in capitals, a link is followed by its address in square brackets, and lines wrap at 80 columns. The text is at most `body_text_characters` characters (a whole number from 1 to 67,108,864, default 16,777,216): `listen-fire connect @lf/resend --setting body_text_characters=1000000`. When the text is longer, `Body` ends with this line, so a program that reads it can tell:
+
+`[The rest of this message is not shown: it is longer than 1000000 characters. The setting body_text_characters sets this limit.]`
+
+A value that is not a whole number in that range fails the check by name; it is not replaced by the default.
 
 ## Attachments
 

@@ -57,6 +57,8 @@ export interface EmailSources {
    *  stored it (`attachments.ts`): the provider's response body and the size
    *  it states, which the kit stores through the host's file door. */
   fetchAttachment(handle: string): Promise<ResolvedFileSource>;
+  /** The install's `body_text_characters`; throws, naming it, when the setting is bad. Absent: the default. */
+  bodyTextCharacters?(): number;
 }
 
 // ── Adapter ────────────────────────────────────────────────────────────────
@@ -286,7 +288,7 @@ export class EmailAdapter extends BaseAdapter implements Adapter {
     // only reached via the `-[:Attachments]->` edge). Treat it as the message.
     if (typeId === EMAIL_RECORD_TYPE_ID) {
       const payload = (positionData(input.position) ?? {}) as Partial<EmailPayload>;
-      if (fieldId === 'content') return normalisedBody(payload);
+      if (fieldId === 'content') return normalisedBody(payload, { bodyTextCharacters: this.sources.bodyTextCharacters?.() });
       return (payload as Record<string, unknown>)[fieldId] ?? null;
     }
     if (typeId === EMAIL_ATTACHMENT_TYPE_ID) {
@@ -388,9 +390,9 @@ function isMarkupText(text: string): boolean {
   return trimmed.startsWith('<') && STRUCTURAL_TAG.test(trimmed);
 }
 
-function stripHtml(html: string): string {
+function stripHtml(html: string, cap: number | undefined): string {
   try {
-    return htmlToText(html);
+    return htmlToText(html, cap === undefined ? {} : { cap });
   } catch {
     return html;
   }
@@ -404,12 +406,13 @@ function stripHtml(html: string): string {
  * when neither is set (treated as an empty body, not null, so downstream
  * string operators don't break).
  */
-export function normalisedBody(payload: Partial<EmailPayload>): string {
+export function normalisedBody(payload: Partial<EmailPayload>, options: { bodyTextCharacters?: number | undefined } = {}): string {
+  const cap = options.bodyTextCharacters;
   if (payload.bodyText && payload.bodyText.length > 0) {
-    return isMarkupText(payload.bodyText) ? stripHtml(payload.bodyText) : payload.bodyText;
+    return isMarkupText(payload.bodyText) ? stripHtml(payload.bodyText, cap) : payload.bodyText;
   }
   if (payload.bodyHtml && payload.bodyHtml.length > 0) {
-    return stripHtml(payload.bodyHtml);
+    return stripHtml(payload.bodyHtml, cap);
   }
   return '';
 }
@@ -542,13 +545,13 @@ function pushForwardingHeaders(payload: Record<string, unknown>, push: (raw: str
  *  different emails sharing one would be one arrival, the second silently
  *  dropped. A provider redelivers on anything but a 2xx, and one email is one
  *  run. */
-export function emailArrival(payload: Record<string, unknown>, identityOf?: string): Arrival {
+export function emailArrival(payload: Record<string, unknown>, options: { identityOf?: string; bodyTextCharacters?: number } = {}): Arrival {
   const recipient = typeof payload['recipient'] === 'string' ? payload['recipient'] : undefined;
-  const identity = identityOf ?? crypto.randomUUID();
+  const identity = options.identityOf ?? crypto.randomUUID();
   return {
     edge: EMAILS_EDGE,
     identity,
     // Naming the record is what makes the host read its edges and files through the catalog's types: a landing that names none is read through the module itself, and an attachment's `File` then arrives as plain data.
-    landing: { recordId: identity, recordType: 'Email', fields: { ...payload, content: normalisedBody(payload), [EMAIL_FORWARDED_THROUGH_FIELD]: forwardedThrough(payload), [EMAIL_KEY_FIELD]: inboxKeyOf(recipient) } },
+    landing: { recordId: identity, recordType: 'Email', fields: { ...payload, content: normalisedBody(payload, options), [EMAIL_FORWARDED_THROUGH_FIELD]: forwardedThrough(payload), [EMAIL_KEY_FIELD]: inboxKeyOf(recipient) } },
   };
 }

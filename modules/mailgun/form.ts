@@ -6,6 +6,7 @@ import type { AdapterModuleDefinition } from 'module-kit/define';
 import { sha256, toHex, utf8 } from 'module-kit/hashing';
 import { hmacSha256Hex, sameText } from 'module-kit/inbound';
 
+import { BODY_TEXT_CHARACTERS_DEFAULT, BODY_TEXT_CHARACTERS_MOST } from './html_text';
 import type { EmailAttachment, EmailPayload } from './types';
 
 /** The handle of an attachment the post listed with no link. */
@@ -60,6 +61,7 @@ export const DEFAULT_SIGNATURE_MAX_AGE_SECONDS = 300;
 /** The settings an install may give, all optional. */
 export const MAILGUN_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   { name: 'signature_max_age_seconds', label: 'Seconds a post\'s signed time may differ from this clock (300)', optional: true },
+  { name: 'body_text_characters', label: `Most characters of text made from an email that has only an HTML body, 1 to ${BODY_TEXT_CHARACTERS_MOST} (${BODY_TEXT_CHARACTERS_DEFAULT})`, optional: true },
 ];
 
 /** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
@@ -71,6 +73,17 @@ export function signatureMaxAgeFrom(settings: Readonly<Record<string, string | u
     throw new Error(`@lf/mailgun: the setting signature_max_age_seconds must be a whole number of seconds, at least 1; it is ${JSON.stringify(raw)}.`);
   }
   return seconds;
+}
+
+/** The limit from an install's settings. A value that is not a whole number from 1 to the most throws, naming the setting: it is never replaced by the default. */
+export function bodyTextCharactersFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['body_text_characters'];
+  if (raw === undefined) return BODY_TEXT_CHARACTERS_DEFAULT;
+  const count = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(count) || count < 1 || count > BODY_TEXT_CHARACTERS_MOST) {
+    throw new Error(`@lf/mailgun: the setting body_text_characters must be a whole number from 1 to ${BODY_TEXT_CHARACTERS_MOST}; it is ${JSON.stringify(raw)}.`);
+  }
+  return count;
 }
 
 /** Why a post's signed time is too far from the clock, or undefined when it is within `maxAgeSeconds`. Strict: only digits are a time. */

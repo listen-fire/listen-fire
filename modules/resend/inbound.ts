@@ -22,6 +22,8 @@ export interface ResendInboundSources {
   access(): Promise<ResendAccess>;
   /** The install's `signature_max_age_seconds`; throws, naming it, when the setting is bad. */
   signatureMaxAgeSeconds(): number;
+  /** The install's `body_text_characters`; throws, naming it, when the setting is bad. */
+  bodyTextCharacters(): number;
 }
 
 /** One request at Resend's door. */
@@ -58,5 +60,5 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
   const access = await sources.access();
   const apiKey = resendApiKey(access, 'a Resend notification carries only ids, and the message is fetched with it');
   const payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments, attachmentPages: access.attachmentPages }, envelope.email_id);
-  return accepted([], { arrivals: [emailArrival(payload, envelope.email_id)] });
+  return accepted([], { arrivals: [emailArrival(payload, { identityOf: envelope.email_id, bodyTextCharacters: sources.bodyTextCharacters() })] });
 }

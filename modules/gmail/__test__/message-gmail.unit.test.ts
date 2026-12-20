@@ -2,6 +2,7 @@
 // address headers and the attachment listing. No network, no graph.
 
 import type { GmailMessage, GmailPart } from '../api_client';
+import { gmailSettingsFrom } from '../settings';
 
 import {
   decodeGmailMessage,
@@ -230,5 +231,28 @@ describe('the address fields', () => {
     );
     expect(decoded.toAddresses).toEqual(addresses);
     expect(decoded.to).toHaveLength(2);
+  });
+});
+
+describe('the text of a message that has only an HTML body, cut at body_text_characters', () => {
+  const html = message(textPart('text/html', '<p>0123456789</p>'.repeat(10)));
+
+  it('is cut at the setting and the Body says so', () => {
+    const { bodyTextCharacters } = gmailSettingsFrom({ body_text_characters: '50' });
+    const body = decodeGmailMessage(html, { bodyTextCharacters }).body;
+    expect(body.endsWith('[The rest of this message is not shown: it is longer than 50 characters. The setting body_text_characters sets this limit.]')).toBe(true);
+    expect(body.indexOf('\n\n[The rest')).toBe(50);
+  });
+
+  it('is not cut by the default, and a plain text part is never cut', () => {
+    expect(decodeGmailMessage(html, { bodyTextCharacters: gmailSettingsFrom({}).bodyTextCharacters }).body).not.toContain('[The rest');
+    expect(decodeGmailMessage(message(textPart('text/plain', 'x'.repeat(500))), { bodyTextCharacters: 50 }).body).toBe('x'.repeat(500));
+  });
+
+  it('fails the call naming the setting when it cannot be read, and is never the default', () => {
+    for (const raw of ['0', '-1', 'many', '', '1.5', String(2 ** 26 + 1)]) {
+      expect(() => gmailSettingsFrom({ body_text_characters: raw })).toThrow(/body_text_characters/);
+    }
+    expect(gmailSettingsFrom({ body_text_characters: String(2 ** 26) }).bodyTextCharacters).toBe(2 ** 26);
   });
 });

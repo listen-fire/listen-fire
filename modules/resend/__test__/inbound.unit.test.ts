@@ -254,3 +254,38 @@ describe('@lf/resend keeps an attachment entry it cannot read, in its place', ()
     expect(calls).toHaveLength(before);
   });
 });
+
+describe('@lf/resend cuts the text of an HTML email at body_text_characters', () => {
+  const HTML_MESSAGE = { ...MESSAGE, text: undefined, html: '<p>0123456789</p>'.repeat(10) };
+  const bodyOf = async (settings: Record<string, string>): Promise<unknown> => {
+    const credential: ModuleCredential = { name: 'resend', fields: async () => ({ apiKey: 're_1' }), update: async () => {} };
+    const adapter = resendModule.create(lentContext({
+      tenant: 'team-1',
+      credential,
+      fetch: async (url) => new Response(JSON.stringify(String(url).includes('/attachments') ? { data: [], has_more: false } : HTML_MESSAGE)),
+      log: silent,
+      files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} },
+      kv: refusingKv('no kv'),
+      validateResults: true,
+      constructionArgs: settings,
+    }));
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    return arrival.landing.fields['content'];
+  };
+
+  it('ends the Body with a line that says the rest is not shown, when the text is longer than the setting', async () => {
+    const body = String(await bodyOf({ body_text_characters: '50' }));
+    expect(body.endsWith('\n\n[The rest of this message is not shown: it is longer than 50 characters. The setting body_text_characters sets this limit.]')).toBe(true);
+    expect(body.indexOf('\n\n[The rest')).toBe(50);
+  });
+
+  it('leaves the same email whole with the setting left out', async () => {
+    expect(String(await bodyOf({}))).not.toContain('[The rest');
+  });
+
+  it.each([['0'], ['-1'], ['many'], ['1.5'], [''], [String(2 ** 26 + 1)]])('fails by name on the setting %j, and does not use the default', async (value) => {
+    await expect(bodyOf({ body_text_characters: value })).rejects.toThrow(/@lf\/resend: the setting body_text_characters must be a whole number from 1 to 67108864/);
+  });
+});

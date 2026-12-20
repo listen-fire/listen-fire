@@ -390,3 +390,27 @@ describe('@lf/mailgun keeps an attachment that has no file name or no link', () 
     ]);
   });
 });
+
+describe('@lf/mailgun cuts the text of an HTML email at body_text_characters', () => {
+  const HTML = { sender: 'ada@example.com', recipient: 'in+k@lf.test', subject: 'Hello', 'body-html': '<p>0123456789</p>'.repeat(10), 'Message-Id': '<m-2@example.com>' };
+  const bodyOf = async (settings: Record<string, string>): Promise<unknown> => {
+    const answer = await load(settings).adapter.checkInbound!(request({ body: delivery(HTML, { token: 'tok-2' }), secret: KEY }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    return arrival.landing.fields['content'];
+  };
+
+  it('ends the Body with a line that says the rest is not shown, when the text is longer than the setting', async () => {
+    const body = String(await bodyOf({ body_text_characters: '50' }));
+    expect(body.endsWith('\n\n[The rest of this message is not shown: it is longer than 50 characters. The setting body_text_characters sets this limit.]')).toBe(true);
+    expect(body.indexOf('\n\n[The rest')).toBe(50);
+  });
+
+  it('leaves the same email whole with the setting left out', async () => {
+    expect(String(await bodyOf({}))).not.toContain('[The rest');
+  });
+
+  it.each([['0'], ['-1'], ['many'], ['1.5'], [''], [String(2 ** 26 + 1)]])('fails by name on the setting %j, and does not use the default', async (value) => {
+    await expect(bodyOf({ body_text_characters: value })).rejects.toThrow(/@lf\/mailgun: the setting body_text_characters must be a whole number from 1 to 67108864/);
+  });
+});

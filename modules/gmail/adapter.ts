@@ -285,7 +285,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     const found = cursor.found + refs.length;
     const pages = cursor.pages + 1;
     const records = await new LabelNames(client).named(
-      await Promise.all(refs.map(async (ref) => decodeGmailMessage(await client.getMessage(ref.id)))),
+      await Promise.all(refs.map(async (ref) => decodeGmailMessage(await client.getMessage(ref.id), { bodyTextCharacters: this.settings.bodyTextCharacters }))),
     );
     const searched = gmailQueryOfWhere(input.where);
     const items = records.map((record) => messagePosition(searched === undefined ? record : { ...record, query: searched }));
@@ -316,7 +316,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     }
     const client = await this.client();
     try {
-      const [record] = await new LabelNames(client).named([decodeGmailMessage(await client.getMessage(input.externalId))]);
+      const [record] = await new LabelNames(client).named([decodeGmailMessage(await client.getMessage(input.externalId), { bodyTextCharacters: this.settings.bodyTextCharacters })]);
       return { ...record };
     } catch (error) {
       if (error instanceof GmailApiError && error.status === 404) return null;

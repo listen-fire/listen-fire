@@ -21,6 +21,8 @@ export interface MailgunInboundSources {
   nowSeconds(): number;
   /** The install's `signature_max_age_seconds`; throws, naming it, when the setting is bad. */
   maxAgeSeconds(): number;
+  /** The install's `body_text_characters`; throws, naming it, when the setting is bad. */
+  bodyTextCharacters(): number;
 }
 
 /** One request at Mailgun's door. */
@@ -45,5 +47,5 @@ export function checkMailgunInbound(input: InboundCheckInput, sources: MailgunIn
   const filesRefusal = inlineFilesRefusal(form);
   if (filesRefusal !== undefined) return reply(406, { text: filesRefusal });
   const payload = normaliseInboundEmailPayload(withoutMailgunSigning(form));
-  return accepted([], { arrivals: [emailArrival(payload, mailgunEmailIdentity(payload))] });
+  return accepted([], { arrivals: [emailArrival(payload, { identityOf: mailgunEmailIdentity(payload), bodyTextCharacters: sources.bodyTextCharacters() })] });
 }
