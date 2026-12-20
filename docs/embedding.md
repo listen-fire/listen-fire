@@ -175,7 +175,7 @@ The store does the counting. Its `write` checks a key's change against the limit
 
 [The store](contracts/module-state.md#the-store) says what each call must answer, what each Postgres error becomes, and how many statements a call makes.
 
-Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; if you need more, load your own copy of the module per tenant.
+Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; a module is trusted with every tenant that connects it, and the host does not check which call a module's request names; if you need more, load your own copy of the module per tenant.
 
 ### A credential that signs in with a private key
 
