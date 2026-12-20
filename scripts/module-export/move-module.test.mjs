@@ -369,7 +369,7 @@ test('an existing empty target is used; one that is not empty is refused and lef
 test('a module that is not a folder at that commit, and a commit that does not resolve, are refused', () => {
   const fixture = makeMainCheckout();
   const template = makeTemplate();
-  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { module: 'nope' }), quiet), /no folder modules\/nope at commit/);
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { module: 'nope' }), quiet), /no folder modules\/nope or role-modules\/nope at commit/);
   refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { ref: 'deadbeef0000' }), quiet), /--ref deadbeef0000 is not a commit/);
   refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o'), { from: scratch() }), quiet), /is not a git checkout/);
 });
@@ -779,4 +779,99 @@ test('NOTICE is the same text for the same packages whatever order pnpm lists th
 
 test('NOTICE with no bundled package says so', () => {
   assert.ok(noticeText({}).includes('This module bundles no third-party package.'));
+});
+
+// ---- a module that fills a host role (role-modules/<name>) -------------------
+
+const ROLE_PACKAGE = {
+  name: '@lf/rolly-module',
+  private: true,
+  version: '0.1.0',
+  license: 'Apache-2.0',
+  scripts: { 'code:type-check': 'tsc --pretty --noEmit', test: 'jest --config jest.config.cjs', 'build:component': 'lf-build-component' },
+  lf: { name: '@lf/rolly', role: 'models', component: 'dist/rolly.wasm', reaches: ['api.rolly.example'] },
+  dependencies: { zod: '4.6.7' },
+  devDependencies: {
+    '@listen-fire/module-kit': 'workspace:^',
+    '@listen-fire/module-runtime': 'workspace:^',
+    'module-runtime': 'workspace:@listen-fire/module-runtime@*',
+  },
+};
+
+function makeRoleCheckout() {
+  const fixture = makeMainCheckout();
+  put(fixture.main, 'packages/module-runtime/package.json', JSON.stringify({ name: '@listen-fire/module-runtime', version: '0.12.9' }));
+  put(fixture.main, 'role-modules/rolly/package.json', `${JSON.stringify(ROLE_PACKAGE, null, 2)}\n`);
+  put(fixture.main, 'role-modules/rolly/component.ts', "import { slotAnswer } from 'module-runtime/module_wire/slot_answer';\nexport const a = slotAnswer;\n");
+  put(fixture.main, 'role-modules/rolly/tsconfig.json', '{"own": true}\n');
+  put(fixture.main, 'role-modules/rolly/jest.config.cjs', "// its own: it reads prompts as text\nmodule.exports = require('../../jest.config.base.cjs')(__dirname);\n");
+  put(fixture.main, 'role-modules/rolly/LICENSE', 'licence\n');
+  put(fixture.main, 'role-modules/rolly/CHANGELOG.md', '# rolly\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'a role module');
+  return { ...fixture, head: git(fixture.main, 'rev-parse', 'HEAD').trim() };
+}
+
+test('a module under role-modules/ lands at modules/<name>, and is not given what only an npm package has', () => {
+  const fixture = makeRoleCheckout();
+  const target = path.join(scratch(), 'rolly');
+  moveModule({ module: 'rolly', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), 'publish-to': 'ghcr.io/x/rolly', release: '0.18.0' }, quiet);
+  const files = filesOf(target);
+  assert.ok(files.includes('modules/rolly/component.ts') && files.includes('modules/rolly/LICENSE') && files.includes('modules/rolly/CHANGELOG.md'));
+  assert.ok(!files.some((file) => file.startsWith('role-modules/')));
+  assert.ok(!files.includes('modules/rolly/tsconfig.build.json'), 'a private module has no npm build settings');
+  assert.equal(fs.readFileSync(path.join(target, 'modules/rolly/tsconfig.json'), 'utf8'), '{"own": true}\n');
+  assert.match(fs.readFileSync(path.join(target, 'modules/rolly/jest.config.cjs'), 'utf8'), /its own/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(target, 'modules/rolly/package.json'), 'utf8'));
+  assert.equal(pkg.private, true);
+  assert.ok(!('publishConfig' in pkg) && !('build:npm' in pkg.scripts));
+  assert.deepEqual(pkg.repository, { type: 'git', url: 'https://github.com/listen-fire/rolly.git', directory: 'modules/rolly' });
+  assert.equal(pkg.devDependencies['@listen-fire/module-runtime'], '^0.12.9');
+  assert.ok(!('module-runtime' in pkg.devDependencies), 'the alias dependency is deleted');
+  assert.match(fs.readFileSync(path.join(target, 'modules/rolly/component.ts'), 'utf8'), /from '@listen-fire\/module-runtime\/module_wire\/slot_answer'/);
+  const readme = fs.readFileSync(path.join(target, 'README.md'), 'utf8');
+  assert.match(readme, /listen-fire add models=@lf\/rolly/);
+  assert.ok(!/npm package|\{\{/.test(readme));
+  const contributing = fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8');
+  assert.match(contributing, /is not an npm package/);
+  assert.ok(!/tsconfig\.build\.json|\{\{/.test(contributing));
+});
+
+test('a Rust module keeps its own scripts, and a quoted path out of its folder in Rust source is refused', () => {
+  const fixture = makeRoleCheckout();
+  const rust = { name: '@lf/rusty-module', private: true, version: '0.1.0', scripts: { 'build:component': 'node build.mjs' }, lf: { name: '@lf/rusty', role: 'limiter', component: 'dist/rusty.wasm', reaches: [] } };
+  put(fixture.main, 'role-modules/rusty/package.json', `${JSON.stringify(rust, null, 2)}\n`);
+  put(fixture.main, 'role-modules/rusty/Cargo.toml', '[package]\nname = "rusty"\n');
+  put(fixture.main, 'role-modules/rusty/src/lib.rs', 'pub const A: &str = "fine";\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'a rust module');
+  const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
+  const target = path.join(scratch(), 'rusty');
+  moveModule({ module: 'rusty', from: fixture.main, ref, target, template: makeTemplate() }, quiet);
+  const pkg = JSON.parse(fs.readFileSync(path.join(target, 'modules/rusty/package.json'), 'utf8'));
+  assert.deepEqual(Object.keys(pkg.scripts), ['build:component']);
+  put(fixture.main, 'role-modules/rusty/src/lib.rs', 'const T: &str = include_str!("../../../packages/x/table.json");\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'leaks');
+  refusal(() => moveModule({ module: 'rusty', from: fixture.main, ref: 'HEAD', target: path.join(scratch(), 'o'), template: makeTemplate() }, quiet), /modules\/rusty\/src\/lib\.rs line 1: '\.\.\/\.\.\/\.\.\/packages\/x\/table\.json' leaves the module's folder/);
+});
+
+test('a name found under both modules/ and role-modules/ is refused, and the refusal names both', () => {
+  const fixture = makeRoleCheckout();
+  put(fixture.main, 'role-modules/foo/package.json', '{}');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'twice');
+  refusal(() => moveModule({ module: 'foo', from: fixture.main, ref: 'HEAD', target: path.join(scratch(), 'o'), template: makeTemplate() }, quiet), /both modules\/foo and role-modules\/foo exist/);
+});
+
+test('a block of a page may hold another', () => {
+  assert.equal(render('{{#unless a}}\n{{#if b}}\nboth\n{{/if}}\n{{/unless}}\n', { a: false, b: true }), 'both\n');
+  assert.equal(render('{{#unless a}}\n{{#if b}}\nboth\n{{/if}}\n{{/unless}}\n', { a: true, b: true }), '');
+});
+
+test('second pass: a name compared with ".." is no path, and ".." handed to a call still is', () => {
+  const written = (source) => new Map([['modules/foo/a.ts', Buffer.from(source)]]);
+  checkResult(written(`if (segment === '..') return 'holds a ".." part';\nif (segment !== '..') return 2;\n`), { moduleDir: 'modules/foo' });
+  refusal(() => checkResult(written("const up = path.join(base, '..');\n"), { moduleDir: 'modules/foo' }), /line 1: '\.\.' leaves the module's folder/);
+  refusal(() => checkResult(written("const up = '..';\n"), { moduleDir: 'modules/foo' }), /line 1: '\.\.' leaves the module's folder/);
 });

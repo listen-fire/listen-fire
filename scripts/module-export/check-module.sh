@@ -30,7 +30,16 @@ source "$root/scripts/program.sh"
 read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
 # The tag that publishes a module names its folder, and the program reads lf.name from the module, so the two must agree.
 lf_name="$(read_module name)"
-[ "$lf_name" = "@lf/$name" ] || { echo "Expected modules/$name/package.json to give lf.name \"@lf/$name\"; found \"$lf_name\"." >&2; exit 1; }
+# A module that fills a host role is named by what it provides, not by its folder: models-anthropic is @lf/anthropic.
+role="$(read_module role)"
+if [ -n "$role" ]; then
+  case "$lf_name" in
+    @lf/?*) ;;
+    *) echo "Expected modules/$name/package.json to give lf.name \"@lf/<name>\", as a module that fills the $role role does; found \"$lf_name\"." >&2; exit 1 ;;
+  esac
+else
+  [ "$lf_name" = "@lf/$name" ] || { echo "Expected modules/$name/package.json to give lf.name \"@lf/$name\"; found \"$lf_name\"." >&2; exit 1; }
+fi
 component="modules/$name/$(read_module component)"
 # A module marked private in its package.json is not an npm package.
 private="$(read_module private)"
@@ -54,10 +63,22 @@ step "NOTICE"
 node "$root/scripts/write-notice.mjs" "$folder" --stdout | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
 
 cd "$folder"
-step "type-check"
-corepack pnpm code:type-check
-step "unit tests"
-corepack pnpm test -- --maxWorkers=2
+# A module without a script for a step is not given a made up one. A module that is not TypeScript may have none.
+skipped=""
+if [ "$(read_module has-script:code:type-check)" = true ]; then
+  step "type-check"
+  corepack pnpm code:type-check
+else
+  step "type-check: skipped, package.json has no code:type-check script"
+  skipped="$skipped type-check"
+fi
+if [ "$(read_module has-script:test)" = true ]; then
+  step "unit tests"
+  corepack pnpm test -- --maxWorkers=2
+else
+  step "unit tests: skipped, package.json has no test script"
+  skipped="$skipped unit-tests"
+fi
 if [ "$private" = false ]; then
   step "build the npm package"
   corepack pnpm build:npm
@@ -82,6 +103,12 @@ step "modules publish --dry-run, with listen-fire $newest"
 "$newest_program" modules publish "modules/$name" --dry-run --to "$(read_module publish-to)"
 
 while read -r release _ <&3; do
+  if [ -n "$role" ]; then
+    # listen-fire modules test refuses a module that fills a role (MODULE_ROLE_NOT_SUPPORTED).
+    step "modules test, with listen-fire $release: skipped, it does not take a module that fills the $role role yet"
+    skipped="$skipped modules-test"
+    break
+  fi
   step "modules test, with listen-fire $release"
   program="$(program_for "$release")"
   "$program" modules test "modules/$name"
@@ -95,8 +122,8 @@ if [ "$private" = false ]; then
   now="$(node scripts/sha256.mjs "$kept_tarball")"
   [ "$now" = "$npm_tested" ] || { echo "Expected the npm tarball to be the one packed before the module tests ran, $npm_tested; found $now. Something changed it while the tests ran." >&2; exit 1; }
   printf '%s  %s\n%s  %s\n' "$tested" "$component" "$npm_tested" ".checked/$name.tgz" >"$record"
-  step "every check passed; $component is $tested and .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
+  step "every check passed${skipped:+ except those skipped ($skipped )}; $component is $tested and .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
 else
   printf '%s  %s\n' "$tested" "$component" >"$record"
-  step "every check passed; $component is $tested, recorded in .checked/$name.sha256"
+  step "every check passed${skipped:+ except those skipped ($skipped )}; $component is $tested, recorded in .checked/$name.sha256"
 fi

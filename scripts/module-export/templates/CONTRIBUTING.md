@@ -33,11 +33,19 @@ The module is the folder `modules/{{name}}`. The scripts here work on a folder u
 {{#if hasUnitTests}}
 - `__test__/*.unit.test.ts`, the unit tests. {{title}}'s jest setup is `jest.config.base.cjs`, in the root folder.
 {{/if}}
+{{#if npmPackage}}
 - `tsconfig.build.json`, the settings for building the npm package into `dist/`, beside the WebAssembly file.
+{{/if}}
 - `CHANGELOG.md`, what each version changed.
 
+{{#if npmPackage}}
 {{title}} is an npm package.
 
+{{/if}}
+{{#unless npmPackage}}
+{{title}} is not an npm package: it is a WebAssembly file published to a registry, and its `package.json` says `"private": true`.
+
+{{/unless}}
 Here you install the module kit and listen-fire's other packages from npm, as any module author does. Import them by their published names, such as `@listen-fire/module-kit/define`, as the page on writing a module does.
 
 ## Check a module
@@ -48,7 +56,15 @@ From the root folder:
 corepack pnpm check modules/{{name}}
 ```
 
+{{#if npmPackage}}
 The check installs the packages `pnpm-lock.yaml` lists, type-checks the module and runs its unit tests. It builds the npm package and the WebAssembly file, and checks the npm package as npm would receive it. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
+{{/if}}
+{{#unless npmPackage}}
+The check installs the packages `pnpm-lock.yaml` lists, type-checks the module and runs its unit tests, for each of those the module's `package.json` has a script for. It builds the WebAssembly file. Then it runs a publish dry run with the newest listen-fire.
+{{/unless}}
+{{#if hasRole}}
+{{title}} fills the host role `{{role}}`, and `listen-fire modules test` does not take a module that fills a role yet, so the check does not run it, and says so. The module's own tests and the publish dry run are what it is checked by.
+{{/if}}
 
 The check installs each listen-fire release it needs into `.programs/`. To check with a listen-fire you built yourself, such as one built from listen-fire's own repository, name it in `LF_PROGRAMS`. The check then uses it in place of both releases:
 
@@ -65,6 +81,7 @@ Projects run different versions of listen-fire, so {{title}} is tested with two 
 
 A project can run a module with any release that speaks the version the module states. Testing with the oldest of those releases catches a module that works only with the newest.
 
+{{#if npmPackage}}
 ## Try the modules against an engine change
 
 To test the modules here with listen-fire packages that are not released yet, build listen-fire in your checkout of its repository with `cargo build -p listen-fire`, then run this from the root folder of this repository:
@@ -76,6 +93,7 @@ LF_PROGRAMS=<checkout>/target/debug/listen-fire scripts/against-local-engine.sh 
 It packs listen-fire's packages from your checkout into the empty folder and installs them in a copy of this repository. It runs every check on {{title}}, loads its npm package in Node, publishes it to a fake registry, and adds it by its address to a new project, all with the listen-fire that `LF_PROGRAMS` names.
 
 The script publishes to the fake registry by setting `LF_PUBLISH_TO`. When it is set, `scripts/publish-module.sh` publishes to that address instead of `publishTo`, and says so on stderr before it sends anything. Use it the same way to publish to a registry of your own while you try the scripts. GitHub Actions refuses it: if a shell of yours still exports `LF_PUBLISH_TO`, unset it before you publish for real. It fetches nothing, so every other package must already be on your machine, in pnpm's store and its cache.
+{{/if}}
 
 ## Send a change
 
@@ -83,7 +101,7 @@ A fix is a pull request to this repository. When you open a pull request, GitHub
 
 ## Releases
 
-A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs the check again. If it passes, the publish waits until a maintainer approves it on GitHub. Then the WebAssembly file is published to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} and the npm package is uploaded to npm. The npm package waits there until a maintainer approves it on npmjs.com.
+A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs the check again. If it passes, the publish waits until a maintainer approves it on GitHub. Then the WebAssembly file is published to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} {{#if npmPackage}}and the npm package is uploaded to npm. The npm package waits there until a maintainer approves it on npmjs.com.{{/if}}
 
 The file published is the file the check tested.
 

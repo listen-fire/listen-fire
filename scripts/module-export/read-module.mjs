@@ -12,6 +12,8 @@
 //   package     name, the npm package's name
 //   component   lf.component, a .wasm file directly in dist/
 //   private     true when package.json says "private": true, else false
+//   role        lf.role, the host role the module fills, or nothing printed but a line break
+//   has-script:<name>   true when package.json has a script of that name, else false
 //   npm-tag     publishConfig.tag, else latest
 //   publish-to  publishTo, the registry address the component is published to;
 //               LF_PUBLISH_TO, when set, is given instead, so that a proof can
@@ -29,7 +31,7 @@ const fail = (message) => {
 
 const [given, field] = process.argv.slice(2);
 if (given === undefined || field === undefined) {
-  console.error('usage: node scripts/read-module.mjs <module folder> <name|version|package|component|private|npm-tag|publish-to>');
+  console.error('usage: node scripts/read-module.mjs <module folder> <name|version|package|component|private|role|has-script:<name>|npm-tag|publish-to>');
   process.exit(2);
 }
 // Both sides as real paths: a shell's path can pass through a link, as macOS's /var does to /private/var.
@@ -71,6 +73,9 @@ switch (field) {
   case 'private':
     console.log(manifest.private === true ? 'true' : 'false');
     break;
+  case 'role':
+    console.log(manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role'));
+    break;
   case 'npm-tag':
     console.log(text(manifest.publishConfig?.tag ?? 'latest', 'publishConfig.tag'));
     break;
@@ -87,6 +92,12 @@ switch (field) {
     console.log(address);
     break;
   }
-  default:
-    fail(`Expected a field: name, version, package, component, private, npm-tag or publish-to; found ${JSON.stringify(field)}.`);
+  default: {
+    const script = /^has-script:(.+)$/.exec(field)?.[1];
+    if (script !== undefined) {
+      console.log(Object.hasOwn(manifest.scripts ?? {}, script) ? 'true' : 'false');
+      break;
+    }
+    fail(`Expected a field: name, version, package, component, private, role, has-script:<name>, npm-tag or publish-to; found ${JSON.stringify(field)}.`);
+  }
 }
