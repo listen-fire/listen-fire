@@ -26,7 +26,7 @@ interface Pinned {
 }
 
 const FIXTURE = JSON.parse(readFileSync(join(__dirname, 'fixtures/old_requests.json'), 'utf8')) as { requests: Pinned[] };
-const FAKE = join(__dirname, '../../../packages/fake-channels/bin/fake-channels.cjs');
+const FAKE = require.resolve('@listen-fire/fake-channels/bin/fake-channels.cjs');
 const SEND = 'https://www.googleapis.com/auth/gmail.send';
 const COMPOSE = 'https://www.googleapis.com/auth/gmail.compose';
 

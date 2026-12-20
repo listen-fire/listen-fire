@@ -2,7 +2,8 @@
 // module served as a process over the protocol (the way listen-fire runs it).
 
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { PROTOCOL_VERSION } from 'engine-contracts';
 import { noCredential, pluginsInProcess, refusingFiles, refusingKv } from 'module-kit';
@@ -59,7 +60,9 @@ describe('@lf/pdf', () => {
   });
 
   it('served as a process, answers the same over the protocol', async () => {
-    const serve = join(__dirname, '../../../packages/module-kit/bin/serve-module.cjs');
+    // The kit's package.json names its bin, and the published package keeps it under dist/.
+    const kit = require.resolve('@listen-fire/module-kit/package.json');
+    const serve = join(dirname(kit), JSON.parse(readFileSync(kit, 'utf8')).bin['serve-module']);
     const child = spawn(process.execPath, [serve, join(__dirname, '..')], { stdio: ['ignore', 'pipe', 'inherit'] });
     try {
       const port = await new Promise<number>((resolve, reject) => {
