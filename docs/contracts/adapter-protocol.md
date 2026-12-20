@@ -1615,8 +1615,9 @@ two fields of one credential:
 - A WebAssembly module that fills a role may declare one credential in its
   manifest answer, which its install entry fills. Its settings never carry,
   on any call, the key field its declaration or the stored name gives,
-  `access_token`, `expires_at`, the kept answer fields, or any `lf_token_`
-  field. The first call to every WebAssembly role module, which asks what it
+  `access_token`, `expires_at`, or any `lf_token_` field, whether the install
+  is pinned or not, and never the kept answer fields: those the pin names
+  from the first call, those the declaration names from the second. The first call to every WebAssembly role module, which asks what it
   declares, leaves out every setting whose value is shaped like a private key,
   whatever the module declares; `listen-fire connect` prints one line naming
   each setting left out, never its value. After it, a value shaped like a

@@ -414,12 +414,14 @@ fn role_settings_leaving_out(written: &str, fields: &BTreeMap<String, String>, c
         RoleCall::Manifest => None,
     };
     let key = jwt.map(|jwt| jwt.key.as_str()).or(stored_key);
-    let pinned = key.is_some();
+    // The token reaches the module only as `credential`, pinned or not: an entry with no pin (from the environment,
+    // or whose pin was removed) can still hold one.
     let withheld = |name: &str| {
         TOKEN_HOST_FIELDS.iter().any(|host| same_name(host, name))
+            || name.get(..9).is_some_and(|prefix| prefix.eq_ignore_ascii_case("lf_token_"))
             || key.is_some_and(|key| same_name(key, name))
             || stored_kept.iter().any(|kept| same_name(kept, name))
-            || (pinned && JWT_BEARER_TOKEN_FIELDS.iter().any(|token| same_name(token, name)))
+            || JWT_BEARER_TOKEN_FIELDS.iter().any(|token| same_name(token, name))
             || jwt.is_some_and(|jwt| jwt.answer_fields().any(|answer| same_name(answer, name)))
     };
     let mut settings = Obj::new();
@@ -1327,8 +1329,11 @@ mod tests {
         let entry = [("credentials", credentials.as_str()), ("client_email", "robot@example.test"), ("private_key", PEM), ("access_token", "the-token"), ("expires_at", "2026-12-20T01:00:00Z"), ("token_kind", "Bearer"), ("other", "plain")];
         let pinned: Vec<(&str, &str)> = entry.iter().copied().chain(host_fields).collect();
         // Pinned, the stored names hold from the first call; unpinned, the declaration's do from the second, and
-        // the first leaves out the value shaped like a key.
-        for (fields, first) in [(&pinned[..], vec!["client_email", "credentials", "other"]), (&entry[..], vec!["access_token", "client_email", "credentials", "expires_at", "other", "token_kind"])] {
+        // the first leaves out the value shaped like a key and the token fields. The kept answer field's name
+        // (`token_kind`) is known at the first call only from the pin.
+        let stray = [("lf_token_something_else", "x"), ("LF_Token_Other", "y")];
+        let unpinned: Vec<(&str, &str)> = entry.iter().copied().chain(stray).collect();
+        for (fields, first) in [(&pinned[..], vec!["client_email", "credentials", "other"]), (&unpinned[..], vec!["client_email", "credentials", "other", "token_kind"])] {
             // The settings alone are under test: as while connect sets the module up, no token is made.
             let client = probe_filled(fields, google_hosts(), crate::core::InstallEntry::BeingWritten);
             let every = names(client.call("probe.settings", Obj::new()).unwrap());
