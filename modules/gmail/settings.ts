@@ -20,14 +20,14 @@ export const GMAIL_POLL_BATCH_DEFAULT = 100;
 export const GMAIL_RESYNC_HOURS_DEFAULT = 24;
 /** A month: past that a resync is a mailbox walk. */
 export const GMAIL_RESYNC_HOURS_MOST = 31 * 24;
-/** Gmail's own message limit (25 MB, support.google.com/mail/answer/6584): an attachment cannot be longer. */
+/** A little past Gmail's own message limit (25 MB, support.google.com/mail/answer/6584), so no attachment Gmail holds is refused for its size. */
 export const GMAIL_ATTACHMENT_BYTES_DEFAULT = 25 * 1024 * 1024;
 /** The host's own limit for one stored file. */
 export const GMAIL_ATTACHMENT_BYTES_MOST = 100 * 1024 * 1024;
-/** What a 25 MiB message holds of attachments once they are base64 encoded (3 bytes become 4 characters), less its headers and body. */
-export const GMAIL_ATTACHED_BYTES_DEFAULT = 18 * 1024 * 1024;
-/** Gmail's message limit: files past it cannot be sent however they are encoded. */
-export const GMAIL_ATTACHED_BYTES_MOST = 25 * 1024 * 1024;
+/** What a 25 MB message holds of files once they are base64 encoded (3 bytes become 4 characters, a line break every 76), less its headers and a body of some hundred KiB. */
+export const GMAIL_ATTACHED_BYTES_DEFAULT = 17 * 1024 * 1024;
+/** The message limit (`GMAIL_MAX_MESSAGE_BYTES`): files past it cannot be sent however they are encoded. */
+export const GMAIL_ATTACHED_BYTES_MOST = 25_000_000;
 export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
 export const GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT = 15 * 60;
 /** Both bound how late Gmail's search may index a message: under five of the
@@ -124,7 +124,7 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   },
   {
     name: 'max_attached_bytes',
-    label: `The most bytes of the files attached to one message or draft, all together, 1 to ${GMAIL_ATTACHED_BYTES_MOST} (${GMAIL_ATTACHED_BYTES_DEFAULT}); a message of more than 25 MiB is refused whatever this says`,
+    label: `The most bytes of the files attached to one message or draft, all together, 1 to ${GMAIL_ATTACHED_BYTES_MOST} (${GMAIL_ATTACHED_BYTES_DEFAULT}); a message of more than 25,000,000 bytes (Google's 25 MB) is refused whatever this says`,
     optional: true,
   },
   {

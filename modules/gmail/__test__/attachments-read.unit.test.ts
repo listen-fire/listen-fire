@@ -54,6 +54,20 @@ describe('an attachment read out of a message', () => {
     expect((await adapter.download({ ref: refOf({ size: 100 }) })).size).toBe(100);
   });
 
+  it('counts the bytes, not the line breaks, so bytes exactly at the limit are accepted when Gmail sends them in lines', async () => {
+    const bytes = Buffer.alloc(100, 7);
+    const lined = bytes.toString('base64').replace(/(.{76})/g, '$1\r\n');
+    expect(lined.length).toBeGreaterThan(136);
+    const { adapter } = adapterOver({ answers: { [PATH]: { status: 200, body: { size: 100, data: lined } } }, settings: { max_attachment_bytes: '100' } });
+    expect((await adapter.download({ ref: refOf({ size: 100 }) })).size).toBe(100);
+  });
+
+  it('refuses one byte past the limit with the count of bytes, line breaks left out', async () => {
+    const lined = Buffer.alloc(101, 7).toString('base64').replace(/(.{76})/g, '$1\r\n');
+    const { adapter } = adapterOver({ answers: { [PATH]: { status: 200, body: { data: lined } } }, settings: { max_attachment_bytes: '100' } });
+    await expect(adapter.download({ ref: refOf() })).rejects.toThrow(/is 101 bytes, past the 100 bytes/);
+  });
+
   it('fails by name when Gmail no longer has the attachment', async () => {
     const { adapter } = adapterOver({ answers: {} });
     await expect(adapter.download({ ref: refOf() })).rejects.toThrow(/attachment "a\.bin" of message m-1 is not in the mailbox any more \(Gmail answered 404\)/);

@@ -31,7 +31,7 @@ import type { WriteOutcome } from 'engine-contracts';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { z } from 'zod';
 
-import { decodeBase64Exactly } from './base64';
+import { Base64TooLongError, decodeBase64Exactly } from './base64';
 
 /** The scopes a mailbox is reached through: read and send, and compose only
  *  where the sign-in opted into drafts (`GMAIL_DRAFTS_SCOPES`). */
@@ -58,12 +58,13 @@ export const GMAIL_MAX_PAGE = 500;
 /** The Gmail REST root, which the dev loop's fake replaces. */
 const GMAIL_ROOT = 'https://gmail.googleapis.com';
 
-/** The most a message may weigh to be sent or kept as a draft: Gmail's own 25 MiB
- *  for one message, counted in the bytes of the message before base64url. The
- *  whole message goes as one JSON field (`raw`), so the module holds it three
- *  times over while it builds and sends it; past this it is refused by name
+/** The most a message may weigh to be sent or kept as a draft: Google's 25 MB
+ *  for one message (support.google.com/mail/answer/6584), taken as 25,000,000
+ *  bytes so it is never past Google's figure, and counted on the message as it
+ *  is sent: headers, text and files base64 encoded with their line breaks,
+ *  before the base64url of the `raw` field. Past this it is refused by name
  *  before anything is sent. */
-export const GMAIL_MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
+export const GMAIL_MAX_MESSAGE_BYTES = 25_000_000;
 
 // ── Wire shapes ─────────────────────────────────────────────────────────────
 
@@ -479,7 +480,7 @@ const encodeQuery = (pairs: ReadonlyArray<readonly [string, string]>): string =>
 /** `/gmail/v1/users/me/<rest>`, with each piece after `users/me/` encoded. */
 const mePath = (...pieces: string[]): string => `/gmail/v1/users/${SELF}/${pieces.map(encodeURIComponent).join('/')}`;
 
-/** How many bytes a base64url text decodes to. */
+/** How many bytes a base64url text with no line breaks in it decodes to. */
 const decodedLength = (base64url: string): number => Math.floor((base64url.replace(/=+$/, '').length * 3) / 4);
 
 /** How long a failed answer's body is waited for: a vendor may send its status
@@ -806,12 +807,11 @@ export class GmailApiClient {
         sizes.length === 0 ? 'Gmail answered with no bytes and no size' : `Gmail answered with no bytes, and its size is ${sizes.map(({ size }) => size).join(' or ')}`,
       );
     }
-    const bytes = decodedLength(part.data);
-    if (bytes > input.maxBytes) throw new GmailAttachmentTooLargeError(bytes, input.maxBytes);
     let decoded: Uint8Array;
     try {
-      decoded = decodeBase64Exactly(part.data);
+      decoded = decodeBase64Exactly(part.data, { limit: input.maxBytes });
     } catch (error) {
+      if (error instanceof Base64TooLongError) throw new GmailAttachmentTooLargeError(error.bytes, input.maxBytes);
       throw new GmailAttachmentUnreadableError(`its bytes are not base64 (${error instanceof Error ? error.message : String(error)})`);
     }
     for (const { size, from } of sizes) {
@@ -845,7 +845,7 @@ function refuseOversize(raw: string, operation: string): void {
   const bytes = decodedLength(raw);
   if (bytes > GMAIL_MAX_MESSAGE_BYTES) {
     throw new WriteNotAppliedError(
-      `Gmail ${operation}: the message is ${bytes} bytes and the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes (25 MiB) in one message, so nothing was sent`,
+      `Gmail ${operation}: the message is ${bytes} bytes and the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes (Google's 25 MB, counted on the message as sent, files base64 encoded) in one message, so nothing was sent`,
     );
   }
 }

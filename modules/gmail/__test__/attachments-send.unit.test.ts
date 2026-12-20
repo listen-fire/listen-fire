@@ -8,7 +8,7 @@ import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
 
 import { GmailApiClient, GMAIL_MAX_MESSAGE_BYTES } from '../api_client';
 import { readStoredFile } from '../attachments';
-import { GMAIL_ATTACHED_BYTES_DEFAULT, GMAIL_DEFAULT_SETTINGS, gmailSettingsFrom } from '../settings';
+import { GMAIL_ATTACHED_BYTES_DEFAULT, GMAIL_ATTACHED_BYTES_MOST, GMAIL_DEFAULT_SETTINGS, gmailSettingsFrom } from '../settings';
 import { silentLog } from './host';
 import { draftGmailMessage, sendGmailMessage } from '../write';
 
@@ -124,16 +124,22 @@ describe('files attached to a send', () => {
     expect(rawText(sent[0])).toContain('filename="a.txt"');
   });
 
-  it('refuses a message past Gmail\'s 25 MiB by name before any request, though max_attached_bytes allows the files', async () => {
+  it('refuses a message past Google\'s 25 MB by name before any request, though max_attached_bytes allows the files', async () => {
     const requests: string[] = [];
     const client = new GmailApiClient({ mailbox: 'me@example.com', method: 'delegated' }, { accessToken: async () => 'tok', fetch: async (url) => (requests.push(String(url)), new Response('{}')), baseUrl: 'http://gmail.test' });
-    const { readFile } = holding({ 'a.bin': new Uint8Array(20 * 1024 * 1024), 'b.bin': new Uint8Array(4 * 1024 * 1024) });
-    const { maxAttachedBytes } = gmailSettingsFrom({ max_attached_bytes: String(25 * 1024 * 1024) });
+    const { readFile } = holding({ 'a.bin': new Uint8Array(15_000_000), 'b.bin': new Uint8Array(5_000_000) });
+    const { maxAttachedBytes } = gmailSettingsFrom({ max_attached_bytes: String(GMAIL_ATTACHED_BYTES_MOST) });
     await expect(sendGmailMessage({ client, log: silentLog, readFile, maxAttachedBytes, fields: fieldsWith([stored('a.bin'), stored('b.bin')]) })).rejects.toMatchObject({
       writeOutcome: 'not_applied',
-      message: expect.stringMatching(new RegExp(`the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes \\(25 MiB\\) in one message, so nothing was sent`)),
+      message: expect.stringMatching(new RegExp(`the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes \\(Google's 25 MB, counted on the message as sent, files base64 encoded\\) in one message, so nothing was sent`)),
     });
     expect(requests).toEqual([]);
+  });
+
+  it('has a default of 17 MiB and an upper bound that is the message limit, so no setting allows a message Google refuses', () => {
+    expect(GMAIL_ATTACHED_BYTES_DEFAULT).toBe(17 * 1024 * 1024);
+    expect(GMAIL_ATTACHED_BYTES_MOST).toBe(GMAIL_MAX_MESSAGE_BYTES);
+    expect(GMAIL_MAX_MESSAGE_BYTES).toBeLessThanOrEqual(25_000_000);
   });
 
   it('has a default that leaves room for the encoding of a message at Gmail\'s limit, line breaks counted', () => {

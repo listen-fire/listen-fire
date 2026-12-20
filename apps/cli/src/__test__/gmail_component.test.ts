@@ -423,22 +423,31 @@ test('Gmail as a component: an attachment named outside ASCII is sent on with it
   }
 });
 
-test('Gmail as a component: the two attachment settings refuse by name, and nothing is sent', { timeout: 5 * 60_000 }, async () => {
+test('Gmail as a component: each attachment setting refuses by its own name, and nothing is sent', { timeout: 5 * 60_000 }, async () => {
   const fake = await fakeChannels();
   try {
-    const small = await gmailProject(fake, 'gmail', 'henry_mail', { max_attachment_bytes: '100', max_attached_bytes: '100' });
-    written(small.dir);
     await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'figures.csv', contentType: 'text/csv', content: 'x'.repeat(500) }] });
 
+    // 500 bytes are past what one attachment may be: a read refuses, and so does a forward, which reads first.
+    const small = await gmailProject(fake, 'gmail', 'henry_mail', { max_attachment_bytes: '100', max_attached_bytes: '100' });
+    written(small.dir);
     const read = await run(small.dir, 'run', 'read_attachment');
     assert.notEqual(read.code, 0, read.out);
     assert.match(read.out, /500 bytes, past the 100 bytes this module reads for one attachment \(the setting max_attachment_bytes\)/);
-
     const made = await run(small.dir, 'run', 'inline');
     assert.equal(made.code, 0, made.out);
-    const forwarded = await run(small.dir, 'run', 'forward_attachment');
+    const forwardedPastRead = await run(small.dir, 'run', 'forward_attachment');
+    assert.notEqual(forwardedPastRead.code, 0, forwardedPastRead.out);
+    assert.match(forwardedPastRead.out, /\(the setting max_attachment_bytes\)/);
+    assert.doesNotMatch(forwardedPastRead.out, /max_attached_bytes/);
+
+    // 500 bytes may be read, and are past what one message may carry: the send refuses, naming the other setting.
+    const narrow = await gmailProject(fake, 'gmail', 'henry_mail', { max_attachment_bytes: '1000', max_attached_bytes: '100' });
+    written(narrow.dir);
+    const forwarded = await run(narrow.dir, 'run', 'forward_attachment');
     assert.notEqual(forwarded.code, 0, forwarded.out);
-    assert.match(forwarded.out, /max_attachment_bytes|max_attached_bytes/);
+    assert.match(forwarded.out, /the files attached to this message past the 100 bytes this module attaches to one message \(the setting max_attached_bytes\)/);
+    assert.doesNotMatch(forwarded.out, /max_attachment_bytes/);
     assert.equal((await fake.state()).outbox.length, 1, 'only the small inline file was sent');
   } finally {
     await fake.stop();

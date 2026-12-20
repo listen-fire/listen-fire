@@ -99,6 +99,14 @@ export function decodeBase64(text: string): Uint8Array {
   return out.slice(0, at);
 }
 
+/** A text that would decode to more bytes than the limit it was given; nothing was decoded. */
+export class Base64TooLongError extends Error {
+  constructor(readonly bytes: number) {
+    super(`the text decodes to ${bytes} bytes`);
+    this.name = 'Base64TooLongError';
+  }
+}
+
 const describeCharacter = (code: number): string => `U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
 
 /**
@@ -108,8 +116,12 @@ const describeCharacter = (code: number): string => `U+${code.toString(16).toUpp
  * group of four), and a last group may not be one character. Anything else
  * throws, saying which character and where. Where `decodeBase64` shortens a
  * damaged text without a word, this is for a text whose every byte matters.
+ *
+ * With a `limit`, a text of more bytes throws `Base64TooLongError` before any
+ * byte is made. The bytes are counted from the characters of the alphabet, so
+ * line breaks are not counted.
  */
-export function decodeBase64Exactly(text: string): Uint8Array {
+export function decodeBase64Exactly(text: string, options: { limit?: number } = {}): Uint8Array {
   let end = text.length;
   while (end > 0 && (text.charCodeAt(end - 1) === CR || text.charCodeAt(end - 1) === LF)) end--;
   let padding = 0;
@@ -127,7 +139,9 @@ export function decodeBase64Exactly(text: string): Uint8Array {
   if (padding > 2) throw new Error(`more than 2 "=" at the end`);
   if (padding > 0 && (sextets + padding) % 4 !== 0) throw new Error(`the padding does not complete the last group of 4`);
   if (sextets % 4 === 1) throw new Error(`a last group of 1 character holds no whole byte`);
-  const out = new Uint8Array(Math.floor((sextets * 3) / 4));
+  const length = Math.floor((sextets * 3) / 4);
+  if (options.limit !== undefined && length > options.limit) throw new Base64TooLongError(length);
+  const out = new Uint8Array(length);
   let at = 0;
   let bits = 0;
   let held = 0;

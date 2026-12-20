@@ -285,8 +285,15 @@ describe('the size of a message', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('the limit is 25 MiB, Gmail\'s own', () => {
-    expect(GMAIL_MAX_MESSAGE_BYTES).toBe(25 * 1024 * 1024);
+  it('the limit is 25,000,000 bytes of the message as sent, so it is never past Google\'s 25 MB', () => {
+    expect(GMAIL_MAX_MESSAGE_BYTES).toBe(25_000_000);
+  });
+
+  it('says the figure in the refusal', async () => {
+    const { client } = clientOver([sentOk()]);
+    await expect(client.sendMessage({ raw: rawOf(GMAIL_MAX_MESSAGE_BYTES + 1) })).rejects.toMatchObject({
+      message: 'Gmail users.messages.send: the message is 25000001 bytes and the module sends at most 25000000 bytes (Google\'s 25 MB, counted on the message as sent, files base64 encoded) in one message, so nothing was sent',
+    });
   });
 });
 
