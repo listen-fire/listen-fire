@@ -1,0 +1,10 @@
+inbox = connect `@lf/mailgun` using kit_test
+
+function read_attachment(m: <inbox-[:Emails]->>) {
+  file = only(m-[:Attachments]->)
+  if (file == null) { fail("the email arrived with no attachment") }
+  text = File.read(file.File)
+  if (text != "Hello from the kit") { fail("the attachment read as ${text}, not the bytes the fake stored") }
+}
+
+listen to inbox-[e:Emails WHERE e.Key == "kit"]-> fire read_attachment

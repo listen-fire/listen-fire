@@ -23,7 +23,33 @@
       "files"
     ],
     "reaches": [],
-    "reachesAnyHost": "Mailgun stores each attachment on a storage host that differs by region, and a package cannot name a pattern of hosts."
+    "reachesAnyHost": "Mailgun stores each attachment on a storage host that differs by region, and a package cannot name a pattern of hosts.",
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "kit-mailgun-key",
+          "mg.kit.test"
+        ]
+      },
+      "writes": "kit-writes",
+      "deliveries": {
+        "webhookSecret": "kit-mailgun-signing-key",
+        "programs": {
+          "read_attachment": {
+            "fakeMakes": "signed_with_attachment"
+          }
+        },
+        "refused": {
+          "bad_signature": {
+            "fakeMakes": "bad_signature"
+          }
+        }
+      }
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^"

@@ -5,6 +5,7 @@
 // from the connection's credential and nothing else.
 
 import type { LentFiles, ModuleContext } from 'module-kit/define';
+import { retryingFetch } from 'module-kit/retry_fetch';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
 export const MAILGUN_CREDENTIAL: WireCredentialDeclarationShape = {
@@ -43,7 +44,8 @@ export async function mailgunAccessFrom(ctx: ModuleContext<LentFiles>): Promise<
   const apiKey = present(fields['apiKey']);
   const sendingDomain = present(fields['sendingDomain']);
   return {
-    fetch: ctx.fetch,
+    // An attachment's download is a read: sent again after a slow down, a server error or a lost answer.
+    fetch: retryingFetch(ctx.fetch),
     ...(apiKey !== undefined ? { apiKey } : {}),
     ...(sendingDomain !== undefined ? { sendingDomain } : {}),
     ...(ctx.config.baseUrlOverride !== undefined ? { baseUrl: ctx.config.baseUrlOverride } : {}),
