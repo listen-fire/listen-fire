@@ -20,7 +20,7 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 
 ## Files at a url
 
-- A file given at a url is fetched through listen-fire, which sends a request only to `www.googleapis.com`, `sheets.googleapis.com` and the host of a base URL given to the module. A url on any other host is refused by name, and nothing is sent to Drive.
+- A file given at a url is fetched through listen-fire. The module names `www.googleapis.com`, `sheets.googleapis.com` and the host of a base URL given to it as the hosts it asks for. A url on any other host is refused by name, and nothing is sent to Drive.
 
 ## Writing text to a spreadsheet
 

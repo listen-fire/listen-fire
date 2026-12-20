@@ -87,7 +87,7 @@ describe('file bytes, until the module moves them', () => {
     const { adapter, uploads } = makeAdapter(hostRule(REACHES, asked));
     const write = adapter.createRecord(upload({ name: 'report.pdf', contentType: 'application/pdf', url: 'https://files.example/report.pdf' }));
     await expect(write).rejects.toThrow(
-      "the file 'report.pdf' could not be fetched from its url: this module may not reach files.example: the host refused the request. A url is fetched only from www.googleapis.com, sheets.googleapis.com and the host of a base URL given to the module.",
+      "the file 'report.pdf' could not be fetched from its url: this module may not reach files.example: the host refused the request. This module asks for www.googleapis.com, sheets.googleapis.com and the host of a base URL given to it.",
     );
     await expect(write).rejects.toBeInstanceOf(WriteNotAppliedError);
     expect(asked).toEqual([]);

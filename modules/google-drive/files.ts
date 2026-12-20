@@ -14,14 +14,13 @@ export const GOOGLE_DRIVE_FILES_UNSUPPORTED =
   'Upload text as Content (a Google Doc) or as File given as text, or give the file at its url.';
 
 /** The bytes of a file a write was handed, fetched at its url; any other
- *  file is refused, and nothing was sent. The host lets a request go only to
- *  the module's declared hosts and the base URL's host, so a url on any other
- *  host fails here, by name, before anything reaches Drive. */
+ *  file is refused, and nothing was sent. A url on a host the module did
+ *  not name fails here, by name, before anything reaches Drive. */
 export async function readFileAtUrl(fetcher: typeof fetch, ref: FileRef): Promise<Uint8Array> {
   if (typeof ref.url !== 'string') throw new WriteNotAppliedError(GOOGLE_DRIVE_FILES_UNSUPPORTED);
   const response = await fetcher(ref.url).catch((error: unknown) => {
     const why = error instanceof Error ? error.message : String(error);
-    throw new WriteNotAppliedError(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} could not be fetched from its url: ${why}. A url is fetched only from www.googleapis.com, sheets.googleapis.com and the host of a base URL given to the module.`, { cause: error });
+    throw new WriteNotAppliedError(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} could not be fetched from its url: ${why}. This module asks for www.googleapis.com, sheets.googleapis.com and the host of a base URL given to it.`, { cause: error });
   });
   if (!response.ok) {
     throw new WriteNotAppliedError(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} could not be fetched from its url (status ${response.status})`);

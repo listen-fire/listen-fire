@@ -114,7 +114,7 @@ A project that received mail from both providers at one door now has two connect
 
 ### What a program writes now
 
-A program connects `google_drive` where it connected `google_sheets`. Nothing else in it changes:
+A program connects `google_drive` where it connected `google_sheets`. Apart from how `spreadsheet:` is matched, nothing else in it changes:
 
 - The record types keep their names: `Spreadsheet`, `Cell`, `Named cell`, and each spreadsheet's tables, tabs and named cells, such as `` `Companies (table)` ``.
 - The edges and fields keep their names.
