@@ -143,7 +143,7 @@ function listMembershipDisplayName(obj: { name: string }): string {
 }
 
 import { ATTIO_MANIFEST } from './manifest';
-import { DEFAULT_JUDGE_CANDIDATES } from './settings';
+import { DEFAULT_JUDGE_CANDIDATES, DEFAULT_SCHEMA_CACHE_SECONDS } from './settings';
 export { ATTIO_MANIFEST };
 
 /** Synthetic target-type ids for the non-record meta-edges above.
@@ -361,7 +361,6 @@ type AttioApiClient = Awaited<ReturnType<typeof getAttioClient>>;
 type AttioObjectInfo = ChangedObject;
 const objectCatalogCache = new LRUCache<string, Map<string, AttioObjectInfo>>({
   max: 50,
-  ttl: 10 * 60 * 1000,
 });
 
 /**
@@ -381,7 +380,6 @@ type AttioListInfo = {
 };
 const listsCache = new LRUCache<string, AttioListInfo[]>({
   max: 50,
-  ttl: 10 * 60 * 1000,
 });
 
 /**
@@ -391,7 +389,6 @@ const listsCache = new LRUCache<string, AttioListInfo[]>({
  */
 const listAttributesCache = new LRUCache<string, AttioAttribute[]>({
   max: 200,
-  ttl: 10 * 60 * 1000,
 });
 
 /**
@@ -404,7 +401,6 @@ const listAttributesCache = new LRUCache<string, AttioAttribute[]>({
  */
 const attributeOptionsCache = new LRUCache<string, { id: string; name: string }[]>({
   max: 500,
-  ttl: 10 * 60 * 1000,
 });
 
 /** Forget every workspace's cached catalogue (objects, lists, attributes,
@@ -427,6 +423,7 @@ async function withAttributeOptions(
   client: AttioApiClient,
   scope: { objectId?: string; listId?: string },
   attrs: AttioAttribute[],
+  ttlMs: number,
 ): Promise<AttioAttribute[]> {
   return Promise.all(
     attrs.map(async (attr) => {
@@ -440,7 +437,7 @@ async function withAttributeOptions(
             attr.type === 'select'
               ? await client.listAttributeOptions({ ...scope, attributeId: attr.id })
               : await client.listStatuses({ ...scope, attributeId: attr.id });
-          attributeOptionsCache.set(cacheKey, options);
+          attributeOptionsCache.set(cacheKey, options, { ttl: ttlMs });
         } catch (err) {
           logger.warn('[AttioAdapter] failed to fetch attribute options', {
             attributeId: attr.id,
@@ -1020,6 +1017,11 @@ export class AttioAdapter extends BaseAdapter {
   /** The workspace's objects, read once per cache window. Loaded apart from
    *  the lists: a key that cannot read the lists still reads and writes
    *  every object. */
+  /** How long what is read from Attio is kept, in milliseconds (`schema_cache_seconds`). */
+  private schemaTtlMs(): number {
+    return (this.host.schemaCacheSeconds?.() ?? DEFAULT_SCHEMA_CACHE_SECONDS) * 1000;
+  }
+
   private async warmObjects(): Promise<AttioObjectInfo[]> {
     const cached = objectCatalogCache.get(this.teamId);
     if (cached) return Array.from(cached.values());
@@ -1027,7 +1029,7 @@ export class AttioAdapter extends BaseAdapter {
     const objects = await client.listObjects();
     const map = new Map<string, AttioObjectInfo>();
     for (const obj of objects) map.set(obj.id, obj);
-    objectCatalogCache.set(this.teamId, map);
+    objectCatalogCache.set(this.teamId, map, { ttl: this.schemaTtlMs() });
     return objects;
   }
 
@@ -1044,7 +1046,7 @@ export class AttioAdapter extends BaseAdapter {
     } catch (err) {
       throw new Error(`AttioAdapter: reading the lists of the workspace failed, so the types of its lists cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
-    listsCache.set(this.teamId, lists);
+    listsCache.set(this.teamId, lists, { ttl: this.schemaTtlMs() });
     return lists;
   }
 
@@ -1186,7 +1188,7 @@ export class AttioAdapter extends BaseAdapter {
     const objectsById = new Map<string, AttioObjectInfo>();
     for (const o of objects) objectsById.set(o.id, o);
     const client = await this.getApiClient();
-    const base = await buildTypeDescriptor(client, obj, objectsById);
+    const base = await buildTypeDescriptor(client, obj, objectsById, this.schemaTtlMs());
     const matchingLists = obj.slug && lists !== undefined
       ? lists.filter((l) => l.parentObjectSlugs.includes(obj.slug!))
       : [];
@@ -1276,11 +1278,11 @@ export class AttioAdapter extends BaseAdapter {
       const client = await this.getApiClient();
       if (!attrs) {
         attrs = await client.listAttributes({ listId: list.id });
-        listAttributesCache.set(cacheKey, attrs);
+        listAttributesCache.set(cacheKey, attrs, { ttl: this.schemaTtlMs() });
       }
       // Enum options ride their own cache, so enriching after the
       // attribute-cache read stays cheap on repeat describes.
-      attrs = await withAttributeOptions(client, { listId: list.id }, attrs);
+      attrs = await withAttributeOptions(client, { listId: list.id }, attrs, this.schemaTtlMs());
     } catch (err) {
       // With nothing kept from before, leaving the type out would make a
       // program's check say the list is unknown and never say why.
@@ -4129,11 +4131,13 @@ async function buildTypeDescriptor(
   client: AttioApiClient,
   obj: AttioObjectInfo,
   objectsById: Map<string, AttioObjectInfo>,
+  ttlMs: number,
 ): Promise<SchemaTypeDescriptor> {
   const attrs = await withAttributeOptions(
     client,
     { objectId: obj.id },
     await client.listAttributes({ objectId: obj.id }),
+    ttlMs,
   );
 
   const fields: SchemaFieldDescriptor[] = [];
@@ -4703,6 +4707,8 @@ export interface AttioHost {
   files: Pick<ModuleFileStreams, 'read'>;
   /** The most records a search for a match may find before the write refuses; read at each use. */
   judgeCandidates?(): number;
+  /** How long, in seconds, the objects, lists, attributes and options read from Attio are kept; read at each use. */
+  schemaCacheSeconds?(): number;
 }
 
 /** The rest of a write call after its first request was applied. A failure

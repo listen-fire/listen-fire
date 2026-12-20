@@ -72,6 +72,9 @@ replaced by the default.
 | --- | --- | --- |
 | `judge_candidates` | 10 | The most records one write's search for a match may find, read in pages of at most 500. More than this and the write fails, naming the setting, and writes nothing: a list cut at the number could hide the record the write should have changed, and the write would make a second one. |
 | `attribute_pages` | 20 | The most pages of 500 attributes one object or list is read in (10,000 attributes). A longer one fails the read, naming the object or list, the pages read and the setting. |
+| `retry_attempts` | 5 | How many times in all one request is tried after a failure that may pass (1 to 20), waiting 1, 5, 25 and 125 seconds between tries. Past it the failure says the setting. |
+| `upload_attempts` | 5 | How many names one uploaded file is tried under when its name on the record is taken (1 to 50). Past it the failure says the setting. |
+| `schema_cache_seconds` | 600 | How long, in seconds, the objects, the lists, a list's attributes and an attribute's options read from Attio are kept before they are read again (1 to 86400). |
 
 Reading the attributes of an object of 10,000 takes 21 requests (20 pages and one that shows nothing is left).
 

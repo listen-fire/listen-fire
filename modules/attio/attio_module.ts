@@ -20,7 +20,7 @@ import { AttioAdapter } from './adapter';
 import { getAttioClient, type AttioAPIClient } from './api_client';
 import { ATTIO_MANIFEST } from './manifest';
 import { attioOAuth2 } from './oauth';
-import { ATTIO_SETTING_DECLARATIONS, attributePagesFrom, judgeCandidatesFrom } from './settings';
+import { ATTIO_SETTING_DECLARATIONS, attributePagesFrom, judgeCandidatesFrom, retryAttemptsFrom, schemaCacheSecondsFrom, uploadAttemptsFrom } from './settings';
 
 /** The client the context's credential reaches Attio with, over the context's fetch. */
 export function attioClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Promise<AttioAPIClient> {
@@ -31,7 +31,12 @@ export function attioClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Pr
       throw new Error('Attio: the connected credential holds no access token. Connect Attio again.');
     }
     const baseUrl = ctx.config.baseUrlOverride ?? fields.baseUrl;
-    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl, { fetch: ctx.fetch, attributePages: () => attributePagesFrom(ctx.config.constructionArgs) });
+    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl, {
+      fetch: ctx.fetch,
+      attributePages: () => attributePagesFrom(ctx.config.constructionArgs),
+      retryAttempts: () => retryAttemptsFrom(ctx.config.constructionArgs),
+      uploadAttempts: () => uploadAttemptsFrom(ctx.config.constructionArgs),
+    });
   };
 }
 
@@ -105,6 +110,7 @@ export function defineAttioModule() {
         client: attioClientFrom(ctx),
         files: { read: (ref) => handedFileStream(ctx, ref) },
         judgeCandidates: () => judgeCandidatesFrom(ctx.config.constructionArgs),
+        schemaCacheSeconds: () => schemaCacheSecondsFrom(ctx.config.constructionArgs),
       });
       // A download is answered with the response body, which the kit stores through the host.
       return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });

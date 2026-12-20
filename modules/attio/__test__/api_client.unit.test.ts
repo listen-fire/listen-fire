@@ -334,4 +334,24 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
     expect(uploadCalls()).toHaveLength(5);
     expect(listCalls()).toHaveLength(1);
   });
+
+  it('takes the number of names an upload is tried under from the setting, and names it when they run out', async () => {
+    const attempts = async (uploadAttempts: number): Promise<{ failure: unknown }> => {
+      const client = new AttioAPIClient({ accessToken: 'test-token' }, { fetch: openingFetch, retry: { sleep: async () => undefined }, uploadAttempts: () => uploadAttempts });
+      fetchMock.mockImplementation(async (url: URL, init?: RequestInit) => {
+        if (url.pathname === '/v2/files' && init?.method === 'GET') return listFilesResponse([]);
+        if (url.pathname === '/v2/files/upload') return conflictResponse(uploadedNameFrom(init));
+        throw new Error(`unexpected request: ${init?.method} ${url.pathname}`);
+      });
+      const failure = await client.uploadFile({ file: upload, fileName: 'report.pdf', objectSlug: 'companies', recordId: 'rec-1' }).catch((error: unknown) => error);
+      return { failure };
+    };
+    const two = await attempts(2);
+    expect(uploadCalls()).toHaveLength(2);
+    expect(two.failure).toMatchObject({ message: expect.stringContaining('(gave up after 2 tries; raise the setting upload_attempts)') });
+    fetchMock.mockClear();
+    await attempts(7);
+    expect(uploadCalls()).toHaveLength(7);
+  });
 });
+

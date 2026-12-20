@@ -16,7 +16,7 @@ import { multipartForm, type MultipartForm } from 'module-kit/multipart';
 import { fetchWithoutStreamedBodies, type RequestBodySource, type StreamingFetch, type StreamingRequestInit } from 'module-kit/request_body';
 
 import packageJson from './package.json';
-import { DEFAULT_ATTRIBUTE_PAGES } from './settings';
+import { DEFAULT_ATTRIBUTE_PAGES, DEFAULT_RETRY_ATTEMPTS, DEFAULT_UPLOAD_ATTEMPTS } from './settings';
 
 /** Attio's own page cap for attribute listings is generous; this is well under
  *  it and keeps a wide object to a couple of round trips. */
@@ -229,14 +229,20 @@ async function withBackoff<T>(
     try {
       return await request();
     } catch (error) {
-      if (!(await options.retry(error, attempt)) || attempt >= options.attempts) throw error;
+      if (!(await options.retry(error, attempt))) throw error;
+      if (attempt >= options.attempts) throw namingSetting(error, `gave up after ${options.attempts} tries; raise the setting retry_attempts`);
       const wait = options.startingDelayMs * options.timeMultiple ** (attempt - 1);
       await new Promise<void>((done) => setTimeout(done, wait));
     }
   }
 }
 
-const RETRY_LIMIT = 5;
+/** The error as it was, its message saying which setting raises the limit it reached. */
+function namingSetting(error: unknown, note: string): unknown {
+  if (error instanceof Error) error.message = `${error.message} (${note})`;
+  return error;
+}
+
 const INITIAL_DELAY = 1 * SECOND;
 const TIME_MULTIPLE = 5;
 
@@ -538,11 +544,6 @@ export function suffixFileName(originalName: string, n: number): string {
   return `${originalName.slice(0, lastDot)} (${n})${originalName.slice(lastDot)}`;
 }
 
-// A conflict is resolved by LISTING the record's files rather than probing
-// names one re-upload at a time, so this cap only needs to cover the initial
-// attempt plus a couple of race backstops (a concurrent upload landing the
-// computed name first) — not a long blind search.
-const MAX_UPLOAD_ATTEMPTS = 5;
 /** Attio takes one uploaded file of at most 50 MB; a file over it is refused before any request. Counted in MiB, as the module counts listen-fire's own file limit. */
 export const ATTIO_FILE_LIMIT_BYTES = 50 * 1024 * 1024;
 
@@ -567,6 +568,9 @@ export interface AttioClientOptions {
   fetch?: StreamingFetch;
   /** The most pages of attributes one object or list is read in; read at each use. */
   attributePages?: () => number;
+  /** The tries of one request in all, and of an upload under names that collide; read at each use. A conflict is resolved by LISTING the record's files, so the upload number only needs to cover the first try and a few race backstops (a concurrent upload landing the computed name first). */
+  retryAttempts?: () => number;
+  uploadAttempts?: () => number;
 }
 
 /** A file as an upload sends it: its bytes as a source opened again for each attempt, and their exact length. */
@@ -596,10 +600,16 @@ class AttioAPIClient implements AttioConfigurer {
 
   private readonly attributePages: () => number;
 
+  private readonly retryAttempts: () => number;
+
+  private readonly uploadAttempts: () => number;
+
   constructor(creds: z.infer<typeof attioCredsParser>, options: AttioClientOptions = {}) {
     this.declared = options.retry?.declared ?? declaredRequests(packageJson);
     this.transportFetch = retryingFetch(options.fetch ?? fetchWithoutStreamedBodies((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
     this.attributePages = options.attributePages ?? (() => DEFAULT_ATTRIBUTE_PAGES);
+    this.retryAttempts = options.retryAttempts ?? (() => DEFAULT_RETRY_ATTEMPTS);
+    this.uploadAttempts = options.uploadAttempts ?? (() => DEFAULT_UPLOAD_ATTEMPTS);
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
   }
@@ -710,7 +720,7 @@ class AttioAPIClient implements AttioConfigurer {
           return null as T;
         },
         {
-          attempts: RETRY_LIMIT,
+          attempts: this.retryAttempts(),
           startingDelayMs: INITIAL_DELAY,
           timeMultiple: TIME_MULTIPLE, // 1s, 5s, 25s, 125s between the five tries
           retry: async (e, attempt) => {
@@ -753,7 +763,7 @@ class AttioAPIClient implements AttioConfigurer {
               if (status >= 400 && status < 500) return false;
             }
 
-            if (attempt < RETRY_LIMIT) {
+            if (attempt < this.retryAttempts()) {
               logger.info(
                 `Retrying Attio query in ${
                   (INITIAL_DELAY / SECOND) * TIME_MULTIPLE ** (attempt - 1)
@@ -1765,8 +1775,8 @@ class AttioAPIClient implements AttioConfigurer {
           contentSize: response.data.content_size,
         };
       } catch (e) {
-        if (!(e instanceof Error) || !isUploadUniquenessConflict(e) || attempt >= MAX_UPLOAD_ATTEMPTS) {
-          throw e;
+        if (!(e instanceof Error) || !isUploadUniquenessConflict(e) || attempt >= this.uploadAttempts()) {
+          throw e instanceof Error && isUploadUniquenessConflict(e) ? namingSetting(e, `gave up after ${attempt} tries; raise the setting upload_attempts`) : e;
         }
 
         if (existingNames) {
