@@ -21,7 +21,7 @@ writeFileSync(
     // Every edge the kit's read follows needs something to land on.
     personList: true,
     history: true,
-    // The module reads no custom person or organization reference field yet, and the kit follows every edge it can read.
+    // A custom person or organization reference field is write only in the module's catalog, and the kit reads every edge the catalog says it can.
     withoutReferenceFields: true,
     // Affinity pages a read by 500: the kit needs a collection that takes a second page.
     organisations: Array.from({ length: 501 }, (_, n) => ({ name: `Kit company ${String(n + 1).padStart(3, '0')}`, domain: `kit-company-${n + 1}.example` })),
