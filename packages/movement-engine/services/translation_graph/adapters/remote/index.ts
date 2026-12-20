@@ -88,6 +88,7 @@ import type { MethodName, WireCredentialDeclarationShape, WireCredentialShape, W
 import { authHeader, postRpc, parseWireResult, RemoteProtocolError } from '../../protocol/client';
 import { limited, limiterSlot, limitRequest, type Limiter } from '../../../limiter/limiter';
 import { SecretVersionConflict, withSecret, type Refresher, type SecretsFamily } from 'module-runtime/secrets/family';
+import { holdsNoToken, refuseDeclarations, refuseTokenUpdate, sentFields, TOKEN_KEY_FIELD_FIELD, tokenSettingsOf, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
 import { declaredFields, declaredRefresher, OAUTH2_TOKEN_FIELDS, type OAuth2ClientApp } from 'module-runtime/secrets/oauth2';
 import { wireFileRef, wireFileSource } from 'engine-contracts';
 import type { DocumentStore } from '../../engine/files/document_store';
@@ -161,6 +162,16 @@ export interface RemoteCredentialBinding {
   /** The host's own OAuth app at the provider, for the generic refresh.
    *  Absent: the credential's own `client_id` / `client_secret` fields. */
   client?: OAuth2ClientApp;
+  /** What bounds a `jwtBearer` credential's token. Absent: the `LF_TOKEN_*`
+   *  variables of this process's environment, read once. */
+  tokenSettings?: TokenSettings;
+}
+
+let environmentTokenSettings: TokenSettings | undefined;
+/** The `LF_TOKEN_*` variables, read once; a value that cannot be read refuses by name. */
+function tokenSettingsFromEnvironment(): TokenSettings {
+  environmentTokenSettings ??= tokenSettingsOf((name) => process.env[name]);
+  return environmentTokenSettings;
 }
 
 /** Thrown when a module would be sent a raw credential over a channel the
@@ -231,8 +242,11 @@ export async function fetchRemoteManifest(
     method: 'manifest',
     adapter: config.adapterType,
   });
-  const jwtBearer = jwtBearerDeclared(result.credentials);
-  if (jwtBearer !== undefined) throw new Error(`Remote adapter "${config.adapterType}" at ${config.baseUrl} ${jwtBearerRefusal(jwtBearer)}`);
+  // A module served at a URL off this machine is sent its token over the network to wherever it is served.
+  refuseDeclarations(
+    { module: config.adapterType, package: config.adapterType, reaching: { kind: 'url', thisMachine: isThisMachine(config.baseUrl) }, methods: result.methods },
+    result.credentials ?? [],
+  );
   return {
     adapterType: result.adapterType,
     // Sole sanctioned boundary `as`: validated wire value → branded domain.
@@ -246,14 +260,10 @@ export async function fetchRemoteManifest(
   };
 }
 
-/** A `jwtBearer` declaration among `credentials`: this host does not make its token yet, and holds none of
- *  its rules, so it refuses the module rather than hand it the key. */
-function jwtBearerDeclared(credentials: readonly WireCredentialDeclarationShape[] | undefined): WireCredentialDeclarationShape | undefined {
-  return credentials?.find((credential) => credential.kind === 'jwtBearer');
-}
-
-function jwtBearerRefusal(declaration: WireCredentialDeclarationShape): string {
-  return `declares credential "${declaration.name}" of kind jwtBearer: this host cannot hold a credential of kind jwtBearer yet`;
+/** A base URL on this machine: loopback over plain HTTP or HTTPS. */
+function isThisMachine(baseUrl: string): boolean {
+  const host = new URL(baseUrl).hostname.replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
 interface RemoteAdapterInput {
@@ -304,6 +314,8 @@ export class RemoteAdapter implements Adapter {
   private readonly advertised: ReadonlySet<string>;
   private readonly documents: DocumentStore;
   private readonly bound: BoundCredential | undefined;
+  /** Every credential the manifest declares: a jwtBearer key among them is never sent. */
+  private readonly manifestCredentials: readonly WireCredentialDeclarationShape[];
   private readonly limiter: Limiter;
   private readonly limits: readonly WireDeclaredLimitShape[];
 
@@ -321,6 +333,7 @@ export class RemoteAdapter implements Adapter {
     this.webhookEventTypeId = input.manifest.webhookEventTypeId;
     this.advertised = new Set(input.manifest.methods);
     if (this.advertised.has('awaitKeys')) this.arrivals = this.remoteArrivals();
+    this.manifestCredentials = input.manifest.credentials ?? [];
     this.bound = input.credential !== undefined ? this.bind(input.credential, input.manifest) : undefined;
     this.files = new FileOwnership(
       { adapterType: this.adapterType, credentialsId: this.config.credentialsId },
@@ -338,12 +351,18 @@ export class RemoteAdapter implements Adapter {
     if (declaration === undefined) {
       throw new Error(`Remote adapter "${this.config.adapterType}" declares no credential "${binding.name}"; it is not sent one`);
     }
-    const jwtBearer = jwtBearerDeclared(manifest.credentials);
-    if (jwtBearer !== undefined) throw new Error(`Remote adapter "${this.config.adapterType}" ${jwtBearerRefusal(jwtBearer)}`);
+    // A manifest given here was not necessarily read through `fetchRemoteManifest`: the same rules again.
+    refuseDeclarations(
+      { module: this.config.adapterType, package: this.config.adapterType, reaching: { kind: 'url', thisMachine: isThisMachine(this.config.baseUrl) }, methods: manifest.methods },
+      manifest.credentials ?? [],
+    );
     if (!isCredentialChannel(this.config.baseUrl)) throw new CredentialChannelRefused(this.config.adapterType, this.config.baseUrl);
     const refresher = this.advertised.has('refreshCredential')
       ? this.moduleRefresher(declaration)
-      : declaredRefresher(declaration, binding.client !== undefined ? { client: binding.client } : {});
+      : declaredRefresher(declaration, {
+          ...(binding.client !== undefined ? { client: binding.client } : {}),
+          jwtBearer: { module: this.config.adapterType, settings: binding.tokenSettings ?? tokenSettingsFromEnvironment(), userAgent: `listen-fire/${LANGUAGE_VERSION}` },
+        });
     return { binding, declaration, refresher };
   }
 
@@ -361,7 +380,7 @@ export class RemoteAdapter implements Adapter {
           method: 'refreshCredential',
           cacheScopeId: this.cacheScopeId,
           params: {},
-          credential: { name: declaration.name, fields: declaredFields(declaration, current.fields) },
+          credential: { name: declaration.name, fields: this.sent(declaration, current.fields) },
           onCredentialUpdate: async (answered) => {
             update = answered;
           },
@@ -372,10 +391,20 @@ export class RemoteAdapter implements Adapter {
     };
   }
 
+  /** What the module is sent of a stored credential: the declared fields, never a jwtBearer key (by its
+   *  declaration or its stored name), and a private key in any other fails the call by name. */
+  private sent(declaration: WireCredentialDeclarationShape, fields: Record<string, string>): Record<string, string> {
+    const declared = declaredFields(declaration, fields);
+    // The key's name stored on the credential withholds that field even when the declaration no longer names it.
+    const stored = Object.entries(fields).find(([name]) => name.toLowerCase() === TOKEN_KEY_FIELD_FIELD);
+    return sentFields(this.config.adapterType, this.manifestCredentials, stored === undefined ? declared : { ...declared, [stored[0]]: stored[1] });
+  }
+
   /** The fields of an update the host stores: the declaration's own. A module
    *  that names any other field (the host's client secret, a token URL) is
    *  refused, naming the fields and never their values. */
   private acceptedFields(declaration: WireCredentialDeclarationShape, fields: Record<string, string>): Record<string, string> {
+    refuseTokenUpdate(this.config.adapterType, declaration, fields);
     const allowed = new Set(declaration.fields.map((field) => field.name));
     if (declaration.kind === 'oauth2') for (const name of OAUTH2_TOKEN_FIELDS) allowed.add(name);
     const foreign = Object.keys(fields).filter((name) => !allowed.has(name));
@@ -414,12 +443,14 @@ export class RemoteAdapter implements Adapter {
       bound.binding.ref,
       {
         ...(bound.refresher !== undefined ? { refresher: bound.refresher } : {}),
+        // A jwtBearer credential holds no token until the host makes one, and one with no end is never stale by time.
+        ...(bound.declaration.kind === 'jwtBearer' ? { needsRefresh: holdsNoToken } : {}),
         // `credential_refused`: the module says the provider refused the token.
         isUnauthorized: (error) =>
           error instanceof RemoteProtocolError && (error.error.code === 'unauthorized' || error.error.code === CREDENTIAL_REFUSED_CODE),
       },
       (record) =>
-        send({ name: bound.declaration.name, fields: declaredFields(bound.declaration, record.fields) }, (update) =>
+        send({ name: bound.declaration.name, fields: this.sent(bound.declaration, record.fields) }, (update) =>
           this.storeCredentialUpdate(bound, update, record.version),
         ),
     );

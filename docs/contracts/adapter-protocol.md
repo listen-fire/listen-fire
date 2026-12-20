@@ -1664,6 +1664,43 @@ two fields of one credential:
   one is refused once its manifest answer is read; its first call carries no
   setting when the install holds a stored key field name or a value shaped
   like a private key, and otherwise carries every setting, as before.
+- The Node hosts make the token as listen-fire does, with the same rules,
+  names and texts: the embedder (`@listen-fire/embed`), a WebAssembly module
+  the module kit loads, and the engine's client of a module reached at a URL.
+  - A module the embedder runs as code in its own process is trusted with
+    that whole process: it can read anything the process can, the secrets
+    store included, but the host hands it the token and every field but the
+    key and the `lf_token_` fields, as it hands any module.
+  - There is no `connect`. `host.tokenDeclarationOf(module, { oauthTokenUrl })`
+    answers each `jwtBearer` declaration as the host holds it, the text its
+    digest is taken over, and the three fields the program stores on the
+    credential to approve it (`lf_token_declaration`, `lf_token_key_field`,
+    `lf_token_kept_fields`). The module is named by the package it was
+    registered with, else by its name. A credential without them is refused
+    before anything is signed: `TOKEN_DECLARATION_CHANGED: credential
+    "{name}" has no pinned token declaration; store the digest
+    tokenDeclarationOf({module}) answers in its lf_token_declaration field`;
+    one whose digest is another declaration's: `TOKEN_DECLARATION_CHANGED:
+    {module}'s credential "{name}" declares a token address or claims that
+    were not approved: store the digest tokenDeclarationOf({module}) answers
+    in its lf_token_declaration field`. The digest is the one listen-fire
+    pins for the same declaration and module, so a credential pinned by one
+    host is approved on the other.
+  - The credential's own `oauth_token_url` field is the operator's override
+    of the token address, as the install's is in listen-fire; no module may
+    update it.
+  - `connect` reads Google's whole JSON key file typed into the key field
+    into the key and `client_email`, and refuses a value shaped like a
+    private key in any other field with `PRIVATE_KEY_IN_FIELD`.
+  - The token, its end and the attempt fields are written back to the
+    embedder's secrets store through its own `writeBack`. A store that cannot
+    keep them answers `not_persisted`: the token and the attempt then live in
+    the process's memory only, and another process makes its own.
+  - A WebAssembly module the module kit loads with no list of the hosts it
+    reaches, or with `reachesAnyHost`, cannot declare the kind. A module
+    reached at a URL that is not this machine cannot declare it.
+  - The numbers below are `createEmbeddedHost({ tokenSettings })` by the
+    same names; one not given there is read from the environment.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 
@@ -2961,7 +2998,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
-- **A credential listen-fire makes a token for from a key** (adapter protocol 2.14; listen-fire 0.18.0; additive). A credential may be declared `jwtBearer`: the module's manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads. listen-fire leaves the key out of every credential and setting it sends the module. Once it has read the declaration it refuses a served module whose bearer field is the key; on the first manifest call, before any declaration is read, it relies on a test of the value's shape and does not send a value that holds a private key as the bearer. The Node hosts refuse the kind until they make the token. Why: a vendor that signs in with a private key (a Google service account, a GitHub App, Salesforce) needed the key inside the module. The host refuses a declaration it cannot hold to its rules as `CREDENTIAL_DECLARATION_REFUSED`, and a module's update to a field the signing reads as `CREDENTIAL_UPDATE_REFUSED`. No module may declare a field whose name starts with `lf_`.
+- **A credential listen-fire makes a token for from a key** (adapter protocol 2.14; listen-fire 0.18.0; additive). A credential may be declared `jwtBearer`: the module's manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads. listen-fire leaves the key out of every credential and setting it sends the module. Once it has read the declaration it refuses a served module whose bearer field is the key; on the first manifest call, before any declaration is read, it relies on a test of the value's shape and does not send a value that holds a private key as the bearer. The Node hosts make the token too (the embedder, a WebAssembly module the module kit loads, the engine's client of a module at a URL), under the same rules. Why: a vendor that signs in with a private key (a Google service account, a GitHub App, Salesforce) needed the key inside the module. The host refuses a declaration it cannot hold to its rules as `CREDENTIAL_DECLARATION_REFUSED`, and a module's update to a field the signing reads as `CREDENTIAL_UPDATE_REFUSED`. No module may declare a field whose name starts with `lf_`.
 - **A `resolveEntity` candidate may say it is exact** (adapter protocol 2.13; listen-fire 0.18.0; additive). A candidate may carry `exact`: `true` says the module's own rule found this record and it is taken without the judge, `false` says it is never taken without the judge, and none leaves the comparison of the written fields as before. Two exact candidates go to the judge; one beside near ones is taken. A value that is not a boolean fails the write by name. Why: a module whose rule is richer than "equal, case ignored" (a company found by a host with `www.` removed) could not say so, and a certain match went to the judge. A host behaviour: a module states no minor for it, because an older host ignores the member.
 - **Requests, `more`, `ceiling` and an answer cap** (adapter protocol 2.12; listen-fire 0.18.0; additive). An answer may carry `requests` ([Spend](#kinds-settings-spend-and-the-hosts-models)), the last page of `iterateRelatedPage` may carry `more: true` ([Paging](#paging)), and an edge may declare a `ceiling` ([describe](#describe)). The host refuses an answer above `maxAnswerBytes`, 16 MiB by default. Why: a run's limit counted calls to modules, and a program that reads three fields of each record failed at 334 records; it now counts the requests a module sends, a walk a module cut at its own ceiling no longer ends short in silence, and one answer cannot be read without a bound. A host behaviour: a module states no minor for it, because an older host ignores the three members.
 - **A manifest's setting may declare `address`** (within version 2, no bump; additive; listen-fire 0.18). `{ "defaultPort": 5432 }` marks a setting whose value is a URL that a module that fills a role may connect to ([the lent connection](lent-connection.md)). A setting named `lf_tls_roots` is refused. A host that does not lend connections ignores it.
