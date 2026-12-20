@@ -330,8 +330,8 @@ describe('the MCP client over fetch', () => {
       try {
         const connection = new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: fake.url, token: 't0k' }), fetch);
         expect((await connection.listTools()).map((t) => t.name)).toEqual(['search_issues', 'create_issue']);
-        const answer = await connection.call('search_issues', { query: 'slow' });
-        expect(answer.structuredContent).toMatchObject({ count: 1 });
+        const { result } = await connection.call('search_issues', { query: 'slow' });
+        expect(result.structuredContent).toMatchObject({ count: 1 });
       } finally {
         await fake.close();
       }

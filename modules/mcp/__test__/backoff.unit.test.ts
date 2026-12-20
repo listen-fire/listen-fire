@@ -49,7 +49,7 @@ describe('an MCP connection to a flaky server', () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '2' });
     const connected = connection();
     await connected.listTools();
-    const result = await connected.call('create_issue', { title: 'Retried', team: 'ENG' });
+    const { result } = await connected.call('create_issue', { title: 'Retried', team: 'ENG' });
     expect(JSON.stringify(result.content)).toContain('created ENG-');
     expect(waits).toEqual([2000]);
     expect(fake.calls.filter((c) => c.tool === 'create_issue')).toHaveLength(1);
@@ -84,7 +84,7 @@ describe('an MCP connection to a flaky server', () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'search_issues', status: 500 });
     const connected = connection();
     await connected.listTools();
-    const result = await connected.call('search_issues', { query: 'slow' });
+    const { result } = await connected.call('search_issues', { query: 'slow' });
     expect(result.structuredContent).toMatchObject({ count: 1 });
     expect(sent('tools/call:search_issues')).toBe(2);
   });

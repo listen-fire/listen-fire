@@ -166,6 +166,22 @@ export function argumentsOf(where: Expression | undefined): Record<string, unkno
  *  run time, which the engine does not write into the WHERE it sends. */
 export function missingArguments(tool: McpTool, args: Record<string, unknown>): string[] {
   return propertiesOf(tool.inputSchema)
-    .filter((p) => p.required && !(p.name in args))
+    .filter((p) => p.required && !Object.hasOwn(args, p.name))
     .map((p) => p.name);
+}
+
+/** How a call's arguments differ from the tool as the server lists it now, by
+ *  names and required ones only (never values or types), or nothing when they
+ *  agree. A tool without declared properties takes none: that is how `check`
+ *  typed it. */
+export function changesSince(tool: McpTool, args: Record<string, unknown>): string | undefined {
+  const names = new Set(propertiesOf(tool.inputSchema).map((p) => p.name));
+  const unknown = Object.keys(args).filter((name) => !names.has(name));
+  const missing = missingArguments(tool, args);
+  const quoted = (list: string[]): string => list.map((n) => `"${n}"`).join(', ');
+  const parts = [
+    ...(unknown.length > 0 ? [`it has no argument ${quoted(unknown)}`] : []),
+    ...(missing.length > 0 ? [`it now requires ${quoted(missing)}`] : []),
+  ];
+  return parts.length === 0 ? undefined : parts.join(' and ');
 }

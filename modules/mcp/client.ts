@@ -9,7 +9,7 @@ import { RetriesExhaustedError, neverConnected, retryingFetch, type AttemptFailu
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
-import { isReadOnly, type McpCallResult, type McpTool } from './tools';
+import { changesSince, isReadOnly, type McpCallResult, type McpTool } from './tools';
 import { writeFailure, writeOutcomeOf } from './write_failure';
 
 export type { RetryNote };
@@ -78,6 +78,24 @@ function failure(address: ServerAddress, error: unknown): Error {
   return new Error(`MCP server ${address.url}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
 }
 
+/** What a session learns while it makes one tool call. */
+interface CallState {
+  readOnly: boolean;
+  sent: boolean;
+  reached: boolean;
+}
+
+/** A call that did not leave: the server, the tool or the program's arguments were refused first. */
+export class McpNotSent extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'McpNotSent';
+  }
+}
+
+/** The caller's own refusal of a call once it knows the tool: said as it words it. */
+class Refused extends Error {}
+
 /** The tools each server last listed, by server and sign-in: a describe lists
  *  them afresh, and the calls after it read them from here. */
 const listed = new Map<string, McpTool[]>();
@@ -117,13 +135,12 @@ export class McpConnection {
     private readonly options: ConnectionOptions = {},
   ) {}
 
-  /** `readOnlyCall`: the one tool call this session makes (if any) is a
-   *  read-only tool's, so it may be sent again whatever failed. `work` says
-   *  when it is about to send the tool call (`sending`): a failure of a call to
-   *  a tool that changes things is reported by what it may have done. */
-  private async session<T>(work: (client: McpHttpClient, sending: () => void) => Promise<T>, readOnlyCall = false, writes = false): Promise<T> {
-    let sent = false;
-    let reached = false;
+  /** One session: initialize, `work`, close. A session that makes a tool call
+   *  tells `state` what it learns as it goes (the tool's kind, that the call
+   *  is about to be sent), so a failure of the call is reported by what it
+   *  may have done, and a failure before it as a call not sent. */
+  private async session<T>(work: (client: McpHttpClient, state: CallState) => Promise<T>, calling = false): Promise<T> {
+    const state: CallState = { readOnly: false, sent: false, reached: false };
     const client = new McpHttpClient({
       url: this.address.url,
       headers: { [this.address.header.name]: this.address.header.value },
@@ -131,8 +148,8 @@ export class McpConnection {
         ...this.options.retry,
         mayRetry: (failure, init) => {
           // A 503 may come from a gateway that already passed the call on.
-          if (isToolCall(init) && failure.kind === 'status' && failure.status !== 429) reached = true;
-          return mayResend(failure, init, readOnlyCall);
+          if (isToolCall(init) && failure.kind === 'status' && failure.status !== 429) state.reached = true;
+          return mayResend(failure, init, state.readOnly);
         },
         ...(this.options.onRetry === undefined ? {} : { onRetry: this.options.onRetry }),
       }),
@@ -143,35 +160,41 @@ export class McpConnection {
     });
     try {
       await client.connect();
-      return await work(client, () => void (sent = true));
+      return await work(client, state);
     } catch (error) {
+      if (error instanceof Refused) throw new McpNotSent(error.message, { cause: error });
       const failed = failure(this.address, error);
-      if (!writes) throw failed;
-      throw writeFailure(failed.message, sent ? writeOutcomeOf(error, { reached }) : 'not_applied', error);
+      if (!calling) throw failed;
+      if (!state.sent) throw new McpNotSent(failed.message, { cause: error });
+      if (state.readOnly) throw failed;
+      throw writeFailure(failed.message, writeOutcomeOf(error, { reached: state.reached }), error);
     } finally {
       await client.close().catch(() => undefined);
     }
   }
 
+  /** The pages of tools the server lists, read until `name` is among them when one is given. */
+  private async pages(client: McpHttpClient, name?: string): Promise<McpTool[]> {
+    const all: McpTool[] = [];
+    const given = new Set<string>();
+    const mostPages = this.options.maxToolPages ?? MAX_TOOL_PAGES;
+    const mostTools = this.options.maxTools ?? MAX_TOOLS;
+    let cursor: string | undefined;
+    for (let pages = 1; ; pages++) {
+      const page = await client.listTools(cursor);
+      all.push(...page.tools);
+      if (all.length > mostTools) throw new Error(`the server listed more than ${mostTools} tools (raise the setting tools_listed)`);
+      cursor = page.nextCursor;
+      if (cursor === undefined || (name !== undefined && page.tools.some((t) => t.name === name))) return all;
+      if (given.has(cursor)) throw new Error('the server repeated a page cursor');
+      given.add(cursor);
+      if (pages === mostPages) throw new Error(`the server listed more than ${mostPages} pages of tools (raise the setting tool_pages)`);
+    }
+  }
+
   /** The server's tools, asked again: the start of each describe. */
   async listTools(): Promise<McpTool[]> {
-    const tools = await this.session(async (client) => {
-      const all: McpTool[] = [];
-      const given = new Set<string>();
-      const mostPages = this.options.maxToolPages ?? MAX_TOOL_PAGES;
-      const mostTools = this.options.maxTools ?? MAX_TOOLS;
-      let cursor: string | undefined;
-      for (let pages = 1; ; pages++) {
-        const page = await client.listTools(cursor);
-        all.push(...page.tools);
-        if (all.length > mostTools) throw new Error(`the server listed more than ${mostTools} tools (raise the setting tools_listed)`);
-        cursor = page.nextCursor;
-        if (cursor === undefined) return all;
-        if (given.has(cursor)) throw new Error('the server repeated a page cursor');
-        given.add(cursor);
-        if (pages === mostPages) throw new Error(`the server listed more than ${mostPages} pages of tools (raise the setting tool_pages)`);
-      }
-    });
+    const tools = await this.session((client) => this.pages(client));
     const key = keyOf(this.address);
     listed.delete(key);
     listed.set(key, tools);
@@ -187,24 +210,28 @@ export class McpConnection {
     return listed.get(keyOf(this.address)) ?? this.listTools();
   }
 
-  async tool(name: string): Promise<McpTool> {
-    const tool = (await this.knownTools()).find((t) => t.name === name);
-    if (tool === undefined) throw new Error(`MCP server ${this.address.url} has no tool "${name}" (any more).`);
-    return tool;
-  }
-
-  /** One call. A refused call (`isError`) is an answer, not a failure here. */
-  async call(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
-    // A tool not listed (yet) is taken to change things.
-    const tool = listed.get(keyOf(this.address))?.find((t) => t.name === name);
-    const readOnly = tool !== undefined && isReadOnly(tool);
-    return this.session(
-      (client, sending) => {
-        sending();
-        return client.callTool(name, args);
-      },
-      readOnly,
-      !readOnly,
-    );
+  /**
+   * One call, in one session: the tools are listed again there (up to the page
+   * that holds this one) and the call is made only if the arguments still
+   * match the tool as the server lists it now, by names and required ones
+   * only. One more request per call, and never a stale list: what `check` saw
+   * may be a long time ago. `check` may refuse the call knowing the tool. A
+   * refused call (`isError`) is an answer, not a failure here.
+   */
+  async call(name: string, args: Record<string, unknown>, check?: (tool: McpTool) => void): Promise<{ tool: McpTool; result: McpCallResult }> {
+    return this.session(async (client, state) => {
+      const tool = (await this.pages(client, name)).find((t) => t.name === name);
+      if (tool === undefined) throw new Error(`the server no longer has a tool "${name}": its tools changed since the program was checked; run listen-fire check again.`);
+      try {
+        check?.(tool);
+      } catch (error) {
+        throw new Refused(error instanceof Error ? error.message : String(error));
+      }
+      const changed = changesSince(tool, args);
+      if (changed !== undefined) throw new Error(`the tool "${name}" changed since the program was checked (${changed}); run listen-fire check again.`);
+      state.readOnly = isReadOnly(tool);
+      state.sent = true;
+      return { tool, result: await client.callTool(name, args) };
+    }, true);
   }
 }
