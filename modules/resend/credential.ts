@@ -5,7 +5,7 @@
 import type { LentFiles, ModuleContext } from 'module-kit/define';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
-import { DEFAULT_API_BASE_URL } from './api';
+import { DEFAULT_API_BASE_URL, maxAttachmentsFrom } from './api';
 
 export const RESEND_CREDENTIAL: WireCredentialDeclarationShape = {
   name: 'resend',
@@ -22,6 +22,8 @@ export interface ResendAccess {
   /** Absent when the credential holds none: each use refuses by name. */
   apiKey?: string;
   baseUrl: string;
+  /** The install's `max_attachments_per_email`. */
+  maxAttachments: number;
 }
 
 /** A blank field is an absent one: a connect form stores what was left empty. */
@@ -44,6 +46,7 @@ export async function resendAccessFrom(ctx: ModuleContext<LentFiles>): Promise<R
     fetch: ctx.fetch,
     ...(apiKey !== undefined ? { apiKey } : {}),
     baseUrl: ctx.config.baseUrlOverride ?? present(fields['baseUrl']) ?? DEFAULT_API_BASE_URL,
+    maxAttachments: maxAttachmentsFrom(ctx.config.constructionArgs),
   };
 }
 

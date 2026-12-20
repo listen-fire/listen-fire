@@ -48,7 +48,7 @@ export async function fetchResendAttachment(handle: string, access: ResendAccess
   if (ref === null) throw new HandleNotIssuedError('resend');
   const named = `Resend attachment ${ref.attachmentId} of email ${ref.emailId}`;
   const apiKey = resendApiKey(access, 'an attachment’s download address is minted with it');
-  const text = await mintAttachmentDownloadUrl({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch }, ref);
+  const text = await mintAttachmentDownloadUrl({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments }, ref);
   const link = URL.canParse(text) ? new URL(text) : undefined;
   if (link === undefined) throw new Error(`resend: ${named} has a download link that is not a web address, so nothing was requested.`);
   if (!fetchable(link, access.baseUrl)) {

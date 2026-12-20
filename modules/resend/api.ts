@@ -14,6 +14,8 @@
 // What reaching the API takes (the key, where, the fetch) is the connection's
 // credential and the host's fetch (`credential.ts`).
 
+import type { AdapterModuleDefinition } from 'module-kit/define';
+
 import type { EmailAttachment, EmailPayload } from './types';
 
 const DEFAULT_API_BASE_URL = 'https://api.resend.com';
@@ -23,10 +25,38 @@ interface ResendApi {
   apiKey: string;
   baseUrl: string;
   fetch: typeof fetch;
+  /** The most attachments one email may list. */
+  maxAttachments: number;
 }
 
 /** Resend paginates the attachment listing; this is its ceiling. */
 const ATTACHMENT_PAGE_LIMIT = 100;
+
+/** `max_attachments_per_email`: how many attachments one email may list before the module refuses it by name (50). An attachment is fetched by listing the email's attachments again, so the number of calls grows with the square of this count. */
+const DEFAULT_MAX_ATTACHMENTS_PER_EMAIL = 50;
+
+/** The settings an install may give, all optional. */
+const RESEND_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
+  { name: 'max_attachments_per_email', label: 'Most attachments one email may list (50)', optional: true },
+];
+
+/** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
+function maxAttachmentsFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['max_attachments_per_email'];
+  if (raw === undefined) return DEFAULT_MAX_ATTACHMENTS_PER_EMAIL;
+  const count = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(count) || count < 1) {
+    throw new Error(`@lf/resend: the setting max_attachments_per_email must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
+  }
+  return count;
+}
+
+/** An email that lists more attachments than the install allows. The text names the email and the setting. */
+class TooManyAttachmentsError extends Error {
+  constructor(emailId: string, limit: number) {
+    super(`resend: email ${emailId} lists more than ${limit} attachments, the most this module keeps for one email (the setting max_attachments_per_email), so it started no run.`);
+  }
+}
 
 interface ResendAttachment {
   id: string;
@@ -135,7 +165,7 @@ async function fetchReceivedEmail(api: ResendApi, emailId: string): Promise<Rese
   };
 }
 
-/** Every attachment on a received message, following the pages to the end. */
+/** Every attachment on a received message, following the pages to the end. An email that lists more than the install allows fails by name, as does a listing that is still going after the page ceiling. */
 async function listReceivedAttachments(api: ResendApi, emailId: string): Promise<ResendAttachment[]> {
   const attachments: ResendAttachment[] = [];
   let after: string | undefined;
@@ -155,11 +185,12 @@ async function listReceivedAttachments(api: ResendApi, emailId: string): Promise
       const attachment = readAttachment(entry, attachments.length + 1);
       if (attachment !== null) attachments.push(attachment);
     }
+    if (attachments.length > api.maxAttachments) throw new TooManyAttachmentsError(emailId, api.maxAttachments);
     const cursor = attachments[attachments.length - 1]?.id;
-    if (body.has_more !== true || cursor === undefined) break;
+    if (body.has_more !== true || cursor === undefined) return attachments;
     after = cursor;
   }
-  return attachments;
+  throw new Error(`resend: the attachment listing of email ${emailId} was still going after ${ATTACHMENT_PAGE_LIMIT} pages, so it was cut off rather than kept short.`);
 }
 
 /** The handle an email attachment is stored under. Not a URL — Resend's URLs
@@ -263,6 +294,7 @@ async function resendAttachments(
 ): Promise<EmailAttachment[]> {
   const listed = await listReceivedAttachments(api, emailId);
   const source = listed.length > 0 ? listed : (email.attachments ?? []);
+  if (source.length > api.maxAttachments) throw new TooManyAttachmentsError(emailId, api.maxAttachments);
   return source.flatMap((attachment): EmailAttachment[] => {
     if (typeof attachment.id !== 'string' || typeof attachment.filename !== 'string') return [];
     return [
@@ -282,6 +314,10 @@ export {
   readResendEnvelope,
   ATTACHMENT_PAGE_LIMIT,
   DEFAULT_API_BASE_URL,
+  DEFAULT_MAX_ATTACHMENTS_PER_EMAIL,
+  RESEND_SETTING_DECLARATIONS,
+  TooManyAttachmentsError,
+  maxAttachmentsFrom,
   fetchReceivedEmail,
   listReceivedAttachments,
   mintAttachmentDownloadUrl,

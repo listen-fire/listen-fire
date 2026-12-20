@@ -8,6 +8,7 @@ import { defineFilesModule } from 'module-kit/define';
 
 import type { FileRef, InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
+import { RESEND_SETTING_DECLARATIONS } from './api';
 import { EmailAdapter, type EmailSources } from './adapter';
 import { fetchResendAttachment } from './attachments';
 import { RESEND_CREDENTIAL, resendAccessFrom } from './credential';
@@ -35,6 +36,8 @@ export function defineResendModule() {
     kind: 'adapter',
     name: '@lf/resend',
     manifest: EMAIL_MANIFEST,
+    // How many attachments one email may list: an operator sets it at connect (`--setting`).
+    settings: RESEND_SETTING_DECLARATIONS,
     credentials: [RESEND_CREDENTIAL],
     // An arrival on a root edge names no key (adapter protocol 2.6).
     protocolMinor: 6,
