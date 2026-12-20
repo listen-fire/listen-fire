@@ -156,6 +156,10 @@ const MADE_SHAPE: &str = "{ \"headers\": { \"<name>\": \"<value>\" }, \"body\": 
 impl Fake {
     /// The delivery `ask.name`, made by the fake at this moment.
     pub async fn made_delivery(&self, ask: &Ask<'_>) -> Result<Made, String> {
+        self.made_delivery_within(ask, MADE_WITHIN).await
+    }
+
+    async fn made_delivery_within(&self, ask: &Ask<'_>, within: Duration) -> Result<Made, String> {
         let url = format!("{}{DELIVERY_DOOR}{}", self.origin, ask.name);
         let mut told = crate::obj! { "baseUrl" => crate::json::Js::str(ask.base_url) };
         if let Some(secret) = ask.webhook_secret {
@@ -163,10 +167,11 @@ impl Fake {
         }
         let headers = [("content-type".to_string(), "application/json".to_string())];
         let outgoing = crate::http_out::Outgoing { method: "POST", url: &url, headers: &headers, body: crate::json::Js::Obj(told).to_json().into_bytes(), most_answer_bytes: MOST_MADE_BYTES };
-        let answer = match tokio::time::timeout(MADE_WITHIN, crate::http_out::send(outgoing)).await {
+        let answer = match tokio::time::timeout(within, crate::http_out::sent(outgoing)).await {
             Ok(Ok(answer)) => answer,
-            Ok(Err(why)) => return Err(format!("the kit asked the fake to make the delivery \"{}\" and got no answer: {why}", ask.name)),
-            Err(_) => return Err(format!("the fake did not make the delivery \"{}\" within {} s (POST {url})", ask.name, MADE_WITHIN.as_secs())),
+            Ok(Err(crate::http_out::Failure::TooLong { .. })) => return Err(format!("the fake's delivery \"{}\" is longer than {} MiB (POST {url}): a webhook body is small, so make a smaller one", ask.name, MOST_MADE_BYTES >> 20)),
+            Ok(Err(crate::http_out::Failure::Failed(why))) => return Err(format!("the kit asked the fake to make the delivery \"{}\" and got no answer: {why}", ask.name)),
+            Err(_) => return Err(format!("the fake did not make the delivery \"{}\" within {} s (POST {url})", ask.name, within.as_secs_f64())),
         };
         made_of(ask.name, &url, answer.status, &answer.body)
     }
@@ -186,6 +191,9 @@ fn made_of(name: &str, url: &str, status: u16, body: &[u8]) -> Result<Made, Stri
     let wrong = |why: &str| format!("the fake's delivery \"{name}\" is not {MADE_SHAPE}: {why}");
     let made = Js::parse(body).map_err(|e| wrong(&format!("it is not JSON ({e})")))?;
     let text = made.get("body").and_then(Js::as_str).ok_or_else(|| wrong("it has no text \"body\""))?;
+    if text.is_empty() {
+        return Err(format!("the fake made an empty delivery \"{name}\": its \"body\" is empty text, and a delivery the vendor sends has one"));
+    }
     let headers = match made.get("headers") {
         None => Vec::new(),
         Some(Js::Obj(headers)) => headers
@@ -324,7 +332,60 @@ mod tests {
         assert!(made_of("signed", url, 500, b"boom").err().unwrap().starts_with("the fake answered 500 when asked to make the delivery \"signed\""));
         assert!(made_of("signed", url, 200, b"not json").err().unwrap().contains("it is not JSON"));
         assert!(made_of("signed", url, 200, br#"{ "headers": {} }"#).err().unwrap().ends_with("it has no text \"body\""));
-        assert!(made_of("signed", url, 200, br#"{ "headers": { "bad header": "x" }, "body": "" }"#).err().unwrap().ends_with("\"bad header\" is not a valid HTTP header"));
+        assert!(made_of("signed", url, 200, br#"{ "headers": { "bad header": "x" }, "body": "x" }"#).err().unwrap().ends_with("\"bad header\" is not a valid HTTP header"));
+    }
+
+    #[test]
+    fn a_made_delivery_with_no_body_or_a_header_that_is_not_text_is_named() {
+        let url = "http://127.0.0.1:9/lf-kit/deliveries/signed";
+        let wrong = |answer: &str| made_of("signed", url, 200, answer.as_bytes()).err().unwrap();
+        assert_eq!(wrong(r#"{ "body": "" }"#), "the fake made an empty delivery \"signed\": its \"body\" is empty text, and a delivery the vendor sends has one");
+        assert_eq!(wrong(r#"{ "headers": { "x-n": 7 }, "body": "x" }"#), format!("the fake's delivery \"signed\" is not {MADE_SHAPE}: its header x-n is not text"));
+        assert!(wrong(r#"{ "headers": ["x-n"], "body": "x" }"#).ends_with("its \"headers\" is not an object"));
+        assert!(wrong(r#"{ "headers": { "x-n": "a\nb" }, "body": "x" }"#).ends_with("\"x-n\" is not a valid HTTP header"));
+        // Headers may be left out: a delivery is sent with none.
+        assert_eq!(made_of("signed", url, 200, br#"{ "body": "x" }"#).unwrap(), Made { headers: vec![], body: b"x".to_vec() });
+    }
+
+    /// A fake's delivery door on loopback that answers each request with `answer` (a closure making the response), and the origin it listens at.
+    async fn door_answering<F, Fut>(answer: F) -> String
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = hyper::Response<http_body_util::Full<bytes::Bytes>>> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let answer = std::sync::Arc::new(answer);
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let service = hyper::service::service_fn(move |_request: hyper::Request<hyper::body::Incoming>| {
+                let answer = answer.clone();
+                async move { Ok::<_, std::convert::Infallible>(answer().await) }
+            });
+            let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
+        });
+        origin
+    }
+
+    #[tokio::test]
+    async fn a_fake_that_does_not_make_a_delivery_in_time_or_makes_one_past_1_mib_is_named() {
+        use http_body_util::Full;
+        let ask = Ask { name: "signed", base_url: "http://127.0.0.1:7/v1", webhook_secret: None };
+        let slow = door_answering(|| async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            hyper::Response::new(Full::new(bytes::Bytes::new()))
+        })
+        .await;
+        let fake = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {slow}/v1; sleep 30")]), Duration::from_secs(10)).await.unwrap();
+        let error = fake.made_delivery_within(&ask, Duration::from_millis(300)).await.err().unwrap();
+        assert_eq!(error, format!("the fake did not make the delivery \"signed\" within 0.3 s (POST {slow}/lf-kit/deliveries/signed)"));
+        fake.stop().await;
+
+        let long = door_answering(|| async { hyper::Response::new(Full::new(bytes::Bytes::from(vec![b'a'; MOST_MADE_BYTES + 1]))) }).await;
+        let fake = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {long}/v1; sleep 30")]), Duration::from_secs(10)).await.unwrap();
+        let error = fake.made_delivery(&ask).await.err().unwrap();
+        assert_eq!(error, format!("the fake's delivery \"signed\" is longer than 1 MiB (POST {long}/lf-kit/deliveries/signed): a webhook body is small, so make a smaller one"));
+        fake.stop().await;
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -2899,9 +2899,9 @@ When it is time to send it, the kit asks the fake that is running for it by that
 
 - The kit sends `POST <the fake's origin>/lf-kit/deliveries/<name>`, straight to the fake. It is not one of the module's requests, so no pass judges or troubles it.
 - Its body is JSON: `{ "baseUrl": "<address>", "webhookSecret": "<secret>" }`. `baseUrl` is the address the module is connected with: the kit's own, with the fake's path. A link in the delivery that the module is to follow goes on its origin. `webhookSecret` is `lf.kit.deliveries.webhookSecret`, the kit's own test value.
-- The fake answers 200 with JSON: `{ "headers": { "<name>": "<value>" }, "body": "<text>" }`, made at that moment: signed with the current time, its links on the origin of `baseUrl`. Each header value is text, and the body is sent as the text's UTF-8 bytes.
+- The fake answers 200 with JSON: `{ "headers": { "<name>": "<value>" }, "body": "<text>" }`, made at that moment: signed with the current time, its links on the origin of `baseUrl`. Each header value is text, and the body is sent as the text's UTF-8 bytes. `headers` may be left out, and the body may not be empty: `the fake made an empty delivery "signed": its "body" is empty text, and a delivery the vendor sends has one`.
 - A fake that does not make that name answers 404. The program then fails: `the fake does not make the delivery "signed" (POST <address> answered 404): make it there, or name a delivery it makes in lf.kit.deliveries`.
-- The fake answers within 10 seconds, at most 1 MiB. Any other status, an answer that is not that JSON, or a header that is not valid HTTP fails the program, and the message names which.
+- The fake answers within 10 seconds, at most 1 MiB; a longer answer fails the program as `the fake's delivery "signed" is longer than 1 MiB`. Any other status, an answer that is not that JSON, or a header that is not valid HTTP fails the program, and the message names which.
 
 The kit then sends exactly those headers and that body, through the same door as a committed delivery. A fresh fake makes the delivery again for each pass.
 
@@ -2915,7 +2915,7 @@ A module's door refuses a bad signature, or a link it must not fetch. Declare su
 }
 ```
 
-The kit sends it once, after the clean run, on a fresh fake, with nothing troubled.
+The kit sends it once, after the passes, on a fresh fake, with nothing troubled.
 
 - It passes when the module's door refuses it with a 4xx answer and the code `signature_invalid`, and no request reached the fake. A door answers 4xx for other reasons too (`payload_mismatch`, `subscription_not_found`, `method_not_allowed`), and those do not show the signature is checked. A refusal with another code fails: `the door refused the delivery with the code payload_mismatch (400), and the declaration expects signature_invalid: ...`. A delivery that is to be refused for another reason names the code in `expect`: `{ "fakeMakes": "stale", "expect": "stale_delivery" }`.
 - It fails when the module takes it: `the module took the delivery, which it is expected to refuse, and it started 'read_attachment': make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken`.

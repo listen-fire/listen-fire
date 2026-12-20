@@ -818,6 +818,10 @@ mod tests {
         };
         assert_eq!(error(Some(406)), Refusal::Refused { status: 406, code: "unreadable".into(), said: "delivery refused: unreadable (406)".into() });
         assert_eq!(error(Some(500)), Refusal::Failed { said: "delivery refused: unreadable (406)".into() });
+        // The range is exactly 400 to 499: a redirect is no refusal, and neither is a server error.
+        for (status, refused) in [(302, false), (399, false), (400, true), (499, true), (500, false), (503, false)] {
+            assert_eq!(matches!(error(Some(status)), Refusal::Refused { .. }), refused, "status {status}");
+        }
         assert_eq!(error(None), Refusal::Failed { said: "delivery refused: unreadable (406)".into() });
         let no_code = refusal_of(&Js::Obj(crate::obj! { "error" => Js::str("refused"), "status" => Js::Num(401u32.into()) }), &tool);
         assert_eq!(no_code, Refusal::Refused { status: 401, code: String::new(), said: "refused".into() });
