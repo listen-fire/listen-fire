@@ -2,7 +2,7 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { makeMetaPosition } from 'movement-engine/public/catalog';
+import { makeMetaPosition, makeStablePosition } from 'movement-engine/public/catalog';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { AttioAdapter } from '../adapter';
@@ -290,5 +290,80 @@ describe('a write whose link to its parent record cannot be made (I6)', () => {
     expect(String(failure)).toContain(
       'Attio created the record rec-acme, then failed: the link to its parent People record person-ada through "Mentor" was not made, because "Mentor" is a record reference on neither Companies nor People. The Companies record rec-acme exists without that link; writing it again would create a second one.',
     );
+  });
+});
+
+describe('a read that fails part way fails by name rather than return part as the whole (I4)', () => {
+  const down = () => Object.assign(new Error('Attio Error: 500 (Internal Server Error): down'), { status: 500 });
+  const gone = () => Object.assign(new Error('Attio Error: 404 (Not Found): gone'), { status: 404 });
+  const companies = { id: 'obj-companies', name: 'Companies', singular: 'Company', slug: 'companies' };
+  const list = { id: 'list-deals', name: 'Deal Flow', parentObjectSlugs: ['companies'], apiSlug: 'deal_flow' };
+  function adapterWhere(failure: () => Error) {
+    const adapter = new AttioAdapter(testHost(`team-i4-${Math.random()}`));
+    const client = {
+      listObjects: async () => [companies],
+      listLists: async () => [list],
+      listAttributes: async () => [
+        { id: 'attr-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false },
+        { id: 'attr-team', name: 'Team', type: 'record-reference', apiSlug: 'team', isWritable: true, isRequired: false, isMulti: true },
+      ],
+      queryListEntriesForRecord: async () => {
+        throw failure();
+      },
+      listFilesPage: async () => {
+        throw failure();
+      },
+      getRecord: async () => {
+        throw failure();
+      },
+    };
+    Reflect.set(adapter, 'getApiClient', async () => client);
+    return { adapter, client };
+  }
+  const acme = makeStablePosition({ adapterType: 'attio', recordType: 'Companies', recordId: 'rec-acme', data: {} });
+  const call = (adapter: AttioAdapter, method: string, input: unknown) => Reflect.get(adapter, method).call(adapter, input);
+
+  it('the entries of a record in a list, so "not in the list" is never answered for a failed read', async () => {
+    const failed = adapterWhere(down);
+    await expect(call(failed.adapter, 'getListEntriesForRecord', { record: acme, list })).rejects.toThrow(
+      'AttioAdapter: reading the entries of the record rec-acme in the list "Deal Flow" failed, so whether it is in the list cannot be told: Attio Error: 500 (Internal Server Error): down',
+    );
+    await expect(call(adapterWhere(gone).adapter, 'getListEntriesForRecord', { record: acme, list })).resolves.toEqual([]);
+  });
+
+  it('the files of a record', async () => {
+    await expect(call(adapterWhere(down).adapter, 'getFilesForRecord', acme)).rejects.toThrow(
+      'AttioAdapter: reading the files of the record rec-acme failed, so its files cannot be told: Attio Error: 500 (Internal Server Error): down',
+    );
+  });
+
+  it('the record a reference names', async () => {
+    const position = makeStablePosition({ adapterType: 'attio', recordType: 'Companies', recordId: 'rec-acme', data: { team: [{ target_object: 'companies', target_record_id: 'rec-north' }] } });
+    await expect(call(adapterWhere(down).adapter, 'getRecordReferenceTargets', { position, edgeId: 'team' })).rejects.toThrow(
+      'AttioAdapter: reading the record rec-north that "team" names failed, so the records it reaches cannot be told: Attio Error: 500 (Internal Server Error): down',
+    );
+    await expect(call(adapterWhere(gone).adapter, 'getRecordReferenceTargets', { position, edgeId: 'team' })).resolves.toEqual([]);
+  });
+
+  it('the record a list entry sits on', async () => {
+    const entry = makeStablePosition({ adapterType: 'attio', recordType: 'Deal Flow', recordId: 'entry-1', data: { parent_record_id: 'rec-acme', parent_object: 'companies' } });
+    await expect(call(adapterWhere(down).adapter, 'getRecordForListEntry', { position: entry, targetObject: companies })).rejects.toThrow(
+      'AttioAdapter: reading the Companies record rec-acme a list entry sits on failed: Attio Error: 500 (Internal Server Error): down',
+    );
+    await expect(call(adapterWhere(gone).adapter, 'getRecordForListEntry', { position: entry, targetObject: companies })).resolves.toEqual([]);
+  });
+
+  it('the record each entry of a walked list sits on', async () => {
+    const walk = async (failure: () => Error) => {
+      const { adapter, client } = adapterWhere(failure);
+      const events: unknown[] = [];
+      const entries = [{ entryId: 'entry-1', parentObjectId: 'companies', parentRecordId: 'rec-acme', entryValues: {} }];
+      for await (const event of Reflect.get(adapter, 'hydrateListEntries').call(adapter, { listId: list.id, objectType: 'Companies', pipelineInputId: 'p', client }, entries)) events.push(event);
+      return events;
+    };
+    await expect(walk(down)).rejects.toThrow(
+      'AttioAdapter: reading the record rec-acme that the entry entry-1 of the list list-deals sits on failed: Attio Error: 500 (Internal Server Error): down',
+    );
+    await expect(walk(gone)).resolves.toEqual([]);
   });
 });

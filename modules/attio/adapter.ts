@@ -1918,10 +1918,11 @@ export class AttioAdapter extends BaseAdapter {
           cursor = page.nextCursor ?? undefined;
         } while (cursor !== undefined);
       } catch (err) {
-        logger.warn('[AttioAdapter.getRelated] GET /v2/files failed; serving attribute-envelope files only', {
-          recordId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        // Only the files on the record's attributes would be part as the whole.
+        if (!isHttp404(err)) {
+          throw new Error(`AttioAdapter: reading the files of the record ${recordId} failed, so its files cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+        }
+        logger.warn('[AttioAdapter.getRelated] the record is gone from /v2/files; serving attribute-envelope files only', { recordId });
       }
     }
 
@@ -2004,11 +2005,11 @@ export class AttioAdapter extends BaseAdapter {
         this.fetchCache.set(cacheKey, position);
         results.push({ position });
       } catch (err) {
-        logger.warn('[AttioAdapter.getRelated] failed to fetch record-reference target', {
-          edgeId: input.edgeId,
-          targetRecordId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        // A target deleted since the reference was written is in no workspace to read.
+        if (!isHttp404(err)) {
+          throw new Error(`AttioAdapter: reading the record ${targetRecordId} that "${input.edgeId}" names failed, so the records it reaches cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+        }
+        logger.warn('[AttioAdapter.getRelated] record-reference target is gone', { edgeId: input.edgeId, targetRecordId });
       }
     }
     return results;
@@ -2368,11 +2369,10 @@ export class AttioAdapter extends BaseAdapter {
       this.fetchCache.set(cacheKey, position);
       return [{ position }];
     } catch (err) {
-      logger.warn('[AttioAdapter.getRelated] failed to fetch record for list entry', {
-        targetTypeId,
-        parentRecordId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (!isHttp404(err)) {
+        throw new Error(`AttioAdapter: reading the ${targetTypeId} record ${parentRecordId} a list entry sits on failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      }
+      logger.warn('[AttioAdapter.getRelated] the record a list entry sits on is gone', { targetTypeId, parentRecordId });
       return [];
     }
   }
@@ -2505,11 +2505,12 @@ export class AttioAdapter extends BaseAdapter {
       }
       return results;
     } catch (err) {
-      logger.warn('[AttioAdapter.getRelated] failed to fetch list entries for record', {
-        listId: input.list.id,
-        recordId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      // An empty answer here reads as "not in the list", and a program that
+      // then adds the record makes a second entry.
+      if (!isHttp404(err)) {
+        throw new Error(`AttioAdapter: reading the entries of the record ${recordId} in the list "${input.list.name}" failed, so whether it is in the list cannot be told: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      }
+      logger.warn('[AttioAdapter.getRelated] the record or the list is gone; no entries', { listId: input.list.id, recordId });
       return [];
     }
   }
@@ -2898,12 +2899,11 @@ export class AttioAdapter extends BaseAdapter {
           pipelineInputId: input.pipelineInputId,
         });
       } catch (err) {
-        logger.warn('[AttioAdapter.snapshot] failed to fetch list-entry parent record', {
-          listId: input.listId,
-          entryId: entry.entryId,
-          parentRecordId: entry.parentRecordId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        // A walk of the list missing an entry would read as the whole list.
+        if (!isHttp404(err)) {
+          throw new Error(`AttioAdapter: reading the record ${entry.parentRecordId} that the entry ${entry.entryId} of the list ${input.listId} sits on failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+        }
+        logger.warn('[AttioAdapter.snapshot] the record a list entry sits on is gone', { listId: input.listId, entryId: entry.entryId, parentRecordId: entry.parentRecordId });
       }
     }
   }
