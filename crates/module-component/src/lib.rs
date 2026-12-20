@@ -2228,7 +2228,8 @@ mod tests {
             .filter_map(|case| {
                 let url = case["url"].as_str().unwrap();
                 let reaches = Reaches { declared: hosts(case, "declared"), origins: origins(case), address_field: None, any_host: case["anyHost"].as_bool().unwrap() };
-                let allowed = url.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri, None));
+                let call = case.get("callOrigin").and_then(serde_json::Value::as_str).map(|url| Origin::of(url).unwrap_or_else(|| panic!("{url} is not an origin")));
+                let allowed = url.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri, call.as_ref()));
                 (allowed != case["allowed"].as_bool().unwrap()).then(|| format!("{url} ({}): allowed is {allowed}", case["comment"].as_str().unwrap()))
             })
             .collect();
