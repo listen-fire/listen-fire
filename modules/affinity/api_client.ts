@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { WireDeclaredLimitShape } from 'engine-contracts';
+import { writeFailureUnder, type WireDeclaredLimitShape } from 'engine-contracts';
 import { toBase64, utf8 } from 'module-kit/hashing';
 import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
@@ -1414,6 +1414,10 @@ class AffinityAPIClient {
         responseValidator: noteValidator.passthrough(),
       });
     } catch (e) {
+      // Only a refusal Affinity gave is reported and walked past: a host stop or
+      // a write that may have been applied is the caller's to see, or a retry
+      // writes the note twice.
+      if (isHostStop(e) || writeFailureUnder(e) !== undefined) throw e;
       logger.error(e);
 
       await reportAffinityWriteFailure({
