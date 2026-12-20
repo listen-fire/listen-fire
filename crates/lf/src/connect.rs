@@ -53,6 +53,8 @@ pub fn find_external(project: &Project, reference: &str) -> Result<Option<Extern
 pub struct ManifestFacts {
     pub declarations: Vec<Declaration>,
     pub answer: Js,
+    /// The credential field whose address the module's package lends it (`lf.addressField`).
+    pub address_field: Option<String>,
 }
 
 /// Start one external long enough to read its manifest answer.
@@ -60,7 +62,7 @@ pub async fn read_manifest(project: &Project, external: &External, install: Opti
     let credentials: Credentials = install.into_iter().cloned().collect();
     let running = start_externals(project, std::slice::from_ref(external), &credentials, &crate::backend::tenant_of_project(project)).await?;
     let started = running.into_iter().next().ok_or_else(|| format!("external \"{}\" did not answer its manifest", external.manifest.name))?;
-    Ok(ManifestFacts { declarations: started.credential_declarations.clone(), answer: started.manifest_answer.clone() })
+    Ok(ManifestFacts { declarations: started.credential_declarations.clone(), answer: started.manifest_answer.clone(), address_field: started.reach.address_field().map(str::to_string) })
 }
 
 /// One module `listen-fire connect` lists: the line it prints, and the same facts as JSON.
@@ -1317,7 +1319,7 @@ mod tests {
         let other = crate::token_pin::pin_of(&declaration, "@other/wake").unwrap();
         let origin = Origin { slot_ref: Some("gsa".into()), ..Origin::default() };
         let credentials = vec![Credential { name: "gsa".into(), external: "wake".into(), binding: Binding::Credential("gsa".into()), fields: other.fields().into_iter().collect(), origin }];
-        let facts = ManifestFacts { declarations: vec![declaration], answer: Js::Null };
+        let facts = ManifestFacts { declarations: vec![declaration], answer: Js::Null, address_field: None };
         let options = ConnectOptions::default();
         for (typed, approved) in [("\n", 0), ("", 0), ("n\n", 0), ("y\n", 1)] {
             let mut prompter = Prompter::from_lines(typed, true);

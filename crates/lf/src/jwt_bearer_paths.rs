@@ -592,7 +592,7 @@ fn the_pin_connect_decides_on_is_the_pin_a_call_checks_for_a_module_installed_un
             credentials
         };
         let before = held(&name, None);
-        let facts = crate::connect::ManifestFacts { declarations: declarations.clone(), answer: Js::Null };
+        let facts = crate::connect::ManifestFacts { declarations: declarations.clone(), answer: Js::Null, address_field: None };
         let mut prompter = crate::prompt::Prompter::from_lines("", false);
         let mut interview = crate::connect::Interview::new(&mut prompter, true);
         let options = crate::connect::ConnectOptions { yes: true, ..Default::default() };

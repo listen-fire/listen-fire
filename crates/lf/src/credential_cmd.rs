@@ -119,7 +119,10 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
     let pin = crate::token_pin::pin_for(declaration, &external);
     crate::token_pin::digests_given(&module, input.approve_declarations, pin.as_slice())?;
     let asking = Asking { module: &module, external: &external, declaration, held_to_its_hosts: external.manifest.component.is_some(), print_declaration: true };
+    let address = Address::of(&module, facts.address_field.as_deref(), declaration);
+    address.print_before(prompter);
     let mut fields: Vec<(String, String)> = ask_fields(&asking.printing(), asking.print_declaration, &Fields::new(), prompter).await?.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    address.print_lent(Lent { credential: &name, was: None, typed: &fields.iter().cloned().collect() }, prompter)?;
     // What was printed before the key is what the host makes a token from.
     fields.extend(pin.map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), Some(client)) = (&declaration.kind, client) {
@@ -193,7 +196,11 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let asking = Asking { module: &credential.external, external: &external, declaration, held_to_its_hosts, print_declaration: true };
     let printed = changed_declaration_approved(&asking, credential, input.approve_declarations, prompter).await?;
     let asking = Asking { print_declaration: !printed, ..asking };
+    let address = Address::of(&credential.external, facts.address_field.as_deref(), declaration);
+    address.print_before(prompter);
     let mut edited = ask_fields(&asking.printing(), asking.print_declaration, &credential.fields, prompter).await?;
+    let typed: Fields = credential.fields.iter().map(|(k, v)| (k.clone(), v.clone())).chain(edited.iter().map(|(k, v)| (k.clone(), v.clone()))).collect();
+    address.print_lent(Lent { credential: name, was: Some(&credential.fields), typed: &typed }, prompter)?;
     edited.extend(crate::token_pin::pin_for(declaration, &external).map(|pin| pin.fields()).unwrap_or_default());
     if let (DeclarationKind::OAuth2(oauth2), true) = (&declaration.kind, input.reauthorize) {
         // A hand-written entry holds its own app; a bound one uses the install's.
@@ -417,6 +424,54 @@ fn choose_declared<'d>(module: &str, declared: &'d [Declaration], named: Option<
 /// A hand-written entry's declared credential: the one named like it, if any.
 fn declared_by_name(declared: &[Declaration], name: &str) -> Option<String> {
     if declared.len() > 1 { declared.iter().find(|d| d.name == name).map(|d| d.name.clone()) } else { None }
+}
+
+/// The field of a credential whose address the module's package lends it (`lf.addressField`), as the
+/// declaration spells it: what `credential add` and `update` say of it, before its question and after.
+struct Address<'a> {
+    module: &'a str,
+    field: Option<&'a str>,
+}
+
+/// The credential an address was typed for, what it held before (an update's) and what it holds now.
+struct Lent<'a> {
+    credential: &'a str,
+    was: Option<&'a BTreeMap<String, String>>,
+    typed: &'a Fields,
+}
+
+impl<'a> Address<'a> {
+    /// The field is compared as the host compares every field name; a declaration that has no such field lends nothing.
+    fn of(module: &'a str, address_field: Option<&str>, declaration: &'a Declaration) -> Address<'a> {
+        let field = address_field.and_then(|named| declaration.fields.iter().map(|field| field.name.as_str()).find(|name| crate::secrets::same_name(name, named)));
+        Address { module, field }
+    }
+
+    fn print_before(&self, prompter: &mut Prompter) {
+        if let Some(field) = self.field {
+            prompter.print(&format!("{} sends requests to the address you type for \"{}\" (its scheme, host and port).", self.module, crate::installed::escaped(field)));
+        }
+    }
+
+    /// What the address typed lends, said once it is typed: only its origin. One the request check cannot read is
+    /// refused before anything is written; one stored before is read as it stands, and lends nothing if unread.
+    fn print_lent(&self, lent: Lent<'_>, prompter: &mut Prompter) -> Result<(), String> {
+        let Some(field) = self.field else { return Ok(()) };
+        let Lent { credential, was, typed } = lent;
+        let value_of = |fields: &BTreeMap<String, String>| fields.iter().find(|(name, _)| crate::secrets::same_name(name, field)).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
+        let Some(now) = value_of(typed) else { return Ok(()) };
+        let origin = crate::externals::lent_origin(&now).ok_or_else(|| {
+            format!("the address in \"{}\" must be an http or https URL with a host, not \"{}\"", crate::installed::escaped(field), crate::installed::escaped(&now))
+        })?;
+        let before = was.and_then(value_of).and_then(|value| crate::externals::lent_origin(&value));
+        let shown = |origin: &str| crate::installed::escaped(origin);
+        let module = self.module;
+        prompter.print(&match before {
+            Some(before) if before != origin => format!("{module} may reach {} instead of {} for {credential}.", shown(&origin), shown(&before)),
+            _ => format!("{module} may reach {} for {credential}.", shown(&origin)),
+        });
+        Ok(())
+    }
 }
 
 /// Who a credential's fields are asked for.
