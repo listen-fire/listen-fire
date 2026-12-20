@@ -294,7 +294,7 @@ describe('verifyInstalled', () => {
     const dir = project();
     const reads = jest.mocked(fsPromises.readFile);
     const verdict = (await verifyInstalled(join(dir, 'lf-modules'))).get('@lf/hello');
-    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], reachesAnyHost: null, capabilities: [], bytes: new Uint8Array(HELLO) } });
+    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], reachesAnyHost: null, addressField: null, capabilities: [], bytes: new Uint8Array(HELLO) } });
     expect(reads.mock.calls.filter(([path]) => path === join(dir, 'lf-modules/@lf/hello/module.wasm'))).toHaveLength(1);
   });
 
@@ -326,9 +326,9 @@ const AIRTABLE_WASM = readFileSync(join(__dirname, '../../../modules/airtable/di
 const AIRTABLE_CHECKSUM = sha256(AIRTABLE_WASM);
 const AIRTABLE_REACHES = ['api.airtable.com'];
 
-function lockedModule(name: string, wasm: Uint8Array, options: { written?: Uint8Array; reachesAnyHost?: string } = {}) {
-  const { written = wasm, reachesAnyHost } = options;
-  const manifest = { name, protocol: 2, runs: 'component', version: '0.1.0', ...(reachesAnyHost === undefined ? {} : { reachesAnyHost }) };
+function lockedModule(name: string, wasm: Uint8Array, options: { written?: Uint8Array; reachesAnyHost?: string; addressField?: string } = {}) {
+  const { written = wasm, reachesAnyHost, addressField } = options;
+  const manifest = { name, protocol: 2, runs: 'component', version: '0.1.0', ...(reachesAnyHost === undefined ? {} : { reachesAnyHost }), ...(addressField === undefined ? {} : { addressField }) };
   return {
     entry: {
       checksum: sha256(wasm),
@@ -348,12 +348,12 @@ function lockedModule(name: string, wasm: Uint8Array, options: { written?: Uint8
 }
 
 // `changed` is a module whose file on disk differs by one byte from the one the lock pins.
-function airtableProject(options: { also?: string; changed?: string; reachesAnyHost?: string } = {}): string {
+function airtableProject(options: { also?: string; changed?: string; reachesAnyHost?: string; addressField?: string } = {}): string {
   const dir = freshFolder();
   const flipped = Buffer.from(AIRTABLE_WASM);
   flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
   const wanted = ['@lf/airtable', ...(options.also !== undefined ? [options.also] : [])];
-  const modules = wanted.map((name) => lockedModule(name, AIRTABLE_WASM, { written: name === options.changed ? flipped : AIRTABLE_WASM, ...(options.reachesAnyHost === undefined ? {} : { reachesAnyHost: options.reachesAnyHost }) }));
+  const modules = wanted.map((name) => lockedModule(name, AIRTABLE_WASM, { written: name === options.changed ? flipped : AIRTABLE_WASM, ...(options.reachesAnyHost === undefined ? {} : { reachesAnyHost: options.reachesAnyHost }), ...(options.addressField === undefined ? {} : { addressField: options.addressField }) }));
   writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 1, modules: Object.fromEntries(modules.map((m) => [m.entry.manifest.name, m.entry])) }, null, 2));
   for (const module of modules) module.write(dir);
   return dir;
@@ -390,6 +390,21 @@ describe('loadInstalledModules', () => {
     expect(fromBytes.mock.calls[0]?.[1]).toMatchObject({ reaches: AIRTABLE_REACHES, reachesAnyHost: true });
   });
 
+  it("a module whose manifest names its address field is loaded with it, and its definition says it", async () => {
+    const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+    const [airtable] = await loadInstalledModules(join(airtableProject({ addressField: 'baseUrl' }), 'lf-modules'));
+    expect(fromBytes.mock.calls[0]?.[1]).toMatchObject({ addressField: 'baseUrl' });
+    expect(airtable?.module.addressField).toBe('baseUrl');
+  });
+
+  it.each([
+    ['access_token', 'the manifest\'s addressField must name a credential field of the module\'s own, not "access_token", which listen-fire reads'],
+    ['LF_x', 'the manifest\'s addressField must name a credential field of the module\'s own, not "LF_x", which listen-fire reads'],
+    ['base url', "the manifest's addressField must be the name of one of the module's credential fields: letters, digits and _"],
+  ])('a manifest whose address field is %s is refused by name', async (addressField, why) => {
+    await expect(loadInstalledModules(join(airtableProject({ addressField }), 'lf-modules'))).rejects.toThrow(why);
+  });
+
   it('a remote or mcp module refuses the load and loads nothing', async () => {
     const remote = { ...HELLO_MANIFEST, runs: 'remote', url: 'https://hello.example.com' };
     const mcp = { name: '@lf/hello', runs: 'mcp', url: 'https://hello.example.com', version: '0.1.0' };
@@ -420,6 +435,19 @@ describe('loadInstalledModules', () => {
       message: 'limiter=@lf/postgres fills the limiter role. This release of @listen-fire/embed cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)',
     });
     expect(fromBytes).not.toHaveBeenCalled();
+  });
+
+  it('a manifest that fills a role and names an address field is refused by name, as listen-fire refuses it', async () => {
+    const manifest = { ...HELLO_MANIFEST, name: '@lf/postgres', role: 'limiter', addressField: 'baseUrl' };
+    const dir = freshFolder();
+    writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { 'limiter=@lf/postgres': { ...HELLO_ENTRY, manifest } } }, null, 2));
+    const folder = join(dir, 'lf-modules', 'limiter=@lf', 'postgres');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(manifest, null, 2));
+    writeFileSync(join(folder, 'module.wasm'), HELLO);
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toThrow(
+      "the manifest's addressField names an adapter's credential field; a module that fills a role is lent the address given at listen-fire connect --base-url",
+    );
   });
 
   it('one changed byte refuses the load and loads nothing', async () => {

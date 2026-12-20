@@ -552,8 +552,13 @@ export function affinityRoutes(store: EntityStore): Router {
     if (!orgId && !personId && !opportunityId) {
       return res.status(400).json({ error: 'one of person_id, organization_id, opportunity_id is required' });
     }
+    const from = Date.parse(String(req.query.start_time));
+    const to = Date.parse(String(req.query.end_time));
     const rows = store.search(SVC, 'interaction', (d) => {
       if (Number(d.type) !== Number(type)) return false;
+      // A row with no date happened now.
+      const at = typeof d.date === 'string' ? Date.parse(d.date) : Date.now();
+      if (at < from || at > to) return false;
       if (orgId) return ((d.organization_ids as number[]) ?? []).includes(Number(orgId));
       if (personId) return ((d.person_ids as number[]) ?? []).includes(Number(personId));
       if (opportunityId) return ((d.opportunity_ids as number[]) ?? []).includes(Number(opportunityId));

@@ -466,7 +466,9 @@ export class FakeAffinity {
       }
       if (method === 'GET' && path === '/interactions') {
         const type = Number(url.searchParams.get('type'));
-        const hits = this.interactions.filter((i) => i.type === type && scoped(i.scope)).map(({ scope: _scope, ...interaction }) => interaction);
+        const from = Date.parse(url.searchParams.get('start_time') ?? '');
+        const to = Date.parse(url.searchParams.get('end_time') ?? '');
+        const hits = this.interactions.filter((i) => i.type === type && scoped(i.scope) && Date.parse(i.date) >= from && Date.parse(i.date) <= to).map(({ scope: _scope, ...interaction }) => interaction);
         return json({ [INTERACTION_KEYS[type] ?? 'emails']: hits, next_page_token: null });
       }
       if (method === 'GET' && path === '/relationships-strengths') {

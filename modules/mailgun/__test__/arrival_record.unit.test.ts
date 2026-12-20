@@ -6,7 +6,7 @@ import { EmailAdapter, emailArrival } from '../index';
 import { makeUnstablePosition } from 'movement-engine/public/catalog';
 
 function present(payload: Record<string, unknown>, deliveryId: string) {
-  const arrival = emailArrival(payload, deliveryId);
+  const arrival = emailArrival(payload, { identityOf: deliveryId });
   if (!('landing' in arrival)) throw new Error('an email arrives, it is not removed');
   return arrival;
 }

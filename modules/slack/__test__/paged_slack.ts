@@ -19,6 +19,8 @@ export interface PagedData {
   channels?: unknown[];
   /** The method whose next page asks for the cursor it was just given. */
   repeatsCursorOn?: string;
+  /** A method Slack refuses, and the error it names. */
+  refuses?: { method: string; error: string };
 }
 
 /** The client keeps a read for a minute per token, so each fake gets a token of its own. */
@@ -46,6 +48,7 @@ export function pagedSlack(data: PagedData, options: { bound?: number } = {}) {
     const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
     requests.push({ method, params });
     if (requests.length > bound) throw new Error(`the fake Slack answers no more than ${bound} requests`);
+    if (data.refuses?.method === method) return Response.json({ ok: false, error: data.refuses.error });
     const all = methodsOf(method);
     if (all === undefined) return Response.json({ ok: true });
     const at = params.get('cursor') === null ? 0 : Number(params.get('cursor')?.replace('c', ''));

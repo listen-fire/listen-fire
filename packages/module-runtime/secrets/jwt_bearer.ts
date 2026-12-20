@@ -88,8 +88,6 @@ export const DEFAULT_TOKEN_SETTINGS: TokenSettings = {
 /** What a token endpoint answers is small; this only stops a runaway one (listen-fire's `MOST_TOKEN_ANSWER_BYTES`). */
 const MOST_TOKEN_ANSWER_BYTES = 1 << 20;
 
-/** The credential lock's lease (listen-fire's `LEASE_TTL_MS`): a token call must end well inside it. */
-const LEASE_MS = 30_000;
 const REFRESH_WINDOW_MS = 30_000;
 
 /** The settings, each by its `LF_TOKEN_*` name from `read` (an embedder's options, else the environment),
@@ -106,12 +104,6 @@ export function tokenSettingsOf(read: (name: string) => string | number | undefi
       throw new Error(`${name}="${String(raw)}" is not a positive whole number. Set it to ${what} (e.g. ${name}=${example}), or leave it unset for the default.`);
     }
     settings[key] = value;
-  }
-  const underLease = LEASE_MS - 5_000;
-  if (settings.callTimeoutMs >= underLease) {
-    throw new Error(
-      `LF_TOKEN_CALL_TIMEOUT_MS="${settings.callTimeoutMs}" is ${underLease} or more. A token call must end well inside the credential lock's ${LEASE_MS / 1000} second lease, or a second listen-fire makes a token at the same time: set it under ${underLease}, or leave it unset for the default.`,
-    );
   }
   const gapUnder = Math.max(0, settings.shortestSeconds - REFRESH_WINDOW_MS / 1000) * 1000;
   if (settings.attemptGapMs >= gapUnder) {

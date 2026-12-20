@@ -171,6 +171,68 @@ test('gmail send: a multipart message yields its text body and its files', async
   }
 });
 
+const FILE_MESSAGE = (fileHeaders: string[]): string[] => [
+  'From: deals@example.com',
+  'To: rita@northwind.example',
+  'Subject: With a file',
+  'MIME-Version: 1.0',
+  'Content-Type: multipart/mixed; boundary="B2"',
+  '',
+  '--B2',
+  'Content-Type: text/plain; charset="UTF-8"',
+  'Content-Transfer-Encoding: base64',
+  '',
+  Buffer.from('Plain words.', 'utf8').toString('base64'),
+  '--B2',
+  ...fileHeaders,
+  '',
+  Buffer.from('period,revenue', 'utf8').toString('base64'),
+  '--B2--',
+];
+
+async function fileNamesOf(baseUrl: string, id: unknown): Promise<string[]> {
+  const res = await fetch(`${baseUrl}/gmail/v1/users/me/messages/${String(id)}`);
+  const message = (await res.json()) as { payload: { parts: Array<{ filename: string }> } };
+  return message.payload.parts.map((part) => part.filename).filter((name) => name !== '');
+}
+
+test('gmail send: a file name given as RFC 2231 reads back whole, and a quoted name keeps its quote', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    const encoded = await send(baseUrl, {
+      raw: raw(
+        FILE_MESSAGE([
+          "Content-Type: text/csv; name=\"Rechnung M_rz.csv\"; name*=UTF-8''Rechnung%20M%C3%A4rz.csv",
+          'Content-Transfer-Encoding: base64',
+          "Content-Disposition: attachment; filename=\"Rechnung M_rz.csv\"; filename*=UTF-8''Rechnung%20M%C3%A4rz.csv",
+        ]),
+      ),
+    });
+    assert.deepEqual(await fileNamesOf(baseUrl, encoded.json.id), ['Rechnung März.csv']);
+    const quoted = await send(baseUrl, {
+      raw: raw(FILE_MESSAGE(['Content-Type: text/csv; name="a\\"b; c.csv"', 'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename="a\\"b; c.csv"'])),
+    });
+    assert.deepEqual(await fileNamesOf(baseUrl, quoted.json.id), ['a"b; c.csv']);
+  } finally {
+    await close();
+  }
+});
+
+test('gmail send: a message with a header past 7 bit is refused, for a send and for a draft', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    const lines = FILE_MESSAGE(['Content-Type: text/csv; name="Rechnung März.csv"', 'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename="Rechnung März.csv"']);
+    const sent = await send(baseUrl, { raw: raw(lines) });
+    assert.equal(sent.status, 400);
+    assert.match(String((sent.json.error as { message: string }).message), /a header holds 8 bit text \(Content-Type: text\/csv; name="Rechnung M/);
+    const drafted = await fetch(`${baseUrl}/gmail/v1/users/me/drafts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { raw: raw(lines) } }) });
+    assert.equal(drafted.status, 400);
+    assert.equal((await state(baseUrl)).outbox.length, 0);
+  } finally {
+    await close();
+  }
+});
+
 test('gmail send: sent mail reads back by id and never shows up as inbox mail', async () => {
   const { baseUrl, close } = await bootApp();
   try {

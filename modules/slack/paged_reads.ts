@@ -43,8 +43,8 @@ export function readLimitsFrom(settings: Readonly<Record<string, string | undefi
   const setting = (name: string, fallback: number) => {
     const raw = settings[name];
     if (raw === undefined) return fallback;
-    const parsed = raw.trim() === '' ? NaN : Number(raw);
-    if (!Number.isInteger(parsed) || parsed < 1) {
+    const parsed = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
       throw new Error(`@lf/slack: the setting ${name} must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
     }
     return parsed;
@@ -56,6 +56,18 @@ export function readLimitsFrom(settings: Readonly<Record<string, string | undefi
     repliesPages: setting('replies_pages', DEFAULT_SLACK_READ_LIMITS.repliesPages),
     channelPages: setting('channel_pages', DEFAULT_SLACK_READ_LIMITS.channelPages),
   };
+}
+
+/** A read Slack gave the same cursor twice: it would never end. */
+export function repeatedCursor(read: { what: string; pages: number; items: number }): SlackPageLimitError {
+  return new SlackPageLimitError(`@lf/slack: reading ${read.what} was given the same cursor twice, after ${read.pages} pages and ${read.items} items, so it cannot tell where the rest is.`);
+}
+
+/** A read that took the pages its setting allows with Slack naming another. */
+export function pastTheCeiling(read: { what: string; setting: string; pages: number; items: number }): SlackPageLimitError {
+  return new SlackPageLimitError(
+    `@lf/slack: reading ${read.what} stopped after ${read.pages} pages (${read.items} items) with more still to read. Raise the setting ${read.setting} (now ${read.pages}) to read more.`,
+  );
 }
 
 /**
@@ -81,12 +93,8 @@ export async function readAllPages<T>(input: {
     all.push(...items);
     if (next === undefined || next === '') return all;
     if (input.enough?.(all.length) === true) return all;
-    if (sent.has(next)) {
-      throw new SlackPageLimitError(`@lf/slack: reading ${input.what} was given the same cursor twice, after ${page} pages and ${all.length} items, so it cannot tell where the rest is.`);
-    }
-    if (page >= input.pages) {
-      throw new SlackPageLimitError(`@lf/slack: reading ${input.what} stopped after ${input.pages} pages (${all.length} items) with more still to read. Raise the setting ${input.setting} (now ${input.pages}) to read more.`);
-    }
+    if (sent.has(next)) throw repeatedCursor({ what: input.what, pages: page, items: all.length });
+    if (page >= input.pages) throw pastTheCeiling({ what: input.what, setting: input.setting, pages: input.pages, items: all.length });
     sent.add(next);
     cursor = next;
   }

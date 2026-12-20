@@ -25,7 +25,8 @@ export const MCP_REQUEST_TIMEOUT_MS = 60_000;
 
 const LATEST_PROTOCOL_VERSION = '2025-11-25';
 const SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, '2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07'];
-const MAX_REDIRECTS = 5;
+/** How many redirects of one request are followed. */
+export const MCP_MAX_REDIRECTS = 5;
 /** How much of a refused request's body goes into the error. */
 const EXCERPT_CHARS = 300;
 /** How much of a refused request's body is read at all. */
@@ -54,6 +55,8 @@ export interface McpHttpOptions {
   maxAnswerBytes?: number;
   /** Default `MCP_MAX_EVENT_BYTES`: one event of an event stream. */
   maxEventBytes?: number;
+  /** Default `MCP_MAX_REDIRECTS`. */
+  maxRedirects?: number;
 }
 
 export interface McpListedTools {
@@ -135,7 +138,7 @@ class EventParser {
 
   private bound(unended: number): void {
     if (this.eventBytes + unended > this.maxEventBytes) {
-      throw new McpHttpError(`an event in the server’s event stream is larger than the ${this.maxEventBytes} bytes this client reads in one event`);
+      throw new McpHttpError(`an event in the server’s event stream is larger than the ${this.maxEventBytes} bytes this client reads in one event (raise the setting event_bytes)`);
     }
   }
 
@@ -220,7 +223,7 @@ function joined(chunks: Uint8Array[]): Uint8Array {
 }
 
 function tooLarge(max: number): McpHttpError {
-  return new McpHttpError(`the server’s answer is larger than the ${max} bytes this client reads`);
+  return new McpHttpError(`the server’s answer is larger than the ${max} bytes this client reads (raise the setting answer_bytes)`);
 }
 
 /** About the first `limit` bytes of a body, as text; the rest is not read. */
@@ -246,11 +249,13 @@ export class McpHttpClient {
   private readonly timeoutMs: number;
   private readonly maxAnswerBytes: number;
   private readonly maxEventBytes: number;
+  private readonly maxRedirects: number;
 
   constructor(private readonly options: McpHttpOptions) {
     this.timeoutMs = options.timeoutMs ?? MCP_REQUEST_TIMEOUT_MS;
     this.maxAnswerBytes = options.maxAnswerBytes ?? MCP_MAX_ANSWER_BYTES;
     this.maxEventBytes = options.maxEventBytes ?? MCP_MAX_EVENT_BYTES;
+    this.maxRedirects = options.maxRedirects ?? MCP_MAX_REDIRECTS;
   }
 
   /** initialize, then the notification that says it is done. */
@@ -327,7 +332,7 @@ export class McpHttpClient {
         void answered?.body?.cancel().catch(() => undefined);
         // No answer at all by now: in a component that is also what a stream left open after its result looks like, since the host's fetch answers only once the body is whole.
         const hint = answered === undefined ? '; a server that answers with an event stream must end the stream after the result' : '';
-        reject(new McpHttpError(`the server did not answer ${method} within ${this.timeoutMs} ms${hint}`));
+        reject(new McpHttpError(`the server did not answer ${method} within ${this.timeoutMs} ms${hint} (raise the setting request_timeout_ms)`));
       }, this.timeoutMs);
     });
     try {
@@ -379,8 +384,12 @@ export class McpHttpClient {
       const response = await this.options.fetch(current, { ...init, redirect: 'manual' });
       const target = redirectTarget(response, current);
       const keepsRequest = response.status === 307 || response.status === 308;
-      if (target === undefined || !keepsRequest || followed === MAX_REDIRECTS || target.origin !== new URL(current).origin || target.username !== '' || target.password !== '') {
+      if (target === undefined || !keepsRequest || target.origin !== new URL(current).origin || target.username !== '' || target.password !== '') {
         return response;
+      }
+      if (followed === this.maxRedirects) {
+        await response.body?.cancel();
+        throw new McpHttpError(`the server redirected the request ${followed + 1} times; this client follows ${this.maxRedirects} (raise the setting redirects)`);
       }
       await response.body?.cancel();
       current = target.href;

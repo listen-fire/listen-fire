@@ -78,7 +78,8 @@ test('installed by listen-fire, loaded by the embedded host', async () => {
     assert.ok(registry.requests.filter((r) => r.path.includes('/blobs/')).length > filesBefore, 'the clean install fetched the file from the registry');
 
     const requested = registry.requests.length;
-    await tag(fake, await loadInstalledModules(join(clean, 'lf-modules')), 'Acme');
+    // The fake is plain http on loopback, a customer's address only an embedding program that sets lendAnyAddress lends.
+    await tag(fake, await loadInstalledModules(join(clean, 'lf-modules'), { lendAnyAddress: true }), 'Acme');
     const stored = await companies(fake);
     assert.equal(stored.length, 1);
     assert.match(stored[0] ?? '', /Acme/);
@@ -94,7 +95,7 @@ test('installed by listen-fire, loaded by the embedded host', async () => {
     const running = fake;
     // As an embedder would: run whatever the load gives. A load that let the changed file through would write a second company.
     await assert.rejects(
-      loadInstalledModules(join(tampered, 'lf-modules')).then((loaded) => tag(running, loaded, 'Tampered')),
+      loadInstalledModules(join(tampered, 'lf-modules'), { lendAnyAddress: true }).then((loaded) => tag(running, loaded, 'Tampered')),
       { code: 'MODULE_CHECKSUM_MISMATCH' },
     );
     assert.equal((await companies(fake)).length, 1, 'nothing more was written');

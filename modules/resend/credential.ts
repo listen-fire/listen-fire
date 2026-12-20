@@ -6,7 +6,7 @@ import type { LentFiles, ModuleContext } from 'module-kit/define';
 import { retryingFetch } from 'module-kit/retry_fetch';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
-import { DEFAULT_API_BASE_URL, maxAttachmentsFrom, readRetryMsFrom } from './api';
+import { DEFAULT_API_BASE_URL, attachmentPagesFrom, maxAttachmentsFrom, readRetryMsFrom } from './api';
 
 export const RESEND_CREDENTIAL: WireCredentialDeclarationShape = {
   name: 'resend',
@@ -25,6 +25,8 @@ export interface ResendAccess {
   baseUrl: string;
   /** The install's `max_attachments_per_email`. */
   maxAttachments: number;
+  /** The install's `attachment_pages`. */
+  attachmentPages: number;
 }
 
 /** Every request is a read, so each is sent again after a slow down, a server error or a lost answer. The requests of one call share one budget of waiting, so a call is held no longer than it. */
@@ -56,6 +58,7 @@ export async function resendAccessFrom(ctx: ModuleContext<LentFiles>): Promise<R
     ...(apiKey !== undefined ? { apiKey } : {}),
     baseUrl: ctx.config.baseUrlOverride ?? present(fields['baseUrl']) ?? DEFAULT_API_BASE_URL,
     maxAttachments: maxAttachmentsFrom(ctx.config.constructionArgs),
+    attachmentPages: attachmentPagesFrom(ctx.config.constructionArgs),
   };
 }
 

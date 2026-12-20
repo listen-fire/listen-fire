@@ -20,6 +20,10 @@ import { verifySvixSignature } from './svix';
 /** What checking takes besides the request: the Resend API, read per call. */
 export interface ResendInboundSources {
   access(): Promise<ResendAccess>;
+  /** The install's `signature_max_age_seconds`; throws, naming it, when the setting is bad. */
+  signatureMaxAgeSeconds(): number;
+  /** The install's `body_text_characters`; throws, naming it, when the setting is bad. */
+  bodyTextCharacters(): number;
 }
 
 /** One request at Resend's door. */
@@ -31,6 +35,7 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
   if (!request.replayed) {
     if (request.secret === undefined) return refused(401);
     const verdict = verifySvixSignature({
+      toleranceSeconds: sources.signatureMaxAgeSeconds(),
       secret: request.secret,
       headers: {
         id: request.header('svix-id') ?? '',
@@ -54,6 +59,6 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
   // throws, which the host answers 500, so Resend retries.
   const access = await sources.access();
   const apiKey = resendApiKey(access, 'a Resend notification carries only ids, and the message is fetched with it');
-  const payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments }, envelope.email_id);
-  return accepted([], { arrivals: [emailArrival(payload, envelope.email_id)] });
+  const payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments, attachmentPages: access.attachmentPages }, envelope.email_id);
+  return accepted([], { arrivals: [emailArrival(payload, { identityOf: envelope.email_id, bodyTextCharacters: sources.bodyTextCharacters() })] });
 }

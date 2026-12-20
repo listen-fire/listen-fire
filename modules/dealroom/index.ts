@@ -10,6 +10,7 @@ import { DealroomApiClient, dealroomCredsParser } from './api_client';
 import { DealroomAdapter, type DealroomClientSource } from './adapter';
 import { DEALROOM_MANIFEST } from './manifest';
 import { pollDealroom } from './poll';
+import { DEALROOM_SETTING_DECLARATIONS, dealroomSettingsFrom } from './settings';
 import { DEALROOM_POLL_EVERY_SECONDS } from './types';
 
 /** The client the context's credential reaches Dealroom with. */
@@ -30,6 +31,7 @@ export function dealroomClientFrom(ctx: ModuleContext): DealroomClientSource {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       fetch: ctx.fetch,
       log: ctx.log,
+      settings: dealroomSettingsFrom(ctx.config.constructionArgs),
     });
     last = { fields, client };
     return client;
@@ -40,6 +42,7 @@ export const dealroomModule = defineModule({
   kind: 'adapter',
   name: '@lf/dealroom',
   manifest: DEALROOM_MANIFEST,
+  settings: DEALROOM_SETTING_DECLARATIONS,
   // The stored payload the connect form writes: `{ apiKey, baseUrl? }`.
   credentials: [
     {
@@ -72,4 +75,5 @@ export * from './filter';
 export * from './manifest';
 export * from './poll';
 export * from './schema';
+export * from './settings';
 export * from './types';

@@ -10,7 +10,7 @@ import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type Retr
 import { logger } from 'movement-engine/public/log';
 import { CallMemo } from './call_memo';
 import { WriteLedger } from './landed_writes';
-import { DEFAULT_SEARCH_RECORDS } from './settings';
+import { DEFAULT_HELD_SHAPES, DEFAULT_INTERACTION_PAGES, DEFAULT_PAGE_SIZE, DEFAULT_REFUSED_KEY_SECONDS, DEFAULT_SCHEMA_CACHE_SECONDS, DEFAULT_SEARCH_RECORDS } from './settings';
 import packageJson from './package.json';
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
@@ -32,7 +32,6 @@ const AFFINITY_LIMITS: readonly WireDeclaredLimitShape[] = [{ scope: 'credential
  *  both defaulted and capped at 500, and `next_page_token` comes back exactly
  *  while more remain. Sent explicitly so the page size is a stated fact rather
  *  than a default we inherit. */
-const AFFINITY_PAGE_SIZE = 500;
 
 /** A search's query: the term (none for the whole workspace) and the page. */
 function searchQuery(term: string, pageSize: number, pageToken: string | undefined): Record<string, string> {
@@ -63,19 +62,19 @@ class AffinitySearchCutShort extends WriteNotAppliedError {
 
 /**
  * Every record Affinity answers a search for a match with, page by page at
- * 500 from the top until it says there are no more. Affinity does not
+ * the page size (500 by default) from the top until it says there are no more. Affinity does not
  * document how it orders a search, so a record that fits the rule (the
  * user's own company behind the global ones, or a second holder of a domain)
  * can sit on any page. The caller counts only the records that fit its rule
  * exactly; Affinity's substring hits are only read. Past `limit` records with
  * more to come, the write refuses by name.
  */
-async function everyHit<T>(page: SearchPage<T>, { term, limit }: { term: string; limit: number }): Promise<T[]> {
+async function everyHit<T>(page: SearchPage<T>, { term, limit, pageSize }: { term: string; limit: number; pageSize: number }): Promise<T[]> {
   const all: T[] = [];
   const tokens = new PageTokens(`the search for "${term}"`);
   let token: string | undefined;
   for (;;) {
-    const { records, next } = await page(AFFINITY_PAGE_SIZE, token);
+    const { records, next } = await page(pageSize, token);
     all.push(...records);
     if (!next) return all;
     if (all.length >= limit) throw new AffinitySearchCutShort({ term, read: all.length, limit });
@@ -122,16 +121,12 @@ class PageTokens {
  * writes — so asking again inside one run can only ever get the same answer
  * back. A single upsert asked for the field catalog seventeen times.
  *
- * Five minutes is the window where both halves stay true: an author who adds a
+ * Five minutes (`schema_cache_seconds`) is the window where both halves stay true: an author who adds a
  * field, then comes back to the editor, sees it; a run pays for it once. The
  * describe/authoring refresh and a re-connected credential drop it outright
  * (`invalidateSchemaCache`), so the TTL is the floor on staleness, not the
  * only way out of it.
  */
-const SCHEMA_TTL = 5 * 60 * 1000;
-
-/** How long Affinity's refusal of an API key answers the calls that follow it. */
-const REFUSED_KEY_TTL = 10 * 1000;
 
 const MERGED_ENTITY_PATTERN = /(\w+_id): (\d+) no longer exists as it has been merged into (\d+)/;
 
@@ -512,6 +507,12 @@ interface AffinityClientOptions {
   retry?: RetryFetchOptions;
   /** The most records one search for a match reads (`search_records`). Asked as each search starts, so a bad setting fails the write that searches, naming the setting. */
   searchRecords?: () => number;
+  /** The most pages one request for interactions follows (`interaction_pages`); asked as each read starts. */
+  interactionPages?: () => number;
+  /** How long a schema read answers (`schema_cache_seconds`), how long a refused key does (`refused_key_seconds`) and the records one request of a search or list asks for (`page_size`); asked as each is used. */
+  schemaCacheSeconds?: () => number;
+  refusedKeySeconds?: () => number;
+  pageSize?: () => number;
 }
 
 class AffinityAPIClient {
@@ -541,8 +542,20 @@ class AffinityAPIClient {
 
   private readonly searchRecords: () => number;
 
-  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry, searchRecords }: AffinityClientOptions) {
+  private readonly interactionPages: () => number;
+
+  private readonly schemaCacheSeconds: () => number;
+
+  private readonly refusedKeySeconds: () => number;
+
+  private readonly pageSize: () => number;
+
+  constructor({ apiKey, baseUrl = 'https://api.affinity.co', fetch, shape, retry, searchRecords, interactionPages, schemaCacheSeconds, refusedKeySeconds, pageSize }: AffinityClientOptions) {
     this.searchRecords = searchRecords ?? (() => DEFAULT_SEARCH_RECORDS);
+    this.interactionPages = interactionPages ?? (() => DEFAULT_INTERACTION_PAGES);
+    this.schemaCacheSeconds = schemaCacheSeconds ?? (() => DEFAULT_SCHEMA_CACHE_SECONDS);
+    this.refusedKeySeconds = refusedKeySeconds ?? (() => DEFAULT_REFUSED_KEY_SECONDS);
+    this.pageSize = pageSize ?? (() => DEFAULT_PAGE_SIZE);
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
     this.schemaCache = shape ?? new Map();
@@ -670,13 +683,13 @@ class AffinityAPIClient {
   private keepRefusal(key: string, refusal: CredentialRefusedError): void {
     const kept = Promise.reject(refusal);
     kept.catch(() => undefined);
-    this.schemaCache.set(key, { at: Date.now(), value: kept, owner: this, ttl: REFUSED_KEY_TTL });
+    this.schemaCache.set(key, { at: Date.now(), value: kept, owner: this, ttl: this.refusedKeySeconds() * 1000 });
   }
 
   private cachedSchema<T>(key: string, load: () => Promise<T>): Promise<T> {
     if (this.failedSchemaReads.has(key)) return Promise.reject(this.failedSchemaReads.get(key));
     const hit = this.schemaCache.get(key);
-    if (hit && Date.now() - hit.at < (hit.ttl ?? SCHEMA_TTL)) {
+    if (hit && Date.now() - hit.at < (hit.ttl ?? DEFAULT_SCHEMA_CACHE_SECONDS * 1000)) {
       const shared = hit.value as Promise<T>;
       if (hit.owner === this) return shared;
       // The load was started under another call's fetch: the host ending THAT
@@ -697,7 +710,7 @@ class AffinityAPIClient {
       if (err instanceof CredentialRefusedError) this.keepRefusal(key, err);
       throw err;
     });
-    this.schemaCache.set(key, { at: Date.now(), value, owner: this });
+    this.schemaCache.set(key, { at: Date.now(), value, owner: this, ttl: this.schemaCacheSeconds() * 1000 });
     return value;
   }
 
@@ -859,7 +872,7 @@ class AffinityAPIClient {
         method: 'GET',
         query: {
           ...query,
-          page_size: String(AFFINITY_PAGE_SIZE),
+          page_size: String(this.pageSize()),
           ...(pageToken !== undefined ? { page_token: pageToken } : {}),
         },
         responseValidator: pageValidator,
@@ -898,7 +911,7 @@ class AffinityAPIClient {
   /** Every organisation a search for a match finds (`everyHit`): its name or
    *  domain holds the term. The caller decides which fit its rule. */
   async findManyOrganisations({ search, includeGlobal }: { search: string; includeGlobal: boolean }) {
-    const records = await everyHit((size, token) => this.organisationSearchPage(search, size, token), { term: search, limit: this.searchRecords() });
+    const records = await everyHit((size, token) => this.organisationSearchPage(search, size, token), { term: search, limit: this.searchRecords(), pageSize: this.pageSize() });
 
     // The GLOBAL filter is ours, applied to the same answer — so both callers
     // share one search rather than each paying for the term.
@@ -919,7 +932,7 @@ class AffinityAPIClient {
    * still filters what comes back.
    */
   async listOrganisations({ term }: { term?: string } = {}) {
-    const orgs = await everyPage(term ? `the organizations that hold "${term}"` : 'the organizations', (token) => this.organisationSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
+    const orgs = await everyPage(term ? `the organizations that hold "${term}"` : 'the organizations', (token) => this.organisationSearchPage(term ?? '', this.pageSize(), token));
     return orgs.filter((org) => !org.global);
   }
 
@@ -1052,7 +1065,7 @@ class AffinityAPIClient {
 
   /** Every person a search for a match finds (`everyHit`): a name or an email holds the term. */
   async findManyPeople({ search }: { search: string }) {
-    return everyHit((size, token) => this.personSearchPage(search, size, token), { term: search, limit: this.searchRecords() });
+    return everyHit((size, token) => this.personSearchPage(search, size, token), { term: search, limit: this.searchRecords(), pageSize: this.pageSize() });
   }
 
 
@@ -1061,7 +1074,7 @@ class AffinityAPIClient {
    *  the org list's does: a substring match over name and email, so a superset
    *  of any equality on either. */
   async listPersons({ term }: { term?: string } = {}) {
-    return everyPage(term ? `the persons that hold "${term}"` : 'the persons', (token) => this.personSearchPage(term ?? '', AFFINITY_PAGE_SIZE, token));
+    return everyPage(term ? `the persons that hold "${term}"` : 'the persons', (token) => this.personSearchPage(term ?? '', this.pageSize(), token));
   }
 
   async getPersonById(id: number) {
@@ -1705,17 +1718,33 @@ class AffinityAPIClient {
     if (personId != null) query.person_id = String(personId);
     if (organizationId != null) query.organization_id = String(organizationId);
     if (opportunityId != null) query.opportunity_id = String(opportunityId);
-    const envelope = await this.fetch({
-      route: '/interactions',
-      query,
-      method: 'GET',
-      responseValidator: z.record(z.string(), z.unknown()),
-    });
-    const rows = Object.entries(envelope).find(
-      ([key, value]) => key !== 'next_page_token' && Array.isArray(value),
-    )?.[1];
-    if (!Array.isArray(rows)) return [];
-    return interactionValidator.array().parse(rows);
+    const limit = this.interactionPages();
+    const interactions: AffinityInteraction[] = [];
+    const tokens = new Set<string>();
+    let token: string | undefined;
+    for (let page = 1; ; page += 1) {
+      const envelope = await this.fetch({
+        route: '/interactions',
+        query: token !== undefined ? { ...query, page_token: token } : query,
+        method: 'GET',
+        responseValidator: z.record(z.string(), z.unknown()),
+      });
+      const rows = Object.entries(envelope).find(
+        ([key, value]) => key !== 'next_page_token' && Array.isArray(value),
+      )?.[1];
+      if (Array.isArray(rows)) interactions.push(...interactionValidator.array().parse(rows));
+      const next = envelope.next_page_token;
+      if (typeof next !== 'string' || next === '') return interactions;
+      const what = `the interactions of type ${String(type)} between ${startTime.toISOString()} and ${endTime.toISOString()}`;
+      if (tokens.has(next)) {
+        throw new Error(`AffinityAdapter: reading ${what} was given the same page token twice, after ${page} pages and ${interactions.length} interactions, so it cannot tell where the rest is.`);
+      }
+      if (page >= limit) {
+        throw new Error(`AffinityAdapter: reading ${what} stopped after ${page} pages (${interactions.length} interactions) with more still to read. Raise the setting interaction_pages (now ${limit}) to read more.`);
+      }
+      tokens.add(next);
+      token = next;
+    }
   }
 }
 
@@ -1738,12 +1767,6 @@ const whoamiValidator = z.object({
   }),
 });
 
-/** Each credential's shape lives for the TTL below and is dropped when the
- *  cache is next touched past it. The cap is what a host serving many
- *  credentials holds at most: a shape is a field catalog, so 256 of them is
- *  a few megabytes, and a credential dropped early only pays for its shape again. */
-const MAX_HELD_SHAPES = 256;
-
 /** A key and a base address are two things: spelled together with a separator, a key that holds the separator could name another credential's shape. */
 const shapeKeyOf = (apiKey: string, baseUrl: string | undefined): string => JSON.stringify([apiKey, baseUrl ?? null]);
 const shapesByCredential = new Map<string, WorkspaceShape>();
@@ -1753,7 +1776,7 @@ function dropSpentShapes(): void {
   for (const [credential, shape] of shapesByCredential) {
     // A shape with nothing in it yet is a client about to load: dropping it would split the clients that share it.
     if (shape.size === 0) continue;
-    for (const [name, entry] of shape) if (now - entry.at >= (entry.ttl ?? SCHEMA_TTL)) shape.delete(name);
+    for (const [name, entry] of shape) if (now - entry.at >= (entry.ttl ?? DEFAULT_SCHEMA_CACHE_SECONDS * 1000)) shape.delete(name);
     if (shape.size === 0) shapesByCredential.delete(credential);
   }
 }
@@ -1761,7 +1784,7 @@ function dropSpentShapes(): void {
 /** A client for one call of the module, over that call's fetch. The
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
-const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch; searchRecords?: () => number }): AffinityAPIClient => {
+const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: StreamingFetch; heldShapes?: () => number } & Pick<AffinityClientOptions, 'searchRecords' | 'interactionPages' | 'schemaCacheSeconds' | 'refusedKeySeconds' | 'pageSize'>): AffinityAPIClient => {
   const cacheKey = shapeKeyOf(apiKey, baseUrl);
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);
@@ -1770,14 +1793,25 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
     shapesByCredential.delete(cacheKey);
     shapesByCredential.set(cacheKey, shape);
   } else {
-    if (shapesByCredential.size >= MAX_HELD_SHAPES) {
+    // The cap (`held_shapes`, 256 by default) is what a host serving many credentials holds at most: a shape is a field catalog, so 256 of them is a few megabytes, and a credential dropped early only pays for its shape again.
+    if (shapesByCredential.size >= (options.heldShapes?.() ?? DEFAULT_HELD_SHAPES)) {
       const oldest = shapesByCredential.keys().next();
       if (!oldest.done) shapesByCredential.delete(oldest.value);
     }
     shape = new Map();
     shapesByCredential.set(cacheKey, shape);
   }
-  return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape, searchRecords: options.searchRecords });
+  return new AffinityAPIClient({
+    apiKey,
+    baseUrl,
+    fetch: options.fetch,
+    shape,
+    searchRecords: options.searchRecords,
+    interactionPages: options.interactionPages,
+    schemaCacheSeconds: options.schemaCacheSeconds,
+    refusedKeySeconds: options.refusedKeySeconds,
+    pageSize: options.pageSize,
+  });
 };
 
 /**
@@ -1795,7 +1829,7 @@ const forgetAffinityWorkspace = (apiKey: string, baseUrl?: string): void => {
 const heldShapeCount = (): number => shapesByCredential.size;
 
 export {
-  MAX_HELD_SHAPES,
+  DEFAULT_HELD_SHAPES as MAX_HELD_SHAPES,
   heldShapeCount,
   AFFINITY_LIMITS,
   AffinityAPIClient,

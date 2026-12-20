@@ -16,12 +16,11 @@ import { multipartForm, type MultipartForm } from 'module-kit/multipart';
 import { fetchWithoutStreamedBodies, type RequestBodySource, type StreamingFetch, type StreamingRequestInit } from 'module-kit/request_body';
 
 import packageJson from './package.json';
+import { DEFAULT_ATTRIBUTE_PAGES, DEFAULT_RETRY_ATTEMPTS, DEFAULT_UPLOAD_ATTEMPTS } from './settings';
 
 /** Attio's own page cap for attribute listings is generous; this is well under
  *  it and keeps a wide object to a couple of round trips. */
 const ATTIO_ATTRIBUTE_PAGE_SIZE = 500;
-/** A backstop so a server that ignores `offset` can't spin the loop forever. */
-const ATTIO_ATTRIBUTE_MAX_OFFSET = 10_000;
 
 type CustomRetryHandler<U> = (options: {
   error: Error;
@@ -230,14 +229,20 @@ async function withBackoff<T>(
     try {
       return await request();
     } catch (error) {
-      if (!(await options.retry(error, attempt)) || attempt >= options.attempts) throw error;
+      if (!(await options.retry(error, attempt))) throw error;
+      if (attempt >= options.attempts) throw namingSetting(error, `gave up after ${options.attempts} tries; raise the setting retry_attempts`);
       const wait = options.startingDelayMs * options.timeMultiple ** (attempt - 1);
       await new Promise<void>((done) => setTimeout(done, wait));
     }
   }
 }
 
-const RETRY_LIMIT = 5;
+/** The error as it was, its message saying which setting raises the limit it reached. */
+function namingSetting(error: unknown, note: string): unknown {
+  if (error instanceof Error) error.message = `${error.message} (${note})`;
+  return error;
+}
+
 const INITIAL_DELAY = 1 * SECOND;
 const TIME_MULTIPLE = 5;
 
@@ -369,15 +374,6 @@ const objectValidator = z.object({
   singular_noun: z.string().nullable(),
   plural_noun: z.string().nullable(),
   api_slug: z.string().nullable(),
-});
-
-const searchValidator = z.object({
-  id: z.object({
-    workspace_id: z.string(),
-    object_id: z.string(),
-    record_id: z.string(),
-  }),
-  record_text: z.string(),
 });
 
 const recordValidator = z.object({
@@ -548,11 +544,6 @@ export function suffixFileName(originalName: string, n: number): string {
   return `${originalName.slice(0, lastDot)} (${n})${originalName.slice(lastDot)}`;
 }
 
-// A conflict is resolved by LISTING the record's files rather than probing
-// names one re-upload at a time, so this cap only needs to cover the initial
-// attempt plus a couple of race backstops (a concurrent upload landing the
-// computed name first) — not a long blind search.
-const MAX_UPLOAD_ATTEMPTS = 5;
 /** Attio takes one uploaded file of at most 50 MB; a file over it is refused before any request. Counted in MiB, as the module counts listen-fire's own file limit. */
 export const ATTIO_FILE_LIMIT_BYTES = 50 * 1024 * 1024;
 
@@ -575,6 +566,11 @@ export interface AttioClientOptions {
   retry?: RetryFetchOptions;
   /** What every request goes through; the global `fetch` when absent. A component's fetch also takes a source as a request body. */
   fetch?: StreamingFetch;
+  /** The most pages of attributes one object or list is read in; read at each use. */
+  attributePages?: () => number;
+  /** The tries of one request in all, and of an upload under names that collide; read at each use. A conflict is resolved by LISTING the record's files, so the upload number only needs to cover the first try and a few race backstops (a concurrent upload landing the computed name first). */
+  retryAttempts?: () => number;
+  uploadAttempts?: () => number;
 }
 
 /** A file as an upload sends it: its bytes as a source opened again for each attempt, and their exact length. */
@@ -602,9 +598,18 @@ class AttioAPIClient implements AttioConfigurer {
 
   private readonly declared: DeclaredRequests;
 
+  private readonly attributePages: () => number;
+
+  private readonly retryAttempts: () => number;
+
+  private readonly uploadAttempts: () => number;
+
   constructor(creds: z.infer<typeof attioCredsParser>, options: AttioClientOptions = {}) {
     this.declared = options.retry?.declared ?? declaredRequests(packageJson);
     this.transportFetch = retryingFetch(options.fetch ?? fetchWithoutStreamedBodies((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
+    this.attributePages = options.attributePages ?? (() => DEFAULT_ATTRIBUTE_PAGES);
+    this.retryAttempts = options.retryAttempts ?? (() => DEFAULT_RETRY_ATTEMPTS);
+    this.uploadAttempts = options.uploadAttempts ?? (() => DEFAULT_UPLOAD_ATTEMPTS);
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
   }
@@ -715,7 +720,7 @@ class AttioAPIClient implements AttioConfigurer {
           return null as T;
         },
         {
-          attempts: RETRY_LIMIT,
+          attempts: this.retryAttempts(),
           startingDelayMs: INITIAL_DELAY,
           timeMultiple: TIME_MULTIPLE, // 1s, 5s, 25s, 125s between the five tries
           retry: async (e, attempt) => {
@@ -758,7 +763,7 @@ class AttioAPIClient implements AttioConfigurer {
               if (status >= 400 && status < 500) return false;
             }
 
-            if (attempt < RETRY_LIMIT) {
+            if (attempt < this.retryAttempts()) {
               logger.info(
                 `Retrying Attio query in ${
                   (INITIAL_DELAY / SECOND) * TIME_MULTIPLE ** (attempt - 1)
@@ -913,8 +918,10 @@ class AttioAPIClient implements AttioConfigurer {
   }): Promise<AttioAttribute[]> {
     const route = `/v2/${objectId ? 'objects' : 'lists'}/${objectId || listId}/attributes`;
     const raw: z.infer<typeof attributeValidator>[] = [];
-    for (let offset = 0; ; offset += ATTIO_ATTRIBUTE_PAGE_SIZE) {
-      const page = await this.fetch({
+    const pages = this.attributePages();
+    for (let page = 1; ; page += 1) {
+      const offset = (page - 1) * ATTIO_ATTRIBUTE_PAGE_SIZE;
+      const answer = await this.fetch({
         route,
         method: 'GET',
         query: { limit: String(ATTIO_ATTRIBUTE_PAGE_SIZE), offset: String(offset) },
@@ -922,15 +929,15 @@ class AttioAPIClient implements AttioConfigurer {
           data: z.array(attributeValidator),
         }),
       });
-      raw.push(...page.data);
-      if (page.data.length < ATTIO_ATTRIBUTE_PAGE_SIZE) break;
-      if (offset >= ATTIO_ATTRIBUTE_MAX_OFFSET) {
-        logger.warn(`Attio attribute pagination hit its cap at ${route}`, {
-          route,
-          fetched: raw.length,
-        });
-        break;
+      if (answer.data.length === 0) break;
+      // The page past the ceiling is read only to learn whether anything is left.
+      if (page > pages) {
+        throw new Error(
+          `@lf/attio: reading the attributes of ${objectId ? `the object ${objectId}` : `the list ${listId}`} stopped after ${pages} pages (${raw.length} attributes) with more still to read. Raise the setting attribute_pages (now ${pages}) to read more.`,
+        );
       }
+      raw.push(...answer.data);
+      if (answer.data.length < ATTIO_ATTRIBUTE_PAGE_SIZE) break;
     }
 
     // An attribute type we don't map still becomes a (string) field — but say
@@ -985,124 +992,6 @@ class AttioAPIClient implements AttioConfigurer {
       entryId: record.entry_id,
       createdAt: record.created_at,
     }));
-  }
-
-  buildFilter(filters: Record<string, unknown>) {
-    const baseFilter: Record<string, unknown> = {};
-    const orFilters: Record<string, unknown>[] = [];
-    const additionalFilters: Record<string, unknown>[] = [];
-    for (const [key, value] of Object.entries(filters)) {
-      if (key.startsWith('$')) {
-        additionalFilters.push({ [key]: value });
-      } else if (Array.isArray(value)) {
-        orFilters.push({ $or: value.map((v) => ({ [key]: v })) });
-      } else {
-        baseFilter[key] = value;
-      }
-    }
-
-    const andEntries = [
-      Object.keys(baseFilter).length ? baseFilter : null,
-      ...orFilters,
-      ...additionalFilters,
-    ].filter(notNull);
-
-    const filter =
-      andEntries.length === 1
-        ? andEntries[0]
-        : andEntries.length
-          ? {
-              $and: andEntries,
-            }
-          : {};
-
-    return filter;
-  }
-
-  async filterRecords({
-    objectId,
-    filters,
-  }: {
-    objectId: string;
-    filters: Record<string, unknown>;
-  }) {
-    const filter = this.buildFilter(filters);
-
-    const results = await this.fetch({
-      route: `/v2/objects/${objectId}/records/query`,
-      method: 'POST',
-      body: {
-        filter,
-        limit: 5,
-      },
-      responseValidator: z.object({
-        data: z.array(recordValidator),
-      }),
-    });
-
-    return results.data.map((record) => ({
-      id: record.id.record_id,
-    }));
-  }
-
-  async filterListEntries({
-    listId,
-    filters,
-  }: {
-    listId: string;
-    filters: Record<string, unknown>;
-  }) {
-    const filter = this.buildFilter(filters);
-
-    const results = await this.fetch({
-      route: `/v2/lists/${listId}/entries/query`,
-      method: 'POST',
-      body: {
-        filter,
-        limit: 5,
-      },
-      responseValidator: z.object({
-        data: z.array(listEntryValidator),
-      }),
-    });
-
-    return results.data.map((record) => ({
-      entryId: record.id.entry_id,
-      listId: record.id.list_id,
-    }));
-  }
-
-  async searchRecords({
-    objectId,
-    query,
-  }: {
-    objectId: string;
-    query: string;
-  }): Promise<{ id: string; text: string }[]> {
-    try {
-      const results = await this.fetch({
-        route: `/v2/objects/records/search`,
-        method: 'POST',
-        body: {
-          query,
-          objects: [objectId],
-          limit: 5,
-          request_as: { type: 'workspace' },
-        },
-        responseValidator: z.object({
-          data: z.array(searchValidator),
-        }),
-      });
-
-      return results.data.map((result) => ({
-        id: result.id.record_id,
-        text: result.record_text,
-      }));
-    } catch (e) {
-      // Attio seems to return 404 when there are no hits
-      logger.error(e);
-      return [];
-    }
   }
 
   async getRecord({ objectId, recordId }: { objectId: string; recordId: string }) {
@@ -1886,8 +1775,8 @@ class AttioAPIClient implements AttioConfigurer {
           contentSize: response.data.content_size,
         };
       } catch (e) {
-        if (!(e instanceof Error) || !isUploadUniquenessConflict(e) || attempt >= MAX_UPLOAD_ATTEMPTS) {
-          throw e;
+        if (!(e instanceof Error) || !isUploadUniquenessConflict(e) || attempt >= this.uploadAttempts()) {
+          throw e instanceof Error && isUploadUniquenessConflict(e) ? namingSetting(e, `gave up after ${attempt} tries; raise the setting upload_attempts`) : e;
         }
 
         if (existingNames) {

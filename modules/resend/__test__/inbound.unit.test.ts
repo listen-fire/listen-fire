@@ -134,6 +134,38 @@ describe('@lf/resend checks its own inbound', () => {
     expect(await adapter.checkInbound!({ ...request({ body: RECEIVED, headers: { ...stale, replayed: 'true' }, secret: SECRET }), replayed: false })).toEqual({ outcome: 'refused', status: 406 });
   });
 
+  describe('the age of a signature, signature_max_age_seconds', () => {
+    function loadWith(settings: Record<string, string>) {
+      const credential: ModuleCredential = { name: 'resend', fields: async () => ({ apiKey: 're_1' }), update: async () => {} };
+      return resendModule.create(lentContext({
+        tenant: 'team-1',
+        credential,
+        fetch: async () => new Response(JSON.stringify(MESSAGE)),
+        log: silent,
+        files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} },
+        kv: refusingKv('no kv'),
+        validateResults: true,
+        constructionArgs: settings,
+      }));
+    }
+    const tenMinutesAgo = () => {
+      const id = 'msg_1';
+      const timestamp = String(Math.floor(Date.now() / 1000) - 600);
+      return { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${svixSignature({ secret: SECRET, id, timestamp, body: RECEIVED })}` };
+    };
+
+    it('refuses a delivery signed ten minutes ago by default, and takes it when the setting allows an hour', async () => {
+      expect(await loadWith({}).checkInbound!(request({ body: RECEIVED, headers: tenMinutesAgo(), secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+      expect(await loadWith({ signature_max_age_seconds: '3600' }).checkInbound!(request({ body: RECEIVED, headers: tenMinutesAgo(), secret: SECRET }))).toMatchObject({ outcome: 'accepted' });
+    });
+
+    it('fails the check naming the setting when it is not a whole number of at least 1', async () => {
+      await expect(loadWith({ signature_max_age_seconds: '0' }).checkInbound!(request({ body: RECEIVED, headers: tenMinutesAgo(), secret: SECRET }))).rejects.toThrow(
+        '@lf/resend: the setting signature_max_age_seconds must be a whole number of seconds, at least 1; it is "0".',
+      );
+    });
+  });
+
   it('acknowledges an event that is not mail arriving, running nothing', async () => {
     const { adapter, calls } = load({ apiKey: 're_1' });
     const body = JSON.stringify({ type: 'email.delivered', data: {} });
@@ -220,5 +252,40 @@ describe('@lf/resend keeps an attachment entry it cannot read, in its place', ()
     await expect(read(1)).rejects.toThrow('resend: attachment 2 of email em_1 was listed by Resend with no id, so there is no file to fetch and nothing was requested.');
     await expect(read(2)).rejects.toThrow('resend: attachment 3 of email em_1 was listed by Resend as something that is not an attachment entry, so there is no file to fetch and nothing was requested.');
     expect(calls).toHaveLength(before);
+  });
+});
+
+describe('@lf/resend cuts the text of an HTML email at body_text_characters', () => {
+  const HTML_MESSAGE = { ...MESSAGE, text: undefined, html: '<p>0123456789</p>'.repeat(10) };
+  const bodyOf = async (settings: Record<string, string>): Promise<unknown> => {
+    const credential: ModuleCredential = { name: 'resend', fields: async () => ({ apiKey: 're_1' }), update: async () => {} };
+    const adapter = resendModule.create(lentContext({
+      tenant: 'team-1',
+      credential,
+      fetch: async (url) => new Response(JSON.stringify(String(url).includes('/attachments') ? { data: [], has_more: false } : HTML_MESSAGE)),
+      log: silent,
+      files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* () {} },
+      kv: refusingKv('no kv'),
+      validateResults: true,
+      constructionArgs: settings,
+    }));
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    return arrival.landing.fields['content'];
+  };
+
+  it('ends the Body with a line that says the rest is not shown, when the text is longer than the setting', async () => {
+    const body = String(await bodyOf({ body_text_characters: '50' }));
+    expect(body.endsWith('\n\n[The rest of this message is not shown: it is longer than 50 characters. The setting body_text_characters sets this limit.]')).toBe(true);
+    expect(body.indexOf('\n\n[The rest')).toBe(50);
+  });
+
+  it('leaves the same email whole with the setting left out', async () => {
+    expect(String(await bodyOf({}))).not.toContain('[The rest');
+  });
+
+  it.each([['0'], ['-1'], ['many'], ['1.5'], [''], [String(2 ** 26 + 1)]])('fails by name on the setting %j, and does not use the default', async (value) => {
+    await expect(bodyOf({ body_text_characters: value })).rejects.toThrow(/@lf\/resend: the setting body_text_characters must be a whole number from 1 to 67108864/);
   });
 });

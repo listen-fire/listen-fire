@@ -20,15 +20,22 @@ import { decodeEntities } from './html_entities';
 
 const WIDTH = 80;
 const MIN_WIDTH = 20;
-// What the package cut its input at; the text says so when it was cut.
+// What the package cut its input at; the text says so when it was cut. The output's cap is the install's
+// setting `body_text_characters`, this by default.
 const MAX_INPUT = 1 << 24;
-const MAX_OUTPUT = 1 << 24;
+export const BODY_TEXT_CHARACTERS_DEFAULT = 1 << 24;
+/** The most an install may raise it to: the layout holds a small multiple of it in memory. */
+export const BODY_TEXT_CHARACTERS_MOST = 1 << 26;
 const MAX_QUOTE_DEPTH = 16;
 const MAX_LIST_DEPTH = 16;
 // Blocks open at once; a deeper one reads as part of the block around it.
 const MAX_FRAMES = 2000;
 
-const CUT_NOTICE = '\n\n[The rest of this message is not shown: it is longer than 16 MiB.]';
+/** The line a cut body ends with, where a program reads it: it says how far the text goes and what sets that. */
+function cutNotice(input: { limit: number; setByTheSetting: boolean }): string {
+  const setting = input.setByTheSetting ? ' The setting body_text_characters sets this limit.' : '';
+  return `\n\n[The rest of this message is not shown: it is longer than ${input.limit} characters.${setting}]`;
+}
 
 const WORD = /[^ \t\r\n\f​]+/g;
 const HAS_WORD = /[^ \t\r\n\f​]/;
@@ -695,19 +702,23 @@ function countLines(text: string): number {
 
 /**
  * The text of an HTML body, with `produced`, the count the layout kept as it
- * went; a body that fills the output cap, or is longer than 16 MiB, is read as
- * far as that and says so.
+ * went; a body that fills the output cap (`cap` characters), or whose HTML is
+ * longer than the larger of 16 MiB and the cap, is read as far as that and says
+ * so.
  */
 export function htmlTextWithin(html: string, options: { cap: number }): { text: string; produced: number; cut: boolean } {
-  const tooLong = html.length > MAX_INPUT;
-  const input = tooLong ? html.slice(0, MAX_INPUT) : html;
+  const inputLimit = Math.max(MAX_INPUT, options.cap);
+  const tooLong = html.length > inputLimit;
+  const input = tooLong ? html.slice(0, inputLimit) : html;
   const laid = layout(input, { from: bodyStart(input), cap: options.cap });
   const filled = laid.stopped || laid.text.length > options.cap;
   const text = laid.text.length > options.cap ? laid.text.slice(0, options.cap) : laid.text;
-  return { text: filled || tooLong ? text + CUT_NOTICE : text, produced: laid.produced, cut: filled || tooLong };
+  const cut = filled || tooLong;
+  const notice = filled ? cutNotice({ limit: options.cap, setByTheSetting: true }) : cutNotice({ limit: inputLimit, setByTheSetting: options.cap >= MAX_INPUT });
+  return { text: cut ? text + notice : text, produced: laid.produced, cut };
 }
 
-/** The text of an HTML body; one longer than 16 MiB is read as far as that and says so. */
-export function htmlText(html: string): string {
-  return htmlTextWithin(html, { cap: MAX_OUTPUT }).text;
+/** The text of an HTML body, cut at `cap` characters (`body_text_characters`) and saying so. */
+export function htmlText(html: string, options: { cap?: number } = {}): string {
+  return htmlTextWithin(html, { cap: options.cap ?? BODY_TEXT_CHARACTERS_DEFAULT }).text;
 }

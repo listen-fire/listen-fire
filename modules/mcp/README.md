@@ -8,8 +8,21 @@ It is a WebAssembly component (`dist/mcp.wasm`), run by listen-fire itself: no N
 
 - **Where it may send requests.** Only the server you give in the credential's `url` field, over that address's own scheme, host and port: the package names `url` as its address field (`lf.addressField`), and `listen-fire add @lf/mcp` and `listen-fire credential add` say so. Any other host is refused with `this module may not reach <host>:<port>`.
 - **The credential's `url` field keeps its name.** A connection saved before the module became a component reads as it did.
-- **Limits on what a server sends**, each set in code and not yet a setting: one request has 60 seconds (`timeoutMs`), a JSON body or a whole event stream 4 MiB (`maxAnswerBytes`), and one event of a stream 4 MiB (`maxEventBytes`). A server that sends more fails the call, saying which bound it passed.
+- **Limits on what a server sends**, each a setting (below). A server that sends more fails the call, saying which setting it passed.
 - **A server must end its answer's stream after the result.** The host hands over an answer once its whole body has arrived (or its first megabyte, if it is longer). A server that sends the result and leaves the stream open leaves the call waiting for the 60 seconds, and the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result`.
+
+## Settings
+
+Set them when connecting the module, one `--setting <name>=<value>` each. A value that is not a whole number in its range fails the call by the setting's name; it is not replaced by the default.
+
+| setting | default | what it bounds |
+|---|---|---|
+| `request_timeout_ms` | 60000 | how long one request to the server may take (1000 to 3600000) |
+| `answer_bytes` | 4194304 | the most bytes of a JSON body, or of a whole event stream (1024 to 268435456) |
+| `event_bytes` | 4194304 | the most bytes of one event of an event stream (1024 to 268435456) |
+| `redirects` | 5 | how many redirects of one request are followed, within the server's own address (0 to 20); the next one fails the call |
+| `tool_pages` | 100 | the most pages of tools one listing reads (1 to 10000); more fails the listing |
+| `tools_listed` | 10000 | the most tools one server may list (1 to 1000000); more fails the listing |
 
 ## What a movement sees
 

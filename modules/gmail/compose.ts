@@ -14,7 +14,7 @@
 
 import { toBase64 } from 'module-kit/hashing';
 
-import { encodeBase64Lines, encodeBase64Url } from './base64';
+import { encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
 
 const CRLF = '\r\n';
 
@@ -112,14 +112,15 @@ function base64Body(value: string): string {
   return encodeBase64Lines(utf8(value));
 }
 
-function base64Bytes(value: Uint8Array): string {
-  return encodeBase64Lines(value);
-}
+/** Text, or ASCII bytes that are already text: a message is put together from
+ *  pieces and written out once, so a file a few MiB long is not copied from one
+ *  string into the next at each part it sits inside. */
+type Piece = string | Uint8Array;
 
 /** One MIME entity: its own headers, then its body. */
 interface Part {
   headers: string[];
-  body: string;
+  body: Piece[];
 }
 
 function textPart(input: { mimeType: string; content: string }): Part {
@@ -130,31 +131,100 @@ function textPart(input: { mimeType: string; content: string }): Part {
     ],
     // base64 throughout, so a body with an emoji, a 300-character line or a
     // line that happens to start with "From " survives the trip intact.
-    body: base64Body(input.content),
+    body: [base64Body(input.content)],
   };
+}
+
+/** A character below 0x20 or DEL. In a header it ends the line, adds one, or is
+ *  not text a reader can show, so a name or a type that holds one is refused. */
+export function holdsControlCharacter(text: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /[\x00-\x1f\x7f]/.test(text);
+}
+
+/** RFC 2045's token: what a type and a subtype are made of. */
+const MEDIA_TYPE = /^[A-Za-z0-9!#$%&'*+.^_`{|}~-]+\/[A-Za-z0-9!#$%&'*+.^_`{|}~-]+$/;
+
+/** The type a file goes out as: its `type/subtype`, parameters left off, or
+ *  `application/octet-stream` when what was given is not one. */
+export function mediaTypeOf(contentType: string): string {
+  const type = (contentType.split(';')[0] ?? '').trim();
+  return MEDIA_TYPE.test(type) ? type : 'application/octet-stream';
+}
+
+/** The last segment of a name that is a path; a name with none left is `attachment`. */
+export function lastSegmentOf(name: string): string {
+  const last = name.slice(name.lastIndexOf('/') + 1);
+  return last === '' ? 'attachment' : last;
+}
+
+function refuseControlCharacter(what: string): never {
+  throw new Error(`the ${what} of an attached file holds a control character`);
+}
+
+/** RFC 5987's attr-char: what stays as it is in an extended parameter's value. */
+const ATTR_CHAR = /[A-Za-z0-9!#$&+.^_`|~-]/;
+
+function percentEncoded(value: string): string {
+  return Array.from(utf8(value), (byte) => {
+    const character = String.fromCharCode(byte);
+    return byte < 0x80 && ATTR_CHAR.test(character) ? character : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }).join('');
+}
+
+const quoted = (value: string): string => `"${value.replace(/[\\"]/g, '\\$&')}"`;
+
+/**
+ * Every header parameter that carries text from outside goes through here.
+ *
+ * A value outside printable ASCII goes out twice: as RFC 2231's
+ * `attribute*=UTF-8''…` (percent encoded, so the header stays 7 bit), and as a
+ * plain `attribute="…"` with `_` for each character outside ASCII, which is
+ * what a reader that does not know the first form shows.
+ */
+function parameter(attribute: string, value: string): string {
+  if (isAscii(value)) return `${attribute}=${quoted(value)}`;
+  const fallback = Array.from(value, (character) => (isAscii(character) ? character : '_')).join('');
+  return `${attribute}=${quoted(fallback)}; ${attribute}*=UTF-8''${percentEncoded(value)}`;
 }
 
 function attachmentPart(attachment: GmailOutboundAttachment): Part {
+  if (holdsControlCharacter(attachment.filename)) refuseControlCharacter('name');
+  if (holdsControlCharacter(attachment.contentType)) refuseControlCharacter('content type');
+  const name = lastSegmentOf(attachment.filename);
   return {
     headers: [
-      `Content-Type: ${attachment.contentType}; name="${attachment.filename}"`,
+      `Content-Type: ${mediaTypeOf(attachment.contentType)}; ${parameter('name', name)}`,
       'Content-Transfer-Encoding: base64',
-      `Content-Disposition: attachment; filename="${attachment.filename}"`,
+      `Content-Disposition: attachment; ${parameter('filename', name)}`,
     ],
-    body: base64Bytes(attachment.content),
+    body: [encodeBase64LineBytes(attachment.content)],
   };
 }
 
-function renderPart(part: Part): string {
-  return `${part.headers.join(CRLF)}${CRLF}${CRLF}${part.body}`;
+function renderPart(part: Part): Piece[] {
+  return [`${part.headers.join(CRLF)}${CRLF}${CRLF}`, ...part.body];
 }
 
 function multipart(input: { subtype: string; parts: Part[]; boundary: string }): Part {
-  const sections = input.parts.map((part) => `--${input.boundary}${CRLF}${renderPart(part)}`);
-  return {
-    headers: [`Content-Type: multipart/${input.subtype}; boundary="${input.boundary}"`],
-    body: `${sections.join(CRLF)}${CRLF}--${input.boundary}--`,
-  };
+  const body: Piece[] = [];
+  input.parts.forEach((part, index) => {
+    body.push(`${index > 0 ? CRLF : ''}--${input.boundary}${CRLF}`, ...renderPart(part));
+  });
+  body.push(`${CRLF}--${input.boundary}--`);
+  return { headers: [`Content-Type: multipart/${input.subtype}; boundary="${input.boundary}"`], body };
+}
+
+/** The pieces as one array of bytes, each written once. */
+function bytesOfPieces(pieces: Piece[]): Uint8Array {
+  const encoded = pieces.map((piece) => (typeof piece === 'string' ? utf8(piece) : piece));
+  const out = new Uint8Array(encoded.reduce((total, piece) => total + piece.length, 0));
+  let at = 0;
+  for (const piece of encoded) {
+    out.set(piece, at);
+    at += piece.length;
+  }
+  return out;
 }
 
 function defaultBoundary(): string {
@@ -192,17 +262,17 @@ function bodyPart(input: {
 }
 
 /**
- * Assemble the whole message. The return is the RFC 2822 text — the caller
- * base64urls it, because that encoding belongs to Gmail's `raw` field rather
- * than to the message.
+ * Assemble the whole message as the bytes of its RFC 2822 text (ASCII, but for
+ * a header a caller gave as it was). The caller base64urls it, because that
+ * encoding belongs to Gmail's `raw` field rather than to the message.
  *
  * No `Message-Id` header: Gmail stamps its own on every message it accepts, and
  * a second one is a message two clients disagree about the identity of.
  */
-export function buildRfc2822(
+export function buildRfc2822Bytes(
   message: GmailOutboundMessage,
   options: ComposeOptions = {},
-): string {
+): Uint8Array {
   const boundary = options.boundary ?? defaultBoundary;
   const attachments = message.attachments ?? [];
 
@@ -234,10 +304,18 @@ export function buildRfc2822(
     ...root.headers,
   ];
 
-  return `${headers.join(CRLF)}${CRLF}${CRLF}${root.body}`;
+  return bytesOfPieces([`${headers.join(CRLF)}${CRLF}${CRLF}`, ...root.body]);
+}
+
+/** The same message as text. */
+export function buildRfc2822(
+  message: GmailOutboundMessage,
+  options: ComposeOptions = {},
+): string {
+  return new TextDecoder().decode(buildRfc2822Bytes(message, options));
 }
 
 /** What Gmail's `raw` field takes. */
-export function toGmailRaw(rfc2822: string): string {
-  return encodeBase64Url(utf8(rfc2822));
+export function toGmailRaw(rfc2822: string | Uint8Array): string {
+  return encodeBase64Url(typeof rfc2822 === 'string' ? utf8(rfc2822) : rfc2822);
 }

@@ -56,8 +56,19 @@ describe('what is bounded', () => {
   it('reads 16 MiB of input and says the rest was left out', () => {
     const text = htmlText('x'.repeat((1 << 24) + 10));
     expect(text.startsWith('x'.repeat(1 << 24))).toBe(true);
-    expect(text.endsWith('it is longer than 16 MiB.]')).toBe(true);
+    expect(text.endsWith('it is longer than 16777216 characters. The setting body_text_characters sets this limit.]')).toBe(true);
     expect(text.length).toBeLessThan((1 << 24) + 200);
+  });
+
+  it('cuts at the cap it is given and names it', () => {
+    const text = htmlText('<p>0123456789</p>'.repeat(10), { cap: 50 });
+    expect(text.endsWith('\n\n[The rest of this message is not shown: it is longer than 50 characters. The setting body_text_characters sets this limit.]')).toBe(true);
+    expect(text.indexOf('\n\n[The rest')).toBe(50);
+  });
+
+  it('reads more than 16 MiB when the cap is raised past it, and a body of that size is not cut', () => {
+    const text = htmlText('x'.repeat((1 << 24) + 10), { cap: 1 << 25 });
+    expect(text.length).toBe((1 << 24) + 10);
   });
 
   it('says nothing of the kind for an input within the bound', () => {
@@ -85,7 +96,7 @@ describe('the output is counted as it is produced', () => {
   it('breaks inside 16 quotes and 16 lists stop the scan at the cap, with the notice', () => {
     const result = htmlTextWithin(nest('<br>'.repeat(200_000)), { cap: CAP });
     expect(result.cut).toBe(true);
-    expect(result.text.endsWith('[The rest of this message is not shown: it is longer than 16 MiB.]')).toBe(true);
+    expect(result.text.endsWith('[The rest of this message is not shown: it is longer than 100000 characters. The setting body_text_characters sets this limit.]')).toBe(true);
     // The count stops within one step of the cap, not at the 16 million the whole input would have made.
     expect(result.produced).toBeGreaterThanOrEqual(CAP);
     expect(result.produced).toBeLessThan(CAP + 1000);
@@ -94,7 +105,7 @@ describe('the output is counted as it is produced', () => {
   it('empty list items inside 16 quotes and 16 lists stop the scan at the cap, with the notice', () => {
     const result = htmlTextWithin(nest('<li></li>'.repeat(50_000)), { cap: CAP });
     expect(result.cut).toBe(true);
-    expect(result.text.endsWith('[The rest of this message is not shown: it is longer than 16 MiB.]')).toBe(true);
+    expect(result.text.endsWith('[The rest of this message is not shown: it is longer than 100000 characters. The setting body_text_characters sets this limit.]')).toBe(true);
     expect(result.produced).toBeGreaterThanOrEqual(CAP);
     expect(result.produced).toBeLessThan(CAP + 1000);
   });

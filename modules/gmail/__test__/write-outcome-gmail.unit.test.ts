@@ -39,6 +39,7 @@ const outbound = (client: GmailApiClient) => ({
   client,
   log: silentLog,
   readFile: async () => new Uint8Array(),
+  maxAttachedBytes: 1000,
   fields: { to: ['you@example.com'], subject: 'Hi', body: 'Hello' },
 });
 

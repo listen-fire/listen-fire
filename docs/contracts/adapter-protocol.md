@@ -1451,8 +1451,10 @@ two fields of one credential:
   - the token address's first part is not fixed text that starts with the
     whole origin and `/` (`https://oauth2.googleapis.com/token`), names a
     port, is not https, or names this machine (`localhost`, a name ending
-    in `.localhost`, a loopback or unspecified address in any spelling,
-    such as `127.0.0.1`, `[::1]`, `0.0.0.0` or `[::ffff:127.0.0.1]`);
+    in `.localhost`, a loopback or unspecified address in the spellings the
+    URL parser leaves, such as `127.0.0.1`, `[::1]`, `0.0.0.0` or
+    `[::ffff:127.0.0.1]`; a short or numeric form such as `127.1` is refused
+    one step earlier, as not starting with the whole origin);
   - a WebAssembly module's package does not list the token address's host
     in `lf.reaches`, or declares `lf.reachesAnyHost`;
   - the module is reached at a URL that is not this machine (a loopback
@@ -1723,11 +1725,12 @@ two fields of one credential:
     reached at a URL that is not this machine cannot declare it.
   - The numbers below are `createEmbeddedHost({ tokenSettings })` by the
     same names; one not given there is read from the environment.
-  - `LF_TOKEN_CALL_TIMEOUT_MS` differs by host. listen-fire's own tool takes
-    any positive value, because its credential lock's wait and stale age
-    follow it. A Node host stops by name at 25000 or more, because the
-    secrets module client (`SecretsSlotBackend`) holds a lock lease of a fixed
-    30 seconds, which a longer call would outlast.
+  - `LF_TOKEN_CALL_TIMEOUT_MS` takes any positive value in every host.
+    listen-fire's own tool makes its credential lock's wait and stale age
+    follow it. A Node embedder whose secrets are kept by a secrets module
+    (`SecretsSlotBackend`) gives it `{ leaseMs: SecretsSlotBackend.leaseFor(callTimeoutMs) }`:
+    its lock lease is 30 seconds unless it is given another, and a token call
+    longer than the lease lets a second process make a token at the same time.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 
@@ -2345,8 +2348,14 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
       that was running when the request began is still running.
     - The Node host (`loadComponentModule`, an embedder) differs from `listen-fire` in
       three ways. It counts no request itself: each goes through the call's
-      `ctx.fetch`, so the longest wait of 120 seconds and the cap of 8 asking
-      requests are the embedder's own, not the host's. It refuses a request
+      `ctx.fetch`, so the longest wait of 120 seconds, the cap of 8 asking
+      requests and the cap of 256 waiting requests are the embedder's own,
+      not the host's. The Node host has no option for them, because it cannot
+      tell a wait for a place from the provider taking its time: one
+      `ctx.fetch` does both, and a time limit on it would cut a slow provider
+      and report a write that may have been sent as one that was not. An
+      embedder that wants these limits keeps them in its `ctx.fetch`. It
+      refuses a request
       that names no call, where `listen-fire` counts it under the newest call
       in flight. And it refuses a request that names a call that has answered,
       as `listen-fire` does.
@@ -2370,7 +2379,7 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   about its own runs, waits and releases at
   `POST {host}/api/public/adapter/{module}/records`, under the host token, as
   `ctx.records.read(method, params)` (module-kit). It names no event kind;
-  `@lf/system` turns its facts into events. Its methods and rows are
+  the unit `system` turns its facts into events, in process. Its methods and rows are
   [system-events.md](system-events.md)'s. A host that serves none refuses a
   read by name.
 - **Throttle.** An answer (on success or failure) may carry `retryAfter`, in
@@ -2488,9 +2497,11 @@ A module built with the module kit may be compiled to a WebAssembly component an
 
 The TypeScript reference kit (`createAdapterProtocolHandler`) serves
 `iterateRelatedPage` for you. If your in-process adapter only offers a stream
-(`iterateRelated`), the kit drains it into one page capped at 1,000 items,
-with no `nextCursor`, and logs a warning naming the adapter. If it offers
-neither, the method answers `method_not_implemented`.
+(`iterateRelated`), the kit drains it into one page of at most 1,000 items,
+with no `nextCursor`. A stream of more than 1,000 items fails the read with
+`bad_request` (not retryable), naming the adapter and method, because a stream
+cannot be resumed; no setting changes the 1,000, so an adapter that holds more
+offers `iterateRelatedPage`. If it offers neither, the method answers `method_not_implemented`.
 
 ## Files
 

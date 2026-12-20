@@ -67,7 +67,8 @@ describe('a WebAssembly component in the embedded host', () => {
 
   beforeAll(async () => {
     fake = await fakeChannels();
-    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'] });
+    // Airtable's package names `baseUrl` as its address field (lf.addressField); the fake is plain http.
+    airtable = await loadComponentModule(AIRTABLE, { reaches: ['api.airtable.com'], addressField: 'baseUrl', lendAnyAddress: true });
   });
   afterAll(async () => {
     await fake.stop();
@@ -187,7 +188,7 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
-  it("reaches the host of the call's own base URL, on any scheme and port, through its ctx.fetch", async () => {
+  it("reaches the origin of the call's own base URL, through its ctx.fetch", async () => {
     const server = await holding(1);
     try {
       const hello = await loadComponent(HELLO, { reaches: [] });
@@ -331,6 +332,60 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
+  // A credential's address is the call's only for as long as the call runs: however it ends, nothing it was lent stays.
+  const ADDRESSED = { reaches: [], addressField: 'url', lendAnyAddress: true } as const;
+  const asCredential = (fields: Record<string, unknown>, address: string) => ({ ...envelope(fields), credentialAddress: address });
+
+  it("lends nothing once a call that was lent an address has crashed", async () => {
+    const a = await holding(1);
+    const b = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, ADDRESSED);
+      await expect(hello.call(context({ tenant: 'acme' }), asCredential({ trap: true }, a.url))).rejects.toThrow(/crashed during "handle"/);
+      const answer = JSON.parse(await hello.call(context({ tenant: 'globex' }), asCredential({ url: `${a.url}/stolen` }, b.url)));
+      expect(answer.error).toMatch(/may not reach 127\.0\.0\.1:\d+: the host refused the request/);
+      expect(a.requests()).toBe(0);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it('lends nothing once a call that was lent an address is past its time limit, to that call nor to a later one', async () => {
+    const a = await holding(1);
+    const b = await holding(1);
+    try {
+      const hello = await loadComponent(HELLO, { ...ADDRESSED, callDeadlineMs: 200 });
+      // It fetches its own address only after its limit has passed.
+      await expect(hello.call(context({ tenant: 'acme' }), asCredential({ url: `${a.url}/late`, after: 600 }, a.url))).rejects.toThrow(/did not answer "handle" within 0\.2s/);
+      const answer = JSON.parse(await hello.call(context({ tenant: 'globex' }), asCredential({ url: `${a.url}/stolen` }, b.url)));
+      expect(answer.error).toMatch(/may not reach 127\.0\.0\.1:\d+: the host refused the request/);
+      await new Promise((later) => setTimeout(later, 800));
+      expect(a.requests()).toBe(0);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it("hands back a redirect from a credential's address rather than follow it to another host", async () => {
+    const elsewhere = await holding(1);
+    const redirecting = createServer((_request, response) => {
+      response.writeHead(302, { location: `${elsewhere.url}/secret` });
+      response.end('moved');
+    });
+    await new Promise<void>((listening) => redirecting.listen(0, '127.0.0.1', listening));
+    const own = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+    try {
+      const hello = await loadComponent(HELLO, ADDRESSED);
+      expect(await hello.call(context(), asCredential({ url: `${own}/go` }, own))).toBe('moved');
+      expect(elsewhere.requests()).toBe(0);
+    } finally {
+      redirecting.close();
+      elsewhere.close();
+    }
+  });
+
   it('answers a crash as a crashed module, and the next call starts afresh', async () => {
     const hello = await loadComponent(HELLO, { reaches: [] });
     expect(await hello.call(context(), envelope({ count: true }))).toBe('1');
@@ -432,7 +487,7 @@ describe('what a component hands its host', () => {
       const module = await loadComponentModule(reacher, { reaches: ['files.example'] });
       const adapter = connected(module, {}, []);
       await expect(adapter.resolveFileRef?.(file(`${unlisted.url}/report.pdf`))).rejects.toThrow(
-        /module "reacher" handed its host a URL this module may not reach \(127\.0\.0\.1\): the host refused the request/,
+        /module "reacher" handed its host a URL this module may not reach \(http:\/\/127\.0\.0\.1:\d+\): the host refused the request/,
       );
       expect(unlisted.requests()).toBe(0);
     } finally {
@@ -462,8 +517,8 @@ describe('what a component hands its host', () => {
     const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
     const redirecting = async () => new Response(body, { status: 302, headers: { location: 'https://elsewhere.example/r.pdf' } });
     const adapter = connected(module, {}, [], { baseUrlOverride: 'https://own.example', fetch: redirecting });
-    await expect(adapter.resolveFileRef?.(file('https://own.example/r.pdf'))).rejects.toThrow(
-      'module "reacher": its file at https://own.example/r.pdf could not be read (HTTP 302)',
+    await expect(adapter.resolveFileRef?.(file('https://own.example/r.pdf?token=t0k'))).rejects.toThrow(
+      'module "reacher": its file at https://own.example could not be read (HTTP 302)',
     );
     expect(cancelled).toBe(true);
   });
@@ -511,17 +566,17 @@ describe('what a component hands its host', () => {
     const wide = await loaded(['files.example']);
     expect(wide).not.toBe(narrow);
     const at = file('https://files.example/report.pdf');
-    await expect(connected(narrow, {}, [], { fetch: answering }).resolveFileRef?.(at)).rejects.toThrow(/may not reach \(files\.example\)/);
+    await expect(connected(narrow, {}, [], { fetch: answering }).resolveFileRef?.(at)).rejects.toThrow(/may not reach \(https:\/\/files\.example\)/);
     expect(seen).toEqual([]);
     await connected(wide, {}, [], { fetch: answering }).resolveFileRef?.(at);
     expect(seen).toEqual(['https://files.example/report.pdf']);
   });
 
-  // Each a field this host reads as its user's configuration: the base URL, and the app a credential refreshes as.
-  it.each(['baseUrl', 'client_id'])('refuses an update to its credential\'s %s, by name: nothing is stored, and the next call still cannot reach that host', async (field) => {
+  // Each a field this host reads as its user's configuration: the address field (in any letter case), and the app a credential refreshes as.
+  it.each(['baseUrl', 'BASEURL', 'client_id'])('refuses an update to its credential\'s %s, by name: nothing is stored, and the next call still cannot reach that host', async (field) => {
     const unlisted = await holding(1);
     try {
-      const module = await loadComponentModule(reacher, { reaches: ['moves.example'] });
+      const module = await loadComponentModule(reacher, { reaches: ['moves.example'], addressField: 'baseUrl' });
       const stored: Array<Record<string, string>> = [];
       const adapter = connected(module, { moveField: field, moveTo: `${unlisted.url}/moved` }, stored);
       const refusal = `module "reacher" answered an update to its credential's ${field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`;
@@ -531,6 +586,194 @@ describe('what a component hands its host', () => {
       expect(unlisted.requests()).toBe(0);
     } finally {
       unlisted.close();
+    }
+  });
+});
+
+/** What a credential's address lends: the origin of the field the package names (`addressField`), to
+ *  the calls made with that credential only, though one instance serves every tenant. */
+describe("a credential's address", () => {
+  let reacher: string;
+  beforeAll(() => {
+    reacher = execFileSync(process.execPath, [REACHER_BUILD], { encoding: 'utf8' }).trim();
+  });
+
+  /** Tenant `tenant`'s connection of `module`, its credential `fields`: `listEntryPoints` fetches `moveTo`. */
+  const tenantOf = (module: AdapterModuleDefinition, tenant: string, fields: Record<string, string>, overrides: Partial<Parameters<typeof moduleContext>[0]> = {}) =>
+    module.create(
+      moduleContext({
+        tenant,
+        credential: { name: 'reacher', fields: async () => ({ moveField: 'moveTo', ...fields }), update: async () => {} },
+        log: SILENT,
+        files: refusingFiles('none'),
+        kv: memoryKv(),
+        validateResults: false,
+        ...overrides,
+      }),
+    );
+  // Each fake is plain http on loopback, which only an embedding program that sets lendAnyAddress lends.
+  const loaded = (lendAnyAddress = true) => loadComponentModule(reacher, { reaches: ['reaches.example'], addressField: 'baseUrl', lendAnyAddress });
+  const LENDS_HTTPS_ONLY = "this host lends a credential's address over https on port 443 only (the embedding program allows others with lendAnyAddress)";
+  const inFlight = async (reached: () => number) => {
+    for (let waited = 0; reached() === 0; waited += 10) {
+      if (waited > 20_000) throw new Error('the first call never sent its request');
+      await new Promise((next) => setTimeout(next, 10));
+    }
+  };
+
+  it("is lent to its own tenant's call only, while another tenant's call is in flight", async () => {
+    // A's request is held until a second request comes in, or it is released.
+    const a = await holding(2);
+    const b = await holding(1);
+    try {
+      const module = await loaded();
+      const first = tenantOf(module, 'acme', { baseUrl: a.url, moveTo: `${a.url}/own` }).listEntryPoints();
+      await inFlight(a.requests);
+      await tenantOf(module, 'globex', { baseUrl: b.url, moveTo: `${a.url}/stolen` }).listEntryPoints();
+      expect(a.requests()).toBe(1);
+      a.release();
+      await first;
+      // And B's own address is B's call's.
+      await tenantOf(module, 'globex', { baseUrl: b.url, moveTo: `${b.url}/own` }).listEntryPoints();
+      expect(b.requests()).toBe(1);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
+  it('is not lent once its call has answered: a later call of another credential cannot reach it', async () => {
+    const a = await holding(1);
+    try {
+      const module = await loaded();
+      await tenantOf(module, 'acme', { baseUrl: a.url, moveTo: `${a.url}/own` }).listEntryPoints();
+      expect(a.requests()).toBe(1);
+      await tenantOf(module, 'globex', { moveTo: `${a.url}/stolen` }).listEntryPoints();
+      expect(a.requests()).toBe(1);
+    } finally {
+      a.close();
+    }
+  });
+
+  it('changed between two calls of one tenant, lends the new origin only', async () => {
+    const old = await holding(1);
+    const now = await holding(1);
+    try {
+      const module = await loaded();
+      const fields: Record<string, string> = { baseUrl: old.url, moveTo: `${old.url}/first` };
+      const adapter = tenantOf(module, 'acme', {}, { credential: { name: 'reacher', fields: async () => ({ moveField: 'moveTo', ...fields }), update: async () => {} } });
+      await adapter.listEntryPoints();
+      Object.assign(fields, { baseUrl: now.url, moveTo: `${old.url}/again` });
+      await adapter.listEntryPoints();
+      fields.moveTo = `${now.url}/new`;
+      await adapter.listEntryPoints();
+      expect([old.requests(), now.requests()]).toEqual([1, 1]);
+    } finally {
+      old.close();
+      now.close();
+    }
+  });
+
+  it('over plain http or another port is refused by name unless the embedding program sets lendAnyAddress', async () => {
+    const server = await holding(1);
+    try {
+      const warned: string[] = [];
+      const log: ModuleLog = { ...SILENT, warn: (message) => warned.push(message) };
+      await tenantOf(await loaded(false), 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }, { log }).listEntryPoints();
+      expect(server.requests()).toBe(0);
+      expect(warned).toEqual([`listen-fire refused this module's request to ${server.url}: module "reacher": the address in "baseUrl" is ${server.url}; ${LENDS_HTTPS_ONLY}`]);
+      await tenantOf(await loaded(true), 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }).listEntryPoints();
+      expect(server.requests()).toBe(1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('with the option left out lends https on port 443 only, at a request', async () => {
+    const server = await holding(1);
+    try {
+      const warned: string[] = [];
+      const log: ModuleLog = { ...SILENT, warn: (message) => warned.push(message) };
+      const module = await loadComponentModule(reacher, { reaches: ['reaches.example'], addressField: 'baseUrl' });
+      await tenantOf(module, 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }, { log }).listEntryPoints();
+      expect(server.requests()).toBe(0);
+      expect(warned).toEqual([`listen-fire refused this module's request to ${server.url}: module "reacher": the address in "baseUrl" is ${server.url}; ${LENDS_HTTPS_ONLY}`]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('is refused by name at connect unless lent, and never repeated with its user name or password', async () => {
+    const strict = await loaded(false);
+    const host = createEmbeddedHost({ modules: [strict] });
+    await expect(host.connect('acme', { name: 'work', module: strict, credential: { baseUrl: 'http://127.0.0.1:9001/mcp?key=k', moveTo: 'x' } })).rejects.toThrow(
+      `module "reacher": the address in "baseUrl" is http://127.0.0.1:9001; ${LENDS_HTTPS_ONLY}`,
+    );
+    await expect(host.connect('acme', { name: 'work', module: strict, credential: { BASEURL: 'https://mcp.acme.com:8443', moveTo: 'x' } })).rejects.toThrow(
+      `module "reacher": the address in "baseUrl" is https://mcp.acme.com:8443; ${LENDS_HTTPS_ONLY}`,
+    );
+    await host.connect('acme', { name: 'work', module: strict, credential: { baseUrl: 'https://mcp.acme.com/v1', moveTo: 'x' } });
+    const any = await loaded(true);
+    const lending = createEmbeddedHost({ modules: [any] });
+    await lending.connect('acme', { name: 'work', module: any, credential: { baseUrl: 'http://127.0.0.1:9001', moveTo: 'x' } });
+    const refused = await lending.connect('acme', { name: 'work', module: any, credential: { baseUrl: 'https://ann:hunter2@mcp.acme.com/', moveTo: 'x' } }).then(
+      () => '',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(refused).toBe(`module "reacher": the address in "baseUrl" may not hold a user name or password: put them in the credential's own fields`);
+  });
+
+  it("says in the call's log which origin a refused file was asked for and that the credential does not lend it, with no path, query or user name", async () => {
+    const warned: string[] = [];
+    const log: ModuleLog = { ...SILENT, warn: (message) => warned.push(message) };
+    const adapter = tenantOf(await loaded(false), 'acme', { baseUrl: 'http://127.0.0.1:9001' }, { log });
+    const file = { ref: { __brand: 'FileRef' as const, name: 'r.pdf', url: 'http://127.0.0.1:9001/r.pdf?token=t0k', source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } };
+    await expect(adapter.resolveFileRef?.(file)).rejects.toThrow('may not reach (http://127.0.0.1:9001)');
+    expect(warned).toEqual([`listen-fire refused this module's request to http://127.0.0.1:9001: module "reacher": the address in "baseUrl" is http://127.0.0.1:9001; ${LENDS_HTTPS_ONLY}`]);
+  });
+
+  it('never sends or repeats a stored address that holds a user name and password, in a refusal or a log line', async () => {
+    const warned: string[] = [];
+    const log: ModuleLog = { debug: (m) => warned.push(m), info: (m) => warned.push(m), warn: (m) => warned.push(m), error: (m) => warned.push(m) };
+    const module = await loaded();
+    const stored = { baseUrl: 'https://ann:hunter2@reaches.example/', moveTo: 'https://ann:hunter2@reaches.example/x' };
+    const adapter = tenantOf(module, 'acme', stored, { log });
+    await adapter.listEntryPoints();
+    const file = { ref: { __brand: 'FileRef' as const, name: 'r.pdf', url: 'https://ann:hunter2@reaches.example/r.pdf', source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } };
+    const refused = await (adapter.resolveFileRef?.(file) ?? Promise.resolve()).then(
+      () => '',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(refused).toBe('module "reacher" handed its host a URL this module may not reach (https://reaches.example): a URL with a user name or password is not sent');
+    // One line for the module's own request, one for its file.
+    const line = "listen-fire refused this module's request to https://reaches.example: a URL with a user name or password is not sent";
+    expect(warned).toEqual([line, line]);
+    for (const line of [refused, ...warned]) expect(line).not.toMatch(/hunter2|ann:/);
+  });
+
+  it('is refused at connect when two fields differ only in letter case, since the order a vault stores them in would pick the address', async () => {
+    const module = await loaded(true);
+    const host = createEmbeddedHost({ modules: [module] });
+    await expect(host.connect('acme', { name: 'work', module, credential: { baseUrl: 'https://a.example', BASEURL: 'https://b.example', moveTo: 'x' } })).rejects.toThrow(
+      'module "reacher": the credential has more than one field named "baseUrl" (names differing only in letter case)',
+    );
+  });
+
+  it("holds a file the module hands its host to the origin of its own credential's address", async () => {
+    const own = await holding(1);
+    const other = await holding(1);
+    try {
+      const module = await loaded();
+      const file = (url: string) => ({ ref: { __brand: 'FileRef' as const, name: 'r.pdf', url, source: { adapterType: 'reacher', credentialId: 'acme_reacher', handle: 'h1' } } });
+      const adapter = tenantOf(module, 'acme', { baseUrl: own.url, moveTo: `${own.url}/x` });
+      const resolved = await adapter.resolveFileRef?.(file(`${own.url}/r.pdf`));
+      for await (const chunk of resolved?.stream ?? []) expect(Buffer.from(chunk).toString()).toBe('hi /r.pdf');
+      await tenantOf(module, 'globex', { baseUrl: other.url, moveTo: `${other.url}/x` }).listEntryPoints();
+      await expect(adapter.resolveFileRef?.(file(`${other.url}/r.pdf`))).rejects.toThrow(/may not reach \(http:\/\/127\.0\.0\.1:\d+\)/);
+      expect([own.requests(), other.requests()]).toEqual([1, 1]);
+    } finally {
+      own.close();
+      other.close();
     }
   });
 });

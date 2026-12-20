@@ -10,7 +10,7 @@ listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
 listen-fire credential add --module resend mail
 ```
 
-`connect` asks for two optional settings: `max_attachments_per_email` (see Attachments below) and `read_retry_seconds` (see When Resend is slow or down below). Press return to take the defaults, 50 and 20.
+`connect` asks nothing about the five optional settings; each starts at its default: `max_attachments_per_email` (see Attachments below), default 50, `attachment_pages` (see Attachments below), default 100, `signature_max_age_seconds` (see the signature below), default 300, `body_text_characters` (see The text of an HTML email below), default 16,777,216, and `read_retry_seconds` (see When Resend is slow or down below), default 20. To change one, connect again with `--yes --setting <name>=<value>`; `--setting <name>=` puts it back to its default.
 
 The credential asks for:
 
@@ -21,7 +21,7 @@ The module reaches `api.resend.com`, and may reach any other host over https for
 
 In Resend, add a webhook for the `email.received` event. Its address is the one `listen-fire serve` prints for the connection, under `publicUrl` when `lf.yaml` names one. Copy the webhook's signing secret (`whsec_…`) into `--webhook-secret`.
 
-The module checks each notification's Svix signature. It refuses one signed with another secret, or stamped more than five minutes from now. It answers an event that is not mail arriving and runs nothing. The module reads nothing from the process environment.
+The module checks each notification's Svix signature. It refuses one signed with another secret, or stamped more than `signature_max_age_seconds` (default 300, a whole number of at least 1) from now, in either direction: `listen-fire connect @lf/resend --setting signature_max_age_seconds=3600`. A value that is not a whole number of at least 1 fails the check by name; it is not replaced by the default. Raise it when this machine's clock runs behind. It answers an event that is not mail arriving and runs nothing. The module reads nothing from the process environment.
 
 Each email is identified by Resend's own id of it (the `email_id` in the notification), never by the `Message-ID` header, which the sender writes. A notification delivered again is one email and starts no second run, and two different emails that carry the same `Message-ID` are two runs.
 
@@ -41,6 +41,14 @@ listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 - An `Email` has `Message Id`, `Key`, `Subject`, `From`, `To`, `HTML Body`, `Plain Body`, `Body` (plain text, made from the HTML when there is no plain part) and `Forwarded Through` (the inboxes that forwarded it, from its forwarding headers).
 - `m-[:Attachments]->` reaches each `Attachment`: `Name`, `Content Type`, `Size` and `File`.
 
+## The text of an HTML email
+
+An email that has only an HTML body gets its `Body` from a converter in this module: paragraphs are set apart by a blank line, headings are in capitals, a link is followed by its address in square brackets, and lines wrap at 80 columns. The text is at most `body_text_characters` characters (a whole number from 1 to 67,108,864, default 16,777,216): `listen-fire connect @lf/resend --setting body_text_characters=1000000`. When the text is longer, `Body` ends with this line, so a program that reads it can tell:
+
+`[The rest of this message is not shown: it is longer than 1000000 characters. The setting body_text_characters sets this limit.]`
+
+A value that is not a whole number in that range fails the check by name; it is not replaced by the default.
+
 ## Attachments
 
 The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a file's bytes as a stream.
@@ -50,7 +58,7 @@ The module is built as a WebAssembly component and declares `files`, so listen-f
 - **A failed download.** A link that answers an error, or a redirect, fails with the attachment's id, the email's id and the link's host. The query part of the link, which carries its signature, is left out of every text.
 - **File names and types.** A file's name is cut to 1,024 bytes and its type to 255 bytes, and control characters are removed from both, because that is what listen-fire takes of them.
 - **An attachment with no file name** is kept and called `attachment-<n>`, where n is its place in the email's list, from 1.
-- **How many attachments one email can have read.** An email arrives with every attachment Resend lists, in order, each with its name. The first 50 can be read as files. A read of one after the 50th fails by name, naming the email, the attachment's place, the limit and the setting, and makes no request. The limit is the setting `max_attachments_per_email` (a whole number of at least 1): `listen-fire connect @lf/resend --setting max_attachments_per_email=100`. A value that is not one fails by name; it is not replaced by the default. Reading one of the first attachments lists the email's attachments again, up to the limit, so a read makes at most the pages of 100 that the limit needs, plus the download.
+- **How many attachments one email can have read.** An email arrives with every attachment Resend lists, in order, each with its name. The first 50 can be read as files. A read of one after the 50th fails by name, naming the email, the attachment's place, the limit and the setting, and makes no request. The limit is the setting `max_attachments_per_email` (a whole number of at least 1): `listen-fire connect @lf/resend --setting max_attachments_per_email=100`. A value that is not one fails by name; it is not replaced by the default. Reading one of the first attachments lists the email's attachments again, up to the limit, so a read makes at most the pages of 100 that the limit needs, plus the download. A listing still going after `attachment_pages` pages (a whole number from 1 to 10000, default 100) fails by name and names the setting.
 - **A listing that cannot be read to its end.** The listing is read in pages of 100, and every page is read before the email arrives. A listing still going after 100 pages, or one that says more follows when its last entry has no id to continue from, fails the notification by name. No record is made, and the host answers with an error, so Resend sends the notification again.
 - **An entry the module cannot read.** An entry of Resend's list with no id, or that is not an object, is kept in its place with the name `attachment-<n>` (or its name, when it has one). A read of it fails by name and makes no request.
 - **Names can repeat.** Two attachments of one email can have the same name, because a name is cut at 1,024 bytes and a sender can call a file `attachment-1`. Each attachment is told apart by its own handle, not by its name.

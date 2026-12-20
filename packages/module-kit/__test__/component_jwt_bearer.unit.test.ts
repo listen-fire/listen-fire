@@ -9,6 +9,8 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { DEFAULT_TOKEN_SETTINGS } from 'module-runtime/secrets/jwt_bearer';
+
 import { loadComponentModule } from '../component_host';
 import type { CredentialFields, ModuleCredential } from '../define';
 import { adapterInProcess, refusingFiles, refusingKv } from '../in_process';
@@ -42,6 +44,21 @@ test('a package that may reach any host cannot declare a jwtBearer credential, w
   await expect(loadComponentModule(declarer, { reaches: ['oauth2.googleapis.com'], reachesAnyHost: true })).rejects.toThrow(
     'CREDENTIAL_DECLARATION_REFUSED: module "declarer": credentials.kind: declarer may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent',
   );
+});
+
+test('a package that names an address field cannot declare a jwtBearer credential, whose token it would be sent to an address its user typed', async () => {
+  await expect(loadComponentModule(declarer, { reaches: ['oauth2.googleapis.com'], addressField: 'url' })).rejects.toThrow(
+    'CREDENTIAL_DECLARATION_REFUSED: module "declarer": credentials.kind: declarer may reach the address its user types in its credential field "url", so it cannot declare a jwtBearer credential, whose token it would be sent',
+  );
+});
+
+test('the numbers a declaration is held to are the embedding program\'s, not the defaults', async () => {
+  // The declarer's statement lasts 300 seconds; an `iat` set back by 300 would end every statement before it is made.
+  const reaches = ['oauth2.googleapis.com'];
+  await expect(loadComponentModule(declarer, { reaches, tokenSettings: { ...DEFAULT_TOKEN_SETTINGS, backdateSeconds: 300 } })).rejects.toThrow(
+    'credentials.jwtBearer.statementSeconds: 300 is not more than LF_TOKEN_BACKDATE_SECONDS (300)',
+  );
+  expect((await loadComponentModule(declarer, { reaches, tokenSettings: { ...DEFAULT_TOKEN_SETTINGS, backdateSeconds: 299 } })).credentials).toHaveLength(1);
 });
 
 // ── One call through the component host ─────────────────────────────────────

@@ -13,6 +13,7 @@ import {
   DEFAULT_TOKEN_SETTINGS,
   approvedModuleName,
   fromKeyFile,
+  heldDeclaration,
   jwtBearerRefresher,
   pinFields,
   refuseDeclarations,
@@ -382,7 +383,17 @@ describe('the token settings', () => {
     const given: Record<string, string> = { LF_TOKEN_CALL_TIMEOUT_MS: '5000', LF_TOKEN_MOST_SECONDS: '1800', LF_TOKEN_ATTEMPT_GAP_MS: '20000', LF_TOKEN_MOST_KEPT_FIELDS: '2' };
     expect(tokenSettingsOf((name) => given[name])).toEqual({ ...DEFAULT_TOKEN_SETTINGS, callTimeoutMs: 5000, mostSeconds: 1800, attemptGapMs: 20000, mostKeptFields: 2 });
     expect(() => tokenSettingsOf((name) => (name === 'LF_TOKEN_MOST_BYTES' ? 'lots' : undefined))).toThrow('LF_TOKEN_MOST_BYTES="lots" is not a positive whole number');
-    expect(() => tokenSettingsOf((name) => (name === 'LF_TOKEN_CALL_TIMEOUT_MS' ? '25000' : undefined))).toThrow('LF_TOKEN_CALL_TIMEOUT_MS="25000" is 25000 or more');
+    // Any positive value, as listen-fire's own tool takes: a vault with no lease has nothing to outlast, and the secrets module client's lease follows it (`SecretsSlotBackend.leaseFor`).
+    expect(tokenSettingsOf((name) => (name === 'LF_TOKEN_CALL_TIMEOUT_MS' ? '25000' : undefined)).callTimeoutMs).toBe(25000);
+    expect(tokenSettingsOf((name) => (name === 'LF_TOKEN_CALL_TIMEOUT_MS' ? '600000' : undefined)).callTimeoutMs).toBe(600000);
+  });
+});
+
+describe('an oauth_token_url the credential holds', () => {
+  test('an empty one is no override, and one of white space only is refused: off by name, on because it is no origin', () => {
+    expect(heldDeclaration(MODULE, GOOGLE, { oauth_token_url: '' })).toBe(GOOGLE);
+    expect(() => heldDeclaration(MODULE, GOOGLE, { oauth_token_url: '   ' })).toThrow('is not accepted on this host');
+    expect(() => heldDeclaration(MODULE, GOOGLE, { oauth_token_url: '   ' }, { allowOverride: true })).toThrow('must start with the whole origin');
   });
 });
 

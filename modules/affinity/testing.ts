@@ -419,7 +419,7 @@ export function makeAdapter(input?: {
     }) => {
       const { type, startTime, endTime, ...scope } = args;
       calls.listInteractions.push({ type, scope, startTime, endTime });
-      return INTERACTIONS.filter((i) => i.type === type);
+      return INTERACTIONS.filter((i) => i.type === type && Date.parse(i.date) >= startTime.getTime() && Date.parse(i.date) <= endTime.getTime());
     },
     deleteOrganisation: async (id: number) => { calls.deletes.push(`organization:${id}`); return { success: true }; },
     deletePerson: async (id: number) => { calls.deletes.push(`person:${id}`); return { success: true }; },

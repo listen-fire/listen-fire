@@ -8,7 +8,7 @@ import { defineFilesModule } from 'module-kit/define';
 
 import type { FileRef, InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
-import { RESEND_SETTING_DECLARATIONS } from './api';
+import { RESEND_SETTING_DECLARATIONS, bodyTextCharactersFrom, signatureMaxAgeFrom } from './api';
 import { EmailAdapter, type EmailSources } from './adapter';
 import { fetchResendAttachment } from './attachments';
 import { RESEND_CREDENTIAL, resendAccessFrom } from './credential';
@@ -36,7 +36,7 @@ export function defineResendModule() {
     kind: 'adapter',
     name: '@lf/resend',
     manifest: EMAIL_MANIFEST,
-    // How many attachments one email may list: an operator sets it at connect (`--setting`).
+    // How many attachments one email may list, and how old a delivery's signature may be: an operator sets them at connect (`--setting`).
     settings: RESEND_SETTING_DECLARATIONS,
     credentials: [RESEND_CREDENTIAL],
     // An arrival on a root edge names no key (adapter protocol 2.6).
@@ -45,8 +45,15 @@ export function defineResendModule() {
     inbound: { providerKey: 'resend', scheme: 'module' },
     create: (ctx) => {
       const adapter = new ResendAdapter(
-        { fetchAttachment: async (handle) => fetchResendAttachment(handle, await resendAccessFrom(ctx)) },
-        { access: () => resendAccessFrom(ctx) },
+        {
+          fetchAttachment: async (handle) => fetchResendAttachment(handle, await resendAccessFrom(ctx)),
+          bodyTextCharacters: () => bodyTextCharactersFrom(ctx.config.constructionArgs),
+        },
+        {
+          access: () => resendAccessFrom(ctx),
+          signatureMaxAgeSeconds: () => signatureMaxAgeFrom(ctx.config.constructionArgs),
+          bodyTextCharacters: () => bodyTextCharactersFrom(ctx.config.constructionArgs),
+        },
       );
       // A download is answered with the response body, which the kit stores through the host.
       return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });

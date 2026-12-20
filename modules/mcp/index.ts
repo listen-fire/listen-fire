@@ -11,12 +11,14 @@ import { defineModule, type ModuleContext } from 'module-kit/define';
 import { McpAdapter, type ConnectionSource } from './adapter';
 import { McpConnection, OAUTH_CREDENTIAL, TOKEN_CREDENTIAL, addressOf } from './client';
 import { MCP_MANIFEST } from './manifest';
+import { MCP_SETTING_DECLARATIONS, mcpSettingsFrom } from './settings';
 
 /** The connection the context's credential names, reached through the host's
  *  fetch, as every module's provider requests are. */
 export function connectionFrom(ctx: ModuleContext): ConnectionSource {
   return async () =>
     new McpConnection(addressOf(ctx.credential.name, await ctx.credential.fields()), ctx.fetch, {
+      ...mcpSettingsFrom(ctx.config.constructionArgs),
       onRetry: (note) => ctx.log.warn(`@lf/mcp: retrying after ${note.because} (attempt ${note.attempt} of ${note.of}), waiting ${note.waitMs / 1000}s`, { ...note }),
     });
 }
@@ -31,6 +33,7 @@ export const mcpModule = defineModule({
   // Retry-After) holds this connection on every instance, not only in the
   // call that met it.
   hostLimits: true,
+  settings: MCP_SETTING_DECLARATIONS,
   credentials: [
     {
       name: OAUTH_CREDENTIAL,
@@ -65,4 +68,5 @@ export * from './adapter';
 export * from './client';
 export * from './manifest';
 export * from './schema';
+export * from './settings';
 export * from './tools';

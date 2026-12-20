@@ -123,6 +123,8 @@ function makeAdapter(input: {
         contentSize: bytes.byteLength,
       };
     },
+    // The record holds no files beyond those on its attributes.
+    listFilesPage: async () => ({ files: [], nextCursor: null }),
     createRecord: async (args: { objectId: string; fields: Record<string, unknown> }) => {
       input.createCalls?.push({ objectId: args.objectId, fields: args.fields });
       return {

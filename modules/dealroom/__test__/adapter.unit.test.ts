@@ -26,6 +26,7 @@ import {
 } from '../api_client';
 import { DealroomAdapter, DEALROOM_MANIFEST } from '../index';
 import { pollDealroom } from '../poll';
+import { DEFAULT_DEALROOM_SETTINGS } from '../settings';
 import {
   companySearchFromWhere,
   fundingRoundSearchFromWhere,
@@ -218,6 +219,7 @@ function fakeClient(
   over: Partial<Record<keyof DealroomApiClient, unknown>> = {},
 ): DealroomApiClient {
   return {
+    settings: DEFAULT_DEALROOM_SETTINGS,
     searchCompanies: async () => page([company()]),
     searchInvestors: async () => page([investor()]),
     searchPeople: async () => page([person()]),

@@ -45,10 +45,21 @@ listen to dealroom-[r:`Funding Rounds` WHERE r.Round IN ["SERIES A"] AND List.in
 - `Round`, `Company Industries` and `Company Locations` narrow delivery at Dealroom. Any other field narrows it after the round arrives.
 - A round corrected after it was recorded does not fire again. Companies, investors and people do not fire.
 
+## Settings
+
+Set them when connecting the module, one `--setting <name>=<value>` each. A value that is not a whole number in its range fails the call by the setting's name; it is not replaced by the default.
+
+| setting | default | what it bounds |
+|---|---|---|
+| `poll_pages` | 20 | the most pages of 100 funding rounds one poll reads (1 to 100); the rest is read on the next poll |
+| `retry_budget_seconds` | 90 | the most seconds all the waiting on one request may add up to (1 to 900); a longer wait fails the call naming this setting |
+| `rate_limit_wait_seconds` | 1 | the seconds a request waits after a rate limit that names no `Retry-After` (1 to 300) |
+| `request_interval_ms` | 250 | the milliseconds kept between two requests of one key (0 to 60000) |
+
 ## Limits
 
-- The module paces its requests to five a second for each key, the rate Dealroom allows.
-- A request that fails with a server error, a lost connection or a rate limit is tried up to four times. After a rate limit it waits what Dealroom's `Retry-After` states, at least one second. A call fails at once when its waits would pass 90 seconds in all.
+- The module paces its requests to four a second for each key (`request_interval_ms`), under the five Dealroom allows.
+- A request that fails with a server error, a lost connection or a rate limit is tried up to four times. After a rate limit it waits what Dealroom's `Retry-After` states, at least one second. A call fails at once when its waits would pass 90 seconds in all (`retry_budget_seconds`).
 - Dealroom answers 503 when a key has spent its allowance. That is not tried again, and the error says so.
 
 ## Licence

@@ -42,14 +42,6 @@ import {
 /** An arrival that landed (the gone kind is never a poll's). */
 type Arrival = Extract<PollEdgeAnswer['arrivals'][number], { landing: unknown }>;
 
-/**
- * How far one tick will page. `created_utc_min` bounds the query, so a tick only
- * reaches this when a very quiet listener wakes to a very busy day — and then
- * the mark advances anyway, so the rest arrives on the next tick rather than
- * being lost.
- */
-const MAX_PAGES = 20;
-
 /** Dealroom's terms filter (`form_data.must` key) for each taken field it
  *  judges, spelled by the field's id and by its name. */
 const TERMS_KEY: Record<string, string> = {
@@ -168,7 +160,11 @@ async function roundsSinceCreation(input: {
   must: DealroomMustFilters;
 }): Promise<DealroomFundingRound[]> {
   const fresh: DealroomFundingRound[] = [];
-  for (let page = 0; page < MAX_PAGES; page++) {
+  // `poll_pages` bounds how far one tick pages. `created_utc_min` bounds the
+  // query, so a tick only reaches it when a very quiet listener wakes to a very
+  // busy day, and then the mark advances anyway: the rest arrives on the next
+  // tick rather than being lost.
+  for (let page = 0; page < input.client.settings.pollPages; page++) {
     const offset = page * DEALROOM_MAX_LIMIT;
     if (offset > DEALROOM_MAX_OFFSET) break;
     const { items } = await input.client.searchFundingRounds({

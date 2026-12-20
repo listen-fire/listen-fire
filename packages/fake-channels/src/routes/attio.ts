@@ -225,11 +225,12 @@ export function attioRoutes(store: EntityStore): Router {
   r.post('/v2/objects/:objectId/records/query', (req, res) => {
     const records = store.list(SVC, `record:${req.params.objectId}`);
     const limit = req.body.limit || 5;
+    const offset = Number(req.body.offset) || 0;
     const filter = req.body.filter;
     const matched = filter
       ? records.filter((r) => matchesAttioFilter(r.data, filter))
       : records;
-    res.json({ data: matched.slice(0, limit).map((r) => r.data) });
+    res.json({ data: matched.slice(offset, offset + limit).map((r) => r.data) });
   });
 
   // Search

@@ -140,23 +140,22 @@ export const EVERTRACE_LIST_ID_FIELD_ID = 'listId';
  * never polled: the first poll sets it and delivers nothing.
  */
 export interface EvertraceCheckpoint {
+  /** `List Entries`: where a list with no place of its own starts, the time the listen was armed. It never moves. */
   createdAfter?: number;
-  /** `List Entries` only: stretches of a list's entries a poll did not read, each read by the next poll. */
-  gaps?: EvertraceGap[];
+  /** `List Entries` only: each list's own place, by the list's id. */
+  lists?: Record<string, EvertraceListPlace>;
 }
 
 /**
- * Entries of one list made after `after` and before `before` that no poll has
- * read yet, because the list held more new entries than a poll reads. The
- * entries made at `before` itself are unread except those in `seenAtBefore`.
- * `page` is the page, newest first, that the read had reached.
+ * How far one list's entries have been delivered: every entry made before
+ * `after`, and every one made at `after` whose id is in `seen`. Every other
+ * entry is still to be delivered. `from` is where a list that is behind was
+ * last read, oldest first: a guess the next read checks, never a fact.
  */
-export interface EvertraceGap {
-  listId: string;
+export interface EvertraceListPlace {
   after: number;
-  before: number;
-  page: number;
-  seenAtBefore: string[];
+  seen?: string[];
+  from?: number;
 }
 
 /**

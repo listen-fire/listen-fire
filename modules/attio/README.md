@@ -62,6 +62,29 @@ write company-[:Files]-> { File: source.File }
 `pnpm build:component` makes `dist/attio.wasm`. `listen-fire modules test .`, run in this folder, runs the programs in
 `kit-writes/` against the fake Attio, among them one that reads a file and one that attaches a file to a record.
 
+## Settings
+
+Give a setting at connect: `listen-fire connect @lf/attio --setting judge_candidates=25`. Each is a whole number of at
+least 1 (`judge_candidates` at most 1,000); a value that is not one fails the call naming the setting, and is never
+replaced by the default.
+
+| Setting | Default | What it bounds |
+| --- | --- | --- |
+| `judge_candidates` | 10 | The most records one write's search for a match may find, read in pages of at most 500. More than this and the write fails, naming the setting, and writes nothing: a list cut at the number could hide the record the write should have changed, and the write would make a second one. |
+| `attribute_pages` | 20 | The most pages of 500 attributes one object or list is read in (10,000 attributes). A longer one fails the read, naming the object or list, the pages read and the setting. |
+| `retry_attempts` | 5 | How many times in all one request is tried after a failure that may pass (1 to 20), waiting 1, 5, 25 and 125 seconds between tries. Past it the failure says the setting. |
+| `upload_attempts` | 5 | How many names one uploaded file is tried under when its name on the record is taken (1 to 50). Past it the failure says the setting. |
+| `schema_cache_seconds` | 600 | How long, in seconds, the objects, the lists, a list's attributes and an attribute's options read from Attio are kept before they are read again (1 to 86400). |
+
+Reading the attributes of an object of 10,000 takes 21 requests (20 pages and one that shows nothing is left).
+
+A write with a `unique by` searches Attio for a record that already fits before it creates one. When that search fails
+(Attio does not answer, refuses the filter, or the object's attributes cannot be read), the write fails and writes
+nothing, with `the search for a … record that already fits the written unique by fields …` and what Attio said.
+
+A `unique by` on a list's entry type is not supported yet: the module cannot search a list's entries, so such a write
+fails and writes nothing, with `unique by on the list … is not supported yet`.
+
 ## Listening
 
 A record's changes arrive on its `Changes`, one record type per object (a deal's

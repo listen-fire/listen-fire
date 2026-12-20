@@ -2,10 +2,12 @@
 // it was reading and the setting that raises the ceiling. Nothing is returned
 // short.
 
+import { parseMovementExpression } from 'movement-lang';
 import { makeMetaPosition, makeStablePosition } from 'movement-engine/public/catalog';
 
 import { DEFAULT_SLACK_READ_LIMITS, finalizeMessageText, readLimitsFrom, type SlackReadLimits } from '../index';
 import { SLACK_CHANNEL_TYPE_ID } from '../read_graph';
+import { createUnifiedMessage } from '../write';
 import { pagedSlack } from './paged_slack';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -60,13 +62,32 @@ describe('the roster a mention is resolved against', () => {
       members: Array.from({ length: 1500 }, (_, n) => `U${n}`),
       users: Array.from({ length: 1500 }, (_, n) => user(n)),
     });
-    const text = await finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', log: silent, limits: limits() });
+    const text = await finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', limits: limits() });
     expect(text).toBe('hello <@U1400>');
   });
 
   it('fails the write by name when the roster is longer than the pages allowed, and does not post it untagged', async () => {
     const slack = pagedSlack({ members: Array.from({ length: 1500 }, (_, n) => `U${n}`), users: Array.from({ length: 1500 }, (_, n) => user(n)) });
-    await expect(finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', log: silent, limits: limits({ userPages: 1 }) })).rejects.toThrow(/user_pages/);
+    await expect(finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1400]', limits: limits({ userPages: 1 }) })).rejects.toThrow(/user_pages/);
+  });
+
+  it('fails the write as not applied, naming the mention, when Slack refuses the list of users', async () => {
+    const slack = pagedSlack({ members: ['U1'], users: [user(1)], refuses: { method: 'users.list', error: 'missing_scope' } });
+    const written = finalizeMessageText({ client: slack.client, channelId: 'C1', text: 'hello @[User 1]', limits: limits() });
+    await expect(written).rejects.toThrow(/@\[User 1\] could not be tagged.*missing_scope.*nothing was posted/s);
+    await expect(written).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+  });
+});
+
+describe('a write whose roster cannot be read posts nothing', () => {
+  const host = { log: silent, fetch: async (): Promise<Response> => { throw new Error('no upload'); }, files: { read: (): AsyncIterable<Uint8Array> => ({ [Symbol.asyncIterator]: () => { throw new Error('no files'); } }) } };
+
+  it.each(['users.list', 'conversations.members'])('Slack refusing %s fails the write as not applied, and no message is sent', async (method) => {
+    const slack = pagedSlack({ members: ['U1'], users: [user(1)], refuses: { method, error: 'missing_scope' } });
+    const written = createUnifiedMessage({ client: slack.client, host, anchor: { kind: 'post', channelId: 'C1' }, fields: { text: 'hello @[User 1]' } });
+    await expect(written).rejects.toThrow(/@\[User 1\] could not be tagged.*missing_scope.*nothing was posted/s);
+    await expect(written).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+    expect(slack.count('chat.postMessage')).toBe(0);
   });
 });
 
@@ -108,6 +129,40 @@ describe('the history of a channel with no time bound', () => {
     expect(slack.count('conversations.history')).toBe(25);
     const more = pagedSlack({ history: history(5001) });
     await expect(read(more.adapterWith())).rejects.toThrow(/history_pages \(now 25\)/);
+  });
+});
+
+describe('the history of a channel, a page at a time (as the engine reads a walk it may stop early)', () => {
+  // A WHERE Slack cannot apply (it filters by time only): the engine withholds the LIMIT, applies both, and stops paging when it has its matches.
+  const parsed = parseMovementExpression('ch-[m:Messages WHERE `User` == "U1"]->.`Message`');
+  const step = parsed.type === 'traverse' ? parsed.steps.at(-1) : undefined;
+  const where = step?.type === 'edge' ? step.expressionFilter : undefined;
+  const page = (adapter: ReturnType<ReturnType<typeof pagedSlack>['adapterWith']>, cursor?: unknown) =>
+    adapter.iterateRelatedPage({ position: channel, fieldId: 'Messages', direction: 'outgoing', ...(where !== undefined ? { where } : {}) }, cursor);
+
+  it('answers one page of history per call, with a cursor to the next, so a walk that has its matches reads no further', async () => {
+    const slack = pagedSlack({ history: history(6000) });
+    const adapter = slack.adapterWith();
+    const first = await page(adapter);
+    expect(first.items).toHaveLength(200);
+    expect(first.nextCursor).toBeDefined();
+    const second = await page(adapter, first.nextCursor);
+    expect(second.items).toHaveLength(200);
+    expect(slack.count('conversations.history')).toBe(2);
+  });
+
+  it('past history_pages fails by name, as the whole read does', async () => {
+    const slack = pagedSlack({ history: history(900) });
+    const adapter = slack.adapterWith(limits({ historyPages: 2 }));
+    const first = await page(adapter);
+    await expect(page(adapter, first.nextCursor)).rejects.toThrow(/reading the history of channel C1 stopped after 2 pages \(400 items\) with more still to read.*history_pages \(now 2\)/);
+  });
+
+  it('ends at the last page with no cursor', async () => {
+    const slack = pagedSlack({ history: history(150) });
+    const only = await page(slack.adapterWith());
+    expect(only.items).toHaveLength(150);
+    expect(only.nextCursor).toBeUndefined();
   });
 });
 
@@ -181,7 +236,7 @@ describe('the read settings', () => {
     expect(readLimitsFrom({})).toEqual({ memberPages: 100, userPages: 50, historyPages: 25, repliesPages: 25, channelPages: 50 });
   });
 
-  it.each(['0', 'many', '1.5', ''])('refuse member_pages %j naming it', (raw) => {
+  it.each(['0', 'many', '1.5', '', '1e3', '0x10', ' 7'])('refuse member_pages %j naming it', (raw) => {
     expect(() => readLimitsFrom({ member_pages: raw })).toThrow(/the setting member_pages must be a whole number, at least 1/);
   });
 });

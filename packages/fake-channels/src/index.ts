@@ -31,7 +31,8 @@ console.log('Seeding default data...');
 seedDefaults(store);
 const app = express();
 
-app.use(express.json({ limit: '50mb' }));
+// 200 MB: a Gmail attachment of 100 MiB seeded as base64 is 133 MB of JSON.
+app.use(express.json({ limit: '200mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Mount fake service routes

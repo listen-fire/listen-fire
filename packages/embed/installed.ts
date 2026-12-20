@@ -44,6 +44,8 @@ export interface VerifiedModule {
   reaches: readonly string[];
   /** Its manifest's sentence of why it may reach any host, or null. */
   reachesAnyHost: string | null;
+  /** Its manifest's address field (`addressField`), or null. */
+  addressField: string | null;
   /** What its lock manifest declares it is lent (`"capabilities"`). */
   capabilities: readonly string[];
   bytes: Uint8Array;
@@ -66,7 +68,7 @@ export async function verifyInstalled(folder: string): Promise<Map<string, Modul
 }
 
 /** Every module `listen-fire install` placed, ready for `createEmbeddedHost`, in byte order of names. The first refused module throws before any component loads, and each is loaded from the bytes that were checked. */
-export async function loadInstalledModules(folder: string): Promise<PackagedModule[]> {
+export async function loadInstalledModules(folder: string, options: { lendAnyAddress?: boolean } = {}): Promise<PackagedModule[]> {
   const verdicts = await verifyInstalled(folder);
   const ready: VerifiedModule[] = [];
   for (const verdict of verdicts.values()) {
@@ -83,9 +85,16 @@ export async function loadInstalledModules(folder: string): Promise<PackagedModu
     }
   }
   return Promise.all(
-    ready.map(async ({ name, bytes, reaches, reachesAnyHost, capabilities }) => {
+    ready.map(async ({ name, bytes, reaches, reachesAnyHost, addressField, capabilities }) => {
       const bare = name.slice(name.lastIndexOf('/') + 1);
-      const module = await loadComponentBytes(bytes, { name: bare, shown: `lf-modules/${name}/module.wasm`, reaches, reachesAnyHost: reachesAnyHost !== null, declared: { package: name, capabilities } });
+      const module = await loadComponentBytes(bytes, {
+        name: bare,
+        shown: `lf-modules/${name}/module.wasm`,
+        reaches,
+        reachesAnyHost: reachesAnyHost !== null,
+        ...(addressField !== null ? { addressField, lendAnyAddress: options.lendAnyAddress === true } : {}),
+        declared: { package: name, capabilities },
+      });
       return { module, package: name };
     }),
   );
@@ -228,7 +237,7 @@ async function verifyModule(locked: LockedModule, paths: { modulesFolder: string
       `${name} ${version} needs adapter protocol ${major}.${minor}. @listen-fire/embed speaks ${MANIFEST_PROTOCOL_VERSION}.0 to ${MANIFEST_PROTOCOL_VERSION}.${PROTOCOL_MINOR}. ${remedy}`,
     );
   }
-  return { name, role: locked.role, version, reaches: manifest.reaches, reachesAnyHost: manifest.reachesAnyHost, capabilities: manifest.capabilities, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
+  return { name, role: locked.role, version, reaches: manifest.reaches, reachesAnyHost: manifest.reachesAnyHost, addressField: manifest.addressField, capabilities: manifest.capabilities, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
 }
 
 // Node's text for a failed call ends with the path, which is the caller's; the

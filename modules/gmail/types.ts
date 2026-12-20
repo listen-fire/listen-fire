@@ -93,8 +93,9 @@ export interface GmailCheckpoint {
   /** Covers arrivals and label additions alike: Gmail's history ids are one
    *  sequence for every kind of change. */
   historyId?: string;
-  /** ISO instant — the newest message already delivered, or the moment the
-   *  listener went live. */
+  /** ISO instant: the start of the last poll that took everything (or the
+   *  moment the listener went live). Every message Gmail received before it
+   *  was taken, so a resync asks from here. */
   lastSeenAt?: string;
   /**
    * Arrivals history reported that the listen's search did not yet admit.
@@ -103,6 +104,21 @@ export interface GmailCheckpoint {
    * until its grace window runs out, and only then taken to be excluded.
    */
   pending?: GmailPendingArrival[];
+  /**
+   * Written by a resync. Gmail's search may not have indexed a message that
+   * arrived just before the resync read the marker, so the stretch around the
+   * resync is searched again on each poll until one that starts at `before`.
+   */
+  recheck?: GmailRecheck;
+}
+
+export interface GmailRecheck {
+  /** Epoch seconds: the stretch searched again starts here (the resync less the overlap)... */
+  after: number;
+  /** ...and ends here (the resync plus the overlap); the last search is a poll that starts at or after it. */
+  before: number;
+  /** The ids the last search of the stretch showed: a repeat among them is not fetched again. */
+  seen: string[];
 }
 
 export interface GmailPendingArrival {

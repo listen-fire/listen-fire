@@ -39,7 +39,7 @@ import {
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
-import { refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
+import { DECLARATION_REFUSED, refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
@@ -47,23 +47,36 @@ import { z } from 'zod';
 import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
-import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, urlAsTheHostReadsIt, type HttpShim, type InstanceCalls } from './component_imports';
+import { componentImports, fetchAsModule, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
+import { addressFieldRefusal, addressIn, lentAddress, originOf, originShown, urlAsTheHostReadsIt, type Origin } from './lent_address';
 import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
-   *  HTTPS on the default port only. The host of every base URL a call has
-   *  brought (its `ctx.config.baseUrlOverride`, its credential's `baseUrl`)
-   *  is reached too, on any scheme and port, by every call after it. */
+   *  HTTPS on the default port only. A call may also reach the origin of its
+   *  own `ctx.config.baseUrlOverride` and of its credential's address
+   *  (`addressField`); no other call may. */
   reaches?: readonly string[];
+  /** The credential field the module's package names as the one that holds
+   *  its server's address (`lf.addressField`). Its origin is lent to the calls
+   *  made with that credential only. */
+  addressField?: string;
+  /** Lend a credential's address on any scheme and port. Default false: only
+   *  over https on port 443, since a credential's fields are a tenant's and
+   *  one Node host serves many tenants; any other address is refused by name.
+   *  Set only by the embedding program's own code, never from a credential, a
+   *  tenant's setting or the module. */
+  lendAnyAddress?: boolean;
   /** The package declares `lf.reachesAnyHost`: its requests may go to any host
    *  over HTTPS on the default port. Default false. */
   reachesAnyHost?: boolean;
   /** What the module's package says (lf.name, lf.capabilities). Absent: it declares no capabilities. */
   declared?: { package: string; capabilities: readonly string[] };
+  /** The numbers a `jwtBearer` declaration is held to when the manifest is read (how many fields it may keep, how far `iat` is set back), as the embedding program's own host reads them. Default: `DEFAULT_TOKEN_SETTINGS`. */
+  tokenSettings?: TokenSettings;
   /** Default 300000. */
   callDeadlineMs?: number;
   /** Where the instance's log lines go. Default: warnings and errors to the console. */
@@ -76,23 +89,20 @@ export interface ComponentRequest {
   envelope: Readonly<Record<string, unknown>>;
   /** What the call is, as a crash names it. Default `handle`. */
   method?: string;
-  /** The base URL field of the credential the envelope carries. */
-  credentialBaseUrl?: string;
+  /** The address in the address field of the credential the envelope carries. */
+  credentialAddress?: string;
   /** What a component that keeps state is lent. Absent: refusing('this call lends no module state'). */
   lending?: Lending;
 }
 
-/** The credential field that points a module at another API root: its host
- *  is one a component may reach. */
-const CREDENTIAL_BASE_URL_FIELD = 'baseUrl';
-
 /** Every credential field this host reads as its user's configuration: the
- *  base URL (a host the component may reach) and the app a credential
- *  refreshes as when the embedder names none (`secretsCredential`). Only the
- *  user sets them, so a component's update to any is refused. listen-fire's
- *  host reads more (its install's overrides, its entries' owners); the
- *  embedder's own configuration is `ctx.config`, which no update reaches. */
-const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIENT_ID_FIELD, CLIENT_SECRET_FIELD, STATE_ID_FIELD];
+ *  app a credential refreshes as when the embedder names none
+ *  (`secretsCredential`), and the module's address field (an origin its calls
+ *  may reach). Only the user sets them, so a component's update to any is
+ *  refused. listen-fire's host reads more (its install's overrides, its
+ *  entries' owners); the embedder's own configuration is `ctx.config`, which
+ *  no update reaches. */
+const CONFIGURATION_FIELDS: readonly string[] = [CLIENT_ID_FIELD, CLIENT_SECRET_FIELD, STATE_ID_FIELD];
 
 /** A component's one instance, called as a module whose context is `ctx`. */
 export interface LoadedComponent {
@@ -101,13 +111,17 @@ export interface LoadedComponent {
   /** `handle(ctx.config.tenant, envelope)`, lent `ctx`'s fetch and base URL. */
   call(ctx: ModuleContext, request: ComponentRequest): Promise<string>;
   /** A URL the component handed its host (a file's), fetched through
-   *  `ctx.fetch` as the component itself could have fetched it, or refused by
-   *  name. A redirect is answered as it is. */
-  fetch(ctx: ModuleContext, url: string): Promise<Response>;
+   *  `ctx.fetch` as a call with `ctx` and that credential address could have
+   *  fetched it, or refused by name. A redirect is answered as it is. */
+  fetch(ctx: ModuleContext, handed: { url: string; credentialAddress?: string }): Promise<Response>;
   /** It imports the handle. */
   readonly keepsState: boolean;
   /** declared.package, when given. */
   readonly package: string | undefined;
+  /** The credential field whose address a call is lent (`ComponentLoading.addressField`). */
+  readonly addressField: string | undefined;
+  /** `ComponentLoading.lendAnyAddress`. */
+  readonly lendAnyAddress: boolean;
 }
 
 // ── Loading ─────────────────────────────────────────────────────────────────
@@ -349,7 +363,7 @@ function loadingKey(source: ComponentSource, options: ComponentLoading): string 
     logId = logIds.get(log) ?? ++logsSeen;
     logIds.set(log, logId);
   }
-  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, logId]);
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.addressField ?? null, options.lendAnyAddress === true, options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, options.tokenSettings ?? null, logId]);
 }
 
 /**
@@ -381,7 +395,9 @@ const MAX_TIMER_MS = 2_147_483_647;
 function loadComponentFrom(source: ComponentSource, options: ComponentLoading): Promise<LoadedComponent> {
   try {
     requireJspi();
-    const { callDeadlineMs } = options;
+    const { callDeadlineMs, addressField } = options;
+    const refusedField = addressField === undefined ? undefined : addressFieldRefusal(addressField);
+    if (refusedField !== undefined) throw new Error(refusedField);
     if (callDeadlineMs !== undefined && !(Number.isInteger(callDeadlineMs) && callDeadlineMs >= 1 && callDeadlineMs <= MAX_TIMER_MS)) {
       throw new Error(`callDeadlineMs must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS}; this is ${String(callDeadlineMs)}`);
     }
@@ -433,7 +449,16 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
   const reaches = [...(loading.reaches ?? [])];
   const reachesAnyHost = loading.reachesAnyHost === true;
   const component = await transpile(source);
-  const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
+  const calls: InstanceCalls = { running: new Map() };
+  /** What a call with `ctx` and that credential address may reach besides the package's hosts, and why its address lends nothing, if it does not. */
+  const lentTo = (ctx: ModuleContext, credentialAddress: string | undefined): { lent: Origin[]; unlent?: string } => {
+    // The embedding program's own setting, never a tenant's: lent as given, on any scheme and port.
+    const base = ctx.config.baseUrlOverride === undefined ? undefined : originOf(ctx.config.baseUrlOverride);
+    const lent = base === undefined ? [] : [base];
+    if (loading.addressField === undefined || credentialAddress === undefined || credentialAddress === '') return { lent };
+    const address = lentAddress({ module: name, field: loading.addressField, address: credentialAddress, lendAnyAddress: loading.lendAnyAddress === true });
+    return address.kind === 'lent' ? { lent: [...lent, address.origin] } : { lent, unlent: address.why };
+  };
   const imports = componentImports({ shim: (await loadTools()).shim, reaches, reachesAnyHost, calls, ...(log !== undefined ? { log } : {}) });
   const missing = component.imports.filter((imported) => imported !== CALL_SCOPE && !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
@@ -476,15 +501,16 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     name,
     keepsState,
     package: declared?.package,
+    addressField: loading.addressField,
+    lendAnyAddress: loading.lendAnyAddress === true,
     async call(ctx, request) {
       const instance = live();
       const handle = await instance;
       const method = request.method ?? 'handle';
-      for (const host of [...hostsOfBaseUrl(ctx.config.baseUrlOverride), ...hostsOfBaseUrl(request.credentialBaseUrl)]) calls.userHosts.add(host);
       const id = randomUUID();
       const part: HostPart = { call: id, ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}) };
       const envelope = JSON.stringify({ ...withoutStateId(request.envelope), [HOST_PART]: part });
-      calls.running.set(id, { fetch: ctx.fetch });
+      calls.running.set(id, { fetch: ctx.fetch, log: ctx.log, ...lentTo(ctx, request.credentialAddress) });
       let called: Called | undefined;
       const crashed = (trap: unknown) => {
         // `handle` answers every module error as an envelope, so only a crash
@@ -528,20 +554,24 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
           return outcome satisfies never;
       }
     },
-    async fetch(ctx, url) {
-      let parsed: URL;
+    async fetch(ctx, { url, credentialAddress }) {
       try {
-        parsed = urlAsTheHostReadsIt(url);
+        urlAsTheHostReadsIt(url);
       } catch {
         throw new Error(`module "${name}" handed its host a URL that does not parse`);
       }
-      const fetched = await fetchAsModule({ url: parsed, fetch: ctx.fetch, hosts: { declared: reaches, anyHost: reachesAnyHost, user: [...calls.userHosts] } });
+      const { lent, unlent } = lentTo(ctx, credentialAddress);
+      const fetched = await fetchAsModule({ url, fetch: ctx.fetch, hosts: { declared: reaches, anyHost: reachesAnyHost, origins: lent } });
       switch (fetched.kind) {
         case 'answered':
           return fetched.response;
         // The words the component's own fetch says for the same refusal.
-        case 'denied':
-          throw new Error(`module "${name}" handed its host a URL this module may not reach (${fetched.what}): the host refused the request`);
+        case 'denied': {
+          // The same line a request of the module's own gets, so one refusal reads alike either way.
+          const why = fetched.why ?? unlent;
+          if (why !== undefined) ctx.log.warn(`listen-fire refused this module's request to ${fetched.what}: ${why}`);
+          throw new Error(`module "${name}" handed its host a URL this module may not reach (${fetched.what}): ${fetched.why ?? 'the host refused the request'}`);
+        }
         case 'followed':
           throw new Error(`module "${name}": ${fetched.message}`);
         default:
@@ -589,7 +619,14 @@ async function readManifest(component: LoadedComponent, loading: ComponentLoadin
       positionArgs: (manifest.data.positionArgs ?? []).map((arg) => arg.name),
     },
     manifest.data.credentials ?? [],
+    loading.tokenSettings,
   );
+  // As listen-fire refuses the pair: the host makes the token from the credential's key, and would send it to an address a user typed.
+  if (loading.addressField !== undefined && (manifest.data.credentials ?? []).some((declaration) => declaration.kind === 'jwtBearer')) {
+    throw new Error(
+      `${DECLARATION_REFUSED}: module "${component.name}": credentials.kind: ${component.package ?? component.name} may reach the address its user types in its credential field "${loading.addressField}", so it cannot declare a jwtBearer credential, whose token it would be sent`,
+    );
+  }
   return manifest.data;
 }
 
@@ -649,6 +686,7 @@ function adapterDefinition(component: LoadedComponent, manifest: WireManifestRes
     ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
     ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
     ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
+    ...(component.addressField !== undefined ? { addressField: component.addressField, lendAnyAddress: component.lendAnyAddress } : {}),
     create: (ctx, creation) => componentAdapter({ component, manifest, ctx, creation }),
   };
 }
@@ -775,8 +813,9 @@ function withoutStateIdField(fields: CredentialFields): CredentialFields {
 }
 
 /** The names in a module's update to its credential that its host reads as its user's configuration, which only its user sets. */
-export function refusedUpdateFields(fields: CredentialFields): string[] {
-  return Object.keys(fields).filter((name) => CONFIGURATION_FIELDS.includes(name) || name.toLowerCase() === STATE_ID_FIELD);
+export function refusedUpdateFields(fields: CredentialFields, addressField?: string): string[] {
+  const address = addressField?.toLowerCase();
+  return Object.keys(fields).filter((name) => CONFIGURATION_FIELDS.includes(name) || name.toLowerCase() === STATE_ID_FIELD || name.toLowerCase() === address);
 }
 
 /** The state id a credential holds: only the exact field name, as `state_id_of` in `crates/lf/src/secrets.rs` reads it, and only a non-empty text. */
@@ -815,12 +854,15 @@ function componentAdapter(input: {
       ? undefined
       : { store: creation.moduleState, tenant: ctx.config.tenant, module: component.package };
 
+  const addressOf = (fields: CredentialFields | undefined): string | undefined =>
+    fields === undefined || component.addressField === undefined ? undefined : addressIn(fields, component.addressField);
+
   /** A module's update to its credential, refused when it carries a field
    *  this host reads as its user's configuration. */
   const ownFields = <F extends Record<string, string>>(fields: F): F => {
     const declared = manifest.credentials?.find((credential) => credential.name === ctx.credential.name);
     if (declared !== undefined) refuseTokenUpdate(module, declared, fields);
-    const carried = refusedUpdateFields(fields);
+    const carried = refusedUpdateFields(fields, component.addressField);
     if (carried.length > 0) {
       throw new Error(
         `module "${module}" answered an update to its credential's ${carried.join(', ')}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`,
@@ -847,7 +889,7 @@ function componentAdapter(input: {
       ...(Object.keys(settings).length > 0 ? { settings } : {}),
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
     };
-    const baseUrl = credential?.fields[CREDENTIAL_BASE_URL_FIELD];
+    const address = addressOf(credential?.fields);
     const lending = component.keepsState
       ? lendingFor({ method, origin, credential: credential === undefined ? undefined : { name: credential.name, stateId }, place })
       : undefined;
@@ -857,7 +899,7 @@ function componentAdapter(input: {
       await component.call(ctx, {
         envelope,
         method,
-        ...(baseUrl !== undefined ? { credentialBaseUrl: baseUrl } : {}),
+        ...(address !== undefined ? { credentialAddress: address } : {}),
         ...(lending !== undefined ? { lending } : {}),
       }),
     );
@@ -963,11 +1005,13 @@ function componentAdapter(input: {
     // The wire answers a URL (bytes never ride an envelope); in process a file is its stream.
     resolveFileRef: async (file) => {
       const { url, contentType } = await ask('resolveFileRef', { ref: file.ref });
-      const response = await component.fetch(ctx, url);
+      // The address of the credential as it is now, as listen-fire's host reads its owner's for a file.
+      const address = ctx.credential.name === '' ? undefined : addressOf(await ctx.credential.fields());
+      const response = await component.fetch(ctx, { url, ...(address !== undefined ? { credentialAddress: address } : {}) });
       if (!response.ok || response.body === null) {
         // A redirect, or a refusal: its body is never read, so nothing holds the connection.
         await response.body?.cancel();
-        throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
+        throw new Error(`module "${module}": its file at ${originShown(url)} could not be read (HTTP ${response.status})`);
       }
       const type = contentType ?? response.headers.get('content-type') ?? undefined;
       return { stream: Readable.from(chunksOf(response.body)), ...(type !== undefined ? { contentType: type } : {}) };

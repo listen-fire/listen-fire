@@ -56,10 +56,17 @@ listen to evertrace-[e:`List Entries` WHERE e.`List Name` == "Pipeline"]-> fire 
 
 | Setting | Default | What it sets |
 |---|---|---|
-| `list_pages` | 20 | The most pages of one list's entries one poll reads, 100 entries each. A list with more new entries than that is read over several polls: each poll carries on where the last one stopped, and every entry arrives once. |
+| `list_pages` | 20 | The most pages of one list's entries one poll delivers from, 100 entries or fewer each. A list with more new entries than that is read over several polls, oldest first, each poll carrying on where the last one stopped. |
+| `retry_budget_seconds` | 60 | The most seconds all the waiting on one request may add up to (1 to 900). A longer wait that Evertrace asks for fails the call, naming this setting. |
+| `rate_limit_wait_seconds` | 2 | The seconds a request waits after a rate limit that names no wait (1 to 300). |
 
-A listen on `List Entries` reads 100 new entries per request, so 10,000 new entries take about 105 requests, spread over five polls at the default (each later poll also re-reads one page, which shows that none was skipped).
+A listen on `List Entries` reads each list's newest page at every poll, and that page usually holds everything new. A list with more new entries is read oldest first, in pages of 100. Each page after the first is checked by asking again for the page before it, so 10,000 new entries take about 200 requests over five polls at the default. Finding where a list stopped costs up to 40 more pages in a poll. The bound is per list: one poll costs at most 1 + 2 × (`list_pages` + 40) requests for each list it reads.
 
+- Each entry arrives once, except in these cases, where it arrives a second time: on the first poll after upgrading from an earlier version, an entry made in the same millisecond as the last one delivered; when Evertrace answers that a list is not found and the list later comes back, every entry added to it since the listen went live; when more than 1,000 entries were added in one millisecond and its id was dropped from the checkpoint; and after going back to an earlier version, every entry since the listen went live.
+- The poll loses no entry provided Evertrace returns entries that share a timestamp in the same order on every request. This has not been tried against Evertrace.
+- When Evertrace refuses one list (a 403 after access to it was removed), the poll still answers: the other lists are read and delivered, the refused list keeps its place in the checkpoint, and the module's log gets an error line naming the list at every poll while the refusal lasts. The poll as a whole fails only for a bad key, a rate limit, a server error or a lost connection.
+- A poll that cannot deliver any of a list's waiting entries fails and names the list. Nothing is skipped, and the next poll tries again. Raise `list_pages` if it repeats.
+- When more than 1,000 entries are added to one list in the same millisecond, the checkpoint keeps the newest 1,000 of their ids, the poll goes on, and the module's log gets a line naming the list and the time.
 - A read that fails with a server error, a lost connection or a rate limit is tried up to four times. A write is tried again only after a rate limit or when the connection was never made. Any other failure of a write says it may have been applied.
 - After a rate limit the module waits the seconds Evertrace states in `Retry-After`, or 2 seconds when it states none. All the waiting on one request adds up to at most 60 seconds, and a longer wait fails the call at once.
 

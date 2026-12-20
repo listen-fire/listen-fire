@@ -6,4 +6,5 @@ A channel's `Members`, the workspace's `Users` and the roster an `@[Name]` menti
 
 ### Breaking
 
-- A program that relied on `Members` or `Users` being short now gets all of them, or a failure. A message with an `@[Name]` mention in a workspace past `user_pages` fails the write, where before the name went untagged.
+- A program that relied on `Members` or `Users` being short now gets all of them, or a failure.
+- A message with an `@[Name]` mention now fails the write, with nothing posted, when the channel's members or the workspace's users cannot be read: Slack refuses the list, its rate limit outlasts the retries, or the list is longer than `user_pages` or `member_pages` allows. The failure names the mention and why. Before, the message was posted with the bare name, and the person was not notified.

@@ -23,8 +23,8 @@ export const DROPBOX_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['
 export function dropboxSettingsFrom(settings: Readonly<Record<string, string | undefined>>): DropboxSettings {
   const raw = settings['folder_pages'];
   if (raw === undefined) return DEFAULT_DROPBOX_SETTINGS;
-  const pages = raw.trim() === '' ? NaN : Number(raw);
-  if (!Number.isInteger(pages) || pages < 1) {
+  const pages = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(pages) || pages < 1) {
     throw new Error(`@lf/dropbox: the setting folder_pages must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
   }
   return { folderPages: pages };

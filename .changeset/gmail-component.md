@@ -21,8 +21,7 @@ The text of a message that has only an HTML body now comes from a converter in t
   - An HTML body longer than 16 MiB is read to 16 MiB, and a body whose text would pass 16 MiB (counting the quote and list prefixes each line gains) is read only until it does; either way the text ends with a line saying the rest is not shown. The package cut it without a word in the text.
   - Compared with the first converter this module had: a list inside a list is indented, a head with no end no longer swallows the body, `<h4>` to `<h6>` sit two lines from what is above them, and a quotation keeps its `> ` on the blank lines inside it.
 
-- An attachment can no longer be read out of a Gmail message, and a file can no longer be attached to a message you send. Each fails with "The Gmail component does not support attachments yet", the attachment as an error and the send as a write that was not applied, before anything is sent. A message's list of attachments (name, type, size) still reads.
-- `GmailAdapter.resolveFileRef` always refuses, and `GmailAdapter.fetchAttachment` is gone. The Gmail client's `getAttachment` still works.
+- `GmailAdapter.fetchAttachment` is gone: an attachment's bytes are read into listen-fire's file store through `resolveFileRef`, and the client's `getAttachment` takes the most bytes it may decode (`maxBytes`).
 - `gmailModule` is made by the new `defineGmailModule`, and is a module that declares files (`defineFilesModule`). It no longer reads a file through `readHandedFile`.
 - `GmailApiError` has a `writeOutcome` and a `detail`, and a new `failure` named `rate_limited`. A send refused for a missing scope is now a `WriteNotAppliedError` rather than a plain `Error`.
 - listen-fire loads Gmail only as the component, and its form served by Node is not tested. The `bench` script and `bench/hosted_bench.ts`, which measured the Node form in process, are gone.
@@ -31,4 +30,12 @@ The text of a message that has only an HTML body now comes from a converter in t
 
 ### New
 
-- `defineGmailModule`, `GMAIL_ATTACHMENTS_UNSUPPORTED`, `refuseAttachedFile`, `htmlText`, and `outcomeOfStatus`.
+- `defineGmailModule`, `htmlText`, and `outcomeOfStatus`.
+- An attachment is read out of a Gmail message into listen-fire's file store (`File.read` on it, or passing it to another system), and a file listen-fire holds is attached to a message or a draft you send (`Files`, one or a list). Gmail answers an attachment as text inside JSON and the message goes as one request, so each is held whole in the module and has a limit, each a setting:
+  - `max_attachment_bytes`: one attachment read out of a message, 1 to 104,857,600, default 26,214,400 (25 MiB, a little past Google's 25 MB limit for a message).
+  - `max_attached_bytes`: the files attached to one message or draft together, 1 to 25,000,000, default 17,825,792 (17 MiB, about what a 25 MB message holds once the files are base64 encoded).
+  - A message of more than 25,000,000 bytes (Google's 25 MB), counted on the message as it is sent with its files base64 encoded, is refused whatever the settings say.
+  - A file whose name or content type holds a control character (a line break included) is refused by name before any file is read. A name that is a path goes out as its last segment, a `"` or `\` in a name is escaped, and a content type that is not a `type/subtype` goes out as `application/octet-stream`. A name with a character outside ASCII goes out as RFC 2231 (`filename*=UTF-8''…`) with a plain `_` for each such character beside it, so the message's headers are all 7 bit.
+  - An attachment is stored only when its bytes are base64 read exactly and their count is the size Gmail gives (in its answer, and in the message's list of parts); otherwise it fails by name, with both numbers. An answer with no bytes is stored as an empty file only when the size is 0.
+  - The host gives the module 1 GiB of memory a call. An attachment of 100 MiB (the most `max_attachment_bytes` allows) is read within it, and a message carrying 18,200,000 bytes of files (almost the most a 25 MB message holds) is sent within it. A message is put together from pieces and written out once, because built as one text after another it ran past the 1 GiB at about 15 MiB of files.
+  - A file or message past a limit, an attachment Gmail no longer has (404), and a file held only as a web address fail by name, before anything is sent or stored. Nothing is cut short.

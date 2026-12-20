@@ -92,7 +92,7 @@ describe('the Dropbox settings', () => {
     expect(DEFAULT_DROPBOX_SETTINGS.folderPages).toBe(50);
   });
 
-  it.each(['0', 'many', '1.5', '-2', ''])('refuse folder_pages %j naming it', (raw) => {
+  it.each(['0', 'many', '1.5', '-2', '', '1e3', '0x10', ' 7'])('refuse folder_pages %j naming it', (raw) => {
     expect(() => dropboxSettingsFrom({ folder_pages: raw })).toThrow(/@lf\/dropbox: the setting folder_pages must be a whole number, at least 1/);
   });
 });

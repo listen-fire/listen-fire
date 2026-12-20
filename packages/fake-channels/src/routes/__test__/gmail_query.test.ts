@@ -127,3 +127,11 @@ test('what the parser cannot understand throws, naming the problem', () => {
     );
   }
 });
+
+test('rfc822msgid matches the message whose Message-ID header it names, brackets or not', () => {
+  const t = target();
+  t.headers.set('message-id', '<Abc.1@mail.example>');
+  assert.equal(matches('rfc822msgid:abc.1@mail.example', t), true);
+  assert.equal(matches('rfc822msgid:other@mail.example', t), false);
+  assert.equal(matches('rfc822msgid:abc.1@mail.example', target()), false);
+});

@@ -6,12 +6,13 @@ import { defineModule, type ModuleContext } from 'module-kit/define';
 
 import { WebhookAdapter, type WebhookSources } from './adapter';
 import { WEBHOOK_MANIFEST, WEBHOOK_REDACT_FIELDS } from './manifest';
+import { WEBHOOK_SETTING_DECLARATIONS, signatureMaxAgeFrom } from './settings';
 import { signingOf } from './signing';
 
 /** The adapter's sources over a module context: the credential read per call. */
 export function webhookSourcesFrom(ctx: ModuleContext): WebhookSources {
   return {
-    signing: async () => signingOf(ctx.credential.name, await ctx.credential.fields()),
+    signing: async () => signingOf(ctx.credential.name, await ctx.credential.fields(), { toleranceSeconds: signatureMaxAgeFrom(ctx.config.constructionArgs) }),
     now: () => Math.floor(Date.now() / 1000),
     log: ctx.log,
   };
@@ -21,6 +22,8 @@ export const webhookModule = defineModule({
   kind: 'adapter',
   name: '@lf/webhook',
   manifest: WEBHOOK_MANIFEST,
+  // How old a stripe signed delivery's time may be: an operator sets it at connect (`--setting`).
+  settings: WEBHOOK_SETTING_DECLARATIONS,
   // An arrival on a root edge names no key (adapter protocol 2.6).
   protocolMinor: 6,
   credentials: [
@@ -48,4 +51,5 @@ export default webhookModule;
 
 export * from './adapter';
 export * from './manifest';
+export * from './settings';
 export * from './signing';

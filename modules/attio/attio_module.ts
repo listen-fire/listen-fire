@@ -20,6 +20,7 @@ import { AttioAdapter } from './adapter';
 import { getAttioClient, type AttioAPIClient } from './api_client';
 import { ATTIO_MANIFEST } from './manifest';
 import { attioOAuth2 } from './oauth';
+import { ATTIO_SETTING_DECLARATIONS, attributePagesFrom, judgeCandidatesFrom, retryAttemptsFrom, schemaCacheSecondsFrom, uploadAttemptsFrom } from './settings';
 
 /** The client the context's credential reaches Attio with, over the context's fetch. */
 export function attioClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Promise<AttioAPIClient> {
@@ -30,7 +31,12 @@ export function attioClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Pr
       throw new Error('Attio: the connected credential holds no access token. Connect Attio again.');
     }
     const baseUrl = ctx.config.baseUrlOverride ?? fields.baseUrl;
-    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl, { fetch: ctx.fetch });
+    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl, {
+      fetch: ctx.fetch,
+      attributePages: () => attributePagesFrom(ctx.config.constructionArgs),
+      retryAttempts: () => retryAttemptsFrom(ctx.config.constructionArgs),
+      uploadAttempts: () => uploadAttemptsFrom(ctx.config.constructionArgs),
+    });
   };
 }
 
@@ -59,6 +65,8 @@ export function defineAttioModule() {
     kind: 'adapter',
     name: '@lf/attio',
     manifest: ATTIO_MANIFEST,
+    // How far one read or one search for a match goes before it fails by name (`settings.ts`).
+    settings: ATTIO_SETTING_DECLARATIONS,
     credentials: [
       {
         name: 'attio',
@@ -97,7 +105,13 @@ export function defineAttioModule() {
     // for an edge (`ensureEventSubscription({ edge })`).
     protocolMinor: 6,
     create: (ctx) => {
-      const adapter = new AttioAdapter({ tenant: ctx.config.tenant, client: attioClientFrom(ctx), files: { read: (ref) => handedFileStream(ctx, ref) } });
+      const adapter = new AttioAdapter({
+        tenant: ctx.config.tenant,
+        client: attioClientFrom(ctx),
+        files: { read: (ref) => handedFileStream(ctx, ref) },
+        judgeCandidates: () => judgeCandidatesFrom(ctx.config.constructionArgs),
+        schemaCacheSeconds: () => schemaCacheSecondsFrom(ctx.config.constructionArgs),
+      });
       // A download is answered with the response body, which the kit stores through the host.
       return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
     },

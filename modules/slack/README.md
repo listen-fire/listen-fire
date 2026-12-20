@@ -44,10 +44,14 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 | `history_pages` | 25 | the most pages of 200 messages one read of a channel's `Messages` takes (at least 1) |
 | `replies_pages` | 25 | the most pages of 200 replies one read of a thread's `Replies` takes (at least 1) |
 | `channel_pages` | 50 | the most pages of 1000 channels one read of `Channels`, or a lookup of a channel by name, takes (at least 1) |
+| `rate_limit_wait_seconds` | 120 | the longest one rate limit wait of a run's call, in seconds (1 to 3600); a longer one fails the call naming this setting |
+| `rate_limit_waits` | 3 | how many rate limit waits one call of a run sits through (0 to 20); the next one fails the call naming this setting |
+| `refused_token_seconds` | 30 | how long a token Slack refused is not sent again, so the next calls fail at once naming the refusal, in seconds (0 to 3600) |
+| `cache_seconds` | 60 | how long a read of the users, of a channel or of its members is kept, in seconds (0 to 600); a user's profile is kept 5 times as long, the app's own identity 60 times |
 
 Deliveries arriving together that need the same lookup ask Slack once.
 
-A read that comes in pages returns every page, or fails naming what it was reading, how many pages it took and the setting that raises the limit. It never returns the pages it had. A channel with 10,000 members takes 10 requests for `Members` and 10 more for the users behind them. Reading 10,000 messages of a channel's history takes 50 requests, which is past `history_pages` at its default (5,000 messages): a `LIMIT` of 5,000 or less stops at the page that holds it. Reading the 10,000 replies of one thread takes 50 requests, and listing 10,000 channels takes 10. A message with an `@[Name]` mention reads the same two lists, and fails when either is longer than its setting allows.
+A read that comes in pages returns every page, or fails naming what it was reading, how many pages it took and the setting that raises the limit. It never returns the pages it had. A channel with 10,000 members takes 10 requests for `Members` and 10 more for the users behind them. Reading 10,000 messages of a channel's history takes 50 requests, which is past `history_pages` at its default (5,000 messages): a `LIMIT` with no `ORDER BY` stops the read at the page that holds the messages it asks for, newest first, whatever else the `WHERE` tests, while `ORDER BY m.Timestamp ASC LIMIT 10` reads the whole history up to `history_pages` and fails past it. A `LIMIT` does not shorten a read of `Replies`, `Members`, `Users` or `Channels`. Reading the 10,000 replies of one thread takes 50 requests, and listing 10,000 channels takes 10. A message with an `@[Name]` mention reads the same two lists to tag the person. If either cannot be read, because Slack refuses it or it is longer than its setting allows, the write fails naming the mention, and nothing is posted.
 
 ## Files
 

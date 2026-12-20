@@ -31,6 +31,7 @@ export function evertraceClientFrom(ctx: ModuleContext): EvertraceClientSource {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       fetch: ctx.fetch,
       log: ctx.log,
+      settings: evertraceSettingsFrom(ctx.config.constructionArgs),
     });
     last = { fields, client };
     return client;
@@ -41,7 +42,7 @@ export const evertraceModule = defineModule({
   kind: 'adapter',
   name: '@lf/evertrace',
   manifest: EVERTRACE_MANIFEST,
-  // How many pages of a list one poll reads; a value that cannot be read fails the call (`settings.ts`).
+  // How many pages of a list one poll reads and how a rate limited request is waited out; a value that cannot be read fails the call (`settings.ts`).
   settings: EVERTRACE_SETTING_DECLARATIONS,
   // The stored payload the connect form writes: `{ apiKey, baseUrl? }`.
   credentials: [

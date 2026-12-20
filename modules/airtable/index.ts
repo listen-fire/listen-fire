@@ -12,6 +12,7 @@ import { defineModule, type CredentialFields, type ModuleContext } from '@listen
 
 import { AirtableAdapter } from './adapter';
 import { AirtableAPIClient } from './api_client';
+import { AIRTABLE_SETTING_DECLARATIONS, airtableSettingsFrom } from './settings';
 import { AIRTABLE_MANIFEST } from './manifest';
 import { airtableOAuth2 } from './oauth';
 
@@ -34,6 +35,7 @@ export function airtableClientFrom(ctx: ModuleContext): () => Promise<AirtableAP
     client = new AirtableAPIClient({
       ...(baseUrl !== undefined && baseUrl !== '' ? { baseUrl } : {}),
       fetch: ctx.fetch,
+      settings: airtableSettingsFrom(ctx.config.constructionArgs),
       tokens: {
         accessToken: async () => tokenOf(await ctx.credential.fields()),
         refresh: async () => {
@@ -55,6 +57,7 @@ export const airtableModule = defineModule({
   // Arrivals name what they are about and when it happened (2.6): an older
   // host refuses the module rather than misjudge them.
   protocolMinor: 6,
+  settings: AIRTABLE_SETTING_DECLARATIONS,
   credentials: [
     {
       name: 'airtable',
@@ -91,6 +94,7 @@ export * from './api_client';
 export * from './manifest';
 export * from './oauth';
 export * from './record';
+export * from './settings';
 export * from './schema_catalog';
 export * from './types';
 export * from './webhook';

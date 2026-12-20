@@ -15,25 +15,30 @@
 // Node's async context says whose request is being sent. A request names its
 // call instead (`component/call.ts`), and goes out through that call's fetch;
 // one that names no running call is refused. What cannot name a call is the
-// instance's: its log lines, and the hosts it may reach (the package's, and
-// every user base URL it has served), as listen-fire's host keeps them.
+// instance's: its log lines, and the hosts its package declares. What a call's
+// connection lends (its base URL, its credential's address) is that call's
+// alone, as listen-fire's host lends it.
 
 import { randomBytes, randomFillSync } from 'node:crypto';
 
 import { CALL_HEADER } from './component/call';
 import type { ModuleLog } from './define';
+import { authorityOf, originOf, originText, sameOrigin, urlAsTheHostReadsIt, type Origin } from './lent_address';
 
 /** What one call of `handle` lends the component, found by the id its requests name. */
 export interface ComponentCall {
   fetch: typeof fetch;
+  /** The origins this call's requests may reach besides the package's hosts: its base URL's, its credential's address's. */
+  lent: readonly Origin[];
+  /** Why the call's credential address lends nothing, said when a request of the call is refused. */
+  unlent?: string;
+  /** Where that is said. */
+  log: Pick<ModuleLog, 'warn'>;
 }
 
-/** One instance's running calls, by id, and the user hosts it has served:
- *  the hosts of every base URL a call's user gave (an override, a
- *  credential's `baseUrl`), reachable on any scheme and port. */
+/** One instance's running calls, by id. An entry lives from the call's start to its end (an answer, a crash, its time limit). */
 export interface InstanceCalls {
   running: Map<string, ComponentCall>;
-  userHosts: Set<string>;
 }
 
 /** preview3-shim's parts the imports are made of: its HTTP resource types,
@@ -54,100 +59,76 @@ export interface HttpShim {
   consumeBody(request: unknown): unknown;
 }
 
-/** The host of a base URL as WHATWG parses it; none when it does not parse. */
-export function hostsOfBaseUrl(url: string | undefined): string[] {
-  if (url === undefined || url === '') return [];
-  try {
-    return [new URL(url).hostname];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * `new URL`, except that text WHATWG would quietly rewrite is refused, as listen-fire's host refuses a
- * URL its `http` crate cannot read: white space, control characters and backslashes anywhere, and a
- * percent escape or a character outside ASCII in the authority. Throws as `new URL` does.
- */
-export function urlAsTheHostReadsIt(text: string): URL {
-  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(text)?.[1] ?? '';
-  if (/[\s\\\u0000-\u001f\u007f]/.test(text) || /[%\u0080-\uffff]/.test(authority)) throw new TypeError('a URL listen-fire\'s host does not read');
-  const url = new URL(text);
-  // An address written short (127.1) or as one number (2130706433) is rewritten by WHATWG to the dotted four; listen-fire's host compares the host as written.
-  const written = authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '').toLowerCase();
-  if (/^\d+(\.\d+){3}$/.test(url.hostname) && written !== url.hostname) throw new TypeError('a URL listen-fire\'s host does not read');
-  return url;
-}
-
-/** The hosts a module may reach: its package's, and its users'. */
+/** What a module's request may reach: its package's hosts, and the origins lent to the call it names. */
 export interface ReachableHosts {
   declared: readonly string[];
-  user: readonly string[];
   /** The package declares `lf.reachesAnyHost`: any host over HTTPS on the default port. */
   anyHost: boolean;
+  /** Reached on their own scheme, host and port: the call's base URL and its credential's address. */
+  origins: readonly Origin[];
 }
 
 /**
- * Whether a module may reach `url`: a host its package declares, or any host
- * when it declares `reachesAnyHost`, over HTTPS on the default port only; or the host of a base URL its user gave, on any
- * scheme and port. The rule of `listen-fire`'s host (module-component's
- * `Reaches`), so both refuse the same requests.
+ * Whether a module may reach `origin`: one of the origins lent to its call;
+ * or a host its package declares, or any host when it declares
+ * `reachesAnyHost`, over HTTPS on port 443 only. The rule of `listen-fire`'s
+ * host (module-component's `Reaches::allow`), so both refuse the same requests.
  */
-export function mayReach(url: Pick<URL, 'protocol' | 'hostname' | 'port'>, hosts: ReachableHosts): boolean {
-  const named = (list: readonly string[]) => list.some((allowed) => allowed.toLowerCase() === url.hostname);
-  const httpsDefault = url.protocol === 'https:' && url.port === '';
-  return named(hosts.user) || (httpsDefault && (hosts.anyHost || named(hosts.declared)));
+export function mayReach(origin: Origin, hosts: ReachableHosts): boolean {
+  if (hosts.origins.some((lent) => sameOrigin(lent, origin))) return true;
+  const httpsDefault = origin.scheme === 'https' && origin.port === 443;
+  return httpsDefault && (hosts.anyHost || hosts.declared.some((allowed) => allowed.toLowerCase() === origin.host));
 }
 
 /** What a module's request came to: its answer, or why it was refused. */
 export type ModuleFetched =
   | { kind: 'answered'; response: Response }
-  /** Never sent: `what` is the host the module may not reach. */
-  | { kind: 'denied'; what: string }
+  /** Never sent: `what` is the origin the module may not reach, or why the URL reaches nothing; `why` is said when the origin itself is reachable. */
+  | { kind: 'denied'; what: string; why?: string }
   /** Sent, but the embedder's fetch followed a redirect anyway. */
   | { kind: 'followed'; message: string };
 
-function hostOf(url: string): URL | undefined {
-  try {
-    return new URL(url);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * One request a module sends, or a URL it hands its host to fetch (a file's),
- * fetched as the module itself could fetch it: over http or https to a host
- * it may reach, checked as `fetch` will connect (the URL's own host) and as
- * `authority` names it, then sent through `fetch` with any redirect handed
- * back. `fetch` is an embedder's, so what it answers is checked too: one that
- * followed a redirect, or answers from a host the module may not reach, is
- * refused by name. `init` is read only once the host is allowed.
+ * written as `url`, fetched as the module itself could fetch it: over http or
+ * https to an origin it may reach, read as listen-fire's host reads it, then
+ * sent through `fetch` with any redirect handed back. `fetch` is an
+ * embedder's, so what it answers is checked too: one that followed a
+ * redirect, or answers from an origin the module may not reach, is refused by
+ * name. `init` is read only once the origin is allowed.
  */
-export async function fetchAsModule(input: {
-  url: URL;
-  authority?: string;
-  fetch: typeof fetch;
-  init?: () => Promise<RequestInit>;
-  hosts: ReachableHosts;
-}): Promise<ModuleFetched> {
-  const { url, hosts } = input;
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return { kind: 'denied', what: `anything over ${url.protocol.slice(0, -1)}` };
-  const named = input.authority === undefined ? [url.hostname] : [url.hostname, input.authority];
-  const denied = named.find((hostname) => !mayReach({ protocol: url.protocol, port: url.port, hostname }, hosts));
-  if (denied !== undefined) return { kind: 'denied', what: denied };
+export async function fetchAsModule(input: { url: string; fetch: typeof fetch; init?: () => Promise<RequestInit>; hosts: ReachableHosts }): Promise<ModuleFetched> {
+  const { hosts } = input;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(input.url)?.[1]?.toLowerCase();
+  if (scheme !== undefined && scheme !== 'http' && scheme !== 'https') return { kind: 'denied', what: `anything over ${scheme}` };
+  const origin = originOf(input.url);
+  if (origin === undefined) return { kind: 'denied', what: 'an address that is not an http or https URL with a host' };
+  if (!mayReach(origin, hosts)) return { kind: 'denied', what: originText(origin) };
+  // The platform's fetch refuses a URL that holds credentials with a message that repeats it, so it never gets one.
+  if (authorityOf(input.url).includes('@')) return { kind: 'denied', what: originText(origin), why: 'a URL with a user name or password is not sent' };
+  const url = urlAsTheHostReadsIt(input.url);
   const response = await input.fetch(url.href, { ...(await input.init?.()), redirect: 'manual' });
-  // An empty `url` is an answer the embedder made itself, which reached nothing.
-  const answeredFrom = response.url === '' ? url : hostOf(response.url);
+  // An empty `url` is an answer the embedder made itself, which reached nothing. A `url` written in the
+  // platform's normal form (an IPv6 address without its leading zeros) is the request's own origin, not another's.
+  const answeredFrom = response.url === '' || sameOriginInNormalForm(response.url, url.href) ? origin : originOf(response.url);
   if (response.redirected || answeredFrom === undefined || !mayReach(answeredFrom, hosts)) {
     await response.body?.cancel().catch(() => {});
-    const from = answeredFrom?.hostname ?? 'an address that does not parse';
+    const from = answeredFrom?.host ?? 'an address that does not parse';
     return {
       kind: 'followed',
       message: `the embedder's ctx.fetch followed a redirect (it answered from ${from}): a WebAssembly module's request must be sent with redirect: 'manual', so its redirects come back to it`,
     };
   }
   return { kind: 'answered', response };
+}
+
+/** Whether two URLs name one origin once the platform writes both in its one normal form. */
+function sameOriginInNormalForm(one: string, other: string): boolean {
+  try {
+    return new URL(one).origin === new URL(other).origin;
+  } catch {
+    return false;
+  }
 }
 
 /** `value[name](...args)`; a component's resource without the method is refused by name. */
@@ -200,12 +181,9 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
       };
       const scheme = shim.schemeToString(invoke(request, 'getScheme')) ?? 'http';
       const authority = text(invoke(request, 'getAuthority'), 'authority');
-      let url: URL;
-      let hostname: string;
+      const url = `${text(scheme, 'scheme')}://${authority}${text(invoke(request, 'getPathWithQuery'), 'path')}`;
       try {
-        url = urlAsTheHostReadsIt(`${text(scheme, 'scheme')}://${authority}${text(invoke(request, 'getPathWithQuery'), 'path')}`);
-        // The host as the authority alone names it, whatever the scheme.
-        hostname = new URL(`http://${authority}`).hostname;
+        urlAsTheHostReadsIt(url);
       } catch {
         return refuse(shim.httpError('HTTP-request-URI-invalid'));
       }
@@ -213,16 +191,15 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
       const named = headers.find(([name]) => name.toLowerCase() === CALL_HEADER)?.[1];
       const call = named === undefined ? undefined : calls.running.get(named);
       if (call === undefined) {
-        const why = named === undefined ? 'this one names no call' : 'the call it names has answered';
+        const why = named === undefined ? 'this one names no call' : 'the call it names is not running';
         return refuse(shim.httpError('internal-error', `a WebAssembly module's request must go through its call's ctx.fetch: ${why}`));
       }
       let fetched: ModuleFetched;
       try {
         fetched = await fetchAsModule({
           url,
-          authority: hostname,
           fetch: call.fetch,
-          hosts: { ...reaching, user: [...calls.userHosts] },
+          hosts: { ...reaching, origins: call.lent },
           init: async () => {
             const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
             return {
@@ -241,6 +218,7 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
         // WASI's refusal by policy: the module's fetch names the host and marks
         // it so `retryingFetch` does not ask again.
         case 'denied':
+          if (fetched.why !== undefined || call.unlent !== undefined) call.log.warn(`listen-fire refused this module's request to ${fetched.what}: ${fetched.why ?? call.unlent}`);
           return refuse(shim.httpError('HTTP-request-denied'));
         case 'followed':
           return refuse(shim.httpError('internal-error', fetched.message));

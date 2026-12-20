@@ -248,6 +248,8 @@ function filenamesOf(payload: unknown): string[] {
 
 interface ParsedMessage {
   headers: Map<string, string>;
+  /** Set when a header of any part holds a byte past 7 bit: Gmail takes such a message from no one who follows the standards. */
+  eightBitHeader?: string;
   text?: string;
   html?: string;
   attachments: SeedAttachment[];
@@ -255,7 +257,7 @@ interface ParsedMessage {
 
 /** Split a MIME entity into its header block and its body, unfolding headers
  *  that were wrapped across lines (a continuation starts with whitespace). */
-function splitEntity(entity: string): { headers: Map<string, string>; body: string } {
+function splitEntity(entity: string): { headers: Map<string, string>; body: string; head: string } {
   const at = entity.search(/\r?\n\r?\n/);
   const head = at < 0 ? entity : entity.slice(0, at);
   const body = at < 0 ? '' : entity.slice(at).replace(/^\r?\n\r?\n/, '');
@@ -266,7 +268,7 @@ function splitEntity(entity: string): { headers: Map<string, string>; body: stri
     if (colon <= 0) continue;
     headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
   }
-  return { headers, body };
+  return { headers, body, head };
 }
 
 function decodeBody(body: string, encoding: string): Buffer {
@@ -275,16 +277,22 @@ function decodeBody(body: string, encoding: string): Buffer {
     : Buffer.from(body, 'utf8');
 }
 
+/** A file's name, as RFC 2231's `filename*=UTF-8''…` gives it when the part has one, else the plain parameter. */
 function filenameOf(headers: Map<string, string>): string | undefined {
   const source = `${headers.get('content-disposition') ?? ''} ${headers.get('content-type') ?? ''}`;
-  const match = /(?:file)?name="?([^";]+)"?/i.exec(source);
-  return match ? match[1] : undefined;
+  const extended = /(?:file)?name\*=UTF-8''([^\s;]+)/i.exec(source);
+  if (extended) return decodeURIComponent(extended[1]);
+  const match = /(?:file)?name="((?:[^"\\]|\\.)*)"|(?:file)?name=([^";\s]+)/i.exec(source);
+  if (!match) return undefined;
+  return (match[1] ?? match[2]).replace(/\\(.)/g, '$1');
 }
 
 /** Walk one entity, collecting the bodies and the files — the same shape the
  *  real decoder produces, so the outbox and a fetched message agree. */
 function collect(entity: string, into: ParsedMessage): void {
-  const { headers, body } = splitEntity(entity);
+  const { headers, body, head } = splitEntity(entity);
+  // eslint-disable-next-line no-control-regex
+  if (into.eightBitHeader === undefined && /[^\u0000-\u007f]/.test(head)) into.eightBitHeader = head.split(/\r?\n/).find((line) => /[^\u0000-\u007f]/.test(line));
   const contentType = headers.get('content-type') ?? 'text/plain';
   const mime = contentType.split(';')[0].trim().toLowerCase();
   const filename = filenameOf(headers);
@@ -307,6 +315,12 @@ function collect(entity: string, into: ParsedMessage): void {
   }
   if (mime === 'text/html') into.html = decoded.toString('utf8');
   else into.text = decoded.toString('utf8');
+}
+
+class HeaderNotSevenBit extends Error {
+  constructor(line: string) {
+    super(`Invalid message: a header holds 8 bit text (${line.slice(0, 80)})`);
+  }
 }
 
 function parseRfc2822(raw: string): ParsedMessage {
@@ -418,6 +432,7 @@ export function gmailRoutes(store: EntityStore): Router {
   function storeRaw(input: { raw: string; threadId?: string; idPrefix: string; label: string }): { id: string; threadId: string } {
     const mailbox = readMailbox(store);
     const parsed = parseRfc2822(Buffer.from(input.raw, 'base64url').toString('utf8'));
+    if (parsed.eightBitHeader !== undefined) throw new HeaderNotSevenBit(parsed.eightBitHeader);
     const id = `${input.idPrefix}-${store.nextId(SVC, 'message')}`;
     const threadId = input.threadId ?? id;
     const historyId = mailbox.historyId + 1;
@@ -477,8 +492,13 @@ export function gmailRoutes(store: EntityStore): Router {
     if (raw === '') {
       return res.status(400).json({ error: { code: 400, message: 'Missing raw message' } });
     }
-    const { id, threadId } = storeRaw({ raw, ...(req.body?.threadId ? { threadId: String(req.body.threadId) } : {}), idPrefix: 'sent', label: 'SENT' });
-    res.json({ id, threadId, labelIds: ['SENT'] });
+    try {
+      const { id, threadId } = storeRaw({ raw, ...(req.body?.threadId ? { threadId: String(req.body.threadId) } : {}), idPrefix: 'sent', label: 'SENT' });
+      res.json({ id, threadId, labelIds: ['SENT'] });
+    } catch (error) {
+      if (!(error instanceof HeaderNotSevenBit)) throw error;
+      res.status(400).json({ error: { code: 400, message: error.message, status: 'INVALID_ARGUMENT' } });
+    }
   });
 
   /**
@@ -493,10 +513,15 @@ export function gmailRoutes(store: EntityStore): Router {
       return res.status(400).json({ error: { code: 400, message: 'Missing draft message raw' } });
     }
     const asked = typeof message === 'object' && message !== null ? Reflect.get(message, 'threadId') : undefined;
-    const stored = storeRaw({ raw, ...(typeof asked === 'string' && asked !== '' ? { threadId: asked } : {}), idPrefix: 'draftmsg', label: 'DRAFT' });
-    const id = `draft-${store.nextId(SVC, 'draft')}`;
-    store.create(SVC, 'draft', { id, messageId: stored.id }, id);
-    res.json({ id, message: { id: stored.id, threadId: stored.threadId, labelIds: ['DRAFT'] } });
+    try {
+      const stored = storeRaw({ raw, ...(typeof asked === 'string' && asked !== '' ? { threadId: asked } : {}), idPrefix: 'draftmsg', label: 'DRAFT' });
+      const id = `draft-${store.nextId(SVC, 'draft')}`;
+      store.create(SVC, 'draft', { id, messageId: stored.id }, id);
+      res.json({ id, message: { id: stored.id, threadId: stored.threadId, labelIds: ['DRAFT'] } });
+    } catch (error) {
+      if (!(error instanceof HeaderNotSevenBit)) throw error;
+      res.status(400).json({ error: { code: 400, message: error.message, status: 'INVALID_ARGUMENT' } });
+    }
   });
 
   r.get('/gmail/v1/users/:userId/drafts', (_req, res) => {

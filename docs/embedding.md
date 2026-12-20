@@ -161,6 +161,10 @@ Loading checks every file against `lf.lock`. When a file has changed, loading fa
 
 `host.connect(tenant, { name, module, credential })` connects one module for one customer. `name` is what the customer's program writes after `using`. The host keeps the credential in its secrets, under an id only that customer's runs can use. It builds the module's calls for each connection, over the module's one loaded copy (below). Connecting again under the same name replaces the connection. `host.disconnect(tenant, name)` removes it.
 
+Some modules read their server's address from the credential, such as an MCP server's `url`. The module's package names that field (`lf.addressField`), and the loaded module says it as `module.addressField`, so you can show your customer the address before you connect it. The host lends that address's scheme, host and port to the calls made with that connection's credential, and to no other connection's calls.
+
+A customer's address is reached over https on port 443 only. Set `lendAnyAddress` to let customers give other addresses: `loadInstalledModules('./lf-modules', { lendAnyAddress: true })`, or `loadComponentModule(path, { addressField, lendAnyAddress: true })`. Without it, `connect` refuses any other address and names it, for example `module "mcp": the address in "url" is http://127.0.0.1:9001; this host lends a credential's address over https on port 443 only (the embedding program allows others with lendAnyAddress)`. An address with a user name or password in it is refused either way. listen-fire does not check whether an address is on a private network.
+
 A module that keeps state (`lf.capabilities: ["state"]`) keeps it for each connection, in the store you give as `moduleState`. `connect` adds the field `lf_state_id` to the stored credential: connecting a static credential again over the same module keeps the values, and any other connect, or `disconnect`, deletes them. [module-state.md](contracts/module-state.md#the-node-host) has the rest, including what your vault must do.
 
 The store does the counting. Its `write` checks a key's change against the limits and makes it in one step, so two processes that share the store cannot pass a state's limits between them. The kit ships two stores and a check for your own:
@@ -171,7 +175,7 @@ The store does the counting. Its `write` checks a key's change against the limit
 
 [The store](contracts/module-state.md#the-store) says what each call must answer, what each Postgres error becomes, and how many statements a call makes.
 
-Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; if you need more, load your own copy of the module per tenant.
+Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; a module is trusted with every tenant that connects it, and the host does not check which call a module's request names; if you need more, load your own copy of the module per tenant.
 
 ### A credential that signs in with a private key
 

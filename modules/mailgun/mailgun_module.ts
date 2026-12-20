@@ -12,7 +12,7 @@ import type { FileRef, InboundCheck, InboundCheckInput } from 'movement-engine/p
 import { EmailAdapter, type EmailSources } from './adapter';
 import { fetchMailgunAttachment } from './attachments';
 import { MAILGUN_CREDENTIAL, mailgunAccessFrom } from './credential';
-import { MAILGUN_SETTING_DECLARATIONS, MAILGUN_SIGNING_FIELDS, signatureMaxAgeFrom } from './form';
+import { MAILGUN_SETTING_DECLARATIONS, MAILGUN_SIGNING_FIELDS, bodyTextCharactersFrom, signatureMaxAgeFrom } from './form';
 import { checkMailgunInbound, type MailgunInboundSources } from './inbound';
 import { EMAIL_MANIFEST } from './manifest';
 
@@ -37,7 +37,7 @@ export function defineMailgunModule() {
     kind: 'adapter',
     name: '@lf/mailgun',
     manifest: EMAIL_MANIFEST,
-    // How old a post's signature may be: an operator sets it at connect (`--setting`).
+    // How old a post's signature may be, and how long the text of an HTML email may be: an operator sets them at connect (`--setting`).
     settings: MAILGUN_SETTING_DECLARATIONS,
     credentials: [MAILGUN_CREDENTIAL],
     // An arrival on a root edge names no key (adapter protocol 2.6).
@@ -47,10 +47,14 @@ export function defineMailgunModule() {
     inbound: { providerKey: 'mailgun', scheme: 'module', redactFields: [...MAILGUN_SIGNING_FIELDS] },
     create: (ctx) => {
       const adapter = new MailgunAdapter(
-        { fetchAttachment: async (handle) => fetchMailgunAttachment(handle, await mailgunAccessFrom(ctx)) },
+        {
+          fetchAttachment: async (handle) => fetchMailgunAttachment(handle, await mailgunAccessFrom(ctx)),
+          bodyTextCharacters: () => bodyTextCharactersFrom(ctx.config.constructionArgs),
+        },
         {
           nowSeconds: () => Math.floor(Date.now() / 1000),
           maxAgeSeconds: () => signatureMaxAgeFrom(ctx.config.constructionArgs),
+          bodyTextCharacters: () => bodyTextCharactersFrom(ctx.config.constructionArgs),
         },
       );
       // A download is answered with the response body, which the kit stores through the host.

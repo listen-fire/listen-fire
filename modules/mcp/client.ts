@@ -105,6 +105,10 @@ export interface ConnectionOptions {
   timeoutMs?: number;
   maxAnswerBytes?: number;
   maxEventBytes?: number;
+  /** The redirects of one request followed, the pages of tools one listing reads, and the tools it keeps; the defaults of `McpHttpClient` and `MAX_TOOL_PAGES`, `MAX_TOOLS`. */
+  maxRedirects?: number;
+  maxToolPages?: number;
+  maxTools?: number;
 }
 
 export class McpConnection {
@@ -128,6 +132,7 @@ export class McpConnection {
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
       ...(this.options.maxAnswerBytes === undefined ? {} : { maxAnswerBytes: this.options.maxAnswerBytes }),
       ...(this.options.maxEventBytes === undefined ? {} : { maxEventBytes: this.options.maxEventBytes }),
+      ...(this.options.maxRedirects === undefined ? {} : { maxRedirects: this.options.maxRedirects }),
     });
     try {
       await client.connect();
@@ -144,16 +149,18 @@ export class McpConnection {
     const tools = await this.session(async (client) => {
       const all: McpTool[] = [];
       const given = new Set<string>();
+      const mostPages = this.options.maxToolPages ?? MAX_TOOL_PAGES;
+      const mostTools = this.options.maxTools ?? MAX_TOOLS;
       let cursor: string | undefined;
       for (let pages = 1; ; pages++) {
         const page = await client.listTools(cursor);
         all.push(...page.tools);
-        if (all.length > MAX_TOOLS) throw new Error(`the server listed more than ${MAX_TOOLS} tools`);
+        if (all.length > mostTools) throw new Error(`the server listed more than ${mostTools} tools (raise the setting tools_listed)`);
         cursor = page.nextCursor;
         if (cursor === undefined) return all;
         if (given.has(cursor)) throw new Error('the server repeated a page cursor');
         given.add(cursor);
-        if (pages === MAX_TOOL_PAGES) throw new Error(`the server listed more than ${MAX_TOOL_PAGES} pages of tools`);
+        if (pages === mostPages) throw new Error(`the server listed more than ${mostPages} pages of tools (raise the setting tool_pages)`);
       }
     });
     const key = keyOf(this.address);

@@ -128,7 +128,20 @@ describe('@lf/resend bounds the attachments of one email', () => {
 
   it('fails by name, and never keeps a short list, when the listing is still going after its page ceiling', async () => {
     const { adapter, calls } = load({ count: 100000, endless: true, perPage: 1, settings: { max_attachments_per_email: '100000' } });
-    await expect(adapter.checkInbound!(post())).rejects.toThrow('resend: the attachment listing of email em_1 was still going after 100 pages, so it was cut off rather than kept short.');
+    await expect(adapter.checkInbound!(post())).rejects.toThrow('resend: the attachment listing of email em_1 was still going after 100 pages, so it was cut off rather than kept short. Raise the setting attachment_pages (now 100) to read more.');
     expect(listings(calls)).toHaveLength(100);
+  });
+});
+
+describe('attachment_pages', () => {
+  it('given as 3, the listing is read for 3 pages and then fails naming the setting', async () => {
+    const { adapter, calls } = load({ count: 100000, endless: true, perPage: 1, settings: { max_attachments_per_email: '100000', attachment_pages: '3' } });
+    await expect(adapter.checkInbound!(post())).rejects.toThrow('was still going after 3 pages, so it was cut off rather than kept short. Raise the setting attachment_pages (now 3) to read more.');
+    expect(listings(calls)).toHaveLength(3);
+  });
+
+  it.each(['0', '10001', '2.5', 'many'])('%j is refused by name', async (raw) => {
+    const { adapter } = load({ count: 1, perPage: 1, settings: { attachment_pages: raw } });
+    await expect(adapter.checkInbound!(post())).rejects.toThrow(`@lf/resend: the setting attachment_pages must be a whole number from 1 to 10000; it is ${JSON.stringify(raw)}.`);
   });
 });

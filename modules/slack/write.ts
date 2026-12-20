@@ -192,7 +192,7 @@ export async function createUnifiedMessage(input: {
   // Resolve @[Name] mention tokens against the channel roster + mrkdwn
   // safety net — the channel is known here. Blocks are NOT touched: verbatim
   // means verbatim, and mention/mrkdwn finalisation is a Message-text concern.
-  const finalText = text ? await finalizeMessageText({ client, channelId, text, log: host.log, limits: host.readLimits ?? DEFAULT_SLACK_READ_LIMITS }) : undefined;
+  const finalText = text ? await finalizeMessageText({ client, channelId, text, limits: host.readLimits ?? DEFAULT_SLACK_READ_LIMITS }) : undefined;
   const threadTs = anchor.kind === 'reply' ? anchor.threadTs : undefined;
 
   if (upload) {
