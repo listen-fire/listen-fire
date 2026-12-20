@@ -1837,6 +1837,16 @@ fn serve_module_command(project: &Project, external: &str) -> Result<Vec<String>
 pub(crate) mod tests {
     use super::*;
 
+    /// I6: the field a package names is found in a credential whatever its letter case, as every field name is.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_call_is_lent_the_address_field_its_package_names_in_any_letter_case() {
+        let fields: crate::secrets_family::Fields = [("BASEURL".to_owned(), "http://127.0.0.1:9001/v1".to_owned()), ("other".to_owned(), "http://127.0.0.1:9002".to_owned())].into();
+        assert_eq!(lent_to_a_call(Some("baseUrl"), &fields).map(|origin| origin.to_string()).as_deref(), Some("http://127.0.0.1:9001"));
+        assert_eq!(lent_to_a_call(Some("base_url"), &fields), None, "another name is another field");
+        assert_eq!(lent_to_a_call(None, &fields), None, "a package that names no field lends nothing");
+    }
+
     #[test]
     fn a_module_cannot_declare_a_setting_named_after_the_state_id() {
         let declaring = |name: &str| setting_names("acme", &Js::parse(format!(r#"{{"settings":[{{"name":"region"}},{{"name":"{name}"}}]}}"#).as_bytes()).unwrap());

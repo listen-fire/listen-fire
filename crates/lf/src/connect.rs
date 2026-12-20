@@ -679,8 +679,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         }
     }
     if let Some(origin) = current(&fields, BASE_URL_OVERRIDE_FIELD).as_deref().and_then(crate::externals::lent_origin) {
-        let origin = crate::installed::escaped(&origin);
-        interview.prompter.print(&format!("{name} may reach {origin}, the address given at --base-url (listen-fire connect {name} --base-url '' goes back to the provider's own)"));
+        interview.prompter.print(&base_url_line(name, &origin));
     }
     let install_name = match existing {
         Some(existing) => existing.name.clone(),
@@ -846,6 +845,12 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         interview.prompter.print(&format!("next, a user credential: listen-fire credential add --module {name} <name>"));
     }
     Ok(facts)
+}
+
+/// What `connect` says a `--base-url` lends: its origin only, to every call of the install.
+fn base_url_line(name: &str, origin: &str) -> String {
+    let origin = crate::installed::escaped(origin);
+    format!("{name} may reach {origin}, the address given at --base-url (listen-fire connect {name} --base-url '' goes back to the provider's own)")
 }
 
 /// An address lends what the request check reads of it (crate::externals::typed_address_origin), so one it cannot
@@ -1144,7 +1149,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
 fn base_url_override_setting() -> crate::core::Setting {
     crate::core::Setting {
         name: std::borrow::Cow::Borrowed(BASE_URL_OVERRIDE_FIELD),
-        label: std::borrow::Cow::Borrowed("the base URL this module reaches its provider at, in place of the provider's own (a proxy, a test fake; empty: the provider's own). The module may reach its host besides the hosts it declares"),
+        label: std::borrow::Cow::Borrowed("the base URL this module reaches its provider at, in place of the provider's own (a proxy, a test fake; empty: the provider's own). The module may reach this address's scheme, host and port besides the hosts it declares"),
         secret: false,
         optional: true,
         address: None,
@@ -1244,6 +1249,19 @@ fn resolves_from(root: &Path, reference: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_base_url_line_says_the_origin_lent() {
+        assert_eq!(base_url_line("airtable", "http://127.0.0.1:9"), "airtable may reach http://127.0.0.1:9, the address given at --base-url (listen-fire connect airtable --base-url '' goes back to the provider's own)");
+        assert_eq!(base_url_line("airtable", "http://a\u{7}b"), "airtable may reach http://a\\u{7}b, the address given at --base-url (listen-fire connect airtable --base-url '' goes back to the provider's own)");
+    }
+
+    /// M8: a role's base URL question says what is lent: the address's origin, not its whole host.
+    #[test]
+    fn a_roles_base_url_question_says_only_its_origin_is_lent() {
+        let label = base_url_override_setting().label;
+        assert!(label.ends_with("The module may reach this address's scheme, host and port besides the hosts it declares"), "{label}");
+    }
 
     /// I5: `connect --base-url` and `credential add` refuse an address by the one reading, for the same reasons.
     #[test]

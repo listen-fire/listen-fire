@@ -377,10 +377,11 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
                 let holder = if module.locked.listed { "the modules list's" } else { "the registry's" };
                 said.push(Said::plain(format!("{}: {}, and {holder} newest in {range} is {newest}. Left as it is.", module.name, module.locked.version)))
             }
-            Ok(Updated::Moved { to, locked, note, forgotten, reason }) => {
+            Ok(Updated::Moved { to, locked, note, forgotten, reason, unlent }) => {
                 notes.extend(note);
                 said.extend(forgotten.map(Said::plain));
                 said.extend(reason.map(Said::plain));
+                said.extend(unlent.map(Said::plain));
                 let from = &module.locked.version;
                 if dry_run {
                     said.push(Said::plain(format!("{}: would go from {from} to {to}", module.name)));
@@ -433,8 +434,9 @@ enum Updated {
     /// `locked` is the entry to keep once the module's folder holds the new version;
     /// `note` the line saying `.gitignore` was left alone, when it was;
     /// `forgotten` the line saying the state the old version kept was deleted, when it was;
-    /// `reason` the line giving both sentences, when each version declares one and they differ.
-    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String>, reason: Option<String> },
+    /// `reason` the line giving both sentences, when each version declares one and they differ;
+    /// `unlent` the line saying a credential's address is no longer lent, when the new version names no address field.
+    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String>, reason: Option<String>, unlent: Option<String> },
 }
 
 struct UpdateOne<'a> {
@@ -547,7 +549,12 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         )),
         _ => None,
     };
-    Ok(Updated::Moved { to: version, locked: updated, note, forgotten, reason })
+    // A version that names no address field reaches less, so it is taken; the person who typed the address is told it is no longer lent.
+    let unlent = match (address_field_of(&held_manifest.runs), address_field_of(&entry.manifest.runs)) {
+        (Some(field), None) => Some(format!("{name} {version} no longer reaches the address in its credential field \"{}\"; {} did.", installed::escaped(field), locked.version)),
+        _ => None,
+    };
+    Ok(Updated::Moved { to: version, locked: updated, note, forgotten, reason, unlent })
 }
 
 struct Listed<'a> {
@@ -1061,7 +1068,7 @@ mod tests {
             lines[3..],
             [
                 "It may send requests to no host of its own.".to_string(),
-                "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port, in the calls made with that credential.".to_string()
+                "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port, in the calls made with that credential, and to an address you give at listen-fire connect --base-url.".to_string()
             ]
         );
         let none = entry_of(manifest_of(serde_json::json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component"})));
