@@ -134,7 +134,7 @@ const credential = googleServiceAccountCredential('https://www.googleapis.com/au
 
 ## Numbers
 
-Each number has a default and an `LF_` override read once at start; a value that is not a positive whole number stops the host by name. The table is in [the adapter protocol](adapter-protocol.md#credentials) (`LF_TOKEN_CALL_TIMEOUT_MS`, `LF_TOKEN_MOST_SECONDS`, `LF_TOKEN_SHORTEST_SECONDS`, `LF_TOKEN_ATTEMPT_GAP_MS`, `LF_TOKEN_BACKDATE_SECONDS`, `LF_TOKEN_MOST_BYTES`, `LF_TOKEN_MOST_KEPT_FIELDS`, `LF_TOKEN_KEPT_FIELD_BYTES`).
+Each number has a default and an `LF_` override read once at start; a value that is not a positive whole number stops the host by name. The table is in [the adapter protocol](adapter-protocol.md#credentials) (`LF_TOKEN_CALL_TIMEOUT_MS`, `LF_TOKEN_MOST_SECONDS`, `LF_TOKEN_SHORTEST_SECONDS`, `LF_TOKEN_ATTEMPT_GAP_MS`, `LF_TOKEN_BACKDATE_SECONDS`, `LF_TOKEN_MOST_BYTES`, `LF_TOKEN_MOST_KEPT_FIELDS`, `LF_TOKEN_KEPT_FIELD_BYTES`). `LF_TOKEN_CALL_TIMEOUT_MS` is the one that differs by host: the Rust tool takes any positive value, and a Node host stops at 25000 or more (its secrets module client holds a lock lease of a fixed 30 seconds).
 
 ## Error names
 

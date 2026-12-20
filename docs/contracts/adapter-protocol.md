@@ -1723,6 +1723,11 @@ two fields of one credential:
     reached at a URL that is not this machine cannot declare it.
   - The numbers below are `createEmbeddedHost({ tokenSettings })` by the
     same names; one not given there is read from the environment.
+  - `LF_TOKEN_CALL_TIMEOUT_MS` differs by host. listen-fire's own tool takes
+    any positive value, because its credential lock's wait and stale age
+    follow it. A Node host stops by name at 25000 or more, because the
+    secrets module client (`SecretsSlotBackend`) holds a lock lease of a fixed
+    30 seconds, which a longer call would outlast.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 
