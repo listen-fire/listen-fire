@@ -1,0 +1,7 @@
+crm = connect `@lf/affinity` using kit_test
+
+function create_organization(run: <manual-[:Invocations]->>) {
+  write crm-[:Organization]-> { Name: "Made by the kit", Domain: "made-by-the-kit.example" }
+}
+
+listen to manual-[:Invocations]-> fire create_organization

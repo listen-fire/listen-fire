@@ -1,0 +1,7 @@
+crm = connect `@lf/affinity` using kit_test
+
+function create_person(run: <manual-[:Invocations]->>) {
+  write crm-[:Person]-> { `First name`: "Kit", `Last name`: "Person", Email: "kit@made-by-the-kit.example" }
+}
+
+listen to manual-[:Invocations]-> fire create_person

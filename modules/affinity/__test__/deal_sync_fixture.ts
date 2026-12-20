@@ -20,6 +20,7 @@ import type { ResolveEntityInput } from 'movement-engine/public/adapter';
 
 import { AffinityAdapter, affinityAdapterPerCall } from '../adapter';
 import { AffinityAPIClient, type AffinityClientOptions } from '../api_client';
+import { AFFINITY_VALUE_TYPE } from '../types';
 import { globalFetch } from './global_fetch';
 
 export const LIST_ID = 10;
@@ -150,14 +151,14 @@ export class FakeAffinity {
   private readonly lists: { id: number; name: string; type: number }[];
   private readonly fields: ReturnType<typeof field>[];
 
-  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean } = {}) {
+  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean; withoutReferenceFields?: boolean } = {}) {
     this.lists = [
       { id: LIST_ID, name: LIST_NAME, type: 1 },
       ...(options.portfolio ? [{ ...PORTFOLIO_LIST, type: 1 }] : []),
       ...(options.opportunityList ? [{ ...DEALS_LIST, type: 8 }] : []),
     ];
     this.fields = [
-      ...FIELDS,
+      ...FIELDS.filter((f) => !options.withoutReferenceFields || (f.value_type !== AFFINITY_VALUE_TYPE.PERSON && f.value_type !== AFFINITY_VALUE_TYPE.ORGANIZATION)),
       ...(options.portfolio ? PORTFOLIO_FIELDS : []),
       ...(options.opportunityList ? DEALS_FIELDS : []),
       ...(options.personLocation ? PERSON_LOCATION_FIELDS : []),
@@ -336,11 +337,23 @@ export class FakeAffinity {
         return json(entry);
       }
 
+      // The history of a record: nothing is seeded, so each answers an empty page.
+      if (method === 'GET' && (m = path.match(/^\/(notes|entity-files|reminders)$/))) {
+        return json({ [m[1].replace('-', '_')]: [], next_page_token: null });
+      }
+
+      if (method === 'GET' && path === '/opportunities') {
+        return json(this.page([...this.opportunities.values()].map((o) => ({ ...o, list_entries: [] })), url, 'opportunities'));
+      }
+      if (method === 'GET' && path === '/interactions') return json({ emails: [], next_page_token: null });
+      if (method === 'GET' && path === '/relationships-strengths') return json([]);
+
       if (path === '/field-values' && method === 'GET') {
         const orgId = url.searchParams.get('organization_id');
         const personId = url.searchParams.get('person_id');
         const entryId = url.searchParams.get('list_entry_id');
-        const rows = [...this.values.values()].filter((r) =>
+        // A value of a field the workspace does not hold is not on the wire.
+        const rows = [...this.values.values()].filter((r) => this.fields.some((f) => f.id === r.field_id)).filter((r) =>
           entryId !== null
             ? r.list_entry_id === Number(entryId)
             : orgId !== null

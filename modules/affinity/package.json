@@ -39,7 +39,8 @@
           ""
         ],
         "declared": "affinity"
-      }
+      },
+      "writes": "kit-writes"
     }
   },
   "dependencies": {
