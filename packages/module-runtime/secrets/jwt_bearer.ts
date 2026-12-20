@@ -38,6 +38,9 @@ const TOKEN_FIELD_PREFIX = 'lf_token_';
 export const TOKEN_URL_OVERRIDE_FIELD = 'oauth_token_url';
 export const JWT_BEARER_TOKEN_FIELDS: readonly string[] = ['access_token', 'expires_at'];
 
+/** Names of other tokens a vendor's answer may carry; a `jwtBearer` credential keeps one token, `answer.token`. */
+const OTHER_TOKEN_FIELDS: readonly string[] = ['refresh_token', 'id_token'];
+
 // ── Settings (docs/contracts/adapter-protocol.md; listen-fire's LF_TOKEN_* variables) ──
 
 export interface TokenSettings {
@@ -287,6 +290,9 @@ function refuseBlock(declaration: JwtBearerCredential, settings: TokenSettings):
   }
   const answerNames = [jwt.answer.token, jwt.answer.expiresIn ?? jwt.answer.expiresAt].filter((name): name is string => name !== undefined);
   keep.forEach((kept, at) => {
+    if (OTHER_TOKEN_FIELDS.some((token) => sameName(token, kept))) {
+      throw new Refused(`credentials.jwtBearer.answer.keep: ${kept} is the name of a token; a jwtBearer credential keeps one token, the one answer.token names`);
+    }
     const namedInBlock = [...signingFields(jwt), ...answerNames, ...keep.slice(0, at)].some((f) => sameName(f, kept));
     if (namedInBlock || fields.some((f) => sameName(f.name, kept)) || isHostField(kept)) {
       throw new Refused(

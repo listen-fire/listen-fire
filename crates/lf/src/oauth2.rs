@@ -160,6 +160,10 @@ pub const TOKEN_HOST_FIELDS: [&str; 5] = [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIE
 /// The token fields the host writes on a `jwtBearer` credential: there is no refresh token.
 pub const JWT_BEARER_TOKEN_FIELDS: [&str; 2] = ["access_token", "expires_at"];
 
+/// Names of other tokens a vendor's answer may carry. A `jwtBearer` credential keeps one token, `answer.token`; a
+/// kept answer field that is another token's name would read as one the host holds (`oauth2` holds a refresh token).
+const OTHER_TOKEN_FIELDS: [&str; 2] = ["refresh_token", "id_token"];
+
 /// The error name of a declaration the host refuses when it reads a manifest.
 pub const DECLARATION_REFUSED: &str = "CREDENTIAL_DECLARATION_REFUSED";
 /// The error name of a module's update to a field the host signs with.
@@ -770,6 +774,9 @@ fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclarat
         Lifetime::ExpiresIn(name) | Lifetime::ExpiresAt(name) => name.as_str(),
     })];
     for (at, kept) in jwt.answer.keep.iter().enumerate() {
+        if OTHER_TOKEN_FIELDS.iter().any(|token| same_name(token, kept)) {
+            return refused(format!("credentials.jwtBearer.answer.keep: {kept} is the name of a token; a jwtBearer credential keeps one token, the one answer.token names"));
+        }
         let named_in_block = jwt.signing_fields().chain(answer_names.into_iter().flatten()).chain(jwt.answer.keep[..at].iter().map(String::as_str)).any(|f| same_name(f, kept));
         if named_in_block || fields.iter().any(|f| same_name(&f.name, kept)) || is_host_field(kept) {
             return refused(format!(
@@ -1156,6 +1163,13 @@ mod tests {
             assert_eq!(kept(&format!(r#"["{name}"]"#)), refused(name), "{name}");
         }
         assert_eq!(kept(r#"["instance_url", "instance_url"]"#), refused("instance_url"));
+        for name in ["refresh_token", "id_token", "Refresh_Token"] {
+            assert_eq!(
+                kept(&format!(r#"["{name}"]"#)),
+                refusal(&format!("credentials.jwtBearer.answer.keep: {name} is the name of a token; a jwtBearer credential keeps one token, the one answer.token names")),
+                "{name}"
+            );
+        }
         assert_eq!(
             kept(r#"["a", "b", "c", "d", "e"]"#),
             refusal("credentials.jwtBearer.answer.keep: keeps 5 fields, more than 4 (LF_TOKEN_MOST_KEPT_FIELDS)")
