@@ -81,9 +81,12 @@ fn sops_refusal(reference: &str, path: &Path, why: &str) -> String {
     )
 }
 
-/// Through a staging file beside it, readable by its owner only.
+/// Through a staging file beside it, readable by its owner only. The staging file is named by a digest of
+/// `name`, because an entry's name may hold any character, `/` and `..` included.
 pub fn write_staged(path: &Path, name: &str, text: &str) -> Result<(), String> {
-    let staging = path.parent().unwrap_or(Path::new(".")).join(format!(".{name}.secrets.tmp"));
+    use sha2::{Digest, Sha256};
+    let short: String = Sha256::digest(name.as_bytes()).iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+    let staging = path.parent().unwrap_or(Path::new(".")).join(format!(".{short}.secrets.tmp"));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -650,6 +653,19 @@ mod tests {
         write_staged(&path, "secrets", "a:\n  b: d\n").unwrap();
         assert_eq!(mode(&path), 0o600);
         assert!(crate::secrets::read_secrets_file(&path).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An entry's name may hold any character: its staging file stays beside the secrets file whatever it is.
+    #[test]
+    fn an_entry_named_with_a_slash_is_staged_beside_the_secrets_file() {
+        let dir = std::env::temp_dir().join(format!("lf-secrets-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        for name in ["a/b", "/../c", ".."] {
+            write_staged(&path, name, "a:\n  b: c\n").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the secrets file is left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
