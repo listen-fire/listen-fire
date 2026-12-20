@@ -48,7 +48,10 @@
           "name": "Dealflow Log"
         }
       },
-      "writes": "kit-writes"
+      "writes": "kit-writes",
+      "stateWrites": [
+        "grant"
+      ]
     }
   },
   "scripts": {
