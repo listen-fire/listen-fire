@@ -15,11 +15,21 @@
 // and is refused by name, never fetched.
 
 import type { ResolvedFileSource } from 'module-kit/define';
-import { describeError } from 'movement-engine/public/errors';
-import { FileOutsideTeamError } from 'movement-engine/public/files';
-
 import { mintAttachmentDownloadUrl, parseResendAttachmentHandle } from './api';
 import { resendApiKey, type ResendAccess } from './credential';
+
+/** A handle Resend did not issue is not fetched. The text and the code are the engine's own for a handle outside the team (`FileOutsideTeamError`), which this module cannot import: the engine's file code loads Node. */
+export class HandleNotIssuedError extends Error {
+  readonly code = 'FILE_OUTSIDE_TEAM';
+
+  constructor(readonly named: string) {
+    super(`the file's handle is not one its owner ${named} issued, so it is not fetched`);
+  }
+}
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 /** Whether the link may be fetched: https with no user info, or the API base address's own origin. */
 function fetchable(link: URL, baseUrl: string): boolean {
@@ -35,7 +45,7 @@ function wholeNumber(value: number): number | undefined {
 /** The bytes behind a stored attachment handle. */
 export async function fetchResendAttachment(handle: string, access: ResendAccess): Promise<ResolvedFileSource> {
   const ref = parseResendAttachmentHandle(handle);
-  if (ref === null) throw new FileOutsideTeamError('handle', 'resend');
+  if (ref === null) throw new HandleNotIssuedError('resend');
   const named = `Resend attachment ${ref.attachmentId} of email ${ref.emailId}`;
   const apiKey = resendApiKey(access, 'an attachment’s download address is minted with it');
   const text = await mintAttachmentDownloadUrl({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch }, ref);

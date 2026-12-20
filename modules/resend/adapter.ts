@@ -15,7 +15,7 @@
 // the same (scripts/check-email-shared.cjs). The module's own `manifest.ts`
 // names it.
 
-import { convert as htmlToText } from 'html-to-text';
+import { htmlText as htmlToText } from './html_text';
 
 import type {
   Adapter,
@@ -32,7 +32,7 @@ import type {
 } from 'movement-engine/public/catalog';
 import type { Arrival } from 'engine-contracts';
 
-import { fileHandle, ownedFileSource } from 'movement-engine/public/adapter';
+import { fileHandle, ownedFileSource } from 'engine-contracts/adapter';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
