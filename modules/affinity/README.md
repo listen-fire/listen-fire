@@ -65,8 +65,10 @@ search that has read `search_records` records (5000) with more to come refuses t
 name a narrower `unique by`, the domain or the email, or raise the setting.
 
 One search is at most 10 requests at the default (5000 records, 500 a request). A write searches by domain or email,
-then by name, and with `FUZZY` for near names, so finding one company or person takes at most 30 requests. A field that
-names a person or a company by name searches for it too, at most 10 more. `search_records=1000` lowers these to 2, 6 and 2.
+then by name, and with `FUZZY` for near names, so finding one company or person takes at most 30 requests. A write that
+finds nothing and creates searches by domain or email and by name once more, so it takes at most 50 requests (40 without
+`FUZZY`). A field that names a person or a company by name searches for it too, at most 10 more.
+`search_records=1000` lowers these to 2, 10 (8 without `FUZZY`) and 2.
 
 ### What the judge is sent
 

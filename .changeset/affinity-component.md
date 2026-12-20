@@ -29,6 +29,6 @@ A file goes to Affinity as one multipart part that states its length, read from 
 - A failure before any request that changes data reads as not applied, whatever its kind. Before, a plain error carried no outcome.
 - A number field takes numeric text and refuses a truth value. Before, `true` was sent as 1.
 - A record or a list written to a text field fails the write by name, as not applied. Before, it was written as `[object Object]`.
-- A search that finds a record can make at most 30 requests (10 for each of three searches) at the default `search_records`; lower the setting to lower it.
+- A search that finds a record can make at most 30 requests (10 for each of three searches) at the default `search_records`, and a write that finds nothing and creates searches again, so at most 50 (40 without `FUZZY`); lower the setting to lower it.
 - An update whose later request answers 404 fails. Before, it read as the record being gone, and the engine created a new one.
 - A program that embeds the module builds its client with a fetch: `getAffinityClient(key, baseUrl, { fetch })`, and `AffinityHost` carries `files` where it carried `fetch`.
