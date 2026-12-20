@@ -1723,7 +1723,7 @@ two fields of one credential:
 
   | Variable | Default | What it bounds |
   |---|---|---|
-  | `LF_TOKEN_CALL_TIMEOUT_MS` | 10000 | one token call, whole; under 25000, the credential lock's 30 second lease less five |
+  | `LF_TOKEN_CALL_TIMEOUT_MS` | 10000 | one token call, whole; a caller waits for the credential's lock this long plus 5 seconds (at least 10 seconds), and a lock left by a process that died is taken over after twice that (at least 30 seconds) |
   | `LF_TOKEN_MOST_SECONDS` | 3600 | how long a token is kept, whatever the answer says |
   | `LF_TOKEN_SHORTEST_SECONDS` | 120 | the shortest lifetime accepted; at most `LF_TOKEN_MOST_SECONDS` |
   | `LF_TOKEN_ATTEMPT_GAP_MS` | 10000 | the shortest time between two attempts for one entry; under `LF_TOKEN_SHORTEST_SECONDS` less the 30 second refresh window |

@@ -43,7 +43,7 @@ use crate::obj;
 use crate::project::Project;
 use crate::secret_stores::{Entry, EntryChange, FileSecrets, assert_sops_runs, change_entry, write_staged};
 use crate::secrets::{Binding, Credentials, ENV_PREFIX, SecretsFile, install_of, parse_entry, read_secrets_file, secrets_file_of, secrets_paths};
-use crate::secrets_family::{Fields, FileLock, LOCK_WAIT, Lease, LocalFuture, POLL_EVERY, Record, SecretsBackend, WriteBack, content_version};
+use crate::secrets_family::{Fields, FileLock, Lease, LocalFuture, LockTiming, POLL_EVERY, Record, SecretsBackend, WriteBack, content_version};
 use crate::slot_client::SlotClient;
 
 /// How long one call to a secrets module may take, unless
@@ -51,8 +51,8 @@ use crate::slot_client::SlotClient;
 /// thread, doors and drain and stopping included, and a runner on a shared
 /// module makes them every few minutes, so one that never answers must end.
 /// Every method is a store's read or write. `secrets.lock` answers at once
-/// (the LOCK_WAIT of 10 s is listen-fire asking again, each time a call of its
-/// own). The longest a call can rightly take is a module's first, which may
+/// (the lock's wait, crate::secrets_family::LockTiming, is listen-fire asking
+/// again, each time a call of its own). The longest a call can rightly take is a module's first, which may
 /// spend slot_client's START_TIMEOUT of 30 s starting before it is asked, so
 /// this leaves as long again for the answer. It is also the longest a stopped
 /// runner waits for a module that has hung. After a timeout the module is not
@@ -416,6 +416,7 @@ impl SecretsBackend for ProcessSecrets {
     /// The module's lease: asked for again until it is free, as a lock file is waited for.
     fn lock<'a>(&'a self, reference: &'a str, ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
         Box::pin(async move {
+            let wait = LockTiming::now().wait;
             let started = Instant::now();
             loop {
                 let answer = self.call("secrets.lock", obj! { "ref" => Js::str(reference), "ttlMs" => Js::Num(ttl_ms.into()) })?;
@@ -425,8 +426,8 @@ impl SecretsBackend for ProcessSecrets {
                 if answer != Js::Null {
                     return Err(self.unexpected("secrets.lock", &answer));
                 }
-                if started.elapsed() > LOCK_WAIT {
-                    return Err(format!("{} kept credential \"{reference}\" locked by another listen-fire for {}s", self.client.label, LOCK_WAIT.as_secs()));
+                if started.elapsed() > wait {
+                    return Err(format!("{} kept credential \"{reference}\" locked by another listen-fire for {}s", self.client.label, wait.as_secs()));
                 }
                 tokio::time::sleep(POLL_EVERY).await;
             }
@@ -473,7 +474,7 @@ impl SecretsStore for ProcessSecrets {
 
     fn replace<'a>(&'a self, reference: &'a str, next: &'a dyn Fn(Option<Entry>) -> Result<Entry, String>) -> LocalFuture<'a, Result<(), EntryError>> {
         Box::pin(async move {
-            let lease = self.lock(reference, crate::secrets_family::LEASE_TTL_MS).await?;
+            let lease = self.lock(reference, LockTiming::now().lease_ttl_ms()).await?;
             let replaced = (|| {
                 let entry = next(self.current_entry(reference)?)?;
                 self.changed("secrets.replace", entry_params(reference, &entry)?)

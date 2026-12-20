@@ -315,7 +315,7 @@ pub async fn change_entry(file: &SecretsFile, name: &str, change: EntryChange<'_
     if name == "sops" {
         return Err("\"sops\" is the SOPS metadata of a secrets file, not an entry name".into());
     }
-    let _entry = FileLock::entry(path, name, std::time::Duration::from_millis(crate::secrets_family::LEASE_TTL_MS)).await?;
+    let _entry = FileLock::entry(path, name, crate::secrets_family::LockTiming::now().stale).await?;
     let _whole = FileLock::whole(path).await?;
     if file.encrypted {
         assert_sops_runs(name, file)?;

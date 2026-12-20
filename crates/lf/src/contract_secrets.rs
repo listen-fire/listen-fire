@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::secret_stores::EnvSecrets;
-use crate::secrets_family::{Fields, LEASE_TTL_MS, Lease, SecretsBackend};
+use crate::secrets_family::{Fields, Lease, LockTiming, SecretsBackend};
 use crate::secrets_slot::{FileSecretsModule, record_js, write_back_js};
 
 const INVALID_PARAMS: i64 = -32602;
@@ -129,7 +129,7 @@ async fn dispatch(store: &Store, held: &mut HashMap<String, Lease>, method: &str
         }
         "lock" => {
             let reference = text(params, "ref")?.to_string();
-            let lease = backend.lock(&reference, LEASE_TTL_MS).await.map_err(Failure::Store)?;
+            let lease = backend.lock(&reference, LockTiming::now().lease_ttl_ms()).await.map_err(Failure::Store)?;
             held.insert(reference, lease);
             Ok(Js::Null)
         }

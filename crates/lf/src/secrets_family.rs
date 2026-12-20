@@ -210,12 +210,37 @@ pub struct SecretsFamily {
 pub const WEBHOOK_HOLDERS_FIELD: &str = "webhook_holders";
 
 const POLL: Duration = Duration::from_millis(20);
-/// How long a lock is waited for, and when one left by a process that died
-/// is taken over.
-pub const LOCK_WAIT: Duration = Duration::from_secs(10);
-const LOCK_STALE: Duration = Duration::from_secs(30);
-/// How long a lease lasts when its holder never lets go: a lock file's stale age.
-pub const LEASE_TTL_MS: u64 = LOCK_STALE.as_millis() as u64;
+/// How long a lock is waited for, and when one left by a process that died is taken over: each follows the
+/// token call's time limit (crate::token_settings), so a caller waiting for an entry outwaits one whole exchange
+/// and a lock is never taken from a holder still inside one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockTiming {
+    pub wait: Duration,
+    pub stale: Duration,
+}
+
+/// Beyond the token call itself, the longest a lock is rightly held: the reread, the write, a `sops` run.
+const HOLD_MARGIN: Duration = Duration::from_secs(5);
+const WAIT_FLOOR: Duration = Duration::from_secs(10);
+const STALE_FLOOR: Duration = Duration::from_secs(30);
+
+impl LockTiming {
+    pub fn for_call_timeout(call_timeout_ms: u64) -> LockTiming {
+        let longest_hold = Duration::from_millis(call_timeout_ms) + HOLD_MARGIN;
+        LockTiming { wait: WAIT_FLOOR.max(longest_hold), stale: STALE_FLOOR.max(longest_hold * 2) }
+    }
+
+    /// As this process's token call time limit sets them.
+    pub fn now() -> LockTiming {
+        LockTiming::for_call_timeout(crate::token_settings::settings().call_timeout_ms)
+    }
+
+    /// The stale age as a lease's ttl: a holder that never lets go loses the lease then.
+    pub fn lease_ttl_ms(self) -> u64 {
+        u64::try_from(self.stale.as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
 pub const POLL_EVERY: Duration = POLL;
 
 impl SecretsFamily {
@@ -410,7 +435,7 @@ impl SecretsFamily {
         }
         self.held.borrow_mut().insert(reference.to_string());
         let mut held = Held { reference: reference.to_string(), set: self.held.clone(), lease: None, backend: self.backend.as_ref() };
-        held.lease = Some(self.backend.lock(reference, LEASE_TTL_MS).await.map_err(SecretError::Store)?);
+        held.lease = Some(self.backend.lock(reference, LockTiming::now().lease_ttl_ms()).await.map_err(SecretError::Store)?);
         Ok(held)
     }
 }
@@ -457,7 +482,7 @@ impl FileLock {
     pub async fn whole(path: &Path) -> Result<FileLock, String> {
         let mut name = path.as_os_str().to_owned();
         name.push(".lock");
-        FileLock::at(PathBuf::from(name), LOCK_STALE, &|| path.display().to_string()).await
+        FileLock::at(PathBuf::from(name), LockTiming::now().stale, &|| path.display().to_string()).await
     }
 
     /// One entry's lock, `<file>.<digest of the entry's name>.lock`: held for a refresh, its exchange included,
@@ -472,6 +497,7 @@ impl FileLock {
     }
 
     async fn at(lock: PathBuf, stale: Duration, held: &dyn Fn() -> String) -> Result<FileLock, String> {
+        let wait = LockTiming::now().wait;
         let started = Instant::now();
         loop {
             match create_exclusive(&lock) {
@@ -485,8 +511,8 @@ impl FileLock {
             if left {
                 let _ = std::fs::remove_file(&lock);
             }
-            if started.elapsed() > LOCK_WAIT {
-                return Err(format!("{} stayed locked by another listen-fire for {}s ({})", held(), LOCK_WAIT.as_secs(), lock.display()));
+            if started.elapsed() > wait {
+                return Err(format!("{} stayed locked by another listen-fire for {}s ({})", held(), wait.as_secs(), lock.display()));
             }
             tokio::time::sleep(POLL).await;
         }
@@ -662,6 +688,24 @@ mod tests {
 
     fn block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    /// A caller waiting for the same entry outwaits one whole exchange, and a lock is taken over as left by a
+    /// process that died only once it is older than any exchange could hold it: both follow the token call's
+    /// time limit, the present numbers their floor.
+    #[test]
+    fn the_locks_wait_and_stale_age_follow_the_token_calls_time_limit() {
+        let at = |call_timeout_ms: u64| {
+            let timing = LockTiming::for_call_timeout(call_timeout_ms);
+            (timing.wait.as_millis(), timing.stale.as_millis())
+        };
+        assert_eq!(at(1), (10_000, 30_000), "the floors");
+        assert_eq!(at(10_000), (15_000, 30_000), "the default time limit: a waiter outwaits the whole exchange");
+        assert_eq!(at(60_000), (65_000, 130_000));
+        for call_timeout_ms in [1, 10_000, 24_999, 25_000, 60_000, 600_000] {
+            let (wait, stale) = at(call_timeout_ms);
+            assert!(wait > u128::from(call_timeout_ms) && stale > wait, "{call_timeout_ms}: wait {wait}, stale {stale}");
+        }
     }
 
     #[test]
