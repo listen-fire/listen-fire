@@ -28,13 +28,15 @@ const MODULE = resolve(__dirname, '../../../../modules/mcp');
 const WASM_PATH = join(MODULE, 'dist/mcp.wasm');
 const TOKEN = 'mcp-component-token';
 
-/** The module's own `lf.reachesAnyHost`, as its package says it. */
-function declaredReason(): string {
+/** The module's own `lf.addressField`, as its package says it; it declares no `lf.reachesAnyHost`. */
+function declaredAddressField(): string {
   const parsed: unknown = JSON.parse(readFileSync(join(MODULE, 'package.json'), 'utf8'));
   const lfBlock = typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'lf') : undefined;
-  const reason = typeof lfBlock === 'object' && lfBlock !== null ? Reflect.get(lfBlock, 'reachesAnyHost') : undefined;
-  assert.equal(typeof reason, 'string', 'modules/mcp/package.json declares lf.reachesAnyHost');
-  return String(reason);
+  const field = typeof lfBlock === 'object' && lfBlock !== null ? Reflect.get(lfBlock, 'addressField') : undefined;
+  const anyHost = typeof lfBlock === 'object' && lfBlock !== null ? Reflect.get(lfBlock, 'reachesAnyHost') : undefined;
+  assert.equal(field, 'url', 'modules/mcp/package.json names url as lf.addressField');
+  assert.equal(anyHost, undefined, 'modules/mcp/package.json declares no lf.reachesAnyHost');
+  return String(field);
 }
 
 const closing: Array<() => Promise<void>> = [];
@@ -236,17 +238,17 @@ test('MCP as its component: a server that keeps its stream open after the result
   });
 });
 
-test('listen-fire add shows that MCP may reach any host, and why, before anything is fetched', { skip: SKIP_WITHOUT_PYTHON }, async () => {
-  const reason = declaredReason();
+test('listen-fire add shows that MCP reaches the address in its url field, and no other host, before anything is fetched', { skip: SKIP_WITHOUT_PYTHON }, async () => {
+  const field = declaredAddressField();
   const list = await startFakeModulesList();
   const registry = await startFakeRegistry();
   closing.push(() => list.close(), () => registry.close());
   const parent = mkdtempSync(join(tmpdir(), 'lf-mcp-add-'));
   assert.equal(lfSync(parent, 'init', 'proj').code, 0);
   const dir = join(parent, 'proj');
-  list.put('@lf/mcp', { ...entryFor(registry, '@lf/mcp', []), reachesAnyHost: reason });
+  list.put('@lf/mcp', entryFor(registry, '@lf/mcp', []));
   const digest = registry.push('listen-fire/modules/mcp', '1.0.0', {
-    manifest: { name: '@lf/mcp', version: '1.0.0', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], reachesAnyHost: reason },
+    manifest: { name: '@lf/mcp', version: '1.0.0', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], addressField: field },
     wasm: Buffer.from('\0asm mcp component bytes'),
   });
   list.listVersion('@lf/mcp', '1.0.0', digest);
@@ -257,7 +259,9 @@ test('listen-fire add shows that MCP may reach any host, and why, before anythin
   child.stdin.end('n\n');
   const code = await new Promise<number>((done) => child.on('close', (c) => done(c ?? -1)));
   assert.equal(code, 1, out);
-  assert.ok(out.split(/\r?\n/).includes(`It may send requests to any host. The module says why: ${reason}`), out);
+  const lines = out.split(/\r?\n/);
+  assert.ok(lines.includes(`It may also send requests to the address you give in its credential field "${field}", over that address's own scheme and port, in the calls made with that credential, and to an address you give at listen-fire connect --base-url.`), out);
+  assert.ok(!out.includes('any host'), out);
   assert.match(out, /Nothing was added\./);
   assert.ok(!registry.requests.some((r) => r.path.includes('/blobs/')), 'no file was fetched');
 });
