@@ -415,11 +415,28 @@ test('a role module: a run and a bridge call started at once, each its own proce
   const at = await roleProject();
   await ok(connectRole(at, vendor, ['--oauth-token-url', token.url]));
   declares(at);
-  const [ran, echoed] = await Promise.all([
-    at.run('run', '--event', EVENT),
-    overTheBridge(at, async (limiter) => JSON.parse(await permit(limiter, 'probe.echo')) as { token: string }),
-  ]);
+  // The run's exchange is held open until the bridge process has been asked for its permit and has had time to
+  // reach the entry: the two overlap, so the bridge either waits for the run's exchange or makes a second one.
+  const held = token.holdAnswers();
+  const running = at.run('run', '--event', EVENT);
+  await held.asked;
+  let asked: () => void = () => {};
+  const bridgeAsked = new Promise<void>((done) => (asked = done));
+  let answeredAt = 0;
+  const bridged = overTheBridge(at, async (limiter) => {
+    const answering = permit(limiter, 'probe.echo');
+    asked();
+    const answer = JSON.parse(await answering) as { token: string };
+    answeredAt = Date.now();
+    return answer;
+  });
+  await bridgeAsked;
+  await new Promise((done) => setTimeout(done, 2000));
+  const releasedAt = Date.now();
+  held.release();
+  const [ran, echoed] = await Promise.all([running, bridged]);
   assert.equal(ran.code, 0, ran.out);
+  assert.ok(answeredAt >= releasedAt, 'the bridge was answered only once the run\'s exchange was');
   assert.equal(token.exchanges.length, 1, 'the second process waited for the first one\'s exchange and used its token');
   assert.equal(echoed.token, 'ya29.minted-1', 'the bridge was handed the one token made');
   assert.equal(secretsOf(at.dir)[ENTRY]?.access_token, 'ya29.minted-1');

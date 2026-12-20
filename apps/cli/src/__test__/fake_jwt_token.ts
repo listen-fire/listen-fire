@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -71,6 +71,8 @@ export interface FakeTokenAddress {
   exchanges: Exchange[];
   /** While set, every statement is refused as a vendor refuses a key it has revoked, with this reason; unset, statements are answered again. */
   revoked: string | undefined;
+  /** From now, no statement is answered until `release`: `asked` settles when the first one arrives. */
+  holdAnswers(): { asked: Promise<void>; release(): void };
   close(): Promise<void>;
 }
 
@@ -79,24 +81,36 @@ export interface FakeTokenAddress {
 export async function fakeTokenAddress(options: { lifetimeSeconds?: number } = {}): Promise<FakeTokenAddress> {
   const publicKey = createPublicKey(pem('pkcs8_2048.pub.pem'));
   const exchanges: Exchange[] = [];
+  let held: Promise<void> = Promise.resolve();
+  let arrived: () => void = () => {};
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
-      const assertion = new URLSearchParams(body).get('assertion') ?? '';
-      const [header = '', payload = '', signature = ''] = assertion.split('.');
-      const verified = verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, 'base64url'));
-      exchanges.push({ path: req.url ?? '', claims: JSON.parse(Buffer.from(payload, 'base64url').toString('utf8') || '{}') as Record<string, unknown>, body, verified });
-      if (made.revoked !== undefined) {
-        res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'invalid_grant', error_description: made.revoked }));
-        return;
-      }
-      res.writeHead(verified ? 200 : 401, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(verified ? { access_token: `ya29.minted-${exchanges.length}`, expires_in: options.lifetimeSeconds ?? 3599 } : { error: 'invalid_grant' }));
+      arrived();
+      void held.then(() => answer(body, req.url ?? '', res));
     });
   });
-  const made: FakeTokenAddress = { url: `http://127.0.0.1:${await listening(server)}/token`, exchanges, revoked: undefined, close: () => closing(server) };
+  const answer = (body: string, path: string, res: ServerResponse): void => {
+    const assertion = new URLSearchParams(body).get('assertion') ?? '';
+    const [header = '', payload = '', signature = ''] = assertion.split('.');
+    const verified = verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, 'base64url'));
+    exchanges.push({ path, claims: JSON.parse(Buffer.from(payload, 'base64url').toString('utf8') || '{}') as Record<string, unknown>, body, verified });
+    if (made.revoked !== undefined) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'invalid_grant', error_description: made.revoked }));
+      return;
+    }
+    res.writeHead(verified ? 200 : 401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(verified ? { access_token: `ya29.minted-${exchanges.length}`, expires_in: options.lifetimeSeconds ?? 3599 } : { error: 'invalid_grant' }));
+  };
+  const holdAnswers = (): { asked: Promise<void>; release(): void } => {
+    let release = (): void => {};
+    held = new Promise<void>((done) => (release = done));
+    const asked = new Promise<void>((done) => (arrived = done));
+    return { asked, release };
+  };
+  const made: FakeTokenAddress = { url: `http://127.0.0.1:${await listening(server)}/token`, exchanges, revoked: undefined, holdAnswers, close: () => closing(server) };
   return made;
 }
 
