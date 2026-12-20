@@ -193,7 +193,6 @@ Every credential listen-fire reads, refreshes or saves goes through the secrets 
   - `LF_SECRET__<ENTRY>__EXTERNAL=<module>` makes a credential (`external:` in the file), which a program names after `using`.
   - `LF_SECRET__<ENTRY>__MODULE=<module>` makes a module's install (`module:` in the file): its server secret and its settings, as `listen-fire connect` writes them.
   - Setting both for one entry is refused.
-  - A module you run separately can then take its key from the environment alone: `LF_SECRET__SYSTEM__MODULE=system` with `LF_SECRET__SYSTEM__KEY=…`, and ``connect `@lf/system` `` needs no `using`.
 - `listen-fire connect`, `listen-fire credential` and webhook registration save whole entries through the module.
 - A module that can't save (its credentials come from somewhere listen-fire can't write) answers `read_only` with a reason. listen-fire then writes nothing and exits 2: `<module> holds its credentials read-only: <reason>. Add it where it lives.` A webhook's registration adds `Register the webhook where the credentials live.` A refreshed token is still written back: only whole entries are read-only.
 - `listen-fire credential add` and `update` ask the module whether it can save (`secrets.assertWritable`) before the provider's sign-in, so a read-only module refuses before you are sent anywhere.

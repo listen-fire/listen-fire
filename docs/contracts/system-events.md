@@ -1,21 +1,20 @@
 # System events
 
-What `@lf/system` reports about the host it runs on, and how a host feeds it. The module is ordinary: no engine, checker or language support names it. It reads a host's facts about its runs, waits and releases, and turns them into arrivals on one listenable edge. The module's `types.ts`, `adapter.ts` and `poll.ts` are this contract's one definition; a host adopts it by depending on them and handing in its own facts.
+What the unit `system` reports about the host it runs on, and how a host feeds it. It reads a host's facts about its runs, waits and releases, and turns them into arrivals on one listenable edge. It is a run host unit, like `cron` and `manual`: every file has it in scope with no import and no connect line, and each host builds it itself. listen-fire builds it in Rust, so it needs no module and no Node. What it declares is written once, in `crates/lf/data/system_unit.json`, and what a poll answers for given facts is pinned by `crates/lf/testdata/system_unit/poll_cases.json`; every host's version is held to both files. Before 0.18 it was the module `@lf/system`, which listen-fire now refuses by name (`MODULE_RETIRED`, [Migrating to 0.18](../language/migrating-to-0.18.md#14-the-hosts-own-events-are-the-unit-system)). Neither the engine nor the checker names it.
 
 ## The edge and the event
 
 One root edge, `Events`, lands on one record, `Event`. A listen names the kinds it wants by `Kind`:
 
 ```
-sys = connect `@lf/system`
+function report(e: <system-[:Events]->>) { … }
 
-function report(e: <sys-[:Events]->>) { … }
-
-listen to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire report
-listen to sys-[e:Events WHERE e.Kind IN ["Run Failed", "Wait Lost Its Record"]]-> fire report
+listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report
+listen to system-[e:Events WHERE e.Kind IN ["Run Failed", "Wait Lost Its Record"]]-> fire report
 ```
 
-- The module takes `Kind ==` and `Kind IN [...]` on literals. Its poll reads only the asked kinds and marks each arrival `takenApplied`. A WHERE it cannot read leaves it reading every kind, and the host judges the WHERE itself.
+- A file that binds the name `system` itself (an import alias, a variable, a parameter) reads its own, as with `cron`.
+- The unit takes `Kind ==` and `Kind IN [...]` on literals. Its poll reads only the asked kinds and marks each arrival `takenApplied`. A WHERE it cannot read leaves it reading every kind, and the host judges the WHERE itself.
 - `Events` with no WHERE hears every kind.
 
 Every event carries the same fields:
@@ -87,9 +86,9 @@ A handler that fails on another listen's failures, which fails in turn, is a cha
 
 ## Delivery
 
-- `Events` is polled (`delivery: polled`), every 60 seconds by default (`pollEverySeconds`). An operator tunes it per connection with lf.yaml's `pollEvery`.
+- `Events` is polled (`delivery: polled`), every 60 seconds by default (`pollEverySeconds`). An operator tunes it with lf.yaml's `pollEvery` (`pollEvery: { system: 10s }`). listen-fire polls it in process, beside `cron`'s clock.
 - A fact is read only once it is older than the settle lag (10 seconds by default), so a row committed late is never passed over. At most a page of rows (100 by default) is read per kind per poll; the rest waits for the next.
-- An operator sets both in the install's env (`env:` in the module's lf-external.yaml, as any module takes its settings): `SYSTEM_SETTLE_SECONDS` (default 10) and `SYSTEM_PAGE_SIZE` (default 100). The host does not need the settle lag: the write ledger keeps a fact for as long as it keeps any write, counted from when the door hands it out (below).
+- In listen-fire both are fixed: 10 seconds and 100 rows. The write ledger does not need the settle lag: it keeps a fact for as long as it keeps any write, counted from when the door hands it out (below). A test moves listen-fire's clock forward with `LF_CLOCK_AHEAD_MS` to see a fact settle.
 - So an event arrives at least a settle lag, and usually a minute or so, after it happened.
 - The first poll only sets the marks, at now less the settle lag, and emits nothing: going live never replays what happened before.
 - So a fact within the settle lag before the first poll is reported by the next one. A fresh project's first `serve` or `drain` notes its release as it opens the store, usually seconds before that first poll, so its `Release Applied` is reported once; an older release is not.
@@ -100,7 +99,7 @@ A handler that fails on another listen's failures, which fails in turn, is a cha
 
 ## The records door
 
-listen-fire hands `@lf/system` its facts at `POST {host}/api/public/adapter/{module}/records`, beside the models, OCR and limits doors, under the host token (`LF_HOST_TOKEN`). A module reads it as `ctx.records.read(method, params)` (module-kit). The door answers `{ result }`, or an error with a `message`. It names no event kind:
+listen-fire's unit reads its facts through the records door's reads, in process. The same reads answer at `POST {host}/api/public/adapter/{module}/records`, beside the models, OCR and limits doors, under the host token (`LF_HOST_TOKEN`), for a module that reads them as `ctx.records.read(method, params)` (module-kit); the Node module `@lf/system` was its one such reader. The door answers `{ result }`, or an error with a `message`. It names no event kind:
 
 | method | params | result |
 |---|---|---|
@@ -141,3 +140,4 @@ A host that keeps its facts in its own tables hands them in with `systemModuleWi
 - 0.13.x (2026-11-02): an unjudged arrival keeps the module it came from (`adapter`) and what landed (`landing`), and the module knows its own `Arrival Not Judged` events by their landing's `Kind` on its own `Events`, not by a prefix of the record id it minted. Why: a record id is compared, never parsed. The `Event` record programs read is unchanged.
 - 0.13.0 (2026-11-01, latest): a replay tells a module that checks its own requests it is one (`checkInbound`'s `replayed`, adapter protocol 2.6), so it skips its signature and timestamp checks; a poll's delivery keeps the page it read, and a replay judges those arrivals again, asking the module nothing. Why: a Stripe delivery replayed days later was refused by its five minute window, and a polled listen could not be replayed at all.
 - Unreleased (2026-11-02): `Validation Issue` and `Deprecated Version` have a reader: `SystemRecords` gains the optional `validationIssues` and `deprecatedVersions`, each with a mark of its own in the poll's cursor. Why: lf-platform's deploy check finds both, and without a reader a listen on `Events` could never hear of them. A host without the readers reports none, as before; listen-fire supplies none.
+- 0.18.0: `system` is a run host unit, built into listen-fire and polled in Rust from the records door's reads, with no module and no Node; `@lf/system` is refused by name (`MODULE_RETIRED`) in a program, in `connect`, `add` and `modules publish`, and in a project's `externals/`. The settle lag and the page size are no longer settings. Why: the host's own events are the host's, not an installed module's.
