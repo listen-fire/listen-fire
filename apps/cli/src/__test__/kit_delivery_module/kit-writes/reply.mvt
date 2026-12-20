@@ -1,0 +1,7 @@
+inbox = connect `@lf/kit-delivery` using kit_test
+
+function reply(n: <inbox-[:Notes]->>) {
+  write n-[:Replies]-> { Text: "Made by the kit" }
+}
+
+listen to inbox-[n:Notes WHERE n.Text == "reply to me"]-> fire reply

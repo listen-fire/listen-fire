@@ -1,0 +1,26 @@
+{
+  "name": "@lf/kit-delivery",
+  "version": "0.0.0",
+  "private": true,
+  "lf": {
+    "name": "@lf/kit-delivery",
+    "component": "kitdelivery.wasm",
+    "reaches": [],
+    "capabilities": ["state"],
+    "kit": {
+      "fake": ["node", "fake.cjs"],
+      "credential": { "answers": ["test-token"] },
+      "writes": "kit-writes",
+      "stateWrites": ["reply"],
+      "deliveries": {
+        "webhookSecret": "kit-delivery-secret",
+        "programs": {
+          "reply": { "fakeMakes": "signed" }
+        },
+        "refused": {
+          "bad_signature": { "fakeMakes": "bad_signature", "expect": "signature_invalid" }
+        }
+      }
+    }
+  }
+}
