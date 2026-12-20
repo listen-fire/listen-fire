@@ -1,36 +1,61 @@
-// The List Entries poll when a list has more new entries than one poll reads:
-// no entry is dropped, none is delivered twice, and the checkpoint never moves
-// past what was read.
+// The List Entries poll when a list has more new entries than one poll reads,
+// or changes while it is read: no entry is lost, none is delivered twice, and
+// the checkpoint never moves past an entry not yet delivered.
 
-import type { EvertraceApiClient, EvertraceListEntry } from '../api_client';
+import { EvertraceApiError, type EvertraceApiClient, type EvertraceListEntry } from '../api_client';
 import { pollEvertrace } from '../poll';
 import { evertraceSettingsFrom } from '../settings';
 
 const MARK = Date.UTC(2026, 7, 16, 9, 0, 0);
 const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 /** The fake answers this many requests and then fails the test, so a broken walk ends in seconds. */
-const REQUESTS_ANSWERED = 400;
+const REQUESTS_ANSWERED = 600;
 
-function entry(n: number): EvertraceListEntry {
-  return {
-    id: `e${n}`, workspaceId: 'ws', listId: 'lst-1', signalId: `sig-${n}`, addedBy: null,
-    createdAt: MARK + n, updatedAt: MARK + n,
-  };
+function entry(n: number, options: { listId?: string; at?: number } = {}): EvertraceListEntry {
+  const createdAt = options.at ?? MARK + n;
+  return { id: `e${n}`, workspaceId: 'ws', listId: options.listId ?? 'lst-1', signalId: `sig-${n}`, addedBy: null, createdAt, updatedAt: createdAt };
 }
 
-/** A list the fake keeps newest first; `entries` may change between polls. */
-function listOf(entries: EvertraceListEntry[], options: { failAtRequest?: number } = {}) {
-  const store = { entries, requests: 0, failAtRequest: options.failAtRequest };
+interface Store {
+  entries: EvertraceListEntry[];
+  lists: Array<{ id: string; name: string }>;
+  /** Lists left out of the answer of `/lists`, though they exist. */
+  unlisted: Set<string>;
+  requests: number;
+  failAtRequest?: number;
+  /** Runs after each entries request is answered: the list changing between two requests. */
+  afterRequest?: (request: number) => void;
+}
+
+/**
+ * Evertrace's lists as the fake keeps them. Entries are sorted afresh on every
+ * request; entries made at the same time keep the order they were added in.
+ */
+function listOf(entries: EvertraceListEntry[], options: { failAtRequest?: number; lists?: Array<{ id: string; name: string }> } = {}) {
+  const store: Store = { entries, lists: options.lists ?? [{ id: 'lst-1', name: 'Pipeline' }], unlisted: new Set(), requests: 0, failAtRequest: options.failAtRequest };
+  const listed = (list: { id: string; name: string }) => ({
+    id: list.id, workspaceId: 'ws', createdBy: null, name: list.name, createdAt: MARK, updatedAt: MARK,
+    entriesCount: store.entries.filter((e) => e.listId === list.id).length,
+  });
   const client = {
-    listLists: async () => [{ id: 'lst-1', workspaceId: 'ws', createdBy: null, name: 'Pipeline', createdAt: MARK, updatedAt: MARK, entriesCount: store.entries.length }],
-    listListEntries: async (_listId: string, input: { page?: number; limit?: number }) => {
+    listLists: async () => store.lists.filter((list) => !store.unlisted.has(list.id)).map(listed),
+    getList: async (listId: string) => {
+      const list = store.lists.find((l) => l.id === listId);
+      if (list === undefined) throw new EvertraceApiError(404, 'GET', `/lists/${listId}`, '{"error":"not found"}');
+      const { entriesCount: _count, ...bare } = listed(list);
+      return bare;
+    },
+    listListEntries: async (listId: string, input: { page?: number; limit?: number; sortOrder?: 'asc' | 'desc' }) => {
       store.requests += 1;
       if (store.requests > REQUESTS_ANSWERED) throw new Error('the fake answers no more requests');
       if (store.failAtRequest !== undefined && store.requests === store.failAtRequest) throw new Error('Evertrace answered 500');
       const page = input.page ?? 1;
       const limit = input.limit ?? 100;
-      const sorted = [...store.entries].sort((a, b) => b.createdAt - a.createdAt);
-      return { data: sorted.slice((page - 1) * limit, page * limit), meta: { page, limit } };
+      const order = input.sortOrder === 'asc' ? 1 : -1;
+      const sorted = store.entries.filter((e) => e.listId === listId).sort((a, b) => order * (a.createdAt - b.createdAt));
+      const data = sorted.slice((page - 1) * limit, page * limit);
+      store.afterRequest?.(store.requests);
+      return { data, meta: { page, limit } };
     },
   } as unknown as EvertraceApiClient;
   return { store, client };
@@ -43,42 +68,55 @@ async function poll(client: EvertraceApiClient, cursor: unknown, listPages?: num
   return { delivered, cursor: answer.cursor };
 }
 
+/** Polls until one delivers nothing (at most `most` polls), and every delivery in order. */
+async function pollUntilQuiet(client: EvertraceApiClient, cursor: unknown, options: { listPages?: number; most?: number } = {}) {
+  const all: string[] = [];
+  let at = cursor;
+  for (let polls = 0; polls < (options.most ?? 10); polls++) {
+    const next = await poll(client, at, options.listPages);
+    at = next.cursor;
+    if (next.delivered.length === 0) return { all, cursor: at };
+    all.push(...next.delivered);
+  }
+  throw new Error(`still delivering after ${options.most ?? 10} polls`);
+}
+
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => entry(from + i));
-const named = (numbers: number[]) => numbers.map((n) => `lst-1:e${n}`).sort();
+const named = (entries: EvertraceListEntry[]) => entries.map((e) => `${e.listId}:${e.id}`).sort();
+/** Entries made before the mark: never delivered. */
+const older = (count: number) => Array.from({ length: count }, (_, i) => entry(10_000 + i, { at: MARK - 1 - i }));
+
+/** Each entry delivered once, and every one of `expected` among them. */
+function expectEachOnce(all: string[], expected: EvertraceListEntry[]) {
+  expect(new Set(all).size).toBe(all.length);
+  expect([...all].sort()).toEqual(named(expected));
+}
 
 describe('the List Entries poll with more new entries than one poll reads', () => {
-  it('25 pages at once: two polls deliver every entry, none twice', async () => {
+  it('25 pages at once: every entry arrives, none twice, and the poll after has nothing', async () => {
     const { client } = listOf(range(1, 2500));
     const first = await poll(client, { createdAfter: MARK });
-    expect(first.delivered).toHaveLength(2000);
-    const second = await poll(client, first.cursor);
-    const all = [...first.delivered, ...second.delivered];
-    expect(new Set(all).size).toBe(all.length);
-    expect([...all].sort()).toEqual(named(range(1, 2500).map((e) => Number(e.id.slice(1)))));
-    const third = await poll(client, second.cursor);
-    expect(third.delivered).toEqual([]);
+    expect(first.delivered.length).toBeGreaterThan(1500);
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    expectEachOnce([...first.delivered, ...all], range(1, 2500));
   });
 
   it('entries added between the two polls arrive once and the older ones are not skipped', async () => {
     const { client, store } = listOf(range(1, 2500));
     const first = await poll(client, { createdAfter: MARK });
     store.entries.push(...range(2501, 2650));
-    const second = await poll(client, first.cursor);
-    const third = await poll(client, second.cursor);
-    const all = [...first.delivered, ...second.delivered, ...third.delivered];
-    expect(new Set(all).size).toBe(all.length);
-    expect(all).toHaveLength(2650);
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    expectEachOnce([...first.delivered, ...all], range(1, 2650));
   });
 
   it('entries removed between the two polls do not make the next poll skip an older one', async () => {
     const { client, store } = listOf(range(1, 2500));
     const first = await poll(client, { createdAfter: MARK });
-    // 150 of the entries already read go, so every page number below them shifts up by one and a half pages.
     store.entries = store.entries.filter((e) => e.createdAt - MARK < 2300 || e.createdAt - MARK >= 2450);
-    const second = await poll(client, first.cursor);
-    const all = [...first.delivered, ...second.delivered];
-    for (const e of store.entries) expect(all).toContain(`lst-1:${e.id}`);
-    expect(new Set(all).size).toBe(all.length);
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    const both = [...first.delivered, ...all];
+    for (const e of store.entries) expect(both).toContain(`lst-1:${e.id}`);
+    expect(new Set(both).size).toBe(both.length);
   });
 
   it('a page that fails midway leaves the checkpoint where it was, and the next poll reads everything', async () => {
@@ -87,9 +125,8 @@ describe('the List Entries poll with more new entries than one poll reads', () =
     await expect(poll(client, cursor)).rejects.toThrow(/500/);
     expect(cursor).toEqual({ createdAfter: MARK });
     store.failAtRequest = undefined;
-    const first = await poll(client, cursor);
-    const second = await poll(client, first.cursor);
-    expect(new Set([...first.delivered, ...second.delivered]).size).toBe(2500);
+    const { all } = await pollUntilQuiet(client, cursor);
+    expectEachOnce(all, range(1, 2500));
   });
 
   it('a page that fails while the rest is being read keeps the rest to be read', async () => {
@@ -99,41 +136,61 @@ describe('the List Entries poll with more new entries than one poll reads', () =
     store.failAtRequest = 3;
     await expect(poll(client, first.cursor)).rejects.toThrow(/500/);
     store.failAtRequest = undefined;
-    const second = await poll(client, first.cursor);
-    expect(new Set([...first.delivered, ...second.delivered]).size).toBe(2500);
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    expectEachOnce([...first.delivered, ...all], range(1, 2500));
   });
 
   it('list_pages sets how many pages one poll reads', async () => {
-    const { client } = listOf(range(1, 450));
+    const { client, store } = listOf(range(1, 450));
     const first = await poll(client, { createdAfter: MARK }, 2);
-    expect(first.delivered).toHaveLength(200);
-    const second = await poll(client, first.cursor, 2);
-    const third = await poll(client, second.cursor, 2);
-    // A poll that starts a page back to prove nothing was skipped has two pages for one new page.
-    const fourth = await poll(client, third.cursor, 2);
-    const all = [...first.delivered, ...second.delivered, ...third.delivered, ...fourth.delivered];
-    expect(new Set(all).size).toBe(450);
-    expect(all).toHaveLength(450);
+    expect(first.delivered.length).toBeGreaterThan(100);
+    expect(first.delivered.length).toBeLessThanOrEqual(200);
+    store.requests = 0;
+    const { all } = await pollUntilQuiet(client, first.cursor, { listPages: 2 });
+    expectEachOnce([...first.delivered, ...all], range(1, 450));
   });
 
   it('a ceiling of one page still moves on at every poll', async () => {
     const { client } = listOf(range(1, 350));
-    const all: string[] = [];
-    let cursor: unknown = { createdAfter: MARK };
-    for (let polls = 0; polls < 8; polls++) {
-      const next = await poll(client, cursor, 1);
-      all.push(...next.delivered);
-      cursor = next.cursor;
-    }
-    expect(new Set(all).size).toBe(350);
-    expect(all).toHaveLength(350);
+    const { all } = await pollUntilQuiet(client, { createdAfter: MARK }, { listPages: 1, most: 8 });
+    expectEachOnce(all, range(1, 350));
   });
 
-  it('a list that fits in the pages read keeps a plain checkpoint', async () => {
-    const { client } = listOf(range(1, 150));
+  it('a list that fits in one page costs one request and keeps a small checkpoint', async () => {
+    const { client, store } = listOf([...range(1, 50), ...older(60)]);
     const first = await poll(client, { createdAfter: MARK });
-    expect(first.delivered).toHaveLength(150);
-    expect(first.cursor).toEqual({ createdAfter: MARK + 150 });
+    expect(first.delivered).toHaveLength(50);
+    expect(store.requests).toBe(1);
+    expect(first.cursor).toEqual({ createdAfter: MARK, lists: { 'lst-1': { after: MARK + 50, seen: ['e50'] } } });
+  });
+});
+
+describe('a list that changes between polls or while it is read (LIMITS-A review)', () => {
+  it.each([600, 1600])('E1: %i delivered entries removed before the rest is read: the rest still arrives', async (removed) => {
+    const { client, store } = listOf([...range(1, 2500), ...older(300)]);
+    const first = await poll(client, { createdAfter: MARK });
+    // The newest delivered entries go, as a run that moves processed entries off the list does.
+    const newest = first.delivered.map((id) => Number(id.slice('lst-1:e'.length))).sort((a, b) => b - a).slice(0, removed);
+    store.entries = store.entries.filter((e) => !newest.includes(Number(e.id.slice(1))));
+    const { all } = await pollUntilQuiet(client, first.cursor);
+    expectEachOnce([...first.delivered, ...all], range(1, 2500));
+  });
+});
+
+describe('a checkpoint written by an earlier version', () => {
+  it('the stretches the round before kept are each read, and none of their entries is lost', async () => {
+    const { client } = listOf([...range(1, 2500), ...older(10)]);
+    // As the earlier version left it after reading the newest 2,000.
+    const cursor = { createdAfter: MARK + 2500, gaps: [{ listId: 'lst-1', after: MARK, before: MARK + 501, page: 21, seenAtBefore: ['e501'] }] };
+    const { all } = await pollUntilQuiet(client, cursor);
+    for (const e of range(1, 500)) expect(all).toContain(`lst-1:${e.id}`);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('a stretch it cannot read fails the poll by name', async () => {
+    const { client } = listOf(range(1, 5));
+    await expect(poll(client, { createdAfter: MARK, gaps: [{ listId: 'lst-1', after: 'soon' }] })).rejects.toThrow(/checkpoint/);
+    await expect(poll(client, { createdAfter: MARK, lists: { 'lst-1': { after: MARK, seen: [3] } } })).rejects.toThrow(/checkpoint/);
   });
 });
 

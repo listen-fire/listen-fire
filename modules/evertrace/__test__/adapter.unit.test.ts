@@ -1729,8 +1729,8 @@ describe('pollEvertrace — List Entries', () => {
         fields: expect.objectContaining({ 'Added At': new Date(CREATED_AT + 1_000).toISOString(), 'List Id': 'lst-1', 'List Name': 'Watchlist' }),
       },
     });
-    expect((answer.cursor as { createdAfter: number }).createdAfter).toBe(CREATED_AT + 60_000);
-    // Newest first, so the walk can stop at the mark.
+    expect(answer.cursor).toEqual({ createdAfter: CREATED_AT, lists: { 'lst-1': { after: CREATED_AT + 60_000, seen: ['ent-b'] } } });
+    // Newest first: one page holding an entry older than the list's place holds everything new.
     expect(listListEntries).toHaveBeenCalledWith('lst-1', {
       page: 1,
       limit: 100,
@@ -1739,22 +1739,21 @@ describe('pollEvertrace — List Entries', () => {
     });
   });
 
-  it('pages until a page carries something already seen', async () => {
-    const page1 = Array.from({ length: 100 }, (_, i) =>
-      listEntry({ id: `p1-${i}`, createdAt: CREATED_AT + 100_000 - i }),
-    );
-    const page2 = [
+  it('reads a list with more than a page of new entries oldest first, to its end', async () => {
+    const rows = [
+      ...Array.from({ length: 100 }, (_, i) => listEntry({ id: `p1-${i}`, createdAt: CREATED_AT + 100_000 - i })),
       listEntry({ id: 'p2-fresh', createdAt: CREATED_AT + 1 }),
       listEntry({ id: 'p2-seen', createdAt: CREATED_AT - 1 }),
     ];
-    const listListEntries = jest.fn(async (_listId: string, opts: { page?: number }) => ({
-      data: opts.page === 1 ? page1 : page2,
-      meta: { page: opts.page ?? 1, limit: 100 },
-    }));
+    const listListEntries = jest.fn(async (_listId: string, opts: { page?: number; limit?: number; sortOrder?: string }) => {
+      const limit = opts.limit ?? 100;
+      const sorted = [...rows].sort((a, b) => (opts.sortOrder === 'asc' ? a.createdAt - b.createdAt : b.createdAt - a.createdAt));
+      return { data: sorted.slice(((opts.page ?? 1) - 1) * limit, (opts.page ?? 1) * limit), meta: { page: opts.page ?? 1, limit } };
+    });
     const answer = await poll(fakeClient({ listListEntries }), { cursor: { createdAfter: CREATED_AT } });
-    expect(listListEntries).toHaveBeenCalledTimes(2);
     expect(answer.arrivals).toHaveLength(101);
     expect(ids(answer).includes('lst-1:p2-seen')).toBe(false);
+    expect(listListEntries.mock.calls.some(([, opts]) => opts.sortOrder === 'asc')).toBe(true);
   });
 
   it('covers every list in the workspace when the listen names none', async () => {
