@@ -67,6 +67,13 @@ describe('sending the bytes of a file to Affinity', () => {
     expect(upload.headers['content-type']).toMatch(/^multipart\/form-data; boundary=/);
   });
 
+  it('a file name is sent as written, not percent-encoded (M3)', async () => {
+    const { operations, host, write, uploads } = setup(() => bytesOf('hello world'));
+    await createFile({ operations, host, write: write({ ...stored, name: 'résumé v2.pdf', size: 11 }) });
+    expect(uploads[0].body).toContain('filename="résumé v2.pdf"');
+    expect(Number(uploads[0].headers['content-length'])).toBe(new TextEncoder().encode(uploads[0].body).length);
+  });
+
   it("text composed in the program body is one part as long as its UTF-8 bytes", async () => {
     const { operations, host, write, uploads } = setup(() => {
       throw new Error('not read');

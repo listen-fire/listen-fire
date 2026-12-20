@@ -135,8 +135,9 @@ export async function createFile(input: {
  * read from the host as a stream, opened again for each attempt.
  */
 function uploadPart({ fileValue, fileName, host }: { fileValue: FileValue; fileName: string; host: { files: Pick<ModuleFileStreams, 'read'> } }) {
-  // Encoded as it was before the part was a stream, so Affinity sees the same name.
-  const filename = encodeURIComponent(fileName);
+  // As written: the multipart part escapes what a header cannot hold, and a
+  // percent-encoded name would show in Affinity as `r%C3%A9sum%C3%A9.pdf`.
+  const filename = fileName;
   if (fileValue.source === undefined && typeof fileValue.content === 'string') {
     const bytes = new TextEncoder().encode(fileValue.content);
     return { filename, contentType: fileValue.contentType ?? 'text/plain', length: bytes.length, source: bytes };

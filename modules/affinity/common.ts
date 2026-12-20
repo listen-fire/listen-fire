@@ -62,7 +62,8 @@ function ownsEmail(candidates: (string | null | undefined)[] | null | undefined,
  *  domain is written as authored. */
 function domainHost(domain: string): string | null {
   const host = urlOf(domain)?.hostname;
-  return host ? host.replace(/^www\./, '') : null;
+  // `acme.com.` is `acme.com` written as a fully qualified name.
+  return host ? host.replace(/^www\./, '').replace(/\.$/, '') : null;
 }
 
 /** Split a full name at its last token: the last whitespace-separated token

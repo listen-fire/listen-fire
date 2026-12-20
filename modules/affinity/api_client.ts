@@ -160,8 +160,7 @@ class AffinityRequestError extends Error {
 }
 
 /** A write Affinity refused with a 4xx: nothing was written, so sending it
- *  again does not apply it twice. It carries the status and body as `AffinityRequestError` does,
- *  and, for a 400 or 422, is what a note's create reports and walks past. */
+ *  again does not apply it twice. It carries the status and body as `AffinityRequestError` does. */
 class AffinityWriteRefusedError extends WriteNotAppliedError {
   constructor(
     status: number,
@@ -762,7 +761,8 @@ class AffinityAPIClient {
     }
     if (multipart) Object.assign(headers, multipart.headers);
 
-    logger.info(url.toString());
+    // The route alone: a search's query carries the name or email searched for.
+    logger.info(`${method} ${route}`);
     const write = method !== 'GET';
     if (write && this.ledger) this.ledger.sent += 1;
 
@@ -813,7 +813,7 @@ class AffinityAPIClient {
           if (landed && typeof id === 'number') landed.id = id;
           return answer;
         } catch (e) {
-          logger.error(json);
+          logger.error(`Affinity answered ${method} ${route} in a shape the module does not read`);
           throw e;
         }
       } catch (e) {
@@ -1266,7 +1266,7 @@ class AffinityAPIClient {
     const entries = await this.getEntityListEntries({ entityId, entityType });
 
     const entriesInThisList = entries.filter((entry) => entry.list_id === list.id);
-    logger.info(`[AffinityV3] getExistingListEntryId: entityType=${entityType}, entityId=${entityId}, listId=${list.id}, allEntries=${JSON.stringify(entries.map((e) => ({ id: e.id, list_id: e.list_id, created_at: e.created_at })))}, matched=${entriesInThisList.length}`);
+    logger.info(`[AffinityV3] getExistingListEntryId: list ${list.id}, ${entries.length} entries on the record, ${entriesInThisList.length} on this list`);
     if (entriesInThisList.length) {
       return entriesInThisList[0].id;
     }
@@ -1544,22 +1544,6 @@ class AffinityAPIClient {
       if (e instanceof AffinityMergedEntityError) throw new WriteNotAppliedError(`Affinity Error: 422: ${e.message}`, { status: 422, cause: e });
       throw e;
     }
-  }
-
-  async getAllNotes({ orgId }: { orgId: number }) {
-    const notes = await this.fetch({
-      route: `/notes`,
-      query: { organization_id: orgId.toString() },
-      method: 'GET',
-      responseValidator: z.object({
-        notes: noteValidator.array(),
-        next_page_token: z.string().nullish(),
-      }),
-    });
-
-    // TODO: paginate through
-
-    return notes.notes;
   }
 
   /**

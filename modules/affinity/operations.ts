@@ -169,7 +169,7 @@ export class AffinityOperations {
   }): Promise<AffinityPersonRecord | null> {
     const parts = this.personNameParts({ name, firstName, lastName });
     if (!parts) {
-      logger.warn('Skipping Affinity createPerson: no name to create a person from', { email });
+      logger.warn('Skipping Affinity createPerson: no name to create a person from');
       return null;
     }
 
@@ -183,10 +183,6 @@ export class AffinityOperations {
       return person;
     } catch (e) {
       logger.error('Affinity createPerson API call failed', {
-        name,
-        firstName: parts.firstName,
-        lastName: parts.lastName,
-        email,
         orgId,
         error: e instanceof Error ? e.message : e,
       });
