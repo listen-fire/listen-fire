@@ -720,6 +720,18 @@ mod tests {
         );
     }
 
+    /// A call never sent to the module is not one that may have applied: it reads as not reached, for a write too.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_call_never_sent_to_a_module_reads_as_not_reached() {
+        use module_component::ComponentError;
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        for failed in [ComponentError::Busy { running: 8, waiting: 32 }, ComponentError::WaitedOut(std::time::Duration::from_secs(3)), ComponentError::NotSent("listen-fire stopped this copy of the module".into())] {
+            let fault = component_fault(&airtable, "createRecord", failed.clone());
+            assert!(matches!(&fault, RpcError::Unreachable(text) if text.contains("was not sent \"createRecord\"") || text.contains("is busy")), "{failed:?}: {fault:?}");
+        }
+    }
+
     /// A read the host cut short fails the call that then answered success: as the module's own
     /// "may have applied" error for a write, as an ordinary module failure for any other method.
     #[cfg(feature = "wasm")]

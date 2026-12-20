@@ -1775,6 +1775,10 @@ data: {"type":"message_stop"}"#.to_owned(),
             let (trapped, _) = crate::llm_calls::judgment(failing(ComponentError::Crashed("wasm trap: wasm `unreachable` instruction executed".into()))).await;
             assert!(trapped.is_err());
             assert_eq!(door(), before, "a trap does not retire the copy");
+            // A judge has no bound on its calls, so none waits and none reaches this in a run; the copy was not asked, so it is kept.
+            let (never_sent, _) = crate::llm_calls::judgment(failing(ComponentError::NotSent("listen-fire stopped this copy of the module".into()))).await;
+            assert!(never_sent.is_err());
+            assert_eq!(door(), before, "a call that was never sent to the copy does not retire it");
             let (timed_out, _) = crate::llm_calls::judgment(failing(ComponentError::TimedOut(Duration::from_secs(1)))).await;
             assert!(timed_out.is_err());
             assert_ne!(door(), before, "past the deadline the host holds the copy to, the host gave up: the copy is retired");

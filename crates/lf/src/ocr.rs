@@ -316,6 +316,18 @@ mod tests {
     #[cfg(feature = "serve")]
     use crate::slot_server::Refusal;
 
+    /// A read that was never sent to the module (busy, out of time waiting, waiting when its copy stopped) cost nothing.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_read_that_was_never_sent_to_the_module_costs_nothing() {
+        use module_component::ComponentError;
+        for failed in [ComponentError::Busy { running: 8, waiting: 32 }, ComponentError::WaitedOut(std::time::Duration::from_secs(3)), ComponentError::NotSent("stopped".into())] {
+            let error = crate::slot_client::component_failure("the ocr module", failed.clone());
+            assert_eq!(error.decided(), crate::slot_client::Decided::NotSent, "{failed:?}");
+            assert!(spent(&error).is_empty(), "{failed:?}");
+        }
+    }
+
     #[test]
     fn an_image_is_known_by_its_content_type_or_else_its_extension() {
         assert_eq!(image_type("image/png", "bin"), Some("image/png"));
