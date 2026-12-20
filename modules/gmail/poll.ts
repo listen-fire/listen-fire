@@ -37,6 +37,7 @@ import {
 import { LabelNames, isSystemLabel } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
 import { combineGmailQueries } from './filter';
+import { GMAIL_DEFAULT_SETTINGS, type GmailSettings } from './settings';
 import { labelingLandingFields, messageLandingFields } from './schema';
 import {
   GMAIL_LABELINGS_COLLECTION,
@@ -251,7 +252,10 @@ function holdsAll(fields: Record<string, unknown>, rest: readonly TakenCompariso
 
 /** One mailbox's poll, over the client its host's credential reaches it with. */
 export class GmailPollSource {
-  constructor(private readonly client: GmailClientSource) {}
+  constructor(
+    private readonly client: GmailClientSource,
+    private readonly settings: GmailSettings = GMAIL_DEFAULT_SETTINGS,
+  ) {}
 
   async poll(input: PollEdgeInput): Promise<PollEdgeAnswer> {
     const watch = watchOf(input.edge, input.filter);
@@ -352,8 +356,33 @@ export class GmailPollSource {
     if (!input.messages) return { refs: [], labelled: [], historyId: profile.historyId };
     const sinceMs = input.lastSeenAt ? Date.parse(input.lastSeenAt) : NaN;
     const since = Number.isNaN(sinceMs) ? input.now - RESYNC_FALLBACK_MS : sinceMs;
-    const { messages } = await client.listMessages({ ...searchOf(plan, [afterTerm(since), input.query]), maxResults: MAX_PER_TICK });
+    const messages = await this.resyncMessages({ client, search: searchOf(plan, [afterTerm(since), input.query]), since });
     return { refs: dedupe(messages), labelled: [], historyId: profile.historyId };
+  }
+
+  /**
+   * Every message of the resync search, page by page. The poll's checkpoint is
+   * only written from a poll that returns, so a resync that stops here (the
+   * ceiling, a cursor given twice, a failing page) leaves the checkpoint where
+   * it was and the next poll resyncs from the same place: nothing is skipped.
+   */
+  private async resyncMessages(input: { client: GmailApiClient; search: { query: string; includeSpamTrash?: true }; since: number }): Promise<GmailMessageRef[]> {
+    const { resyncPages } = this.settings;
+    const what = `the messages since ${new Date(input.since).toISOString()} after Gmail dropped its change marker`;
+    const messages: GmailMessageRef[] = [];
+    let pageToken: string | undefined;
+    for (let page = 1; ; page += 1) {
+      const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
+      messages.push(...result.messages);
+      if (result.nextPageToken === undefined) return messages;
+      if (result.nextPageToken === pageToken) {
+        throw new Error(`@lf/gmail: reading ${what} was given the same page token twice, after ${page} pages and ${messages.length} messages, so it cannot tell where the rest is. The poll's checkpoint did not move.`);
+      }
+      if (page >= resyncPages) {
+        throw new Error(`@lf/gmail: reading ${what} stopped after ${page} pages (${messages.length} messages) with more still to read. Raise the setting resync_pages (now ${resyncPages}) to read more. The poll's checkpoint did not move, so the next poll starts from the same place.`);
+      }
+      pageToken = result.nextPageToken;
+    }
   }
 
   /**

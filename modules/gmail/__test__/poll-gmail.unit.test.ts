@@ -14,6 +14,7 @@ import {
   type GmailProfile,
 } from '../api_client';
 import { GmailPollSource } from '../poll';
+import { gmailSettingsFrom } from '../settings';
 
 
 function wireMessage(id: string, labelIds: string[] = ['INBOX']): GmailMessage {
@@ -57,6 +58,12 @@ function fakeClient(setup: {
   search?: GmailMessageRef[];
   /** A PAGED search instead: page n's token is `"search:<n>"`. */
   searchPages?: GmailMessageRef[][];
+  /** The search answers a page with the token it was asked with. */
+  repeatToken?: boolean;
+  /** The nth (from 1) `messages.list` fails. */
+  failListAt?: number;
+  /** A broken loop fails in seconds: past this many `messages.list` requests the fake throws. */
+  mostLists?: number;
 }) {
   const calls: Calls = { history: [], list: [], get: [], labels: 0 };
   const byId = new Map(setup.messages.map((m) => [m.id, m]));
@@ -96,9 +103,11 @@ function fakeClient(setup: {
       pageToken?: string;
     }) {
       calls.list.push(input);
+      if (calls.list.length > (setup.mostLists ?? 50)) throw new Error('the fake answers no more messages.list requests');
+      if (calls.list.length === setup.failListAt) throw new GmailApiError('other', 500, 'users.messages.list', 'boom');
       if (setup.searchPages === undefined) return { messages: setup.search ?? [] };
       const index = input.pageToken === undefined ? 0 : Number(input.pageToken.split(':')[1]);
-      const next = index + 1 < setup.searchPages.length ? `search:${index + 1}` : undefined;
+      const next = index + 1 < setup.searchPages.length ? `search:${setup.repeatToken ? 1 : index + 1}` : undefined;
       return {
         messages: setup.searchPages[index],
         ...(next !== undefined ? { nextPageToken: next } : {}),
@@ -348,6 +357,43 @@ describe('an expired change marker', () => {
     expect(calls.list[0]).toEqual({ query: `label:INBOX after:${since} -from:project-a.vc`, maxResults: 100 });
     expect(ids(answer)).toEqual(['pitch']);
     expect(answer.cursor).toMatchObject({ historyId: '9000' });
+  });
+
+  const resyncPages = (counts: number[]) => counts.map((count, page) => Array.from({ length: count }, (_, n) => ({ id: `p${page}m${n}`, threadId: 't' })));
+  const resyncMessages = (pages: { id: string }[][]) => pages.flat().map((ref) => wireMessage(ref.id));
+
+  it('reads every page of the resync, delivers each message once, and moves the mark', async () => {
+    const pages = resyncPages([100, 100, 40]);
+    const { source, calls } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 5 });
+    const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+
+    const delivered = ids(answer);
+    expect(delivered).toHaveLength(240);
+    expect(new Set(delivered).size).toBe(240);
+    expect(calls.list.map((call) => call.pageToken)).toEqual([undefined, 'search:1', 'search:2']);
+    expect(calls.get).toHaveLength(240);
+    expect(answer.cursor).toMatchObject({ historyId: '9000' });
+  });
+
+  it('fails the poll when a page of the resync fails, so no checkpoint is returned', async () => {
+    const pages = resyncPages([100, 100, 40]);
+    const { source } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, failListAt: 2, mostLists: 5 });
+    await expect(source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(/messages.list failed/);
+  });
+
+  it('fails by name past resync_pages, saying how far it got and the setting that raises it', async () => {
+    const pages = resyncPages([100, 100, 40]);
+    const { client } = fakeClient({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, mostLists: 5 });
+    const twoPages = new GmailPollSource(async () => asClient(client), gmailSettingsFrom({ resync_pages: '2' }));
+    await expect(twoPages.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(
+      /reading the messages since 2026-09-21T00:00:00.000Z after Gmail dropped its change marker stopped after 2 pages \(200 messages\) with more still to read. Raise the setting resync_pages \(now 2\)/,
+    );
+  });
+
+  it('fails by name when Gmail gives the same page token twice', async () => {
+    const pages = resyncPages([10, 10, 10]);
+    const { source } = pollWith({ messages: resyncMessages(pages), historyExpired: true, searchPages: pages, repeatToken: true, mostLists: 6 });
+    await expect(source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK })).rejects.toThrow(/was given the same page token twice, after 2 pages and 20 messages/);
   });
 
   it('never replays label additions: the resync skips them and marks from now', async () => {
