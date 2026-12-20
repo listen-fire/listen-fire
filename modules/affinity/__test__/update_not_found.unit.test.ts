@@ -129,4 +129,29 @@ describe('an update of a record the judge picked (T1, T10)', () => {
       adapter.updateRecord({ recordType: 'Person', externalId: '4040', fields: { 'First name': 'Ada' }, parentLinks: [], mutationContext: MUTATION }),
     ).resolves.toEqual(UPDATE_NOT_FOUND);
   });
+
+  it.each([
+    ['company', 'Organization', '/organizations', { Name: 'Velth' }],
+    ['person', 'Person', '/persons', { 'First name': 'Ada' }],
+  ])('a %s the first read answers 500 for, with 404 in the body, is not gone', async (_name, recordType, root, fields) => {
+    const fake = new FakeAffinity();
+    const record = recordType === 'Person' ? fake.person({ first: 'Ada', last: 'Byron' }) : fake.org({ name: 'Veltha', domain: 'veltha.test' });
+    const adapter = adapterOn(fake);
+    const real = global.fetch;
+    global.fetch = (async (input: URL | string, init?: RequestInit) =>
+      (init?.method ?? 'GET') === 'GET' && new URL(String(input)).pathname === `${root}/${record.id}`
+        ? new Response('{"message":"upstream route 404 timed out"}', { status: 500 })
+        : real(input, init)) as typeof fetch;
+
+    const outcome = await adapter
+      .updateRecord({ recordType, externalId: String(record.id), fields, parentLinks: [], mutationContext: MUTATION })
+      .then(
+        (result) => result,
+        (e: unknown) => e,
+      );
+
+    expect(outcome).not.toEqual(UPDATE_NOT_FOUND);
+    expect(outcome).toBeInstanceOf(Error);
+    expect(posts(fake, root)).toEqual([]);
+  });
 });

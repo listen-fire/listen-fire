@@ -12,11 +12,11 @@ import type {
   UpdateWriteResult,
 } from 'movement-engine/public/adapter';
 
-import { AffinityMergedEntityError } from './api_client';
+import { AffinityMergedEntityError, isAffinityNotFound } from './api_client';
 import { writeParentLinks } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE } from './types';
-import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';
+import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 import {
   applyCustomReferenceParentLinks,
   buildPersonData,
@@ -166,7 +166,7 @@ export async function updatePerson(input: {
   try {
     await input.operations.getClient().getPersonById(affinityId);
   } catch (err) {
-    if (isHttp404(err)) return UPDATE_NOT_FOUND;
+    if (isAffinityNotFound(err)) return UPDATE_NOT_FOUND;
     throw err;
   }
   const result: UpdateWriteResult = await createPerson({

@@ -159,6 +159,9 @@ class AffinityRequestError extends Error {
   }
 }
 
+/** Whether Affinity answered 404, by the response's status and nothing in its body. */
+export const isAffinityNotFound = (error: unknown): boolean => error instanceof AffinityRequestError && error.status === 404;
+
 /** A write Affinity refused with a 4xx: nothing was written, so sending it
  *  again does not apply it twice. It carries the status and body as `AffinityRequestError` does. */
 class AffinityWriteRefusedError extends WriteNotAppliedError {

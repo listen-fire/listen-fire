@@ -14,7 +14,7 @@ import type {
 } from 'movement-engine/public/adapter';
 
 import { attachPersonToOrganisation } from './employer_association';
-import { AffinityMergedEntityError } from './api_client';
+import { AffinityMergedEntityError, isAffinityNotFound } from './api_client';
 import { writeParentLinks } from 'engine-contracts/adapter';
 import { logger } from 'movement-engine/public/log';
 import {
@@ -33,7 +33,7 @@ import {
   type WebUrlSource,
 } from './shared';
 import { AFFINITY_ADAPTER_TYPE, decodedFixedType } from './types';
-import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';
+import { UPDATE_NOT_FOUND } from 'module-kit/adapter/not_found';
 
 /** Write the BUILT-IN person↔org association from the PERSON side: a person
  *  parent (`write person -[:Organizations]-> org`) means this organization
@@ -152,7 +152,7 @@ export async function updateOrganization(input: {
   try {
     await input.operations.getClient().getOrganisationById(affinityId);
   } catch (err) {
-    if (isHttp404(err)) return UPDATE_NOT_FOUND;
+    if (isAffinityNotFound(err)) return UPDATE_NOT_FOUND;
     throw err;
   }
   const result: UpdateWriteResult = await createOrganization({
