@@ -141,6 +141,22 @@ export const EVERTRACE_LIST_ID_FIELD_ID = 'listId';
  */
 export interface EvertraceCheckpoint {
   createdAfter?: number;
+  /** `List Entries` only: stretches of a list's entries a poll did not read, each read by the next poll. */
+  gaps?: EvertraceGap[];
+}
+
+/**
+ * Entries of one list made after `after` and before `before` that no poll has
+ * read yet, because the list held more new entries than a poll reads. The
+ * entries made at `before` itself are unread except those in `seenAtBefore`.
+ * `page` is the page, newest first, that the read had reached.
+ */
+export interface EvertraceGap {
+  listId: string;
+  after: number;
+  before: number;
+  page: number;
+  seenAtBefore: string[];
 }
 
 /**

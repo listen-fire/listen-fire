@@ -15,7 +15,7 @@ The credential asks for:
 - `apiKey`: your Evertrace API key.
 - `baseUrl` (optional): the address of the Evertrace API. Empty means `https://api.evertrace.ai`.
 
-The module reaches `api.evertrace.ai`. It has no other settings. How often a listen looks for new items is `pollEvery` in `lf.yaml`, five minutes by default.
+The module reaches `api.evertrace.ai`. How often a listen looks for new items is `pollEvery` in `lf.yaml`, five minutes by default.
 
 ## What a program can read and write
 
@@ -53,6 +53,12 @@ listen to evertrace-[e:`List Entries` WHERE e.`List Name` == "Pipeline"]-> fire 
 - A change to an existing signal does not fire.
 
 ## Limits
+
+| Setting | Default | What it sets |
+|---|---|---|
+| `list_pages` | 20 | The most pages of one list's entries one poll reads, 100 entries each. A list with more new entries than that is read over several polls: each poll carries on where the last one stopped, and every entry arrives once. |
+
+A listen on `List Entries` reads 100 new entries per request, so 10,000 new entries take about 105 requests, spread over five polls at the default (each later poll also re-reads one page, which shows that none was skipped).
 
 - A read that fails with a server error, a lost connection or a rate limit is tried up to four times. A write is tried again only after a rate limit or when the connection was never made. Any other failure of a write says it may have been applied.
 - After a rate limit the module waits the seconds Evertrace states in `Retry-After`, or 2 seconds when it states none. All the waiting on one request adds up to at most 60 seconds, and a longer wait fails the call at once.

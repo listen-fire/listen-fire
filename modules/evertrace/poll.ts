@@ -24,6 +24,7 @@ import type {
 
 import { landingFields } from './adapter';
 import { narrowsAnything, savedSearchFilter } from './saved_search';
+import { EVERTRACE_DEFAULT_SETTINGS, type EvertraceSettings } from './settings';
 import {
   EVERTRACE_LIST_ENTRIES_COLLECTION,
   EVERTRACE_LIST_ENTRY_DISPLAY_NAME,
@@ -37,6 +38,7 @@ import {
   EVERTRACE_SIGNAL_TYPE_ID,
   encodeListEntryId,
   type EvertraceCheckpoint,
+  type EvertraceGap,
 } from './types';
 
 /** An arrival that landed (the gone kind is never a poll's). */
@@ -45,11 +47,6 @@ type Arrival = Extract<PollEdgeAnswer['arrivals'][number], { landing: unknown }>
 /** Rows per request. Evertrace's envelope carries no total, so a SHORT page is
  *  the end of the collection. */
 const PAGE_SIZE = 100;
-
-/** The list-entry poll walks newest-first pages; this bounds how far back it
- *  will walk when the cutoff is never reached (a list that has been quiet is
- *  otherwise paged in full on every tick). */
-const MAX_LIST_PAGES = 20;
 
 /** Saved searches whose stored rows have already been logged, so the raw
  *  vocabulary reaches production logs ONCE per search per process rather than
@@ -60,6 +57,30 @@ function mark(cursor: unknown): number | undefined {
   if (typeof cursor !== 'object' || cursor === null) return undefined;
   const value: unknown = Reflect.get(cursor, 'createdAfter');
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** The stretches the last poll left unread (see `EvertraceGap`). A cursor this
+ *  module did not write holds none. */
+function gapsOf(cursor: unknown): EvertraceGap[] {
+  if (typeof cursor !== 'object' || cursor === null) return [];
+  const value: unknown = Reflect.get(cursor, 'gaps');
+  if (!Array.isArray(value)) return [];
+  const gaps: EvertraceGap[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) continue;
+    const listId: unknown = Reflect.get(item, 'listId');
+    const after: unknown = Reflect.get(item, 'after');
+    const before: unknown = Reflect.get(item, 'before');
+    const page: unknown = Reflect.get(item, 'page');
+    const seenAtBefore: unknown = Reflect.get(item, 'seenAtBefore');
+    if (
+      typeof listId === 'string' && typeof after === 'number' && typeof before === 'number' && typeof page === 'number' &&
+      Array.isArray(seenAtBefore) && seenAtBefore.every((id) => typeof id === 'string')
+    ) {
+      gaps.push({ listId, after, before, page, seenAtBefore });
+    }
+  }
+  return gaps;
 }
 
 /** The texts a taken filter names on `names` (a field by either spelling), and
@@ -76,7 +97,7 @@ function split(taken: readonly TakenComparison[], names: readonly string[]): { n
   return { named, rest };
 }
 
-export async function pollEvertrace(client: EvertraceApiClient, input: PollEdgeInput, options: { log: ModuleLog }): Promise<PollEdgeAnswer> {
+export async function pollEvertrace(client: EvertraceApiClient, input: PollEdgeInput, options: { log: ModuleLog; settings?: EvertraceSettings }): Promise<PollEdgeAnswer> {
   if (input.edge !== EVERTRACE_SIGNALS_COLLECTION && input.edge !== EVERTRACE_LIST_ENTRIES_COLLECTION) {
     throw new Error(
       `@lf/evertrace: no edge ${input.edge} to poll (its listenable edges are ${EVERTRACE_SIGNALS_COLLECTION} and ${EVERTRACE_LIST_ENTRIES_COLLECTION})`,
@@ -94,17 +115,20 @@ export async function pollEvertrace(client: EvertraceApiClient, input: PollEdgeI
   const read =
     input.edge === EVERTRACE_SIGNALS_COLLECTION
       ? await signalArrivals({ client, since, taken, log: options.log })
-      : await entryArrivals({ client, since, taken });
+      : await entryArrivals({ client, since, taken, gaps: gapsOf(input.cursor), pages: (options.settings ?? EVERTRACE_DEFAULT_SETTINGS).listPages });
 
   // Oldest first — a run processes what Evertrace found in the order it found it.
   read.arrivals.sort((a, b) => (a.occurredAt ?? '').localeCompare(b.occurredAt ?? ''));
-  return { arrivals: read.arrivals, cursor: { createdAfter: read.newest } satisfies EvertraceCheckpoint };
+  const gaps = read.gaps ?? [];
+  return { arrivals: read.arrivals, cursor: { createdAfter: read.newest, ...(gaps.length > 0 ? { gaps } : {}) } satisfies EvertraceCheckpoint };
 }
 
 interface Read {
   arrivals: Arrival[];
   /** The newest `createdAt` seen, delivered or not, so none is read again. */
   newest: number;
+  /** Stretches of a list this poll did not reach, to be read at the next one. */
+  gaps?: EvertraceGap[];
 }
 
 /** The signals created since the mark: through each saved search the filter
@@ -147,9 +171,11 @@ async function entryArrivals(input: {
   client: EvertraceApiClient;
   since: number;
   taken: readonly TakenComparison[] | undefined;
+  gaps: readonly EvertraceGap[];
+  pages: number;
 }): Promise<Read> {
   const { named: lists, rest } = split(input.taken ?? [], [EVERTRACE_LIST_NAME_FIELD, EVERTRACE_LIST_NAME_FIELD_ID]);
-  const entries = await entriesSinceCreation({ client: input.client, createdAfter: input.since, lists });
+  const { entries, gaps } = await entriesSinceCreation({ client: input.client, createdAfter: input.since, lists, gaps: input.gaps, pages: input.pages });
   const arrivals = entries
     .map(({ entry, list }): Arrival => ({
       edge: EVERTRACE_LIST_ENTRIES_COLLECTION,
@@ -164,7 +190,7 @@ async function entryArrivals(input: {
       ...(input.taken !== undefined ? { takenApplied: true } : {}),
     }))
     .filter((arrival) => rest.every((comparison) => holds(arrival.landing.fields[comparison.field], comparison)));
-  return { arrivals, newest: Math.max(input.since, ...entries.map(({ entry }) => entry.createdAt)) };
+  return { arrivals, newest: Math.max(input.since, ...entries.map(({ entry }) => entry.createdAt)), gaps };
 }
 
 /** The unfiltered poll: Evertrace's own `created_after` does the bounding, so
@@ -238,29 +264,111 @@ async function signalsFromSearch(input: {
  * workspace-wide entry listing and no `created_after` on the one there is — so
  * this asks each list in scope for its newest entries first and stops at the
  * mark. No list named covers every list the workspace has.
+ *
+ * A list with more new entries than `pages` pages hold is read as far as the
+ * pages go. The unread stretch (older than the oldest read, newer than the
+ * mark) is handed back as a gap, so the checkpoint moves up over what was read
+ * and the next poll reads the gap. A request that fails fails the poll, and
+ * the checkpoint the engine holds stays as it was.
  */
 async function entriesSinceCreation(input: {
   client: EvertraceApiClient;
   createdAfter: number;
   lists: readonly string[];
-}): Promise<Array<{ entry: EvertraceListEntry; list: EvertraceList }>> {
+  gaps: readonly EvertraceGap[];
+  pages: number;
+}): Promise<{ entries: Array<{ entry: EvertraceListEntry; list: EvertraceList }>; gaps: EvertraceGap[] }> {
   const all = await input.client.listLists();
   const scope = input.lists.length > 0 ? [...new Set(input.lists.map((named) => resolveList(all, named)))] : all;
 
-  const fresh: Array<{ entry: EvertraceListEntry; list: EvertraceList }> = [];
+  const taken = new Map<string, { entry: EvertraceListEntry; list: EvertraceList }>();
+  // A gap of a list outside this listen's scope is kept as it is; one of a list that is gone has nothing left to read.
+  const gaps: EvertraceGap[] = input.gaps.filter((gap) => all.some((list) => list.id === gap.listId) && !scope.some((list) => list.id === gap.listId));
+  const stillOpen = input.gaps.filter((gap) => scope.some((list) => list.id === gap.listId));
+
   for (const list of scope) {
-    for (let page = 1; page <= MAX_LIST_PAGES; page++) {
-      const { data } = await input.client.listListEntries(list.id, {
-        page,
-        limit: PAGE_SIZE,
-        sortBy: 'entry_created_at',
-        sortOrder: 'desc',
-      });
-      fresh.push(...data.filter((entry) => entry.createdAt > input.createdAfter).map((entry) => ({ entry, list })));
-      if (data.length < PAGE_SIZE || data.some((e) => e.createdAt <= input.createdAfter)) break;
+    const fresh = await readNewest({ client: input.client, list, after: input.createdAfter, pages: input.pages });
+    for (const entry of fresh.entries) taken.set(entryKey(entry), { entry, list });
+    if (fresh.gap !== undefined) gaps.push(fresh.gap);
+    for (const gap of stillOpen.filter((open) => open.listId === list.id)) {
+      const drained = await readGap({ client: input.client, list, gap, pages: input.pages });
+      for (const entry of drained.entries) taken.set(entryKey(entry), { entry, list });
+      if (drained.gap !== undefined) gaps.push(drained.gap);
     }
   }
-  return fresh;
+  return { entries: [...taken.values()], gaps };
+}
+
+const entryKey = (entry: EvertraceListEntry): string => encodeListEntryId({ listId: entry.listId, entryId: entry.id });
+
+async function readPage(client: EvertraceApiClient, list: EvertraceList, page: number): Promise<EvertraceListEntry[]> {
+  const { data } = await client.listListEntries(list.id, { page, limit: PAGE_SIZE, sortBy: 'entry_created_at', sortOrder: 'desc' });
+  return data;
+}
+
+/** The oldest of `entries`, and the ids of those made at that very time. */
+function oldestOf(entries: readonly EvertraceListEntry[]): { before: number; seenAtBefore: string[] } {
+  const before = Math.min(...entries.map((entry) => entry.createdAt));
+  return { before, seenAtBefore: entries.filter((entry) => entry.createdAt === before).map((entry) => entry.id) };
+}
+
+/** Newest first from page 1 to the mark, or to the last page there is room for. */
+async function readNewest(input: {
+  client: EvertraceApiClient;
+  list: EvertraceList;
+  after: number;
+  pages: number;
+}): Promise<{ entries: EvertraceListEntry[]; gap?: EvertraceGap }> {
+  const entries: EvertraceListEntry[] = [];
+  for (let page = 1; page <= input.pages; page++) {
+    const data = await readPage(input.client, input.list, page);
+    entries.push(...data.filter((entry) => entry.createdAt > input.after));
+    if (data.length < PAGE_SIZE || data.some((entry) => entry.createdAt <= input.after)) return { entries };
+  }
+  return { entries, gap: { listId: input.list.id, after: input.after, ...oldestOf(entries), page: input.pages + 1 } };
+}
+
+/**
+ * The stretch a past poll left: entries made after `gap.after` and before
+ * `gap.before` (those at `before` itself not yet delivered). Entries come and
+ * go while the stretch waits, so the page numbers have moved. The read starts
+ * one page before the page that was next and steps back until a page holds an
+ * entry made at or after `before` (one already delivered): that proves the
+ * read began above the unread part, so nothing between was skipped. An entry
+ * read twice is dropped by its time.
+ */
+async function readGap(input: {
+  client: EvertraceApiClient;
+  list: EvertraceList;
+  gap: EvertraceGap;
+  pages: number;
+}): Promise<{ entries: EvertraceListEntry[]; gap?: EvertraceGap }> {
+  const { gap } = input;
+  const unread = (entry: EvertraceListEntry): boolean =>
+    entry.createdAt > gap.after && (entry.createdAt < gap.before || (entry.createdAt === gap.before && !gap.seenAtBefore.includes(entry.id)));
+  const entries = new Map<string, EvertraceListEntry>();
+  let page = Math.max(1, gap.page - 1);
+  let highest = 0;
+  let proved = false;
+  // Only pages from the one that was next on count against the ceiling: the page
+  // read to prove the start has to cost nothing, or a ceiling of one never moves on.
+  for (let fresh = 0; fresh < input.pages; ) {
+    const data = await readPage(input.client, input.list, page);
+    if (page >= gap.page) fresh += 1;
+    highest = Math.max(highest, page);
+    for (const entry of data.filter(unread)) entries.set(entry.id, entry);
+    proved ||= page === 1 || data.some((entry) => entry.createdAt >= gap.before);
+    if (data.length < PAGE_SIZE || data.some((entry) => entry.createdAt <= gap.after)) return { entries: [...entries.values()] };
+    page = proved ? highest + 1 : page - 1;
+  }
+  const taken = [...entries.values()];
+  if (taken.length === 0) return { entries: taken, gap: { ...gap, page: proved ? highest + 1 : page + 1 } };
+  const oldest = oldestOf(taken);
+  const same = oldest.before === gap.before;
+  return {
+    entries: taken,
+    gap: { ...gap, ...oldest, ...(same ? { seenAtBefore: [...gap.seenAtBefore, ...oldest.seenAtBefore] } : {}), page: proved ? highest + 1 : page + 1 },
+  };
 }
 
 /** A list named by its id or by its exact name. */
