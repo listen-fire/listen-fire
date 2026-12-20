@@ -11,7 +11,8 @@ const log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn
 /** The fake answers this many requests and then fails the test, so a broken walk ends in seconds. */
 const REQUESTS_ANSWERED = 600;
 /** Of 1,100 entries at one time, how many the next polls hand over a second time once the checkpoint keeps only the newest 1,000 ids. */
-const RESHUFFLED_TIES_OUTCOME = { lost: -1, twice: -1 };
+/** What one run of the fake that reshuffles equal times loses: recorded, not promised. */
+const RESHUFFLED_TIES_OUTCOME = { lost: 197, twice: 0 };
 const ARRIVING_TWICE_WHEN_NOTHING_IS_REMOVED = 0;
 const ARRIVING_TWICE_WHEN_THE_KEPT_IDS_ARE_REMOVED = 200;
 
