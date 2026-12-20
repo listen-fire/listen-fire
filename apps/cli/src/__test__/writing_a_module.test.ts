@@ -111,6 +111,53 @@ function checkKitBlocks(shown: { hashing: string; random: string; entry: string;
   assert.equal(checked.status, 0, `the hashing, random bytes and state examples on the page do not type-check against the module kit:\n${checked.stdout}${checked.stderr}`);
 }
 
+/** Every line of `excerpt` is a line of `source`, in the order the source has them. Imports are left out unless asked for: a page names the package paths an author uses. */
+function assertLinesOf(excerpt: string, source: string, label: string, options: { imports?: boolean } = {}): void {
+  const lines = (text: string) => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const held = lines(source);
+  let at = 0;
+  for (const line of lines(excerpt)) {
+    if (line.startsWith('import ') && !options.imports) continue;
+    const found = held.indexOf(line, at);
+    assert.notEqual(found, -1, `${label} on the page shows a line the module it comes from does not have, in this order: ${line}`);
+    at = found + 1;
+  }
+}
+
+/** Type-checks the examples that stand on their own against the kit and the role slot's sources: `collect` on a source, and the judge's answer, entry and test. */
+function checkExampleBlocks(shown: { gather: string; judgeAnswer: string; judgeEntry: string; judgeTest: string }): void {
+  const dir = join(work, 'example-blocks');
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(join(WEATHER, 'node_modules'), join(dir, 'node_modules'));
+  const PACKAGES = join(WT, 'packages');
+  const lines = shown.gather.split('\n');
+  writeFileSync(
+    join(dir, 'gather.ts'),
+    `${lines.filter((line) => line.startsWith('import ')).join('\n')}\nexport async function gather(source: AsyncIterable<Uint8Array>): Promise<unknown> {\n${lines.filter((line) => !line.startsWith('import ')).join('\n')}\nreturn [whole, FileTooLargeError];\n}\n`,
+  );
+  writeFileSync(join(dir, 'judge_role.ts'), shown.judgeAnswer);
+  writeFileSync(join(dir, 'component.ts'), shown.judgeEntry);
+  writeFileSync(join(dir, 'judge.test.ts'), shown.judgeTest);
+  writeFileSync(
+    join(dir, 'tsconfig.json'),
+    JSON.stringify({
+      extends: join(WEATHER, 'tsconfig.json'),
+      compilerOptions: {
+        baseUrl: dir,
+        paths: {
+          '@listen-fire/module-kit/*': [join(PACKAGES, 'module-kit/*')],
+          '@listen-fire/module-runtime/*': [join(PACKAGES, 'module-runtime/*')],
+          '@listen-fire/engine-contracts/*': [join(PACKAGES, 'engine-contracts/*')],
+        },
+        typeRoots: [join(WEATHER, 'node_modules/@types')],
+      },
+      include: [join(PACKAGES, 'module-kit/component/wasi.ts'), 'gather.ts', 'judge_role.ts', 'component.ts', 'judge.test.ts'],
+    }),
+  );
+  const checked = spawnSync(join(WEATHER, 'node_modules/.bin/tsc'), ['-p', dir], { encoding: 'utf8' });
+  assert.equal(checked.status, 0, `the collect and judge examples on the page do not type-check against the module kit and the role slot:\n${checked.stdout}${checked.stderr}`);
+}
+
 test('the page shows the files it builds, and the versions the module kit asks for', () => {
   const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
   const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
@@ -120,7 +167,7 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const manifest = blocks(page, 'json').find((block) => 'lf' in JSON.parse(block));
   assert.deepEqual(JSON.parse(manifest ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   // The weather module reads only, so the refusal section's two fragments are not part of it: they are checked below.
-  const [component, declared, thrown, functions, hashing, random, entry, state, ...otherTs] = blocks(page, 'ts');
+  const [component, declared, thrown, functions, hashing, random, entry, state, filesEntry, send, put, read, form, gather, resolved, judgeAnswer, judgeEntry, judgeTest, ...otherTs] = blocks(page, 'ts');
   assert.equal(component, readFileSync(join(WEATHER, 'component.ts'), 'utf8'));
   assert.equal(functions, readFileSync(join(MODULES, 'dictionary/component.ts'), 'utf8'), 'the section on functions shows test-modules/dictionary/component.ts');
   assert.ok(page.includes(`\n\`\`\`\n${readFileSync(join(MODULES, 'dictionary/kit-calls/define_ember.mvt'), 'utf8')}\`\`\`\n`), 'the section on functions shows kit-calls/define_ember.mvt');
@@ -128,6 +175,19 @@ test('the page shows the files it builds, and the versions the module kit asks f
   assert.ok(declared !== undefined && thrown !== undefined, 'the page does not show the refusal declaration and the refusal thrown');
   assert.ok(hashing !== undefined && random !== undefined && entry !== undefined && state !== undefined, 'the page does not show the hashing, random bytes, state entry and state examples');
   checkKitBlocks({ hashing, random, entry, state });
+  assert.ok(
+    [filesEntry, send, put, read, form, gather, resolved, judgeAnswer, judgeEntry, judgeTest].every((block) => block !== undefined),
+    'the page does not show the files and role module examples this test checks',
+  );
+  // The files examples are lines of the two fixture modules the page names; the page leaves lines out, never reorders or rewrites them.
+  const keeper = readFileSync(join(WT, 'apps/cli/src/__test__/files_keeper_module/module.ts'), 'utf8');
+  const keeperEntry = readFileSync(join(WT, 'apps/cli/src/__test__/files_keeper_module/component.ts'), 'utf8')
+    .replaceAll(/'(\.\.\/)+packages\/module-kit\//g, "'@listen-fire/module-kit/")
+    .replace(/^import \{ filesKeeperModule \} from '\.\/module';\n/m, '');
+  assertLinesOf(filesEntry ?? '', keeperEntry, 'the files entry', { imports: true });
+  for (const [shown, label] of [[send, 'the wrapped fetch'], [put, 'the put'], [read, 'the upload'], [form, 'the multipart form']] as const) assertLinesOf(shown ?? '', keeper, label);
+  assertLinesOf(resolved ?? '', readFileSync(join(WT, 'apps/cli/src/__test__/kit_files_module/module.ts'), 'utf8'), 'resolveFileRef');
+  checkExampleBlocks({ gather: gather ?? '', judgeAnswer: judgeAnswer ?? '', judgeEntry: judgeEntry ?? '', judgeTest: judgeTest ?? '' });
   const refusals = new Function(`return { ${declared} }`)().refusals;
   assert.deepEqual(refusalFaults('Record', refusals), [], 'the refusal the page declares is not one a descriptor may carry');
   checkRefusalFragments({ declared, thrown });
