@@ -2,6 +2,7 @@
 // it was reading and the setting that raises the ceiling. Nothing is returned
 // short.
 
+import { parseMovementExpression } from 'movement-lang';
 import { makeMetaPosition, makeStablePosition } from 'movement-engine/public/catalog';
 
 import { DEFAULT_SLACK_READ_LIMITS, finalizeMessageText, readLimitsFrom, type SlackReadLimits } from '../index';
@@ -115,6 +116,40 @@ describe('the history of a channel with no time bound', () => {
     expect(slack.count('conversations.history')).toBe(25);
     const more = pagedSlack({ history: history(5001) });
     await expect(read(more.adapterWith())).rejects.toThrow(/history_pages \(now 25\)/);
+  });
+});
+
+describe('the history of a channel, a page at a time (as the engine reads a walk it may stop early)', () => {
+  // A WHERE Slack cannot apply (it filters by time only): the engine withholds the LIMIT, applies both, and stops paging when it has its matches.
+  const parsed = parseMovementExpression('ch-[m:Messages WHERE `User` == "U1"]->.`Message`');
+  const step = parsed.type === 'traverse' ? parsed.steps.at(-1) : undefined;
+  const where = step?.type === 'edge' ? step.expressionFilter : undefined;
+  const page = (adapter: ReturnType<ReturnType<typeof pagedSlack>['adapterWith']>, cursor?: unknown) =>
+    adapter.iterateRelatedPage({ position: channel, fieldId: 'Messages', direction: 'outgoing', ...(where !== undefined ? { where } : {}) }, cursor);
+
+  it('answers one page of history per call, with a cursor to the next, so a walk that has its matches reads no further', async () => {
+    const slack = pagedSlack({ history: history(6000) });
+    const adapter = slack.adapterWith();
+    const first = await page(adapter);
+    expect(first.items).toHaveLength(200);
+    expect(first.nextCursor).toBeDefined();
+    const second = await page(adapter, first.nextCursor);
+    expect(second.items).toHaveLength(200);
+    expect(slack.count('conversations.history')).toBe(2);
+  });
+
+  it('past history_pages fails by name, as the whole read does', async () => {
+    const slack = pagedSlack({ history: history(900) });
+    const adapter = slack.adapterWith(limits({ historyPages: 2 }));
+    const first = await page(adapter);
+    await expect(page(adapter, first.nextCursor)).rejects.toThrow(/reading the history of channel C1 stopped after 2 pages \(400 items\) with more still to read.*history_pages \(now 2\)/);
+  });
+
+  it('ends at the last page with no cursor', async () => {
+    const slack = pagedSlack({ history: history(150) });
+    const only = await page(slack.adapterWith());
+    expect(only.items).toHaveLength(150);
+    expect(only.nextCursor).toBeUndefined();
   });
 });
 

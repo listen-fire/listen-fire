@@ -37,6 +37,7 @@ import type {
   GetRelatedInput,
   InvokeFieldFunctionInput,
   ParentLink,
+  RelatedPage,
   RelatedResult,
   UpdateInput,
   UpdateResult,
@@ -106,7 +107,7 @@ import {
   type SlackUserRecord,
 } from './read_graph';
 import { downloadSlackFile, type SlackDownload } from './file_bodies';
-import { DEFAULT_SLACK_READ_LIMITS, SlackPageLimitError, readAllPages, readAllUsers, readChannelMemberIds, type SlackReadLimits } from './paged_reads';
+import { DEFAULT_SLACK_READ_LIMITS, SlackPageLimitError, pastTheCeiling, readAllPages, readAllUsers, readChannelMemberIds, repeatedCursor, type SlackReadLimits } from './paged_reads';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
 
@@ -183,6 +184,33 @@ type SlackConversationsList = (
 type SlackConversationsHistory = (
   args: { channel: string; limit: number; cursor?: string; oldest?: string; latest?: string },
 ) => Promise<{ messages?: unknown[]; response_metadata?: { next_cursor?: string } }>;
+
+/** What one `Messages` hop asks `conversations.history` for (`historyRead`). */
+interface HistoryRead {
+  client: { api: { conversations: { history: SlackConversationsHistory } } };
+  channelId: string;
+  window: SlackHistoryWindow;
+  cap: number | undefined;
+  positions: (messages: unknown[]) => RelatedResult[];
+}
+
+/** Where a paged `Messages` walk is: Slack's cursor, and the pages and messages read so far. */
+interface HistoryCursor {
+  slack?: string;
+  pages: number;
+  found: number;
+}
+
+function historyCursorOf(cursor: unknown): HistoryCursor {
+  if (cursor === undefined || cursor === null) return { pages: 0, found: 0 };
+  const slack: unknown = typeof cursor === 'object' ? Reflect.get(cursor, 'slack') : undefined;
+  const pages: unknown = typeof cursor === 'object' ? Reflect.get(cursor, 'pages') : undefined;
+  const found: unknown = typeof cursor === 'object' ? Reflect.get(cursor, 'found') : undefined;
+  if (typeof slack !== 'string' || typeof pages !== 'number' || typeof found !== 'number') {
+    throw new Error(`SlackAdapter.iterateRelatedPage: a cursor this module did not give (${JSON.stringify(cursor)})`);
+  }
+  return { slack, pages, found };
+}
 
 /** One history request's size. Slack caps `limit` at 1000 but recommends no more than 200. */
 const HISTORY_PAGE_SIZE = 200;
@@ -1652,10 +1680,40 @@ export class SlackAdapter extends BaseAdapter {
    *  parent's `Replies` edge. A time bound in the hop's WHERE becomes Slack's
    *  own history window (`oldest`/`latest`) rather than a filter over the
    *  newest 200 — see `historyWindowFromWhere`. */
-  private async channelMessages(
-    channelId: string,
-    input: GetRelatedInput,
-  ): Promise<RelatedResult[]> {
+  private async channelMessages(channelId: string, input: GetRelatedInput): Promise<RelatedResult[]> {
+    const read = await this.historyRead(channelId, input);
+    return read.positions(await this.pageHistory(read));
+  }
+
+  /**
+   * One page of a walk. A channel's `Messages` is read one history page per
+   * call, so the engine, which applies a WHERE Slack cannot (anything but a
+   * time bound), stops at the page that holds the LIMIT's matches instead of
+   * the whole history being read first. Any other walk is `getRelated`'s, in
+   * one page.
+   */
+  async iterateRelatedPage(input: GetRelatedInput, cursor?: unknown): Promise<RelatedPage> {
+    const channelId = await this.historyHop(input);
+    if (channelId === undefined) return { items: await this.getRelated(input) };
+    const read = await this.historyRead(channelId, input);
+    const page = await this.historyPage(read, historyCursorOf(cursor));
+    return {
+      items: await this.relatedWithHeldFields(input, read.positions(page.items)),
+      ...(page.next !== undefined ? { nextCursor: page.next } : {}),
+    };
+  }
+
+  /** The channel whose `Messages` this hop walks, when it is one. */
+  private async historyHop(input: GetRelatedInput): Promise<string | undefined> {
+    if (input.direction !== 'outgoing' || input.position.adapterType !== this.adapterType) return undefined;
+    if (!this.isRecordOfType(input.position.recordType, SLACK_CHANNEL_TYPE_ID, await this.resolver())) return undefined;
+    if ((await this.resolveEdgeReadId(input.position.recordType, input.fieldId)) !== SLACK_CHANNEL_EDGES.messages) return undefined;
+    const channel = positionData(input.position) as SlackChannelRecord | null;
+    return channel?.id || undefined;
+  }
+
+  /** What one `Messages` hop asks `conversations.history` for, and how a message it answers lands. */
+  private async historyRead(channelId: string, input: GetRelatedInput): Promise<HistoryRead> {
     const client = await this.requireSlackApiClient('getRelated(messages)');
     // Scoped to Message: the WHERE names its fields naturally (`Timestamp`),
     // and a bare resolver describes nothing to match them against.
@@ -1677,22 +1735,22 @@ export class SlackAdapter extends BaseAdapter {
           : input.orderBy.fieldId,
         direction: input.orderBy.direction,
       });
-    const messages = await this.pageHistory({
+    return {
       client,
       channelId,
       window,
       cap: slackOrder ? input.limit : undefined,
-    });
-    return messages.map((raw) => ({
-      position: makeStablePosition({
-        adapterType: this.adapterType,
-        recordType: naturalMessage,
-        recordId: `${channelId}:${(raw as { ts?: string }).ts ?? ''}`,
-        // History messages don't carry their channel — inject it so scalar
-        // reads (`Channel`) and the `Replies` walk work off the position.
-        data: { ...(raw as Record<string, unknown>), channel: channelId },
-      }),
-    }));
+      positions: (messages) => messages.map((raw) => ({
+        position: makeStablePosition({
+          adapterType: this.adapterType,
+          recordType: naturalMessage,
+          recordId: `${channelId}:${(raw as { ts?: string }).ts ?? ''}`,
+          // History messages don't carry their channel — inject it so scalar
+          // reads (`Channel`) and the `Replies` walk work off the position.
+          data: { ...(raw as Record<string, unknown>), channel: channelId },
+        }),
+      })),
+    };
   }
 
   /**
@@ -1701,29 +1759,45 @@ export class SlackAdapter extends BaseAdapter {
    * or to the program's LIMIT when it gave one in Slack's own order. A read
    * longer than `history_pages` fails by name; it never returns the pages it had.
    */
-  private async pageHistory(input: {
-    client: { api: { conversations: { history: SlackConversationsHistory } } };
-    channelId: string;
-    window: SlackHistoryWindow;
-    cap: number | undefined;
-  }): Promise<unknown[]> {
-    const { cap } = input;
+  private async pageHistory(read: HistoryRead): Promise<unknown[]> {
+    const { cap } = read;
     const all = await readAllPages<unknown>({
-      what: `the history of channel ${input.channelId}`,
+      what: `the history of channel ${read.channelId}`,
       setting: 'history_pages',
       pages: this.readLimits.historyPages,
-      ...(cap !== undefined ? { enough: (read: number) => read >= cap } : {}),
+      ...(cap !== undefined ? { enough: (count: number) => count >= cap } : {}),
       read: async (cursor) => {
-        const page = await input.client.api.conversations.history({
-          channel: input.channelId,
+        const page = await read.client.api.conversations.history({
+          channel: read.channelId,
           limit: HISTORY_PAGE_SIZE,
-          ...input.window,
+          ...read.window,
           ...(cursor !== undefined ? { cursor } : {}),
         });
         return { items: page.messages ?? [], next: page.response_metadata?.next_cursor };
       },
     });
     return cap !== undefined ? all.slice(0, cap) : all;
+  }
+
+  /** One page of `pageHistory`, the same ceiling and the same failures, for a caller that pages. */
+  private async historyPage(read: HistoryRead, cursor: HistoryCursor): Promise<{ items: unknown[]; next?: HistoryCursor }> {
+    const page = await read.client.api.conversations.history({
+      channel: read.channelId,
+      limit: HISTORY_PAGE_SIZE,
+      ...read.window,
+      ...(cursor.slack !== undefined ? { cursor: cursor.slack } : {}),
+    });
+    const messages = page.messages ?? [];
+    const pages = cursor.pages + 1;
+    const found = cursor.found + messages.length;
+    const next = page.response_metadata?.next_cursor;
+    if (read.cap !== undefined && found >= read.cap) return { items: messages.slice(0, read.cap - cursor.found) };
+    if (next === undefined || next === '') return { items: messages };
+    const what = `the history of channel ${read.channelId}`;
+    if (next === cursor.slack) throw repeatedCursor({ what, pages, items: found });
+    const allowed = this.readLimits.historyPages;
+    if (pages >= allowed) throw pastTheCeiling({ what, setting: 'history_pages', pages: allowed, items: found });
+    return { items: messages, next: { slack: next, pages, found } };
   }
 
   private async channelMembers(channelId: string): Promise<RelatedResult[]> {
