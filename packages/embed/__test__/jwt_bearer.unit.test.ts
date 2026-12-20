@@ -292,6 +292,22 @@ test('a digest the Rust host pins for a package is the digest this host asks for
   expect(declared!.fields).toEqual({ lf_token_declaration: PINNED_BY_RUST.digest, lf_token_key_field: 'private_key', lf_token_kept_fields: '[]' });
 });
 
+test('a package registered with a version range is approved without it, as listen-fire names it', () => {
+  const signer = signerModule([]);
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [{ module: signer, package: `${PINNED_BY_RUST.module}@^1` }] });
+  const [declared] = host.tokenDeclarationOf(signer, { oauthTokenUrl: PINNED_BY_RUST.override });
+  expect(declared!.module).toBe(PINNED_BY_RUST.module);
+  expect(declared!.digest).toBe(PINNED_BY_RUST.digest);
+});
+
+test.each(['access_token', 'expires_at', 'lf_token_attempted_at', 'lf_token_last_failure'])('a credential connected with %s is refused by name, and nothing is stored', async (field) => {
+  const signer = signerModule([]);
+  const host = createEmbeddedHost({ allowLocalTokenAddress: true, modules: [signer] });
+  await expect(host.connect('acme', { name: 'gsa', module: signer, credential: pinnedCredential(host, signer, { [field]: 'x' }) })).rejects.toThrow(
+    `the credential for connection "gsa" names ${field}, which this host writes itself on the jwtBearer credential of @test/signer`,
+  );
+});
+
 test('a token setting that cannot be read refuses the host by name', () => {
   expect(() => createEmbeddedHost({ modules: [], tokenSettings: { LF_TOKEN_ATTEMPT_GAP_MS: 'soon' } })).toThrow('LF_TOKEN_ATTEMPT_GAP_MS="soon" is not a positive whole number');
 });

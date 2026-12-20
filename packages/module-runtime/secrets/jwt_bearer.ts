@@ -329,7 +329,17 @@ export type Reaching =
 /** What a module's declarations may say given how it is reached and its methods (listen-fire's
  *  `declarations_of` and `refuse_declarations`). Throws `CREDENTIAL_DECLARATION_REFUSED` by name. */
 export function refuseDeclarations(
-  declaring: { module: string; package: string; reaching: Reaching; methods: readonly string[]; settings?: readonly string[] },
+  declaring: {
+    module: string;
+    package: string;
+    reaching: Reaching;
+    methods: readonly string[];
+    /** The names under which the module is handed a value of its install, beside its credentials' fields. */
+    settings?: readonly string[];
+    positionArgs?: readonly string[];
+    /** The field of its install a served module is sent as its bearer. */
+    authField?: string;
+  },
   declarations: readonly Declaration[],
   settings: TokenSettings = DEFAULT_TOKEN_SETTINGS,
 ): void {
@@ -353,6 +363,9 @@ export function refuseDeclarations(
       refused(`${member}: ${name} names the key of the jwtBearer credential "${declaration.name}"; listen-fire signs with that field and does not send it to the module`);
     const setting = declaring.settings?.find((name) => sameName(name, key));
     if (setting !== undefined) throw namesTheKey('settings', setting);
+    const positionArg = declaring.positionArgs?.find((name) => sameName(name, key));
+    if (positionArg !== undefined) throw namesTheKey('positionArgs', positionArg);
+    if (declaring.authField !== undefined && sameName(declaring.authField, key)) throw namesTheKey('auth.field', declaring.authField);
     for (const other of declarations.filter((d) => d !== declaration)) {
       const field = other.fields.find((f) => sameName(f.name, key));
       if (field !== undefined) throw namesTheKey(`credentials.${other.name}.fields`, field.name);
@@ -456,6 +469,12 @@ export function canonicalDeclaration(declaration: JwtBearerCredential, module: s
   });
 }
 
+/** The name a package is approved under: as written, without a version range (`@acme/wake@^1` is `@acme/wake`),
+ *  as listen-fire's own host names it. */
+export function approvedModuleName(written: string): string {
+  return /^(@[^/@\s]+\/[^/@\s]+)@.+$/.exec(written)?.[1] ?? written;
+}
+
 /** The pin of a declaration as the host holds it, approved for `module`: an adapter's written name without its
  *  version (`@acme/wake`), else its installed name; a role module's `role=@publisher/name`. */
 export function tokenPinOf(declaration: JwtBearerCredential, module: string): TokenPin {
@@ -532,6 +551,17 @@ export function refuseKeyInSettings(module: string, declarations: readonly Decla
   if (keys.length === 0) return;
   const holding = Object.entries(settings).find(([, value]) => holdsPrivateKey(value));
   if (holding !== undefined) throw new Error(`${PRIVATE_KEY_IN_FIELD}: the field ${holding[0]} holds a private key; ${module} is sent every field but ${keys.join(', ')}`);
+}
+
+/** The fields a person connecting a `jwtBearer` credential may not give: the token and its end, and every
+ *  `lf_token_` field but the three of the pin. The host writes them, and a given token would be sent to the module
+ *  on a credential nobody approved. */
+export function refuseTokenFieldsGiven(input: { connection: string; module: string; declarations: readonly Declaration[]; given: SecretFields }): void {
+  const { connection, module, declarations, given } = input;
+  if (!declarations.some((d) => d.kind === 'jwtBearer')) return;
+  const pinFieldNames = [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD];
+  const written = Object.keys(given).find((name) => isTokenField(name) || (name.toLowerCase().startsWith(TOKEN_FIELD_PREFIX) && !pinFieldNames.some((pinned) => sameName(pinned, name))));
+  if (written !== undefined) throw new Error(`the credential for connection "${connection}" names ${written}, which this host writes itself on the jwtBearer credential of ${module}`);
 }
 
 /** A module's update to a `jwtBearer` credential: refused by name when it names a field the signing reads, one
@@ -708,6 +738,12 @@ function echoed(body: string, hidden: readonly string[]): string {
   return [...redactSecrets(plain, hidden)].slice(0, 200).join('');
 }
 
+/** An instant listen-fire's own host reads (`parse_instant_ms`): a date, or a time with a `Z` or an offset. `Date.parse`
+ *  alone would read a time with no zone as the host's local time. */
+function readsAsAnInstant(text: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) || /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/.test(text);
+}
+
 const visible = (text: string): boolean => text !== '' && /^[\x21-\x7e]+$/.test(text);
 
 /** The fields a 2xx answer writes: the token, its end (capped, and refused under the shortest), the kept fields. */
@@ -736,7 +772,7 @@ function readAnswer(input: { origin: string; jwt: JwtBearerBlock; settings: Toke
     seconds = read;
   } else if (jwt.answer.expiresAt !== undefined) {
     const raw = member(jwt.answer.expiresAt);
-    const at = typeof raw === 'string' ? Date.parse(raw) : Number.NaN;
+    const at = typeof raw === 'string' && readsAsAnInstant(raw) ? Date.parse(raw) : Number.NaN;
     if (Number.isNaN(at)) throw unreadable(jwt.answer.expiresAt);
     seconds = Math.trunc((at - nowMs) / 1000);
   }

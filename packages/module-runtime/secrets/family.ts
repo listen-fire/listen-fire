@@ -225,7 +225,12 @@ export function createSecretsFamily(input: {
         rememberAttempt(ref, changed);
         // Nothing to change (an attempt inside the gap with no failure): the credential as it stands is the answer.
         if (Object.keys(changed).length === 0) return current;
-        return settle(ref, await store.writeBack(ref, changed, current.version), [...Object.values(current.fields), ...Object.values(changed)]);
+        const values = [...Object.values(current.fields), ...Object.values(changed)];
+        // A store's own error may quote what it was asked to write, the new token among it.
+        const written = await store.writeBack(ref, changed, current.version).catch((why: unknown) => {
+          throw new Error(redactSecrets(why instanceof Error ? why.message : String(why), values));
+        });
+        return settle(ref, written, values);
       }).finally(() => refreshing.delete(ref));
       refreshing.set(ref, run);
       return run;

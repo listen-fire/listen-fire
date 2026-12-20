@@ -11,11 +11,13 @@ import { WireCredentialDeclaration } from 'engine-contracts';
 import { contentVersion, createSecretsFamily, SecretRefreshFailed, type SecretsBackend } from '../secrets/family';
 import {
   DEFAULT_TOKEN_SETTINGS,
+  approvedModuleName,
   fromKeyFile,
   jwtBearerRefresher,
   pinFields,
   refuseDeclarations,
   refuseKeyInSettings,
+  refuseTokenFieldsGiven,
   refuseTokenUpdate,
   sentFields,
   signingKey,
@@ -52,6 +54,7 @@ interface Refusal {
   /** Declaration text a Rust host cannot parse and a JavaScript host reads. */
   unreadable?: boolean;
   json?: string;
+  inputs?: { settings?: string[]; positionArgs?: string[]; authField?: string };
 }
 const shared: { accepted: Accepted[]; refused: Refusal[]; refusedBase: Record<string, unknown> } = JSON.parse(read('declarations.json'));
 
@@ -98,7 +101,7 @@ describe('the declarations listen-fire reads on both hosts', () => {
       return;
     }
     if (!parsed.success) throw new Error(`refused by its shape: ${parsed.error.message}`);
-    expect(() => refuseDeclarations({ module: 'm', package: '@acme/wake', reaching: reachingOf(refusal), methods: refusal.methods ?? [] }, [parsed.data])).toThrow(
+    expect(() => refuseDeclarations({ module: 'm', package: '@acme/wake', reaching: reachingOf(refusal), methods: refusal.methods ?? [], ...refusal.inputs }, [parsed.data])).toThrow(
       new Error(`CREDENTIAL_DECLARATION_REFUSED: module "m": ${refusal.why}`),
     );
   });
@@ -380,6 +383,49 @@ describe('the token settings', () => {
     expect(tokenSettingsOf((name) => given[name])).toEqual({ ...DEFAULT_TOKEN_SETTINGS, callTimeoutMs: 5000, mostSeconds: 1800, attemptGapMs: 20000, mostKeptFields: 2 });
     expect(() => tokenSettingsOf((name) => (name === 'LF_TOKEN_MOST_BYTES' ? 'lots' : undefined))).toThrow('LF_TOKEN_MOST_BYTES="lots" is not a positive whole number');
     expect(() => tokenSettingsOf((name) => (name === 'LF_TOKEN_CALL_TIMEOUT_MS' ? '25000' : undefined))).toThrow('LF_TOKEN_CALL_TIMEOUT_MS="25000" is 25000 or more');
+  });
+});
+
+describe('the rules a Node host holds as listen-fire does', () => {
+  const at = jwtBearerOf({ ...shared.refusedBase, jwtBearer: { ...GOOGLE.jwtBearer, answer: { token: 'access_token', expiresAt: 'expires_at' } } });
+  const answeringAt = (expiresAt: string) => refresh({ fields: pinned({ client_email: 'robot@example.test', private_key: KEY }, at), declaration: at, answer: () => ({ status: 200, body: { access_token: 't', expires_at: expiresAt } }) });
+
+  test('an expires_at with no zone is not read as the host\'s local time; a Z, an offset and a date are', async () => {
+    const none = await answeringAt('2999-01-01T10:00:00');
+    expect(messageOf(none.outcome)).toContain('gives no lifetime listen-fire can read in expires_at');
+    for (const text of ['2999-01-01T10:00:00Z', '2999-01-01T10:00:00.5+02:00', '2999-01-01']) {
+      expect((await answeringAt(text)).outcome.ok).toBe(true);
+    }
+  });
+
+  test('a token, its end or an lf_token_ field other than the pin is not given at connect', () => {
+    const given = (fields: Record<string, string>) => () => refuseTokenFieldsGiven({ connection: 'gsa', module: 'signer', declarations: [GOOGLE], given: fields });
+    for (const field of ['access_token', 'Expires_At', 'lf_token_attempted_at', 'lf_token_last_failure', 'lf_token_other']) {
+      expect(given({ client_email: 'a', private_key: KEY, [field]: 'x' })).toThrow(
+        new Error(`the credential for connection "gsa" names ${field}, which this host writes itself on the jwtBearer credential of signer`),
+      );
+    }
+    expect(given({ client_email: 'a', private_key: KEY, lf_token_declaration: 'd', lf_token_key_field: 'k', lf_token_kept_fields: '[]' })).not.toThrow();
+    expect(() => refuseTokenFieldsGiven({ connection: 'c', module: 'plain', declarations: [], given: { access_token: 'x' } })).not.toThrow();
+  });
+
+  test('a store that fails to keep a good token says its failure without the token', async () => {
+    const stored = ENTRY();
+    const failing: SecretsBackend = {
+      resolve: async () => ({ fields: { ...stored }, version: contentVersion(stored) }),
+      writeBack: async (_ref, fields) => {
+        throw new Error(`disk refused ${JSON.stringify(fields)}`);
+      },
+    };
+    const family = createSecretsFamily({ backend: failing });
+    const refresher = jwtBearerRefresher({ module: MODULE, declaration: GOOGLE, fetch: fakeTokenAddress(OK).fetch, now: () => NOW });
+    const failed = await family.refresh('gsa', { seenVersion: (await family.resolve('gsa')).version, refresher }).catch((error: unknown) => String(error));
+    expect(failed).toContain('disk refused');
+    expect(failed).not.toContain('ya29.minted');
+  });
+
+  test('a package is approved without its version range', () => {
+    expect([approvedModuleName('@acme/wake@^1'), approvedModuleName('@acme/wake@1.2.3'), approvedModuleName('@acme/wake'), approvedModuleName('wake')]).toEqual(['@acme/wake', '@acme/wake', '@acme/wake', 'wake']);
   });
 });
 

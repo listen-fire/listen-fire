@@ -864,7 +864,10 @@ mod tests {
                 _ => Reaching::Process,
             };
             let methods: Vec<String> = case["methods"].as_array().into_iter().flatten().map(|m| m.as_str().unwrap().to_string()).collect();
-            let declaring = DeclaredBy { module: "m", package: "@acme/wake", reaching, methods: &methods, inputs: Inputs::default() };
+            let names = |member: &str| -> Vec<String> { case["inputs"][member].as_array().into_iter().flatten().map(|name| name.as_str().unwrap().to_string()).collect() };
+            let (settings, position_args) = (names("settings"), names("positionArgs"));
+            let inputs = Inputs { settings: &settings, position_args: &position_args, auth_field: case["inputs"]["authField"].as_str() };
+            let declaring = DeclaredBy { module: "m", package: "@acme/wake", reaching, methods: &methods, inputs };
             assert_eq!(refuse_declarations(&declaring, &declarations), Err(format!("CREDENTIAL_DECLARATION_REFUSED: module \"m\": {why}")), "{about}");
         }
     }

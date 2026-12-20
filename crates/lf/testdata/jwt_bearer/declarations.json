@@ -1,5 +1,5 @@
 {
-  "about": "jwtBearer declarations read by listen-fire's Rust host (crates/lf/src/token_pin.rs and oauth2.rs tests) and by the Node hosts (packages/module-runtime/__test__/jwt_bearer.unit.test.ts). Each accepted case gives the pin both must compute; each refused case gives the text both must refuse with (after `CREDENTIAL_DECLARATION_REFUSED: module \"m\": `), or `shape` when the protocol's shape refuses it first. A case with `unreadable` and `json` is declaration text the Rust host cannot parse at all (a lone surrogate escape): the Rust test checks that it does not parse, the Node test reads it and refuses it with `why`. `module` is the name the pin is approved for; `installed` is the install entry the Rust side reads that name from; `override` is the install's oauth_token_url; `reaching` is how the module is reached (absent: a process).",
+  "about": "jwtBearer declarations read by listen-fire's Rust host (crates/lf/src/token_pin.rs and oauth2.rs tests) and by the Node hosts (packages/module-runtime/__test__/jwt_bearer.unit.test.ts). Each accepted case gives the pin both must compute; each refused case gives the text both must refuse with (after `CREDENTIAL_DECLARATION_REFUSED: module \"m\": `), or `shape` when the protocol's shape refuses it first. A case with `inputs` also says what else the module is handed by name (`settings`, `positionArgs`, `authField`). A case with `unreadable` and `json` is declaration text the Rust host cannot parse at all (a lone surrogate escape): the Rust test checks that it does not parse, the Node test reads it and refuses it with `why`. `module` is the name the pin is approved for; `installed` is the install entry the Rust side reads that name from; `override` is the install's oauth_token_url; `reaching` is how the module is reached (absent: a process).",
   "accepted": [
     {
       "about": "Google, with a label, a kept field and a header",
@@ -184,6 +184,12 @@
     { "about": "an algorithm that is not RS256", "change": { "algorithm": "ES256" }, "shape": true },
     { "about": "a statement of no seconds", "change": { "statementSeconds": 0 }, "shape": true },
     { "about": "a statement of 300.5 seconds: a number that is not whole", "change": { "statementSeconds": 300.5 }, "shape": true },
+    { "about": "a setting named as the key, in other letters", "inputs": { "settings": ["Private_Key"] },
+      "why": "settings: Private_Key names the key of the jwtBearer credential \"gsa\"; listen-fire signs with that field and does not send it to the module" },
+    { "about": "an entry position argument named as the key", "inputs": { "positionArgs": ["private_key"] },
+      "why": "positionArgs: private_key names the key of the jwtBearer credential \"gsa\"; listen-fire signs with that field and does not send it to the module" },
+    { "about": "the install field sent as the bearer named as the key", "inputs": { "authField": "PRIVATE_KEY" },
+      "why": "auth.field: PRIVATE_KEY names the key of the jwtBearer credential \"gsa\"; listen-fire signs with that field and does not send it to the module" },
     { "about": "a claim named __proto__", "change": { "claims.__proto__": { "text": "x" } }, "shape": true },
     { "about": "a claim named constructor", "change": { "claims.constructor": { "text": "x" } }, "shape": true },
     { "about": "a claim named prototype", "change": { "claims.prototype": { "text": "x" } }, "shape": true },

@@ -114,6 +114,8 @@ import {
   tokenPinOf,
   tokenSettingsOf,
   withTokenAddressOverride,
+  approvedModuleName,
+  refuseTokenFieldsGiven,
   type JwtBearerCredential,
   type SecretFields,
   type SecretsBackend,
@@ -424,7 +426,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     holders.set(adapterType, holder);
     modules.set(adapterType, module);
   }
-  const packages = new Map(registered.flatMap(({ module, package: name }) => (name !== undefined ? [[module.manifest.adapterType, name] as const] : [])));
+  const packages = new Map(registered.flatMap(({ module, package: name }) => (name !== undefined ? [[module.manifest.adapterType, approvedModuleName(name)] as const] : [])));
   const tokenSettings: TokenSettings = { ...tokenSettingsOf((name) => options.tokenSettings?.[name] ?? process.env[name]), allowLocalTokenAddress: options.allowLocalTokenAddress === true };
   /** The name a module's jwtBearer declaration is approved for: its package, as listen-fire names an installed one, else its name. */
   const approvedFor = (module: AdapterModuleDefinition<LentFiles>): string => packages.get(module.manifest.adapterType) ?? module.name;
@@ -1368,6 +1370,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
         throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
       }
+      refuseTokenFieldsGiven({ connection: name, module: module.name, declarations: module.credentials, given: credential });
       const given = withKeyFileRead(module, credential);
       // Before anything is stored: a key in a field the module is sent is refused by name, never said.
       sentFields(module.name, module.credentials, given);
