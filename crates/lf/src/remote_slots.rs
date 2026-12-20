@@ -539,7 +539,7 @@ mod tests {
     fn a_models_modules_error_with_a_code_the_host_keeps_for_itself_is_a_plain_module_error() {
         let module = echo("unlimited", "models=@acme/echo#codes", None, "http://127.0.0.1:9");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        for code in ["unanswered", "transport", "protocol_refused", "manifest_refused"] {
+        for code in ["unanswered", "transport", "not_sent", "protocol_refused", "manifest_refused"] {
             let refused = runtime.block_on(module.client.call_async_coded("probe.misbehave", obj! { "how" => Js::str("refuse"), "code" => Js::str(code) })).unwrap_err();
             assert_eq!((refused.code.as_str(), refused.message.as_str()), ("module_error", "the module refused with a code of its own choosing"), "{code}");
             assert_eq!(module.client.text("probe.misbehave", refused), "the models module models=@acme/echo: probe.misbehave: the module refused with a code of its own choosing", "{code}");
