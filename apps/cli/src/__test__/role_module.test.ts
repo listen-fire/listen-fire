@@ -285,6 +285,25 @@ test('connect does not ask about an address setting, which is optional, and neve
   assert.match(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), /^ {2}target: tcp:\/\/probe-user:made-up-password@127\.0\.0\.1:9$/m, 'the value is kept');
 });
 
+test('an optional secret setting is not asked about without a terminal or under --yes, is not required, is not counted as at its default, and --setting gives it', async () => {
+  const at = await probeProject({ target: 'tcp://127.0.0.1:9' });
+  const piped = await lf(at.dir, ['connect', WRITTEN], { env: at.env, answers: [] }).done;
+  assert.equal(piped.code, 0, piped.out);
+  assert.ok(!piped.out.includes('(setting "probe_token")'), piped.out);
+  assert.match(piped.out, /^limiter=@acme\/probe: 1 optional secret setting was not asked about \(no terminal, or --yes\); listen-fire connect limiter=@acme\/probe --setting <name>=<value> gives one$/m);
+  // The one setting at its default is the tls roots one every module that reaches out has; the secret is not a second.
+  assert.match(piped.out, /^limiter=@acme\/probe: 1 setting is at the default/m, 'a secret has no default to be left at');
+  const yes = await at.run('connect', WRITTEN, '--yes');
+  assert.equal(yes.code, 0, yes.out);
+  assert.match(yes.out, /1 optional secret setting was not asked about/);
+
+  const given = await at.run('connect', WRITTEN, '--yes', '--setting', 'probe_token=made-up-token');
+  assert.equal(given.code, 0, given.out);
+  assert.ok(!given.out.includes('made-up-token'), given.out);
+  assert.doesNotMatch(given.out, /optional secret setting/, 'one that is held is not counted');
+  assert.match(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), /^ {2}probe_token: made-up-token$/m);
+});
+
 test('modules show of an installed limiter says the role it fills, where it connects and whether it is set up, never a setting\'s value', async () => {
   const echo = await echoing();
   try {
@@ -295,7 +314,7 @@ test('modules show of an installed limiter says the role it fills, where it conn
     assert.match(before.out, /^connects to: the addresses in its setting target$/m);
     assert.match(before.out, /^set up: no: listen-fire connect limiter=@acme\/probe$/m);
     // An address setting is listed as a secret whatever the module declares.
-    assert.match(before.out, /^settings: target \(secret, optional\)$/m);
+    assert.match(before.out, /^settings: target \(secret, optional\), probe_token \(secret, optional\)$/m);
     assert.ok(!before.out.includes('This release of listen-fire') && !before.out.includes('does not work with'), before.out);
 
     const value = 'tcp://probe-user:made-up-password@127.0.0.1:9';
@@ -313,7 +332,10 @@ test('modules show of an installed limiter says the role it fills, where it conn
     assert.equal(shown.connects, true);
     assert.deepEqual(shown.addressSettings, ['target']);
     assert.equal(shown.setUp, true);
-    assert.deepEqual(shown.settings, [{ name: 'target', secret: true, optional: true }]);
+    assert.deepEqual(shown.settings, [
+      { name: 'target', secret: true, optional: true },
+      { name: 'probe_token', secret: true, optional: true },
+    ]);
     assert.equal(shown.install, 'limiter_probe');
     assert.equal(shown.runs, true);
     assert.ok(!json.out.includes('made-up-password'), json.out);

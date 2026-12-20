@@ -357,6 +357,12 @@ impl<'p> Interview<'p> {
         Interview { prompter, yes, missing: Vec::new() }
     }
 
+    /// An optional setting is not asked about, unless it is a secret and a person is at a terminal: a secret has no
+    /// default to leave it at, and `--setting` would put it in the shell's history.
+    fn asks_about_optional(&self, secret: bool) -> bool {
+        secret && !self.yes && self.prompter.is_terminal()
+    }
+
     async fn answer(&mut self, question: Question<'_>) -> Result<String, String> {
         if let Some(given) = question.given {
             return Ok(given.to_string());
@@ -779,7 +785,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         redirect_port = Some(port);
     }
 
-    let mut left_at_default = 0;
+    let mut left_at_default = LeftUnasked::default();
     for setting in declared_settings {
         let Some(field) = setting.get("name").and_then(Js::as_str) else { continue };
         let label = setting.get("label").and_then(Js::as_str).unwrap_or(field);
@@ -789,10 +795,10 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             default: None,
             flag: None,
         };
-        if ask.optional && options.given.setting(field).is_none() {
+        if ask.optional && options.given.setting(field).is_none() && !interview.asks_about_optional(ask.secret) {
             // The entry keeps what it holds: a setting not asked about is neither cleared nor made one.
             if current(&fields, field).is_none() {
-                left_at_default += 1;
+                left_at_default.count(ask.secret);
             }
             continue;
         }
@@ -853,7 +859,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         interview.prompter.print(&format!("installed {reference} as externals/{name}"));
     }
     interview.prompter.print(&format!("connected {name}: its install is \"{install_name}\" in {}", secrets.store().label()));
-    if let Some(line) = settings_at_default_line(name, left_at_default) {
+    for line in settings_at_default_lines(name, &left_at_default) {
         interview.prompter.print(&line);
     }
     if facts.declarations.iter().all(crate::catalog::optional_credential) {
@@ -867,17 +873,43 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     Ok(facts)
 }
 
-/// The one line after a connect that did not ask about settings that have a default: how many, where they are
-/// read with their defaults, and the command that changes one or puts it back.
-fn settings_at_default_line(module: &str, left: usize) -> Option<String> {
-    let (count, were) = match left {
-        0 => return None,
+/// Optional settings a connect did not ask about and the entry holds nothing for: those with a default, and the
+/// secret ones, which have no default and can then only be given with `--setting`.
+#[derive(Default)]
+struct LeftUnasked {
+    at_default: usize,
+    secrets: usize,
+}
+
+impl LeftUnasked {
+    fn count(&mut self, secret: bool) {
+        if secret {
+            self.secrets += 1;
+        } else {
+            self.at_default += 1;
+        }
+    }
+}
+
+/// The lines after a connect that did not ask about some optional settings: how many, where they are read with
+/// their defaults, and the command that changes one or puts it back.
+fn settings_at_default_lines(module: &str, left: &LeftUnasked) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (count, were) = match left.at_default {
+        0 => ("".to_string(), ""),
         1 => ("1 setting".to_string(), "is"),
         n => (format!("{n} settings"), "are"),
     };
-    Some(format!(
-        "{module}: {count} {were} at the default (not asked about); listen-fire modules show {module} lists them; to change one: listen-fire connect {module} --yes --setting <name>=<value> (--setting <name>= puts it back to the default)"
-    ))
+    if left.at_default > 0 {
+        lines.push(format!(
+            "{module}: {count} {were} at the default (not asked about); listen-fire modules show {module} lists them; to change one: listen-fire connect {module} --yes --setting <name>=<value> (--setting <name>= puts it back to the default)"
+        ));
+    }
+    if left.secrets > 0 {
+        let (count, was) = if left.secrets == 1 { ("1 optional secret setting".to_string(), "was") } else { (format!("{} optional secret settings", left.secrets), "were") };
+        lines.push(format!("{module}: {count} {was} not asked about (no terminal, or --yes); listen-fire connect {module} --setting <name>=<value> gives one"));
+    }
+    lines
 }
 
 /// What `connect` says a `--base-url` lends: its origin only, to every call of the install.
@@ -1111,15 +1143,17 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
     options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
-    let mut left_at_default = 0;
+    let mut left_at_default = LeftUnasked::default();
     for setting in &asked {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
-        if setting.optional && options.given.setting(&setting.name).is_none() {
+        let secret = setting.secret || setting.address.is_some();
+        // Only a declared secret is asked about: an optional address has a default, as any optional setting does.
+        if setting.optional && options.given.setting(&setting.name).is_none() && !interview.asks_about_optional(setting.secret) {
             // This entry is written whole from the answers, so what it holds of a setting not asked about is kept.
             match now {
                 Some(held) => fields.push((setting.name.to_string(), held)),
-                None => left_at_default += 1,
+                None => left_at_default.count(secret),
             }
             continue;
         }
@@ -1128,7 +1162,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
             flag: format!("--setting {}=<value>", setting.name),
             given: options.given.setting(&setting.name),
             // An address may hold a password, whatever the module declares.
-            ask: Ask { secret: setting.secret || setting.address.is_some(), optional: setting.optional, default: now.as_deref(), flag: None },
+            ask: Ask { secret, optional: setting.optional, default: now.as_deref(), flag: None },
         };
         let answer = interview.answer(question).await?;
         if !answer.is_empty() {
@@ -1161,7 +1195,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // default) and no entry to change: the secrets file is not touched.
     if fields.is_empty() && existing.is_none() {
         interview.prompter.print(&format!("connected {written}: it has no settings to keep"));
-        if let Some(line) = settings_at_default_line(&written, left_at_default) {
+        for line in settings_at_default_lines(&written, &left_at_default) {
             interview.prompter.print(&line);
         }
         return Ok(());
@@ -1172,7 +1206,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&line);
     }
     interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
-    if let Some(line) = settings_at_default_line(&written, left_at_default) {
+    for line in settings_at_default_lines(&written, &left_at_default) {
         interview.prompter.print(&line);
     }
     let filling = match module.slot {
@@ -1308,6 +1342,30 @@ mod tests {
         let listed: Vec<String> = bundled_packages_in(&root).into_iter().map(|m| m.reference).collect();
         assert_eq!(listed, ["@lf/airtable"]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_optional_secret_is_asked_only_at_a_terminal_and_never_under_yes() {
+        let mut at_terminal = Prompter::from_lines("", true);
+        assert!(Interview::new(&mut at_terminal, false).asks_about_optional(true));
+        assert!(!Interview::new(&mut at_terminal, false).asks_about_optional(false), "an optional setting with a default is not asked");
+        assert!(!Interview::new(&mut at_terminal, true).asks_about_optional(true), "--yes asks nothing");
+        let mut piped = Prompter::from_lines("", false);
+        assert!(!Interview::new(&mut piped, false).asks_about_optional(true), "no terminal asks nothing");
+    }
+
+    #[test]
+    fn a_skipped_optional_secret_is_not_counted_as_at_its_default() {
+        let mut left = LeftUnasked::default();
+        left.count(true);
+        let lines = settings_at_default_lines("probe", &left);
+        assert_eq!(lines, ["probe: 1 optional secret setting was not asked about (no terminal, or --yes); listen-fire connect probe --setting <name>=<value> gives one"]);
+        left.count(false);
+        left.count(false);
+        let lines = settings_at_default_lines("probe", &left);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("probe: 2 settings are at the default (not asked about)"), "{lines:?}");
+        assert!(lines[1].starts_with("probe: 1 optional secret setting was not asked about"), "{lines:?}");
     }
 
     #[test]

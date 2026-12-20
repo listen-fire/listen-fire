@@ -126,7 +126,7 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             "kind": "core",
             "slot": settings.get("slot").cloned().unwrap_or(json!("limiter")),
             "methods": ["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"],
-            "settings": [{ "name": "target", "label": "an address to connect to", "secret": false, "optional": true, "address": { "defaultPort": 9 } }],
+            "settings": [{ "name": "target", "label": "an address to connect to", "secret": false, "optional": true, "address": { "defaultPort": 9 } }, { "name": "probe_token", "label": "a token, which has no default", "secret": true, "optional": true }],
             });
             // A setting `credentials: <JSON list>` is declared as the manifest's credentials, so a test can declare one.
             if let Some(credentials) = settings["credentials"].as_str() {

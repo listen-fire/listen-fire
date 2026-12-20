@@ -753,7 +753,7 @@ mod tests {
         let (port, accepted) = echoing();
         let client = client_of(kept(), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), Lends::Nothing);
         let declared = client.declared_settings().unwrap();
-        assert_eq!(declared.iter().map(|s| (s.name.as_ref(), s.address.as_ref().map(|a| a.default_port))).collect::<Vec<_>>(), [("target", Some(9))]);
+        assert_eq!(declared.iter().map(|s| (s.name.as_ref(), s.address.as_ref().map(|a| a.default_port))).collect::<Vec<_>>(), [("target", Some(9)), ("probe_token", None)]);
         let refused = client.call_text("probe.connect", connect_to(port)).unwrap_err();
         assert!(refused.ends_with(LENDS_NO_CONNECTIONS), "{refused}");
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
