@@ -693,36 +693,6 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     // The module's declared settings (its construction arguments), sent on each call.
     let declared_settings = facts.answer.get("settings").and_then(Js::as_array).unwrap_or_default();
     options.given.unknown_settings(name, declared_settings.iter().filter_map(|s| s.get("name").and_then(Js::as_str)))?;
-    for setting in declared_settings {
-        let Some(field) = setting.get("name").and_then(Js::as_str) else { continue };
-        let label = setting.get("label").and_then(Js::as_str).unwrap_or(field);
-        let ask = Ask {
-            secret: setting.get("secret") == Some(&Js::Bool(true)),
-            optional: setting.get("optional") == Some(&Js::Bool(true)),
-            default: None,
-            flag: None,
-        };
-        let now = current(&fields, field);
-        let question = Question {
-            text: format!("{label} (setting \"{field}\")"),
-            flag: format!("--setting {field}=<value>"),
-            given: options.given.setting(field),
-            ask: Ask { default: now.as_deref(), ..ask },
-        };
-        let answer = interview.answer(question).await?;
-        if crate::oauth2::holds_private_key(&answer) {
-            return Err(interview.prompter.refused(format!("{}: the setting {field} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD)).into());
-        }
-        if answer.is_empty() {
-            fields.retain(|(k, _)| k != field);
-        } else {
-            put(&mut fields, field, answer);
-        }
-    }
-
-    if let Some((setting, _)) = fields.iter().find(|(field, value)| declared_settings.iter().any(|s| s.get("name").and_then(Js::as_str) == Some(field.as_str())) && crate::oauth2::holds_private_key(value)) {
-        return Err(interview.prompter.refused(format!("{}: the setting {setting} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD)).into());
-    }
 
     if let Some(field) = inbound_secret_field(external, &facts.answer) {
         let held = current(&fields, &field);
@@ -741,6 +711,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
         put(&mut fields, &field, answer);
     }
 
+    // The credential's own questions come before the module's settings: what is required before what is optional.
     let oauth2: Vec<&Declaration> = facts.declarations.iter().filter(|d| d.oauth2().is_some()).collect();
     let names: Vec<&str> = oauth2.iter().map(|d| d.name.as_str()).collect();
     let wanted = match oauth_app_wanted(&facts.declarations, &fields, options) {
@@ -751,6 +722,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             interview.prompter.confirm_no(&question).await?
         }
     };
+    let mut redirect_port = None;
     if !oauth2.is_empty() && !wanted {
         interview.prompter.print(&format!(
             "{name}: no OAuth app, so its OAuth sign-in ({}) is off; listen-fire connect {name} again sets one up",
@@ -791,7 +763,42 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
                 ask: Ask { default: Some(&registered), ..Ask::default() },
             })
             .await?;
-        interview.finish(label)?;
+        redirect_port = Some(port);
+    }
+
+    for setting in declared_settings {
+        let Some(field) = setting.get("name").and_then(Js::as_str) else { continue };
+        let label = setting.get("label").and_then(Js::as_str).unwrap_or(field);
+        let ask = Ask {
+            secret: setting.get("secret") == Some(&Js::Bool(true)),
+            optional: setting.get("optional") == Some(&Js::Bool(true)),
+            default: None,
+            flag: None,
+        };
+        let now = current(&fields, field);
+        let question = Question {
+            text: format!("{label} (setting \"{field}\")"),
+            flag: format!("--setting {field}=<value>"),
+            given: options.given.setting(field),
+            ask: Ask { default: now.as_deref(), ..ask },
+        };
+        let answer = interview.answer(question).await?;
+        if crate::oauth2::holds_private_key(&answer) {
+            return Err(interview.prompter.refused(format!("{}: the setting {field} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD)).into());
+        }
+        if answer.is_empty() {
+            fields.retain(|(k, _)| k != field);
+        } else {
+            put(&mut fields, field, answer);
+        }
+    }
+
+    if let Some((setting, _)) = fields.iter().find(|(field, value)| declared_settings.iter().any(|s| s.get("name").and_then(Js::as_str) == Some(field.as_str())) && crate::oauth2::holds_private_key(value)) {
+        return Err(interview.prompter.refused(format!("{}: the setting {setting} holds a private key; {name} is sent every setting it declares", crate::credential_calls::PRIVATE_KEY_IN_FIELD)).into());
+    }
+
+    interview.finish(label)?;
+    if let Some(port) = redirect_port {
         let number = port.parse::<u32>().ok().filter(|p| *p <= 65535 && port.chars().all(|c| c.is_ascii_digit()));
         let Some(number) = number else { return Err(format!("the redirect port must be a number from 0 to 65535, not \"{port}\"").into()) };
         put(&mut fields, REDIRECT_PORT_FIELD, port.clone());
@@ -810,8 +817,6 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             interview.prompter.print(&format!("  {}   (listen-fire credential add --public, through listen-fire serve)", public_redirect_uri(&public)));
         }
     }
-
-    interview.finish(label)?;
     let approved = token_approvals(secrets.credentials(), external, &facts, interview, options).await?;
     let binding = existing.map(|e| e.binding.clone()).unwrap_or(Binding::Install);
     let content = entry_content(name, &binding, &fields);
