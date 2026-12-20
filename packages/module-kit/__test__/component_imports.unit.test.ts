@@ -50,6 +50,26 @@ test('the shared reach cases hold', () => {
   }
 });
 
+const NODE_ONLY_CASES: { cases: Array<ReachCase & { host: string }> } = JSON.parse(
+  readFileSync(path.join(__dirname, '../../engine-contracts/conformance/module-reach-node.json'), 'utf8'),
+);
+
+test('the Node only reach cases hold, as Node lends by default, and the shared table holds none of them', () => {
+  expect(NODE_ONLY_CASES.cases.length).toBeGreaterThan(0);
+  // The Rust runner reads the shared table whole and has no such setting: a case that needs it off must not be there.
+  expect(REACH_CASES.cases.filter((reaching) => reaching.lendAnyAddress === false)).toEqual([]);
+  const notForThisHost: string[] = [];
+  for (const reaching of NODE_ONLY_CASES.cases) {
+    if (reaching.host !== 'node') {
+      notForThisHost.push(reaching.comment);
+      continue;
+    }
+    const setting = reaching.lendAnyAddress ?? false;
+    expect([reaching.comment, setting, reachable(reaching, setting)]).toEqual([reaching.comment, setting, reaching.allowed]);
+  }
+  expect(notForThisHost).toEqual([]);
+});
+
 test('a URL a module hands its host to fetch may reach any host when the module may, and only then', async () => {
   const any = recording();
   const reached = await fetchAsModule({ url: 'https://files.example/signed', fetch: any.fetch, hosts: { ...hosts, anyHost: true } });

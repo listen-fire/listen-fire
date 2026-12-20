@@ -1,0 +1,10 @@
+{
+  "about": "Cases only Node's module kit holds, beside the shared table (module-reach.json), which listen-fire's Rust also holds. Node lends a credential's address over https on port 443 only unless the embedding program sets its option `lendAnyAddress`; listen-fire's command line tool has no such setting and always lends any scheme and port, so a case whose verdict depends on the setting being false cannot be in the shared table. Each case names the host it applies to in `host`, and a runner for another host reports it as not for that host. Held by packages/module-kit/__test__/component_imports.unit.test.ts (\"the Node only reach cases hold\"). Fields are those of the shared table.",
+  "cases": [
+    {"host": "node", "comment": "default: a credential's address over plain http is not lent", "url": "http://127.0.0.1:5123/v1", "declared": [], "anyHost": false, "origins": [], "callOrigin": "http://127.0.0.1:5123", "lendAnyAddress": false, "allowed": false},
+    {"host": "node", "comment": "default: a credential's address over https on a port other than 443 is not lent", "url": "https://mcp.acme.com:8443/v1", "declared": [], "anyHost": false, "origins": [], "callOrigin": "https://mcp.acme.com:8443", "lendAnyAddress": false, "allowed": false},
+    {"host": "node", "comment": "default: a credential's address over https on port 443 written out is lent", "url": "https://mcp.acme.com/v1", "declared": [], "anyHost": false, "origins": [], "callOrigin": "https://mcp.acme.com:443", "lendAnyAddress": false, "allowed": true},
+    {"host": "node", "comment": "default: the install's base URL is still lent on any scheme and port beside a credential's address that is not", "url": "http://127.0.0.1:9009/v1", "declared": [], "anyHost": false, "origins": ["http://127.0.0.1:9009"], "callOrigin": "http://127.0.0.1:5123", "lendAnyAddress": false, "allowed": true},
+    {"host": "node", "comment": "lendAnyAddress on: a credential's address over https on another port is lent", "url": "https://mcp.acme.com:8443/v1", "declared": [], "anyHost": false, "origins": [], "callOrigin": "https://mcp.acme.com:8443", "lendAnyAddress": true, "allowed": true}
+  ]
+}
