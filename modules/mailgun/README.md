@@ -15,7 +15,9 @@ Receiving needs only the webhook signing key, given to `--webhook-secret`. The c
 - `apiKey`: a Mailgun API key. Mailgun keeps each attachment behind its API, and the module fetches it with this key.
 - `sendingDomain`: the Mailgun domain the mail is received on. The key is sent only to an attachment stored under this domain.
 
-In Mailgun, add a route that forwards the mail to the address `listen-fire serve` prints for the connection, under `publicUrl` when `lf.yaml` names one.
+The module reaches no host of its own named in `lf.reaches`, and may reach any other host over https for an attachment's storage link (see Attachments below). It receives email and does not send it: no node of the module writes.
+
+In Mailgun, add a route that stores the message and forwards it to the address `listen-fire serve` prints for the connection, under `publicUrl` when `lf.yaml` names one.
 
 The module checks each post's signature. It refuses a post signed with another key, and one that carries no message. The signing fields never reach a run or a kept request. The module reads nothing from the process environment.
 
@@ -26,7 +28,7 @@ The module checks each post's signature. It refuses a post signed with another k
 - After the signature matches, the module refuses a post whose signed timestamp is more than 300 seconds from this machine's clock, earlier or later. It answers 406 with the post's age and the limit, so Mailgun does not retry. A timestamp that is not a whole number of seconds is refused the same way.
 - The limit is the setting `signature_max_age_seconds` (default 300, a whole number of at least 1): `listen-fire connect @lf/mailgun --setting signature_max_age_seconds=3600`. A value that is not a whole number of at least 1 fails the check by name; it is not replaced by the default. Raise it when this machine's clock runs behind. A very large value, such as 9007199254740991, turns the age check off: any signed time is within it. That is the operator's choice.
 - A request that `listen-fire` kept and plays again is not checked for age, as it is not checked for its signature.
-- The module does not remember the tokens it has seen, so a post captured and sent again inside the limit is accepted again.
+- The module does not remember the tokens it has seen, so a signed post can be delivered again inside the limit and the module accepts it again. The email's own `Message-Id` (the post's token when it has none) is the identity listen-fire gives the email, so the second delivery is the same email: it starts no second run.
 
 ## What a movement sees
 
@@ -41,6 +43,16 @@ listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 ```
 
 The `Emails` edge, the `Email` record and its `Attachments` are the same as `@lf/resend`'s; the `@lf/resend` README lists them.
+
+## Attachments
+
+The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a file's bytes as a stream. Mailgun's store route lists each attachment in the post's `attachments` field with a link to Mailgun's storage. The module reads that list; a post that carries a file's bytes inside the form itself is not read for them.
+
+- **Read a file.** A program reads an attachment's text with `File.read(attachment.File)`, or passes the file on to another system. The module fetches the storage link with the API key (HTTP Basic auth) and hands the response body to listen-fire, which stores it as it arrives. The module never holds the whole file.
+- **Where the key goes.** Mailgun serves storage from a host that differs by region, and a package cannot name a pattern of hosts, so the package declares `lf.reachesAnyHost` and listen-fire shows the sentence of why when you add the module. The module sends the key only to an https link on a `mailgun.net` host under the credential's `sendingDomain`, with no user info in it, and to the origin of a base address you gave with `--base-url`. A link on any other host is refused by name and no request is made. A link on a Mailgun host that is not https fails that file by name, with no request made. A redirect is not followed.
+- **A failed download.** A link that answers an error or a redirect fails with the link's host and path. The query part of a link is left out of every text the module writes.
+- **The size.** The module gives listen-fire the length the link states (the length the post listed when the link states none). A file over listen-fire's limit for one stored file (104,857,600 bytes) fails by name; no setting of this module changes that limit.
+- **Served by Node.** A module served as a Node process cannot read a file's bytes in this release; built as a component it can.
 
 ## Known gaps
 
