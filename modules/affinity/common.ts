@@ -169,8 +169,13 @@ function organisationRules({ name, domain }: { name: string; domain?: string | n
 
   const writtenHost = domain ? domainHost(domain) : null;
   const parent = writtenHost ? registrableDomain(writtenHost) : null;
+  // A held text that cannot be parsed is no domain: a record holding only
+  // such texts has none to contradict the write with.
   const held = (org: AffinityOrganisation) =>
-    [org.domain, ...(org.domains ?? [])].flatMap((held) => (held ? [domainHost(held)] : []));
+    [org.domain, ...(org.domains ?? [])].flatMap((text) => {
+      const host = text ? domainHost(text) : null;
+      return host ? [host] : [];
+    });
   const holdsHost = (org: AffinityOrganisation) => writtenHost !== null && held(org).includes(writtenHost);
   const holdsParent = (org: AffinityOrganisation) => parent !== null && held(org).includes(parent);
   // The same comparison the domain rule uses. A name hit that holds a domain

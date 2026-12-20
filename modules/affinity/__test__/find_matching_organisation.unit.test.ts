@@ -237,6 +237,16 @@ describe('findMatchingOrganisation by a name whose domain differs', () => {
     expect(await findMatchingOrganisation(missingByDomain([both]), { name: 'Apollo', domain: 'apollo.com' })).toEqual(both);
   });
 
+  it('a record whose only domain texts cannot be parsed has no usable domain: the name adopts', async () => {
+    const unparsable: Org = { ...APOLLO_IO, domain: ' ', domains: ['  ', ':::'] };
+    expect(await findMatchingOrganisation(missingByDomain([unparsable]), { name: 'Apollo', domain: 'apollo.com' })).toEqual(unparsable);
+  });
+
+  it('a record with one parsable domain that differs and one that cannot be parsed contradicts', async () => {
+    const mixed: Org = { ...APOLLO_IO, domain: ' ', domains: ['  ', 'apollo.io'] };
+    expect(await findMatchingOrganisation(missingByDomain([mixed]), { name: 'Apollo', domain: 'apollo.com' })).toBeNull();
+  });
+
   it('two name hits, one contradicting: the other is adopted, with no tie refusal', async () => {
     const bare: Org = { id: 41, name: 'Apollo', domain: '', domains: [], global: false };
     expect(await findMatchingOrganisation(clientWith([APOLLO_IO, bare]).client, { name: 'Apollo', domain: 'apollo.com' })).toEqual(bare);
