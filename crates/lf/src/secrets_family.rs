@@ -507,9 +507,7 @@ impl FileLock {
                 Ok(()) => return Ok(FileLock { lock, held: file }),
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 // Ruling: refused rather than run unlocked, which could make two exchanges for one entry.
-                Err(std::fs::TryLockError::Error(e)) => {
-                    return Err(format!("{} cannot be locked: the secrets file's folder does not support file locks ({}: {e})", held(), lock.display()));
-                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(lock_refused(&held(), &lock, &e)),
             }
             if started.elapsed() > wait {
                 return Err(format!("{} stayed locked by another listen-fire for {}s ({})", held(), wait.as_secs(), lock.display()));
@@ -517,6 +515,23 @@ impl FileLock {
             tokio::time::sleep(POLL).await;
         }
     }
+}
+
+/// What a lock the system refused says: only its "no locks here" is worded as the folder's; any other error is
+/// itself, since an interrupted or failed call says nothing about the folder.
+fn lock_refused(held: &str, lock: &Path, e: &std::io::Error) -> String {
+    match locks_unsupported(e) {
+        true => format!("{held} cannot be locked: the secrets file's folder does not support file locks ({}: {e})", lock.display()),
+        false => format!("{held} cannot be locked ({}: {e})", lock.display()),
+    }
+}
+
+fn locks_unsupported(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if let Some(code) = e.raw_os_error() {
+        return [libc::ENOLCK, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS].contains(&code);
+    }
+    e.kind() == std::io::ErrorKind::Unsupported
 }
 
 impl Drop for FileLock {
@@ -646,6 +661,22 @@ fn another_sign_in(sent: &Record, current: &Record) -> bool {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// Ruling F-2: only the system's own "no locks here" is worded as the folder not supporting locks.
+    #[test]
+    fn only_a_system_without_locks_is_worded_as_a_folder_without_locks() {
+        let lock = Path::new("/s/secrets.yaml.lock");
+        let folder = "the secrets file's folder does not support file locks";
+        for unsupported in [libc::ENOLCK, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS] {
+            let refused = lock_refused("credential \"gh\" in /s/secrets.yaml", lock, &std::io::Error::from_raw_os_error(unsupported));
+            assert!(refused.contains(folder), "{refused}");
+        }
+        assert!(lock_refused("x", lock, &std::io::Error::from(std::io::ErrorKind::Unsupported)).contains(folder));
+        for other in [libc::EIO, libc::EINTR, libc::EBADF] {
+            let e = std::io::Error::from_raw_os_error(other);
+            assert_eq!(lock_refused("credential \"gh\" in /s/secrets.yaml", lock, &e), format!("credential \"gh\" in /s/secrets.yaml cannot be locked (/s/secrets.yaml.lock: {e})"));
+        }
+    }
 
     /// A store in memory, as the engine's vault.
     struct Memory {
