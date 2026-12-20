@@ -15,5 +15,5 @@ The module receives email and does not send it.
 ### Breaking
 
 - A module served as a Node process cannot read an attachment's bytes in this release; the first read fails by name. Install the component with `listen-fire add @lf/resend`.
-- `fetchResendAttachment` answers `{ source, size, contentType }` (the response body) and no longer a Node `Readable`. The shared adapter's own `resolveFileRef` is replaced in `defineResendModule`.
+- `fetchResendAttachment` answers `{ source, size, contentType }` (the response body) and no longer a Node `Readable`. The shared email adapter's `resolveFileRef` is now `download`, and `EmailSources.fetchAttachment` answers a file source; both email modules change together.
 - `resendModule` is built by `defineResendModule()`; `ResendAdapter` and `resendSourcesFrom` moved out of `index.ts` (`resendSourcesFrom` is gone).
