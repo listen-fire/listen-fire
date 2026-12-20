@@ -57,6 +57,6 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
   // throws, which the host answers 500, so Resend retries.
   const access = await sources.access();
   const apiKey = resendApiKey(access, 'a Resend notification carries only ids, and the message is fetched with it');
-  const payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments }, envelope.email_id);
+  const payload = await fetchResendEmailPayload({ apiKey, baseUrl: access.baseUrl, fetch: access.fetch, maxAttachments: access.maxAttachments, attachmentPages: access.attachmentPages }, envelope.email_id);
   return accepted([], { arrivals: [emailArrival(payload, envelope.email_id)] });
 }

@@ -27,10 +27,16 @@ interface ResendApi {
   fetch: typeof fetch;
   /** The most attachments of one email whose files this module reads. */
   maxAttachments: number;
+  /** The most pages of an email's attachment listing one read takes (`attachment_pages`). */
+  attachmentPages: number;
 }
 
-/** Resend paginates the attachment listing; this is its ceiling. */
+/** Resend paginates the attachment listing, up to this many entries a page. */
 const ATTACHMENT_PAGE_LIMIT = 100;
+
+/** `attachment_pages`: the most pages of an email's attachment listing one read takes (100). With `max_attachments_per_email` at its 50 the listing ends within one page, so this is out of reach until that is raised past 100 times this many. */
+const DEFAULT_ATTACHMENT_PAGES = 100;
+const MOST_ATTACHMENT_PAGES = 10_000;
 
 /** `max_attachments_per_email`: how many of an email's attachments, from the first, can be read as files (50). Every attachment Resend lists arrives in the record; reading one past this count fails by name and makes no request. Reading one of the first lists the email's attachments again, up to that count, so the calls a read makes are bounded by it. */
 const DEFAULT_MAX_ATTACHMENTS_PER_EMAIL = 50;
@@ -41,6 +47,7 @@ const DEFAULT_SIGNATURE_MAX_AGE_SECONDS = 300;
 /** The settings an install may give, all optional. */
 const RESEND_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   { name: 'max_attachments_per_email', label: 'Most attachments of one email whose files can be read (50)', optional: true },
+  { name: 'attachment_pages', label: `Most pages of 100 an email's attachment listing may take, 1 to ${MOST_ATTACHMENT_PAGES} (${DEFAULT_ATTACHMENT_PAGES})`, optional: true },
   { name: 'signature_max_age_seconds', label: 'Seconds a delivery\'s signed time may differ from this clock (300)', optional: true },
 ];
 
@@ -62,6 +69,17 @@ function maxAttachmentsFrom(settings: Readonly<Record<string, string | undefined
   const count = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isSafeInteger(count) || count < 1) {
     throw new Error(`@lf/resend: the setting max_attachments_per_email must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
+  }
+  return count;
+}
+
+/** The limit from an install's settings. A value that is not a whole number from 1 to the most throws, naming the setting: it is never replaced by the default. */
+function attachmentPagesFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['attachment_pages'];
+  if (raw === undefined) return DEFAULT_ATTACHMENT_PAGES;
+  const count = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(count) || count < 1 || count > MOST_ATTACHMENT_PAGES) {
+    throw new Error(`@lf/resend: the setting attachment_pages must be a whole number from 1 to ${MOST_ATTACHMENT_PAGES}; it is ${JSON.stringify(raw)}.`);
   }
   return count;
 }
@@ -203,7 +221,7 @@ async function eachListedAttachment(api: ResendApi, emailId: string, visit: (ent
   let after: string | undefined;
   // Bounded by the page ceiling so a provider that never stops handing back a
   // cursor cannot spin here forever.
-  for (let page = 0; page < ATTACHMENT_PAGE_LIMIT; page += 1) {
+  for (let page = 0; page < api.attachmentPages; page += 1) {
     const query = new URLSearchParams({ limit: String(ATTACHMENT_PAGE_LIMIT) });
     if (after !== undefined) query.set('after', after);
     const body = asRecord(
@@ -225,7 +243,7 @@ async function eachListedAttachment(api: ResendApi, emailId: string, visit: (ent
     }
     after = last.id;
   }
-  throw new Error(`resend: the attachment listing of email ${emailId} was still going after ${ATTACHMENT_PAGE_LIMIT} pages, so it was cut off rather than kept short.`);
+  throw new Error(`resend: the attachment listing of email ${emailId} was still going after ${api.attachmentPages} pages, so it was cut off rather than kept short. Raise the setting attachment_pages (now ${api.attachmentPages}) to read more.`);
 }
 
 /** Every entry of a received message's attachment list, in order. */
@@ -402,6 +420,7 @@ export {
   DEFAULT_MAX_ATTACHMENTS_PER_EMAIL,
   RESEND_SETTING_DECLARATIONS,
   maxAttachmentsFrom,
+  attachmentPagesFrom,
   signatureMaxAgeFrom,
   DEFAULT_SIGNATURE_MAX_AGE_SECONDS,
   fetchReceivedEmail,
