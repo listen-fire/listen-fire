@@ -1397,6 +1397,76 @@ mod tests {
 
     #[cfg(feature = "wasm")]
     #[test]
+    fn a_stored_key_name_leaves_a_key_the_shape_test_would_miss_out_of_the_first_call() {
+        let credentials = format!("[{GOOGLE}]");
+        let entry = [
+            ("credentials", credentials.as_str()),
+            ("client_email", "robot@example.test"),
+            // Not shaped like a key: only the name the pin stored can keep it out.
+            ("private_key", "an-opaque-secret"),
+            ("lf_token_key_field", "private_key"),
+            ("access_token", "the-token"),
+            ("expires_at", "2026-12-20T01:00:00Z"),
+            ("other", "plain"),
+        ];
+        let client = probe_filled(&entry, google_hosts(), crate::core::InstallEntry::BeingWritten);
+        assert_eq!(names(client.call("probe.manifest_settings", Obj::new()).unwrap()), ["client_email", "credentials", "other"], "the first call");
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn what_a_slot_passes_on_as_its_opens_settings_holds_no_key_token_or_host_field() {
+        let credentials = format!("[{GOOGLE}]");
+        let entry = [
+            ("credentials", credentials.as_str()),
+            ("client_email", "robot@example.test"),
+            ("private_key", "an-opaque-secret"),
+            ("lf_token_key_field", "private_key"),
+            ("lf_token_declaration", "digest"),
+            ("access_token", "the-token"),
+            ("expires_at", "2026-12-20T01:00:00Z"),
+            ("other", "plain"),
+        ];
+        let client = probe_filled(&entry, google_hosts(), crate::core::InstallEntry::BeingWritten);
+        let passed_on: Vec<String> = client.settings().keys().cloned().collect();
+        assert_eq!(passed_on, ["client_email", "credentials", "other"]);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_role_module_gets_no_token_from_a_declaration_that_was_never_approved_or_was_approved_for_another() {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let answer = r#"{"access_token":"ya29.made","expires_in":3599,"token_kind":"Bearer"}"#;
+            let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: answer.into() }]).await;
+            let at = format!("http://127.0.0.1:{port}/token");
+            let pinned = token_install(&at, &[]);
+            let never: Vec<(String, String)> = pinned.iter().filter(|(name, _)| name != "lf_token_declaration").cloned().collect();
+            let another: Vec<(String, String)> = pinned.iter().map(|(name, value)| (name.clone(), if name == "lf_token_declaration" { "0".repeat(64) } else { value.clone() })).collect();
+            for fields in [never, another] {
+                let client = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(install_entry(&pairs(&fields))));
+                let refused = client.call_awaited("probe.credential", Obj::new()).await.unwrap_err();
+                assert!(refused.message.contains("TOKEN_DECLARATION_CHANGED"), "{}", refused.message);
+                assert!(seen.borrow().is_empty(), "no exchange was made");
+            }
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_role_entry_whose_token_fields_come_from_the_environment_is_refused_as_an_adapters_is() {
+        let fields = token_install("http://127.0.0.1:9/token", &[("access_token", "from-the-environment")]);
+        let mut entry = install_entry(&pairs(&fields));
+        entry.origin.env_fields.insert("access_token".into());
+        let name = entry.name.to_uppercase();
+        let client = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(entry));
+        let refused = client.call("probe.credential", Obj::new()).unwrap_err();
+        assert!(refused.message.contains(&format!("is a jwtBearer credential; listen-fire makes its token, so LF_SECRET__{name}__ACCESS_TOKEN is refused")), "{}", refused.message);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
     fn a_private_key_in_a_field_other_than_the_key_fails_the_call_with_private_key_in_field() {
         let credentials = format!("[{GOOGLE}]");
         let client = probe_under(&[("credentials", &credentials), ("private_key", PEM), ("lf_token_key_field", "private_key"), ("note", PEM)], google_hosts());
