@@ -325,7 +325,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   /**
    * The meta-graph walk: meta → one granted spreadsheet → its leaves.
    *
-   * The root hop costs NO upstream call — the grants are a DB read — and each
+   * The root hop costs NO upstream call — the grants are a read of kept state — and each
    * grant's path carries its spreadsheetId, so describing one costs a single
    * fetch for that sheet. `Spreadsheet` stays POLYMORPHIC at the language
    * surface (`-[s:Spreadsheet WHERE `Title` == "Foo"]->` reads better than a
@@ -427,9 +427,9 @@ export class GoogleSheetsAdapter extends BaseAdapter {
             cardinality: 'many' as const,
             writable: true,
             // Nothing orders spreadsheets themselves — but these are the ones
-            // GRANTED to this connection, and the grants table is read
-            // `.orderBy('created_at', 'asc')`, so they arrive in the order
-            // someone granted them.
+            // GRANTED to this connection, and the host lists a state's keys in
+            // the order each was first written, so they arrive in the order
+            // someone first granted them.
             sequenced: 'arrival',
           },
         ],
@@ -571,7 +571,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     // grant hop whose landing the engine restamps with the grant's own Title
     // (`surfaceReadAdapter` re-types a meta-root landing to the collection's
     // target). Every spelling mints recordId = the spreadsheetId, so
-    // container-ness is decided against the GRANTS — a DB read — never by
+    // container-ness is decided against the GRANTS — a read of kept state — never by
     // which spelling produced the position; and the position carrying its
     // route means reading a named table never re-walks the workspace (mirrors
     // Airtable's `{baseId, tableId}` paths).

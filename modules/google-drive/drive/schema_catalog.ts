@@ -283,8 +283,8 @@ export function rootDescriptor(): SchemaTypeDescriptor {
         direction: 'outgoing',
         name: DRIVE_FOLDERS_COLLECTION,
         description: 'Folders this connection has been granted.',
-        // The grants table is read `.orderBy('created_at', 'asc')` and this hop
-        // only filters it — so these arrive in the order they were granted.
+        // The host lists a state's keys in the order each was first written, and
+        // this hop only filters them: so these arrive in the order they were granted.
         sequenced: 'arrival',
       },
       {
@@ -294,7 +294,7 @@ export function rootDescriptor(): SchemaTypeDescriptor {
         direction: 'outgoing',
         name: DRIVE_FILES_COLLECTION,
         description: 'Files this connection has been granted.',
-        // Same grants table, same `.orderBy('created_at', 'asc')`.
+        // The same keys, in the same order.
         sequenced: 'arrival',
       },
       {
@@ -305,6 +305,7 @@ export function rootDescriptor(): SchemaTypeDescriptor {
         name: DRIVE_GRANTS_COLLECTION,
         description: 'Every file and folder this connection has been granted. Write one to grant it.',
         writable: true,
+        sequenced: 'arrival',
       },
     ],
   };

@@ -129,7 +129,8 @@ test('Google Drive as a component: a grant in one run, then reads, a row and its
 
     const checked = await run(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
-    assert.deepEqual(stateKeys(dir, 'henry_drive'), [], '`check` grants nothing');
+    // `check` runs no program, so this shows only that it keeps nothing here; that no read path of the module writes state is proved by the module's own test (drive-sheets-minors), over state that refuses every write.
+    assert.deepEqual(stateKeys(dir, 'henry_drive'), [], '`check` keeps nothing');
 
     const granted = await run(dir, 'run', 'grant');
     assert.equal(granted.code, 0, granted.out);

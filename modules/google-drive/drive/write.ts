@@ -94,7 +94,9 @@ const DRIVE_ID = /^[A-Za-z0-9_-]+$/;
 /** A Grant's Id, or a refusal naming what it must be. */
 function grantIdOf(id: unknown): string {
   if (typeof id !== 'string' || !DRIVE_ID.test(id)) {
-    throw new Error(`Google Drive: a Grant's Id is a Drive file or folder id: letters, digits, - and _ only; got ${JSON.stringify(id ?? null)}`);
+    const shown = typeof id === 'string' && id.length > 60 ? `${JSON.stringify(id.slice(0, 60))}… (${id.length} characters)` : JSON.stringify(id ?? null);
+    const link = typeof id === 'string' && id.includes('/') ? ' Take the id out of a Drive link: it is the part after /d/ or /folders/.' : '';
+    throw new Error(`Google Drive: a Grant's Id is a Drive file or folder id: letters, digits, - and _ only; got ${shown}.${link}`);
   }
   return id;
 }

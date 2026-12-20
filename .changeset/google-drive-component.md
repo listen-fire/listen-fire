@@ -8,6 +8,8 @@ Signing in is unchanged for you: listen-fire holds the refresh token and hands t
 
 A `unique by` overwrite of a table row finds the row, then writes to its row number; Google Sheets has no write that holds only while the row is unchanged, so an edit in between can move the row and the write can land on another one. A write to a row number that is no longer a data row of the table is refused and writes nothing.
 
+Smaller fixes in the same release: Sheets' error texts cut Google's answer at 300 characters; a tab whose name has a quote in it reads and appends (the quote is written twice in the range, and read back as one in a cell reference); a Grant id that is refused is shown cut at 60 characters, with a hint to take the id out of a Drive link.
+
 ### Breaking
 
 - A row appended to a plain tab now stores a text as the text it is: a value that starts with `=` is not a formula, and a date written as text stays text, where Sheets turned it into a formula or a date before. A number written as a number stays a number. Table and cell writes already worked this way.

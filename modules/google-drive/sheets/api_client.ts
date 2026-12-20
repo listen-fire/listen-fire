@@ -48,6 +48,17 @@ export interface GoogleSheetsClientOptions {
   retry?: RetryFetchOptions;
 }
 
+/** What Google answered, cut at 300 characters (as Drive's errors are) so a long page does not fill an error. */
+async function answerText(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '');
+  return text.length > 300 ? `${text.slice(0, 300)}… [cut: the answer was ${text.length} characters]` : text;
+}
+
+/** A tab's name as a range names it: in quotes, with each quote in the name written twice. */
+function quotedTab(name: string): string {
+  return `'${name.replace(/'/g, "''")}'`;
+}
+
 class GoogleSheetsApiClient {
   private readonly accessToken: () => Promise<string>;
   private readonly send: typeof fetch;
@@ -86,7 +97,7 @@ class GoogleSheetsApiClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = await answerText(response);
       throw new Error(`Failed to fetch spreadsheet: ${errorText}`);
     }
 
@@ -120,7 +131,7 @@ class GoogleSheetsApiClient {
       body: JSON.stringify({ role: 'writer', type: 'user', emailAddress: email }),
     });
     if (!response.ok) {
-      throw new Error(`Failed to share spreadsheet: ${await response.text()}`);
+      throw new Error(`Failed to share spreadsheet: ${await answerText(response)}`);
     }
   }
 
@@ -135,7 +146,7 @@ class GoogleSheetsApiClient {
       body: JSON.stringify({ properties: { title } }),
     });
     if (!response.ok) {
-      throw new Error(`Failed to create spreadsheet: ${await response.text()}`);
+      throw new Error(`Failed to create spreadsheet: ${await answerText(response)}`);
     }
     const data = (await response.json()) as { spreadsheetId?: string };
     if (!data.spreadsheetId) throw new Error('Spreadsheet create returned no id');
@@ -154,7 +165,7 @@ class GoogleSheetsApiClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = await answerText(response);
       throw new Error(`Failed to fetch spreadsheet: ${errorText}`);
     }
 
@@ -218,7 +229,7 @@ class GoogleSheetsApiClient {
       headers: { Authorization: authorization },
     });
     if (!response.ok) {
-      throw new Error(`Failed to list named ranges: ${await response.text()}`);
+      throw new Error(`Failed to list named ranges: ${await answerText(response)}`);
     }
     const data = (await response.json()) as {
       namedRanges?: {
@@ -259,7 +270,7 @@ class GoogleSheetsApiClient {
       headers: { Authorization: authorization },
     });
     if (!response.ok) {
-      throw new Error(`Failed to read range values: ${await response.text()}`);
+      throw new Error(`Failed to read range values: ${await answerText(response)}`);
     }
     const data = (await response.json()) as { values?: unknown[][] };
     return data.values ?? [];
@@ -306,7 +317,7 @@ class GoogleSheetsApiClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Failed to set named range value: ${await response.text()}`);
+      throw new Error(`Failed to set named range value: ${await answerText(response)}`);
     }
   }
 
@@ -349,7 +360,7 @@ class GoogleSheetsApiClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Failed to add named range: ${await response.text()}`);
+      throw new Error(`Failed to add named range: ${await answerText(response)}`);
     }
     const data = (await response.json()) as {
       replies?: { addNamedRange?: { namedRange?: { namedRangeId?: string } } }[];
@@ -395,7 +406,7 @@ class GoogleSheetsApiClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Failed to set cell value: ${await response.text()}`);
+      throw new Error(`Failed to set cell value: ${await answerText(response)}`);
     }
   }
 
@@ -434,7 +445,7 @@ class GoogleSheetsApiClient {
     const metaUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title,gridProperties.columnCount)`;
     const metaResp = await this.fetchWithRetry(metaUrl, { headers: authHeaders });
     if (!metaResp.ok) {
-      throw new Error(`Failed to fetch spreadsheet metadata: ${await metaResp.text()}`);
+      throw new Error(`Failed to fetch spreadsheet metadata: ${await answerText(metaResp)}`);
     }
     const meta = await metaResp.json();
     const sheetMeta = (meta.sheets ?? []).find(
@@ -447,10 +458,10 @@ class GoogleSheetsApiClient {
     const columnCount: number =
       sheetMeta.properties?.gridProperties?.columnCount ?? DEFAULT_COLUMN_COUNT;
 
-    const headerUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetName}'!1:1`)}`;
+    const headerUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab(sheetName)}!1:1`)}`;
     const headerResp = await this.fetchWithRetry(headerUrl, { headers: authHeaders });
     if (!headerResp.ok) {
-      throw new Error(`Failed to read header row: ${await headerResp.text()}`);
+      throw new Error(`Failed to read header row: ${await answerText(headerResp)}`);
     }
     const headerData = await headerResp.json();
     const raw: unknown[] = headerData.values?.[0] ?? [];
@@ -477,7 +488,7 @@ class GoogleSheetsApiClient {
     const metaUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`;
     const metaResp = await this.fetchWithRetry(metaUrl, { headers: authHeaders });
     if (!metaResp.ok) {
-      throw new Error(`Failed to fetch spreadsheet metadata: ${await metaResp.text()}`);
+      throw new Error(`Failed to fetch spreadsheet metadata: ${await answerText(metaResp)}`);
     }
     const meta = await metaResp.json();
     const sheetMeta = (meta.sheets ?? []).find(
@@ -520,7 +531,7 @@ class GoogleSheetsApiClient {
 
     // RAW: a text is stored as the text it is. USER_ENTERED would make a text
     // that starts with `=` a formula, and a formula can send the tab's contents to any host.
-    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetName}'`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
+    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(quotedTab(sheetName))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
     const appendResp = await this.fetchWithRetry(appendUrl, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
@@ -528,7 +539,7 @@ class GoogleSheetsApiClient {
     });
 
     if (!appendResp.ok) {
-      throw new Error(`Failed to append row: ${await appendResp.text()}`);
+      throw new Error(`Failed to append row: ${await answerText(appendResp)}`);
     }
   }
 
@@ -562,13 +573,13 @@ class GoogleSheetsApiClient {
     // end index steps back one to become an inclusive A1 column.
     const colA = columnLetter(startColumnIndex);
     const colB = columnLetter(endColumnIndex - 1);
-    const a1 = `'${table.sheetName}'!${colA}${firstDataRow}:${colB}${lastRow}`;
+    const a1 = `${quotedTab(table.sheetName)}!${colA}${firstDataRow}:${colB}${lastRow}`;
     const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1)}`;
     const response = await this.fetchWithRetry(url, {
       headers: { Authorization: authorization },
     });
     if (!response.ok) {
-      throw new Error(`Failed to read table rows: ${await response.text()}`);
+      throw new Error(`Failed to read table rows: ${await answerText(response)}`);
     }
     const data = (await response.json()) as { values?: unknown[][] };
     return (data.values ?? []).map((values, i) => ({
@@ -629,7 +640,7 @@ class GoogleSheetsApiClient {
       body: JSON.stringify({ requests }),
     });
     if (!response.ok) {
-      throw new Error(`Failed to update table row: ${await response.text()}`);
+      throw new Error(`Failed to update table row: ${await answerText(response)}`);
     }
   }
 
@@ -688,7 +699,7 @@ class GoogleSheetsApiClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = await answerText(response);
       throw new Error(`Failed to add table row: ${errorText}`);
     }
   }
