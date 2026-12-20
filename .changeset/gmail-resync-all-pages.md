@@ -6,4 +6,4 @@ When Gmail dropped its change marker, a poll of `Messages` read the first 100 me
 
 ### Breaking
 
-- A program whose listen resynced and relied on the first 100 messages now gets every message since the last look, or a failed poll. Raise `resync_pages` for a mailbox that gains more than 5,000 messages between polls.
+- A program whose listen resynced and relied on the first 100 messages now gets every message Gmail's search shows since the last look, or a failed poll. Raise `resync_pages` for a mailbox that gains more than 5,000 messages between polls.

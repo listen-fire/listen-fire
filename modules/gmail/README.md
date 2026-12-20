@@ -64,7 +64,7 @@ a list more than 16 deep reads as part of the one around it.
 - A setting that is not a whole number in its range fails the call, naming the setting and the value; it never falls back to the default.
 - A message to send is at most 25 MiB.
 
-## How a listen on `Messages` hears every message
+## How a listen on `Messages` finds new messages
 
 A poll reads Gmail's history from where the last poll stopped. History lists every message that arrived, so a poll that
 reads it to the end misses nothing. A poll takes at most 100 messages; the rest wait in history for the next poll.
@@ -75,9 +75,10 @@ A message Gmail answers "not found" for when a poll fetches it is asked for agai
 found when `pending_grace_seconds` has passed, it is taken as deleted and not delivered, and the host's log names it.
 
 When Gmail has dropped its change marker (it can after a week with no poll, and sometimes sooner), a poll searches for
-every message since the last poll that took everything, starting 15 minutes earlier still (`resync_overlap_seconds`).
-Gmail's search can be a little behind its history, so a message that arrived just before can be missing from it. For 15
-minutes after, each poll searches the half hour around that moment again and delivers what it finds.
+every message Gmail dates after the last poll that took everything, starting 15 minutes earlier still
+(`resync_overlap_seconds`). Gmail's search can be a little behind its history, so a message that arrived just before can
+be missing from it. For 15 minutes after, each poll searches the half hour around that moment again and delivers what it
+finds.
 
 - A message Gmail's search takes longer than `resync_overlap_seconds` to show, arriving in the minutes before Gmail
   dropped the marker, is not delivered. Raise the setting if your mailbox's search is slower than that.
