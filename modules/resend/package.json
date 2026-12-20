@@ -48,7 +48,8 @@
         },
         "refused": {
           "stale": {
-            "fakeMakes": "stale"
+            "fakeMakes": "stale",
+            "expect": "signature_invalid"
           }
         }
       }

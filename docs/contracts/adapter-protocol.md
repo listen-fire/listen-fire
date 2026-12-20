@@ -2917,14 +2917,14 @@ A module's door refuses a bad signature, or a link it must not fetch. Declare su
 
 The kit sends it once, after the clean run, on a fresh fake, with nothing troubled.
 
-- It passes when the module's door refuses it (a 4xx answer) and no request reached the fake.
+- It passes when the module's door refuses it with a 4xx answer and the code `signature_invalid`, and no request reached the fake. A door answers 4xx for other reasons too (`payload_mismatch`, `subscription_not_found`, `method_not_allowed`), and those do not show the signature is checked. A refusal with another code fails: `the door refused the delivery with the code payload_mismatch (400), and the declaration expects signature_invalid: ...`. A delivery that is to be refused for another reason names the code in `expect`: `{ "fakeMakes": "stale", "expect": "stale_delivery" }`.
 - It fails when the module takes it: `the module took the delivery, which it is expected to refuse, and it started 'read_attachment': make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken`.
 - It fails when the door answers a server error, since a door that failed did not refuse.
 - It fails for each request that reached the fake. A door that must read the vendor before it can refuse lists what it may send in `mayReach`, as `onlyReads` does: `"mayReach": [{ "method": "GET", "path": "/emails/{id}" }]`.
 
-The report counts them in a line of their own, `refused deliveries  2 of 2 refused as expected`, and names each that failed. In `kit-report.json`, `refusedDeliveries` lists each, with `name`, `ok`, `failures` and `note` (the status it was refused with). The member is there only when the module declares a refused delivery.
+The report counts them in a line of their own, `refused deliveries  2 of 2 refused as expected`, and names each that failed. In `kit-report.json`, `refusedDeliveries` lists each, with `name`, `ok`, `failures` and `note` (the status and the code it was refused with: `refused (401 signature_invalid)`). The member is there only when the module declares a refused delivery.
 
-To tell a refusal from a door that failed, `listen-fire run --webhook --json` prints the door's status beside the error when a door answered: `{ "error": "delivery refused: unreadable (406)", "status": 406 }`.
+To tell a refusal from a door that failed, `listen-fire run --webhook --json` prints the door's status and its refusal code beside the error when a door answered: `{ "code": "signature_invalid", "error": "signature did not verify for external \"kit_inbox\" (401)", "status": 401 }`.
 
 #### How a delivery's run is judged
 

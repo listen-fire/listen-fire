@@ -619,8 +619,8 @@ pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResul
 /// What became of a delivery the module is expected to refuse.
 #[derive(Debug, PartialEq)]
 pub enum Refusal {
-    /// The module's door refused it with this status (4xx).
-    Refused { status: u16, said: String },
+    /// The module's door refused it with this status (4xx) and this code (empty when the door gave none).
+    Refused { status: u16, code: String, said: String },
     /// The door answered a server error, or no door answered: not a refusal.
     Failed { said: String },
     /// It was taken: the programs it started, none if it started nothing.
@@ -649,7 +649,7 @@ fn refusal_of(document: &Js, tool: &Tool) -> Refusal {
     if let Some(error) = document.get("error").and_then(Js::as_str) {
         let said = tool.detail(error);
         return match door_status(document) {
-            Some(status) if (400..500).contains(&status) => Refusal::Refused { status, said },
+            Some(status) if (400..500).contains(&status) => Refusal::Refused { status, code: document.get("code").and_then(Js::as_str).unwrap_or_default().to_string(), said },
             _ => Refusal::Failed { said },
         };
     }
@@ -802,12 +802,15 @@ mod tests {
             let mut doc = crate::obj! { "error" => Js::str("delivery refused: unreadable (406)") };
             if let Some(status) = status {
                 doc.insert("status".into(), Js::Num(status.into()));
+                doc.insert("code".into(), Js::str("unreadable"));
             }
             refusal_of(&Js::Obj(doc), &tool)
         };
-        assert_eq!(error(Some(406)), Refusal::Refused { status: 406, said: "delivery refused: unreadable (406)".into() });
+        assert_eq!(error(Some(406)), Refusal::Refused { status: 406, code: "unreadable".into(), said: "delivery refused: unreadable (406)".into() });
         assert_eq!(error(Some(500)), Refusal::Failed { said: "delivery refused: unreadable (406)".into() });
         assert_eq!(error(None), Refusal::Failed { said: "delivery refused: unreadable (406)".into() });
+        let no_code = refusal_of(&Js::Obj(crate::obj! { "error" => Js::str("refused"), "status" => Js::Num(401u32.into()) }), &tool);
+        assert_eq!(no_code, Refusal::Refused { status: 401, code: String::new(), said: "refused".into() });
         assert_eq!(refusal_of(&fired(&[("r1", "reply"), ("r2", "reply")], &[]), &tool), Refusal::Taken { started: vec!["'reply'".into()] });
         assert_eq!(refusal_of(&fired(&[], &[]), &tool), Refusal::Taken { started: vec![] });
     }

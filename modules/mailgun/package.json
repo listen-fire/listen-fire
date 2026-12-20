@@ -45,7 +45,8 @@
         },
         "refused": {
           "bad_signature": {
-            "fakeMakes": "bad_signature"
+            "fakeMakes": "bad_signature",
+            "expect": "signature_invalid"
           }
         }
       }

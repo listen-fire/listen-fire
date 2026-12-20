@@ -1089,12 +1089,14 @@ pub struct Webhook<'a> {
 pub struct NotTaken {
     /// None when no door answered (the external takes no webhooks, the body could not be read).
     pub status: Option<u16>,
+    /// The door's own refusal code (`signature_invalid`, `payload_mismatch`), beside the status; none when no door answered.
+    pub code: Option<String>,
     pub said: String,
 }
 
 impl From<String> for NotTaken {
     fn from(said: String) -> NotTaken {
-        NotTaken { status: None, said }
+        NotTaken { status: None, code: None, said }
     }
 }
 
@@ -1119,7 +1121,7 @@ pub async fn receive_webhook(session: &Session, webhook: Webhook<'_>) -> Result<
     } else {
         format!("delivery refused: {code} ({})", answer.status)
     };
-    Err(NotTaken { status: Some(answer.status), said })
+    Err(NotTaken { status: Some(answer.status), code: Some(code.to_string()), said })
 }
 
 #[cfg(test)]

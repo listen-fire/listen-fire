@@ -69,7 +69,12 @@ pub struct RefusedDelivery {
     pub name: String,
     pub content: Content,
     pub may_reach: Vec<RequestPattern>,
+    /// The code the door refuses it with (`run --webhook --json` prints it beside the status): another 4xx, such as a payload no listen takes, is not a refusal of the signature.
+    pub expect: String,
 }
+
+/// What a refusal's code is unless the declaration names another.
+pub const REFUSED_FOR_SIGNATURE: &str = "signature_invalid";
 
 #[derive(Debug, PartialEq)]
 pub struct CredentialFacts {
@@ -322,10 +327,11 @@ fn delivery_of(program: &str, value: &Value, places: &Places<'_>) -> Result<Decl
 fn refused_of(name: &str, value: &Value, places: &Places<'_>) -> Result<RefusedDelivery, String> {
     let at = format!("lf.kit.deliveries.refused.{name}");
     let delivery = value.as_object().ok_or_else(|| format!("{at} must be an object"))?;
-    if let Some(unknown) = delivery.keys().find(|key| !["body", "headers", "fakeMakes", "mayReach"].contains(&key.as_str())) {
-        return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: body, headers, fakeMakes, mayReach)"));
+    if let Some(unknown) = delivery.keys().find(|key| !["body", "headers", "fakeMakes", "mayReach", "expect"].contains(&key.as_str())) {
+        return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: body, headers, fakeMakes, mayReach, expect)"));
     }
-    Ok(RefusedDelivery { name: name.to_string(), content: content_of(delivery, &at, places)?, may_reach: patterns(delivery.get("mayReach"), &format!("{at}.mayReach"))? })
+    let expect = text_of(delivery.get("expect"), &format!("{at}.expect"))?.unwrap_or_else(|| REFUSED_FOR_SIGNATURE.to_string());
+    Ok(RefusedDelivery { name: name.to_string(), content: content_of(delivery, &at, places)?, may_reach: patterns(delivery.get("mayReach"), &format!("{at}.mayReach"))?, expect })
 }
 
 /// A committed body and its headers, or the name the fake makes the delivery by: one or the other.
@@ -631,14 +637,14 @@ mod tests {
 
     #[test]
     fn a_delivery_the_module_must_refuse_is_read_by_its_own_name_with_what_may_reach_the_fake() {
-        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "refused": { "bad_signature": { "fakeMakes": "bad_signature", "mayReach": [{ "method": "GET", "path": "/emails/{id}" }] }, "stale": { "body": "kit-deliveries/reply.json" } } }"#);
+        let dir = delivering(r#"{ "webhookSecret": "kit-secret", "refused": { "bad_signature": { "fakeMakes": "bad_signature", "mayReach": [{ "method": "GET", "path": "/emails/{id}" }] }, "stale": { "body": "kit-deliveries/reply.json", "expect": "stale_delivery" } } }"#);
         let deliveries = facts_in("@lf/x", &dir).unwrap().deliveries;
         assert_eq!(deliveries.programs, vec![]);
         assert_eq!(
             deliveries.refused,
             vec![
-                RefusedDelivery { name: "bad_signature".into(), content: Content::FakeMakes("bad_signature".into()), may_reach: vec![RequestPattern { method: "GET".into(), path: "/emails/{id}".into() }] },
-                RefusedDelivery { name: "stale".into(), content: Content::Committed { body: dir.join("kit-deliveries/reply.json"), headers: vec![] }, may_reach: vec![] },
+                RefusedDelivery { name: "bad_signature".into(), content: Content::FakeMakes("bad_signature".into()), may_reach: vec![RequestPattern { method: "GET".into(), path: "/emails/{id}".into() }], expect: "signature_invalid".into() },
+                RefusedDelivery { name: "stale".into(), content: Content::Committed { body: dir.join("kit-deliveries/reply.json"), headers: vec![] }, may_reach: vec![], expect: "stale_delivery".into() },
             ]
         );
         let dir = delivering(r#"{ "webhookSecret": "kit-secret", "refused": { "bad": { "fakeMakes": "bad", "mayReach": [{ "method": "GET", "path": "/{id}" }] } } }"#);

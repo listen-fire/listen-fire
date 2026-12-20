@@ -151,9 +151,9 @@ impl Bench<'_> {
             Err(NoRun::Kit(why)) => Err(Stop::Kit(why)),
             Err(no_run) => Ok(reported(vec![no_run.why().to_string()], None)),
             Ok(refusal) => {
-                let failures = refusal_failures(&refusal, &exchanges, &delivery.may_reach);
+                let failures = refusal_failures(&refusal, &exchanges, delivery);
                 let note = match &refusal {
-                    tool::Refusal::Refused { status, .. } if failures.is_empty() => Some(format!("refused ({status})")),
+                    tool::Refusal::Refused { status, code, .. } if failures.is_empty() => Some(format!("refused ({status} {code})")),
                     _ => None,
                 };
                 Ok(reported(failures, note))
@@ -193,11 +193,16 @@ impl Bench<'_> {
     }
 }
 
-/// A delivery the module is expected to refuse passes when its door answered a refusal (4xx) and nothing reached the fake but what `may_reach` allows.
-fn refusal_failures(refusal: &tool::Refusal, exchanges: &[proxy::Exchange], may_reach: &[facts::RequestPattern]) -> Vec<String> {
+/// A delivery the module is expected to refuse passes when its door refused it (4xx) with the code expected and nothing reached the fake but what `may_reach` allows.
+fn refusal_failures(refusal: &tool::Refusal, exchanges: &[proxy::Exchange], delivery: &facts::RefusedDelivery) -> Vec<String> {
+    let facts::RefusedDelivery { may_reach, expect, .. } = delivery;
     let change = "make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken";
     let mut failures = match refusal {
-        tool::Refusal::Refused { .. } => Vec::new(),
+        tool::Refusal::Refused { code, .. } if code == expect => Vec::new(),
+        tool::Refusal::Refused { status, code, .. } => {
+            let came = if code.is_empty() { format!("no code ({status})") } else { format!("the code {code} ({status})") };
+            vec![format!("the door refused the delivery with {came}, and the declaration expects {expect}: a refusal for another reason does not show the module checks what this delivery gets wrong; make the delivery wrong in that one way, or name the code with expect")]
+        }
         tool::Refusal::Failed { said } => vec![format!("the delivery was not refused, the door failed: {said}; a refusal answers 4xx")],
         tool::Refusal::Taken { started } if started.is_empty() => vec![format!("the module took the delivery, which it is expected to refuse (it started no program): {change}")],
         tool::Refusal::Taken { started } => vec![format!("the module took the delivery, which it is expected to refuse, and it started {}: {change}", started.join(", "))],
@@ -734,22 +739,42 @@ mod tests {
     use super::*;
     use super::tool::Place;
 
+    fn to_refuse(expect: &str, may_reach: Vec<facts::RequestPattern>) -> facts::RefusedDelivery {
+        facts::RefusedDelivery { name: "bad_signature".into(), content: facts::Content::FakeMakes("bad_signature".into()), may_reach, expect: expect.into() }
+    }
+
     #[test]
     fn a_delivery_to_be_refused_passes_on_a_refusal_that_reached_nothing_and_fails_otherwise() {
-        let refused = tool::Refusal::Refused { status: 406, said: "delivery refused: unreadable (406)".into() };
-        assert_eq!(refusal_failures(&refused, &[], &[]), Vec::<String>::new());
+        let refused = tool::Refusal::Refused { status: 401, code: "signature_invalid".into(), said: "signature did not verify for external \"kit_inbox\" (401)".into() };
+        let delivery = to_refuse("signature_invalid", vec![]);
+        assert_eq!(refusal_failures(&refused, &[], &delivery), Vec::<String>::new());
         let at = std::time::Instant::now();
         let read = passes::tests::exchange("GET", "/emails/e1", "", proxy::Answered::Passed { status: 200, headers: Vec::new(), body: Vec::new(), at });
         assert_eq!(
-            refusal_failures(&refused, std::slice::from_ref(&read), &[]),
+            refusal_failures(&refused, std::slice::from_ref(&read), &delivery),
             vec!["GET /emails/e1 reached the vendor while the module took a delivery it is to refuse: refuse it before any request, or allow the request with mayReach".to_string()]
         );
-        assert_eq!(refusal_failures(&refused, std::slice::from_ref(&read), &[facts::RequestPattern { method: "GET".into(), path: "/emails/{id}".into() }]), Vec::<String>::new());
+        let reading = to_refuse("signature_invalid", vec![facts::RequestPattern { method: "GET".into(), path: "/emails/{id}".into() }]);
+        assert_eq!(refusal_failures(&refused, std::slice::from_ref(&read), &reading), Vec::<String>::new());
         let taken = tool::Refusal::Taken { started: vec!["'read_attachment'".into()] };
-        assert_eq!(refusal_failures(&taken, &[], &[]), vec!["the module took the delivery, which it is expected to refuse, and it started 'read_attachment': make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken".to_string()]);
-        assert!(refusal_failures(&tool::Refusal::Taken { started: vec![] }, &[], &[])[0].starts_with("the module took the delivery, which it is expected to refuse (it started no program)"));
+        assert_eq!(refusal_failures(&taken, &[], &delivery), vec!["the module took the delivery, which it is expected to refuse, and it started 'read_attachment': make the module's door refuse it, or declare it in lf.kit.deliveries.programs if it is to be taken".to_string()]);
+        assert!(refusal_failures(&tool::Refusal::Taken { started: vec![] }, &[], &delivery)[0].starts_with("the module took the delivery, which it is expected to refuse (it started no program)"));
         let failed = tool::Refusal::Failed { said: "delivery refused: internal (500)".into() };
-        assert_eq!(refusal_failures(&failed, &[], &[]), vec!["the delivery was not refused, the door failed: delivery refused: internal (500); a refusal answers 4xx".to_string()]);
+        assert_eq!(refusal_failures(&failed, &[], &delivery), vec!["the delivery was not refused, the door failed: delivery refused: internal (500); a refusal answers 4xx".to_string()]);
+    }
+
+    #[test]
+    fn a_refusal_for_another_reason_than_the_expected_code_is_not_a_pass() {
+        let refused = |status: u16, code: &str| tool::Refusal::Refused { status, code: code.into(), said: format!("delivery refused: {code} ({status})") };
+        let delivery = to_refuse("signature_invalid", vec![]);
+        for (status, code) in [(400, "payload_mismatch"), (404, "subscription_not_found"), (404, "unknown_provider"), (400, "provider_mismatch"), (405, "method_not_allowed"), (413, "too_large")] {
+            assert_eq!(
+                refusal_failures(&refused(status, code), &[], &delivery),
+                vec![format!("the door refused the delivery with the code {code} ({status}), and the declaration expects signature_invalid: a refusal for another reason does not show the module checks what this delivery gets wrong; make the delivery wrong in that one way, or name the code with expect")]
+            );
+        }
+        assert!(refusal_failures(&refused(401, ""), &[], &delivery)[0].contains("with no code (401)"));
+        assert_eq!(refusal_failures(&refused(400, "payload_mismatch"), &[], &to_refuse("payload_mismatch", vec![])), Vec::<String>::new());
     }
 
     #[test]
