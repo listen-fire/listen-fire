@@ -70,6 +70,12 @@ export function originText(origin: Origin): string {
   return port === DEFAULT_PORT[scheme] ? `${scheme}://${host}` : `${scheme}://${host}:${port}`;
 }
 
+/** What a message may say of a URL: its origin, never its path or query (a signed link's query can be a key). */
+export function originShown(url: string): string {
+  const origin = originOf(url);
+  return origin === undefined ? 'an address that is not an http or https URL with a host' : originText(origin);
+}
+
 export function sameOrigin(one: Origin, other: Origin): boolean {
   return one.scheme === other.scheme && one.host === other.host && one.port === other.port;
 }

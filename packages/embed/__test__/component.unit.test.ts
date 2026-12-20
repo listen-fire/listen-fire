@@ -517,8 +517,8 @@ describe('what a component hands its host', () => {
     const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
     const redirecting = async () => new Response(body, { status: 302, headers: { location: 'https://elsewhere.example/r.pdf' } });
     const adapter = connected(module, {}, [], { baseUrlOverride: 'https://own.example', fetch: redirecting });
-    await expect(adapter.resolveFileRef?.(file('https://own.example/r.pdf'))).rejects.toThrow(
-      'module "reacher": its file at https://own.example/r.pdf could not be read (HTTP 302)',
+    await expect(adapter.resolveFileRef?.(file('https://own.example/r.pdf?token=t0k'))).rejects.toThrow(
+      'module "reacher": its file at https://own.example could not be read (HTTP 302)',
     );
     expect(cancelled).toBe(true);
   });
@@ -684,6 +684,20 @@ describe("a credential's address", () => {
       expect(warned).toEqual([`listen-fire refused this module's request to ${server.url}: module "reacher": the address in "baseUrl" is ${server.url}; ${LENDS_HTTPS_ONLY}`]);
       await tenantOf(await loaded(true), 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }).listEntryPoints();
       expect(server.requests()).toBe(1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('with the option left out lends https on port 443 only, at a request', async () => {
+    const server = await holding(1);
+    try {
+      const warned: string[] = [];
+      const log: ModuleLog = { ...SILENT, warn: (message) => warned.push(message) };
+      const module = await loadComponentModule(reacher, { reaches: ['reaches.example'], addressField: 'baseUrl' });
+      await tenantOf(module, 'acme', { baseUrl: server.url, moveTo: `${server.url}/x` }, { log }).listEntryPoints();
+      expect(server.requests()).toBe(0);
+      expect(warned).toEqual([`listen-fire refused this module's request to ${server.url}: module "reacher": the address in "baseUrl" is ${server.url}; ${LENDS_HTTPS_ONLY}`]);
     } finally {
       server.close();
     }

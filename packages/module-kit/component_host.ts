@@ -51,7 +51,7 @@ import { componentImports, fetchAsModule, importedNames, randomVersionRefusal, S
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
-import { addressFieldRefusal, addressIn, lentAddress, originOf, urlAsTheHostReadsIt, type Origin } from './lent_address';
+import { addressFieldRefusal, addressIn, lentAddress, originOf, originShown, urlAsTheHostReadsIt, type Origin } from './lent_address';
 import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
 
 export interface ComponentLoading {
@@ -1008,7 +1008,7 @@ function componentAdapter(input: {
       if (!response.ok || response.body === null) {
         // A redirect, or a refusal: its body is never read, so nothing holds the connection.
         await response.body?.cancel();
-        throw new Error(`module "${module}": its file at ${url} could not be read (HTTP ${response.status})`);
+        throw new Error(`module "${module}": its file at ${originShown(url)} could not be read (HTTP ${response.status})`);
       }
       const type = contentType ?? response.headers.get('content-type') ?? undefined;
       return { stream: Readable.from(chunksOf(response.body)), ...(type !== undefined ? { contentType: type } : {}) };
