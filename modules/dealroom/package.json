@@ -84,7 +84,8 @@
     "directory": "modules/dealroom"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",
