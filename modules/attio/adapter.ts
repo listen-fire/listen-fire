@@ -3071,12 +3071,14 @@ export class AttioAdapter extends BaseAdapter {
     // fold into this create's payload (N reference fields on one POST);
     // references living on the PARENT link after the create.
     const links: ParentLinkClassification[] = [];
+    const unlinked: { recordType: string; externalId: string; edgeName: string }[] = [];
     for (const parentLink of writeParentLinks(input)) {
       const link = await this.classifyParentLink({
         childRecordType: input.recordType,
         parentLink,
       });
       if (link) links.push(link);
+      else unlinked.push(parentLink);
     }
     for (const link of links) {
       if (link.kind === 'child-ref') recordFields[link.fieldSlug] = link.value;
@@ -3095,6 +3097,15 @@ export class AttioAdapter extends BaseAdapter {
         fileRefs,
         operation: 'createRecord',
       });
+      // The link is part of what the program wrote: a success would say it was
+      // made, and a retry would create the record a second time.
+      for (const parent of unlinked) {
+        throw new Error(
+          `the link to its parent ${naturalName(parent.recordType)} record ${parent.externalId} through "${parent.edgeName}" was not made, ` +
+            `because "${parent.edgeName}" is a record reference on neither ${naturalName(input.recordType)} nor ${naturalName(parent.recordType)}. ` +
+            `The ${naturalName(input.recordType)} record ${record.id.record_id} exists without that link; writing it again would create a second one.`,
+        );
+      }
     });
     const data = flattenAttioRecordValues(record.values as Record<string, unknown>);
     if (record.web_url) data.url = record.web_url;
@@ -3409,8 +3420,8 @@ export class AttioAdapter extends BaseAdapter {
    *     child's own create/update.
    *   • parent-ref — the attribute is on the PARENT, pointing at the child
    *     (e.g. a Company's "Team"). Linked by updating the parent afterwards.
-   * Returns null (with a warning) when the edge resolves to neither — the
-   * record still writes, but the relationship is flagged rather than silent.
+   * Returns null when the edge resolves to neither: the caller fails the
+   * write by name (`createRecord`) or answers `unsupported` (`updateRecord`).
    */
   private async classifyParentLink(input: {
     childRecordType: string;
@@ -3455,11 +3466,6 @@ export class AttioAdapter extends BaseAdapter {
       }
     }
 
-    logger.warn(
-      `AttioAdapter: parentLink edge "${edge}" is not a record-reference attribute on ` +
-        `either "${input.childRecordType}" or "${input.parentLink.recordType}" — ` +
-        `the records were written but not linked.`,
-    );
     return null;
   }
 

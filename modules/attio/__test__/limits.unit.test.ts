@@ -3,7 +3,7 @@ jest.mock('movement-engine/public/log', () => ({
 }));
 
 import { makeMetaPosition } from 'movement-engine/public/catalog';
-import { WriteNotAppliedError } from 'module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { AttioAdapter } from '../adapter';
 import { AttioAPIClient } from '../api_client';
@@ -257,5 +257,38 @@ describe('a key that can never read the lists still reads, writes and checks eve
     const before = listReads.length;
     await expect(adapter.describe('Big List')).rejects.toThrow(reason);
     expect(listReads.length).toBeGreaterThan(before);
+  });
+});
+
+describe('a write whose link to its parent record cannot be made (I6)', () => {
+  it('fails by name, saying the record was written with its id and the link was not, so it is not written again', async () => {
+    const adapter = new AttioAdapter(testHost('team-i6'));
+    const created: string[] = [];
+    const client = {
+      listObjects: async () => [
+        { id: 'obj-companies', name: 'Companies', singular: 'Company', slug: 'companies' },
+        { id: 'obj-people', name: 'People', singular: 'Person', slug: 'people' },
+      ],
+      listLists: async () => [],
+      listAttributes: async () => [{ id: 'attr-name', name: 'Name', type: 'text', apiSlug: 'name', isWritable: true, isRequired: false, isMulti: false }],
+      createRecord: async ({ objectId }: { objectId: string }) => {
+        created.push(objectId);
+        return { id: { record_id: 'rec-acme' }, values: {}, web_url: null };
+      },
+    };
+    Reflect.set(adapter, 'getApiClient', async () => client);
+    const failure = await adapter
+      .createRecord({
+        recordType: 'Companies',
+        fields: { name: 'Acme' },
+        parentLinks: [{ recordType: 'People', externalId: 'person-ada', edgeName: 'Mentor' }],
+        mutationContext: { source: { adapterType: 'attio' } },
+      } as never)
+      .catch((error: unknown) => error);
+    expect(created).toEqual(['companies']);
+    expect(failure).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(String(failure)).toContain(
+      'Attio created the record rec-acme, then failed: the link to its parent People record person-ada through "Mentor" was not made, because "Mentor" is a record reference on neither Companies nor People. The Companies record rec-acme exists without that link; writing it again would create a second one.',
+    );
   });
 });
