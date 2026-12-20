@@ -347,6 +347,8 @@ pub mod fake {
         Echo { status: u16, with: String },
         /// Accept, read the request, and say nothing for `seconds`.
         Hang { seconds: u64 },
+        /// `Answer`, `ms` after the request was read: long enough for another caller to ask meanwhile.
+        Later { ms: u64, status: u16, body: String },
         /// Answer `status` with a `Location` and no body.
         Redirect { status: u16, to: String },
     }
@@ -406,6 +408,11 @@ pub mod fake {
                             let _ = stream.write_all(text.as_bytes()).await;
                         }
                         Reply::Hang { seconds } => tokio::time::sleep(std::time::Duration::from_secs(seconds)).await,
+                        Reply::Later { ms, status, body } => {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            let text = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                            let _ = stream.write_all(text.as_bytes()).await;
+                        }
                         Reply::Redirect { status, to } => {
                             let text = format!("HTTP/1.1 {status} X\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                             let _ = stream.write_all(text.as_bytes()).await;

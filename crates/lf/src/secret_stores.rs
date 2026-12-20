@@ -220,6 +220,15 @@ impl SecretsBackend for CredentialSecrets {
         }
     }
 
+    fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+        Box::pin(async move {
+            match &self.store {
+                Some(store) => store.lock_whole().await,
+                None => Ok(Lease::none()),
+            }
+        })
+    }
+
     fn assert_writable(&self, reference: &str) -> Result<(), String> {
         match &self.store {
             Some(store) => store.assert_writable(reference),
@@ -299,14 +308,15 @@ pub enum EntryChange<'a> {
     Delete,
 }
 
-/// Change one whole entry of a secrets file, under its lock (secrets.ts
+/// Change one whole entry of a secrets file, under the entry's lock and then the whole file's (secrets.ts
 /// `changeEntry`): secrets=@builtin/file' entry methods (crate::secrets_slot).
 pub async fn change_entry(file: &SecretsFile, name: &str, change: EntryChange<'_>) -> Result<(), String> {
     let path = &file.path;
     if name == "sops" {
         return Err("\"sops\" is the SOPS metadata of a secrets file, not an entry name".into());
     }
-    let _lock = FileLock::acquire(path).await?;
+    let _entry = FileLock::entry(path, name, std::time::Duration::from_millis(crate::secrets_family::LEASE_TTL_MS)).await?;
+    let _whole = FileLock::whole(path).await?;
     if file.encrypted {
         assert_sops_runs(name, file)?;
     }

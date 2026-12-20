@@ -252,12 +252,21 @@ impl SecretsBackend for FileSecretsModule {
         }
     }
 
-    /// The file's lock file, whichever credential: a refresh and an entry's
-    /// change take the same one.
-    fn lock<'a>(&'a self, _reference: &'a str, ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
+    /// The entry's own lock file: a refresh and the entry's change take the same one.
+    fn lock<'a>(&'a self, reference: &'a str, ttl_ms: u64) -> LocalFuture<'a, Result<Lease, String>> {
         Box::pin(async move {
             match self.found() {
-                Some(path) => Ok(Lease::of_file(FileLock::acquire_for(&path, Duration::from_millis(ttl_ms)).await?)),
+                Some(path) => Ok(Lease::of_file(FileLock::entry(&path, reference, Duration::from_millis(ttl_ms)).await?)),
+                None => Ok(Lease::none()),
+            }
+        })
+    }
+
+    /// The file's lock file: every write rewrites the whole file.
+    fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+        Box::pin(async move {
+            match self.found() {
+                Some(path) => Ok(Lease::of_file(FileLock::whole(&path).await?)),
                 None => Ok(Lease::none()),
             }
         })
@@ -777,14 +786,79 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# keep\nacme:\n  external: acme_crm\n  token: t2\n");
     }
 
+    /// A refresh holds its own entry for the length of its exchange, and the whole file only for the reread and
+    /// the write: another entry of the same file is written back and changed whole while the exchange runs.
     #[test]
-    fn the_file_modules_lease_is_its_lock_file_and_another_waits_for_it() {
-        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\n");
-        let lock_file = PathBuf::from(format!("{}.lock", path.display()));
+    fn an_exchange_holds_only_its_entry_so_another_entry_of_the_file_is_written_meanwhile() {
+        use crate::secrets_family::{RefreshFailure, SecretsFamily};
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\nother:\n  external: other_crm\n  token: o\n");
+        let exchanging = SecretsFamily::new(Box::new(module), Box::new(|_| {}));
+        let beside = SecretsFamily::new(Box::new(FileSecretsModule::at(&path).unwrap()), Box::new(|_| {}));
+        let meanwhile: RefCell<Vec<String>> = RefCell::default();
+        block_on(async {
+            let refresher = |_current: Record| -> LocalFuture<'_, Result<Fields, RefreshFailure>> {
+                Box::pin(async {
+                    let within = Duration::from_secs(2);
+                    let other = beside.resolve("other").unwrap().version;
+                    let written = tokio::time::timeout(within, beside.write_back("other", &Fields::from([("token".to_string(), "o2".to_string())]), &other)).await;
+                    meanwhile.borrow_mut().push(format!("write back: {:?}", written.map(|outcome| outcome.map(drop))));
+                    let file = secrets_file_of(&path).unwrap();
+                    let created = tokio::time::timeout(within, change_entry(&file, "third", EntryChange::Create(vec![("external".to_string(), "third_crm".to_string())]))).await;
+                    meanwhile.borrow_mut().push(format!("change: {created:?}"));
+                    Ok(Fields::from([("token".to_string(), "t2".to_string())]))
+                })
+            };
+            let seen = exchanging.resolve("acme").unwrap().version;
+            exchanging.refresh("acme", &seen, &refresher).await.unwrap();
+        });
+        assert_eq!(*meanwhile.borrow(), ["write back: Ok(Ok(()))", "change: Ok(Ok(()))"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "acme:\n  external: acme_crm\n  token: t2\nother:\n  external: other_crm\n  token: o2\nthird:\n  external: third_crm\n");
+    }
+
+    /// Two writers of two entries of one file at once, each its own family on its own thread as two processes
+    /// would be: the whole file is rewritten for each write, so each write is made under the file's lock and
+    /// none loses the other's.
+    #[test]
+    fn writes_to_two_entries_at_once_from_two_threads_each_keep_the_others() {
+        use crate::secrets_family::SecretsFamily;
+        let (path, _) = file_with("a:\n  external: a_crm\n  n: \"0\"\nb:\n  external: b_crm\n  n: \"0\"\n");
+        let writers: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|entry| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let family = SecretsFamily::new(Box::new(FileSecretsModule::at(&path).unwrap()), Box::new(|_| {}));
+                    block_on(async {
+                        for n in 1..=60 {
+                            let at = family.resolve(entry).unwrap().version;
+                            family.write_back(entry, &Fields::from([("n".to_string(), n.to_string())]), &at).await.unwrap();
+                        }
+                    });
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let read = FileSecretsModule::at(&path).unwrap();
+        for entry in ["a", "b"] {
+            assert_eq!(read.resolve(entry).unwrap().unwrap().fields["n"], "60", "{entry}");
+        }
+    }
+
+    #[test]
+    fn the_file_modules_lease_is_its_entrys_lock_file_and_another_entry_does_not_wait_for_it() {
+        let (path, module) = file_with("acme:\n  external: acme_crm\n  token: t\nother:\n  external: other_crm\n  token: o\n");
         block_on(async {
             let lease = module.lock("acme", 60_000).await.unwrap();
+            let lock_file = PathBuf::from(&lease.token);
             assert!(lock_file.exists());
-            assert_eq!(lease.token, lock_file.display().to_string());
+            assert_eq!(lock_file.parent(), path.parent(), "the entry's lock file is beside the secrets file");
+            assert!(!PathBuf::from(format!("{}.lock", path.display())).exists(), "the whole file is not held");
+            let other = tokio::time::timeout(Duration::from_secs(2), module.lock("other", 60_000)).await.expect("another entry is held at once").unwrap();
+            assert_ne!(other.token, lease.token);
+            assert!(tokio::time::timeout(Duration::from_millis(200), module.lock("acme", 60_000)).await.is_err(), "the same entry waits");
+            module.unlock("other", other);
             module.unlock("acme", lease);
             assert!(!lock_file.exists());
             // One left longer than the lease's ttl by a holder that died is taken over.

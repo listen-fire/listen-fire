@@ -7,11 +7,14 @@
 //! - A write-back names the version it was computed from, and is refused when
 //!   the stored credential has moved on (compare-and-swap).
 //! - A refresh runs at most once at a time per credential: in this process by
-//!   sharing the one in flight, across processes by the store's lease (a
-//!   secrets file's is its lock file `<secrets file>.lock`; a secrets
-//!   module's is `secrets.lock`, so two listen-fire processes never refresh at once).
-//!   The refresher runs only if the stored credential is still the one the
-//!   caller found stale.
+//!   sharing the one in flight, across processes by the store's lease on that
+//!   credential (a secrets file's is the entry's own lock file beside it; a
+//!   secrets module's is `secrets.lock`, so two listen-fire processes never
+//!   refresh one credential at once). The refresher runs only if the stored
+//!   credential is still the one the caller found stale.
+//! - A store whose write rewrites every entry (a secrets file) is also held
+//!   whole, but only for a reread or a write, never across the exchange: a
+//!   refresh of one credential does not hold up another's.
 //! - A store that could not keep a rotated token refuses before the token is
 //!   spent.
 //! - No secret value reaches a warning or an error message.
@@ -66,6 +69,12 @@ pub trait SecretsBackend {
         Box::pin(async { Ok(Lease::none()) })
     }
     fn unlock(&self, _reference: &str, _lease: Lease) {}
+    /// Hold the whole store for one reread or write of a credential `lock` holds, released when the lease is
+    /// dropped: a store whose write rewrites every credential holds it so no other credential's write is lost.
+    /// One that writes each credential apart holds nothing.
+    fn lock_whole(&self) -> LocalFuture<'_, Result<Lease, String>> {
+        Box::pin(async { Ok(Lease::none()) })
+    }
     /// Refuse, before a refresh spends a refresh token, when a write-back could not be stored.
     fn assert_writable(&self, _reference: &str) -> Result<(), String> {
         Ok(())
@@ -239,6 +248,7 @@ impl SecretsFamily {
     /// Store `fields` over the credential at `expected`; a conflict when it has moved on.
     pub async fn write_back(&self, reference: &str, fields: &Fields, expected: &str) -> Result<Record, SecretError> {
         let _held = self.lock(reference).await?;
+        let _whole = self.lock_whole().await?;
         let outcome = self.backend.write_back(reference, fields, expected).map_err(SecretError::Store)?;
         self.settle(reference, outcome, fields.values())
     }
@@ -251,6 +261,7 @@ impl SecretsFamily {
     /// dropped update is said as a warning.
     pub async fn update_same_sign_in(&self, reference: &str, fields: &Fields, sent: &Record) -> Result<bool, SecretError> {
         let _held = self.lock(reference).await?;
+        let _whole = self.lock_whole().await?;
         let current = self.fresh(reference)?;
         if another_sign_in(sent, &current) {
             (self.warn)(&format!("credential \"{reference}\" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written"));
@@ -282,9 +293,11 @@ impl SecretsFamily {
 
     async fn refresh_now(&self, reference: &str, seen_version: &str, refresher: &Refresher<'_>) -> Result<Record, SecretError> {
         let _held = self.lock(reference).await?;
-        self.backend.assert_writable(reference).map_err(SecretError::Store)?;
-        let seen = self.cached(reference).filter(|record| record.version == seen_version);
-        let current = self.fresh(reference)?;
+        let (seen, current) = {
+            let _whole = self.lock_whole().await?;
+            self.backend.assert_writable(reference).map_err(SecretError::Store)?;
+            (self.cached(reference).filter(|record| record.version == seen_version), self.fresh(reference)?)
+        };
         // Somebody refreshed it since the caller read it: theirs is the answer.
         // A runner renewing its hold on a webhook moves the version every few
         // minutes and refreshes nothing, so its token is still to be refreshed.
@@ -301,6 +314,7 @@ impl SecretsFamily {
                 if !written.is_empty() {
                     let marked: Fields = written.into_iter().map(|(field, value)| (field, redact_secrets(&value, secret_values(&current.fields)))).collect();
                     self.remember_attempt(reference, &marked);
+                    let _whole = self.lock_whole().await?;
                     match self.backend.write_back(reference, &marked, &current.version) {
                         Ok(outcome) => {
                             let _ = self.settle(reference, outcome, secret_values(&current.fields));
@@ -316,6 +330,7 @@ impl SecretsFamily {
         // the only refresh token it still takes.
         let mut against = current.version.clone();
         let mut read = current.fields.clone();
+        let _whole = self.lock_whole().await?;
         let outcome = loop {
             match self.backend.write_back(reference, &changed, &against).map_err(SecretError::Store)? {
                 WriteBack::Conflict(now) if differs_only_in_holders(&read, &now.fields) => {
@@ -383,6 +398,10 @@ impl SecretsFamily {
         }
     }
 
+    async fn lock_whole(&self) -> Result<Lease, SecretError> {
+        self.backend.lock_whole().await.map_err(SecretError::Store)
+    }
+
     /// This credential's lock: against this process's other callers, then
     /// against every other process through the store's lease.
     async fn lock(&self, reference: &str) -> Result<Held<'_>, SecretError> {
@@ -427,22 +446,32 @@ impl Drop for Held<'_> {
     }
 }
 
-/// A secrets file's lock: `<file>.lock`, created exclusively beside it. One left by a process that died is taken
-/// over once it is older than LOCK_STALE.
+/// A lock file beside a secrets file, created exclusively: `<file>.lock` for the whole file, one per entry for
+/// the entry. One left by a process that died is taken over once it is older than its stale age.
 pub struct FileLock {
     lock: PathBuf,
 }
 
 impl FileLock {
-    pub async fn acquire(path: &Path) -> Result<FileLock, String> {
-        FileLock::acquire_for(path, LOCK_STALE).await
-    }
-
-    /// The lock, one older than `stale` taken over.
-    pub async fn acquire_for(path: &Path, stale: Duration) -> Result<FileLock, String> {
+    /// The whole file's lock: held for one reread or write, and around an entry's whole change.
+    pub async fn whole(path: &Path) -> Result<FileLock, String> {
         let mut name = path.as_os_str().to_owned();
         name.push(".lock");
-        let lock = PathBuf::from(name);
+        FileLock::at(PathBuf::from(name), LOCK_STALE, &|| path.display().to_string()).await
+    }
+
+    /// One entry's lock, `<file>.<digest of the entry's name>.lock`: held for a refresh, its exchange included,
+    /// and around the entry's whole change; one older than `stale` is taken over. The name is a digest because
+    /// an entry's name may hold any character.
+    pub async fn entry(path: &Path, reference: &str, stale: Duration) -> Result<FileLock, String> {
+        let digest = Sha256::digest(reference.as_bytes());
+        let short: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{short}.lock"));
+        FileLock::at(PathBuf::from(name), stale, &|| format!("credential \"{reference}\" in {}", path.display())).await
+    }
+
+    async fn at(lock: PathBuf, stale: Duration, held: &dyn Fn() -> String) -> Result<FileLock, String> {
         let started = Instant::now();
         loop {
             match create_exclusive(&lock) {
@@ -457,12 +486,7 @@ impl FileLock {
                 let _ = std::fs::remove_file(&lock);
             }
             if started.elapsed() > LOCK_WAIT {
-                return Err(format!(
-                    "{} stayed locked by another listen-fire for {}s ({})",
-                    path.display(),
-                    LOCK_WAIT.as_secs(),
-                    lock.display()
-                ));
+                return Err(format!("{} stayed locked by another listen-fire for {}s ({})", held(), LOCK_WAIT.as_secs(), lock.display()));
             }
             tokio::time::sleep(POLL).await;
         }

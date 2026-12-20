@@ -186,7 +186,7 @@ core:
 
 Every credential listen-fire reads, refreshes or saves goes through the secrets slot. A module of your own speaks [the secrets wire and passes its cases](contracts/secrets-slot.md).
 
-- `@builtin/file` keeps them in the secrets file: `LF_SECRETS_FILE` if you set it, else `.lf/secrets.yaml`, else `~/.config/lf/secrets.yaml`. A SOPS file is read with `sops -d`. A refreshed token is written back into the file, with its comments kept. Two listen-fire processes take turns through the file's lock file.
+- `@builtin/file` keeps them in the secrets file: `LF_SECRETS_FILE` if you set it, else `.lf/secrets.yaml`, else `~/.config/lf/secrets.yaml`. A SOPS file is read with `sops -d`. A refreshed token is written back into the file, with its comments kept. Two listen-fire processes take turns on one credential through its own lock file beside the secrets file, so refreshing one credential does not hold up another.
 - A module in the slot keeps them instead. listen-fire lists what it holds, reads an entry, writes it back by version, and holds a lease on it while a refresh uses its token. Two listen-fire processes on one module refresh a token only once between them.
 - `LF_SECRET__<CREDENTIAL>__<FIELD>` overrides one field of what any module holds.
 - You can make a whole entry from the environment, and say what it is for as the file does:

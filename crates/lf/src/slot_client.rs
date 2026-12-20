@@ -1709,7 +1709,8 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let answer = r#"{"access_token":"ya29.once","expires_in":3599,"token_kind":"Bearer"}"#;
-            let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: answer.into() }]).await;
+            // The answer is held so every other caller reaches the entry while the exchange is still in flight.
+            let (port, seen) = token_address(vec![Reply::Later { ms: 700, status: 200, body: answer.into() }]).await;
             let fields = token_install(&format!("http://127.0.0.1:{port}/token"), &[]);
             let (entry, path) = stored_install(&fields);
             let one = probe_filled(&pairs(&fields), google_hosts(), crate::core::InstallEntry::Held(entry.clone()));
