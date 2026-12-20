@@ -10,6 +10,8 @@ export const GMAIL_SEARCH_CEILING_DEFAULT = 100;
 export const GMAIL_SEARCH_CEILING_MOST = 500;
 export const GMAIL_SEARCH_PAGES_DEFAULT = 20;
 export const GMAIL_RESYNC_PAGES_DEFAULT = 50;
+export const GMAIL_NARROW_PAGES_DEFAULT = 5;
+export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
 
 export interface GmailSettings {
   /** The most messages one walk of `Messages` answers. */
@@ -18,12 +20,18 @@ export interface GmailSettings {
   searchPages: number;
   /** The most pages of Gmail's list one resync (after Gmail dropped its change marker) may read. */
   resyncPages: number;
+  /** The most pages of the listen's own search a poll reads before it checks each id it did not find by itself. */
+  narrowPages: number;
+  /** How long a new message the listen's search does not admit yet is checked again before it counts as excluded. */
+  pendingGraceSeconds: number;
 }
 
 export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
   searchCeiling: GMAIL_SEARCH_CEILING_DEFAULT,
   searchPages: GMAIL_SEARCH_PAGES_DEFAULT,
   resyncPages: GMAIL_RESYNC_PAGES_DEFAULT,
+  narrowPages: GMAIL_NARROW_PAGES_DEFAULT,
+  pendingGraceSeconds: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
 };
 
 export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
@@ -40,6 +48,16 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   {
     name: 'resync_pages',
     label: `The most pages of 100 messages one resync of Messages may read, after Gmail dropped its change marker (${GMAIL_RESYNC_PAGES_DEFAULT})`,
+    optional: true,
+  },
+  {
+    name: 'narrow_pages',
+    label: `The most pages of the listen's own search a poll reads before it checks each message it did not find one by one (${GMAIL_NARROW_PAGES_DEFAULT})`,
+    optional: true,
+  },
+  {
+    name: 'pending_grace_seconds',
+    label: `How long a new message the listen's search does not admit yet is checked again before it counts as excluded, in seconds (${GMAIL_PENDING_GRACE_SECONDS_DEFAULT})`,
     optional: true,
   },
 ];
@@ -60,6 +78,16 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
       name: 'resync_pages',
       range: { least: 1 },
       fallback: GMAIL_RESYNC_PAGES_DEFAULT,
+    }),
+    narrowPages: wholeNumber(settings['narrow_pages'], {
+      name: 'narrow_pages',
+      range: { least: 1 },
+      fallback: GMAIL_NARROW_PAGES_DEFAULT,
+    }),
+    pendingGraceSeconds: wholeNumber(settings['pending_grace_seconds'], {
+      name: 'pending_grace_seconds',
+      range: { least: 1 },
+      fallback: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
     }),
   };
 }

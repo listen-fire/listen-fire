@@ -19,7 +19,7 @@ export type QueryNode =
 
 const FIELD_OPERATORS = new Set([
   'subject', 'from', 'to', 'cc', 'bcc', 'label', 'in', 'has', 'filename', 'is',
-  'category', 'after', 'before', 'newer_than', 'older_than',
+  'category', 'after', 'before', 'newer_than', 'older_than', 'rfc822msgid',
 ]);
 
 export function parseGmailQuery(query: string): QueryNode {
@@ -202,6 +202,8 @@ function evaluateTerm(field: string | null, value: string, target: QueryTarget, 
     case 'label':
     case 'in':
       return target.labels.some((label) => label.toLowerCase() === value);
+    case 'rfc822msgid':
+      return (target.headers.get('message-id') ?? '').toLowerCase().replace(/^<|>$/g, '') === value;
     case 'filename':
       return target.filenames.some((name) => name.toLowerCase().includes(value));
     case 'has':

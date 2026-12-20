@@ -64,16 +64,6 @@ const MAX_PER_TICK = 100;
  *  — which can only happen to a row written before both marks existed. */
 const RESYNC_FALLBACK_MS = 24 * 60 * 60 * 1000;
 
-/** How long an arrival the listen's search does not admit is re-checked
- *  before it counts as excluded. Gmail's search index trails its history by
- *  seconds to minutes; past this, the query genuinely does not match. */
-const PENDING_GRACE_MS = 15 * 60 * 1000;
-
-/** How many search pages one narrowing reads looking for the ids in hand —
- *  enough for a busy poll, bounded so a broad query cannot page the mailbox.
- *  An id not found stays pending rather than being dropped. */
-const NARROW_MAX_PAGES = 5;
-
 const LABEL_FIELD = 'Label';
 const LABEL_TYPE_FIELD = 'Label Type';
 const LABELS_FIELD = 'Labels';
@@ -293,7 +283,7 @@ export class GmailPollSource {
       const firstSeen = new Map(carried.map((entry) => [entry.id, entry.firstSeenAt]));
       for (const id of unadmitted) {
         const firstSeenAt = firstSeen.get(id) ?? new Date(now).toISOString();
-        if (now - Date.parse(firstSeenAt) < PENDING_GRACE_MS) pending.push({ id, firstSeenAt });
+        if (now - Date.parse(firstSeenAt) < this.settings.pendingGraceSeconds * 1000) pending.push({ id, firstSeenAt });
       }
       const held = new Set((named ?? []).map((label) => label.id));
       // Held by id, as history and the message carry them; delivered by name.
@@ -448,14 +438,21 @@ export class GmailPollSource {
     return { fetched, unadmitted };
   }
 
-  /** The subset of ids the listen's own query admits. No query ⇒ all of
-   *  them, and no request — history was already read per label. */
+  /**
+   * The subset of ids the listen's own query admits. No query ⇒ all of them,
+   * and no request — history was already read per label.
+   *
+   * The search is read newest first for `narrow_pages` pages. An id it did not
+   * show is excluded only if the search was read to its end; when the pages ran
+   * out first, the id may simply lie further down a broad search, so each such
+   * id is asked about by its own Message-ID instead of being counted excluded.
+   */
   private async narrow(input: { client: GmailApiClient; refs: GmailMessageRef[]; plan: WatchPlan; query: string | undefined }): Promise<Set<string>> {
     const wanted = new Set(input.refs.map((ref) => ref.id));
     if (input.query === undefined) return wanted;
     const admitted = new Set<string>();
     let pageToken: string | undefined;
-    for (let page = 0; page < NARROW_MAX_PAGES; page += 1) {
+    for (let page = 0; page < this.settings.narrowPages; page += 1) {
       const result = await input.client.listMessages({
         ...searchOf(input.plan, [input.query]),
         maxResults: MAX_PER_TICK,
@@ -467,7 +464,27 @@ export class GmailPollSource {
       pageToken = result.nextPageToken;
       if (pageToken === undefined || admitted.size === wanted.size) break;
     }
+    if (pageToken === undefined || admitted.size === wanted.size) return admitted;
+    for (const id of wanted) {
+      if (admitted.has(id)) continue;
+      if (await this.searchAdmits({ ...input, query: input.query, id })) admitted.add(id);
+    }
     return admitted;
+  }
+
+  /** Whether the listen's search admits one message, asked by the message's own Message-ID. */
+  private async searchAdmits(input: { client: GmailApiClient; plan: WatchPlan; query: string; id: string }): Promise<boolean> {
+    const message = await messageOrGone(input.client, input.id);
+    // A message deleted since history saw it is in no search.
+    if (message === null) return false;
+    const bare = message.rfcMessageId?.trim().replace(/^<|>$/g, '');
+    if (bare === undefined || bare === '' || /[\s"(){}]/.test(bare)) {
+      throw new Error(
+        `@lf/gmail: message ${input.id} was not among the first ${this.settings.narrowPages} pages of the listen's search, which has more to read, and it has no Message-ID Gmail's search can be asked about, so the poll cannot tell whether the search excludes it. Raise the setting narrow_pages (now ${this.settings.narrowPages}) or narrow the listen's query. The poll's checkpoint did not move.`,
+      );
+    }
+    const found = await input.client.listMessages({ ...searchOf(input.plan, [input.query, `rfc822msgid:${bare}`]), maxResults: 1 });
+    return found.messages.some((message) => message.id === input.id);
   }
 }
 

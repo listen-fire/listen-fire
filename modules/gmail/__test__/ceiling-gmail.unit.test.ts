@@ -173,7 +173,7 @@ describe('Gmail settings', () => {
   });
 
   it('reads the defaults when nothing is set and the numbers when they are', () => {
-    expect(gmailSettingsFrom({})).toEqual({ searchCeiling: 100, searchPages: 20, resyncPages: 50 });
-    expect(gmailSettingsFrom({ search_ceiling: '500', search_pages: '1' })).toEqual({ searchCeiling: 500, searchPages: 1, resyncPages: 50 });
+    expect(gmailSettingsFrom({})).toEqual({ searchCeiling: 100, searchPages: 20, resyncPages: 50, narrowPages: 5, pendingGraceSeconds: 900 });
+    expect(gmailSettingsFrom({ search_ceiling: '500', search_pages: '1' })).toEqual({ searchCeiling: 500, searchPages: 1, resyncPages: 50, narrowPages: 5, pendingGraceSeconds: 900 });
   });
 });
