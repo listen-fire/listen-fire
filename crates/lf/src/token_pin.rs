@@ -1,0 +1,451 @@
+//! The pin of a `jwtBearer` credential: what a person read when the credential
+//! was set up, held so that the host makes no token from a declaration nobody
+//! saw. `listen-fire credential add` and `update` print the declaration before
+//! the key is asked and store its digest on the entry, beside the key field's
+//! name and the kept answer fields' names; `listen-fire connect` prints it again
+//! and approves a changed one without asking for the key; `connect --print-pin`
+//! prints the three values for an entry that comes from the environment.
+//! Before every exchange the host digests the declaration it holds now and
+//! compares the two, byte for byte (crate::jwt_bearer).
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::oauth2::{AddressPart, Audience, Claim, Declaration, Lifetime, SigningAlgorithm, StatementIn, TOKEN_DECLARATION_FIELD, TOKEN_KEPT_FIELDS_FIELD, TOKEN_KEY_FIELD_FIELD};
+use crate::secrets::{ENV_PREFIX, same_name};
+use crate::secrets_family::Fields;
+
+/// The error a token exchange is refused with when the declaration differs from the one pinned, or none is.
+pub const TOKEN_DECLARATION_CHANGED: &str = "TOKEN_DECLARATION_CHANGED";
+
+/// What is stored beside a `jwtBearer` credential: the digest of its declaration, the key field's name and the
+/// kept answer fields' names (a JSON list), as host fields no module may write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pin {
+    pub digest: String,
+    pub key_field: String,
+    pub kept_fields: String,
+}
+
+impl Pin {
+    pub fn fields(&self) -> Vec<(String, String)> {
+        vec![
+            (TOKEN_DECLARATION_FIELD.to_string(), self.digest.clone()),
+            (TOKEN_KEY_FIELD_FIELD.to_string(), self.key_field.clone()),
+            (TOKEN_KEPT_FIELDS_FIELD.to_string(), self.kept_fields.clone()),
+        ]
+    }
+}
+
+/// The pin of a `jwtBearer` declaration as the host holds it (after the install's token address override).
+pub fn pin_of(declaration: &Declaration) -> Option<Pin> {
+    let jwt = declaration.jwt_bearer()?;
+    let digest = crate::http_out::hex(&Sha256::digest(canonical(declaration)?.as_bytes()));
+    Some(Pin { digest, key_field: jwt.key.clone(), kept_fields: Value::from(jwt.answer.keep.clone()).to_string() })
+}
+
+/// The declaration as one canonical JSON text: the wire's names, every object's keys sorted (serde_json's map
+/// is ordered; `preserve_order` stays off), no white space. A field's flags are written whole (`secret` true
+/// unless declared false, `optional` false unless declared true), and its label, which decides nothing signed,
+/// is left out. The Node embedder must write the same text for the same declaration.
+pub fn canonical(declaration: &Declaration) -> Option<String> {
+    let jwt = declaration.jwt_bearer()?;
+    let fields: Vec<Value> = declaration.fields.iter().map(|f| json!({ "name": f.name, "secret": f.secret != Some(false), "optional": f.optional == Some(true) })).collect();
+    let claims: Map<String, Value> = jwt
+        .claims
+        .iter()
+        .map(|(name, claim)| {
+            let claim = match claim {
+                Claim::Text(text) => json!({ "text": text }),
+                Claim::Field { name, optional } => json!({ "field": name, "optional": optional }),
+            };
+            (name.clone(), claim)
+        })
+        .collect();
+    let address: Vec<Value> = jwt
+        .token_address
+        .iter()
+        .map(|part| match part {
+            AddressPart::Text(text) => json!({ "text": text }),
+            AddressPart::Field(field) => json!({ "field": field }),
+        })
+        .collect();
+    let headers: Map<String, Value> = jwt.exchange_headers.iter().map(|(name, value)| (name.clone(), json!(value))).collect();
+    let mut answer = json!({ "token": jwt.answer.token, "keep": jwt.answer.keep });
+    match &jwt.answer.lifetime {
+        Some(Lifetime::ExpiresIn(field)) => answer["expiresIn"] = json!(field),
+        Some(Lifetime::ExpiresAt(field)) => answer["expiresAt"] = json!(field),
+        None => {}
+    }
+    let block = json!({
+        "key": jwt.key,
+        "algorithm": algorithm_name(jwt.algorithm),
+        "claims": claims,
+        "audience": audience_name(jwt.audience),
+        "statementSeconds": jwt.statement_seconds,
+        "tokenAddress": address,
+        "statementIn": statement_in_name(jwt.statement_in),
+        "exchangeHeaders": headers,
+        "answer": answer,
+    });
+    Some(json!({ "name": declaration.name, "kind": "jwtBearer", "fields": fields, "jwtBearer": block }).to_string())
+}
+
+fn algorithm_name(algorithm: SigningAlgorithm) -> &'static str {
+    match algorithm {
+        SigningAlgorithm::Rs256 => "RS256",
+    }
+}
+
+fn audience_name(audience: Audience) -> &'static str {
+    match audience {
+        Audience::TokenAddress => "tokenAddress",
+        Audience::TokenOrigin => "tokenOrigin",
+        Audience::TokenHost => "tokenHost",
+        Audience::None => "none",
+    }
+}
+
+fn statement_in_name(statement_in: StatementIn) -> &'static str {
+    match statement_in {
+        StatementIn::AssertionForm => "assertionForm",
+        StatementIn::BearerHeader => "bearerHeader",
+    }
+}
+
+/// One exchange about to be made: whose credential, and the pin of the declaration the host holds now.
+pub struct Approval<'a> {
+    pub module: &'a str,
+    pub credential: &'a str,
+    pub pin: &'a Pin,
+}
+
+/// Whether the entry's stored pin is the declaration's: the digest stored and equal, and each stored name, where
+/// one is stored, equal too. Anything else refuses the exchange by name.
+pub fn approved(approval: &Approval<'_>, fields: &Fields) -> Result<(), String> {
+    let Approval { module, credential, pin } = approval;
+    let stored = |name: &str| fields.iter().find(|(field, _)| same_name(field, name)).map(|(_, value)| value.as_str());
+    let digest_held = stored(TOKEN_DECLARATION_FIELD) == Some(pin.digest.as_str());
+    let key_held = stored(TOKEN_KEY_FIELD_FIELD).is_none_or(|key| same_name(key, &pin.key_field));
+    let kept_held = stored(TOKEN_KEPT_FIELDS_FIELD).is_none_or(|kept| kept == pin.kept_fields);
+    if digest_held && key_held && kept_held {
+        return Ok(());
+    }
+    Err(format!(
+        "{TOKEN_DECLARATION_CHANGED}: {module}'s credential \"{credential}\" declares a token address or claims that were not approved at connect: run listen-fire connect {module} again, or set {ENV_PREFIX}{entry}__{declaration} to what listen-fire connect {module} --print-pin prints",
+        entry = credential.to_uppercase(),
+        declaration = TOKEN_DECLARATION_FIELD.to_uppercase()
+    ))
+}
+
+/// What a person reads before a `jwtBearer` credential's key is asked for, or before a changed declaration is
+/// approved: everything the digest covers, in words.
+pub struct Printing<'a> {
+    pub module: &'a str,
+    pub declaration: &'a Declaration,
+    /// A WebAssembly module, whose token host the package's own list of hosts must hold; a module served as its
+    /// own process or reached at a URL is held to no list.
+    pub held_to_its_hosts: bool,
+}
+
+pub fn printout(printing: &Printing<'_>) -> Vec<String> {
+    let Printing { module, declaration, held_to_its_hosts } = *printing;
+    let Some(jwt) = declaration.jwt_bearer() else { return Vec::new() };
+    let mut lines = vec![
+        format!("{module}'s credential \"{}\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to {module}", declaration.name),
+        format!("  the key: the field {} ({}), which listen-fire does not send to {module}", jwt.key, algorithm_name(jwt.algorithm)),
+        format!("  every field but {} is sent to {module}", jwt.key),
+        "  the statement says:".to_string(),
+    ];
+    for (name, claim) in &jwt.claims {
+        lines.push(match claim {
+            Claim::Text(text) => format!("    {name}: \"{text}\""),
+            Claim::Field { name: field, optional: false } => format!("    {name}: the field {field}"),
+            Claim::Field { name: field, optional: true } => format!("    {name}: the field {field}, left out when it is empty"),
+        });
+    }
+    lines.push(match jwt.audience {
+        Audience::TokenAddress => "    aud: the token address".to_string(),
+        Audience::TokenOrigin => "    aud: the token address's origin".to_string(),
+        Audience::TokenHost => "    aud: the token address's host".to_string(),
+        Audience::None => "    aud: none. This statement names no receiver: whoever receives it can use it at the vendor until it ends".to_string(),
+    });
+    lines.push(format!("    it ends {} seconds after the time it says it was made", jwt.statement_seconds));
+    lines.push(format!("  the token address: {}", address_written(&jwt.token_address)));
+    lines.push(format!("  the token host: {}", jwt.token_host().unwrap_or_default()));
+    lines.push(match jwt.statement_in {
+        StatementIn::AssertionForm => "  the statement is posted as a form (grant_type jwt-bearer, assertion)".to_string(),
+        StatementIn::BearerHeader => "  the statement is posted as the Authorization bearer, with an empty body".to_string(),
+    });
+    for (name, value) in &jwt.exchange_headers {
+        lines.push(format!("  with the header {name}: {value}"));
+    }
+    let lifetime = match &jwt.answer.lifetime {
+        Some(Lifetime::ExpiresIn(field)) => format!("its lifetime in seconds from {field}"),
+        Some(Lifetime::ExpiresAt(field)) => format!("its end from {field}"),
+        None => "no lifetime, so listen-fire keeps it its longest".to_string(),
+    };
+    lines.push(format!("  from the answer: the token from {}, {lifetime}", jwt.answer.token));
+    if !jwt.answer.keep.is_empty() {
+        lines.push(format!("  also kept from the answer and sent to {module}: {}", jwt.answer.keep.join(", ")));
+    }
+    if !held_to_its_hosts {
+        lines.push(format!("  listen-fire does not hold {module} to a list of hosts, so this printout is the only check on where the statement goes"));
+    }
+    lines
+}
+
+/// The token address's parts as written: fixed text as it is, a field as `{field}`.
+fn address_written(parts: &[AddressPart]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            AddressPart::Text(text) => text.clone(),
+            AddressPart::Field(field) => format!("{{{field}}}"),
+        })
+        .collect()
+}
+
+/// The claims and the token address with the values typed, once the fields are answered. Only fields marked not
+/// secret are named by a claim or the address (crate::oauth2), so nothing secret is printed.
+pub fn as_typed(declaration: &Declaration, fields: &Fields) -> Vec<String> {
+    let Some(jwt) = declaration.jwt_bearer() else { return Vec::new() };
+    let value = |field: &str| fields.iter().find(|(name, _)| same_name(name, field)).map(|(_, value)| value.as_str()).filter(|value| !value.is_empty());
+    let mut lines = vec!["  with what was typed, the statement says:".to_string()];
+    for (name, claim) in &jwt.claims {
+        match claim {
+            Claim::Text(text) => lines.push(format!("    {name}: \"{text}\"")),
+            Claim::Field { name: field, .. } => match value(field) {
+                Some(typed) => lines.push(format!("    {name}: \"{typed}\"")),
+                None => lines.push(format!("    {name}: left out")),
+            },
+        }
+    }
+    let address: String = jwt
+        .token_address
+        .iter()
+        .map(|part| match part {
+            AddressPart::Text(text) => text.clone(),
+            AddressPart::Field(field) => value(field).unwrap_or_default().to_string(),
+        })
+        .collect();
+    lines.push(format!("  and goes to {address}"));
+    lines
+}
+
+/// What `--print-pin` prints after the declaration: the three values to set for an entry from the environment,
+/// `entry` its name (a placeholder when no entry is bound to the declaration).
+pub fn pin_lines(pin: &Pin, entry: &str) -> Vec<String> {
+    let entry = entry.to_uppercase();
+    pin.fields().into_iter().map(|(field, value)| format!("{ENV_PREFIX}{entry}__{}={}", field.to_uppercase(), shell_quoted(&value))).collect()
+}
+
+/// A value as a POSIX shell reads it back, between single quotes when it holds anything but plain characters.
+fn shell_quoted(value: &str) -> String {
+    if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// A field other than the key whose value is shaped like a private key, as `connect` and `credential` refuse it.
+pub fn private_key_in(module: &str, key: Option<&str>, answers: &[(String, String)]) -> Result<(), String> {
+    let held = answers.iter().find(|(field, value)| key.is_none_or(|key| !same_name(field, key)) && crate::oauth2::holds_private_key(value));
+    let Some((field, _)) = held else { return Ok(()) };
+    let but = key.map(|key| format!(" but {key}")).unwrap_or_default();
+    Err(format!("{}: the field {field} holds a private key; {module} is sent every field{but}", crate::credential_calls::PRIVATE_KEY_IN_FIELD))
+}
+
+/// Google's downloaded key file, typed into the key field: its `private_key`, and its `client_email` when the
+/// declaration has a field of that name. The rest of the file is not kept.
+pub fn from_key_file(declaration: &Declaration, typed: &str) -> Option<Vec<(String, String)>> {
+    let jwt = declaration.jwt_bearer()?;
+    if !typed.trim_start().starts_with('{') {
+        return None;
+    }
+    let file = crate::json::Js::parse(typed.as_bytes()).ok()?;
+    if file.get("type").and_then(crate::json::Js::as_str) != Some("service_account") {
+        return None;
+    }
+    let key = file.get("private_key").and_then(crate::json::Js::as_str)?;
+    let mut kept = vec![(jwt.key.clone(), key.to_string())];
+    let email = declaration.fields.iter().find(|f| f.name == "client_email");
+    if let (Some(field), Some(address)) = (email, file.get("client_email").and_then(crate::json::Js::as_str)) {
+        kept.push((field.name.clone(), address.to_string()));
+    }
+    Some(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Js;
+
+    const GOOGLE: &str = r#"{ "name": "gsa", "kind": "jwtBearer",
+      "fields": [{ "name": "client_email", "secret": false, "label": "the account's email" }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }],
+      "jwtBearer": { "key": "private_key", "algorithm": "RS256",
+        "claims": { "iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true } },
+        "audience": "tokenAddress", "statementSeconds": 300,
+        "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm",
+        "exchangeHeaders": { "accept": "application/json" },
+        "answer": { "token": "access_token", "expiresIn": "expires_in", "keep": ["token_type"] } } }"#;
+
+    fn read(declaration: &str) -> Declaration {
+        crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{declaration}]}}").as_bytes()).unwrap()).unwrap().remove(0)
+    }
+
+    fn digest(declaration: &str) -> String {
+        pin_of(&read(declaration)).unwrap().digest
+    }
+
+    #[test]
+    fn one_declaration_gives_one_digest_whatever_order_its_keys_are_written_in() {
+        let reordered = r#"{ "jwtBearer": { "answer": { "keep": ["token_type"], "expiresIn": "expires_in", "token": "access_token" },
+            "exchangeHeaders": { "accept": "application/json" }, "statementIn": "assertionForm", "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }],
+            "statementSeconds": 300, "audience": "tokenAddress",
+            "claims": { "sub": { "optional": true, "field": "subject" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "iss": { "field": "client_email" } },
+            "algorithm": "RS256", "key": "private_key" },
+          "fields": [{ "secret": false, "name": "client_email" }, { "name": "private_key", "secret": true }, { "optional": true, "name": "subject", "secret": false }],
+          "kind": "jwtBearer", "name": "gsa" }"#;
+        assert_eq!(digest(GOOGLE), digest(reordered), "key order, a field's label and a secret flag written out change nothing");
+        assert_eq!(digest(GOOGLE).len(), 64);
+        let canonical = canonical(&read(GOOGLE)).unwrap();
+        assert!(canonical.starts_with(r#"{"fields":[{"name":"client_email","optional":false,"secret":false},"#), "{canonical}");
+        assert!(!canonical.contains(' '), "no white space, and no label: {canonical}");
+        assert!(pin_of(&read(r#"{ "name": "plain", "kind": "static", "fields": [{ "name": "api_key" }] }"#)).is_none());
+    }
+
+    #[test]
+    fn a_changed_audience_or_header_is_refused_like_a_changed_address() {
+        let pinned = pin_of(&read(GOOGLE)).unwrap();
+        let changes = [
+            (r#""https://oauth2.googleapis.com/token""#, r#""https://oauth2.googleapis.com/token2""#),
+            (r#""audience": "tokenAddress""#, r#""audience": "none""#),
+            (r#""accept": "application/json""#, r#""accept": "text/plain""#),
+            (r#""exchangeHeaders": { "accept": "application/json" },"#, ""),
+            (r#"cloud-platform""#, r#"cloud-platform.read-only""#),
+            (r#""sub": { "field": "subject", "optional": true }"#, r#""sub": { "text": "ceo@company.example" }"#),
+            (r#""sub": { "field": "subject", "optional": true }"#, r#""sub": { "field": "subject" }"#),
+            (r#""statementSeconds": 300"#, r#""statementSeconds": 301"#),
+            (r#""statementIn": "assertionForm""#, r#""statementIn": "bearerHeader""#),
+            (r#""expiresIn": "expires_in""#, r#""expiresAt": "expires_in""#),
+            (r#""keep": ["token_type"]"#, r#""keep": ["token_type", "scope_granted"]"#),
+            (r#"{ "name": "subject", "secret": false, "optional": true }"#, r#"{ "name": "subject", "secret": false }"#),
+            (r#"{ "name": "subject", "secret": false, "optional": true }"#, r#"{ "name": "subject", "secret": false, "optional": true }, { "name": "region", "secret": false }"#),
+            (r#"{ "name": "private_key" }"#, r#"{ "name": "private_key" }, { "name": "second_key" }"#),
+            (r#""name": "gsa""#, r#""name": "gsa2""#),
+        ];
+        for (from, to) in changes {
+            assert!(GOOGLE.contains(from), "{from}");
+            let changed = read(&GOOGLE.replacen(from, to, 1));
+            let now = pin_of(&changed).unwrap();
+            assert_ne!(now.digest, pinned.digest, "{from} -> {to}");
+            let refused = approved(&Approval { module: "wake", credential: "gsa", pin: &now }, &pinned.fields().into_iter().collect()).unwrap_err();
+            assert_eq!(
+                refused,
+                "TOKEN_DECLARATION_CHANGED: wake's credential \"gsa\" declares a token address or claims that were not approved at connect: run listen-fire connect wake again, or set LF_SECRET__GSA__LF_TOKEN_DECLARATION to what listen-fire connect wake --print-pin prints"
+            );
+        }
+        // The key field's name.
+        let rekeyed = GOOGLE.replace(r#"{ "name": "private_key" }"#, r#"{ "name": "signing_key" }"#).replace(r#""key": "private_key""#, r#""key": "signing_key""#);
+        assert_ne!(digest(&rekeyed), pinned.digest);
+        assert!(approved(&Approval { module: "wake", credential: "gsa", pin: &pinned }, &pinned.fields().into_iter().collect()).is_ok());
+    }
+
+    #[test]
+    fn a_credential_with_no_pin_is_refused() {
+        let pin = pin_of(&read(GOOGLE)).unwrap();
+        let approval = Approval { module: "wake", credential: "gsa", pin: &pin };
+        let refused = approved(&approval, &Fields::from([("client_email".into(), "a@b.example".into())])).unwrap_err();
+        assert!(refused.starts_with("TOKEN_DECLARATION_CHANGED: wake's credential \"gsa\" declares a token address or claims"), "{refused}");
+        // The digest alone, from the environment, is enough; a stored name that differs is not.
+        assert!(approved(&approval, &Fields::from([(TOKEN_DECLARATION_FIELD.into(), pin.digest.clone())])).is_ok());
+        for (field, other) in [(TOKEN_KEY_FIELD_FIELD, "client_email"), (TOKEN_KEPT_FIELDS_FIELD, "[]")] {
+            let mut fields: Fields = pin.fields().into_iter().collect();
+            fields.insert(field.into(), other.into());
+            assert!(approved(&approval, &fields).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn connect_prints_the_token_address_claims_and_scope_before_the_key() {
+        let declaration = read(GOOGLE);
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true });
+        assert_eq!(
+            lines,
+            [
+                "wake's credential \"gsa\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to wake",
+                "  the key: the field private_key (RS256), which listen-fire does not send to wake",
+                "  every field but private_key is sent to wake",
+                "  the statement says:",
+                "    iss: the field client_email",
+                "    scope: \"https://www.googleapis.com/auth/cloud-platform\"",
+                "    sub: the field subject, left out when it is empty",
+                "    aud: the token address",
+                "    it ends 300 seconds after the time it says it was made",
+                "  the token address: https://oauth2.googleapis.com/token",
+                "  the token host: oauth2.googleapis.com",
+                "  the statement is posted as a form (grant_type jwt-bearer, assertion)",
+                "  with the header accept: application/json",
+                "  from the answer: the token from access_token, its lifetime in seconds from expires_in",
+                "  also kept from the answer and sent to wake: token_type",
+            ]
+        );
+        let typed = as_typed(&declaration, &Fields::from([("client_email".into(), "wake@p.example".into()), ("private_key".into(), "never printed".into())]));
+        assert_eq!(typed, ["  with what was typed, the statement says:", "    iss: \"wake@p.example\"", "    scope: \"https://www.googleapis.com/auth/cloud-platform\"", "    sub: left out", "  and goes to https://oauth2.googleapis.com/token"]);
+    }
+
+    #[test]
+    fn connect_says_a_statement_with_no_audience_names_no_receiver() {
+        let github = r#"{ "name": "app", "kind": "jwtBearer",
+          "fields": [{ "name": "app_id", "secret": false }, { "name": "installation_id", "secret": false }, { "name": "private_key" }],
+          "jwtBearer": { "key": "private_key", "algorithm": "RS256", "claims": { "iss": { "field": "app_id" } }, "audience": "none", "statementSeconds": 540,
+            "tokenAddress": [{ "text": "https://api.github.com/" }, { "text": "app/installations/" }, { "field": "installation_id" }, { "text": "/access_tokens" }],
+            "statementIn": "bearerHeader", "answer": { "token": "token", "expiresAt": "expires_at" } } }"#;
+        let declaration = read(github);
+        let lines = printout(&Printing { module: "octo", declaration: &declaration, held_to_its_hosts: false });
+        assert!(lines.contains(&"    aud: none. This statement names no receiver: whoever receives it can use it at the vendor until it ends".to_string()), "{lines:#?}");
+        assert!(lines.contains(&"  the token address: https://api.github.com/app/installations/{installation_id}/access_tokens".to_string()));
+        assert!(lines.contains(&"  the token host: api.github.com".to_string()));
+        assert!(lines.contains(&"  the statement is posted as the Authorization bearer, with an empty body".to_string()));
+        assert_eq!(lines.last().unwrap(), "  listen-fire does not hold octo to a list of hosts, so this printout is the only check on where the statement goes");
+        let typed = as_typed(&declaration, &Fields::from([("app_id".into(), "12".into()), ("installation_id".into(), "345".into())]));
+        assert_eq!(typed.last().unwrap(), "  and goes to https://api.github.com/app/installations/345/access_tokens");
+    }
+
+    #[test]
+    fn print_pin_prints_the_digest_for_an_environment_entry() {
+        let pin = pin_of(&read(GOOGLE)).unwrap();
+        assert_eq!(
+            pin_lines(&pin, "gsa"),
+            [
+                format!("LF_SECRET__GSA__LF_TOKEN_DECLARATION={}", pin.digest),
+                "LF_SECRET__GSA__LF_TOKEN_KEY_FIELD=private_key".to_string(),
+                "LF_SECRET__GSA__LF_TOKEN_KEPT_FIELDS='[\"token_type\"]'".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_private_key_in_another_field_is_refused_at_connect() {
+        let key = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+        let file = r#"{"type": "service_account", "private_key": "x"}"#;
+        let typed = |field: &str, value: &str| vec![("client_email".to_string(), "a@b.example".to_string()), (field.to_string(), value.to_string())];
+        assert_eq!(private_key_in("wake", Some("private_key"), &typed("private_key", key)), Ok(()));
+        assert_eq!(private_key_in("wake", Some("private_key"), &typed("subject", key)).unwrap_err(), "PRIVATE_KEY_IN_FIELD: the field subject holds a private key; wake is sent every field but private_key");
+        assert_eq!(private_key_in("wake", Some("private_key"), &typed("subject", file)).unwrap_err(), "PRIVATE_KEY_IN_FIELD: the field subject holds a private key; wake is sent every field but private_key");
+        assert_eq!(private_key_in("crm", None, &typed("api_key", key)).unwrap_err(), "PRIVATE_KEY_IN_FIELD: the field api_key holds a private key; crm is sent every field");
+    }
+
+    #[test]
+    fn a_google_json_key_file_keeps_only_the_key_and_email() {
+        let declaration = read(GOOGLE);
+        let file = r#"{"type": "service_account", "project_id": "p", "private_key_id": "abc", "private_key": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n", "client_email": "wake@p.iam.gserviceaccount.com", "client_id": "123", "token_uri": "https://oauth2.googleapis.com/token"}"#;
+        assert_eq!(
+            from_key_file(&declaration, file),
+            Some(vec![("private_key".to_string(), "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n".to_string()), ("client_email".to_string(), "wake@p.iam.gserviceaccount.com".to_string())])
+        );
+        assert_eq!(from_key_file(&declaration, "-----BEGIN PRIVATE KEY-----"), None);
+        assert_eq!(from_key_file(&declaration, r#"{"type": "authorized_user", "private_key": "x"}"#), None);
+    }
+}

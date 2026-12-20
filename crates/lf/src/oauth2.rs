@@ -154,6 +154,8 @@ pub const TOKEN_KEY_FIELD_FIELD: &str = "lf_token_key_field";
 pub const TOKEN_KEPT_FIELDS_FIELD: &str = "lf_token_kept_fields";
 pub const TOKEN_ATTEMPTED_AT_FIELD: &str = "lf_token_attempted_at";
 pub const TOKEN_LAST_FAILURE_FIELD: &str = "lf_token_last_failure";
+/// All five: text the host writes itself, which no failure text is redacted of.
+pub const TOKEN_HOST_FIELDS: [&str; 5] = [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD, TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD];
 
 /// The token fields the host writes on a `jwtBearer` credential: there is no refresh token.
 pub const JWT_BEARER_TOKEN_FIELDS: [&str; 2] = ["access_token", "expires_at"];

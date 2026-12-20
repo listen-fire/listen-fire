@@ -255,6 +255,7 @@ mod store_module;
 mod stored_files;
 mod store_wire;
 mod subscriptions;
+mod token_pin;
 mod token_settings;
 mod units;
 mod upgrade;

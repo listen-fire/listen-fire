@@ -753,8 +753,8 @@ fn declared_refresher<'a>(
     sending: &'a Sending<'a>,
     bearer_for: &'a (dyn Fn(&Record) -> Result<Option<String>, SendError> + 'a),
 ) -> Option<Box<Refresher<'a>>> {
-    if let Some(jwt) = declaration.jwt_bearer() {
-        return Some(jwt_bearer_refresher(&credential.name, jwt, sending.origin.run_requests()));
+    if let (Some(jwt), Some(pin)) = (declaration.jwt_bearer(), crate::token_pin::pin_of(declaration)) {
+        return Some(jwt_bearer_refresher(JwtBearerRefreshing { module: &target.external.manifest.name, credential: &credential.name, jwt, pin }, sending.origin.run_requests()));
     }
     if target.methods.iter().any(|m| m == "refreshCredential") {
         return Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
@@ -790,17 +790,29 @@ fn declared_refresher<'a>(
     }))
 }
 
+/// Whose `jwtBearer` credential a refresher makes the token of.
+struct JwtBearerRefreshing<'d> {
+    module: &'d str,
+    credential: &'d str,
+    jwt: &'d crate::oauth2::JwtBearerDeclaration,
+    /// The pin of the whole declaration, after the install's token address override, compared before an exchange.
+    pin: crate::token_pin::Pin,
+}
+
 /// A `jwtBearer` credential's token, made by the host: each exchange it attempts is one of the run's requests.
 #[cfg(feature = "oauth")]
-fn jwt_bearer_refresher<'a>(name: &str, jwt: &crate::oauth2::JwtBearerDeclaration, run: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
-    let (name, jwt, run) = (name.to_string(), jwt.clone(), run.cloned());
+fn jwt_bearer_refresher<'a>(refreshing: JwtBearerRefreshing<'_>, run: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
+    let JwtBearerRefreshing { module, credential, jwt, pin } = refreshing;
+    let (module, name, jwt, run) = (module.to_string(), credential.to_string(), jwt.clone(), run.cloned());
     Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> {
-        let (name, jwt, run) = (name.clone(), jwt.clone(), run.clone());
+        let (module, name, jwt, pin, run) = (module.clone(), name.clone(), jwt.clone(), pin.clone(), run.clone());
         Box::pin(async move {
             let on_attempt = || count_refresh(run.as_deref());
             let minting = crate::jwt_bearer::Minting {
+                module: &module,
                 credential: &name,
                 declaration: &jwt,
+                pin: &pin,
                 settings: crate::token_settings::settings(),
                 now_ms: crate::secrets_family::now_ms(),
                 on_attempt: &on_attempt,
@@ -812,7 +824,7 @@ fn jwt_bearer_refresher<'a>(name: &str, jwt: &crate::oauth2::JwtBearerDeclaratio
 
 /// Without the `oauth` feature this listen-fire makes no token: a `jwtBearer` credential fails by name.
 #[cfg(not(feature = "oauth"))]
-fn jwt_bearer_refresher<'a>(_: &str, _: &crate::oauth2::JwtBearerDeclaration, _: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
+fn jwt_bearer_refresher<'a>(_: JwtBearerRefreshing<'_>, _: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Box<Refresher<'a>> {
     Box::new(|_: Record| -> LocalFuture<'a, Result<Fields, RefreshFailure>> { Box::pin(async { Err(crate::core::NO_OAUTH.into()) }) })
 }
 
@@ -1049,9 +1061,12 @@ mod tests {
             let mut declarations = crate::oauth2::declarations_of(&crate::json::Js::parse(google.as_bytes()).unwrap()).unwrap();
             let crate::oauth2::DeclarationKind::JwtBearer(jwt) = &mut declarations[0].kind else { panic!("a jwtBearer declaration") };
             crate::oauth2::token_address_override("wake", jwt, &format!("http://127.0.0.1:{port}/token")).unwrap();
+            let pin = crate::token_pin::pin_of(&declarations[0]).unwrap();
             let run = std::sync::Arc::new(RunRequests::open(Opening { run_id: "r-1", limit: 10, before: 3, env: &|_| None }).unwrap());
-            let refresher = super::jwt_bearer_refresher("gsa", jwt, Some(&run));
-            let fields = Fields::from([("client_email".to_string(), "wake@p.example".to_string()), ("private_key".to_string(), key("pkcs8_2048.pem"))]);
+            let refreshing = super::JwtBearerRefreshing { module: "wake", credential: "gsa", jwt: declarations[0].jwt_bearer().unwrap(), pin: pin.clone() };
+            let refresher = super::jwt_bearer_refresher(refreshing, Some(&run));
+            let mut fields = Fields::from([("client_email".to_string(), "wake@p.example".to_string()), ("private_key".to_string(), key("pkcs8_2048.pem"))]);
+            fields.extend(pin.fields());
             let failed = refresher(Record::of(fields.clone())).await.unwrap_err();
             assert_eq!((run.made_here(), run.made()), (1, 4), "the exchange is one of the run's requests");
             let mut marked = fields;

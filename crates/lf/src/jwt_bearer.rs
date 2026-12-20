@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::credential_calls::PRIVATE_KEY_IN_FIELD;
 use crate::json::Js;
-use crate::oauth2::{AddressPart, Audience, Claim, JwtBearerDeclaration, Lifetime, StatementIn, TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD};
+use crate::oauth2::{AddressPart, Audience, Claim, JwtBearerDeclaration, Lifetime, StatementIn, TOKEN_ATTEMPTED_AT_FIELD, TOKEN_HOST_FIELDS, TOKEN_LAST_FAILURE_FIELD};
 use crate::secrets::same_name;
 use crate::secrets_family::{Fields, Record, RefreshFailure, iso_instant, parse_instant_ms, redact_secrets};
 use crate::token_settings::{ATTEMPT_GAP_ENV, KEPT_FIELD_BYTES_ENV, MOST_BYTES_ENV, Settings};
@@ -26,9 +26,12 @@ pub const TOKEN_ADDRESS_REFUSED: &str = "TOKEN_ADDRESS_REFUSED";
 
 /// One refresh of one credential.
 pub struct Minting<'a> {
-    /// The credential's name, for the texts.
+    /// The module and the credential's name, for the texts.
+    pub module: &'a str,
     pub credential: &'a str,
     pub declaration: &'a JwtBearerDeclaration,
+    /// The pin of the whole declaration as the host holds it now, which the entry's stored pin must equal.
+    pub pin: &'a crate::token_pin::Pin,
     pub settings: Settings,
     pub now_ms: i64,
     /// Called once an exchange is about to be made: it is one of the run's requests.
@@ -36,11 +39,14 @@ pub struct Minting<'a> {
 }
 
 /// The fields a refresh writes on the entry: the token, its end, the kept
-/// answer fields and the attempt. Within the gap after the last attempt it
-/// makes none: the last failure again, or nothing to change, so the token held
-/// is used. A failure is written on the entry with its time.
+/// answer fields and the attempt. None at all, and no attempt, unless the
+/// entry's pin is the declaration's (crate::token_pin). Within the gap after
+/// the last attempt it makes none: the last failure again, or nothing to
+/// change, so the token held is used. A failure is written on the entry with
+/// its time.
 pub async fn refreshed(minting: Minting<'_>, current: &Record) -> Result<Fields, RefreshFailure> {
-    let Minting { now_ms, settings, .. } = minting;
+    let Minting { module, credential, pin, now_ms, settings, .. } = minting;
+    crate::token_pin::approved(&crate::token_pin::Approval { module, credential, pin }, &current.fields)?;
     let gap = i64::try_from(settings.attempt_gap_ms).unwrap_or(i64::MAX);
     let attempted = current.fields.get(TOKEN_ATTEMPTED_AT_FIELD).and_then(|at| parse_instant_ms(at));
     if let Some(at) = attempted
@@ -63,13 +69,13 @@ pub async fn refreshed(minting: Minting<'_>, current: &Record) -> Result<Fields,
 
 /// A token from one exchange; a failure already redacted of every value of the entry and of the statement.
 async fn minted(minting: &Minting<'_>, fields: &Fields) -> Result<Fields, String> {
-    let Minting { credential, declaration, settings, now_ms, on_attempt } = *minting;
+    let Minting { credential, declaration, settings, now_ms, on_attempt, .. } = *minting;
     let key = signing_key(credential, &declaration.key, field_of(fields, &declaration.key))?;
     let address = token_address(credential, declaration, fields)?;
     let unsigned = statement(&Statement { credential, declaration, fields, address: &address, now_ms, backdate_seconds: settings.backdate_seconds })?;
     let signed = signed(&key, &unsigned)?;
     // Every value of the entry, the statement and each of its parts: a vendor may echo any of them.
-    let hidden: Vec<String> = fields.values().cloned().chain(std::iter::once(signed.clone())).chain(signed.split('.').map(str::to_string)).collect();
+    let hidden: Vec<String> = fields.iter().filter(|(field, _)| !TOKEN_HOST_FIELDS.contains(&field.as_str())).map(|(_, value)| value.clone()).chain(std::iter::once(signed.clone())).chain(signed.split('.').map(str::to_string)).collect();
     let mut headers = declaration.exchange_headers.clone();
     let body = match declaration.statement_in {
         StatementIn::AssertionForm => {
@@ -469,7 +475,14 @@ mod tests {
     }
 
     fn google_entry() -> Fields {
-        entry(&[("client_email", "wake@project.iam.gserviceaccount.example"), ("private_key", &key("pkcs8_2048.pem"))])
+        let mut fields = entry(&[("client_email", "wake@project.iam.gserviceaccount.example"), ("private_key", &key("pkcs8_2048.pem"))]);
+        fields.extend(pinned().fields());
+        fields
+    }
+
+    /// The pin these tests' entries hold and their declarations stand for: the digest itself is crate::token_pin's to test.
+    fn pinned() -> crate::token_pin::Pin {
+        crate::token_pin::Pin { digest: "the-pinned-digest".into(), key_field: "private_key".into(), kept_fields: "[]".into() }
     }
 
     fn quick() -> Settings {
@@ -479,7 +492,7 @@ mod tests {
     const NO_COUNT: &dyn Fn() = &|| {};
 
     async fn mint(declaration: &JwtBearerDeclaration, fields: &Fields, settings: Settings) -> Result<Fields, String> {
-        minted(&Minting { credential: "gsa", declaration, settings, now_ms: now_ms(), on_attempt: NO_COUNT }, fields).await
+        minted(&Minting { module: "wake", credential: "gsa", declaration, pin: &pinned(), settings, now_ms: now_ms(), on_attempt: NO_COUNT }, fields).await
     }
 
     fn public_half(name: &str) -> Vec<u8> {
@@ -744,9 +757,14 @@ mod tests {
 
     /// One refresh through the family, as a call's would run, counting the exchanges made.
     async fn refresh_through(family: &SecretsFamily, declaration: &JwtBearerDeclaration, settings: Settings, counted: &Cell<u32>) -> Result<Record, crate::secrets_family::SecretError> {
+        refresh_pinned(family, declaration, &pinned(), settings, counted).await
+    }
+
+    /// One refresh through the family, the declaration held now pinned as `pin`.
+    async fn refresh_pinned(family: &SecretsFamily, declaration: &JwtBearerDeclaration, pin: &crate::token_pin::Pin, settings: Settings, counted: &Cell<u32>) -> Result<Record, crate::secrets_family::SecretError> {
         let on_attempt = || counted.set(counted.get() + 1);
         let refresher = |current: Record| -> crate::secrets_family::LocalFuture<'_, Result<Fields, RefreshFailure>> {
-            Box::pin(async move { refreshed(Minting { credential: "gsa", declaration, settings, now_ms: now_ms(), on_attempt: &on_attempt }, &current).await })
+            Box::pin(async move { refreshed(Minting { module: "wake", credential: "gsa", declaration, pin, settings, now_ms: now_ms(), on_attempt: &on_attempt }, &current).await })
         };
         let seen = family.resolve("gsa").unwrap().version;
         family.refresh("gsa", &seen, &refresher).await
@@ -824,6 +842,49 @@ mod tests {
             let entry = family.resolve("gsa").unwrap().fields;
             assert_eq!((entry["access_token"].as_str(), entry["expires_at"].as_str()), ("ya29.still-valid", ends.as_str()));
             assert!(entry[TOKEN_LAST_FAILURE_FIELD].starts_with("HTTP 503 from "), "{}", entry[TOKEN_LAST_FAILURE_FIELD]);
+        });
+    }
+
+    #[test]
+    fn a_changed_declaration_is_refused_until_approved() {
+        on_one_thread(async {
+            let (port, seen) = fake_address(answering(json!({ "access_token": "ya29.approved", "expires_in": 3599 }))).await;
+            let declaration = google(&format!("http://127.0.0.1:{port}/token"));
+            let changed = crate::token_pin::Pin { digest: "another-digest".into(), ..pinned() };
+            // An attempt inside the gap is on the entry: the pin is compared before the gap is.
+            let mut fields = google_entry();
+            fields.extend(entry(&[(TOKEN_ATTEMPTED_AT_FIELD, &iso_instant(now_ms())), (TOKEN_LAST_FAILURE_FIELD, "HTTP 500 from earlier")]));
+            let (family, _) = family_over(fields);
+            let counted = Cell::new(0);
+            let refused = refresh_pinned(&family, &declaration, &changed, quick(), &counted).await.unwrap_err();
+            assert_eq!(
+                refused.message(),
+                "refreshing credential \"gsa\" failed: TOKEN_DECLARATION_CHANGED: wake's credential \"gsa\" declares a token address or claims that were not approved at connect: run listen-fire connect wake again, or set LF_SECRET__GSA__LF_TOKEN_DECLARATION to what listen-fire connect wake --print-pin prints"
+            );
+            assert_eq!((seen.borrow().len(), counted.get()), (0, 0), "no exchange");
+            assert_eq!(family.resolve("gsa").unwrap().fields[TOKEN_LAST_FAILURE_FIELD], "HTTP 500 from earlier", "nothing written");
+            // Approved: the entry holds the new pin, and once past the gap the next exchange is made.
+            let version = family.resolve("gsa").unwrap().version;
+            family.write_back("gsa", &changed.fields().into_iter().collect(), &version).await.unwrap();
+            let past_the_gap = Settings { attempt_gap_ms: 1, ..quick() };
+            let record = refresh_pinned(&family, &declaration, &changed, past_the_gap, &counted).await.unwrap();
+            assert_eq!(record.fields["access_token"], "ya29.approved");
+            assert_eq!(seen.borrow().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_credential_with_no_pin_makes_no_token() {
+        on_one_thread(async {
+            let (port, seen) = fake_address(answering(json!({ "access_token": "ya29.never", "expires_in": 3599 }))).await;
+            let declaration = google(&format!("http://127.0.0.1:{port}/token"));
+            let never_pinned = entry(&[("client_email", "wake@project.iam.gserviceaccount.example"), ("private_key", &key("pkcs8_2048.pem"))]);
+            let (family, _) = family_over(never_pinned);
+            let counted = Cell::new(0);
+            let refused = refresh_through(&family, &declaration, quick(), &counted).await.unwrap_err();
+            assert!(refused.message().contains("TOKEN_DECLARATION_CHANGED: wake's credential \"gsa\""), "{}", refused.message());
+            assert!(seen.borrow().is_empty());
+            assert!(!family.resolve("gsa").unwrap().fields.contains_key(TOKEN_ATTEMPTED_AT_FIELD), "no attempt was made, so none is marked");
         });
     }
 

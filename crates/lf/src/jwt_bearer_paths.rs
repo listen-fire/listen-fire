@@ -386,6 +386,13 @@ fn bound(name: &str, fields: &[(&str, &str)]) -> Credentials {
     credentials
 }
 
+/// `bound`, its entry holding the pin of `declarations[0]` as `credential add` writes it.
+fn pinned(declarations: &[crate::oauth2::Declaration], name: &str, fields: &[(&str, &str)]) -> Credentials {
+    let mut credentials = bound(name, fields);
+    credentials[0].fields.extend(crate::token_pin::pin_of(&declarations[0]).unwrap().fields());
+    credentials
+}
+
 fn test_key() -> String {
     crate::jwt_bearer::fake::key("pkcs8_2048.pem")
 }
@@ -397,7 +404,7 @@ fn a_call_is_sent_the_token_the_host_made_and_never_the_key() {
         let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
         let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
         let key = test_key();
-        let credentials = bound(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key)]);
+        let credentials = pinned(&declarations, &entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key)]);
         let answer = one_call_as(&declarations, &[], &credentials).await.unwrap();
         let credential = answer.get("credential").unwrap();
         assert_eq!(credential.get("fields").and_then(|f| f.get("access_token")).and_then(Js::as_str), Some("ya29.made"));
@@ -418,18 +425,18 @@ fn an_adapter_field_holding_a_private_key_fails_the_call_at_send() {
         let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
         let key = test_key();
         // A key under another declared field, which the module is sent.
-        let credentials = bound(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key)]);
+        let credentials = pinned(&declarations, &entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key)]);
         let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
         assert!(!refused.contains("BEGIN"));
         // A Google key file there.
         let file = json!({ "type": "service_account", "client_email": "a@b.example", "private_key": "elided" }).to_string();
-        let credentials = bound(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &file)]);
+        let credentials = pinned(&declarations, &entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &file)]);
         let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
         // A key under a field a claim reads is not put in the statement either.
         let name = entry_name();
-        let credentials = bound(&name, &[("client_email", &key), ("private_key", &key)]);
+        let credentials = pinned(&declarations, &name, &[("client_email", &key), ("private_key", &key)]);
         let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
         assert_eq!(refused, format!("refreshing credential \"{name}\" failed: PRIVATE_KEY_IN_FIELD: credential \"{name}\": the field client_email holds a private key, and the claim iss would send it to the token address"));
         // A setting, for a module that declares no jwtBearer credential at all.
@@ -452,7 +459,11 @@ fn an_environment_entry_never_connected_with_a_private_key_in_a_field_fails_the_
         let (port, _) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.made", "expires_in": 3599 }).to_string() }]).await;
         let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
         let key = test_key();
-        let mut credentials = from_the_environment(&entry_name(), &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key)]);
+        let pin = crate::token_pin::pin_of(&declarations[0]).unwrap();
+        let mut credentials = from_the_environment(
+            &entry_name(),
+            &[("client_email", "wake@p.example"), ("private_key", &key), ("project", &key), ("lf_token_declaration", &pin.digest), ("lf_token_key_field", &pin.key_field)],
+        );
         credentials[0].binding = Binding::Credential("gsa".into());
         let refused = one_call_as(&declarations, &[], &credentials).await.unwrap_err();
         assert_eq!(refused, "PRIVATE_KEY_IN_FIELD: the field project holds a private key; declarer is sent every field but private_key");
@@ -475,6 +486,45 @@ fn an_environment_access_token_is_refused() {
                 format!("credential \"{name}\" is a jwtBearer credential; listen-fire makes its token, so LF_SECRET__{}__{} is refused", name.to_uppercase(), field.to_uppercase())
             );
         }
+        assert!(seen.borrow().is_empty());
+    });
+}
+
+#[test]
+fn a_pin_mismatch_refuses_the_next_exchange_and_a_held_token_is_used_until_it_ends() {
+    on_one_thread(async {
+        use crate::jwt_bearer::fake::{Reply, token_address};
+        use crate::secrets_family::{iso_instant, now_ms};
+        let (port, seen) = token_address(vec![Reply::Answer { status: 200, body: json!({ "access_token": "ya29.new", "expires_in": 3599 }).to_string() }]).await;
+        let declarations = google_posting_at(&format!("http://127.0.0.1:{port}/token"));
+        let key = test_key();
+        let holding = |ends: &str| -> Vec<(String, String)> {
+            [("client_email", "wake@p.example"), ("private_key", key.as_str()), ("access_token", "ya29.held"), ("expires_at", ends), ("lf_token_declaration", "approved-for-another-declaration")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let fields = holding(&iso_instant(now_ms() + 600_000));
+        let held: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let answer = one_call_as(&declarations, &[], &bound(&entry_name(), &held)).await.unwrap();
+        assert_eq!(answer.get("credential").and_then(|c| c.get("fields")).and_then(|f| f.get("access_token")).and_then(Js::as_str), Some("ya29.held"), "a token already held is used");
+        assert!(seen.borrow().is_empty());
+        // Once it has ended, the next exchange is refused.
+        let fields = holding(&iso_instant(now_ms() - 1_000));
+        let ended: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let name = entry_name();
+        let refused = one_call_as(&declarations, &[], &bound(&name, &ended)).await.unwrap_err();
+        assert_eq!(
+            refused,
+            format!(
+                "refreshing credential \"{name}\" failed: TOKEN_DECLARATION_CHANGED: declarer's credential \"{name}\" declares a token address or claims that were not approved at connect: run listen-fire connect declarer again, or set LF_SECRET__{}__LF_TOKEN_DECLARATION to what listen-fire connect declarer --print-pin prints",
+                name.to_uppercase()
+            )
+        );
+        // And a credential that holds no token and no pin makes none before its first call.
+        let never = entry_name();
+        let refused = one_call_as(&declarations, &[], &bound(&never, &[("client_email", "wake@p.example"), ("private_key", &key)])).await.unwrap_err();
+        assert!(refused.contains("TOKEN_DECLARATION_CHANGED"), "{refused}");
         assert!(seen.borrow().is_empty());
     });
 }

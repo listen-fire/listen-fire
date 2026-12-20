@@ -377,10 +377,11 @@ impl SecretsFamily {
     }
 }
 
-/// The values a refresh's texts are redacted of: every field's but the attempt marker's, which the host
-/// writes itself, already redacted, and which a failure inside the gap repeats.
+/// The values a refresh's texts are redacted of: every field's but the host's own token fields: the attempt
+/// marker, already redacted, which a failure inside the gap repeats, and the pin, whose key field name a
+/// failure names.
 fn secret_values(fields: &Fields) -> impl Iterator<Item = &String> {
-    fields.iter().filter(|(field, _)| !ATTEMPT_MARKER.contains(&field.as_str())).map(|(_, value)| value)
+    fields.iter().filter(|(field, _)| !crate::oauth2::TOKEN_HOST_FIELDS.contains(&field.as_str())).map(|(_, value)| value)
 }
 
 /// The two fields that mark a `jwtBearer` credential's last attempt at a token and its failure.
