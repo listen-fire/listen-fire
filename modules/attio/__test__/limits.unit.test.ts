@@ -78,7 +78,7 @@ describe('the attributes of an object are read to the end', () => {
     expect(attributePagesFrom({})).toBe(20);
     expect(attributePagesFrom({ attribute_pages: '3' })).toBe(3);
     expect(() => attributePagesFrom({ attribute_pages: '0' })).toThrow('the setting attribute_pages must be a whole number, at least 1; it is "0"');
-    expect(() => judgeCandidatesFrom({ judge_candidates: 'x' })).toThrow('the setting judge_candidates must be a whole number, at least 1; it is "x"');
+    expect(() => judgeCandidatesFrom({ judge_candidates: 'x' })).toThrow('the setting judge_candidates must be a whole number from 1 to 1000; it is "x"');
     expect(judgeCandidatesFrom({})).toBe(10);
   });
 });
@@ -92,9 +92,11 @@ describe('a write whose search for a match found more records than the judge tak
       listObjects: async () => [{ id: 'obj-deals', name: 'Deals', singular: 'Deal', slug: 'deals' }],
       listLists: async () => [],
       listAttributes: async () => [{ id: 'attr-dname', name: 'Name', type: 'text', apiSlug: 'name', isMulti: false }],
-      queryRecordsWithFilter: async ({ limit }: { limit: number }) => {
+      // Attio answers at most 500 a page here, whatever limit it is asked.
+      queryRecordsWithFilter: async ({ limit, offset = 0 }: { limit: number; offset?: number }) => {
         requested.push(limit);
-        return Array.from({ length: Math.min(count, limit) }, (_, n) => ({ id: { record_id: `rec-${n}` }, values: {} }));
+        if (requested.length > 10) throw new Error('the fake answers no more queries');
+        return Array.from({ length: Math.max(0, Math.min(count - offset, limit, 500)) }, (_, n) => ({ id: { record_id: `rec-${offset + n}` }, values: {} }));
       },
     };
     Reflect.set(adapter, 'getApiClient', async () => client);
@@ -143,6 +145,23 @@ describe('a write whose search for a match found more records than the judge tak
     expect(failure).toBeInstanceOf(WriteNotAppliedError);
     expect(String(failure)).toContain('AttioAdapter: the search for a Deals record that already fits the written unique by fields could not be built: reading the attributes of Deals failed. Nothing was written. Attio said: @lf/attio: reading the attributes');
     expect(requested).toEqual([]);
+  });
+
+  it('sees more than the judge takes past one page, in pages of 500, whatever Attio does with a large limit (A2)', async () => {
+    const { adapter, requested } = adapterFinding(700, 600);
+    const failure = await resolve(adapter).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WriteNotAppliedError);
+    expect(String(failure)).toContain('more than 600 Deals records in Attio fit the written unique by fields');
+    expect(requested).toEqual([500, 101]);
+
+    const fits = adapterFinding(600, 600);
+    expect((await resolve(fits.adapter)).candidates).toHaveLength(600);
+    expect(fits.requested).toEqual([500, 101]);
+  });
+
+  it('bounds judge_candidates at 1000', () => {
+    expect(judgeCandidatesFrom({ judge_candidates: '1000' })).toBe(1000);
+    expect(() => judgeCandidatesFrom({ judge_candidates: '1001' })).toThrow('the setting judge_candidates must be a whole number from 1 to 1000; it is "1001"');
   });
 
   it('takes the judge’s number from the setting', async () => {

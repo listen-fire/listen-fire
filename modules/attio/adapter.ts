@@ -1451,15 +1451,18 @@ export class AttioAdapter extends BaseAdapter {
         : { $or: filterBranches };
 
     const judgeCandidates = this.host.judgeCandidates?.() ?? DEFAULT_JUDGE_CANDIDATES;
-    let matches: AttioRecord[];
+    // One more than the judge takes, so a list that was cut is told from one
+    // that was not; in pages no larger than the snapshot's, so what Attio
+    // does with a larger limit never decides it. A short page is the end.
+    const matches: AttioRecord[] = [];
     try {
       const client = await this.getApiClient();
-      // One more than the judge takes, so a list that was cut is told from one that was not.
-      matches = await client.queryRecordsWithFilter({
-        objectId: obj.id,
-        filter,
-        limit: judgeCandidates + 1,
-      });
+      for (;;) {
+        const limit = Math.min(SNAPSHOT_PAGE_SIZE, judgeCandidates + 1 - matches.length);
+        const page = await client.queryRecordsWithFilter({ objectId: obj.id, filter, limit, offset: matches.length });
+        matches.push(...page);
+        if (page.length < limit || matches.length > judgeCandidates) break;
+      }
     } catch (err) {
       // "No match" here would create a second record.
       throw matchSearchFailed({ recordType: input.recordType, why: 'failed, so the write cannot tell whether it would create a second one', cause: err });
