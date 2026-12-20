@@ -324,12 +324,12 @@ describe('@lf/mailgun refuses a post whose files come inline, by name, and start
     return answer.outcome === 'reply' && 'text' in answer ? answer.text : '';
   };
 
-  it('a form that counts files and lists none says the route posts files inline and what to change at Mailgun', async () => {
+  it('a urlencoded post with a field named attachment-count is an email, with or without links: no such field of Mailgun\'s is known', async () => {
     const { adapter } = load();
-    const text = refusal(await adapter.checkInbound!(request({ body: delivery({ ...EMAIL, 'attachment-count': '1' }, { token: 'tok-a' }), secret: KEY })));
-    expect(text).toContain('posts the email\'s files inline');
-    expect(text).toContain('reads attachments stored at Mailgun');
-    expect(text).toContain('change the route\'s action from forward to store');
+    const link = JSON.stringify([{ url: 'https://storage.mailgun.net/v3/domains/lf.test/messages/m/attachments/0', name: 'a.pdf', size: 1 }]);
+    for (const own of [{ ...EMAIL, 'attachment-count': '1' }, { ...EMAIL, 'attachment-count': '2', attachments: link }]) {
+      expect((await adapter.checkInbound!(request({ body: delivery(own, { token: 'tok-a' }), secret: KEY }))).outcome).toBe('accepted');
+    }
   });
 
   it('a post that is multipart, as a forward route sends it, is refused with the same words, whatever it holds', async () => {

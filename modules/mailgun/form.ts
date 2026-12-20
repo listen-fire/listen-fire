@@ -194,16 +194,11 @@ export function isMultipartPost(contentType: string | undefined): boolean {
 }
 
 /**
- * Why a signed post cannot be kept whole, or undefined. A post that shows
- * files (a count above zero, or an attachments list that is not a readable
- * list) but lists none this module can read is refused, never run as an email
- * that lost its files. The names of the form's fields are Mailgun's own for a
- * forward route (`attachment-count`); no trial against Mailgun has shown them.
+ * Why a signed post cannot be kept whole, or undefined: an attachments list that is not a readable list is refused, never run as an email that lost its files. A post with no list is an email with no files; no field of Mailgun's that counts files is known, so none is read.
  */
 export function inlineFilesRefusal(form: Record<string, unknown>): string | undefined {
   const listed = nonEmpty(form['attachments']);
-  const count = typeof form['attachment-count'] === 'string' && /^[0-9]+$/.test(form['attachment-count']) ? Number(form['attachment-count']) : 0;
-  if (listed === undefined) return count > 0 ? INLINE_FILES_REFUSAL : undefined;
+  if (listed === undefined) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(listed);
