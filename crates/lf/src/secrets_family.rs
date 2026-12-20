@@ -174,6 +174,9 @@ pub struct SecretsFamily {
     held: Rc<RefCell<HashSet<String>>>,
     warned: RefCell<HashSet<String>>,
     warn: Box<dyn Fn(&str)>,
+    /// The last attempt at a `jwtBearer` token per credential, as this process made it: the store may not
+    /// hold it (a write that failed or met a conflict, an entry from the environment).
+    attempts: RefCell<HashMap<String, Fields>>,
 }
 
 /// A credential's field naming who holds its webhooks (crate::subscriptions).
@@ -197,6 +200,7 @@ impl SecretsFamily {
             held: Rc::new(RefCell::new(HashSet::new())),
             warned: RefCell::new(HashSet::new()),
             warn,
+            attempts: RefCell::new(HashMap::new()),
         }
     }
 
@@ -268,12 +272,16 @@ impl SecretsFamily {
         if current.version != seen_version && !seen.is_some_and(|seen| differs_only_in_holders(&seen.fields, &current.fields)) {
             return Ok(current);
         }
-        let changed = match refresher(current.clone()).await {
-            Ok(changed) => changed,
+        let changed = match refresher(self.with_later_attempt(reference, current.clone())).await {
+            Ok(changed) => {
+                self.remember_attempt(reference, &changed);
+                changed
+            }
             Err(RefreshFailure { why, written }) => {
                 let detail = redact_secrets(&why, secret_values(&current.fields));
                 if !written.is_empty() {
                     let marked: Fields = written.into_iter().map(|(field, value)| (field, redact_secrets(&value, secret_values(&current.fields)))).collect();
+                    self.remember_attempt(reference, &marked);
                     match self.backend.write_back(reference, &marked, &current.version) {
                         Ok(outcome) => {
                             let _ = self.settle(reference, outcome, secret_values(&current.fields));
@@ -299,6 +307,24 @@ impl SecretsFamily {
             }
         };
         self.settle(reference, outcome, current.fields.values().chain(changed.values()))
+    }
+
+    /// `current` with this process's own last attempt in place of the stored one, when that is the later.
+    fn with_later_attempt(&self, reference: &str, mut current: Record) -> Record {
+        let remembered = self.attempts.borrow().get(reference).cloned();
+        let Some(remembered) = remembered else { return current };
+        let at = |fields: &Fields| fields.get(crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD).and_then(|at| parse_instant_ms(at));
+        if at(&remembered) > at(&current.fields) {
+            current.fields.extend(remembered);
+        }
+        current
+    }
+
+    fn remember_attempt(&self, reference: &str, written: &Fields) {
+        let marker: Fields = written.iter().filter(|(field, _)| ATTEMPT_MARKER.contains(&field.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if !marker.is_empty() {
+            self.attempts.borrow_mut().insert(reference.to_string(), marker);
+        }
     }
 
     fn fresh(&self, reference: &str) -> Result<Record, SecretError> {
@@ -354,9 +380,11 @@ impl SecretsFamily {
 /// The values a refresh's texts are redacted of: every field's but the attempt marker's, which the host
 /// writes itself, already redacted, and which a failure inside the gap repeats.
 fn secret_values(fields: &Fields) -> impl Iterator<Item = &String> {
-    const MARKER: [&str; 2] = [crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, crate::oauth2::TOKEN_LAST_FAILURE_FIELD];
-    fields.iter().filter(|(field, _)| !MARKER.contains(&field.as_str())).map(|(_, value)| value)
+    fields.iter().filter(|(field, _)| !ATTEMPT_MARKER.contains(&field.as_str())).map(|(_, value)| value)
 }
+
+/// The two fields that mark a `jwtBearer` credential's last attempt at a token and its failure.
+const ATTEMPT_MARKER: [&str; 2] = [crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, crate::oauth2::TOKEN_LAST_FAILURE_FIELD];
 
 fn differs_only_in_holders(seen: &Fields, current: &Fields) -> bool {
     let others = |fields: &'_ Fields| fields.iter().filter(|(k, _)| *k != WEBHOOK_HOLDERS_FIELD).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();

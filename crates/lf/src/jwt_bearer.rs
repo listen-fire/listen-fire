@@ -827,6 +827,36 @@ mod tests {
         });
     }
 
+    /// A store whose every write fails, as a sops file or a secrets module that fails its write would.
+    struct Unwritable {
+        fields: Fields,
+    }
+
+    impl SecretsBackend for Unwritable {
+        fn resolve(&self, _: &str) -> Result<Option<Record>, String> {
+            Ok(Some(Record::of(self.fields.clone())))
+        }
+
+        fn write_back(&self, _: &str, _: &Fields, _: &str) -> Result<WriteBack, String> {
+            Err("the store refused the write".to_string())
+        }
+    }
+
+    #[test]
+    fn the_gap_holds_in_this_process_when_the_attempt_cannot_be_written() {
+        on_one_thread(async {
+            let (port, seen) = fake_address(vec![Reply::Answer { status: 403, body: r#"{"error":"access_denied"}"#.into() }]).await;
+            let declaration = google(&format!("http://127.0.0.1:{port}/token"));
+            let family = SecretsFamily::new(Box::new(Unwritable { fields: google_entry() }), Box::new(|_| {}));
+            let counted = Cell::new(0);
+            refresh_through(&family, &declaration, quick(), &counted).await.unwrap_err();
+            let second = refresh_through(&family, &declaration, quick(), &counted).await.unwrap_err();
+            assert_eq!(seen.borrow().len(), 1, "no second exchange inside the gap, though the store holds no attempt");
+            assert!(second.message().contains(" ms ago; listen-fire makes no other within 10000 ms, LF_TOKEN_ATTEMPT_GAP_MS)"), "{}", second.message());
+            assert!(!family.resolve("gsa").unwrap().fields.contains_key(TOKEN_ATTEMPTED_AT_FIELD));
+        });
+    }
+
     #[test]
     fn no_failure_text_holds_the_key_the_statement_or_the_token() {
         on_one_thread(async {
