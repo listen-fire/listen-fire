@@ -52,7 +52,7 @@ export class AffinityOperations {
   }
 
   /** The organisations near `name` for the judge, workspace first. */
-  async findNearOrganisations(query: { name: string; limit: number }): Promise<AffinityOrganisation[]> {
+  async findNearOrganisations(query: { name: string; domain?: string | null; limit: number }): Promise<AffinityOrganisation[]> {
     return findNearOrganisations(this.client, query);
   }
 

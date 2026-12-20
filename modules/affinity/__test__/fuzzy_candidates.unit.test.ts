@@ -156,6 +156,44 @@ describe('a name hit whose domain contradicts the written one', () => {
   });
 });
 
+describe('a contradicting exact name hit is never cut from the judge\'s candidates', () => {
+  const apollo = org(8001, 'Apollo', { domain: 'apollo.io', domains: ['apollo.io'] });
+  const written = { name: 'Apollo', domain: 'apollo.com' };
+  const nearNames = Array.from({ length: 11 }, (_, i) => org(8100 + i, `Apollo ${i}`));
+
+  it('eleven near names ahead of it: it is first, and the list stays at the bound', async () => {
+    const { operations } = over({ orgs: [...nearNames, apollo] });
+    const result = await ask(operations, { decoded: ORG, record: written, constraints: fuzzy('Name') });
+    expect(result.candidates).toHaveLength(10);
+    expect(result.candidates[0]).toMatchObject({ externalId: '8001', exact: false });
+    expect(result.candidates.slice(1).map((c) => c.externalId)).toEqual(nearNames.slice(0, 9).map((o) => String(o.id)));
+  });
+
+  it('several hits come first, in Affinity\'s order, ahead of the near names', async () => {
+    const second = org(8002, 'Apollo', { domain: 'apollo.net', domains: ['apollo.net'] });
+    const { operations } = over({ orgs: [...nearNames, second, apollo] });
+    const result = await ask(operations, { decoded: ORG, record: written, constraints: fuzzy('Name') });
+    expect(result.candidates.slice(0, 2).map((c) => c.externalId)).toEqual(['8002', '8001']);
+  });
+
+  it('eleven contradicting hits with a bound of ten: refused by name, never cut', async () => {
+    const same = Array.from({ length: 11 }, (_, i) => org(8200 + i, 'Apollo', { domain: `apollo${i}.io`, domains: [`apollo${i}.io`] }));
+    const { operations } = over({ orgs: same });
+    const failure = await ask(operations, { decoded: ORG, record: written, constraints: fuzzy('Name') }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(AffinityAmbiguousMatch);
+    expect((failure as Error).message).toContain('11 organisations in Affinity are named "Apollo" and hold other domains than the written one');
+    expect((failure as Error).message).toContain('judge takes at most 10 candidates');
+  });
+
+  it('a name written with doubled spaces finds the record in the near search too', async () => {
+    const inc = org(8300, 'Apollo Inc', { domain: 'apollo.io', domains: ['apollo.io'] });
+    const { operations, findManyOrganisations } = over({ orgs: [inc] });
+    const result = await ask(operations, { decoded: ORG, record: { name: ' Apollo  Inc ', domain: 'apollo.com' }, constraints: fuzzy('Name') });
+    expect(result.candidates.map((c) => [c.externalId, c.exact])).toEqual([['8300', false]]);
+    expect(findManyOrganisations.mock.calls.map(([q]) => q.search)).toEqual(['apollo.com', 'Apollo Inc', 'Apollo Inc']);
+  });
+});
+
 describe('a key Affinity cannot search', () => {
   it('unique by (Website) fails by name before any request', async () => {
     const { operations, findManyOrganisations } = over({});

@@ -164,7 +164,7 @@ async function resolveOrganization(input: {
   const match = await input.operations.findMatchingOrganisation({ name: name ?? '', domain: domain ?? null });
   if (!match) {
     if (!writesFuzzy(input.resolve.constraints)) return { candidates: [] };
-    const near = await input.operations.findNearOrganisations({ name: name ?? '', limit: input.judgeCandidates() });
+    const near = await input.operations.findNearOrganisations({ name: name ?? '', domain: domain ?? null, limit: input.judgeCandidates() });
     return { candidates: near.map((org) => organisationCandidate(org, false)) };
   }
   return { candidates: [organisationCandidate(match, true)] };

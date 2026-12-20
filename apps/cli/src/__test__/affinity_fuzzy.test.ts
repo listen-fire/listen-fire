@@ -212,6 +212,27 @@ test('twelve more near names: the judge is sent ten, never an eleventh; judge_ca
   }
 });
 
+// Eleven near names are listed ahead of the one "Apollo" holding apollo.io:
+// the judge is still sent that company, first, and its pick is updated.
+const APOLLO_CROWD = [...Array.from({ length: 11 }, (_, i) => ({ name: `Apollo ${i + 1}` })), { name: 'Apollo', domain: 'apollo.io' }];
+const APOLLO = 'write crm-[:Organization]-> { unique by (FUZZY Name), Name: "Apollo", Domain: "apollo.com" }';
+
+test('eleven near names ahead of a name hit holding another domain: the judge is sent that company first, and its pick is updated', async () => {
+  const r = await ran(APOLLO, { answer: 0, fake: { organisations: APOLLO_CROWD } });
+  try {
+    assert.equal(r.code, 0, r.out);
+    const [question, ...more] = r.asked!();
+    assert.deepEqual(more, []);
+    assert.equal(question!.candidates.length, 10);
+    assert.equal(question!.candidates[0]!.data.Name, 'Apollo');
+    assert.equal(question!.candidates[0]!.data.Domain, 'apollo.io');
+    assert.match(r.out, /update affinity Organization/);
+    assert.equal(created(r.fake.requests(), '/organizations'), 0, r.fake.requests().join('\n'));
+  } finally {
+    await r.fake.stop();
+  }
+});
+
 test('a person written with a fuzzy first and last name is updated when the judge picks the near one', async () => {
   const r = await ran('write crm-[:Person]-> { unique by (FUZZY `First name`, FUZZY `Last name`), `First name`: "Ada", `Last name`: "Velt" }', { answer: 0 });
   try {

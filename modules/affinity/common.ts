@@ -161,6 +161,26 @@ function registrableDomain(host: string): string | null {
   return parse(host, { allowPrivateDomains: true }).domain;
 }
 
+/** The comparisons an organisation write's identity rules share, so the
+ *  exact search and the judge's candidates read a record the same way. */
+function organisationRules({ name, domain }: { name: string; domain?: string | null }) {
+  const writtenName = plainName(name);
+  const named = (org: AffinityOrganisation) => !org.global && plainName(org.name).toLowerCase() === writtenName.toLowerCase();
+
+  const writtenHost = domain ? domainHost(domain) : null;
+  const parent = writtenHost ? registrableDomain(writtenHost) : null;
+  const held = (org: AffinityOrganisation) =>
+    [org.domain, ...(org.domains ?? [])].flatMap((held) => (held ? [domainHost(held)] : []));
+  const holdsHost = (org: AffinityOrganisation) => writtenHost !== null && held(org).includes(writtenHost);
+  const holdsParent = (org: AffinityOrganisation) => parent !== null && held(org).includes(parent);
+  // The same comparison the domain rule uses. A name hit that holds a domain
+  // the write does not is a different company of the same name (Apollo on
+  // apollo.io is not Apollo on apollo.com), so its name does not make it exact.
+  const contradictsWritten = (org: AffinityOrganisation) =>
+    writtenHost !== null && held(org).length > 0 && !holdsHost(org) && !holdsParent(org);
+  return { writtenName, writtenHost, parent, named, holdsHost, holdsParent, contradictsWritten };
+}
+
 /** The organisation one of the module's rules finds, or null, and the write
  *  creates. The rules, in order: a domain the organisation holds, compared
  *  without scheme, `www.`, trailing slash or case against every domain it has:
@@ -180,20 +200,7 @@ async function findMatchingOrganisation(
     logger.info('[affinity.findMatchingOrganisation] decided', { rule, name, domain: domain ?? null, orgId: org?.id ?? null });
     return org;
   };
-  const writtenName = plainName(name);
-  const named = (org: AffinityOrganisation) => !org.global && plainName(org.name).toLowerCase() === writtenName.toLowerCase();
-
-  const writtenHost = domain ? domainHost(domain) : null;
-  const parent = writtenHost ? registrableDomain(writtenHost) : null;
-  const held = (org: AffinityOrganisation) =>
-    [org.domain, ...(org.domains ?? [])].flatMap((held) => (held ? [domainHost(held)] : []));
-  const holdsHost = (org: AffinityOrganisation) => writtenHost !== null && held(org).includes(writtenHost);
-  const holdsParent = (org: AffinityOrganisation) => parent !== null && held(org).includes(parent);
-  // The same comparison the domain rule uses. A name hit that holds a domain
-  // the write does not is a different company of the same name (Apollo on
-  // apollo.io is not Apollo on apollo.com), so its name does not make it exact.
-  const contradictsWritten = (org: AffinityOrganisation) =>
-    writtenHost !== null && held(org).length > 0 && !holdsHost(org) && !holdsParent(org);
+  const { writtenName, writtenHost, parent, named, holdsHost, holdsParent, contradictsWritten } = organisationRules({ name, domain });
 
   if (writtenHost) {
     // Affinity's search is a substring match on the stored domain, so the
@@ -236,16 +243,34 @@ async function findMatchingOrganisation(
 }
 
 /** The organisations whose name or domain contains `name`, for the judge:
- *  the workspace's own in Affinity's order, then the global ones, at most
- *  `limit`. A global record is a candidate here, never a hit of its own: it
- *  shares its name with every company of that name. */
+ *  first every workspace company named exactly as written that holds other
+ *  domains than the written one (the exact rule refused to adopt it, so only
+ *  the judge can), then the workspace's other near names in Affinity's order,
+ *  then the global ones, at most `limit`. The limit cuts the near names, never
+ *  those companies: more of them than `limit` refuses the write. A global
+ *  record is a candidate here, never a hit of its own: it shares its name with
+ *  every company of that name. */
 async function findNearOrganisations(
   client: AffinityAPIClient,
-  { name, limit }: { name: string; limit: number },
+  { name, domain, limit }: { name: string; domain?: string | null; limit: number },
 ): Promise<AffinityOrganisation[]> {
-  if (!name.trim()) return [];
-  const found = await client.findManyOrganisations({ search: name, includeGlobal: true });
-  return [...found.filter((org) => !org.global), ...found.filter((org) => org.global)].slice(0, limit);
+  const { writtenName, named, contradictsWritten } = organisationRules({ name, domain });
+  if (!writtenName) return [];
+  const found = await client.findManyOrganisations({ search: writtenName, includeGlobal: true });
+  const contradicting = found.filter((org) => named(org) && contradictsWritten(org));
+  if (contradicting.length > limit) {
+    const records = namedRecords(contradicting, (org) => `id ${org.id} "${org.name}"`);
+    throw new AffinityAmbiguousMatch(
+      `${contradicting.length} organisations in Affinity are named "${name}" and hold other domains than the written one, ` +
+        `and the judge takes at most ${limit} candidates, so the write cannot offer them all. ` +
+        'Write the Domain in unique by so the domain decides, or raise judge_candidates. ' +
+        `They are: ${records}.`,
+      contradicting.length,
+      records,
+    );
+  }
+  const rest = found.filter((org) => !contradicting.includes(org));
+  return [...contradicting, ...rest.filter((org) => !org.global), ...rest.filter((org) => org.global)].slice(0, limit);
 }
 
 export { AffinityAmbiguousMatch, AffinityUnsearchableKey, findMatchingOrganisation, findNearOrganisations, normalizeEmail, ownsEmail, plainName, splitNameByLastToken, theOneFitting };
