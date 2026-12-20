@@ -39,7 +39,7 @@ import {
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
-import { DECLARATION_REFUSED, refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields } from 'module-runtime/secrets/jwt_bearer';
+import { DECLARATION_REFUSED, refuseDeclarations, refuseKeyInSettings, refuseTokenUpdate, sentFields, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
@@ -75,6 +75,8 @@ export interface ComponentLoading {
   reachesAnyHost?: boolean;
   /** What the module's package says (lf.name, lf.capabilities). Absent: it declares no capabilities. */
   declared?: { package: string; capabilities: readonly string[] };
+  /** The numbers a `jwtBearer` declaration is held to when the manifest is read (how many fields it may keep, how far `iat` is set back), as the embedding program's own host reads them. Default: `DEFAULT_TOKEN_SETTINGS`. */
+  tokenSettings?: TokenSettings;
   /** Default 300000. */
   callDeadlineMs?: number;
   /** Where the instance's log lines go. Default: warnings and errors to the console. */
@@ -361,7 +363,7 @@ function loadingKey(source: ComponentSource, options: ComponentLoading): string 
     logId = logIds.get(log) ?? ++logsSeen;
     logIds.set(log, logId);
   }
-  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.addressField ?? null, options.lendAnyAddress === true, options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, logId]);
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.addressField ?? null, options.lendAnyAddress === true, options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, options.tokenSettings ?? null, logId]);
 }
 
 /**
@@ -617,6 +619,7 @@ async function readManifest(component: LoadedComponent, loading: ComponentLoadin
       positionArgs: (manifest.data.positionArgs ?? []).map((arg) => arg.name),
     },
     manifest.data.credentials ?? [],
+    loading.tokenSettings,
   );
   // As listen-fire refuses the pair: the host makes the token from the credential's key, and would send it to an address a user typed.
   if (loading.addressField !== undefined && (manifest.data.credentials ?? []).some((declaration) => declaration.kind === 'jwtBearer')) {
