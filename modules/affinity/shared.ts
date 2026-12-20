@@ -413,6 +413,11 @@ export async function checkCustomFieldValues(
       continue;
     }
     if (isReferenceValueType(fieldDef.value_type)) {
+      // Searched for and created by its name: anything but text would name a
+      // record "[object Object]".
+      if (typeof value !== 'string') {
+        throw cannotTake({ label, value, takes: `the name of ${fieldDef.value_type === valueType.PERSON ? 'a person' : 'a company'}, as text` });
+      }
       const found = await findReference(operations, { fieldDef, value, label: `the field "${label}"` });
       values.push({ key, fieldDef, value, send: { kind: 'reference', found } });
       continue;

@@ -8,7 +8,7 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { writeFailureUnder, WRITE_NOT_APPLIED_CODE } from 'engine-contracts';
+import { writeFailureUnder, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE } from 'engine-contracts';
 
 import { affinityAdapterPerCall, type AffinityAdapter } from '../adapter';
 import { AffinityAPIClient } from '../api_client';
@@ -166,6 +166,61 @@ describe('a value written as nothing clears the field', () => {
     const acme = fake.org({ name: 'Acme' });
     await updateOf(adapterOn(fake), acme.id, { Founded: null });
     expect(sent(fake)).toEqual([]);
+  });
+});
+
+describe('a record or a list written to a field that names a person or a company', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  it.each([
+    ['a record', { city: 'Paris' }, 'the record {"city":"Paris"}'],
+    ['a list', ['Ada'], 'the list ["Ada"]'],
+  ])('%s fails the write by name, as not applied, and neither searches for nor creates a person', async (_case, value, written) => {
+    const fake = new FakeAffinity();
+    const acme = fake.org({ name: 'Acme' });
+    const failure = await updateOf(adapterOn(fake), acme.id, { Founders: value }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(failure).toMatchObject({
+      message: `AffinityAdapter: the field "Founders" takes the name of a person, as text; the write gave ${written}. Nothing was written.`,
+    });
+    expect(writeFailureUnder(failure)?.code).toBe(WRITE_NOT_APPLIED_CODE);
+    expect(sent(fake)).toEqual([]);
+    expect(fake.requests.filter((r) => r.startsWith('GET /persons'))).toEqual([]);
+  });
+});
+
+describe('a clear of a field holding several values that fails on the second delete', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  it('is a write that may have been applied, and its text names the value that was removed', async () => {
+    const fake = new FakeAffinity({ valueFields: true });
+    const acme = fake.org({ name: 'Acme' });
+    const first = fake.value({ fieldId: FOUNDED, entityId: acme.id, entityType: 1, value: '2019-03-01T00:00:00.000Z' });
+    const second = fake.value({ fieldId: FOUNDED, entityId: acme.id, entityType: 1, value: '2020-03-01T00:00:00.000Z' });
+    const adapter = adapterOn(fake);
+    const real = global.fetch;
+    global.fetch = (async (input: URL | string, init?: RequestInit) =>
+      init?.method === 'DELETE' && new URL(String(input)).pathname === `/field-values/${second.id}`
+        ? new Response('{"message":"unavailable"}', { status: 500 })
+        : real(input, init)) as typeof fetch;
+
+    const failure = await updateOf(adapter, acme.id, { Founded: null }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+
+    expect(writeFailureUnder(failure)?.code).toBe(WRITE_MAY_HAVE_APPLIED_CODE);
+    expect(failure).toMatchObject({ message: expect.stringContaining(`DELETE /field-values/${first.id}`) });
+    expect(fake.values.has(first.id)).toBe(false);
+    expect(fake.values.has(second.id)).toBe(true);
   });
 });
 

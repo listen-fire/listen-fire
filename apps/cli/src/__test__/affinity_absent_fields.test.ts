@@ -59,7 +59,8 @@ for (const { name, write } of cases) {
       assert.match(ran.out, new RegExp(`update affinity Organization ${VELTHA}`));
       const sent = fieldRequests(fake.requests());
       assert.ok(sent.length > 0, 'the written field is sent');
-      assert.ok(sent.every((r) => !r.startsWith('DELETE')), sent.join('\n'));
+      assert.equal(sent.length, 1, sent.join('\n'));
+      assert.match(sent[0], /^PUT \/field-values\/\d+$/, 'only Headcount, the field the program wrote, is sent');
       const held = await heldBy(fake.url);
       assert.equal(held[FOUNDED], FOUNDED_AT, 'Founded was not written and keeps its value');
       assert.equal(held[HEADCOUNT], 50);
