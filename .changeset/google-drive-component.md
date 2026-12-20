@@ -1,0 +1,13 @@
+---
+"@listen-fire/google-drive": minor
+---
+
+Google Drive (with Google Sheets) now runs as a WebAssembly component. It reaches `www.googleapis.com` and `sheets.googleapis.com`, and the host of a base URL you give it, and nothing else. The connection's grants are kept by listen-fire as the module's state, one state for each credential: a second credential of the module starts with no grants.
+
+Signing in is unchanged for you: listen-fire holds the refresh token and hands the module the current access token. When Google answers a call with 401, the module now tells listen-fire the credential was refused, in the words "Google refused the access token (HTTP 401): reconnect the @lf/google-drive credential."
+
+### Breaking
+
+- The module has no Node form any more: `serve-module` does not serve it, and `MODULE_STATE_DIR` is not read. Grants kept in a served module's state folder are not carried over; grant the items again by writing them to `Grants`.
+- The module does not move a file's bytes yet. A read of a Drive file's bytes (`File.read(file.File)`) and an upload of a file listen-fire holds (one another module read, or one a program made) are refused with "The Google Drive module does not move file bytes yet: it cannot read the bytes of a Drive file, and it cannot upload a file listen-fire holds. Upload text as Content (a Google Doc) or as File given as text, or give the file at its url." An upload that is refused sends nothing. Text given as `Content` or as `File`, and a file given at a url, are uploaded as before; a file at a url is fetched through listen-fire, which sends a request only to the hosts above.
+- `listen-fire modules test` does not pass for this module yet: `listen-fire catalog` lends a module no state, and the module lists its granted spreadsheets when it is described.

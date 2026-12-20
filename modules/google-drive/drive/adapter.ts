@@ -19,9 +19,6 @@
 // out is named by its own handle (the Drive file id); the host names it as
 // the install's.
 
-import { Readable } from 'node:stream';
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-
 import type { ModuleKv, ModuleLog } from 'module-kit';
 import type {
   AdapterManifest,
@@ -44,12 +41,12 @@ import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'mov
 import type { DriveItem, GoogleDriveClient } from './drive_client';
 import type { ReadHandedFile } from './write';
 
-import { fileHandle } from 'movement-engine/public/adapter';
 import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
 import { DRIVE_FOLDER_MIME } from './drive_client';
+import { GOOGLE_DRIVE_FILES_UNSUPPORTED } from '../files';
 import { driveGrants, type DriveGrants, type GrantedDriveItem } from '../grants';
 import { GOOGLE_DRIVE_ADAPTER_TYPE } from './types';
 import {
@@ -236,19 +233,9 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
     });
   }
 
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
-    const handle = fileHandle(input.ref);
-    if (!handle) {
-      throw new Error('GoogleDriveAdapter.resolveFileRef: FileRef has no source handle.');
-    }
-    const client = await this.getClient();
-    // The host takes a Node stream here (module-runtime's adapter contract);
-    // the client answers the web stream fetch gave it.
-    const body = await client.downloadFile({ fileId: handle });
-    return {
-      stream: Readable.fromWeb(body as WebReadableStream<Uint8Array>),
-      contentType: input.ref.contentType,
-    };
+  /** A Drive file's bytes are not read out yet (`files.ts`). */
+  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+    throw new Error(GOOGLE_DRIVE_FILES_UNSUPPORTED);
   }
 
   // ── 5. Writes ───────────────────────────────────────────────────────────

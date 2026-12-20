@@ -22,7 +22,7 @@ import type {
   WriteResult,
 } from 'movement-engine/public/adapter';
 
-import { containerAssociation } from 'movement-engine/public/adapter';
+import { containerAssociation } from 'engine-contracts/adapter';
 import { makeStablePosition } from 'movement-engine/public/catalog';
 import {
   GOOGLE_DRIVE_ADAPTER_TYPE,

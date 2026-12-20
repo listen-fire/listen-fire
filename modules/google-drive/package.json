@@ -2,9 +2,54 @@
   "name": "@listen-fire/google-drive",
   "license": "Apache-2.0",
   "version": "0.13.0",
-  "description": "Google Drive and Google Sheets as one module: granted folders and files (their children, fields and bytes; folder and file creates, uploads included) and granted spreadsheets (their tables, tabs, named cells and cells: read, append, unique-by overwrite, create and share). Loaded in process by the platform, served by serve-module everywhere else. Also the Google OAuth constants every Google module shares (google_oauth.ts).",
+  "description": "Google Drive and Google Sheets as one module, built as a WebAssembly component: granted folders and files (their children and fields; folder and file creates, copies and grants) and granted spreadsheets (their tables, tabs, named cells and cells: read, append, unique-by overwrite, create and share). Also the Google OAuth constants it signs in with (google_oauth.ts).",
   "engines": {
     "node": ">=24.20.0 <25"
+  },
+  "lf": {
+    "name": "@lf/google-drive",
+    "component": "dist/google-drive.wasm",
+    "reaches": [
+      "sheets.googleapis.com",
+      "www.googleapis.com"
+    ],
+    "capabilities": [
+      "state"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "declared": "google",
+        "answers": [
+          "",
+          ""
+        ]
+      },
+      "oauth": {
+        "authorizePath": "/oauth/authorize",
+        "tokenPath": "/oauth/token",
+        "clientId": "lf-drive-app",
+        "clientSecret": "lf-drive-secret"
+      },
+      "state": {
+        "granted/fold-deals": {
+          "mimeType": "application/vnd.google-apps.folder",
+          "name": "Deals"
+        },
+        "granted/test-spreadsheet-001": {
+          "mimeType": "application/vnd.google-apps.spreadsheet",
+          "name": "Pipeline Sheet"
+        },
+        "granted/test-spreadsheet-plain": {
+          "mimeType": "application/vnd.google-apps.spreadsheet",
+          "name": "Dealflow Log"
+        }
+      },
+      "writes": "kit-writes"
+    }
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
@@ -12,7 +57,8 @@
     "bench": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/drive_hosted_bench.ts",
     "bench:sheets": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/sheets_hosted_bench.ts",
     "prepack": "node ../../scripts/build-packages.cjs .",
-    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "lf-build-component"
   },
   "main": "index.ts",
   "types": "index.ts",
@@ -28,9 +74,12 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "typescript": "5.5.4"

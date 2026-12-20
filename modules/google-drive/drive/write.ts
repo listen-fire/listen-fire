@@ -37,8 +37,7 @@ import type {
   WriteResult,
 } from 'movement-engine/public/adapter';
 
-import { singleParentLink, writeParentLinks } from 'movement-engine/public/adapter';
-import { hasFileSource } from 'movement-engine/public/files';
+import { singleParentLink, writeParentLinks } from 'engine-contracts/adapter';
 import { GoogleApiError } from '../google_fetch';
 import { DRIVE_FILE_COPIES_EDGE, DRIVE_FOLDER_EDGE_NAMES } from './schema_catalog';
 import {
@@ -349,7 +348,9 @@ async function resolveUploadBody(
     return { body: fileValue, contentType: 'text/plain' };
   }
 
-  if (typeof fileValue.url === 'string' || hasFileSource(fileValue)) {
+  // A source names where listen-fire holds the bytes; the engine's own test
+  // for one is not part of what a component can bundle.
+  if (typeof fileValue.url === 'string' || fileValue.source != null) {
     return { body: await readFile(fileValue), contentType: fileValue.contentType ?? undefined };
   }
 

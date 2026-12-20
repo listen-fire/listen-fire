@@ -1,0 +1,9 @@
+drive = connect `@lf/google-drive` using kit_test
+
+function tab_row(run: <manual-[:Invocations]->>) {
+  log = only(drive-[s:Spreadsheet WHERE s.Title == "Dealflow Log"]->)
+  if (log == null) { fail("no Dealflow Log") }
+  write log-[:`Sheet1 (sheet)`]-> { Sender: "kit@made-by-the-kit.example", Message: "Written by the kit.", Company: "Acme" }
+}
+
+listen to manual-[:Invocations]-> fire tab_row

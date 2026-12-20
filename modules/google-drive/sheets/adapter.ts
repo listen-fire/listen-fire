@@ -39,7 +39,7 @@ import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'mov
 import type { Expression } from 'engine-contracts/expression/expression';
 import type { GoogleSheetsApiClient } from './api_client';
 
-import { writeParentLinks, unsupportedAssociation } from 'movement-engine/public/adapter';
+import { writeParentLinks, unsupportedAssociation } from 'engine-contracts/adapter';
 import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { targetStubs } from 'module-kit/adapter/hop';
