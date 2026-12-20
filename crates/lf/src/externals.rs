@@ -29,7 +29,7 @@ use crate::project::Project;
 use crate::sources::Parsed;
 use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::installed::{Installed, Refusal, installed_modules};
-use crate::oauth2::{Declaration, DeclaredBy, PackageHosts, declarations_of, refuse_declarations};
+use crate::oauth2::{Declaration, DeclaredBy, Inputs, PackageHosts, declarations_of, refuse_declarations};
 use crate::protocol::{Package, Speaker, shape_error};
 use crate::secrets::{Credential, Credentials, credential_for, install_of, signer_of};
 
@@ -685,6 +685,11 @@ pub fn plugin_entries(declared: Option<&Js>) -> Vec<(String, Js)> {
         .collect()
 }
 
+/// The names of the construction args a manifest answer declares as entry positions (`positionArgs`).
+fn position_arg_names(manifest: &Js) -> Vec<String> {
+    manifest.get("positionArgs").and_then(Js::as_array).into_iter().flatten().filter_map(|arg| arg.get("name").and_then(Js::as_str).map(str::to_string)).collect()
+}
+
 /// The settings a module may not declare: each is kept in the install's entry beside the module's
 /// own, and read by listen-fire (the state id; the roots a role module's TLS is checked against). Through
 /// its default a module could choose it.
@@ -962,14 +967,14 @@ pub async fn start_component_alone(external: &External, component: Rc<ComponentM
 }
 
 /// An external about to start: how it is reached, and the package a refusal of its protocol names.
-struct Starting<'e> {
-    external: &'e External,
-    reach: Reach,
-    package: Option<Package>,
+pub(crate) struct Starting<'e> {
+    pub(crate) external: &'e External,
+    pub(crate) reach: Reach,
+    pub(crate) package: Option<Package>,
 }
 
 /// One external's process started and its manifest read.
-async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenant: &str) -> Result<RunningExternal, String> {
+pub(crate) async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenant: &str) -> Result<RunningExternal, String> {
     let Starting { external, reach, package } = starting;
     let name = &external.manifest.name;
     let install = install_of(credentials, name);
@@ -985,8 +990,10 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
     let declared = declarations_of(&raw).map_err(|error| error.text(name, |expected| shape_error("manifest", name, &raw, expected)))?;
     let hosts = reach.package_hosts();
     let component = hosts.as_ref().map(|(hosts, any_host)| PackageHosts { hosts, any_host: *any_host });
-    refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), component, methods: &manifest.methods }, &declared)?;
     let settings = setting_names(name, &raw)?;
+    let position_args = position_arg_names(&raw);
+    let inputs = Inputs { settings: &settings, position_args: &position_args };
+    refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), component, methods: &manifest.methods, inputs }, &declared)?;
     let credential_declarations = with_install_endpoints(name, declared, install)?;
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if let Some(refusal) = retired_setting_refusal(&manifest.listen, install) {

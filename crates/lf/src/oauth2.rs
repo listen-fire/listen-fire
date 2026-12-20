@@ -230,6 +230,34 @@ pub struct DeclaredBy<'d> {
     pub component: Option<PackageHosts<'d>>,
     /// The methods the manifest lists.
     pub methods: &'d [String],
+    /// What else the module is handed by name.
+    pub inputs: Inputs<'d>,
+}
+
+/// The names, beside its credentials' fields, under which a module is handed a value of its install.
+#[derive(Default)]
+pub struct Inputs<'i> {
+    /// The settings its manifest declares.
+    pub settings: &'i [String],
+    /// The construction args its manifest declares as entry positions.
+    pub position_args: &'i [String],
+}
+
+/// The fields the `jwtBearer` declarations of one module name as their key. A call
+/// hands the module none of them, as a setting or as any credential's field,
+/// whatever else also names them.
+pub struct Withheld<'d> {
+    keys: Vec<&'d str>,
+}
+
+impl<'d> Withheld<'d> {
+    pub fn of(declarations: &'d [Declaration]) -> Withheld<'d> {
+        Withheld { keys: declarations.iter().filter_map(Declaration::jwt_bearer).map(|jwt| jwt.key.as_str()).collect() }
+    }
+
+    pub fn holds(&self, name: &str) -> bool {
+        self.keys.iter().any(|key| *key == name)
+    }
 }
 
 /// What a WebAssembly module's package declares it reaches.
@@ -255,12 +283,30 @@ pub fn declarations_of(manifest: &Js) -> Result<Vec<Declaration>, DeclarationErr
 /// `jwtBearer` credential only from a module whose token address its package
 /// lists and that cannot send the token anywhere it likes.
 pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declaration]) -> Result<(), String> {
-    let DeclaredBy { module, package, component, methods } = declaring;
+    let DeclaredBy { module, package, component, methods, inputs } = declaring;
     if let Some(field) = declarations.iter().flat_map(|d| &d.fields).find(|f| is_lf_name(&f.name)) {
         let named = field.name.to_ascii_lowercase();
         return Err(format!("{DECLARATION_REFUSED}: module \"{module}\" declares a credential field named {named}, which listen-fire keeps for itself"));
     }
     let refused = |why: String| format!("{DECLARATION_REFUSED}: module \"{module}\": {why}");
+    for declaration in declarations {
+        let Some(jwt) = declaration.jwt_bearer() else { continue };
+        let names_the_key = |member: &str, name: &str| {
+            refused(format!("{member}: {name} names the key of the jwtBearer credential \"{}\"; listen-fire signs with that field and does not send it to the module", declaration.name))
+        };
+        let is_key = |name: &&String| **name == jwt.key;
+        if let Some(setting) = inputs.settings.iter().find(is_key) {
+            return Err(names_the_key("settings", setting));
+        }
+        if let Some(arg) = inputs.position_args.iter().find(is_key) {
+            return Err(names_the_key("positionArgs", arg));
+        }
+        for other in declarations.iter().filter(|other| !std::ptr::eq(*other, declaration)) {
+            if let Some(field) = other.fields.iter().find(|f| is_key(&&f.name)) {
+                return Err(names_the_key(&format!("credentials.{}.fields", other.name), &field.name));
+            }
+        }
+    }
     for jwt in declarations.iter().filter_map(Declaration::jwt_bearer) {
         if methods.iter().any(|m| m == "refreshCredential") {
             return Err(refused(format!("credentials.kind: {package} answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes")));
@@ -624,7 +670,7 @@ mod tests {
     }
 
     fn declaring<'d>(methods: &'d [String], component: Option<PackageHosts<'d>>) -> DeclaredBy<'d> {
-        DeclaredBy { module: "wake", package: "@lf/cloud-tasks", component, methods }
+        DeclaredBy { module: "wake", package: "@lf/cloud-tasks", component, methods, inputs: super::Inputs::default() }
     }
 
     #[test]

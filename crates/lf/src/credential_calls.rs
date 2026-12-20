@@ -20,7 +20,7 @@ use serde_json::json;
 
 use crate::externals::{External, Reached};
 use crate::json::Js;
-use crate::oauth2::{ClientApp, ClientAuth, Declaration, accepted_fields, client_from_fields, declared_fields, refresh_grant};
+use crate::oauth2::{ClientApp, ClientAuth, Declaration, Withheld, accepted_fields, client_from_fields, declared_fields, refresh_grant};
 use crate::limiter::{Caller, Held, ModuleLimits};
 use crate::limits_door::Ticket;
 #[cfg(feature = "wasm")]
@@ -253,6 +253,16 @@ fn settings_sent(declared: &[String], install: Option<&Fields>, position: Option
         sent.retain(|name, _| !name.eq_ignore_ascii_case(crate::secrets::STATE_ID_FIELD));
     }
     settings
+}
+
+/// `named` (settings, or a credential's fields) with every member a `jwtBearer`
+/// declaration of the module names as its key taken out, whatever else also
+/// names it: listen-fire signs with that field.
+fn without_keys(withheld: &Withheld<'_>, mut named: serde_json::Value) -> serde_json::Value {
+    if let serde_json::Value::Object(members) = &mut named {
+        members.retain(|name, _| !withheld.holds(name));
+    }
+    named
 }
 
 /// One call as `credential`, its bearer secret read off `signer` (the entry
@@ -534,11 +544,18 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     let Counting { counted, host_limits, requests } = counted;
     #[cfg(not(feature = "wasm"))]
     let Counting { counted, host_limits } = counted;
-    let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref());
+    let withheld = Withheld::of(target.declarations);
+    let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref()).map(|settings| without_keys(&withheld, settings));
+    let credential = presented.sent.map(|mut sent| {
+        if let Some(fields) = sent.get_mut("fields") {
+            *fields = without_keys(&withheld, fields.take());
+        }
+        sent
+    });
     #[cfg(feature = "wasm")]
     let (files, stored_here) = crate::files_lending::lending_recorded(crate::files_lending::FilesFor { method: sending.method, origin: sending.origin, tenant: sending.tenant, params: &sending.params });
     let carried = Carried {
-        credential: presented.sent,
+        credential,
         settings: settings.filter(|s| s.as_object().is_some_and(|o| !o.is_empty())),
         host_limits,
         inbound: target.inbound_url.map(|url| json!({ "url": url })),

@@ -198,6 +198,8 @@ mod module_hosts;
 mod module_transport;
 mod movements_slot;
 mod oauth2;
+#[cfg(all(test, feature = "wasm"))]
+mod jwt_bearer_paths;
 #[cfg(feature = "oauth")]
 mod oauth2_flow;
 mod oauth_redirect;
