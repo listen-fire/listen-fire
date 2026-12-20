@@ -1199,7 +1199,21 @@ data: {"type":"message_stop"}"#.to_owned(),
     #[test]
     fn two_judgments_at_once_take_their_turns_and_neither_is_refused() {
         use std::sync::atomic::Ordering::SeqCst;
-        let (url, asked, most) = gauged_messages_api(|_| Duration::from_millis(300));
+        // Each request is held until its judgment's four are all in, so the most at once does not depend on how fast the
+        // asks are sent; the time limit makes a request that never comes a failed assertion, not a hang.
+        let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (url, asked, most) = gauged_messages_api({
+            let arrived = arrived.clone();
+            move |nth| {
+                let batch_in = (nth / 4 + 1) * 4;
+                arrived.fetch_add(1, SeqCst);
+                let limit = Instant::now() + Duration::from_secs(20);
+                while arrived.load(SeqCst) < batch_in && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Duration::ZERO
+            }
+        });
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
