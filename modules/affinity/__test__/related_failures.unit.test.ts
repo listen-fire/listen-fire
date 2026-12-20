@@ -1,6 +1,6 @@
 // `getRelated` walks the records a position names. A record Affinity says is
-// gone is left out of the answer; any other failure fails the read, so a
-// server error does not silently drop records.
+// gone, merged or forbidden is left out of the answer; any other failure fails
+// the read, so a server error does not silently drop records.
 
 jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -41,6 +41,22 @@ const read = (adapter: AffinityAdapter) => adapter.getRelated({ position: entry,
 describe('getRelated and a record that cannot be read', () => {
   it('a record Affinity answers 404 for is left out', async () => {
     await expect(read(adapterAnswering(() => new Response('gone', { status: 404 })))).resolves.toEqual([]);
+  });
+
+  it('a record Affinity answers 403 for is left out', async () => {
+    await expect(read(adapterAnswering(() => new Response('forbidden', { status: 403 })))).resolves.toEqual([]);
+  });
+
+  it('a record Affinity says was merged into another is left out', async () => {
+    const merged = () => new Response('organization_id: 42 no longer exists as it has been merged into 43', { status: 422 });
+    await expect(read(adapterAnswering(merged))).resolves.toEqual([]);
+  });
+
+  it('a record read the host ended fails the read', async () => {
+    const stopped = () => {
+      throw Object.assign(new Error('limit'), { code: 'LF_LIMIT_REACHED' });
+    };
+    await expect(read(adapterAnswering(stopped))).rejects.toBeDefined();
   });
 
   it('a record Affinity answers 503 for fails the read', async () => {

@@ -48,6 +48,7 @@ import {
   AffinityAPIClient,
   INTERACTION_TYPE,
   AffinityRequestError,
+  AffinityMergedEntityError,
 } from './api_client';
 import { AffinityOperations } from './operations';
 import { AFFINITY_MANIFEST } from './manifest';
@@ -2045,12 +2046,15 @@ function strField(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
-/** Whether Affinity says the record is gone. A related record that is gone is
- *  left out of the answer; any other failure (a server error, an answer that
- *  cannot be read, the host ending the call) fails the read, so records are
- *  never dropped without a word. */
+/** Whether Affinity says the record cannot be had: gone (404), merged into
+ *  another (its 422 answer) or not allowed to this key (403). Such a related
+ *  record is left out of the answer, as it was before the client was rewritten;
+ *  any other failure (a server error, an answer that cannot be read, the host
+ *  ending the call) fails the read, so records are never dropped for a fault
+ *  that a retry could mend. */
 function isGoneRecord(err: unknown): boolean {
-  return err instanceof AffinityRequestError && err.status === 404;
+  if (err instanceof AffinityMergedEntityError) return true;
+  return err instanceof AffinityRequestError && (err.status === 404 || err.status === 403);
 }
 
 /** What the adapter is built over: the client for the install's credential,
