@@ -704,7 +704,8 @@ class AffinityAPIClient {
       }
 
       if (!write) throw new AffinityRequestError(response.status, text, response.statusText);
-      // A 408 or a server error says nothing about whether the write landed.
+      // A 408 or a server error says nothing about whether the write landed. The kit
+      // ends 500, 502, 503 and 504 itself before this point; 408 and 501 are what reach it.
       if (response.status === 408 || response.status >= 500) {
         throw new WriteMayHaveAppliedError(`Affinity Error: ${response.status} (${response.statusText}): ${text}`, { status: response.status });
       }
@@ -1701,7 +1702,11 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
   const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
   dropSpentShapes();
   let shape = shapesByCredential.get(cacheKey);
-  if (!shape) {
+  if (shape) {
+    // Insertion order is the eviction order, so a credential in use moves to the back.
+    shapesByCredential.delete(cacheKey);
+    shapesByCredential.set(cacheKey, shape);
+  } else {
     if (shapesByCredential.size >= MAX_HELD_SHAPES) {
       const oldest = shapesByCredential.keys().next();
       if (!oldest.done) shapesByCredential.delete(oldest.value);

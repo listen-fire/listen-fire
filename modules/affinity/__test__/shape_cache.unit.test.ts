@@ -32,6 +32,16 @@ describe('the cache of each credential\'s shape', () => {
     expect(first.n).toBe(2);
   });
 
+  it('keeps a credential that is used on every call when the cap is reached', async () => {
+    const first = { n: 0 };
+    await getAffinityClient('busy', undefined, { fetch: answering(first) }).getWhoami();
+    for (let i = 0; i < MAX_HELD_SHAPES + 5; i++) {
+      await getAffinityClient('busy', undefined, { fetch: answering(first) }).getWhoami();
+      await getAffinityClient(`other-${i}`, undefined, { fetch: answering({ n: 0 }) }).getWhoami();
+    }
+    expect(first.n).toBe(1);
+  });
+
   it('drops a credential whose entries are all past their time when the cache is next touched', async () => {
     const now = Date.now();
     await getAffinityClient('stale-key', undefined, { fetch: answering({ n: 0 }) }).getWhoami();

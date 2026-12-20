@@ -79,6 +79,18 @@ describe('creating a note', () => {
     expect(error).toMatchObject({ message: expect.stringContaining('field is wrong'), status: 400 });
   });
 
+  it.each([
+    [408, WriteMayHaveAppliedError],
+    [409, WriteNotAppliedError],
+    [422, WriteNotAppliedError],
+    [429, WriteNotAppliedError],
+  ])('a field value write answered %i is read as %p', async (status, outcome) => {
+    const client = clientOver(async () => new Response('answer', { status }));
+    const error: unknown = await client.createFieldValue({ field_id: 7, entity_id: 3, value: 'x' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(outcome);
+    expect(error).toMatchObject({ status });
+  });
+
   it('a delete refused with a 4xx is a write that was not applied', async () => {
     const client = clientOver(async () => new Response('gone', { status: 404 }));
     await expect(client.deleteNote(5)).rejects.toBeInstanceOf(WriteNotAppliedError);
