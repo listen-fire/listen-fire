@@ -98,6 +98,10 @@ describe('AffinityAdapter.describe', () => {
     expect(refsById.get('104')!.writable).toBe(true);
     // An enrichment-sourced reference is an edge like any other, and writable.
     expect(refsById.get('107')!.writable).toBe(true);
+    // The module holds no read of a custom reference field (getRelated refuses it), so the catalog says write only; the built-in edge reads.
+    expect(refsById.get('104')!.readable).toBe(false);
+    expect(refsById.get('107')!.readable).toBe(false);
+    expect(refsById.get('people')!.readable).not.toBe(false);
 
     // Identity is the module's own: no key declared, so the engine takes the
     // one record the module answers.

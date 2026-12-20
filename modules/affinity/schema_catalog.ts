@@ -623,6 +623,8 @@ function customFieldReference(
     // at the freshly written child — append for `allows_multiple`, replace for
     // single. Both createOrganization and createPerson call it.
     writable: true,
+    // The record carries no ids for this field (they sit behind /field-values), and getRelated has no read of it: a program that checks must not fail at run on the module's own word.
+    readable: false,
     description: `${displayName} — a ${targetEntity} reference field on this record. A linked write sets it to the ${targetEntity} written along the edge.`,
   };
 }
