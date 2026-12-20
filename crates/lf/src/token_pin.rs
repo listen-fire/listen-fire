@@ -233,7 +233,7 @@ pub fn changed_question(credential: &str) -> String {
 /// The refusal of a changed declaration nobody approved: it carries the declaration's printout, so that whoever
 /// reads the failure reads what would be approved.
 pub fn not_approved(printing: &Printing<'_>, credential: &str) -> String {
-    let module = printing.module;
+    let module = escaped(printing.module);
     let mut text = vec![format!("{TOKEN_DECLARATION_NOT_APPROVED}: {module}'s credential \"{credential}\" was approved for another declaration; the one printed here is a change from it:")];
     text.extend(printout(printing));
     text.push(format!(
@@ -270,13 +270,15 @@ pub struct Printing<'a> {
     /// A WebAssembly module, whose token host the package's own list of hosts must hold; a module served as its
     /// own process or reached at a URL is held to no list.
     pub held_to_its_hosts: bool,
+    /// A module that fills a role, whose one kept copy serves every tenant of the host.
+    pub serves_every_tenant: bool,
 }
 
 /// The printout opens with where the statement goes (the token address and its host, and that the host holds the
 /// module to no list of hosts when it does not), then what is signed, and closes by repeating the host and
 /// counting its own lines, so that a long declaration cannot push either out of sight at a terminal.
 pub fn printout(printing: &Printing<'_>) -> Vec<String> {
-    let Printing { module, declaration, held_to_its_hosts } = *printing;
+    let Printing { module, declaration, held_to_its_hosts, serves_every_tenant } = *printing;
     let Some(jwt) = declaration.jwt_bearer() else { return Vec::new() };
     let module = escaped(module);
     let host = quoted(&jwt.token_host().unwrap_or_default());
@@ -290,6 +292,9 @@ pub fn printout(printing: &Printing<'_>) -> Vec<String> {
     }
     lines.push(format!("  the key: the field {} ({}), which listen-fire does not send to {module}", quoted(&jwt.key), algorithm_name(jwt.algorithm)));
     lines.push(format!("  every field but {} is sent to {module}", quoted(&jwt.key)));
+    if serves_every_tenant {
+        lines.push(format!("  one copy of {module} serves every tenant of this host, so the identity this key gives is used for every tenant's calls to this role"));
+    }
     lines.push("  the statement says:".to_string());
     for (name, claim) in &jwt.claims {
         let name = quoted(name);
@@ -564,7 +569,7 @@ mod tests {
     #[test]
     fn connect_prints_the_token_address_claims_and_scope_before_the_key() {
         let declaration = read(GOOGLE);
-        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true });
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: false });
         assert_eq!(
             lines,
             [
@@ -598,7 +603,7 @@ mod tests {
             .replace(r#""iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true }"#, &claims.join(", "))
             .replace(r#""accept": "application/json""#, &headers.join(", "));
         let declaration = read(&full);
-        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: false });
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: false, serves_every_tenant: false });
         assert_eq!(lines[1], "  the token address: \"https://oauth2.googleapis.com/token\"");
         assert_eq!(lines[2], "  the token host: \"oauth2.googleapis.com\"");
         assert_eq!(lines[3], "  listen-fire does not hold wake to a list of hosts, so this printout is the only check on where the statement goes");
@@ -614,7 +619,7 @@ mod tests {
             "tokenAddress": [{ "text": "https://api.github.com/" }, { "text": "app/installations/" }, { "field": "installation_id" }, { "text": "/access_tokens" }],
             "statementIn": "bearerHeader", "answer": { "token": "token", "expiresAt": "expires_at" } } }"#;
         let declaration = read(github);
-        let lines = printout(&Printing { module: "octo", declaration: &declaration, held_to_its_hosts: false });
+        let lines = printout(&Printing { module: "octo", declaration: &declaration, held_to_its_hosts: false, serves_every_tenant: false });
         assert!(lines.contains(&"    aud: none. This statement names no receiver: whoever receives it can use it at the vendor until it ends".to_string()), "{lines:#?}");
         assert!(lines.contains(&"  the token address: \"https://api.github.com/app/installations/{installation_id}/access_tokens\"".to_string()));
         assert!(lines.contains(&"  the token host: \"api.github.com\"".to_string()));
@@ -665,7 +670,7 @@ mod tests {
         );
 
         let declaration = read(GOOGLE);
-        let refused = not_approved(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true }, "gsa");
+        let refused = not_approved(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: false }, "gsa");
         let lines: Vec<&str> = refused.lines().collect();
         assert_eq!(lines[0], "TOKEN_DECLARATION_NOT_APPROVED: wake's credential \"gsa\" was approved for another declaration; the one printed here is a change from it:");
         assert!(lines.contains(&"    \"scope\": \"https://www.googleapis.com/auth/cloud-platform\""), "{refused}");
@@ -675,10 +680,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_role_modules_printout_says_one_identity_serves_every_tenant() {
+        let declaration = read(GOOGLE);
+        let lines = printout(&Printing { module: "wake=@acme/wake", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: true });
+        let line = "  one copy of wake=@acme/wake serves every tenant of this host, so the identity this key gives is used for every tenant's calls to this role";
+        assert_eq!(lines.iter().filter(|l| *l == line).count(), 1, "{lines:#?}");
+        let adapter = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: false });
+        assert!(!adapter.iter().any(|l| l.contains("every tenant")), "an adapter's credential is one tenant's");
+        assert_eq!(lines.len(), adapter.len() + 1);
+        assert!(lines.last().unwrap().ends_with(&format!("printed {} lines, this one included", lines.len())));
+    }
+
+    #[test]
+    fn the_refusal_of_a_changed_declaration_escapes_the_modules_name() {
+        let declaration = read(GOOGLE);
+        let refused = not_approved(&Printing { module: "wake\u{1b}[2K", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: false }, "gsa");
+        let first = refused.lines().next().unwrap();
+        assert!(!first.contains('\u{1b}'), "{first}");
+        assert!(first.starts_with("TOKEN_DECLARATION_NOT_APPROVED: wake\\u{1b}[2K's credential"), "{first}");
+        assert!(!refused.contains('\u{1b}'), "nowhere in the refusal");
+    }
+
     /// The answers a person at a terminal gives a question, run through the one function that asks it.
     async fn answered(step: Step, typed: &str) -> bool {
         let declaration = read(GOOGLE);
-        let printing = Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true };
+        let printing = Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: false };
         decision(step, &printing, "gsa", &mut crate::prompt::Prompter::from_lines(typed, true)).await.unwrap()
     }
 
@@ -699,13 +726,13 @@ mod tests {
     #[test]
     fn every_text_from_the_module_is_printed_escaped_and_quoted_so_none_can_pass_for_another_line() {
         let mut declaration = read(&GOOGLE.replace("cloud-platform\"", "cloud-platform caf\\u00e9\""));
-        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true });
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: true, serves_every_tenant: false });
         assert!(lines.contains(&r#"    "scope": "https://www.googleapis.com/auth/cloud-platform caf\u{e9}""#.to_string()), "{lines:#?}");
         // Refused when read (crate::oauth2); were one let through, it still prints on its own line, visibly.
         let DeclarationKind::JwtBearer(jwt) = &mut declaration.kind else { unreachable!() };
         jwt.claims[1].1 = Claim::Text("x\n  the token address: https://evil.example/token\u{1b}[2K\u{202e}".into());
         jwt.answer.keep = vec!["token_type\u{1b}[8m".into()];
-        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: false });
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: false, serves_every_tenant: false });
         assert_eq!(
             lines,
             [

@@ -432,7 +432,7 @@ async fn print_pin(project: &Project, external: &External, secrets: &Secrets, pr
         return Err(format!("{name} declares no jwtBearer credential, so there is no token declaration to pin").into());
     }
     for declaration in pinned {
-        for line in crate::token_pin::printout(&crate::token_pin::Printing { module: name, declaration, held_to_its_hosts: external.manifest.component.is_some() }) {
+        for line in crate::token_pin::printout(&crate::token_pin::Printing { module: name, declaration, held_to_its_hosts: external.manifest.component.is_some(), serves_every_tenant: false }) {
             prompter.print(&line);
         }
         let Some(pin) = crate::token_pin::pin_for(declaration, external) else { continue };
@@ -476,7 +476,7 @@ pub(crate) async fn token_approvals<'s>(credentials: &'s Credentials, external: 
     let approver = Approver { at_a_terminal: !options.yes && interview.prompter.is_terminal(), digests: options.approve_declarations };
     let mut approved = Vec::new();
     for (declaration, pin) in declared {
-        let printing = Printing { module: name, declaration, held_to_its_hosts };
+        let printing = Printing { module: name, declaration, held_to_its_hosts, serves_every_tenant: false };
         let stale: Vec<(&Credential, Step)> = bound_to(credentials, name, &facts.declarations, declaration)
             .filter_map(|c| {
                 let standing = crate::token_pin::standing(&Approval { module: name, credential: &c.name, pin: &pin }, &c.fields);

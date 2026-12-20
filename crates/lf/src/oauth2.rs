@@ -192,7 +192,8 @@ const RESERVED_EXCHANGE_HEADERS: [&str; 16] = [
 pub const MOST_DECLARED_NAME_CHARS: usize = 128;
 pub const MOST_DECLARED_TEXT_CHARS: usize = 2048;
 /// The most claims, and the most of each other list or map a `jwtBearer` declaration carries (its fields, token
-/// address parts, exchange headers), so that the whole printout of what a person approves is read on one screen.
+/// address parts, exchange headers), so that the printout of what a person approves stays bounded (64 lines at
+/// most). It may not fit one screen; the token host is on its third line and on its last, so both stay in sight.
 pub const MOST_DECLARED_CLAIMS: usize = 32;
 pub const MOST_DECLARED_ITEMS: usize = 16;
 

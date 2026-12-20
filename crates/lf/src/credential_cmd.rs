@@ -424,7 +424,7 @@ async fn changed_declaration_approved(asking: &Asking<'_>, credential: &Credenti
     let Some(pin) = crate::token_pin::pin_for(declaration, external) else { return Ok(false) };
     crate::token_pin::digests_given(module, digests, std::slice::from_ref(&pin))?;
     let standing = crate::token_pin::standing(&Approval { module, credential: &credential.name, pin: &pin }, &credential.fields);
-    let printing = Printing { module, declaration, held_to_its_hosts };
+    let printing = Printing { module, declaration, held_to_its_hosts, serves_every_tenant: false };
     match crate::token_pin::step(standing, &pin, &Approver { at_a_terminal: prompter.is_terminal(), digests }) {
         Step::Nothing | Step::Pin | Step::AskFirst => Ok(false),
         Step::Refuse => Err(crate::token_pin::not_approved(&printing, &credential.name)),
@@ -449,7 +449,7 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
     let Asking { module, declaration, held_to_its_hosts, print_declaration, .. } = *asking;
     let key = declaration.jwt_bearer().map(|jwt| jwt.key.as_str());
     if print_declaration {
-        for line in crate::token_pin::printout(&crate::token_pin::Printing { module, declaration, held_to_its_hosts }) {
+        for line in crate::token_pin::printout(&crate::token_pin::Printing { module, declaration, held_to_its_hosts, serves_every_tenant: false }) {
             prompter.print(&line);
         }
     }
