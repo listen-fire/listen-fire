@@ -27,7 +27,7 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 ## Changing a slot
 
 1. Name the module under `core:` in `lf.yaml`. A default needs no line.
-2. Run `listen-fire connect <role>=<module>`, as in the examples below. It asks for the module's settings, keeps them in your secrets file, and runs the module's setup. The Postgres store, for example, creates and migrates its own `lf` schema.
+2. Run `listen-fire connect <role>=<module>`, as in the examples below. It asks for each setting the module has no default for (give the others with `--setting <name>=<value>`), keeps them in your secrets file, and runs the module's setup. The Postgres store, for example, creates and migrates its own `lf` schema.
 
 ```
 listen-fire connect                             # lists the modules listen-fire knows, and which are set up

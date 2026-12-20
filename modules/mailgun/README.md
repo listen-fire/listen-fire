@@ -10,7 +10,7 @@ listen-fire connect @lf/mailgun --webhook-secret <your HTTP webhook signing key>
 listen-fire credential add --module mailgun mail
 ```
 
-`connect` asks for two optional settings: `signature_max_age_seconds` (see What the signature covers below), default 300, and `body_text_characters` (see The text of an HTML email below), default 16,777,216. Press return to take a default.
+`connect` asks nothing about the two optional settings; each starts at its default: `signature_max_age_seconds` (see What the signature covers below), default 300, and `body_text_characters` (see The text of an HTML email below), default 16,777,216. To change one, connect again with `--yes --setting <name>=<value>`; `--setting <name>=` puts it back to its default.
 
 Receiving needs only the webhook signing key, given to `--webhook-secret`. The credential is for attachments, and both its fields may be left empty when the program reads none:
 
