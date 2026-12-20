@@ -556,14 +556,47 @@ describe('an expired change marker', () => {
     expect(again.calls.list[0]?.query).toBe(failing.calls.list[0]?.query);
   });
 
-  it('skips a message deleted between history and its fetch, rather than failing every poll on it', async () => {
-    const { source } = pollWith({
-      messages: [wireMessage('kept')],
-      history: { INBOX: [{ added: [added('gone', '4001'), added('kept', '4002')], historyId: '5000' }] },
+  describe('a message Gmail answers "not found" for when it is fetched (I2)', () => {
+    const T0 = Date.UTC(2026, 8, 28, 12, 0);
+    let clock = T0;
+    beforeEach(() => {
+      clock = T0;
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
     });
-    const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
-    expect(ids(answer)).toEqual(['kept']);
-    expect(answer.cursor).toMatchObject({ historyId: '5000' });
+    afterEach(() => jest.restoreAllMocks());
+    const logged = () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() });
+    const sourceOf = (messages: GmailMessage[], history: Record<string, HistoryPage[]> = {}) => {
+      const { client, calls } = fakeClient({ messages, history });
+      const log = logged();
+      return { source: new GmailPollSource(async () => asClient(client), { log }), calls, log };
+    };
+    const firstSeenAt = new Date(T0).toISOString();
+
+    it('keeps it pending, never fails the poll on it, and delivers it when a later fetch finds it', async () => {
+      const first = sourceOf([wireMessage('kept')], { INBOX: [{ added: [added('passing', '4001'), added('kept', '4002')], historyId: '5000' }] });
+      const answer = await first.source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+      expect(ids(answer)).toEqual(['kept']);
+      expect(answer.cursor).toMatchObject({ historyId: '5000', pending: [{ id: 'passing', firstSeenAt }] });
+      expect(first.log.warn).not.toHaveBeenCalled();
+
+      clock = T0 + 60 * 1000;
+      const later = sourceOf([wireMessage('passing')]);
+      const delivered = await later.source.poll({ edge: 'Messages', filter: INBOX, cursor: answer.cursor });
+      expect(ids(delivered)).toEqual(['passing']);
+      expect(delivered.cursor).not.toHaveProperty('pending');
+    });
+
+    it('is dropped only once the grace has ended, with a line in the host\'s log', async () => {
+      clock = T0 + 900 * 1000;
+      const { source, calls, log } = sourceOf([]);
+      const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: { ...MARK, pending: [{ id: 'gone', firstSeenAt }] } });
+      expect(calls.get).toEqual(['gone']);
+      expect(answer.arrivals).toEqual([]);
+      expect(answer.cursor).not.toHaveProperty('pending');
+      expect(log.warn).toHaveBeenCalledWith(
+        '[gmail] message gone: Gmail has answered "not found" for it since 2026-09-28T12:00:00.000Z (900 seconds, pending_grace_seconds 900), so it is taken as deleted and is not delivered',
+      );
+    });
   });
 
   it('never replays label additions: the resync skips them and marks from now', async () => {

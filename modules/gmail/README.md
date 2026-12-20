@@ -71,6 +71,9 @@ reads it to the end misses nothing. A poll takes at most 100 messages; the rest 
 
 The same message can reach a poll twice. It starts one run: the listen keeps each message's id and drops a repeat.
 
+A message Gmail answers "not found" for when a poll fetches it is asked for again by each later poll. If it is still not
+found when `pending_grace_seconds` has passed, it is taken as deleted and not delivered, and the host's log names it.
+
 When Gmail has dropped its change marker (it can after a week with no poll, and sometimes sooner), a poll searches for
 every message since the last poll that took everything, starting 15 minutes earlier still (`resync_overlap_seconds`).
 Gmail's search can be a little behind its history, so a message that arrived just before can be missing from it. For 15

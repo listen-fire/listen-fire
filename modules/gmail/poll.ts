@@ -348,8 +348,20 @@ export class GmailPollSource {
       const fresh = new Set([...taken.refs, ...found].map((ref) => ref.id));
       const carried = (mark.pending ?? []).filter((entry) => !fresh.has(entry.id));
       const candidates = [...taken.refs, ...carried.map((entry) => ({ id: entry.id }))];
-      const { fetched, unadmitted } = await this.fetchMessages({ client, fetch, refs: candidates, found, plan, query: watch.query });
+      const { fetched, unadmitted, notFound } = await this.fetchMessages({ client, fetch, refs: candidates, found, plan, query: watch.query });
       const firstSeen = new Map(carried.map((entry) => [entry.id, entry.firstSeenAt]));
+      // A "not found" may pass (a message asked for the moment it was
+      // announced): the id is asked for again on later polls, and given up
+      // only at the end of the grace, saying so.
+      for (const id of notFound) {
+        const firstSeenAt = firstSeen.get(id) ?? new Date(now).toISOString();
+        const waited = Math.round((now - Date.parse(firstSeenAt)) / 1000);
+        if (waited < this.settings.pendingGraceSeconds) {
+          pending.push({ id, firstSeenAt });
+          continue;
+        }
+        this.log.warn(`[gmail] message ${id}: Gmail has answered "not found" for it since ${firstSeenAt} (${waited} seconds, pending_grace_seconds ${this.settings.pendingGraceSeconds}), so it is taken as deleted and is not delivered`);
+      }
       for (const id of unadmitted) {
         const firstSeenAt = firstSeen.get(id) ?? new Date(now).toISOString();
         const waited = Math.round((now - Date.parse(firstSeenAt)) / 1000);
@@ -564,22 +576,23 @@ export class GmailPollSource {
     found: GmailMessageRef[];
     plan: WatchPlan;
     query: string | undefined;
-  }): Promise<{ fetched: GmailMessageRecord[]; unadmitted: string[] }> {
+  }): Promise<{ fetched: GmailMessageRecord[]; unadmitted: string[]; notFound: string[] }> {
     const admitted = new Set(input.found.map((ref) => ref.id));
     const toNarrow = input.refs.filter((ref) => !admitted.has(ref.id));
     const allowed = toNarrow.length === 0 ? new Set<string>() : await this.narrow({ ...input, refs: toNarrow });
     const fetched: GmailMessageRecord[] = [];
     const unadmitted: string[] = [];
+    const notFound: string[] = [];
     for (const ref of dedupe([...input.found, ...toNarrow])) {
       if (!admitted.has(ref.id) && !allowed.has(ref.id)) {
         unadmitted.push(ref.id);
         continue;
       }
-      // A message deleted since it was listed is in no mailbox to deliver from.
       const message = await input.fetch.record(ref.id);
       if (message !== null) fetched.push(message);
+      else notFound.push(ref.id);
     }
-    return { fetched, unadmitted };
+    return { fetched, unadmitted, notFound };
   }
 
   /**

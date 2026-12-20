@@ -18,4 +18,4 @@ A message with no Message-ID no longer fails every poll; it is asked about by th
 - A message Gmail's search still does not show at the end of `pending_grace_seconds` is now delivered, where it was dropped. A run can start for a message the listen's query would have excluded; the host's log names it.
 - `pending_grace_seconds` under 300 or over 86,400 is now refused, naming the setting.
 - After Gmail drops its change marker, a poll reads a search longer than one page at least twice, and `resync_pages` counts every page read. Its default is now 100.
-- A message deleted before a poll fetches it is skipped; it used to fail every poll.
+- A message Gmail answers "not found" for when a poll fetches it is asked for again by later polls until `pending_grace_seconds` has passed, then it is not delivered and the host's log names it. It used to fail every poll.
