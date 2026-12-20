@@ -5,7 +5,49 @@
 use std::io::{IsTerminal, Write};
 use std::process::{Command, Stdio};
 
-use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader, Lines};
+
+/// The most lines and bytes one answer is read over. A 4096 bit key's PEM is about 50 lines and 3.3 KB, and
+/// Google's key file about 13 lines and 2.4 KB; whatever is still open past these is not a key, and the
+/// command stops rather than read on.
+const ANSWER_LINES_MOST: usize = 200;
+const ANSWER_BYTES_MOST: usize = 64 * 1024;
+
+/// The error a pasted value is refused with when the input ends, or the most lines or bytes are read, before it
+/// is complete.
+pub const PASTED_VALUE_INCOMPLETE: &str = "PASTED_VALUE_INCOMPLETE";
+
+struct ReadAnswer {
+    text: String,
+    lines: usize,
+}
+
+/// What a pasted answer's first line opens, and so where it ends.
+enum Opened {
+    Pem,
+    JsonObject,
+}
+
+impl Opened {
+    /// A PEM block opened by any answer, since a key pasted at the wrong question must still be read whole to be
+    /// refused without spilling; a JSON object only by a secret's, which is where a key file is typed.
+    fn by(first: &str, secret: bool) -> Option<Opened> {
+        if first.starts_with("-----BEGIN") {
+            Some(Opened::Pem)
+        } else if secret && first.starts_with('{') {
+            Some(Opened::JsonObject)
+        } else {
+            None
+        }
+    }
+
+    fn complete(&self, text: &str) -> bool {
+        match self {
+            Opened::Pem => text.find("-----END").is_some_and(|at| text[at + "-----END".len()..].contains("-----")),
+            Opened::JsonObject => crate::json::Js::parse(text.as_bytes()).is_ok(),
+        }
+    }
+}
 
 #[derive(Default, Clone, Copy)]
 pub struct Ask<'a> {
@@ -20,14 +62,18 @@ pub struct Ask<'a> {
 }
 
 pub struct Prompter {
-    lines: Lines<BufReader<Stdin>>,
+    lines: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
     terminal: bool,
 }
 
 
 impl Prompter {
     pub fn terminal() -> Prompter {
-        Prompter { lines: BufReader::new(tokio::io::stdin()).lines(), terminal: std::io::stdin().is_terminal() }
+        Prompter::reading(Box::new(tokio::io::stdin()), std::io::stdin().is_terminal())
+    }
+
+    fn reading(input: Box<dyn AsyncRead + Unpin + Send>, terminal: bool) -> Prompter {
+        Prompter { lines: BufReader::new(input).lines(), terminal }
     }
 
     pub async fn ask(&mut self, question: &str, ask: Ask<'_>) -> Result<String, String> {
@@ -40,15 +86,19 @@ impl Prompter {
             };
             write_out(&format!("{question}{hint}: "));
             let muted = self.terminal && ask.secret && echo(false);
-            let line = self.lines.next_line().await;
+            let read = self.read_answer(question, &ask).await;
             if muted {
                 echo(true);
                 write_out("\n");
             }
-            let answer = line.map_err(|e| e.to_string())?.ok_or_else(|| input_ended(question, ask.flag))?.trim().to_string();
+            let read = read?;
             if !self.terminal {
                 write_out("\n");
             }
+            if read.lines > 1 {
+                write_out(&format!("  {} lines read\n", read.lines));
+            }
+            let answer = read.text;
             if !answer.is_empty() {
                 return Ok(answer);
             }
@@ -60,6 +110,33 @@ impl Prompter {
             }
             write_out("an answer is needed\n");
         }
+    }
+
+    /// One answer: a line, or, when that line opens a PEM block or (for a secret) a JSON object, every line up
+    /// to the block's end line or until the object parses. A key pasted over many lines is then one answer,
+    /// and none of its lines answers the next question or is left for the shell once the command ends. What
+    /// was read is never repeated in a refusal.
+    async fn read_answer(&mut self, question: &str, ask: &Ask<'_>) -> Result<ReadAnswer, String> {
+        let first = self.lines.next_line().await.map_err(|e| e.to_string())?.ok_or_else(|| input_ended(question, ask.flag))?;
+        let first = first.trim();
+        let Some(opened) = Opened::by(first, ask.secret) else { return Ok(ReadAnswer { text: first.to_string(), lines: 1 }) };
+        let mut text = first.to_string();
+        let mut lines = 1;
+        while !opened.complete(&text) {
+            if lines >= ANSWER_LINES_MOST {
+                return Err(format!("{PASTED_VALUE_INCOMPLETE}: the value typed for \"{question}\" was not complete after {lines} lines, the most one answer is read over; nothing was written"));
+            }
+            if text.len() > ANSWER_BYTES_MOST {
+                return Err(format!("{PASTED_VALUE_INCOMPLETE}: the value typed for \"{question}\" was not complete after {lines} lines, longer than the most one answer is read over; nothing was written"));
+            }
+            let Some(line) = self.lines.next_line().await.map_err(|e| e.to_string())? else {
+                return Err(format!("{PASTED_VALUE_INCOMPLETE}: the input ended before the value typed for \"{question}\" was complete ({lines} lines read); nothing was written"));
+            };
+            text.push('\n');
+            text.push_str(line.trim_end());
+            lines += 1;
+        }
+        Ok(ReadAnswer { text: text.trim().to_string(), lines })
     }
 
     /// A yes/no question whose enter is yes. Input that has ended is a no:
@@ -110,4 +187,62 @@ fn write_out(text: &str) {
 /// The terminal's echo on or off; false when it could not be changed.
 fn echo(on: bool) -> bool {
     Command::new("stty").arg(if on { "echo" } else { "-echo" }).stdin(Stdio::inherit()).status().is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = include_str!("../testdata/jwt_bearer/pkcs8_2048.pem");
+
+    fn pem() -> String {
+        KEY.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>().join("\n")
+    }
+
+    fn piped(input: String) -> Prompter {
+        Prompter::reading(Box::new(std::io::Cursor::new(input.into_bytes())), false)
+    }
+
+    const SECRET: Ask<'static> = Ask { default: None, secret: true, optional: false, flag: None };
+    const PLAIN: Ask<'static> = Ask { default: None, secret: false, optional: false, flag: None };
+
+    #[tokio::test]
+    async fn a_pem_pasted_over_many_lines_is_one_answer_and_the_next_lines_answer_the_next_questions() {
+        let mut prompter = piped(format!("{}\nwake@p.example\nceo@p.example\n", pem()));
+        let key = prompter.ask("private_key", SECRET).await.unwrap();
+        assert_eq!(key, pem());
+        assert!(key.lines().count() > 20);
+        assert_eq!(prompter.ask("client_email", PLAIN).await.unwrap(), "wake@p.example");
+        assert_eq!(prompter.ask("subject", PLAIN).await.unwrap(), "ceo@p.example");
+        // Pasted at a question that is not the key, the block is still read whole, for the command to refuse
+        // it: no line of it is left to answer the next question or to reach the shell.
+        let mut prompter = piped(format!("{}\nnext\n", pem()));
+        assert_eq!(prompter.ask("client_email", PLAIN).await.unwrap(), pem());
+        assert_eq!(prompter.ask("subject", PLAIN).await.unwrap(), "next");
+    }
+
+    #[tokio::test]
+    async fn a_key_file_pasted_pretty_printed_is_read_until_it_parses() {
+        let file = format!("{{\n  \"type\": \"service_account\",\n  \"private_key\": {},\n  \"client_email\": \"wake@p.example\"\n}}", serde_json::Value::from(pem()));
+        let mut prompter = piped(format!("{file}\nnext\n"));
+        assert_eq!(prompter.ask("private_key", SECRET).await.unwrap(), file);
+        assert_eq!(prompter.ask("subject", PLAIN).await.unwrap(), "next");
+        // A field not secret takes one line, whatever it starts with.
+        let mut prompter = piped("{ not json\nnext\n".to_string());
+        assert_eq!(prompter.ask("filter", PLAIN).await.unwrap(), "{ not json");
+    }
+
+    #[tokio::test]
+    async fn a_pasted_value_that_ends_or_runs_past_the_most_lines_is_refused_by_name() {
+        let cut: String = pem().lines().take(5).collect::<Vec<_>>().join("\n");
+        let refused = piped(format!("{cut}\n")).ask("private_key", SECRET).await.unwrap_err();
+        assert_eq!(refused, "PASTED_VALUE_INCOMPLETE: the input ended before the value typed for \"private_key\" was complete (5 lines read); nothing was written");
+        let endless = format!("-----BEGIN PRIVATE KEY-----\n{}", "MIIE\n".repeat(ANSWER_LINES_MOST + 10));
+        let refused = piped(endless).ask("private_key", SECRET).await.unwrap_err();
+        assert_eq!(refused, format!("PASTED_VALUE_INCOMPLETE: the value typed for \"private_key\" was not complete after {ANSWER_LINES_MOST} lines, the most one answer is read over; nothing was written"));
+        let wide = format!("-----BEGIN PRIVATE KEY-----\n{}\n", "M".repeat(ANSWER_BYTES_MOST));
+        let refused = piped(wide).ask("private_key", SECRET).await.unwrap_err();
+        assert_eq!(refused, "PASTED_VALUE_INCOMPLETE: the value typed for \"private_key\" was not complete after 2 lines, longer than the most one answer is read over; nothing was written");
+        assert!(!refused.contains("MIIE") && !refused.contains("MMM"), "nothing typed is repeated");
+    }
 }

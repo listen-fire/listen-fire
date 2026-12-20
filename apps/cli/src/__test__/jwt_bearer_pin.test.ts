@@ -105,6 +105,11 @@ function connect(dir: string, tokenUrl: string, env: Record<string, string> = {}
   return lf(dir, ['connect', 'acme_crm', '--yes', '--server-secret', 'dev-acme-token', '--oauth-token-url', tokenUrl], { env });
 }
 
+/** Each line of a PEM's body, as a check that none of it was printed. */
+function bodyLines(text: string): string[] {
+  return text.split('\n').filter((line) => line.length > 0 && !line.startsWith('-----'));
+}
+
 test('connect and credential add print the declaration before the key, the pin is stored, a run makes a token, and a changed declaration refuses the next exchange until approved', async () => {
   const fake = await fakeTokenAddress();
   const dir = project();
@@ -115,11 +120,12 @@ test('connect and credential add print the declaration before the key, the pin i
     assert.match(connected, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform"$/m);
     assert.match(connected, /^ {2}listen-fire does not hold acme_crm to a list of hosts, so this printout is the only check on where the statement goes$/m);
 
-    // Google's key file, typed on one line into the key field, which is asked first.
-    const keyFile = JSON.stringify({ type: 'service_account', project_id: 'p', private_key_id: 'abc', private_key: pem('pkcs8_2048.pem'), client_email: EMAIL, client_id: '123' });
+    // Google's key file as it is downloaded, pretty printed over many lines, pasted into the key field, which is asked first.
+    const keyFile = JSON.stringify({ type: 'service_account', project_id: 'p', private_key_id: 'abc', private_key: pem('pkcs8_2048.pem'), client_email: EMAIL, client_id: '123' }, null, 2);
     const added = await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [keyFile, ''] }));
     const printed = added.indexOf('  every field but private_key is sent to acme_crm');
-    const asked = added.indexOf('private_key: ');
+    const asked = added.indexOf("private_key (the key: paste its PEM, or a Google service account's whole JSON key file): ");
+    assert.match(added, /^ {2}8 lines read$/m);
     assert.ok(printed >= 0 && asked > printed, `the declaration is printed before the key is asked:\n${added}`);
     assert.ok(added.indexOf('    scope: "https://www.googleapis.com/auth/cloud-platform"') < asked);
     assert.ok(!added.includes('client_email: '), `the email is read from the key file, not asked:\n${added}`);
@@ -169,7 +175,7 @@ test('connect and credential add print the declaration before the key, the pin i
     const approved = await ok(connect(dir, fake.url));
     assert.match(approved, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
     assert.match(approved, /approved for credential "acme": its next token is made from this declaration/);
-    assert.ok(!approved.includes('private_key: '), `the key is not asked again:\n${approved}`);
+    assert.ok(!approved.includes('private_key ('), `the key is not asked again:\n${approved}`);
     assert.equal(secretsFile(dir).acme?.private_key, acme.private_key, 'the key is unchanged');
     // Another arrival: the first one's delivery has run, and a run of it again runs nothing.
     const another = readFileSync(join(dir, EVENT), 'utf8').replaceAll('c-1', 'c-2');
@@ -230,6 +236,47 @@ test('credential add refuses a private key typed into a field other than the key
     const refused = await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [key, EMAIL, key] }).done;
     assert.notEqual(refused.code, 0, refused.out);
     assert.match(refused.out, /PRIVATE_KEY_IN_FIELD: the field subject holds a private key; acme_crm is sent every field but private_key/);
+    assert.equal(secretsFile(dir).acme, undefined, 'nothing is written');
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a key pasted as a PEM over many lines is read whole, the next lines answer the next questions, and no line of it is printed', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    await ok(connect(dir, fake.url));
+    const key = pem('pkcs8_2048.pem').trim();
+    const added = await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [key, EMAIL, 'ceo@corp.example'] }));
+    assert.match(added, new RegExp(`^ {2}${key.split('\n').length} lines read$`, 'm'));
+    assert.match(added, /^ {4}iss: "wake@project\.iam\.gserviceaccount\.example"$/m);
+    assert.match(added, /^ {4}sub: "ceo@corp\.example"$/m);
+    for (const line of bodyLines(key)) assert.ok(!added.includes(line), `no line of the key is printed:\n${added}`);
+    assert.ok(!added.includes('BEGIN PRIVATE KEY'));
+    const acme = secretsFile(dir).acme;
+    assert.equal(acme?.private_key, key);
+    assert.equal(acme?.client_email, EMAIL);
+    assert.equal(acme?.subject, 'ceo@corp.example');
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a PEM pasted at the email question is refused at once, and nothing typed is printed', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    await ok(connect(dir, fake.url));
+    const key = pem('pkcs8_2048.pem').trim();
+    const refused = await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [key, key, 'never asked'] }).done;
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /PRIVATE_KEY_IN_FIELD: the field client_email holds a private key; acme_crm is sent every field but private_key/);
+    for (const line of bodyLines(key)) assert.ok(!refused.out.includes(line), `no line of the key is printed:\n${refused.out}`);
+    assert.doesNotMatch(refused.out, /with what was typed/);
+    assert.doesNotMatch(refused.out, /subject \[optional\]: /, 'the next question is not asked');
     assert.equal(secretsFile(dir).acme, undefined, 'nothing is written');
   } finally {
     fake.server.close();

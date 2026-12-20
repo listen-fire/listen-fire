@@ -426,8 +426,14 @@ async fn ask_fields(asking: &Asking<'_>, current: &BTreeMap<String, String>, pro
             Some(label) => format!("{label} ({})", field.name),
             None => field.name.clone(),
         };
+        let question = match Some(field.name.as_str()) == key {
+            true => format!("{question} (the key: paste its PEM, or a Google service account's whole JSON key file)"),
+            false => question,
+        };
         let ask = Ask { secret: field.secret != Some(false), default: now.map(String::as_str), optional: field.optional == Some(true), flag: None };
         let answer = prompter.ask(&question, ask).await?;
+        // At once, so that no answer is printed back and no further question is asked after a key typed in the wrong place.
+        crate::token_pin::private_key_in(module, key, &[(field.name.clone(), answer.clone())])?;
         let read = match crate::token_pin::from_key_file(declaration, &answer).filter(|_| Some(field.name.as_str()) == key) {
             Some(kept) => {
                 from_file = kept.iter().map(|(name, _)| name.clone()).collect();
