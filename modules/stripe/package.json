@@ -67,7 +67,8 @@
     "directory": "modules/stripe"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",
