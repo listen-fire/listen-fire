@@ -247,6 +247,14 @@ test('an update to a version that names a credential field for its address, or a
   assert.ok(taken.out.includes('It may also send requests to the address you give in its credential field "url", over that address\'s own scheme and port.'), taken.out);
   assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.addressField, 'url');
 
+});
+
+test('an update to a version that names another credential field for its address is refused until it is added again', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { addressField: 'url' }));
+  const at = project(fake);
+  list.follow('@lf/airtable', fake, ['api.airtable.com']);
+  await add(at, '@lf/airtable');
   fake.push(REPOSITORY, '0.14.5', component('0.14.5', { addressField: 'server' }));
   const moved = await update(at);
   assert.equal(moved.code, 1, moved.out);
