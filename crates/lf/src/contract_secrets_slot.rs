@@ -79,7 +79,10 @@ async fn answer(store: &std::sync::Arc<dyn SecretsStore>, granted: &Rc<RefCell<H
         "secrets.writeBack" => {
             let fields = params.get("fields").and_then(fields_of).ok_or_else(|| Refusal::bad_request(format!("{method}: fields: expected an object of strings")))?;
             let expected = params.get("expectedVersion").and_then(Js::as_str).ok_or_else(|| Refusal::bad_request(format!("{method}: expectedVersion: expected a string")))?;
-            store.write_back(reference?, &fields, expected).map(|outcome| write_back_js(&outcome)).map_err(Refusal::failed)
+            let reference = reference?;
+            // A client's lock is its own entry's; the write rewrites the whole file.
+            let _whole = store.lock_whole().await.map_err(Refusal::failed)?;
+            store.write_back(reference, &fields, expected).map(|outcome| write_back_js(&outcome)).map_err(Refusal::failed)
         }
         "secrets.lock" => {
             let reference = reference?;
@@ -187,6 +190,29 @@ mod tests {
             let taken = tokio::time::timeout(Duration::from_secs(2), other.lock("acme", 60_000)).await.expect("let go when the lease ran out").unwrap();
             other.unlock("acme", taken);
         });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A write back rewrites the whole file, so it waits while another holds the whole file's lock.
+    #[test]
+    fn a_write_back_waits_for_the_whole_files_lock() {
+        let dir = std::env::temp_dir().join(format!("lf-contract-secrets-slot-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        crate::secret_stores::write_staged(&path, "secrets", "acme:\n  external: acme_crm\n  token: t\n").unwrap();
+        let served: std::sync::Arc<dyn SecretsStore> = std::sync::Arc::new(FileSecretsModule::at(&path).unwrap());
+        let granted: Rc<RefCell<HashMap<String, Granted>>> = Rc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let version = served.resolve("acme").unwrap().unwrap().version;
+            let whole = crate::secrets_family::FileLock::whole(&path).await.unwrap();
+            let params = Js::from(obj! { "ref" => Js::str("acme"), "fields" => Js::from(obj! { "token" => Js::str("t2") }), "expectedVersion" => Js::str(version) });
+            let written = tokio::time::timeout(Duration::from_millis(300), answer(&served, &granted, "secrets.writeBack", &params)).await;
+            assert!(written.is_err(), "the write back waits");
+            drop(whole);
+            assert!(answer(&served, &granted, "secrets.writeBack", &params).await.is_ok());
+        });
+        assert!(std::fs::read_to_string(&path).unwrap().contains("token: t2"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
