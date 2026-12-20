@@ -14,6 +14,7 @@
 // What reaching the API takes (the key, where, the fetch) is the connection's
 // credential and the host's fetch (`credential.ts`).
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import type { AdapterModuleDefinition } from 'module-kit/define';
 
 import type { EmailAttachment, EmailPayload } from './types';
@@ -99,6 +100,9 @@ interface ResendReceivedEmail {
 async function getJson(api: ResendApi, path: string): Promise<unknown> {
   const url = `${api.baseUrl}${path}`;
   const res = await api.fetch(url, { headers: { Authorization: `Bearer ${api.apiKey}` } });
+  if (res.status === 401) {
+    throw new CredentialRefusedError(`Resend ${path} was refused (401): Resend refused the API key; update the credential's apiKey.`);
+  }
   if (!res.ok) {
     throw new Error(`Resend ${path} failed (status ${res.status}).`);
   }

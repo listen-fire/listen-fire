@@ -897,6 +897,9 @@ importers:
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
+      '@listen-fire/fake-channels':
+        specifier: workspace:^
+        version: link:../../packages/fake-channels
       '@types/jest':
         specifier: 29.5.14
         version: 29.5.14

@@ -3,6 +3,7 @@
 // and nothing else: a credential edited between calls is seen by the next one.
 
 import type { LentFiles, ModuleContext } from 'module-kit/define';
+import { retryingFetch } from 'module-kit/retry_fetch';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
 import { DEFAULT_API_BASE_URL, maxAttachmentsFrom } from './api';
@@ -43,7 +44,8 @@ export async function resendAccessFrom(ctx: ModuleContext<LentFiles>): Promise<R
   }
   const apiKey = present(fields['apiKey']);
   return {
-    fetch: ctx.fetch,
+    // Every request is a read: sent again after a slow down, a server error or a lost answer.
+    fetch: retryingFetch(ctx.fetch),
     ...(apiKey !== undefined ? { apiKey } : {}),
     baseUrl: ctx.config.baseUrlOverride ?? present(fields['baseUrl']) ?? DEFAULT_API_BASE_URL,
     maxAttachments: maxAttachmentsFrom(ctx.config.constructionArgs),

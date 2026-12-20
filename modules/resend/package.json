@@ -26,7 +26,33 @@
     "reaches": [
       "api.resend.com"
     ],
-    "reachesAnyHost": "Resend gives each attachment as a download link, and it does not document which host that link is on."
+    "reachesAnyHost": "Resend gives each attachment as a download link, and it does not document which host that link is on.",
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "kit-resend-key",
+          ""
+        ]
+      },
+      "writes": "kit-writes",
+      "deliveries": {
+        "webhookSecret": "whsec_a2l0LXJlc2VuZC1zaWduaW5nLXNlY3JldA==",
+        "programs": {
+          "read_attachment": {
+            "fakeMakes": "signed_with_attachment"
+          }
+        },
+        "refused": {
+          "stale": {
+            "fakeMakes": "stale"
+          }
+        }
+      }
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^"
@@ -38,6 +64,7 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
     "componentize-qjs": "0.6.1",
