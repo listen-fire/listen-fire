@@ -52,13 +52,13 @@ A store module that does not serve `waits.stranded` (`method_not_implemented`) r
 
 ## The event
 
-The records door exposes stranded waits to modules: `records.strandedWaits` reads `waits.stranded({ after, limit })`. `@lf/system` turns each into one `Wait Lost Its Record` event, never to the stranded run's own listen: its fields and delivery are the system events' contract, [system-events.md](system-events.md). The event's `Record Id` is the wait's `recordId` (`waits.open`). Its 0.13 listen:
+The records door exposes stranded waits to modules: `records.strandedWaits` reads `waits.stranded({ after, limit })`. The unit `system` (the module `@lf/system` before 0.18) turns each into one `Wait Lost Its Record` event, never to the stranded run's own listen: its fields and delivery are the system events' contract, [system-events.md](system-events.md). The event's `Record Id` is the wait's `recordId` (`waits.open`). Its listen:
 
 ```
-listen to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire report
+listen to system-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire report
 ```
 
-lf-platform's `@lf/system` adds the same event.
+lf-platform adds the same event to its own system events.
 
 ## Changes
 

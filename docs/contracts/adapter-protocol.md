@@ -2377,7 +2377,7 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   about its own runs, waits and releases at
   `POST {host}/api/public/adapter/{module}/records`, under the host token, as
   `ctx.records.read(method, params)` (module-kit). It names no event kind;
-  `@lf/system` turns its facts into events. Its methods and rows are
+  the unit `system` turns its facts into events, in process. Its methods and rows are
   [system-events.md](system-events.md)'s. A host that serves none refuses a
   read by name.
 - **Throttle.** An answer (on success or failure) may carry `retryAfter`, in
