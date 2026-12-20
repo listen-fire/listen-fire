@@ -6,7 +6,7 @@ import type { LentFiles, ModuleContext } from 'module-kit/define';
 import { retryingFetch } from 'module-kit/retry_fetch';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
-import { DEFAULT_API_BASE_URL, maxAttachmentsFrom } from './api';
+import { DEFAULT_API_BASE_URL, maxAttachmentsFrom, readRetryMsFrom } from './api';
 
 export const RESEND_CREDENTIAL: WireCredentialDeclarationShape = {
   name: 'resend',
@@ -27,6 +27,14 @@ export interface ResendAccess {
   maxAttachments: number;
 }
 
+/** Every request is a read, so each is sent again after a slow down, a server error or a lost answer. The requests of one call share one budget of waiting, so a call is held no longer than it. */
+function retryingWithin(base: typeof fetch, budgetMs: number): typeof fetch {
+  let waitedMs = 0;
+  return (input, init) => retryingFetch(base, { budgetMs: budgetMs - waitedMs, onRetry: (retry) => {
+      waitedMs += retry.waitMs;
+    } })(input, init);
+}
+
 /** A blank field is an absent one: a connect form stores what was left empty. */
 function present(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
@@ -44,8 +52,7 @@ export async function resendAccessFrom(ctx: ModuleContext<LentFiles>): Promise<R
   }
   const apiKey = present(fields['apiKey']);
   return {
-    // Every request is a read: sent again after a slow down, a server error or a lost answer.
-    fetch: retryingFetch(ctx.fetch),
+    fetch: retryingWithin(ctx.fetch, readRetryMsFrom(ctx.config.constructionArgs)),
     ...(apiKey !== undefined ? { apiKey } : {}),
     baseUrl: ctx.config.baseUrlOverride ?? present(fields['baseUrl']) ?? DEFAULT_API_BASE_URL,
     maxAttachments: maxAttachmentsFrom(ctx.config.constructionArgs),

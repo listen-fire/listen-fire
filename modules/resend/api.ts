@@ -36,10 +36,25 @@ const ATTACHMENT_PAGE_LIMIT = 100;
 /** `max_attachments_per_email`: how many of an email's attachments, from the first, can be read as files (50). Every attachment Resend lists arrives in the record; reading one past this count fails by name and makes no request. Reading one of the first lists the email's attachments again, up to that count, so the calls a read makes are bounded by it. */
 const DEFAULT_MAX_ATTACHMENTS_PER_EMAIL = 50;
 
+/** `read_retry_seconds`: the most time the reads of one call spend waiting to try again after Resend slowed them down or failed (20 s). Resend's door reads the email before it answers a notification, so this is the most a vendor outage holds that notification up. */
+const DEFAULT_READ_RETRY_SECONDS = 20;
+
 /** The settings an install may give, all optional. */
 const RESEND_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
   { name: 'max_attachments_per_email', label: 'Most attachments of one email whose files can be read (50)', optional: true },
+  { name: 'read_retry_seconds', label: 'Most seconds one call waits to read Resend again after a slow down or an error (20)', optional: true },
 ];
+
+/** The waiting limit from an install's settings, in milliseconds. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
+function readRetryMsFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['read_retry_seconds'];
+  if (raw === undefined) return DEFAULT_READ_RETRY_SECONDS * 1000;
+  const seconds = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seconds) || seconds < 1) {
+    throw new Error(`@lf/resend: the setting read_retry_seconds must be a whole number, at least 1; it is ${JSON.stringify(raw)}.`);
+  }
+  return seconds * 1000;
+}
 
 /** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
 function maxAttachmentsFrom(settings: Readonly<Record<string, string | undefined>>): number {
@@ -391,6 +406,7 @@ export {
   DEFAULT_MAX_ATTACHMENTS_PER_EMAIL,
   RESEND_SETTING_DECLARATIONS,
   maxAttachmentsFrom,
+  readRetryMsFrom,
   fetchReceivedEmail,
   listReceivedAttachments,
   mintAttachmentDownloadUrl,
