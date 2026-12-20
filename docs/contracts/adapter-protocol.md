@@ -1658,8 +1658,12 @@ two fields of one credential:
   one, from its second call on). The role modules served as their own
   processes (`@listen-fire/document-ai`, `@listen-fire/models` and
   `@listen-fire/wake-cloud-tasks`) still receive a Google key as a setting on
-  every call and sign with it themselves. A module that declares a
-  `jwtBearer` credential is never sent its key.
+  every call after the first, which asks what they declare, and sign with it
+  themselves. A WebAssembly module that declares a `jwtBearer` credential is
+  never sent its key. One served as its own process or at a URL that declares
+  one is refused once its manifest answer is read; its first call carries no
+  setting when the install holds a stored key field name or a value shaped
+  like a private key, and otherwise carries every setting, as before.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 

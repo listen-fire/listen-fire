@@ -715,7 +715,7 @@ impl SlotClient {
             name: name.to_string(),
             slot: kind.to_string(),
             dir: Some(process.dir.clone()),
-            manifest_body: request_body("manifest", Obj::new(), &declared),
+            manifest_body: request_body("manifest", Obj::new(), &manifest_settings(fields, &declared)),
             #[cfg(feature = "wasm")]
             role: None,
             accepted: std::sync::OnceLock::new(),
@@ -946,6 +946,17 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
 /// A call that was not answered within `limit`, as every timer of the host's words it.
 pub(crate) fn unanswered(limit: Duration) -> SlotError {
     SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None, decided: Decided::HostGaveUp }
+}
+
+/// The settings a module served as its own process or at a URL is sent when it is asked what it declares. A module
+/// that declares a `jwtBearer` credential is refused once its answer is read, so the first call carries none when the
+/// install holds a key: a stored key field name, or a value shaped like a private key.
+fn manifest_settings(fields: &BTreeMap<String, String>, settings: &Obj) -> Obj {
+    let stored_name = fields.iter().any(|(name, value)| crate::secrets::same_name(name, crate::oauth2::TOKEN_KEY_FIELD_FIELD) && !value.is_empty());
+    match stored_name || sent(fields).any(|(_, value)| crate::oauth2::holds_private_key(value)) {
+        true => Obj::new(),
+        false => settings.clone(),
+    }
 }
 
 /// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to
@@ -1324,6 +1335,26 @@ mod tests {
         let elsewhere = Some(crate::oauth2::PackageHosts { hosts: vec!["vendor.example".into()], any_host: false });
         let off_list = probe_under(&[("credentials", &credentials)], elsewhere).declared_settings().unwrap_err();
         assert!(off_list.contains("credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @acme/probe lists"), "{off_list}");
+    }
+
+    #[test]
+    fn a_process_role_modules_first_call_carries_no_setting_when_the_install_holds_a_key() {
+        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: None, env: BTreeMap::new() };
+        let first = |fields: &[(&str, &str)]| {
+            let fields: BTreeMap<String, String> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let client = SlotClient::start("limiter", "probe", &process, &fields).unwrap();
+            let body = Js::parse(client.reached.standing.manifest_body.as_bytes()).unwrap();
+            let mut sent: Vec<String> = match body.get("settings") {
+                Some(Js::Obj(settings)) => settings.keys().cloned().collect(),
+                _ => Vec::new(),
+            };
+            sent.sort();
+            sent
+        };
+        assert_eq!(first(&[("other", "plain")]), ["other"], "an install that holds no key is sent its settings as before");
+        assert!(first(&[("other", "plain"), ("service_account_key", PEM)]).is_empty(), "a value shaped like a key");
+        // A name no shape test matches: only the stored name can keep it out.
+        assert!(first(&[("other", "plain"), ("private_key", "not-shaped-like-one"), ("lf_token_key_field", "private_key")]).is_empty(), "the stored key field name");
     }
 
     #[cfg(feature = "wasm")]
