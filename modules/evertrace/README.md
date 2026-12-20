@@ -62,7 +62,7 @@ A listen on `List Entries` reads each list's newest page at every poll, and that
 
 - Each entry arrives once. It arrives a second time only in two cases: on the first poll after upgrading from an earlier version, an entry made in the same millisecond as the last one delivered; and when Evertrace answers that a list is not found and the list later comes back, every entry added to it since the listen went live.
 - A poll that cannot deliver any of a list's waiting entries fails and names the list. Nothing is skipped, and the next poll tries again. Raise `list_pages` if it repeats.
-- More than 1,000 entries added to one list in the same millisecond fail the poll, naming the list.
+- When more than 1,000 entries are added to one list in the same millisecond, the checkpoint keeps the newest 1,000 of their ids, the poll goes on, and the module's log gets a line naming the list and the time. An entry whose id was dropped can arrive a second time.
 - A read that fails with a server error, a lost connection or a rate limit is tried up to four times. A write is tried again only after a rate limit or when the connection was never made. Any other failure of a write says it may have been applied.
 - After a rate limit the module waits the seconds Evertrace states in `Retry-After`, or 2 seconds when it states none. All the waiting on one request adds up to at most 60 seconds, and a longer wait fails the call at once.
 
