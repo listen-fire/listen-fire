@@ -1,0 +1,238 @@
+// A jwtBearer credential's declaration printed and pinned, through the real
+// `listen-fire`: `connect` and `credential add` print how the token is made,
+// `credential add` stores the pin, a run makes a token at a fake token address
+// on loopback, and a declaration changed after that refuses the next exchange
+// by name until `connect` approves it again. An entry from the environment is
+// pinned with what `connect --print-pin` prints. The key pair is the one made
+// for tests under crates/lf/testdata/jwt_bearer; nothing reaches a vendor.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createPublicKey, verify } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parse, stringify } from 'yaml';
+import { EXAMPLE } from './example';
+import { lf, ok } from './interactive';
+
+const EVENT = 'events/company_created.json';
+const KEYS = resolve(__dirname, '../../../../crates/lf/testdata/jwt_bearer');
+const SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
+const EMAIL = 'wake@project.iam.gserviceaccount.example';
+
+/** A test key file's PEM, its comment lines (which say it guards nothing) left out. */
+function pem(name: string): string {
+  return readFileSync(join(KEYS, name), 'utf8')
+    .split('\n')
+    .filter((line) => !line.startsWith('#'))
+    .join('\n');
+}
+
+function google(scope = SCOPE): Record<string, unknown> {
+  return {
+    name: 'gsa',
+    kind: 'jwtBearer',
+    fields: [{ name: 'client_email', secret: false }, { name: 'private_key' }, { name: 'subject', secret: false, optional: true }],
+    jwtBearer: {
+      key: 'private_key',
+      algorithm: 'RS256',
+      claims: { iss: { field: 'client_email' }, scope: { text: scope }, sub: { field: 'subject', optional: true } },
+      audience: 'tokenAddress',
+      statementSeconds: 300,
+      tokenAddress: [{ text: 'https://oauth2.googleapis.com/token' }],
+      statementIn: 'assertionForm',
+      answer: { token: 'access_token', expiresIn: 'expires_in' },
+    },
+  };
+}
+
+const METHODS = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
+
+/** The example, its external declaring `credentials` (rewritten in place by a second call). */
+function declare(dir: string, credentials: unknown[]): void {
+  const server = join(dir, 'externals/acme_crm/server.mjs');
+  const source = readFileSync(join(EXAMPLE, 'externals/acme_crm/server.mjs'), 'utf8');
+  assert.ok(source.includes(METHODS), 'the example external changed; update this test patch');
+  writeFileSync(server, source.replace(METHODS, `${METHODS}    credentials: ${JSON.stringify(credentials)},\n`));
+}
+
+function project(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'lf-jwt-pin-'));
+  cpSync(EXAMPLE, dir, { recursive: true, filter: (src) => !src.includes(`${EXAMPLE}/.lf`) });
+  mkdirSync(join(dir, '.lf'), { recursive: true });
+  declare(dir, [google()]);
+  return dir;
+}
+
+type Entries = Record<string, Record<string, string>>;
+
+function secretsFile(dir: string): Entries {
+  const parsed = (parse(readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8')) ?? {}) as Record<string, Record<string, unknown>>;
+  return Object.fromEntries(Object.entries(parsed).map(([name, entry]) => [name, Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, String(v)]))]));
+}
+
+interface Exchange {
+  path: string;
+  claims: Record<string, unknown>;
+  verified: boolean;
+}
+
+/** A token address on loopback: it checks each statement with the test key's public half and answers a token. */
+async function fakeTokenAddress(): Promise<{ url: string; exchanges: Exchange[]; server: Server }> {
+  const publicKey = createPublicKey(pem('pkcs8_2048.pub.pem'));
+  const exchanges: Exchange[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      const assertion = new URLSearchParams(body).get('assertion') ?? '';
+      const [header = '', payload = '', signature = ''] = assertion.split('.');
+      const verified = verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, 'base64url'));
+      exchanges.push({ path: req.url ?? '', claims: JSON.parse(Buffer.from(payload, 'base64url').toString('utf8') || '{}') as Record<string, unknown>, verified });
+      res.writeHead(verified ? 200 : 401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(verified ? { access_token: `ya29.minted-${exchanges.length}`, expires_in: 3599 } : { error: 'invalid_grant' }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  return { url: `http://127.0.0.1:${address.port}/token`, exchanges, server };
+}
+
+function connect(dir: string, tokenUrl: string, env: Record<string, string> = {}) {
+  return lf(dir, ['connect', 'acme_crm', '--yes', '--server-secret', 'dev-acme-token', '--oauth-token-url', tokenUrl], { env });
+}
+
+test('connect and credential add print the declaration before the key, the pin is stored, a run makes a token, and a changed declaration refuses the next exchange until approved', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    const connected = await ok(connect(dir, fake.url));
+    assert.match(connected, /^ {2}the token address: http:\/\/127\.0\.0\.1:\d+\/token$/m, connected);
+    assert.match(connected, /^ {2}the token host: 127\.0\.0\.1$/m);
+    assert.match(connected, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform"$/m);
+    assert.match(connected, /^ {2}listen-fire does not hold acme_crm to a list of hosts, so this printout is the only check on where the statement goes$/m);
+
+    // Google's key file, typed on one line into the key field, which is asked first.
+    const keyFile = JSON.stringify({ type: 'service_account', project_id: 'p', private_key_id: 'abc', private_key: pem('pkcs8_2048.pem'), client_email: EMAIL, client_id: '123' });
+    const added = await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [keyFile, ''] }));
+    const printed = added.indexOf('  every field but private_key is sent to acme_crm');
+    const asked = added.indexOf('private_key: ');
+    assert.ok(printed >= 0 && asked > printed, `the declaration is printed before the key is asked:\n${added}`);
+    assert.ok(added.indexOf('    scope: "https://www.googleapis.com/auth/cloud-platform"') < asked);
+    assert.ok(!added.includes('client_email: '), `the email is read from the key file, not asked:\n${added}`);
+    assert.match(added, /^ {4}iss: "wake@project\.iam\.gserviceaccount\.example"$/m);
+    assert.ok(!added.includes('BEGIN PRIVATE KEY'), 'the key is never printed');
+    const acme = secretsFile(dir).acme;
+    assert.ok(acme !== undefined);
+    assert.match(acme.private_key ?? '', /^-----BEGIN PRIVATE KEY-----\n/);
+    assert.equal(acme.client_email, EMAIL);
+    assert.equal(acme.project_id, undefined, 'the rest of the key file is not kept');
+    assert.equal(acme.client_id, undefined);
+    assert.match(acme.lf_token_declaration ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(acme.lf_token_key_field, 'private_key');
+    assert.equal(acme.lf_token_kept_fields, '[]');
+
+    const ran = await lf(dir, ['run', '--event', EVENT]).done;
+    assert.equal(ran.code, 0, ran.out);
+    assert.equal(fake.exchanges.length, 1, 'one exchange for the run');
+    const [made] = fake.exchanges;
+    assert.ok(made?.verified, 'the statement verifies with the public half');
+    assert.equal(made?.path, '/token');
+    assert.equal(made?.claims.iss, EMAIL);
+    assert.equal(made?.claims.scope, SCOPE);
+    assert.equal(made?.claims.aud, fake.url);
+    assert.equal(Number(made?.claims.exp) - Number(made?.claims.iat), 300);
+    assert.equal(secretsFile(dir).acme?.access_token, 'ya29.minted-1');
+
+    // The module now declares another scope; once the token held has ended, the next exchange is refused.
+    declare(dir, [google(`${SCOPE}.read-only`)]);
+    const file = join(dir, '.lf/secrets.yaml');
+    const entries = parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+    const held = entries.acme;
+    assert.ok(held !== undefined);
+    // As an hour later: the token has ended, and the last attempt is long past the gap between attempts.
+    held.expires_at = '2000-01-01T00:00:00.000Z';
+    held.lf_token_attempted_at = '2000-01-01T00:00:00.000Z';
+    writeFileSync(file, stringify(entries), { mode: 0o600 });
+    const refused = await lf(dir, ['run', '--event', EVENT]).done;
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(
+      refused.out,
+      /TOKEN_DECLARATION_CHANGED: acme_crm's credential "acme" declares a token address or claims that were not approved at connect: run listen-fire connect acme_crm again, or set LF_SECRET__ACME__LF_TOKEN_DECLARATION to what listen-fire connect acme_crm --print-pin prints/,
+    );
+    assert.equal(fake.exchanges.length, 1, 'no exchange from a declaration nobody approved');
+
+    // connect prints the new declaration and approves it for the credential without asking for the key.
+    const approved = await ok(connect(dir, fake.url));
+    assert.match(approved, /^ {4}scope: "https:\/\/www\.googleapis\.com\/auth\/cloud-platform\.read-only"$/m);
+    assert.match(approved, /approved for credential "acme": its next token is made from this declaration/);
+    assert.ok(!approved.includes('private_key: '), `the key is not asked again:\n${approved}`);
+    assert.equal(secretsFile(dir).acme?.private_key, acme.private_key, 'the key is unchanged');
+    // Another arrival: the first one's delivery has run, and a run of it again runs nothing.
+    const another = readFileSync(join(dir, EVENT), 'utf8').replaceAll('c-1', 'c-2');
+    writeFileSync(join(dir, 'events/company_created_2.json'), another);
+    const again = await lf(dir, ['run', '--event', 'events/company_created_2.json']).done;
+    assert.equal(again.code, 0, again.out);
+    assert.equal(fake.exchanges.length, 2, again.out);
+    assert.equal(fake.exchanges[1]?.claims.scope, `${SCOPE}.read-only`);
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an entry from the environment makes no token until it holds what connect --print-pin prints', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    await ok(connect(dir, fake.url));
+    const entry = {
+      LF_SECRET__ACME__EXTERNAL: 'acme_crm',
+      LF_SECRET__ACME__TOKEN: 'dev-acme-token',
+      LF_SECRET__ACME__CLIENT_EMAIL: EMAIL,
+      LF_SECRET__ACME__PRIVATE_KEY: pem('pkcs8_2048.pem').replaceAll('\n', '\\n'),
+    };
+    const unpinned = await lf(dir, ['run', '--event', EVENT], { env: entry }).done;
+    assert.notEqual(unpinned.code, 0, unpinned.out);
+    assert.match(unpinned.out, /TOKEN_DECLARATION_CHANGED: acme_crm's credential "acme"/);
+    assert.equal(fake.exchanges.length, 0);
+
+    const printed = await ok(lf(dir, ['connect', 'acme_crm', '--print-pin'], { env: entry }));
+    assert.match(printed, /^ {2}the token address: http:\/\/127\.0\.0\.1:\d+\/token$/m);
+    assert.ok(!printed.includes('BEGIN PRIVATE KEY'), 'no secret is printed');
+    const pin = Object.fromEntries(
+      [...printed.matchAll(/^(LF_SECRET__ACME__LF_TOKEN_[A-Z_]+)=(.*)$/gm)].map(([, name, value]) => [name ?? '', (value ?? '').replace(/^'(.*)'$/, '$1')]),
+    );
+    assert.deepEqual(Object.keys(pin).sort(), ['LF_SECRET__ACME__LF_TOKEN_DECLARATION', 'LF_SECRET__ACME__LF_TOKEN_KEPT_FIELDS', 'LF_SECRET__ACME__LF_TOKEN_KEY_FIELD']);
+    assert.match(pin.LF_SECRET__ACME__LF_TOKEN_DECLARATION ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(secretsFile(dir).acme, undefined, '--print-pin writes nothing');
+
+    const pinned = await lf(dir, ['run', '--event', EVENT], { env: { ...entry, ...pin } }).done;
+    assert.equal(pinned.code, 0, pinned.out);
+    assert.equal(fake.exchanges.length, 1);
+    assert.ok(fake.exchanges[0]?.verified);
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('credential add refuses a private key typed into a field other than the key', async () => {
+  const fake = await fakeTokenAddress();
+  const dir = project();
+  try {
+    await ok(connect(dir, fake.url));
+    const key = pem('pkcs8_2048.pem').replaceAll('\n', '\\n');
+    // The key field, then the optional subject.
+    const refused = await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'acme'], { answers: [key, EMAIL, key] }).done;
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /PRIVATE_KEY_IN_FIELD: the field subject holds a private key; acme_crm is sent every field but private_key/);
+    assert.equal(secretsFile(dir).acme, undefined, 'nothing is written');
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

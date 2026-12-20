@@ -443,8 +443,8 @@ async fn print_pin(project: &Project, external: &External, secrets: &Secrets, pr
     Ok(())
 }
 
-/// The entries of `module` a call makes as `declaration`: bound to it by name, or, unbound, when it is the first
-/// the module declares (as a call takes them).
+/// The entries of `module` a call makes as `declaration`: bound to it by name, or written by hand when it is the
+/// first the module declares (as a call takes them). Never the install `connect` writes, which holds no key.
 fn bound_to<'c>(credentials: &'c Credentials, module: &str, declarations: &[Declaration], declaration: &Declaration) -> impl Iterator<Item = &'c Credential> {
     let first = declarations.first().is_some_and(|d| d.name == declaration.name);
     let name = declaration.name.clone();
@@ -452,7 +452,8 @@ fn bound_to<'c>(credentials: &'c Credentials, module: &str, declarations: &[Decl
         c.external == module
             && match &c.binding {
                 Binding::Credential(bound) => *bound == name,
-                Binding::Install | Binding::Legacy => first,
+                Binding::Legacy => first,
+                Binding::Install => false,
             }
     })
 }
