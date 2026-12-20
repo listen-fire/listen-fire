@@ -18,6 +18,9 @@ writeFileSync(
   JSON.stringify({
     owners: ['daria@project-a.vc'],
     portfolio: true,
+    // Every edge the kit's read follows needs something to land on.
+    personList: true,
+    history: true,
     // The module reads no custom person or organization reference field yet, and the kit follows every edge it can read.
     withoutReferenceFields: true,
     // Affinity pages a read by 500: the kit needs a collection that takes a second page.

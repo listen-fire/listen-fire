@@ -11,7 +11,11 @@
 // separately numbered records can. With `opportunityList` the workspace has an
 // opportunity list, `Deals`, holding an opportunity for each seeded company.
 // With `founderEmails` each seeded deal's first founder holds those addresses,
-// the first one primary. `organisations` and `people` are further records of
+// the first one primary. With `personList` the workspace has a person list,
+// `Contacts`, holding each seeded founder. With `history` the first seeded deal's
+// organization, founder and opportunity (the opportunity list is then on too) carry
+// a note and its reply, a file, a reminder, a meeting and a relationship strength.
+// `organisations` and `people` are further records of
 // the workspace, after the deals: two records of one name, say. With
 // `personLocation` a person has a location field, `Based in`. With
 // `withoutReferenceFields` the workspace has no field that points at a person or
@@ -26,7 +30,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { FakeAffinity, seedDealsEntry, seedPortfolioEntry, seedSyncedDeal, seedWorkspace } from '../deal_sync_fixture';
+import { CONTACTS_LIST, FakeAffinity, seedDealsEntry, seedPortfolioEntry, seedSyncedDeal, seedWorkspace } from '../deal_sync_fixture';
 
 interface PlanFounder {
   first: string;
@@ -51,19 +55,29 @@ interface Plan {
   people?: Array<{ first: string; last: string; email?: string }>;
   personLocation?: boolean;
   withoutReferenceFields?: boolean;
+  personList?: boolean;
+  history?: boolean;
 }
 
 const [planFile, logFile] = process.argv.slice(2);
 const plan = JSON.parse(readFileSync(planFile, 'utf8')) as Plan;
 
-const fake = new FakeAffinity({ portfolio: plan.portfolio, opportunityList: plan.opportunityList, personLocation: plan.personLocation, withoutReferenceFields: plan.withoutReferenceFields });
+const fake = new FakeAffinity({ portfolio: plan.portfolio, opportunityList: plan.opportunityList || plan.history, personList: plan.personList, personLocation: plan.personLocation, withoutReferenceFields: plan.withoutReferenceFields });
 const { owners } = seedWorkspace(fake, plan.owners);
+let history = false;
 for (const deal of plan.deals) {
   if (deal.seed === 'new') continue;
   const seeded = seedSyncedDeal(fake, owners, { ...deal, founder: deal.founders[0] }, { emptyDealSource: deal.seed === 'empty-field' });
   if (plan.founderEmails) Object.assign(seeded.founder, { primary_email: plan.founderEmails[0] ?? null, emails: plan.founderEmails });
   if (deal.portfolio) seedPortfolioEntry(fake, seeded, deal.portfolio);
-  if (plan.opportunityList) seedDealsEntry(fake, { name: `${deal.name} — Seed`, orgId: seeded.org.id, stage: 'Sourced' });
+  if (plan.opportunityList || plan.history) {
+    const { opportunity } = seedDealsEntry(fake, { name: `${deal.name} — Seed`, orgId: seeded.org.id, stage: 'Sourced' });
+    if (plan.history && !history) {
+      history = true;
+      fake.history({ organizationId: seeded.org.id, personId: seeded.founder.id, opportunityId: opportunity.id, internalId: owners[0].id });
+    }
+  }
+  if (plan.personList) fake.entry(seeded.founder.id, CONTACTS_LIST.id);
 }
 for (const org of plan.organisations ?? []) fake.org(org);
 for (const person of plan.people ?? []) fake.person(person);

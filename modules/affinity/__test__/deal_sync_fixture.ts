@@ -32,6 +32,8 @@ export const PORTFOLIO_LIST = { id: 11, name: 'Portfolio' } as const;
 /** An opportunity list, served only to a fake built with it: its column is an
  *  opportunity's field, in neither the organizations' nor the people's catalog. */
 export const DEALS_LIST = { id: 12, name: 'Deals' } as const;
+const INTERACTION_KEYS: Record<number, string> = { 0: 'meetings', 1: 'calls', 2: 'chat_messages', 3: 'emails' };
+export const CONTACTS_LIST = { id: 13, name: 'Contacts' } as const;
 
 const FIELD = {
   founders: 300,
@@ -118,6 +120,8 @@ interface Entry {
   id: number;
   list_id: number;
   entity_id: number;
+  /** What the list holds, as a list's type says: 0 a person, 1 an organization, 8 an opportunity. */
+  entity_type: number;
   created_at: string;
 }
 interface Opportunity {
@@ -125,6 +129,48 @@ interface Opportunity {
   name: string;
   organization_ids: number[];
   person_ids: number[];
+}
+interface Note {
+  id: number;
+  content: string;
+  created_at: string;
+  parent_id: number | null;
+  person_ids: number[];
+  organization_ids: number[];
+  opportunity_ids: number[];
+}
+interface EntityFile {
+  id: number;
+  name: string;
+  size: number;
+  person_id: number | null;
+  organization_id: number | null;
+  opportunity_id: number | null;
+}
+interface Reminder {
+  id: number;
+  type: number;
+  status: number;
+  content: string;
+  person: { id: number } | null;
+  organization: { id: number } | null;
+  opportunity: { id: number } | null;
+  owner: { id: number } | null;
+}
+interface Interaction {
+  id: number;
+  type: number;
+  date: string;
+  title: string;
+  notes: number[];
+  persons: { id: number }[];
+  /** The records it is on: a request names one of them. */
+  scope: { person: number; organization: number; opportunity: number };
+}
+interface Strength {
+  internal_id: number;
+  external_id: number;
+  strength: number;
 }
 interface ValueRow {
   id: number;
@@ -142,6 +188,11 @@ export class FakeAffinity {
   persons = new Map<number, Person>();
   opportunities = new Map<number, Opportunity>();
   entries = new Map<number, Entry>();
+  notes: Note[] = [];
+  files: EntityFile[] = [];
+  reminders: Reminder[] = [];
+  interactions: Interaction[] = [];
+  strengths: Strength[] = [];
   values = new Map<number, ValueRow>();
   /** The webhooks registered (`POST /webhooks`), by id. */
   webhooks = new Map<number, { id: number; webhook_url: string; subscriptions: string[] }>();
@@ -151,11 +202,12 @@ export class FakeAffinity {
   private readonly lists: { id: number; name: string; type: number }[];
   private readonly fields: ReturnType<typeof field>[];
 
-  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean; withoutReferenceFields?: boolean } = {}) {
+  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean; withoutReferenceFields?: boolean; personList?: boolean } = {}) {
     this.lists = [
       { id: LIST_ID, name: LIST_NAME, type: 1 },
       ...(options.portfolio ? [{ ...PORTFOLIO_LIST, type: 1 }] : []),
       ...(options.opportunityList ? [{ ...DEALS_LIST, type: 8 }] : []),
+      ...(options.personList ? [{ ...CONTACTS_LIST, type: 0 }] : []),
     ];
     this.fields = [
       ...FIELDS.filter((f) => !options.withoutReferenceFields || (f.value_type !== AFFINITY_VALUE_TYPE.PERSON && f.value_type !== AFFINITY_VALUE_TYPE.ORGANIZATION)),
@@ -194,7 +246,7 @@ export class FakeAffinity {
   }
 
   entry(orgId: number, listId: number = LIST_ID): Entry {
-    const entry: Entry = { id: this.id(), list_id: listId, entity_id: orgId, created_at: '2026-01-05T00:00:00.000Z' };
+    const entry: Entry = { id: this.id(), list_id: listId, entity_id: orgId, entity_type: this.lists.find((l) => l.id === listId)?.type ?? 1, created_at: '2026-01-05T00:00:00.000Z' };
     this.entries.set(entry.id, entry);
     return entry;
   }
@@ -203,6 +255,38 @@ export class FakeAffinity {
     const opportunity: Opportunity = { id: this.id(), name: input.name, organization_ids: input.orgIds ?? [], person_ids: [] };
     this.opportunities.set(opportunity.id, opportunity);
     return opportunity;
+  }
+
+  /** The history Affinity keeps on a record, tied to one organization, one person, one opportunity and one internal
+   *  person. Affinity names one parent on a file, a reply names none and an interaction is on one record: the fake names
+   *  all three on each so that every edge a program can follow lands. */
+  history(input: { organizationId: number; personId: number; opportunityId: number; internalId: number }): void {
+    const ids = { person_ids: [input.personId], organization_ids: [input.organizationId], opportunity_ids: [input.opportunityId] };
+    const note: Note = { id: this.id(), content: 'First call', created_at: '2026-01-06T00:00:00.000Z', parent_id: null, ...ids };
+    const reply: Note = { id: this.id(), content: 'Follow up', created_at: '2026-01-07T00:00:00.000Z', parent_id: note.id, ...ids };
+    this.notes.push(note, reply);
+    this.files.push({ id: this.id(), name: 'deck.pdf', size: 1024, person_id: input.personId, organization_id: input.organizationId, opportunity_id: input.opportunityId });
+    this.reminders.push({
+      id: this.id(),
+      type: 0,
+      status: 1,
+      content: 'Call back',
+      person: { id: input.personId },
+      organization: { id: input.organizationId },
+      opportunity: { id: input.opportunityId },
+      owner: { id: input.internalId },
+    });
+    this.interactions.push({
+      id: this.id(),
+      type: 0,
+      date: '2026-01-08T00:00:00.000Z',
+      title: 'Intro meeting',
+      notes: [note.id],
+      persons: [{ id: input.personId }],
+      scope: { person: input.personId, organization: input.organizationId, opportunity: input.opportunityId },
+    });
+    this.opportunities.get(input.opportunityId)?.person_ids.push(input.personId);
+    this.strengths.push({ internal_id: input.internalId, external_id: input.personId, strength: 0.5 });
   }
 
   value(input: { fieldId: number; entityId: number; entityType: EntityType; listEntryId?: number; value: unknown }): ValueRow {
@@ -227,7 +311,8 @@ export class FakeAffinity {
   }
 
   private personBody(person: Person) {
-    return { ...person, list_entries: [] };
+    const personLists = new Set(this.lists.filter((l) => l.type === 0).map((l) => l.id));
+    return { ...person, list_entries: [...this.entries.values()].filter((e) => e.entity_id === person.id && personLists.has(e.list_id)) };
   }
 
   private rowBody(row: ValueRow) {
@@ -337,16 +422,43 @@ export class FakeAffinity {
         return json(entry);
       }
 
-      // The history of a record: nothing is seeded, so each answers an empty page.
-      if (method === 'GET' && (m = path.match(/^\/(notes|entity-files|reminders)$/))) {
-        return json({ [m[1].replace('-', '_')]: [], next_page_token: null });
+      // The history of a record: each answers what `history` seeded, narrowed to the record a request names.
+      const scoped = (record: { person: number | null; organization: number | null; opportunity: number | null }) => {
+        const asked = (name: string) => url.searchParams.get(name);
+        return (
+          (asked('person_id') === null || record.person === Number(asked('person_id'))) &&
+          (asked('organization_id') === null || record.organization === Number(asked('organization_id'))) &&
+          (asked('opportunity_id') === null || record.opportunity === Number(asked('opportunity_id')))
+        );
+      };
+      if (method === 'GET' && path === '/notes') {
+        const hits = this.notes.filter((n) => scoped({ person: n.person_ids[0] ?? null, organization: n.organization_ids[0] ?? null, opportunity: n.opportunity_ids[0] ?? null }));
+        return json({ notes: hits, next_page_token: null });
+      }
+      if (method === 'GET' && (m = path.match(/^\/notes\/(\d+)$/))) {
+        const note = this.notes.find((n) => n.id === Number(m![1]));
+        return note ? json(note) : json({ message: 'not found' }, 404);
+      }
+      if (method === 'GET' && path === '/entity-files') {
+        const hits = this.files.filter((f) => scoped({ person: f.person_id, organization: f.organization_id, opportunity: f.opportunity_id }));
+        return json({ entity_files: hits, next_page_token: null });
+      }
+      if (method === 'GET' && path === '/reminders') {
+        const hits = this.reminders.filter((r) => scoped({ person: r.person?.id ?? null, organization: r.organization?.id ?? null, opportunity: r.opportunity?.id ?? null }));
+        return json({ reminders: hits, next_page_token: null });
+      }
+      if (method === 'GET' && path === '/interactions') {
+        const type = Number(url.searchParams.get('type'));
+        const hits = this.interactions.filter((i) => i.type === type && scoped(i.scope)).map(({ scope: _scope, ...interaction }) => interaction);
+        return json({ [INTERACTION_KEYS[type] ?? 'emails']: hits, next_page_token: null });
+      }
+      if (method === 'GET' && path === '/relationships-strengths') {
+        return json(this.strengths.filter((s) => s.external_id === Number(url.searchParams.get('external_id'))));
       }
 
       if (method === 'GET' && path === '/opportunities') {
-        return json(this.page([...this.opportunities.values()].map((o) => ({ ...o, list_entries: [] })), url, 'opportunities'));
+        return json(this.page([...this.opportunities.values()].map((o) => ({ ...o, list_entries: [...this.entries.values()].filter((e) => e.entity_id === o.id) })), url, 'opportunities'));
       }
-      if (method === 'GET' && path === '/interactions') return json({ emails: [], next_page_token: null });
-      if (method === 'GET' && path === '/relationships-strengths') return json([]);
 
       if (path === '/field-values' && method === 'GET') {
         const orgId = url.searchParams.get('organization_id');
