@@ -253,7 +253,7 @@ describe('a rate limit', () => {
       const failure = await client.api.conversations.replies({ channel: 'C1', ts: '1.1' }).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(SlackApiError);
       expect(failure).toMatchObject({
-        message: 'Slack rate-limited conversations.replies and asked to wait 600 seconds; this module waits at most 120 seconds',
+        message: 'Slack rate-limited conversations.replies and asked to wait 600 seconds; this module waits at most 120 seconds (raise the setting rate_limit_wait_seconds)',
         code: 'slack_webapi_rate_limited_error',
         retryAfter: 600,
       });
@@ -271,7 +271,7 @@ describe('a rate limit', () => {
       const client = createSlackClient({ token: freshToken(), baseUrl: api.baseUrl, fetch, retry: { sleep: async (ms) => void waits.push(ms) } });
       const failure = await client.api.conversations.history({ channel: 'C1' }).catch((error: unknown) => error);
       expect(failure).toMatchObject({
-        message: 'Slack rate-limited conversations.history again after 3 waits (it now asked to wait 60 seconds); this module waits at most 3 times in one call',
+        message: 'Slack rate-limited conversations.history again after 3 waits (it now asked to wait 60 seconds); this module waits at most 3 times in one call (raise the setting rate_limit_waits)',
         code: 'slack_webapi_rate_limited_error',
         retryAfter: 60,
       });

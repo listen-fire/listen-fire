@@ -44,6 +44,10 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 | `history_pages` | 25 | the most pages of 200 messages one read of a channel's `Messages` takes (at least 1) |
 | `replies_pages` | 25 | the most pages of 200 replies one read of a thread's `Replies` takes (at least 1) |
 | `channel_pages` | 50 | the most pages of 1000 channels one read of `Channels`, or a lookup of a channel by name, takes (at least 1) |
+| `rate_limit_wait_seconds` | 120 | the longest one rate limit wait of a run's call, in seconds (1 to 3600); a longer one fails the call naming this setting |
+| `rate_limit_waits` | 3 | how many rate limit waits one call of a run sits through (0 to 20); the next one fails the call naming this setting |
+| `refused_token_seconds` | 30 | how long a token Slack refused is not sent again, so the next calls fail at once naming the refusal, in seconds (0 to 3600) |
+| `cache_seconds` | 60 | how long a read of the users, of a channel or of its members is kept, in seconds (0 to 600); a user's profile is kept 5 times as long, the app's own identity 60 times |
 
 Deliveries arriving together that need the same lookup ask Slack once.
 

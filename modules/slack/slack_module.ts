@@ -14,7 +14,7 @@ import type { FileRef } from 'movement-engine/public/adapter';
 import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
 import { SlackAdapter, type SlackSources } from './adapter';
-import { SLACK_LOOKUP_SETTING_DECLARATIONS, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
+import { SLACK_CALL_SETTING_DECLARATIONS, SLACK_LOOKUP_SETTING_DECLARATIONS, callSettingsFrom, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
 import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
 import { SLACK_READ_LIMIT_DECLARATIONS, readLimitsFrom } from './paged_reads';
@@ -50,6 +50,7 @@ export function slackSourcesWith(ctx: ModuleContext<ModuleFileStreams>, hosted: 
             ...(baseUrl !== undefined ? { baseUrl } : {}),
             fetch: ctx.fetch,
             lookup: lookupSettingsFrom(ctx.config.constructionArgs),
+            calls: callSettingsFrom(ctx.config.constructionArgs),
             log: ctx.log,
           })
         : null;
@@ -88,7 +89,7 @@ export function defineSlackModule(hosted: SlackHosted = {}) {
     name: '@lf/slack',
     manifest: SLACK_MANIFEST,
     // How a delivery's lookups are bounded; an operator sets them at connect (`--setting`).
-    settings: [...SLACK_LOOKUP_SETTING_DECLARATIONS, ...SLACK_READ_LIMIT_DECLARATIONS],
+    settings: [...SLACK_LOOKUP_SETTING_DECLARATIONS, ...SLACK_READ_LIMIT_DECLARATIONS, ...SLACK_CALL_SETTING_DECLARATIONS],
     // Adapter protocol 2.6: a channel's messages, a message's reactions,
     // presses and replies arrive with the delivery that announced them
     // (`arrivals`), carrying the channel and message above them (`parents`).

@@ -162,6 +162,55 @@ export interface SlackAnswer {
   file_id?: string;
 }
 
+/** How long a call waits out Slack's rate limit, how long a refused token rests, and how long a read is kept: the operator's to set at connect. A value outside its range, or not a whole number, fails by name. */
+export interface SlackCallSettings {
+  /** `rate_limit_wait_seconds`: the longest one rate limit wait of the ordinary client (120). */
+  rateLimitWaitSeconds: number;
+  /** `rate_limit_waits`: how many such waits one call sits through (3). */
+  rateLimitWaits: number;
+  /** `refused_token_seconds`: how long a token Slack refused is not sent again (30). */
+  refusedTokenSeconds: number;
+  /** `cache_seconds`: how long `users.list`, `conversations.info` and `conversations.members` are kept (60). `users.info` is kept five times as long, `auth.test` sixty times. */
+  cacheSeconds: number;
+}
+
+export const DEFAULT_SLACK_CALL_SETTINGS: SlackCallSettings = { rateLimitWaitSeconds: 120, rateLimitWaits: 3, refusedTokenSeconds: 30, cacheSeconds: 60 };
+
+/** A bound of each setting, said once: the error text and the label read from it. */
+const CALL_SETTING_RANGES = {
+  rate_limit_wait_seconds: { least: 1, most: 3600 },
+  rate_limit_waits: { least: 0, most: 20 },
+  refused_token_seconds: { least: 0, most: 3600 },
+  cache_seconds: { least: 0, most: 600 },
+} as const;
+
+export const SLACK_CALL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
+  { name: 'rate_limit_wait_seconds', label: `The longest one rate limit wait of a run's call, in seconds, ${CALL_SETTING_RANGES.rate_limit_wait_seconds.least} to ${CALL_SETTING_RANGES.rate_limit_wait_seconds.most} (${DEFAULT_SLACK_CALL_SETTINGS.rateLimitWaitSeconds})`, optional: true },
+  { name: 'rate_limit_waits', label: `How many rate limit waits one call of a run sits through, ${CALL_SETTING_RANGES.rate_limit_waits.least} to ${CALL_SETTING_RANGES.rate_limit_waits.most} (${DEFAULT_SLACK_CALL_SETTINGS.rateLimitWaits})`, optional: true },
+  { name: 'refused_token_seconds', label: `How long a token Slack refused is not sent again, in seconds, ${CALL_SETTING_RANGES.refused_token_seconds.least} to ${CALL_SETTING_RANGES.refused_token_seconds.most} (${DEFAULT_SLACK_CALL_SETTINGS.refusedTokenSeconds})`, optional: true },
+  { name: 'cache_seconds', label: `How long a read of the users, a channel or its members is kept, in seconds, ${CALL_SETTING_RANGES.cache_seconds.least} to ${CALL_SETTING_RANGES.cache_seconds.most}; a user's profile is kept 5 times as long, the app's own identity 60 times (${DEFAULT_SLACK_CALL_SETTINGS.cacheSeconds})`, optional: true },
+];
+
+/** The call settings from an install's settings. One that is given and is not a whole number in its range throws, naming it: it is never replaced by the default. */
+export function callSettingsFrom(settings: Readonly<Record<string, string | undefined>>): SlackCallSettings {
+  const setting = (name: keyof typeof CALL_SETTING_RANGES, fallback: number) => {
+    const raw = settings[name];
+    if (raw === undefined) return fallback;
+    const { least, most } = CALL_SETTING_RANGES[name];
+    const parsed = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < least || parsed > most) {
+      throw new Error(`@lf/slack: the setting ${name} must be a whole number from ${least} to ${most}; it is ${JSON.stringify(raw)}.`);
+    }
+    return parsed;
+  };
+  return {
+    rateLimitWaitSeconds: setting('rate_limit_wait_seconds', DEFAULT_SLACK_CALL_SETTINGS.rateLimitWaitSeconds),
+    rateLimitWaits: setting('rate_limit_waits', DEFAULT_SLACK_CALL_SETTINGS.rateLimitWaits),
+    refusedTokenSeconds: setting('refused_token_seconds', DEFAULT_SLACK_CALL_SETTINGS.refusedTokenSeconds),
+    cacheSeconds: setting('cache_seconds', DEFAULT_SLACK_CALL_SETTINGS.cacheSeconds),
+  };
+}
+
 /** A call's parameters: sent as a form, any value that is not text, a number
  *  or a boolean sent as JSON. `undefined` and `null` are left out. */
 export type SlackParams = Readonly<Record<string, unknown>>;
@@ -174,6 +223,7 @@ export interface SlackClientOptions {
   /** The host's fetch: every request goes through it. */
   fetch: typeof fetch;
   lookup?: SlackLookupSettings;
+  calls?: SlackCallSettings;
   /** The kit's retry knobs for the ordinary client; the bounded client waits with `sleep` too. */
   retry?: Pick<RetryFetchOptions, 'sleep' | 'attempts' | 'budgetMs' | 'random' | 'now'>;
   /** Told of each wait before a retry of the ordinary client. */
@@ -185,18 +235,18 @@ const DEFAULT_BASE_URL = 'https://slack.com/api/';
 /** The methods that only read, although every Slack call is a POST: declared in package.json (`lf.kit.onlyReads`), which is where the kit's retry and the module test tool read them from. The kit sends a read again after a failure, and a write only when Slack refused it. */
 const DECLARED = declaredRequests(packageJson);
 
-/** How long each read is kept; a method not named is never cached. */
-const TTL_MS: Readonly<Record<string, number>> = {
-  'users.list': 1 * MINUTE,
-  'conversations.info': 1 * MINUTE,
-  'conversations.members': 1 * MINUTE,
+/** How long each read is kept, in multiples of `cache_seconds`; a method not named is never cached. */
+const CACHE_MULTIPLE: Readonly<Record<string, number>> = {
+  'users.list': 1,
+  'conversations.info': 1,
+  'conversations.members': 1,
   // Sender-email resolution (`users.info`) runs on every inbound message the
   // shared movements bot processes; profiles/emails are stable, so a 5-minute
   // cache collapses repeated lookups of the same user to one call per window.
-  'users.info': 5 * MINUTE,
+  'users.info': 5,
   // The app's bot user, whom a message `Mentions App` names: read for
   // every inbound message, fixed for the life of the token.
-  'auth.test': 60 * MINUTE,
+  'auth.test': 60,
 };
 
 /** A call's answer, settled or in flight: callers asking while one is in
@@ -242,10 +292,6 @@ function retryAfterSeconds(header: string | null): number | undefined {
   return Number.isNaN(seconds) ? undefined : seconds;
 }
 
-/** The longest one rate limit wait the ordinary client sits through, and how many it sits through in one call. */
-const MAX_RATE_LIMIT_WAIT_SECONDS = 120;
-const MAX_RATE_LIMIT_WAITS = 3;
-
 /** Raised under the kit's retry to end a call at once: the kit lets an error named `AbortError` through without asking again, and `reason` is what the caller gets. */
 class RateLimitStop extends Error {
   override readonly name = 'AbortError';
@@ -255,7 +301,6 @@ class RateLimitStop extends Error {
 }
 
 /** Tokens Slack refused, by base URL and token, and until when each is not sent again. Kept as long as the loaded copy lives. */
-const REFUSED_TOKEN_MS = 30_000;
 /** `again` makes the error a call of a kind would get: a write's says it was not applied. */
 const refusedTokens = new Map<string, { until: number; again: (write: boolean) => SlackApiError }>();
 
@@ -274,6 +319,7 @@ export class SlackWebApi {
   private readonly url: string;
   private readonly cache: CallCache;
   private readonly failureTtlMs: number;
+  private readonly calls: SlackCallSettings;
   private readonly hostFetch: typeof fetch;
   private readonly retry: SlackClientOptions['retry'];
   private readonly log: ModuleLog | undefined;
@@ -282,12 +328,13 @@ export class SlackWebApi {
   private readonly now: () => number;
   private readonly refusedKey: string;
 
-  constructor(options: { token: string; baseUrl: string; fetch: typeof fetch; cache: CallCache; failureTtlMs: number; bounds?: { timeoutMs: number; retries: number }; retry?: SlackClientOptions['retry']; log?: ModuleLog }) {
+  constructor(options: { token: string; baseUrl: string; fetch: typeof fetch; cache: CallCache; failureTtlMs: number; calls: SlackCallSettings; bounds?: { timeoutMs: number; retries: number }; retry?: SlackClientOptions['retry']; log?: ModuleLog }) {
     this.token = options.token;
     this.url = options.baseUrl.endsWith('/') ? options.baseUrl : `${options.baseUrl}/`;
     this.origin = URL.canParse(this.url) ? new URL(this.url).origin : undefined;
     this.cache = options.cache;
     this.failureTtlMs = options.failureTtlMs;
+    this.calls = options.calls;
     if (options.bounds !== undefined) this.bounds = options.bounds;
     this.sleep = options.retry?.sleep ?? sleepFor;
     this.now = options.retry?.now ?? Date.now;
@@ -313,14 +360,14 @@ export class SlackWebApi {
         // No usable Retry-After: the kit's own wait applies.
         if (seconds === undefined) return response;
         await response.body?.cancel().catch(() => undefined);
-        if (seconds > MAX_RATE_LIMIT_WAIT_SECONDS) {
-          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} and asked to wait ${seconds} seconds; this module waits at most ${MAX_RATE_LIMIT_WAIT_SECONDS} seconds`, seconds, this.refusedWrite(method)));
+        if (seconds > this.calls.rateLimitWaitSeconds) {
+          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} and asked to wait ${seconds} seconds; this module waits at most ${this.calls.rateLimitWaitSeconds} seconds (raise the setting rate_limit_wait_seconds)`, seconds, this.refusedWrite(method)));
         }
-        if (waits >= MAX_RATE_LIMIT_WAITS) {
-          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} again after ${MAX_RATE_LIMIT_WAITS} waits (it now asked to wait ${seconds} seconds); this module waits at most ${MAX_RATE_LIMIT_WAITS} times in one call`, seconds, this.refusedWrite(method)));
+        if (waits >= this.calls.rateLimitWaits) {
+          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} again after ${this.calls.rateLimitWaits} waits (it now asked to wait ${seconds} seconds); this module waits at most ${this.calls.rateLimitWaits} times in one call (raise the setting rate_limit_waits)`, seconds, this.refusedWrite(method)));
         }
         waits += 1;
-        this.log?.warn(`[SlackAdapter] Slack rate-limited ${method}; waiting ${seconds}s (wait ${waits} of ${MAX_RATE_LIMIT_WAITS})`);
+        this.log?.warn(`[SlackAdapter] Slack rate-limited ${method}; waiting ${seconds}s (wait ${waits} of ${this.calls.rateLimitWaits})`);
         await this.sleep(seconds * 1000);
       }
     };
@@ -364,8 +411,9 @@ export class SlackWebApi {
 
   /** A Web API method by its name. */
   call(method: string, params: SlackParams = {}): Promise<SlackAnswer> {
-    const ttl = TTL_MS[method];
-    if (ttl === undefined) return this.request(method, params);
+    const multiple = CACHE_MULTIPLE[method];
+    if (multiple === undefined) return this.request(method, params);
+    const ttl = multiple * this.calls.cacheSeconds * 1000;
     const key = JSON.stringify([method, params]);
     const now = this.now();
     const cached = this.cache.get(key);
@@ -477,7 +525,7 @@ export class SlackWebApi {
     const refusedToken = (again: (write: boolean) => SlackApiError): SlackApiError => {
       const now = this.now();
       for (const [other, entry] of refusedTokens) if (entry.until <= now) refusedTokens.delete(other);
-      refusedTokens.set(this.refusedKey, { until: now + REFUSED_TOKEN_MS, again });
+      refusedTokens.set(this.refusedKey, { until: now + this.calls.refusedTokenSeconds * 1000, again });
       return again(write);
     };
     if (response.status === 429) {
@@ -541,14 +589,15 @@ export class SlackAPIClient {
    *  rate-limited call fails at once. */
   readonly lookups: SlackWebApi;
 
-  constructor({ token, baseUrl = DEFAULT_BASE_URL, fetch: hostFetch, lookup = DEFAULT_SLACK_LOOKUP_SETTINGS, retry, log }: SlackClientOptions) {
-    this.api = new SlackWebApi({ token, baseUrl, fetch: hostFetch, cache: cacheFor('ordinary', token, baseUrl), failureTtlMs: 0, retry, log });
+  constructor({ token, baseUrl = DEFAULT_BASE_URL, fetch: hostFetch, lookup = DEFAULT_SLACK_LOOKUP_SETTINGS, calls = DEFAULT_SLACK_CALL_SETTINGS, retry, log }: SlackClientOptions) {
+    this.api = new SlackWebApi({ token, baseUrl, fetch: hostFetch, cache: cacheFor('ordinary', token, baseUrl), failureTtlMs: 0, calls, retry, log });
     this.lookups = new SlackWebApi({
       token,
       baseUrl,
       fetch: hostFetch,
       cache: cacheFor('bounded', token, baseUrl),
       failureTtlMs: lookup.failureCacheMs,
+      calls,
       bounds: { timeoutMs: lookup.timeoutMs, retries: lookup.retries },
       retry,
     });
