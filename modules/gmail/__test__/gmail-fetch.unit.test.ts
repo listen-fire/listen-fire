@@ -289,3 +289,63 @@ describe('the size of a message', () => {
     expect(GMAIL_MAX_MESSAGE_BYTES).toBe(25 * 1024 * 1024);
   });
 });
+
+// An attachment is read with the same retry rules as any other read: the kit's
+// (four tries, a wait before each repeat), with a 403 that is a rate limit
+// counted as a 429. Nothing is stored by a read that failed.
+describe('an attachment read', () => {
+  const attachment = () => json(200, { size: 3, data: 'AQID' });
+  const ask = (client: GmailApiClient) => client.getAttachment({ messageId: 'm-1', attachmentId: 'a-1', maxBytes: 100 });
+  const overRate = (reason: string) => json(403, { error: { code: 403, message: 'Rate Limit Exceeded', errors: [{ reason, domain: 'usageLimits' }] } });
+  const refusedGrant = () => json(403, { error: { code: 403, message: 'Insufficient Permission', errors: [{ reason: 'insufficientPermissions' }] } });
+
+  it('is sent again after a 429, after a wait', async () => {
+    const { client, sent, waits } = clientOver([refused(429, 'Too Many Requests'), attachment()]);
+    await expect(ask(client)).resolves.toEqual(Uint8Array.from([1, 2, 3]));
+    expect(sent).toHaveLength(2);
+    expect(waits).toHaveLength(1);
+  });
+
+  it('ends after four tries when a 429 never lifts, naming the operation and the status', async () => {
+    const { client, sent } = clientOver([refused(429, 'Too Many Requests')]);
+    await expect(ask(client)).rejects.toMatchObject({ failure: 'other', status: 429, message: expect.stringMatching(/^Gmail users\.messages\.attachments\.get failed \(other 429\)/) });
+    expect(sent).toHaveLength(4);
+  });
+
+  it.each([500, 502, 503, 504])('is sent again after a %i, after a wait', async (status) => {
+    const { client, sent, waits } = clientOver([refused(status), attachment()]);
+    await expect(ask(client)).resolves.toEqual(Uint8Array.from([1, 2, 3]));
+    expect(sent).toHaveLength(2);
+    expect(waits).toHaveLength(1);
+  });
+
+  it('ends after four tries when a 503 never lifts, naming the operation and the status', async () => {
+    const { client, sent } = clientOver([refused(503, 'Service Unavailable')]);
+    await expect(ask(client)).rejects.toMatchObject({ failure: 'other', status: 503, message: expect.stringMatching(/^Gmail users\.messages\.attachments\.get failed \(other 503\).*HTTP 503 after 4 attempts/) });
+    expect(sent).toHaveLength(4);
+  });
+
+  it('is not sent again after a 501', async () => {
+    const { client, sent } = clientOver([refused(501, 'Not Implemented')]);
+    await expect(ask(client)).rejects.toMatchObject({ status: 501 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(['rateLimitExceeded', 'userRateLimitExceeded'])('is sent again after a 403 that is a rate limit (%s)', async (reason) => {
+    const { client, sent } = clientOver([overRate(reason), attachment()]);
+    await expect(ask(client)).resolves.toEqual(Uint8Array.from([1, 2, 3]));
+    expect(sent).toHaveLength(2);
+  });
+
+  it('is not sent again after a 403 that is the day\'s quota, and says so', async () => {
+    const { client, sent } = clientOver([overRate('dailyLimitExceeded'), attachment()]);
+    await expect(ask(client)).rejects.toMatchObject({ failure: 'rate_limited', status: 403, message: expect.stringMatching(/^Gmail users\.messages\.attachments\.get failed \(rate_limited 403\).*dailyLimitExceeded/) });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is not sent again after a 403 that is a grant Gmail refuses, which is reported as the delegation', async () => {
+    const { client, sent } = clientOver([refusedGrant(), attachment()]);
+    await expect(ask(client)).rejects.toMatchObject({ failure: 'delegation', status: 403, message: expect.stringMatching(/^Gmail users\.messages\.attachments\.get failed \(delegation 403\)/) });
+    expect(sent).toHaveLength(1);
+  });
+});

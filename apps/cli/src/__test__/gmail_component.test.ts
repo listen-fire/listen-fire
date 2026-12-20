@@ -309,6 +309,23 @@ test('a setting that cannot be read fails the call by name', { timeout: 5 * 60_0
   }
 });
 
+test('Gmail as a component: a value that is not a whole number for an attachment setting fails the call, naming the setting', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'figures.csv', contentType: 'text/csv', content: 'a,b\n1,2\n' }] });
+    for (const [setting, movement] of [['max_attachment_bytes', 'read_attachment'], ['max_attached_bytes', 'inline']] as const) {
+      const { dir } = await gmailProject(fake, 'gmail', 'henry_mail', { [setting]: 'lots' });
+      written(dir);
+      const failed = await run(dir, 'run', movement);
+      assert.notEqual(failed.code, 0, failed.out);
+      assert.ok(failed.out.includes(`Gmail setting ${setting}: a whole number from 1 to`) && failed.out.includes('got "lots"'), failed.out);
+    }
+    assert.equal((await fake.state()).outbox.length, 0, 'nothing was sent');
+  } finally {
+    await fake.stop();
+  }
+});
+
 test('Gmail as a component: a draft is kept unsent, signed in with drafts enabled', { timeout: 5 * 60_000 }, async () => {
   const fake = await fakeChannels();
   try {

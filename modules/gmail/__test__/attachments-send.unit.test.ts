@@ -136,11 +136,56 @@ describe('files attached to a send', () => {
     expect(requests).toEqual([]);
   });
 
-  it('has a default that leaves room for the encoding of a 25 MiB message', () => {
+  it('has a default that leaves room for the encoding of a message at Gmail\'s limit, line breaks counted', () => {
     expect(GMAIL_DEFAULT_SETTINGS.maxAttachedBytes).toBe(GMAIL_ATTACHED_BYTES_DEFAULT);
-    expect(Math.ceil((GMAIL_ATTACHED_BYTES_DEFAULT * 4) / 3)).toBeLessThan(GMAIL_MAX_MESSAGE_BYTES);
+    const columns = Math.ceil(GMAIL_ATTACHED_BYTES_DEFAULT / 3) * 4;
+    const encoded = columns + (Math.ceil(columns / 76) - 1) * 2;
+    expect(encoded).toBeLessThan(GMAIL_MAX_MESSAGE_BYTES);
+    expect(GMAIL_MAX_MESSAGE_BYTES - encoded).toBeGreaterThan(256 * 1024);
+  });
+
+  describe('the default limit, with a body, through the client that refuses a message past Gmail\'s limit', () => {
+    const request = () => {
+      const requests: number[] = [];
+      const client = new GmailApiClient({ mailbox: 'me@example.com', method: 'delegated' }, { accessToken: async () => 'tok', fetch: async (_url, init) => (requests.push(String(init?.body).length), new Response(JSON.stringify({ id: 's-1', threadId: 't-1' }), { status: 200, headers: { 'content-type': 'application/json' } })), baseUrl: 'http://gmail.test' });
+      return { client, requests };
+    };
+    const fields = (body: string) => ({ to: ['you@example.com'], subject: 'Hi', body, files: stored('a.bin') });
+
+    it('sends files of the default size with a body of 100 KiB', async () => {
+      const { client, requests } = request();
+      const { readFile } = holding({ 'a.bin': new Uint8Array(GMAIL_ATTACHED_BYTES_DEFAULT) });
+      await sendGmailMessage({ client, log: silentLog, readFile, maxAttachedBytes: GMAIL_DEFAULT_SETTINGS.maxAttachedBytes, fields: fields('x'.repeat(100 * 1024)) });
+      expect(requests).toHaveLength(1);
+    });
+
+    it('refuses the same files with a body of 1 MiB, by name, before any request', async () => {
+      const { client, requests } = request();
+      const { readFile } = holding({ 'a.bin': new Uint8Array(GMAIL_ATTACHED_BYTES_DEFAULT) });
+      await expect(sendGmailMessage({ client, log: silentLog, readFile, maxAttachedBytes: GMAIL_DEFAULT_SETTINGS.maxAttachedBytes, fields: fields('x'.repeat(1024 * 1024)) })).rejects.toMatchObject({
+        writeOutcome: 'not_applied',
+        message: expect.stringMatching(new RegExp(`the message is \\d+ bytes and the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes`)),
+      });
+      expect(requests).toEqual([]);
+    });
+  });
+
+  it('attaches a file of 0 bytes, as an empty part', async () => {
+    const { client, sent } = stub();
+    const { readFile } = holding({ 'empty.txt': new Uint8Array() });
+    await sendGmailMessage({ client, log: silentLog, readFile, maxAttachedBytes: 100, fields: fieldsWith(stored('empty.txt', 0)) });
+    expect(rawText(sent[0])).toMatch(/Content-Disposition: attachment; filename="empty\.txt"\r\n\r\n\r\n--=_listen_fire_[0-9a-f]{32}--$/);
+  });
+
+  it.each(['max_attachment_bytes', 'max_attached_bytes'])('refuses a value of %s that is not a whole number, naming the setting and the value', (name) => {
+    for (const value of ['lots', '1.5', '', '-1', '1e3', '0x10', ' 5']) {
+      expect(() => gmailSettingsFrom({ [name]: value })).toThrow(new RegExp(`^Gmail setting ${name}: a whole number from 1 to \\d+ \\(default \\d+\\), got ${JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+    }
+  });
+
+  it('refuses 0 and a value past its upper bound, for both settings', () => {
     expect(() => gmailSettingsFrom({ max_attached_bytes: '0' })).toThrow(/max_attached_bytes/);
-    expect(() => gmailSettingsFrom({ max_attached_bytes: String(25 * 1024 * 1024 + 1) })).toThrow(/max_attached_bytes/);
+    expect(() => gmailSettingsFrom({ max_attached_bytes: String(GMAIL_MAX_MESSAGE_BYTES + 1) })).toThrow(/max_attached_bytes/);
   });
 });
 
