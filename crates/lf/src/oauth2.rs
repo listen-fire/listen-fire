@@ -191,6 +191,10 @@ const RESERVED_EXCHANGE_HEADERS: [&str; 16] = [
 /// scope list and token address are well under a text's.
 pub const MOST_DECLARED_NAME_CHARS: usize = 128;
 pub const MOST_DECLARED_TEXT_CHARS: usize = 2048;
+/// The most claims, and the most of each other list or map a `jwtBearer` declaration carries (its fields, token
+/// address parts, exchange headers), so that the whole printout of what a person approves is read on one screen.
+pub const MOST_DECLARED_CLAIMS: usize = 32;
+pub const MOST_DECLARED_ITEMS: usize = 16;
 
 /// The claims listen-fire sets from the address and the clock.
 const HOST_CLAIMS: [&str; 4] = ["aud", "iat", "exp", "nbf"];
@@ -611,6 +615,20 @@ fn not_plain(member: &str, field: &str) -> DeclarationError {
 /// A `jwtBearer` block, read as data and held to section 4's rules (plans SIGN-DESIGN.md).
 fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclaration, DeclarationError> {
     let refused = |why: String| Err(DeclarationError::Refused(why));
+    let counted = |member: &str, count: usize, most: usize| match count > most {
+        true => Err(DeclarationError::Refused(format!("{member}: holds {count} entries, more than the {most} a jwtBearer declaration may, which is printed for a person to read whole"))),
+        false => Ok::<(), DeclarationError>(()),
+    };
+    counted("credentials.fields", fields.len(), MOST_DECLARED_ITEMS)?;
+    if let Some(Js::Obj(claims)) = raw.get("claims") {
+        counted("credentials.jwtBearer.claims", claims.len(), MOST_DECLARED_CLAIMS)?;
+    }
+    if let Some(parts) = raw.get("tokenAddress").and_then(Js::as_array) {
+        counted("credentials.jwtBearer.tokenAddress", parts.len(), MOST_DECLARED_ITEMS)?;
+    }
+    if let Some(Js::Obj(headers)) = raw.get("exchangeHeaders") {
+        counted("credentials.jwtBearer.exchangeHeaders", headers.len(), MOST_DECLARED_ITEMS)?;
+    }
     for (at, field) in fields.iter().enumerate() {
         if let Some(earlier) = fields[..at].iter().find(|earlier| same_name(&earlier.name, &field.name)) {
             return refused(format!("credentials.fields: {} and {} are one field to listen-fire, which matches field names ignoring case", earlier.name, field.name));
@@ -1098,6 +1116,32 @@ mod tests {
         assert!(scope("caf\u{e9}").is_ok());
         // Only a jwtBearer declaration is printed for approval, so only its texts are held to this.
         assert!(declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "token", "label": "\u001b[2K" }] }]"#).is_ok());
+    }
+
+    #[test]
+    fn the_number_of_claims_fields_address_parts_and_headers_is_capped_where_the_declaration_is_read() {
+        let claims = |n: usize| format!("{{ {} }}", (0..n).map(|at| format!(r#""c{at}": {{ "text": "x" }}"#)).collect::<Vec<_>>().join(", "));
+        assert!(google(&[("claims", Some(&claims(MOST_DECLARED_CLAIMS)))]).is_ok());
+        assert_eq!(
+            google(&[("claims", Some(&claims(MOST_DECLARED_CLAIMS + 1)))]),
+            refusal("credentials.jwtBearer.claims: holds 33 entries, more than the 32 a jwtBearer declaration may, which is printed for a person to read whole")
+        );
+        let address = |n: usize| format!("[{}]", (0..n).map(|at| if at == 0 { r#"{ "text": "https://oauth2.googleapis.com/token" }"#.to_string() } else { r#"{ "text": "/" }"#.to_string() }).collect::<Vec<_>>().join(", "));
+        assert!(google(&[("tokenAddress", Some(&address(MOST_DECLARED_ITEMS)))]).is_ok());
+        assert_eq!(
+            google(&[("tokenAddress", Some(&address(MOST_DECLARED_ITEMS + 1)))]),
+            refusal("credentials.jwtBearer.tokenAddress: holds 17 entries, more than the 16 a jwtBearer declaration may, which is printed for a person to read whole")
+        );
+        let headers = |n: usize| format!("{{ {} }}", (0..n).map(|at| format!(r#""x-h{at}": "v""#)).collect::<Vec<_>>().join(", "));
+        assert!(google(&[("exchangeHeaders", Some(&headers(MOST_DECLARED_ITEMS)))]).is_ok());
+        assert_eq!(
+            google(&[("exchangeHeaders", Some(&headers(MOST_DECLARED_ITEMS + 1)))]),
+            refusal("credentials.jwtBearer.exchangeHeaders: holds 17 entries, more than the 16 a jwtBearer declaration may, which is printed for a person to read whole")
+        );
+        let fields = |n: usize| format!("[{}]", ["{ \"name\": \"client_email\", \"secret\": false }".to_string(), "{ \"name\": \"private_key\" }".to_string()].into_iter().chain((2..n).map(|at| format!(r#"{{ "name": "f{at}", "secret": false }}"#))).collect::<Vec<_>>().join(", "));
+        let with_fields = |n: usize| jwt(&fields(n), r#"{ "key": "private_key", "algorithm": "RS256", "claims": { "iss": { "field": "client_email" } }, "audience": "tokenAddress", "statementSeconds": 300, "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm", "answer": { "token": "access_token" } }"#, &[]);
+        assert!(with_fields(MOST_DECLARED_ITEMS).is_ok());
+        assert_eq!(with_fields(MOST_DECLARED_ITEMS + 1), refusal("credentials.fields: holds 17 entries, more than the 16 a jwtBearer declaration may, which is printed for a person to read whole"));
     }
 
     #[test]

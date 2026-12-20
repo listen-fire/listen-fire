@@ -127,6 +127,15 @@ test('connect and credential add print the declaration before the key, the pin i
     assert.match(connected, /^ {2}the token host: "127\.0\.0\.1"$/m);
     assert.match(connected, /^ {4}"scope": "https:\/\/www\.googleapis\.com\/auth\/cloud-platform"$/m);
     assert.match(connected, /^ {2}listen-fire does not hold acme_crm to a list of hosts, so this printout is the only check on where the statement goes$/m);
+    // The address, its host and the sentence about no list of hosts come before every claim; the printout ends repeating the host and counting its lines.
+    const printout = connected.split('\n');
+    const first = printout.findIndex((line) => line.startsWith("acme_crm's credential "));
+    assert.match(printout[first + 1] ?? '', /^ {2}the token address: "http:\/\/127\.0\.0\.1:\d+\/token"$/, connected);
+    assert.match(printout[first + 2] ?? '', /^ {2}the token host: "127\.0\.0\.1"$/);
+    assert.equal(printout[first + 3], '  listen-fire does not hold acme_crm to a list of hosts, so this printout is the only check on where the statement goes');
+    const closing = printout.findIndex((line) => line.startsWith('  the statement goes to the token host '));
+    assert.equal(printout[closing], `  the statement goes to the token host "127.0.0.1"; this declaration printed ${closing - first + 1} lines, this one included`);
+    assert.ok(printout.findIndex((line) => line.includes('"scope"')) > first + 3, 'the claims follow the address');
 
     // Google's key file as it is downloaded, pretty printed over many lines, pasted into the key field, which is asked first.
     const keyFile = JSON.stringify({ type: 'service_account', project_id: 'p', private_key_id: 'abc', private_key: pem('pkcs8_2048.pem'), client_email: EMAIL, client_id: '123' }, null, 2);

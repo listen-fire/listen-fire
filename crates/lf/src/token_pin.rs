@@ -266,16 +266,25 @@ pub struct Printing<'a> {
     pub held_to_its_hosts: bool,
 }
 
+/// The printout opens with where the statement goes (the token address and its host, and that the host holds the
+/// module to no list of hosts when it does not), then what is signed, and closes by repeating the host and
+/// counting its own lines, so that a long declaration cannot push either out of sight at a terminal.
 pub fn printout(printing: &Printing<'_>) -> Vec<String> {
     let Printing { module, declaration, held_to_its_hosts } = *printing;
     let Some(jwt) = declaration.jwt_bearer() else { return Vec::new() };
     let module = escaped(module);
+    let host = quoted(&jwt.token_host().unwrap_or_default());
     let mut lines = vec![
         format!("{module}'s credential {}: listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to {module}", quoted(&declaration.name)),
-        format!("  the key: the field {} ({}), which listen-fire does not send to {module}", quoted(&jwt.key), algorithm_name(jwt.algorithm)),
-        format!("  every field but {} is sent to {module}", quoted(&jwt.key)),
-        "  the statement says:".to_string(),
+        format!("  the token address: {}", quoted(&address_written(&jwt.token_address))),
+        format!("  the token host: {host}"),
     ];
+    if !held_to_its_hosts {
+        lines.push(format!("  listen-fire does not hold {module} to a list of hosts, so this printout is the only check on where the statement goes"));
+    }
+    lines.push(format!("  the key: the field {} ({}), which listen-fire does not send to {module}", quoted(&jwt.key), algorithm_name(jwt.algorithm)));
+    lines.push(format!("  every field but {} is sent to {module}", quoted(&jwt.key)));
+    lines.push("  the statement says:".to_string());
     for (name, claim) in &jwt.claims {
         let name = quoted(name);
         lines.push(match claim {
@@ -291,8 +300,6 @@ pub fn printout(printing: &Printing<'_>) -> Vec<String> {
         Audience::None => "    aud: none. This statement names no receiver: whoever receives it can use it at the vendor until it ends".to_string(),
     });
     lines.push(format!("    it ends {} seconds after the time it says it was made", jwt.statement_seconds));
-    lines.push(format!("  the token address: {}", quoted(&address_written(&jwt.token_address))));
-    lines.push(format!("  the token host: {}", quoted(&jwt.token_host().unwrap_or_default())));
     lines.push(match jwt.statement_in {
         StatementIn::AssertionForm => "  the statement is posted as a form (grant_type jwt-bearer, assertion)".to_string(),
         StatementIn::BearerHeader => "  the statement is posted as the Authorization bearer, with an empty body".to_string(),
@@ -309,9 +316,7 @@ pub fn printout(printing: &Printing<'_>) -> Vec<String> {
     for kept in &jwt.answer.keep {
         lines.push(format!("  also kept from the answer and sent to {module}: {}", quoted(kept)));
     }
-    if !held_to_its_hosts {
-        lines.push(format!("  listen-fire does not hold {module} to a list of hosts, so this printout is the only check on where the statement goes"));
-    }
+    lines.push(format!("  the statement goes to the token host {host}; this declaration printed {} lines, this one included", lines.len() + 1));
     lines
 }
 
@@ -533,6 +538,8 @@ mod tests {
             lines,
             [
                 "wake's credential \"gsa\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to wake",
+                "  the token address: \"https://oauth2.googleapis.com/token\"",
+                "  the token host: \"oauth2.googleapis.com\"",
                 "  the key: the field \"private_key\" (RS256), which listen-fire does not send to wake",
                 "  every field but \"private_key\" is sent to wake",
                 "  the statement says:",
@@ -541,16 +548,31 @@ mod tests {
                 "    \"sub\": the field \"subject\", left out when it is empty",
                 "    aud: the token address",
                 "    it ends 300 seconds after the time it says it was made",
-                "  the token address: \"https://oauth2.googleapis.com/token\"",
-                "  the token host: \"oauth2.googleapis.com\"",
                 "  the statement is posted as a form (grant_type jwt-bearer, assertion)",
                 "  with the header \"accept\": \"application/json\"",
                 "  from the answer: the token from \"access_token\", its lifetime in seconds from \"expires_in\"",
                 "  also kept from the answer and sent to wake: \"token_type\"",
+                "  the statement goes to the token host \"oauth2.googleapis.com\"; this declaration printed 16 lines, this one included",
             ]
         );
         let typed = as_typed(&declaration, &Fields::from([("client_email".into(), "wake@p.example".into()), ("private_key".into(), "never printed".into())]));
         assert_eq!(typed, ["  with what was typed, the statement says:", "    \"iss\": \"wake@p.example\"", "    \"scope\": \"https://www.googleapis.com/auth/cloud-platform\"", "    \"sub\": left out", "  and goes to \"https://oauth2.googleapis.com/token\""]);
+    }
+
+    #[test]
+    fn the_fullest_declaration_still_prints_the_address_first_and_its_host_and_a_count_last() {
+        let claims: Vec<String> = (0..crate::oauth2::MOST_DECLARED_CLAIMS).map(|at| format!(r#""c{at:02}": {{ "text": "v" }}"#)).collect();
+        let headers: Vec<String> = (0..crate::oauth2::MOST_DECLARED_ITEMS).map(|at| format!(r#""x-h{at:02}": "v""#)).collect();
+        let full = GOOGLE
+            .replace(r#""iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true }"#, &claims.join(", "))
+            .replace(r#""accept": "application/json""#, &headers.join(", "));
+        let declaration = read(&full);
+        let lines = printout(&Printing { module: "wake", declaration: &declaration, held_to_its_hosts: false });
+        assert_eq!(lines[1], "  the token address: \"https://oauth2.googleapis.com/token\"");
+        assert_eq!(lines[2], "  the token host: \"oauth2.googleapis.com\"");
+        assert_eq!(lines[3], "  listen-fire does not hold wake to a list of hosts, so this printout is the only check on where the statement goes");
+        assert_eq!(lines.len(), 61);
+        assert_eq!(lines.last().unwrap(), "  the statement goes to the token host \"oauth2.googleapis.com\"; this declaration printed 61 lines, this one included");
     }
 
     #[test]
@@ -566,7 +588,8 @@ mod tests {
         assert!(lines.contains(&"  the token address: \"https://api.github.com/app/installations/{installation_id}/access_tokens\"".to_string()));
         assert!(lines.contains(&"  the token host: \"api.github.com\"".to_string()));
         assert!(lines.contains(&"  the statement is posted as the Authorization bearer, with an empty body".to_string()));
-        assert_eq!(lines.last().unwrap(), "  listen-fire does not hold octo to a list of hosts, so this printout is the only check on where the statement goes");
+        assert_eq!(lines[3], "  listen-fire does not hold octo to a list of hosts, so this printout is the only check on where the statement goes", "right after the token host, before any claim");
+        assert_eq!(lines.last().unwrap(), &format!("  the statement goes to the token host \"api.github.com\"; this declaration printed {} lines, this one included", lines.len()));
         let typed = as_typed(&declaration, &Fields::from([("app_id".into(), "12".into()), ("installation_id".into(), "345".into())]));
         assert_eq!(typed.last().unwrap(), "  and goes to \"https://api.github.com/app/installations/345/access_tokens\"");
     }
@@ -656,6 +679,9 @@ mod tests {
             lines,
             [
                 "wake's credential \"gsa\": listen-fire signs a statement with a key and exchanges it for a token, which it keeps and sends to wake",
+                "  the token address: \"https://oauth2.googleapis.com/token\"",
+                "  the token host: \"oauth2.googleapis.com\"",
+                "  listen-fire does not hold wake to a list of hosts, so this printout is the only check on where the statement goes",
                 "  the key: the field \"private_key\" (RS256), which listen-fire does not send to wake",
                 "  every field but \"private_key\" is sent to wake",
                 "  the statement says:",
@@ -664,13 +690,11 @@ mod tests {
                 "    \"sub\": the field \"subject\", left out when it is empty",
                 "    aud: the token address",
                 "    it ends 300 seconds after the time it says it was made",
-                "  the token address: \"https://oauth2.googleapis.com/token\"",
-                "  the token host: \"oauth2.googleapis.com\"",
                 "  the statement is posted as a form (grant_type jwt-bearer, assertion)",
                 "  with the header \"accept\": \"application/json\"",
                 "  from the answer: the token from \"access_token\", its lifetime in seconds from \"expires_in\"",
                 r#"  also kept from the answer and sent to wake: "token_type\u{1b}[8m""#,
-                "  listen-fire does not hold wake to a list of hosts, so this printout is the only check on where the statement goes",
+                "  the statement goes to the token host \"oauth2.googleapis.com\"; this declaration printed 17 lines, this one included",
             ]
         );
         assert!(lines.iter().all(|line| line.chars().all(|c| (' '..='~').contains(&c))), "every line is printable ASCII");
