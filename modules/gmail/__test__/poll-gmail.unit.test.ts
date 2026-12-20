@@ -1083,3 +1083,55 @@ describe('a listen on Labelings', () => {
     );
   });
 });
+
+describe('the settings poll_batch and resync_hours', () => {
+  const many = (count: number) => Array.from({ length: count }, (_, i) => added(`m${i}`, String(4001 + i)));
+
+  it('poll_batch stays 100: a poll takes a hundred changes and the rest waits', async () => {
+    const refs = many(150);
+    const { source } = pollWith({ messages: refs.map((ref) => wireMessage(ref.id)), history: { INBOX: [{ added: refs }, { added: [], historyId: '5000' }] } });
+    const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+    expect(answer.arrivals).toHaveLength(100);
+  });
+
+  it('poll_batch given as 40: a poll takes forty, and a search is asked 40 at a time', async () => {
+    const refs = many(150);
+    const { client, calls } = fakeClient({ messages: refs.map((ref) => wireMessage(ref.id)), history: { INBOX: [{ added: refs }, { added: [], historyId: '5000' }] } });
+    const source = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom({ poll_batch: '40' }) });
+    const answer = await source.poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+    expect(answer.arrivals).toHaveLength(40);
+    expect(answer.cursor).toMatchObject({ historyId: '4040' });
+    const expired = fakeClient({ messages: [], historyExpired: true });
+    await new GmailPollSource(async () => asClient(expired.client), { settings: gmailSettingsFrom({ poll_batch: '40' }) }).poll({ edge: 'Messages', filter: INBOX, cursor: MARK });
+    expect(expired.calls.list[0]?.maxResults).toBe(40);
+  });
+
+  it.each(['0', '501', '1.5', 'many'])('poll_batch of %j is refused by name', (raw) => {
+    expect(() => gmailSettingsFrom({ poll_batch: raw })).toThrow('Gmail setting poll_batch: a whole number from 1 to 500 (default 100)');
+  });
+
+  describe('resync_hours', () => {
+    const NOW = Date.UTC(2026, 8, 28, 12, 0);
+    beforeEach(() => void jest.spyOn(Date, 'now').mockImplementation(() => NOW));
+    afterEach(() => jest.restoreAllMocks());
+
+    const searchedFrom = async (settings: Record<string, string>) => {
+      const { client, calls } = fakeClient({ messages: [], historyExpired: true });
+      const source = new GmailPollSource(async () => asClient(client), { settings: gmailSettingsFrom(settings) });
+      await source.poll({ edge: 'Messages', filter: INBOX, cursor: { historyId: '4000' } });
+      return Number(/after:(\d+)/.exec(calls.list[0]?.query ?? '')?.[1]);
+    };
+
+    it('stays 24 hours back from now, less the overlap, when the checkpoint holds no last seen time', async () => {
+      expect(await searchedFrom({})).toBe(NOW / 1000 - 24 * 3600 - 900);
+    });
+
+    it('is the setting when given', async () => {
+      expect(await searchedFrom({ resync_hours: '72' })).toBe(NOW / 1000 - 72 * 3600 - 900);
+    });
+
+    it.each(['0', '745', '1.5', 'days'])('%j is refused by name', (raw) => {
+      expect(() => gmailSettingsFrom({ resync_hours: raw })).toThrow('Gmail setting resync_hours: a whole number from 1 to 744 (default 24)');
+    });
+  });
+});

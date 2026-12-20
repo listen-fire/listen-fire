@@ -106,6 +106,8 @@ decided once:
 | --- | --- | --- |
 | `search_ceiling` | 100 | The most messages one walk of `Messages` reads, 1 to 500. |
 | `search_pages` | 20 | The most pages of Gmail's list one walk reads. |
+| `poll_batch` | 100 | The most changes one poll delivers (1 to 500). A poll that meets more takes this many and the rest arrives on the next poll. |
+| `resync_hours` | 24 | How many hours back a resync reaches when its checkpoint holds no last seen time (1 to 744). |
 | `resync_pages` | 100 | The most pages of 100 messages one search after Gmail dropped its change marker reads, every reading counted. |
 | `narrow_pages` | 5 | The most pages of 100 of the query's own search one poll reads, and of a search for one message. |
 | `pending_grace_seconds` | 900 | How long a new message the query does not show yet waits for Gmail's search before it is decided, 300 to 86,400. |

@@ -57,15 +57,6 @@ type Arrival = Extract<PollEdgeAnswer['arrivals'][number], { landing: unknown }>
 /** Gmail's search leaves these out unless the request asks for them. */
 const SPAM_AND_TRASH = new Set(['SPAM', 'TRASH']);
 
-/** How many changes one poll will deliver. A poll that meets more than this
- *  advances the mark only over what it took, so the rest arrives on the next
- *  poll rather than being lost. */
-const MAX_PER_TICK = 100;
-
-/** How far back a resync reaches when the cursor carries no last seen time
- *  — which can only happen to a row written before both marks existed. */
-const RESYNC_FALLBACK_MS = 24 * 60 * 60 * 1000;
-
 const LABEL_FIELD = 'Label';
 const LABEL_TYPE_FIELD = 'Label Type';
 const LABELS_FIELD = 'Labels';
@@ -451,9 +442,9 @@ export class GmailPollSource {
     try {
       const reads: LabelHistory[] = [];
       for (const read of plan.reads) {
-        reads.push(await readLabelHistory({ client, startHistoryId: input.historyId, ...read }));
+        reads.push(await readLabelHistory({ client, batch: this.settings.pollBatch, startHistoryId: input.historyId, ...read }));
       }
-      return takeChanges(reads, { arrivals: input.messages, counts: plan.counts });
+      return takeChanges(reads, { arrivals: input.messages, counts: plan.counts, batch: this.settings.pollBatch });
     } catch (error) {
       if (!(error instanceof GmailApiError) || error.failure !== 'history_expired') throw error;
     }
@@ -466,7 +457,7 @@ export class GmailPollSource {
     const overlap = this.settings.resyncOverlapSeconds;
     const sinceMs = input.lastSeenAt ? Date.parse(input.lastSeenAt) : NaN;
     // Back by the overlap too: the host's clock and Google's need not agree.
-    const since = (Number.isNaN(sinceMs) ? input.now - RESYNC_FALLBACK_MS : sinceMs) - overlap * 1000;
+    const since = (Number.isNaN(sinceMs) ? input.now - this.settings.resyncHours * 60 * 60 * 1000 : sinceMs) - overlap * 1000;
     const messages = await this.readSearch({
       client,
       search: searchOf(plan, [afterTerm(since), input.query]),
@@ -576,7 +567,7 @@ export class GmailPollSource {
             `@lf/gmail: reading ${what} read ${pages} pages before two readings agreed: ${disagreed}. A message removed while Gmail pages can make another fall between two pages, so a reading is trusted only when it holds every message of the one before. Raise the setting resync_pages (now ${resyncPages}) to read more; while messages keep being removed during the reading (a program archiving each message it is handed), more pages do not help.${unmoved === '' ? '' : ` ${unmoved}`}`,
           );
         }
-        const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
+        const result = await input.client.listMessages({ ...input.search, maxResults: this.settings.pollBatch, ...(pageToken !== undefined ? { pageToken } : {}) });
         pages += 1;
         passPages += 1;
         pass.push(...result.messages);
@@ -678,7 +669,7 @@ export class GmailPollSource {
     for (let page = 0; page < this.settings.narrowPages; page += 1) {
       const result = await input.client.listMessages({
         ...searchOf(input.plan, [input.query]),
-        maxResults: MAX_PER_TICK,
+        maxResults: this.settings.pollBatch,
         ...(pageToken !== undefined ? { pageToken } : {}),
       });
       for (const message of result.messages) {
@@ -761,7 +752,7 @@ export class GmailPollSource {
     const ids = new Set<string>();
     let pageToken: string | undefined;
     for (let page = 0; page < this.settings.narrowPages; page += 1) {
-      const result = await input.client.listMessages({ ...input.search, maxResults: MAX_PER_TICK, ...(pageToken !== undefined ? { pageToken } : {}) });
+      const result = await input.client.listMessages({ ...input.search, maxResults: this.settings.pollBatch, ...(pageToken !== undefined ? { pageToken } : {}) });
       for (const message of result.messages) ids.add(message.id);
       if (result.nextPageToken === undefined) return { ids, complete: true };
       if (result.nextPageToken === pageToken) break;
@@ -836,6 +827,8 @@ interface LabelHistory {
  */
 async function readLabelHistory(input: {
   client: GmailApiClient;
+  /** `poll_batch`: the changes one poll delivers; a read that holds this many stops. */
+  batch: number;
   startHistoryId: string;
   /** Absent: the whole mailbox. */
   labelId?: string;
@@ -862,7 +855,7 @@ async function readLabelHistory(input: {
         complete: true,
       };
     }
-    if (added.length + labelled.length >= MAX_PER_TICK) return { added, labelled, complete: false };
+    if (added.length + labelled.length >= input.batch) return { added, labelled, complete: false };
   }
 }
 
@@ -941,7 +934,7 @@ interface TakenChanges {
 
 function takeChanges(
   reads: LabelHistory[],
-  wanted: { arrivals: boolean; counts: (label: string) => boolean },
+  wanted: { arrivals: boolean; counts: (label: string) => boolean; batch: number },
 ): TakenChanges {
   const seen = new Set<string>();
   const all: HistoryChange[] = [];
@@ -974,7 +967,7 @@ function takeChanges(
           const at = historyOrder(change.ref.historyId);
           return at !== undefined && at <= frontier;
         });
-  const taken = eligible.slice(0, MAX_PER_TICK);
+  const taken = eligible.slice(0, wanted.batch);
   const refs: GmailMessageRef[] = [];
   const labelled: GmailLabelAddition[] = [];
   for (const change of taken) {

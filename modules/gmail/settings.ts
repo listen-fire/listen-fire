@@ -12,6 +12,12 @@ export const GMAIL_SEARCH_PAGES_DEFAULT = 20;
 /** A listing longer than one page is read at least twice, so 100 pages holds two passes of 5,000 messages. */
 export const GMAIL_RESYNC_PAGES_DEFAULT = 100;
 export const GMAIL_NARROW_PAGES_DEFAULT = 5;
+/** Changes one poll delivers; Gmail's own page is at most 500. */
+export const GMAIL_POLL_BATCH_DEFAULT = 100;
+/** How far back a resync reaches when the cursor carries no last seen time. */
+export const GMAIL_RESYNC_HOURS_DEFAULT = 24;
+/** A month: past that a resync is a mailbox walk. */
+export const GMAIL_RESYNC_HOURS_MOST = 31 * 24;
 export const GMAIL_PENDING_GRACE_SECONDS_DEFAULT = 15 * 60;
 export const GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT = 15 * 60;
 /** Both bound how late Gmail's search may index a message: under five of the
@@ -32,6 +38,10 @@ export interface GmailSettings {
   narrowPages: number;
   /** How long a new message the listen's query does not admit yet waits for Gmail's search before it is decided. */
   pendingGraceSeconds: number;
+  /** The most changes one poll delivers; the rest arrives on the next poll. */
+  pollBatch: number;
+  /** How many hours back a resync reaches when the cursor has no last seen time. */
+  resyncHours: number;
   /** How far before the last seen time a resync's search starts, and how long after the resync the recent stretch is searched again. */
   resyncOverlapSeconds: number;
 }
@@ -41,6 +51,8 @@ export const GMAIL_DEFAULT_SETTINGS: GmailSettings = {
   searchPages: GMAIL_SEARCH_PAGES_DEFAULT,
   resyncPages: GMAIL_RESYNC_PAGES_DEFAULT,
   narrowPages: GMAIL_NARROW_PAGES_DEFAULT,
+  pollBatch: GMAIL_POLL_BATCH_DEFAULT,
+  resyncHours: GMAIL_RESYNC_HOURS_DEFAULT,
   pendingGraceSeconds: GMAIL_PENDING_GRACE_SECONDS_DEFAULT,
   resyncOverlapSeconds: GMAIL_RESYNC_OVERLAP_SECONDS_DEFAULT,
 };
@@ -64,6 +76,16 @@ export const GMAIL_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['se
   {
     name: 'narrow_pages',
     label: `The most pages of the listen's own search a poll reads before it checks each message it did not find one by one (${GMAIL_NARROW_PAGES_DEFAULT})`,
+    optional: true,
+  },
+  {
+    name: 'poll_batch',
+    label: `The most changes one poll delivers, 1 to ${GMAIL_SEARCH_CEILING_MOST}; the rest arrives on the next poll (${GMAIL_POLL_BATCH_DEFAULT})`,
+    optional: true,
+  },
+  {
+    name: 'resync_hours',
+    label: `How many hours back a resync reaches when its checkpoint holds no last seen time, 1 to ${GMAIL_RESYNC_HOURS_MOST} (${GMAIL_RESYNC_HOURS_DEFAULT})`,
     optional: true,
   },
   {
@@ -99,6 +121,16 @@ export function gmailSettingsFrom(settings: Readonly<Record<string, string | und
       name: 'narrow_pages',
       range: { least: 1 },
       fallback: GMAIL_NARROW_PAGES_DEFAULT,
+    }),
+    pollBatch: wholeNumber(settings['poll_batch'], {
+      name: 'poll_batch',
+      range: { least: 1, most: GMAIL_SEARCH_CEILING_MOST },
+      fallback: GMAIL_POLL_BATCH_DEFAULT,
+    }),
+    resyncHours: wholeNumber(settings['resync_hours'], {
+      name: 'resync_hours',
+      range: { least: 1, most: GMAIL_RESYNC_HOURS_MOST },
+      fallback: GMAIL_RESYNC_HOURS_DEFAULT,
     }),
     pendingGraceSeconds: wholeNumber(settings['pending_grace_seconds'], {
       name: 'pending_grace_seconds',
