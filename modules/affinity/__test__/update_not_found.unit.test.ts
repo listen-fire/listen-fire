@@ -155,3 +155,48 @@ describe('an update of a record the judge picked (T1, T10)', () => {
     expect(posts(fake, root)).toEqual([]);
   });
 });
+
+// A read says "gone" only when Affinity answered 404. A server error whose body
+// mentions 404 is a failure: read as gone, the engine created a second record
+// or a change arrived with no record.
+describe('a read of a record is gone only on the status 404', () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  /** A GET of `path` answered 500 with a body that says 404. */
+  function failingWith404InBody(path: string): void {
+    const real = global.fetch;
+    global.fetch = (async (input: URL | string, init?: RequestInit) =>
+      (init?.method ?? 'GET') === 'GET' && new URL(String(input)).pathname === path
+        ? new Response('{"message":"upstream route 404 timed out"}', { status: 500 })
+        : real(input, init)) as typeof fetch;
+  }
+
+  it.each([
+    ['company', 'Organization', '/organizations'],
+    ['person', 'Person', '/persons'],
+  ])('a %s read answered 500 with 404 in the body fails; answered 404 it is null', async (_name, recordType, root) => {
+    const fake = new FakeAffinity();
+    const record = recordType === 'Person' ? fake.person({ first: 'Ada', last: 'Byron' }) : fake.org({ name: 'Veltha', domain: 'veltha.test' });
+    const adapter = adapterOn(fake);
+
+    await expect(adapter.readRecord({ recordType, externalId: '4040', fieldIds: [] })).resolves.toBeNull();
+
+    failingWith404InBody(`${root}/${record.id}`);
+    await expect(adapter.readRecord({ recordType, externalId: String(record.id), fieldIds: [] })).rejects.toThrow(/500/);
+  });
+
+  it('an opportunity a change is about, read answered 500 with 404 in the body, fails the delivery; answered 404 the change carries no record', async () => {
+    const fake = new FakeAffinity();
+    const adapter = adapterOn(fake);
+    const delivery = { type: 'opportunity.updated', body: { id: 700, name: 'Acme' }, sent_at: 1_790_000_000 };
+
+    const gone = await adapter.preprocessInbound({ raw: delivery });
+    expect(gone.arrivals[0]).toMatchObject({ parents: [null] });
+
+    failingWith404InBody('/opportunities/700');
+    await expect(adapter.preprocessInbound({ raw: delivery })).rejects.toThrow(/500/);
+  });
+});

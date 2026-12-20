@@ -50,6 +50,7 @@ import {
   INTERACTION_TYPE,
   AffinityRequestError,
   AffinityMergedEntityError,
+  isAffinityNotFound,
 } from './api_client';
 import { AffinityOperations } from './operations';
 import { AFFINITY_MANIFEST } from './manifest';
@@ -188,11 +189,6 @@ const ORGANIZATION_TERM_FIELD_IDS: ReadonlySet<string> = new Set(['name', 'domai
 const PERSON_TERM_FIELD_IDS: ReadonlySet<string> = new Set(['firstName', 'lastName', 'email']);
 
 
-/** Affinity's answer for a record that is not there, as the client reports it. */
-function isNotFound(err: unknown): boolean {
-  return (err instanceof Error ? err.message : String(err)).includes('404');
-}
-
 export class AffinityAdapter extends BaseAdapter {
   readonly adapterType = AFFINITY_ADAPTER_TYPE;
   /** Lists hold their own per-list field surface, fetched list by list.
@@ -308,14 +304,14 @@ export class AffinityAdapter extends BaseAdapter {
         const opportunity = await client.getOpportunityById(Number(id));
         return { Name: opportunity.name ?? null };
       } catch (err) {
-        if (isNotFound(err)) return null;
+        if (isAffinityNotFound(err)) return null;
         throw err;
       }
     }
     try {
       return await this.readRecord({ recordType, externalId: id, fieldIds: [] });
     } catch (err) {
-      if (isNotFound(err)) return null;
+      if (isAffinityNotFound(err)) return null;
       throw err;
     }
   }
@@ -344,7 +340,7 @@ export class AffinityAdapter extends BaseAdapter {
           return [];
       }
     } catch (err) {
-      if (isNotFound(err)) return [];
+      if (isAffinityNotFound(err)) return [];
       throw err;
     }
   }

@@ -194,8 +194,7 @@ export async function readPerson(input: {
   try {
     person = await input.operations.getClient().getPersonById(id);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes('404')) return null;
+    if (isAffinityNotFound(err)) return null;
     throw err;
   }
   // Keyed by DISPLAY NAME — the engine's write-semantics gate looks current
