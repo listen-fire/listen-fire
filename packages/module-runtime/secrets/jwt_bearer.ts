@@ -78,6 +78,9 @@ export const DEFAULT_TOKEN_SETTINGS: TokenSettings = {
   keptFieldBytes: SETTING_VARIABLES.keptFieldBytes.default,
 };
 
+/** What a token endpoint answers is small; this only stops a runaway one (listen-fire's `MOST_TOKEN_ANSWER_BYTES`). */
+const MOST_TOKEN_ANSWER_BYTES = 1 << 20;
+
 /** The credential lock's lease (listen-fire's `LEASE_TTL_MS`): a token call must end well inside it. */
 const LEASE_MS = 30_000;
 const REFRESH_WINDOW_MS = 30_000;
@@ -650,6 +653,33 @@ export function signedStatement(input: { credential: string; jwt: JwtBearerBlock
   return `${unsigned}.${base64url(sign('sha256', Buffer.from(unsigned), key))}`;
 }
 
+class AnswerTooLong extends Error {}
+
+/** The answer's body read as it arrives, and cut off once it is past the cap, so a long one is never held. */
+async function readWithinCap(response: Response, address: string): Promise<string> {
+  const tooLong = () => new AnswerTooLong(`${address}: the answer was longer than ${MOST_TOKEN_ANSWER_BYTES >> 20} MiB`);
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MOST_TOKEN_ANSWER_BYTES) {
+    await response.body?.cancel();
+    throw tooLong();
+  }
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let held = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    held += value.byteLength;
+    if (held > MOST_TOKEN_ANSWER_BYTES) {
+      await reader.cancel();
+      throw tooLong();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /** What a vendor's error body is said as: control characters taken out, every hidden value redacted, cut. */
 function echoed(body: string, hidden: readonly string[]): string {
   // Redacted before the line ends are taken out too: a value of several lines (a key) is matched whole only then.
@@ -711,7 +741,7 @@ async function minted(input: { credential: string; jwt: JwtBearerBlock; fields: 
   const key = signingKey(credential, jwt.key, fieldOf(fields, jwt.key));
   const address = tokenAddressOf(credential, jwt, fields);
   const signed = signedStatement({ credential, jwt, fields, address, nowMs, backdateSeconds: settings.backdateSeconds, key });
-  const hidden = [...Object.entries(fields).filter(([name]) => !TOKEN_HOST_FIELDS.includes(name)).map(([, value]) => value), signed, ...signed.split('.')];
+  const hidden = [...Object.entries(fields).filter(([name]) => !TOKEN_HOST_FIELDS.includes(name) && name !== TOKEN_URL_OVERRIDE_FIELD).map(([, value]) => value), signed, ...signed.split('.')];
   const headers: Record<string, string> = { ...(jwt.exchangeHeaders ?? {}), 'user-agent': input.userAgent };
   let body: string | undefined;
   if (jwt.statementIn === 'assertionForm') {
@@ -729,9 +759,10 @@ async function minted(input: { credential: string; jwt: JwtBearerBlock; fields: 
     const signal = AbortSignal.timeout(settings.callTimeoutMs);
     const response = await input.fetch(address.href, { method: 'POST', headers, body, redirect: 'manual', signal });
     status = response.status;
-    text = await response.text();
+    text = await readWithinCap(response, address.href);
   } catch (error) {
     // A timeout's reason is a DOMException, which another realm's `instanceof Error` does not recognise.
+    if (error instanceof AnswerTooLong) throw new Error(redactSecrets(error.message, hidden));
     const name: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'name') : undefined;
     const why = name === 'TimeoutError' || name === 'AbortError'
       ? `the token call to ${origin} took more than ${settings.callTimeoutMs} ms (LF_TOKEN_CALL_TIMEOUT_MS)`

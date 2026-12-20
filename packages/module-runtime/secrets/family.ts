@@ -76,10 +76,10 @@ export class RefreshFailure extends Error {
 const ATTEMPT_MARKER: readonly string[] = ['lf_token_attempted_at', 'lf_token_last_failure'];
 
 /** The values a failure is redacted of: every field's but those the host writes itself (a pin, a field's name,
- *  an attempt), which hold no secret and would hide the names a failure says. */
+ *  an attempt) and the token address override, which hold no secret and would hide the names a failure says. */
 function secretValues(fields: SecretFields): string[] {
   return Object.entries(fields)
-    .filter(([field]) => !field.toLowerCase().startsWith('lf_token_'))
+    .filter(([field]) => !field.toLowerCase().startsWith('lf_token_') && field.toLowerCase() !== 'oauth_token_url')
     .map(([, value]) => value);
 }
 

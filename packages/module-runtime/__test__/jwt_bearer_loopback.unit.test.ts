@@ -74,4 +74,33 @@ describe('the token call against a real server', () => {
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.why).toContain(`HTTP ${status} from http://127.0.0.1:${first.port}:`);
   });
+
+  test('an answer over 1 MiB fails by name, and the read stops long before the server is done', async () => {
+    const total = 64 * 1024 * 1024;
+    const chunk = Buffer.alloc(64 * 1024, 0x61);
+    let written = 0;
+    let hungUp = false;
+    const big = await listening((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.on('close', () => {
+        hungUp = true;
+      });
+      const more = (): void => {
+        while (written < total && !response.destroyed) {
+          written += chunk.length;
+          if (!response.write(chunk)) {
+            response.once('drain', more);
+            return;
+          }
+        }
+        if (!response.destroyed) response.end();
+      };
+      more();
+    });
+    const outcome = await refreshedAt(`http://127.0.0.1:${big.port}/token`);
+    expect(outcome).toEqual({ ok: false, why: expect.stringContaining(`http://127.0.0.1:${big.port}/token: the answer was longer than 1 MiB`) });
+    await new Promise((done) => setTimeout(done, 100));
+    expect(hungUp).toBe(true);
+    expect(written).toBeLessThan(total / 2);
+  });
 });
