@@ -1616,14 +1616,34 @@ two fields of one credential:
   manifest answer, which its install entry fills. Its settings never carry,
   on any call, the key field its declaration or the stored name gives,
   `access_token`, `expires_at`, the kept answer fields, or any `lf_token_`
-  field. Its first call, which asks what it declares, leaves out every value
-  shaped like a private key; after it, a value shaped like a private key in
-  any other setting of a module that declares a `jwtBearer` credential, or
-  whose install is pinned, fails the call with `PRIVATE_KEY_IN_FIELD`.
+  field. The first call to every WebAssembly role module, which asks what it
+  declares, leaves out every setting whose value is shaped like a private key,
+  whatever the module declares; `listen-fire connect` prints one line naming
+  each setting left out, never its value. After it, a value shaped like a
+  private key in any other setting of a module that declares a `jwtBearer`
+  credential, or whose install is pinned, fails the call with
+  `PRIVATE_KEY_IN_FIELD`.
   `listen-fire connect role=@publisher/name` prints its declaration, with the
   line that one copy of the module serves every tenant of the host so the
   identity its key gives is used for every tenant's calls to that role, and
   pins its install by the rules above.
+- Every call after the first to a role module that declares a `jwtBearer`
+  credential carries `credential` beside `settings`: the credential's name
+  and its declared fields without the key, the token the host made from the
+  install entry among them. The host makes that token as it makes an
+  adapter's: before the first call, again once it nears its end or the module
+  answers `unauthorized` or `credential_refused`, under the pin, the gap
+  between attempts and the numbers below. The install's `oauth_token_url`
+  replaces the declared token address, as an adapter's does, and the pin is
+  of the declaration after it. A role with no install entry fails such a call
+  by name. While `listen-fire connect` sets the module up, before it writes
+  the entry, those calls carry no `credential` and no token is made. A role
+  module's token exchanges are not counted toward a run's requests.
+- A role module served as its own process that declares a `jwtBearer`
+  credential is refused by name when its manifest is read:
+  `CREDENTIAL_DECLARATION_REFUSED: module "{name}": a role module served as
+  its own process cannot declare a jwtBearer credential; listen-fire makes
+  that token only for a role module that runs as WebAssembly`.
 - A role module that declares no `jwtBearer` credential is sent its settings
   as before, a value shaped like a private key included (for a WebAssembly
   one, from its second call on). The role modules served as their own
