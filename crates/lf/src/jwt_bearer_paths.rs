@@ -47,7 +47,7 @@ fn declarer(declared: &str, hosts: &[&str], any_host: bool) -> Rc<module_compone
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
     });
-    let reaches = Reaches { declared: hosts.iter().map(|h| h.to_string()).collect(), user: Vec::new(), origins: Vec::new(), any_host };
+    let reaches = Reaches { declared: hosts.iter().map(|h| h.to_string()).collect(), origins: Vec::new(), address_field: None, any_host };
     let mut loading = Loading::new(reaches, Declared { state: Declaration::Declared, files: Declaration::Declared });
     loading.base_url_override = Some(declared.to_string());
     Rc::new(ComponentModule::load(wasm, loading).unwrap())

@@ -20,6 +20,7 @@
   "lf": {
     "name": "@lf/telegram",
     "component": "dist/telegram.wasm",
+    "addressField": "baseUrl",
     "capabilities": [
       "files"
     ],

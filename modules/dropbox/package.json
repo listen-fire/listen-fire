@@ -20,6 +20,7 @@
   "lf": {
     "name": "@lf/dropbox",
     "component": "dist/dropbox.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "api.dropboxapi.com",
       "content.dropboxapi.com"

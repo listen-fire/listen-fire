@@ -1617,7 +1617,8 @@ mod tests {
         Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) }, counted: None, run: None }
     }
 
-    fn hello(user: &[&str]) -> Reach {
+    /// The hello fixture, lent the addresses in `lent` (each its scheme, host and port).
+    fn hello(lent: &[&str]) -> Reach {
         static BUILT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
         let wasm = BUILT.get_or_init(|| {
             let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/hello/build.mjs");
@@ -1625,7 +1626,7 @@ mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
         });
-        let reaches = module_component::Reaches { declared: vec!["api.airtable.com".into()], user: user.iter().map(|host| host.to_string()).collect(), origins: Vec::new(), any_host: false };
+        let reaches = module_component::Reaches { declared: vec!["api.airtable.com".into()], origins: lent.iter().filter_map(|url| module_component::Origin::of(url)).collect(), address_field: None, any_host: false };
         Reach::Component(std::rc::Rc::new(module_component::ComponentModule::load(wasm, module_component::Loading::new(reaches, module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared })).unwrap()))
     }
 
@@ -1670,7 +1671,7 @@ mod tests {
             assert_eq!(refused, "the file module \"hello\" answered: this module may not reach 127.0.0.1: the host refused the request");
             assert_eq!(accepted.get(), 0);
             // The user's own host is the component's to reach, so its file is fetched.
-            assert_eq!(fetch_owned_file(&hello(&["127.0.0.1"]), "hello", reading(&url)).await.unwrap().0, b"hi");
+            assert_eq!(fetch_owned_file(&hello(&[&url]), "hello", reading(&url)).await.unwrap().0, b"hi");
             assert_eq!(accepted.get(), 1);
             // A served module's file is fetched as before.
             assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", reading(&url)).await.unwrap().0, b"hi");
@@ -1697,7 +1698,7 @@ mod tests {
     #[test]
     fn a_file_answered_with_no_url_is_refused_by_name() {
         on_one_thread(async {
-            let refused: String = fetch_owned_file(&hello(&["127.0.0.1"]), "hello", reading("")).await.unwrap_err().into();
+            let refused: String = fetch_owned_file(&hello(&["http://127.0.0.1:1"]), "hello", reading("")).await.unwrap_err().into();
             assert_eq!(refused, "the file module \"hello\" answered resolveFileRef with no url");
             let served: String = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", reading("")).await.unwrap_err().into();
             assert_eq!(served, "the file module \"hello\" answered resolveFileRef with no url");
@@ -1718,7 +1719,7 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             let url = format!("http+unix://{}/file", crate::http_out::encode_uri_component(&socket.display().to_string()));
-            let refused: String = fetch_owned_file(&hello(&["127.0.0.1", "localhost"]), "hello", reading(&url)).await.unwrap_err().into();
+            let refused: String = fetch_owned_file(&hello(&["http://127.0.0.1:1", "http://localhost:1"]), "hello", reading(&url)).await.unwrap_err().into();
             assert_eq!(refused, "the file module \"hello\" answered: this module may not reach anything over http+unix: the host refused the request");
             assert_eq!(accepted.get(), 0);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1777,7 +1778,7 @@ mod tests {
             let (asking, ticket) = places(&concurrent_1(), &limiter);
             let read = CountedRead { asking, _ticket: ticket };
             let url = format!("http://127.0.0.1:{port}/file");
-            let reach = hello(&["127.0.0.1"]);
+            let reach = hello(&[&url]);
             let reading = fetch_owned_file(&reach, "hello", counted_reading(&url, std::time::Duration::from_secs(30), &read));
             let answering = async {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -1800,7 +1801,7 @@ mod tests {
             let read = CountedRead { asking, _ticket: ticket };
             let url = format!("http://127.0.0.1:{port}/file");
             // Shorter than the wait the vendor names, so the read is not sent again.
-            let failed = fetch_owned_file(&hello(&["127.0.0.1"]), "hello", counted_reading(&url, std::time::Duration::from_secs(2), &read)).await;
+            let failed = fetch_owned_file(&hello(&[&url]), "hello", counted_reading(&url, std::time::Duration::from_secs(2), &read)).await;
             assert!(matches!(failed, Err(module_transport::Failure::Status(429))), "{failed:?}");
             assert_eq!(taken.get(), 1);
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -1823,7 +1824,7 @@ mod tests {
             let (asking, ticket) = places(&concurrent_1(), &limiter);
             let read = CountedRead { asking, _ticket: ticket };
             let url = format!("http://127.0.0.1:{port}/file");
-            let reach = hello(&["127.0.0.1"]);
+            let reach = hello(&[&url]);
             let began = std::time::Instant::now();
             let failed = fetch_owned_file(&reach, "hello", counted_reading(&url, std::time::Duration::from_secs(1), &read)).await;
             let Err(module_transport::Failure::NoPlace(why)) = failed else { panic!("the read was not refused a place: {failed:?}") };

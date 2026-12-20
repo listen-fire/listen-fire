@@ -20,6 +20,7 @@
   "lf": {
     "name": "@lf/dealroom",
     "component": "dist/dealroom.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "api.dealroom.co"
     ],

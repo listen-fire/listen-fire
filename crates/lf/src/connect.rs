@@ -676,8 +676,9 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
             }
         }
     }
-    if let Some(url) = current(&fields, BASE_URL_OVERRIDE_FIELD) {
-        interview.prompter.print(&format!("{name} reaches its provider at {url} (listen-fire connect {name} --base-url '' goes back to the provider's own)"));
+    if let Some(origin) = current(&fields, BASE_URL_OVERRIDE_FIELD).as_deref().and_then(crate::externals::lent_origin) {
+        let origin = crate::installed::escaped(&origin);
+        interview.prompter.print(&format!("{name} may reach {origin}, the address given at --base-url (listen-fire connect {name} --base-url '' goes back to the provider's own)"));
     }
     let install_name = match existing {
         Some(existing) => existing.name.clone(),
@@ -845,8 +846,9 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     Ok(facts)
 }
 
+/// An address lends what the request check reads of it (crate::externals::lent_origin), so one it cannot read is refused.
 fn http_url_given(flag: &str, url: &str) -> Result<(), String> {
-    match url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") {
+    match url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") && crate::externals::lent_origin(url).is_some() {
         true => Ok(()),
         false => Err(format!("{flag} must be an http(s) URL, not \"{url}\"")),
     }

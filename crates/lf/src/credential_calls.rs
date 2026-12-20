@@ -886,25 +886,34 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
 /// The fields of a module's update the host stores: the declaration's own
 /// (`accepted_fields`, which refuses a `jwtBearer` credential's signing and
 /// token fields), and never one the host reads as its user's configuration
-/// (`externals::CONFIGURATION_FIELDS`), from a module however it is reached: a
-/// base URL would widen what a component may reach, a token address would move
-/// where the next statement goes, and the others would redirect what the host
-/// does for it.
+/// (`externals::CONFIGURATION_FIELDS`, and a component's own address field), from a
+/// module however it is reached: a base URL or an address would widen what a
+/// component may reach, a token address would move where the next statement
+/// goes, and the others would redirect what the host does for it.
 fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
     let adapter_type = &target.external.manifest.name;
-    let module = match target.reached {
-        Reached::Served(_) => "a module",
+    let (module, address_field) = match target.reached {
+        Reached::Served(_) => ("a module", None),
         #[cfg(feature = "wasm")]
-        Reached::Component(_) => "a WebAssembly module",
+        Reached::Component(component) => ("a WebAssembly module", component.reaches().address_field.as_deref()),
     };
-    configuration_refusal(adapter_type, module, &fields)?;
+    configuration_refusal(Refusing { adapter_type, module, address_field }, &fields)?;
     accepted_fields(adapter_type, declaration, fields)
 }
 
+/// Whose update is judged: the module, how it is reached, and the field its user's address is in.
+struct Refusing<'r> {
+    adapter_type: &'r str,
+    module: &'r str,
+    address_field: Option<&'r str>,
+}
+
 /// A module's update refused, by name, when it carries a field the host
-/// reads as its user's configuration.
-fn configuration_refusal(adapter_type: &str, module: &str, fields: &Fields) -> Result<(), String> {
-    let carried: Vec<&str> = fields.keys().map(String::as_str).filter(|field| crate::externals::is_configuration(field)).collect();
+/// reads as its user's configuration, or its own address field, in any case.
+fn configuration_refusal(refusing: Refusing<'_>, fields: &Fields) -> Result<(), String> {
+    let Refusing { adapter_type, module, address_field } = refusing;
+    let lends = |field: &str| address_field.is_some_and(|address| crate::secrets::same_name(address, field));
+    let carried: Vec<&str> = fields.keys().map(String::as_str).filter(|field| crate::externals::is_configuration(field) || lends(field)).collect();
     match carried.is_empty() {
         true => Ok(()),
         false => Err(format!(
@@ -987,15 +996,15 @@ mod tests {
     #[test]
     fn a_components_update_to_any_field_its_host_reads_as_configuration_is_refused() {
         use crate::secrets_family::Fields;
-        for (field, _) in crate::externals::CONFIGURATION_FIELDS {
+        for field in crate::externals::CONFIGURATION_FIELDS {
             let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "http://127.0.0.1:1/moved".to_string())]);
             assert_eq!(
-                super::configuration_refusal("acme", "a WebAssembly module", &update).unwrap_err(),
+                super::configuration_refusal(super::Refusing { adapter_type: "acme", module: "a WebAssembly module", address_field: None }, &update).unwrap_err(),
                 format!("module \"acme\" answered an update to its credential's {field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets")
             );
         }
         let refreshed = Fields::from([("access_token".to_string(), "a".to_string()), ("refresh_token".to_string(), "r".to_string())]);
-        assert_eq!(super::configuration_refusal("acme", "a WebAssembly module", &refreshed), Ok(()));
+        assert_eq!(super::configuration_refusal(super::Refusing { adapter_type: "acme", module: "a WebAssembly module", address_field: None }, &refreshed), Ok(()));
     }
 
     /// The environment matches field names ignoring case, so a field named
@@ -1007,10 +1016,26 @@ mod tests {
         for field in ["CLIENT_ID", "Oauth_Token_Url", "LF_STATE_ID", "outgoing_auth", "outgoing_audience", "outgoing_header", "outgoing_token", "OUTGOING_TOKEN"] {
             let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "moved".to_string())]);
             assert_eq!(
-                super::configuration_refusal("acme", "a module", &update).unwrap_err(),
+                super::configuration_refusal(super::Refusing { adapter_type: "acme", module: "a module", address_field: None }, &update).unwrap_err(),
                 format!("module \"acme\" answered an update to its credential's {field}: a module may not change what its host reads as its user's configuration, which only its user sets")
             );
         }
+    }
+
+    #[test]
+    fn an_update_to_the_modules_own_address_field_is_refused_in_any_case_and_no_other_field_by_that_name() {
+        use crate::secrets_family::Fields;
+        let refusing = |address_field: Option<&'static str>| super::Refusing { adapter_type: "mcp", module: "a WebAssembly module", address_field };
+        for field in ["url", "URL", "Url"] {
+            let update = Fields::from([("access_token".to_string(), "a".to_string()), (field.to_string(), "http://127.0.0.1:1/moved".to_string())]);
+            assert_eq!(
+                super::configuration_refusal(refusing(Some("url")), &update).unwrap_err(),
+                format!("module \"mcp\" answered an update to its credential's {field}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets")
+            );
+            assert_eq!(super::configuration_refusal(refusing(None), &update), Ok(()), "a field its package does not name is its own to update");
+        }
+        let update = Fields::from([("baseUrl".to_string(), "http://127.0.0.1:1/moved".to_string())]);
+        assert_eq!(super::configuration_refusal(refusing(Some("url")), &update), Ok(()), "a field named baseUrl is no longer the host's by its name");
     }
 
     #[cfg(feature = "wasm")]
@@ -1019,7 +1044,7 @@ mod tests {
         use crate::secrets_family::Fields;
         let update = Fields::from([(crate::secrets::STATE_ID_FIELD.to_string(), "other".to_string())]);
         assert_eq!(
-            super::configuration_refusal("acme", "a WebAssembly module", &update).unwrap_err(),
+            super::configuration_refusal(super::Refusing { adapter_type: "acme", module: "a WebAssembly module", address_field: None }, &update).unwrap_err(),
             "module \"acme\" answered an update to its credential's lf_state_id: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets"
         );
     }
@@ -1175,15 +1200,18 @@ mod counting_tests {
     }
 
     /// A module served as its own process may no longer change what its host reads as its user's
-    /// configuration either: its `oauth_token_url` would move where the next statement goes.
+    /// configuration either: its `oauth_token_url` would move where the next statement goes. A field
+    /// named `baseUrl` is the module's own here: it names no address field, so the host reads nothing from it.
     #[test]
     fn a_process_modules_update_to_a_configuration_field_is_refused() {
-        let declaration = crate::oauth2::declarations_of(&Js::parse(br#"{"credentials":[{ "name": "acme", "kind": "static", "fields": [{ "name": "baseUrl" }, { "name": "oauth_token_url" }, { "name": "note" }] }]}"#).unwrap()).unwrap().remove(0);
+        let declaration = crate::oauth2::declarations_of(&Js::parse(br#"{"credentials":[{ "name": "acme", "kind": "static", "fields": [{ "name": "baseUrl" }, { "name": "base_url_override" }, { "name": "oauth_token_url" }, { "name": "note" }] }]}"#).unwrap()).unwrap().remove(0);
         let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("acme", "@acme/acme"), installed: None };
         let limits = ModuleLimits::default();
         let process = Reached::Served(crate::module_hosts::Lease::remote("http://127.0.0.1:1/"));
         let target = Target { external: &external, reached: &process, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None };
-        for field in ["baseUrl", "oauth_token_url"] {
+        let own = crate::secrets_family::Fields::from([("baseUrl".to_string(), "https://elsewhere.example/".to_string())]);
+        assert!(super::stored_fields(&target, &declaration, own).is_ok());
+        for field in ["base_url_override", "oauth_token_url"] {
             let update = crate::secrets_family::Fields::from([(field.to_string(), "https://elsewhere.example/".to_string())]);
             assert_eq!(
                 super::stored_fields(&target, &declaration, update).unwrap_err(),

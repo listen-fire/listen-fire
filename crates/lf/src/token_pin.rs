@@ -859,6 +859,7 @@ mod tests {
                 (Value::Object(component), _) => Reaching::Component(Some(PackageHosts {
                     hosts: component["hosts"].as_array().unwrap().iter().map(|host| host.as_str().unwrap().to_string()).collect(),
                     any_host: component["anyHost"] == json!(true),
+                    address_field: component.get("addressField").and_then(Value::as_str).map(str::to_string),
                 })),
                 (_, Value::Object(url)) => Reaching::Url { this_machine: url["thisMachine"] == json!(true) },
                 _ => Reaching::Process,

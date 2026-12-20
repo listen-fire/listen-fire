@@ -114,7 +114,7 @@ impl KeptModule {
         // service on its host.
         let origins = base_url_override.as_deref().and_then(Origin::of).into_iter().collect();
         let loading = Loading {
-            reaches: Reaches { declared: reaches, user: Vec::new(), origins, any_host: reaches_any_host.is_some() },
+            reaches: Reaches { declared: reaches, origins, address_field: None, any_host: reaches_any_host.is_some() },
             base_url_override,
             call_deadline: contract.deadline(),
             cache_dir,
@@ -362,7 +362,7 @@ pub fn reach(role: &InstalledRole, installing: crate::core::Installing<'_>) -> R
     let contract = crate::role_contract::runs(slot).ok_or_else(not_run)?;
     let ready = role.installed.verify()?;
     role.installed.check_protocol()?;
-    let hosts = crate::oauth2::PackageHosts { hosts: ready.reaches.clone(), any_host: ready.reaches_any_host.is_some() };
+    let hosts = crate::oauth2::PackageHosts { hosts: ready.reaches.clone(), any_host: ready.reaches_any_host.is_some(), address_field: ready.address_field.clone() };
     let kept = KeptModule::start(Keeping {
         written: &written,
         ready,

@@ -226,7 +226,7 @@ async fn manifest_answer_within(starting: Starting<'_>, limit: Duration) -> Resu
 /// manifest: one every host would refuse is not published.
 fn credentials_held(module: &ModuleFolder, answer: &Js) -> Result<(), String> {
     let methods: Vec<String> = answer.get("methods").and_then(Js::as_array).into_iter().flatten().filter_map(Js::as_str).map(str::to_string).collect();
-    let hosts = crate::oauth2::PackageHosts { hosts: module.reaches.clone(), any_host: module.reaches_any_host.is_some() };
+    let hosts = crate::oauth2::PackageHosts { hosts: module.reaches.clone(), any_host: module.reaches_any_host.is_some(), address_field: module.address_field.clone() };
     let read = crate::externals::ManifestRead {
         module: &external_name_of(&module.name),
         package: &module.name,
@@ -897,7 +897,7 @@ mod tests {
     #[test]
     fn the_module_is_started_with_no_host_to_reach() {
         let loading = starting_loading(MANIFEST_CALL_LIMIT);
-        assert!(loading.reaches.declared.is_empty() && loading.reaches.user.is_empty());
+        assert!(loading.reaches.declared.is_empty() && loading.reaches.origins.is_empty() && loading.reaches.address_field.is_none());
     }
 
     #[test]

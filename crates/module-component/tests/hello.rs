@@ -10,11 +10,17 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use module_component::{ComponentError, ComponentModule, Loading, Reaches};
+use module_component::{ComponentError, ComponentModule, Loading, Origin, Reaches};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 /// Builds the fixture once per test binary, with module-kit's tools.
+
+/// Every port of 127.0.0.1 over http, lent as origins are: what these tests are about is what a reached
+/// server answers, and each binds a port of its own after the module is loaded or beside another.
+fn every_port_of_loopback() -> Vec<Origin> {
+    (1..=u16::MAX).filter_map(|port| Origin::of(&format!("http://127.0.0.1:{port}"))).collect()
+}
 fn hello_wasm() -> PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT
@@ -163,13 +169,13 @@ fn fetch(address: SocketAddr) -> String {
     format!(r#"{{"url":"http://{address}/hello"}}"#)
 }
 
-/// Reaches the test server as the user's own base URL would let it.
+/// Reaches whichever loopback port the test's server bound.
 fn the_users_host() -> Reaches {
-    Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false }
+    Reaches { declared: vec![], origins: every_port_of_loopback(), address_field: None, any_host: false }
 }
 
 fn airtable_only() -> Reaches {
-    Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new(), any_host: false }
+    Reaches { declared: vec!["api.airtable.com".to_owned()], origins: Vec::new(), address_field: None, any_host: false }
 }
 
 async fn call(module: &ComponentModule, tenant: &str, envelope: &str) -> Result<String, ComponentError> {
@@ -224,11 +230,13 @@ fn an_unlisted_host_is_refused_by_name() {
 #[test]
 fn a_url_handed_to_the_host_may_reach_only_what_the_module_may() {
     let wasm = hello_wasm();
-    let reaches = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false };
+    let reaches = Reaches { declared: vec!["api.airtable.com".to_owned()], origins: Origin::of("http://127.0.0.1:5123").into_iter().collect(), address_field: None, any_host: false };
     let module = ComponentModule::load(&wasm, Loading::new(reaches, declares_state_and_files())).unwrap();
     let may = |url: &str| module.may_reach(&url.parse().unwrap());
     assert!(may("https://api.airtable.com/v0/file"));
     assert!(may("http://127.0.0.1:5123/file"));
+    assert!(!may("http://127.0.0.1:5124/file"), "another port of the lent address's host");
+    assert!(!may("https://127.0.0.1:5123/file"), "another scheme on the lent address's host and port");
     assert!(!may("http://api.airtable.com/v0/file"));
     assert!(!may("http://localhost:5123/file"));
     // wasi:http carries http and https only: a socket or another scheme is
@@ -240,7 +248,7 @@ fn a_url_handed_to_the_host_may_reach_only_what_the_module_may() {
 #[test]
 fn a_url_handed_to_the_host_may_reach_any_host_when_the_module_may() {
     let wasm = hello_wasm();
-    let reaches = Reaches { declared: vec!["api.attio.com".to_owned()], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: true };
+    let reaches = Reaches { declared: vec!["api.attio.com".to_owned()], origins: Origin::of("http://127.0.0.1:5123").into_iter().collect(), address_field: None, any_host: true };
     let module = ComponentModule::load(&wasm, Loading::new(reaches, declares_state_and_files())).unwrap();
     let may = |url: &str| module.may_reach(&url.parse().unwrap());
     assert!(may("https://api.attio.com/v2/files/1"));
@@ -249,7 +257,7 @@ fn a_url_handed_to_the_host_may_reach_any_host_when_the_module_may() {
     assert!(!may("http://files.example/signed"));
     assert!(!may("https://files.example:8443/signed"));
     assert!(!may("ftp://files.example/file"));
-    let named_only = Reaches { declared: vec!["api.attio.com".to_owned()], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false };
+    let named_only = Reaches { declared: vec!["api.attio.com".to_owned()], origins: Origin::of("http://127.0.0.1:5123").into_iter().collect(), address_field: None, any_host: false };
     let module = ComponentModule::load(&wasm, Loading::new(named_only, declares_state_and_files())).unwrap();
     assert!(!module.may_reach(&"https://files.example/signed".parse().unwrap()), "a module that names its hosts only is refused every other");
 }
@@ -259,7 +267,7 @@ fn a_module_that_reaches_any_host_is_refused_plain_http_when_it_fetches() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec![], user: vec![], origins: Vec::new(), any_host: true }, declares_state_and_files())).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec![], origins: Vec::new(), address_field: None, any_host: true }, declares_state_and_files())).unwrap();
         let answer = call(&module, "tenant-a", &fetch(address)).await.unwrap();
         assert!(answer.contains("LF_POLICY_REFUSAL"), "{answer}");
         assert_eq!(accepted.get(), 0);
@@ -271,7 +279,7 @@ fn a_declared_host_is_refused_over_plain_http() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec!["127.0.0.1".to_owned()], user: vec![], origins: Vec::new(), any_host: false }, declares_state_and_files())).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec!["127.0.0.1".to_owned()], origins: Vec::new(), address_field: None, any_host: false }, declares_state_and_files())).unwrap();
         let answer = call(&module, "tenant-a", &fetch(address)).await.unwrap();
         assert!(answer.contains("LF_POLICY_REFUSAL"), "{answer}");
         assert_eq!(accepted.get(), 0);

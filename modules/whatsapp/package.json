@@ -19,6 +19,7 @@
   "lf": {
     "name": "@lf/whatsapp",
     "component": "dist/whatsapp.wasm",
+    "addressField": "baseUrl",
     "reaches": [
       "graph.facebook.com"
     ],

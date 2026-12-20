@@ -6,7 +6,9 @@
 // own: its `listEntryPoints` first tries the URL its credential's `moveTo`
 // names, then answers it as the field its `moveField` names. A hand-written
 // entry is also its module's install, so its `base_url_override` would be the
-// install's `--base-url`: a host the next instance may reach.
+// install's `--base-url`: a host the next instance may reach. Its package names
+// `baseUrl` as the field that holds its address (`lf.addressField`), so that
+// field too lends what it holds.
 
 import './no_module_process';
 import assert from 'node:assert/strict';
@@ -48,7 +50,7 @@ for (const field of ['baseUrl', 'base_url_override']) {
       copyFileSync(execFileSync(process.execPath, [REACHER_BUILD], { encoding: 'utf8' }).trim(), join(modules, 'reacher/reacher.wasm'));
       writeFileSync(
         join(modules, 'reacher/package.json'),
-        JSON.stringify({ name: '@listen-fire/reacher-fixture', version: '0.0.0', lf: { component: 'reacher.wasm', reaches: ['reacher.example'] } }),
+        JSON.stringify({ name: '@listen-fire/reacher-fixture', version: '0.0.0', lf: { component: 'reacher.wasm', reaches: ['reacher.example'], addressField: 'baseUrl' } }),
       );
       const dir = join(root, 'reaching');
       assert.equal(lfSync(root, 'init', 'reaching').code, 0);

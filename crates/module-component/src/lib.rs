@@ -220,19 +220,20 @@ pub struct Reaches {
     /// The hosts its package declares (`lf.reaches`): over HTTPS, on the
     /// default port, only.
     pub declared: Vec<String>,
-    /// The host of a base URL an adapter's user gave it (a fake, a proxy):
-    /// over any scheme, on any port, as the user wrote it.
-    pub user: Vec<String>,
-    /// The origin of a base URL a role module's operator gave it: that scheme,
-    /// host and port only, on any path.
+    /// The origins its user lent it: the address in the credential field its package names
+    /// (`address_field`), and the base URL given at `listen-fire connect --base-url`. Each is that
+    /// scheme, host and port only, on any path.
     pub origins: Vec<Origin>,
+    /// The credential field whose address its user lends it (`lf.addressField`): a field the module
+    /// may not rewrite itself, since that would lend it another address.
+    pub address_field: Option<String>,
     /// Whether its package declares `lf.reachesAnyHost`: it cannot name the hosts it reaches, so any
     /// host is let through over HTTPS on the default port, as a declared host is. The scheme and port
     /// are still checked; the address a name resolves to is not, as for a declared host.
     pub any_host: bool,
 }
 
-/// A scheme, host and port: what a role module's base address override lends it.
+/// A scheme, host and port: what an address its user gives lends a module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     scheme: String,
@@ -258,14 +259,33 @@ impl Origin {
     }
 }
 
+/// Written as a browser writes an origin: the port only when it is not its scheme's own.
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Origin { scheme, host, port } = self;
+        match (scheme.as_str(), port) {
+            ("http", 80) | ("https", 443) => write!(f, "{scheme}://{host}"),
+            _ => write!(f, "{scheme}://{host}:{port}"),
+        }
+    }
+}
+
 impl Reaches {
     fn allow(&self, uri: &http::Uri) -> bool {
         let Some(host) = uri.host() else { return false };
-        let named = |hosts: &[String]| hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host));
         let https_default = uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.port_u16().is_none_or(|port| port == 443);
         let lent_origin = Origin::of_uri(uri).is_some_and(|origin| self.origins.contains(&origin));
-        named(&self.user) || lent_origin || (https_default && (self.any_host || named(&self.declared)))
+        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))))
     }
+}
+
+/// What the host tells a module's log when it refuses a request: the module's own error says only
+/// that the host refused, so its author learns here what would let it through.
+fn refused_request(uri: &http::Uri) -> String {
+    let to = Origin::of_uri(uri).map_or_else(|| "an address that is not an http or https URL with a host".to_owned(), |origin| origin.to_string());
+    format!(
+        "listen-fire refused this module's request to {to}: it is not a host its package lists (lf.reaches) nor an address its user gave it. A module that reads its address from a credential field names that field in its package as lf.addressField."
+    )
 }
 
 /// Which contract a component is loaded for: an adapter's (plain, or keeping
@@ -1762,6 +1782,7 @@ impl WasiHttpHooks for Hooks {
         processed: Io,
     ) -> Sent {
         if !self.reaches.allow(request.uri()) {
+            self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_request(request.uri()));
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
         let host = request.uri().host().unwrap_or_default().to_owned();
@@ -1903,7 +1924,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 mod tests {
     use super::{
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        gating_of, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
+        gating_of, refused_request, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2108,8 +2129,12 @@ mod tests {
         assert_eq!(with_host_part(" {}", "0", Some("http://127.0.0.1:9/a\"b")), r#"{"lfHost":{"call":"0","baseUrlOverride":"http://127.0.0.1:9/a\"b"}}"#);
     }
 
+    fn lent(urls: &[&str]) -> Vec<Origin> {
+        urls.iter().map(|url| Origin::of(url).unwrap()).collect()
+    }
+
     fn reaches() -> Reaches {
-        Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new(), any_host: false }
+        Reaches { declared: vec!["api.airtable.com".into()], origins: lent(&["http://127.0.0.1:5123"]), address_field: None, any_host: false }
     }
 
     #[test]
@@ -2123,7 +2148,7 @@ mod tests {
     }
 
     fn reaches_any_host() -> Reaches {
-        Reaches { declared: vec!["api.attio.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new(), any_host: true }
+        Reaches { declared: vec!["api.attio.com".into()], origins: lent(&["http://127.0.0.1:5123"]), address_field: None, any_host: true }
     }
 
     #[test]
@@ -2137,7 +2162,7 @@ mod tests {
         assert!(!reaches().allow(&"https://files.example/signed".parse().unwrap()), "a module that does not declare it names every host");
         let none_named = Reaches { declared: Vec::new(), ..reaches_any_host() };
         assert!(none_named.allow(&"https://files.example/signed".parse().unwrap()), "the flag alone lets a host through");
-        let nothing = Reaches { declared: Vec::new(), user: Vec::new(), origins: Vec::new(), any_host: false };
+        let nothing = Reaches { declared: Vec::new(), origins: Vec::new(), address_field: None, any_host: false };
         assert!(!nothing.allow(&"https://files.example/signed".parse().unwrap()), "an empty list still means no host");
     }
 
@@ -2150,7 +2175,9 @@ mod tests {
         assert!(!allow("https://files.example:80/signed"));
         assert!(!allow("http://api.attio.com/v2"));
         assert!(!allow("/signed"));
-        assert!(allow("http://127.0.0.1:5123/attio"), "the user's own host stays reached on any scheme and port");
+        assert!(allow("http://127.0.0.1:5123/attio"), "the address its user lent stays reached on its own scheme and port");
+        assert!(!allow("http://127.0.0.1:5124/attio"), "another port of the lent host is not lent");
+        assert!(!allow("https://127.0.0.1:5123/attio"), "another scheme on the lent host and port is not lent");
     }
 
     /// The cases every program that runs a module's requests is held to, Rust's and Node's alike.
@@ -2158,13 +2185,14 @@ mod tests {
     fn the_shared_reach_cases_hold() {
         let table: serde_json::Value = serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/module-reach.json")).unwrap();
         let hosts = |case: &serde_json::Value, field: &str| -> Vec<String> { case[field].as_array().unwrap().iter().map(|host| host.as_str().unwrap().to_owned()).collect() };
+        let origins = |case: &serde_json::Value| -> Vec<Origin> { hosts(case, "origins").iter().map(|url| Origin::of(url).unwrap_or_else(|| panic!("{url} is not an origin"))).collect() };
         let cases = table["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
         let differs: Vec<String> = cases
             .iter()
             .filter_map(|case| {
                 let url = case["url"].as_str().unwrap();
-                let reaches = Reaches { declared: hosts(case, "declared"), user: hosts(case, "user"), origins: Vec::new(), any_host: case["anyHost"].as_bool().unwrap() };
+                let reaches = Reaches { declared: hosts(case, "declared"), origins: origins(case), address_field: None, any_host: case["anyHost"].as_bool().unwrap() };
                 let allowed = url.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri));
                 (allowed != case["allowed"].as_bool().unwrap()).then(|| format!("{url} ({}): allowed is {allowed}", case["comment"].as_str().unwrap()))
             })
@@ -2173,12 +2201,12 @@ mod tests {
     }
 
     /// The edges of the host check, each a row: the address a module asks for, and whether it is let
-    /// through. A declared host is compared whole, without case, over HTTPS on port 443; the user's
-    /// own host is compared whole, on any scheme and port. A URL `http` cannot read is refused.
+    /// through. A declared host is compared whole, without case, over HTTPS on port 443; an address
+    /// its user lent is compared by scheme, host and port. A URL `http` cannot read is refused.
     #[test]
     fn the_host_check_at_its_edges() {
-        let reaches = Reaches { declared: vec!["api.openai.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new(), any_host: false };
-        let rows: [(&str, bool); 16] = [
+        let reaches = Reaches { declared: vec!["api.openai.com".into()], origins: lent(&["http://127.0.0.1:9"]), address_field: None, any_host: false };
+        let rows: [(&str, bool); 19] = [
             ("https://api.openai.com/v1/chat", true),
             ("https://API.OpenAI.COM/v1/chat", true),
             ("https://api.openai.com:443/v1/chat", true),
@@ -2192,6 +2220,9 @@ mod tests {
             ("http://api.openai.com/v1/chat", false),
             ("http://api.openai.com:443/v1/chat", false),
             ("http://127.0.0.1:9/x", true),
+            ("http://user:pass@127.0.0.1:9/x", true),
+            ("http://127.0.0.1:10/x", false),
+            ("https://127.0.0.1:9/x", false),
             ("https://127.0.0.1.evil.example/x", false),
             ("http://localhost:9/x", false),
             ("/v1/chat", false),
@@ -2206,8 +2237,8 @@ mod tests {
     fn an_overrides_origin_at_its_edges() {
         let reaches = Reaches {
             declared: vec!["api.openai.com".into()],
-            user: Vec::new(),
             origins: ["http://127.0.0.1:8080/v1", "https://Proxy.Example/v1"].iter().filter_map(|url| Origin::of(url)).collect(),
+            address_field: None,
             any_host: false,
         };
         let rows: [(&str, bool); 15] = [
@@ -2233,6 +2264,46 @@ mod tests {
         assert_eq!(Origin::of("/v1"), None);
     }
 
+    /// An address a person types is read by the parser that reads each request, so what is printed as lent
+    /// and what is let through cannot differ: a user name and password are no part of it, and an address that
+    /// parser cannot read lends nothing.
+    #[test]
+    fn an_address_is_read_as_a_request_is() {
+        let rows: [(&str, Option<&str>); 16] = [
+            ("http://127.0.0.1:9001/mcp", Some("http://127.0.0.1:9001")),
+            ("http://me:hunter2@127.0.0.1:9001/", Some("http://127.0.0.1:9001")),
+            ("HTTP://LocalHost:9", Some("http://localhost:9")),
+            ("http://127.0.0.1:80/", Some("http://127.0.0.1")),
+            ("https://mcp.example:443/", Some("https://mcp.example")),
+            ("http://mcp.example:443/", Some("http://mcp.example:443")),
+            ("https://mcp.example./", Some("https://mcp.example.")),
+            ("http://[::1]:9/", Some("http://[::1]:9")),
+            ("http://127.0.0.1\\x/", None),
+            ("http://%31%32%37.0.0.1:9/", None),
+            ("http://bücher.example/", None),
+            ("file:///etc/passwd", None),
+            ("http:///x", None),
+            ("http://", None),
+            ("127.0.0.1:9", None),
+            ("http://a b/", None),
+        ];
+        let seen: Vec<(&str, Option<String>)> = rows.iter().map(|(typed, _)| (*typed, Origin::of(typed).map(|origin| origin.to_string()))).collect();
+        assert_eq!(seen, rows.iter().map(|(typed, shown)| (*typed, shown.map(str::to_owned))).collect::<Vec<_>>());
+        let reaches = Reaches { declared: Vec::new(), origins: lent(&["http://me:hunter2@127.0.0.1:9001/mcp"]), address_field: None, any_host: false };
+        assert!(reaches.allow(&"http://127.0.0.1:9001/other".parse().unwrap()));
+        assert!(reaches.allow(&"http://someone@127.0.0.1:9001/".parse().unwrap()), "a request's user name is no part of where it goes");
+        assert!(!reaches.allow(&"http://127.0.0.1:9002/".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_refused_request_tells_the_log_what_would_let_it_through_and_no_more_of_the_address() {
+        assert_eq!(
+            refused_request(&"http://me:hunter2@127.0.0.1:9/secret?key=1".parse().unwrap()),
+            "listen-fire refused this module's request to http://127.0.0.1:9: it is not a host its package lists (lf.reaches) nor an address its user gave it. A module that reads its address from a credential field names that field in its package as lf.addressField."
+        );
+        assert!(refused_request(&"/relative".parse().unwrap()).starts_with("listen-fire refused this module's request to an address that is not an http or https URL with a host:"));
+    }
+
     #[test]
     fn a_module_keeps_at_most_its_lines_for_a_call_each_cut_to_the_most_a_line_holds_and_says_how_many_it_dropped() {
         let mut logs = Logs::default();
@@ -2250,10 +2321,12 @@ mod tests {
     }
 
     #[test]
-    fn the_users_own_host_is_reached_on_any_scheme_and_port() {
+    fn the_users_own_address_is_reached_on_its_own_scheme_and_port_only() {
         let allow = |uri: &str| reaches().allow(&uri.parse().unwrap());
         assert!(allow("http://127.0.0.1:5123/airtable"));
-        assert!(allow("https://127.0.0.1/airtable"));
+        assert!(!allow("https://127.0.0.1/airtable"));
+        assert!(!allow("https://127.0.0.1:5123/airtable"));
+        assert!(!allow("http://127.0.0.1/airtable"));
         assert!(!allow("http://localhost:5123/airtable"));
     }
 

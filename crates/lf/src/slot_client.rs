@@ -1328,7 +1328,7 @@ mod tests {
 
     #[cfg(feature = "wasm")]
     fn google_hosts() -> Option<crate::oauth2::PackageHosts> {
-        Some(crate::oauth2::PackageHosts { hosts: vec!["oauth2.googleapis.com".into()], any_host: false })
+        Some(crate::oauth2::PackageHosts { hosts: vec!["oauth2.googleapis.com".into()], any_host: false, address_field: None })
     }
 
     #[cfg(feature = "wasm")]
@@ -1359,7 +1359,7 @@ mod tests {
         let unheld = probe_under(&[("credentials", &credentials)], None).declared_settings().unwrap_err();
         assert!(unheld.contains("CREDENTIAL_DECLARATION_REFUSED: module \"limiter=@acme/probe\": credentials.kind: listen-fire was given no list of the hosts @acme/probe reaches"), "{unheld}");
 
-        let elsewhere = Some(crate::oauth2::PackageHosts { hosts: vec!["vendor.example".into()], any_host: false });
+        let elsewhere = Some(crate::oauth2::PackageHosts { hosts: vec!["vendor.example".into()], any_host: false, address_field: None });
         let off_list = probe_under(&[("credentials", &credentials)], elsewhere).declared_settings().unwrap_err();
         assert!(off_list.contains("credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @acme/probe lists"), "{off_list}");
     }

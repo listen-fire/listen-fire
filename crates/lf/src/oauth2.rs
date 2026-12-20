@@ -331,6 +331,8 @@ pub struct PackageHosts {
     pub hosts: Vec<String>,
     /// `lf.reachesAnyHost`.
     pub any_host: bool,
+    /// `lf.addressField`: the credential field whose address its user lends it.
+    pub address_field: Option<String>,
 }
 
 /// How a module is reached, as far as what its credentials may declare.
@@ -410,6 +412,11 @@ pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declarati
         if hosts.any_host {
             return Err(refused(format!("credentials.kind: {package} may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent")));
         }
+        if let Some(field) = &hosts.address_field {
+            return Err(refused(format!(
+                "credentials.kind: {package} may reach the address its user types in its credential field \"{field}\", so it cannot declare a jwtBearer credential, whose token it would be sent"
+            )));
+        }
         let host = jwt.token_host().unwrap_or_default();
         if !hosts.hosts.iter().any(|listed| listed.eq_ignore_ascii_case(&host)) {
             return Err(refused(format!("credentials.jwtBearer.tokenAddress: {host} is not among the hosts {package} lists")));
@@ -425,14 +432,12 @@ fn is_lf_name(name: &str) -> bool {
 
 /// A field the host writes or reads as its own, in any case: never one a claim or a token address may name, nor a kept answer field.
 fn is_host_field(name: &str) -> bool {
-    is_lf_name(name) || crate::externals::CONFIGURATION_FIELDS.iter().any(|(field, _)| same_name(field, name)) || is_token_field(name)
+    is_lf_name(name) || crate::externals::CONFIGURATION_FIELDS.iter().any(|field| same_name(field, name)) || is_token_field(name)
 }
 
-/// A field the host reads as its user's configuration, in any case, the base URL field aside: it moves no
-/// token and every module with a base URL declares it.
+/// A field the host reads as its user's configuration, in any case.
 fn reads_as_configuration(name: &str) -> bool {
-    let read = crate::externals::CONFIGURATION_FIELDS.iter().map(|(field, _)| *field).chain(crate::outgoing_auth::OUTGOING_FIELDS);
-    !same_name(name, crate::externals::CREDENTIAL_BASE_URL_FIELD) && read.into_iter().any(|field| same_name(field, name))
+    crate::externals::is_configuration(name)
 }
 
 /// A field the host reads or writes as its own on a credential, in any case: a host field, an install's outgoing
@@ -917,6 +922,7 @@ mod tests {
         }
         assert_eq!(refused("token"), Ok(()));
         assert_eq!(refused("baseUrl"), Ok(()), "a base URL is the person's to type");
+        assert_eq!(refused("url"), Ok(()));
     }
 
     #[test]
@@ -1042,16 +1048,15 @@ mod tests {
 
     #[test]
     fn a_claim_or_address_field_must_be_declared_and_not_secret() {
-        // A configuration field other than the base URL cannot be declared at all (`reads_as_configuration`).
-        let fields = r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "api_secret" }, { "name": "marked", "secret": true },
-            { "name": "baseUrl", "secret": false }]"#;
+        // A configuration field cannot be declared at all (`reads_as_configuration`).
+        let fields = r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "api_secret" }, { "name": "marked", "secret": true }]"#;
         let claimed = |field: &str| jwt(fields, GOOGLE, &[("claims", Some(&format!(r#"{{ "sub": {{ "field": "{field}" }} }}"#)))]);
-        for field in ["undeclared", "api_secret", "marked", "baseUrl"] {
+        for field in ["undeclared", "api_secret", "marked"] {
             assert_eq!(claimed(field), not_plain_text("credentials.jwtBearer.claims.sub", field), "{field}");
         }
         assert!(claimed("client_email").is_ok());
         let addressed = |field: &str| jwt(fields, GOOGLE, &[("claims", Some("{}")), ("tokenAddress", Some(&format!(r#"[{{ "text": "https://oauth2.googleapis.com/" }}, {{ "field": "{field}" }}]"#)))]);
-        for field in ["undeclared", "api_secret", "marked", "baseUrl"] {
+        for field in ["undeclared", "api_secret", "marked"] {
             assert_eq!(addressed(field), not_plain_text("credentials.jwtBearer.tokenAddress", field), "{field}");
         }
         assert!(addressed("client_email").is_ok());
@@ -1087,7 +1092,7 @@ mod tests {
         let read = vec![google(&[]).unwrap()];
         let listed = ["cloudtasks.googleapis.com".to_string(), "OAuth2.googleapis.com".to_string()];
         let unlisted = ["cloudtasks.googleapis.com".to_string()];
-        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: hosts.to_vec(), any_host: false }))), &read);
+        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: hosts.to_vec(), any_host: false, address_field: None }))), &read);
         assert_eq!(check(&listed), Ok(()));
         assert_eq!(check(&unlisted).unwrap_err(), "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @lf/cloud-tasks lists");
         assert_eq!(refuse_declarations(&declaring(&[], Reaching::Process), &read), Ok(()), "a module served as its own process names no hosts");
@@ -1109,15 +1114,28 @@ mod tests {
     }
 
     #[test]
+    fn a_module_lent_its_users_address_cannot_declare_jwt_bearer() {
+        let read = vec![google(&[]).unwrap()];
+        let hosts = vec!["oauth2.googleapis.com".to_string()];
+        let lent = || Reaching::Component(Some(PackageHosts { hosts: hosts.clone(), any_host: false, address_field: Some("url".into()) }));
+        assert_eq!(
+            refuse_declarations(&declaring(&[], lent()), &read).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks may reach the address its user types in its credential field \"url\", so it cannot declare a jwtBearer credential, whose token it would be sent"
+        );
+        let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "url" }] }]"#).unwrap();
+        assert_eq!(refuse_declarations(&declaring(&[], lent()), &static_only), Ok(()));
+    }
+
+    #[test]
     fn reaches_any_host_cannot_declare_jwt_bearer() {
         let read = vec![google(&[]).unwrap()];
         let hosts = ["oauth2.googleapis.com".to_string()];
         assert_eq!(
-            refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: hosts.to_vec(), any_host: true }))), &read).unwrap_err(),
+            refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: hosts.to_vec(), any_host: true, address_field: None }))), &read).unwrap_err(),
             "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent"
         );
         let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "token" }] }]"#).unwrap();
-        assert_eq!(refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: Vec::new(), any_host: true }))), &static_only), Ok(()));
+        assert_eq!(refuse_declarations(&declaring(&[], Reaching::Component(Some(PackageHosts { hosts: Vec::new(), any_host: true, address_field: None }))), &static_only), Ok(()));
     }
 
     #[test]
@@ -1191,7 +1209,7 @@ mod tests {
         let refused = |name: &str| refusal(&format!(
             "credentials.jwtBearer.answer.keep: {name} is a declared field, a name used elsewhere in the declaration or a field listen-fire keeps; a kept answer field must be a new name"
         ));
-        for name in ["subject", "client_email", "private_key", "access_token", "expires_at", "expires_in", "lf_token_declaration", "baseUrl", "client_id"] {
+        for name in ["subject", "client_email", "private_key", "access_token", "expires_at", "expires_in", "lf_token_declaration", "base_url_override", "client_id"] {
             assert_eq!(kept(&format!(r#"["{name}"]"#)), refused(name), "{name}");
         }
         assert_eq!(kept(r#"["instance_url", "instance_url"]"#), refused("instance_url"));
@@ -1288,7 +1306,7 @@ mod tests {
         let twice = jwt(r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "PRIVATE_KEY", "secret": false }]"#, GOOGLE, &[("claims", Some(r#"{ "iss": { "field": "client_email" } }"#))]);
         assert_eq!(twice, refusal("credentials.fields: private_key and PRIVATE_KEY are one field to listen-fire, which matches field names ignoring case"));
         let kept = |names: &str| google(&[("answer", Some(&format!(r#"{{ "token": "access_token", "keep": {names} }}"#)))]);
-        for name in ["Client_Email", "PRIVATE_KEY", "Access_Token", "BASEURL", "LF_TOKEN_DECLARATION", "Oauth_Token_Url"] {
+        for name in ["Client_Email", "PRIVATE_KEY", "Access_Token", "BASE_URL_OVERRIDE", "LF_TOKEN_DECLARATION", "Oauth_Token_Url"] {
             assert!(matches!(kept(&format!(r#"["{name}"]"#)), Err(DeclarationError::Refused(_))), "{name}");
         }
         assert!(matches!(kept(r#"["instance_url", "INSTANCE_URL"]"#), Err(DeclarationError::Refused(_))));
