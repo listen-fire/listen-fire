@@ -5,6 +5,7 @@
 import { makeMetaPosition, makeStablePosition } from 'movement-engine/public/catalog';
 
 import { DEFAULT_SLACK_READ_LIMITS, finalizeMessageText, readLimitsFrom, type SlackReadLimits } from '../index';
+import { SLACK_CHANNEL_TYPE_ID } from '../read_graph';
 import { pagedSlack } from './paged_slack';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -151,6 +152,27 @@ describe('the workspace\'s channels', () => {
     await expect(read(slack.adapterWith(limits({ channelPages: 2 })))).rejects.toThrow(
       /reading the workspace's channels stopped after 2 pages \(2000 items\) with more still to read.*channel_pages \(now 2\)/,
     );
+  });
+});
+
+describe('the channel type\'s description', () => {
+  const nameOf = async (slack: ReturnType<typeof pagedSlack>, over?: SlackReadLimits) => {
+    const descriptor = await slack.adapterWith(over).describe(SLACK_CHANNEL_TYPE_ID);
+    return descriptor?.fields.find((field) => field.fieldId === 'name');
+  };
+  const channels = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `C${n}`, name: `channel-${n}` }));
+
+  it('offers every channel when the list fits the pages allowed', async () => {
+    const field = await nameOf(pagedSlack({ channels: channels(1500) }));
+    expect(field?.knownValues).toHaveLength(1500);
+    expect(field?.description).toContain('This workspace has 1500 channels');
+  });
+
+  it('says the list was not read, naming the setting, rather than offering the channels it had as all of them', async () => {
+    const field = await nameOf(pagedSlack({ channels: channels(2300) }), limits({ channelPages: 1 }));
+    expect(field?.knownValues).toBeUndefined();
+    expect(field?.description).toContain('Channel listing unavailable');
+    expect(field?.description).toContain('channel_pages (now 1)');
   });
 });
 
