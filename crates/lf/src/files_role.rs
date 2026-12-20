@@ -415,11 +415,32 @@ mod tests {
             ("stopped.txt", ComponentError::NotSent("listen-fire stopped this copy of the module".into())),
         ] {
             let put = PutBytes { tenant: "local", name, content_type: "text/plain", run: None, bytes: b"hello" };
-            let refused = documents.put_ended_with(put, Err(crate::slot_client::component_failure("the files module acme_keeping", failed.clone()))).unwrap_err();
+            let refused = documents.put_ended_with(put, || Err(crate::slot_client::component_failure("the files module acme_keeping", failed.clone()))).unwrap_err();
             assert!(matches!(&refused, StoreError::FilesModule(text) if text.contains("not sent") && !text.contains("may have been stored") && text.ends_with("nothing was stored")), "{failed:?}: {refused:?}");
             assert!(rows(&dir, "local").is_empty(), "{failed:?}: the row was forgotten");
         }
         assert!(asked.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A put never sent whose pending row cannot then be removed says both: nothing was stored, and the row stays.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_put_never_sent_whose_row_cannot_be_removed_says_so_beside_nothing_was_stored() {
+        use module_component::ComponentError;
+        let dir = temp_dir();
+        let (documents, _) = installed(&dir, honest);
+        let put = PutBytes { tenant: "local", name: "busy.txt", content_type: "text/plain", run: None, bytes: b"hello" };
+        let refused = documents
+            .put_ended_with(put, || {
+                rusqlite::Connection::open(dir.join("state.db")).unwrap().execute_batch("drop table stored_file").unwrap();
+                Err(crate::slot_client::component_failure("the files module acme_keeping", ComponentError::Busy { running: 8, waiting: 32 }))
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&refused, StoreError::FilesModule(text) if text.contains("not sent") && text.contains("; nothing was stored; its row could not be removed: ") && text.contains("no such table")),
+            "{refused:?}"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -450,7 +471,7 @@ mod tests {
         let dir = temp_dir();
         let (documents, _) = installed(&dir, honest);
         let put = PutBytes { tenant: "local", name: "lost.txt", content_type: "text/plain", run: None, bytes: b"hello" };
-        let lost = documents.put_ended_with(put, Err(crate::slot_client::component_failure("the files module acme_keeping", ComponentError::TimedOut(std::time::Duration::from_secs(3))))).unwrap_err();
+        let lost = documents.put_ended_with(put, || Err(crate::slot_client::component_failure("the files module acme_keeping", ComponentError::TimedOut(std::time::Duration::from_secs(3))))).unwrap_err();
         assert!(matches!(&lost, StoreError::FilesModule(text) if text.ends_with(crate::documents::MAY_HAVE_STORED)), "{lost:?}");
         assert_eq!(rows(&dir, "local").len(), 1);
         std::fs::remove_dir_all(dir).ok();
