@@ -347,6 +347,8 @@ pub mod fake {
         Echo { status: u16, with: String },
         /// Accept, read the request, and say nothing for `seconds`.
         Hang { seconds: u64 },
+        /// Answer `status` with a `Location` and no body.
+        Redirect { status: u16, to: String },
     }
 
     /// Must run inside a LocalSet. Each connection takes the next reply; the last repeats.
@@ -404,6 +406,10 @@ pub mod fake {
                             let _ = stream.write_all(text.as_bytes()).await;
                         }
                         Reply::Hang { seconds } => tokio::time::sleep(std::time::Duration::from_secs(seconds)).await,
+                        Reply::Redirect { status, to } => {
+                            let text = format!("HTTP/1.1 {status} X\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                            let _ = stream.write_all(text.as_bytes()).await;
+                        }
                     }
                 });
             }
@@ -742,6 +748,20 @@ mod tests {
                 assert!(!refused.contains(line), "{refused}");
             }
             assert!(refused.contains("[redacted]"), "{refused}");
+        });
+    }
+
+    #[test]
+    fn a_redirect_from_the_token_address_is_not_followed() {
+        on_one_thread(async {
+            for status in [307u16, 308] {
+                let (second, reached) = fake_address(answering(json!({ "access_token": "ya29.elsewhere", "expires_in": 3599 }))).await;
+                let (first, asked) = fake_address(vec![Reply::Redirect { status, to: format!("http://127.0.0.1:{second}/token") }]).await;
+                let refused = mint(&google(&format!("http://127.0.0.1:{first}/token")), &google_entry(), quick()).await.unwrap_err();
+                assert!(refused.starts_with(&format!("HTTP {status} from http://127.0.0.1:{first}:")), "{refused}");
+                assert_eq!(asked.borrow().len(), 1);
+                assert!(reached.borrow().is_empty(), "the statement was sent to the address a redirect named");
+            }
         });
     }
 
