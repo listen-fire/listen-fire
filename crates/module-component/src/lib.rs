@@ -243,7 +243,8 @@ pub struct Origin {
 
 impl Origin {
     /// The origin of `url` (`http://127.0.0.1:8080/v1`), with its scheme's default port when it writes
-    /// none; None for a URL with no host, or of a scheme other than http and https.
+    /// none (or an empty one); None for a URL with no host, of a scheme other than http and https, or whose
+    /// port is not a number from 1 to 65535.
     pub fn of(url: &str) -> Option<Origin> {
         Origin::of_uri(&url.parse().ok()?)
     }
@@ -255,8 +256,20 @@ impl Origin {
             "https" => 443,
             _ => return None,
         };
-        Some(Origin { host: uri.host()?.to_ascii_lowercase(), port: uri.port_u16().unwrap_or(default), scheme })
+        // The http crate takes any text after the host's colon and reads a port it cannot parse as none at all.
+        let port = match written_port(uri.authority()?.as_str()) {
+            None | Some("") => default,
+            Some(written) => written.parse::<u16>().ok().filter(|port| *port != 0)?,
+        };
+        Some(Origin { host: uri.host()?.to_ascii_lowercase(), port, scheme })
     }
+}
+
+/// The text an authority writes after its host's colon, if it writes one.
+fn written_port(authority: &str) -> Option<&str> {
+    let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, rest)| rest);
+    let after_host = host_and_port.rsplit_once(']').map_or(host_and_port, |(_, rest)| rest);
+    after_host.split_once(':').map(|(_, port)| port)
 }
 
 /// Written as a browser writes an origin: the port only when it is not its scheme's own.
@@ -274,10 +287,10 @@ impl Reaches {
     /// Whether a request to `uri` may go out, made by the call whose credential lends `call` (None for a
     /// request that names no call in flight, or a call whose credential lends nothing).
     fn allow(&self, uri: &http::Uri, call: Option<&Origin>) -> bool {
-        let Some(host) = uri.host() else { return false };
-        let https_default = uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.port_u16().is_none_or(|port| port == 443);
-        let lent_origin = Origin::of_uri(uri).is_some_and(|origin| self.origins.contains(&origin) || call == Some(&origin));
-        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))))
+        let Some(origin) = Origin::of_uri(uri) else { return false };
+        let https_default = origin.scheme == "https" && origin.port == 443;
+        let lent_origin = self.origins.contains(&origin) || call == Some(&origin);
+        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| allowed.eq_ignore_ascii_case(&origin.host))))
     }
 }
 
@@ -2291,8 +2304,16 @@ mod tests {
     /// parser cannot read lends nothing.
     #[test]
     fn an_address_is_read_as_a_request_is() {
-        let rows: [(&str, Option<&str>); 16] = [
+        let rows: [(&str, Option<&str>); 23] = [
             ("http://127.0.0.1:9001/mcp", Some("http://127.0.0.1:9001")),
+            // I5: a port that is no port lends nothing, rather than the scheme's own.
+            ("http://10.0.0.5:99999/", None),
+            ("http://10.0.0.5:0/", None),
+            ("http://10.0.0.5:abc/", None),
+            ("http://[::1]:65536/", None),
+            ("http://10.0.0.5:/", Some("http://10.0.0.5")),
+            ("http://10.0.0.5:65535/", Some("http://10.0.0.5:65535")),
+            ("http://10.0.0.5:0080/", Some("http://10.0.0.5")),
             ("http://me:hunter2@127.0.0.1:9001/", Some("http://127.0.0.1:9001")),
             ("HTTP://LocalHost:9", Some("http://localhost:9")),
             ("http://127.0.0.1:80/", Some("http://127.0.0.1")),
@@ -2315,6 +2336,15 @@ mod tests {
         assert!(reaches.allow(&"http://127.0.0.1:9001/other".parse().unwrap(), None));
         assert!(reaches.allow(&"http://someone@127.0.0.1:9001/".parse().unwrap(), None), "a request's user name is no part of where it goes");
         assert!(!reaches.allow(&"http://127.0.0.1:9002/".parse().unwrap(), None));
+    }
+
+    /// I5: a request to a declared host whose port is not a port is refused, not read as the default port.
+    #[test]
+    fn a_request_whose_port_is_no_port_is_refused() {
+        let reaches = Reaches { declared: vec!["api.example".into()], origins: lent(&["http://10.0.0.5"]), address_field: None, any_host: true };
+        for uri in ["https://api.example:99999/", "https://api.example:0/", "http://10.0.0.5:99999/", "https://files.example:70000/"] {
+            assert!(!reaches.allow(&uri.parse().unwrap(), None), "{uri}");
+        }
     }
 
     #[test]

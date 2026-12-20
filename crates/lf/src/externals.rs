@@ -1484,8 +1484,11 @@ pub fn typed_address_origin(address: &str) -> Result<String, &'static str> {
     if holds_user_info(address) {
         return Err(ADDRESS_HOLDS_USER_INFO);
     }
-    lent_origin(address).ok_or(ADDRESS_NOT_READ)
+    lent_origin(address).ok_or_else(|| if writes_a_port_that_is_none(address) { ADDRESS_PORT_NOT_READ } else { ADDRESS_NOT_READ })
 }
+
+/// Why a typed address whose port is not a number from 1 to 65535 is refused, rather than lent its scheme's own port.
+pub const ADDRESS_PORT_NOT_READ: &str = "must write its port as a number from 1 to 65535";
 
 /// Why a typed address with a user name or password is refused: the request check reads past them, and they are secrets.
 pub const ADDRESS_HOLDS_USER_INFO: &str = "may not hold a user name or password: put them in the credential's own fields";
@@ -1493,11 +1496,20 @@ pub const ADDRESS_HOLDS_USER_INFO: &str = "may not hold a user name or password:
 /// Why a typed address the request check cannot read is refused.
 pub const ADDRESS_NOT_READ: &str = "must be an http or https URL with a host";
 
-/// Whether the authority of `address` (between `//` and the path, query or fragment) names a user.
-fn holds_user_info(address: &str) -> bool {
+/// The authority of `address`: between `//` and the path, query or fragment.
+fn authority_of(address: &str) -> &str {
     let after_scheme = address.split_once("//").map_or("", |(_, rest)| rest);
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or_default();
-    authority.contains('@')
+    after_scheme.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
+fn holds_user_info(address: &str) -> bool {
+    authority_of(address).contains('@')
+}
+
+/// Whether `address` writes, after its host, a port that is not a number from 1 to 65535: only to say why it lends nothing.
+fn writes_a_port_that_is_none(address: &str) -> bool {
+    let after_host = authority_of(address).rsplit_once(']').map_or(authority_of(address), |(_, rest)| rest);
+    after_host.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().ok().is_none_or(|port| port == 0))
 }
 
 /// The origin an address lends a component (its scheme, host and port, the port written only when it is not the
@@ -1507,7 +1519,7 @@ pub fn lent_origin(address: &str) -> Option<String> {
     #[cfg(feature = "wasm")]
     let origin = module_component::Origin::of(address).map(|origin| origin.to_string());
     #[cfg(not(feature = "wasm"))]
-    let origin = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).map(|url| url.origin().ascii_serialization());
+    let origin = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.port() != Some(0)).map(|url| url.origin().ascii_serialization());
     origin
 }
 

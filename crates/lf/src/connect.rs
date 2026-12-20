@@ -851,10 +851,7 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
 /// An address lends what the request check reads of it (crate::externals::typed_address_origin), so one it cannot
 /// read is refused, saying why and not what was given.
 fn http_url_given(flag: &str, url: &str) -> Result<(), String> {
-    match url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") {
-        true => crate::externals::typed_address_origin(url).map(drop).map_err(|why| format!("{flag} {why}")),
-        false => Err(format!("{flag} {}", crate::externals::ADDRESS_NOT_READ)),
-    }
+    crate::externals::typed_address_origin(url).map(drop).map_err(|why| format!("{flag} {why}"))
 }
 
 /// A role module's install settings with the operator's token address: the one the entry holds, unless
@@ -1102,9 +1099,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         keep_token_address(&mut fields, &settings);
     }
     if let Some((_, url)) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD)
-        && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
+        && let Err(why) = crate::externals::typed_address_origin(url)
     {
-        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} {}", crate::externals::ADDRESS_NOT_READ).into());
+        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} {why}").into());
     }
     let settings = fields.iter().cloned().collect();
     print_left_out(&module, &settings, interview);
@@ -1247,6 +1244,21 @@ fn resolves_from(root: &Path, reference: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// I5: `connect --base-url` and `credential add` refuse an address by the one reading, for the same reasons.
+    #[test]
+    fn a_base_url_is_refused_as_a_typed_address_is() {
+        for (url, why) in [
+            ("http://10.0.0.5:99999", crate::externals::ADDRESS_PORT_NOT_READ),
+            ("http://10.0.0.5:0", crate::externals::ADDRESS_PORT_NOT_READ),
+            ("http://me:pw@10.0.0.5", crate::externals::ADDRESS_HOLDS_USER_INFO),
+            ("ftp://10.0.0.5", crate::externals::ADDRESS_NOT_READ),
+        ] {
+            assert_eq!(http_url_given("--base-url", url), Err(format!("--base-url {why}")), "{url}");
+            assert_eq!(crate::externals::typed_address_origin(url), Err(why), "{url}");
+        }
+        assert_eq!(http_url_given("--base-url", "http://10.0.0.5:65535/v1"), Ok(()));
+    }
 
     /// The design's Google service account, its key `private_key`.
     const ROLE_GOOGLE: &str = r#"[{ "name": "gsa", "kind": "jwtBearer",

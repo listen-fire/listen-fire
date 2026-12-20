@@ -226,6 +226,7 @@ test('an address that lends nothing is refused as it is typed, saying why and ne
   const at = reacherProject({ addressField: 'baseUrl' });
   const notAnAddress = 'the address in "baseUrl" must be an http or https URL with a host';
   const userInfo = "the address in \"baseUrl\" may not hold a user name or password: put them in the credential's own fields";
+  const port = 'the address in "baseUrl" must write its port as a number from 1 to 65535';
   for (const [typed, why] of [
     ['not a url', notAnAddress],
     ['ftp://127.0.0.1/x', notAnAddress],
@@ -234,6 +235,10 @@ test('an address that lends nothing is refused as it is typed, saying why and ne
     ['https://me:hunter2@bad host/x?key=1', userInfo],
     ['https://me:hunter2@127.0.0.1:9/x?key=1', userInfo],
     ['https://me@127.0.0.1:9/x', userInfo],
+    // Nothing but a port is lent in its place: not the scheme's own.
+    ['http://10.0.0.5:99999', port],
+    ['http://10.0.0.5:0', port],
+    ['http://10.0.0.5:abc/x', port],
   ]) {
     const run = await lf(at.dir, ['credential', 'add', '--module', 'reacher', 'wrong'], { answers: answered({ baseUrl: typed, moveField: '', moveTo: 'x' }), env: at.env }).done;
     assert.notEqual(run.code, 0, run.out);
