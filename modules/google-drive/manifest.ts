@@ -53,6 +53,7 @@ export const GOOGLE_DRIVE_MANIFEST: AdapterManifest = {
   ],
   requiredCredentialType: 'GOOGLE',
   triggerKinds: ['GOOGLE_DRIVE', 'GOOGLE_SHEETS'],
+  replaces: ['google_sheets'],
   introspectedSchema: true,
   vocabulary: {
     icon: {

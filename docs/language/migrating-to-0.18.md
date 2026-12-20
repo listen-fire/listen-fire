@@ -142,7 +142,17 @@ A connection given `spreadsheet:` offers only that spreadsheet's tables, tabs an
 - Set `spreadsheet:` to the granted name exactly. A spreadsheet is granted by a run that writes `drive-[:Grants]-> { Id }` through a connection that does not set `spreadsheet:`.
 - A write that names no spreadsheet used to go to the first spreadsheet that held the table. When two granted spreadsheets hold a table of the same name, it now fails by name and writes nothing. Set `spreadsheet:` on the connection, or write through a `Spreadsheet` node.
 
-A program that still names `google_sheets` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the rename above.
+### A program that still names `google_sheets`
+
+Add the Google Drive module first (`listen-fire add @lf/google-drive`). With it added, a program that still imports or connects `google_sheets` fails `listen-fire check` with `MOV_ADAPTER_RETIRED`:
+
+```
+error MOV_ADAPTER_RETIRED `google_sheets` is now part of `google_drive`: change the import and the connect to `google_drive`, and add the credential again with `listen-fire credential add --module @lf/google-drive`
+```
+
+- The checker knows `google_sheets` is replaced only because the Google Drive module says so. A project that has not added that module sees the ordinary error for a module that is not installed instead: `MOV_IMPORT_UNKNOWN Unknown adapter 'google_sheets' in 'adapters'`.
+- `check` reads only the modules some program imports. So the message appears once one program in the project imports `google_drive`; until then the ordinary error above is shown.
+- The fix is the rename above.
 
 ### Connecting the module and signing in again
 
