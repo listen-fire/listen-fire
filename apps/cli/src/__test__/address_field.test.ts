@@ -145,10 +145,10 @@ test("a call made with a credential reaches that credential's address: its schem
     assert.ok(first.includes(`reacher may reach ${a.url} in the calls made with first.`), first);
     const second = await added(at, 'second', { baseUrl: `${b.url}/api`, moveField: 'moveField', moveTo: `${c.url}/x` });
     assert.ok(second.includes(`reacher may reach ${b.url} in the calls made with second.`), second);
-    // Its user name and password are not printed, nor its path: only what is lent.
-    const third = await added(at, 'third', { baseUrl: `http://me:hunter2@127.0.0.1:${b.port}/api?key=1`, moveField: 'moveField', moveTo: `https://127.0.0.1:${b.port}/x` });
+    // Its path and query are not printed: only what is lent.
+    const third = await added(at, 'third', { baseUrl: `http://127.0.0.1:${b.port}/api?key=1`, moveField: 'moveField', moveTo: `https://127.0.0.1:${b.port}/x` });
     assert.ok(third.includes(`reacher may reach ${b.url} in the calls made with third.`), third);
-    assert.ok(!third.includes('hunter2') && !third.includes('key=1'), third);
+    assert.ok(!third.includes('/api') && !third.includes('key=1'), third);
 
     connecting(at.dir, ['first', 'second', 'third']);
     const checked = await check(at);
@@ -222,12 +222,23 @@ test('an address changed by credential update is said again, and the old one is 
   }
 });
 
-test('an address that is not an http or https URL with a host is refused as it is typed, and nothing is written', async () => {
+test('an address that lends nothing is refused as it is typed, saying why and never what was typed, and nothing is written', async () => {
   const at = reacherProject({ addressField: 'baseUrl' });
-  for (const typed of ['not a url', 'ftp://127.0.0.1/x', 'http://', 'http://127.0.0.1\\x/']) {
+  const notAnAddress = 'the address in "baseUrl" must be an http or https URL with a host';
+  const userInfo = "the address in \"baseUrl\" may not hold a user name or password: put them in the credential's own fields";
+  for (const [typed, why] of [
+    ['not a url', notAnAddress],
+    ['ftp://127.0.0.1/x', notAnAddress],
+    ['http://', notAnAddress],
+    ['http://127.0.0.1\\x/', notAnAddress],
+    ['https://me:hunter2@bad host/x?key=1', userInfo],
+    ['https://me:hunter2@127.0.0.1:9/x?key=1', userInfo],
+    ['https://me@127.0.0.1:9/x', userInfo],
+  ]) {
     const run = await lf(at.dir, ['credential', 'add', '--module', 'reacher', 'wrong'], { answers: answered({ baseUrl: typed, moveField: '', moveTo: 'x' }), env: at.env }).done;
     assert.notEqual(run.code, 0, run.out);
-    assert.ok(run.out.includes(`the address in "baseUrl" must be an http or https URL with a host, not "${typed}"`), run.out);
+    assert.ok(run.out.includes(why), `${typed}: ${run.out}`);
+    assert.ok(!run.out.includes(typed) && !run.out.includes('hunter2') && !run.out.includes('key=1'), `${typed} was echoed: ${run.out}`);
     assert.deepEqual(entry(at.dir, 'wrong'), {});
   }
 });

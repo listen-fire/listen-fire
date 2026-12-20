@@ -1478,6 +1478,28 @@ pub fn lent_to_a_call(address_field: Option<&str>, fields: &crate::secrets_famil
     fields.iter().find(|(name, _)| crate::secrets::same_name(name, field)).and_then(|(_, address)| module_component::Origin::of(address))
 }
 
+/// What an address a person types (a credential's address field, `--base-url`) lends: its origin, or why it
+/// lends nothing. The reason never quotes the address, which may hold a password or a key in its query.
+pub fn typed_address_origin(address: &str) -> Result<String, &'static str> {
+    if holds_user_info(address) {
+        return Err(ADDRESS_HOLDS_USER_INFO);
+    }
+    lent_origin(address).ok_or(ADDRESS_NOT_READ)
+}
+
+/// Why a typed address with a user name or password is refused: the request check reads past them, and they are secrets.
+pub const ADDRESS_HOLDS_USER_INFO: &str = "may not hold a user name or password: put them in the credential's own fields";
+
+/// Why a typed address the request check cannot read is refused.
+pub const ADDRESS_NOT_READ: &str = "must be an http or https URL with a host";
+
+/// Whether the authority of `address` (between `//` and the path, query or fragment) names a user.
+fn holds_user_info(address: &str) -> bool {
+    let after_scheme = address.split_once("//").map_or("", |(_, rest)| rest);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or_default();
+    authority.contains('@')
+}
+
 /// The origin an address lends a component (its scheme, host and port, the port written only when it is not the
 /// scheme's own), read as the request check reads a request; None for an address that check cannot read. A build
 /// without WebAssembly runs no component, and reads it as a browser does.

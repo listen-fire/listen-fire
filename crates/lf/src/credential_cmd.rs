@@ -460,9 +460,7 @@ impl<'a> Address<'a> {
         let Lent { credential, was, typed } = lent;
         let value_of = |fields: &BTreeMap<String, String>| fields.iter().find(|(name, _)| crate::secrets::same_name(name, field)).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
         let Some(now) = value_of(typed) else { return Ok(()) };
-        let origin = crate::externals::lent_origin(&now).ok_or_else(|| {
-            format!("the address in \"{}\" must be an http or https URL with a host, not \"{}\"", crate::installed::escaped(field), crate::installed::escaped(&now))
-        })?;
+        let origin = crate::externals::typed_address_origin(&now).map_err(|why| format!("the address in \"{}\" {why}", crate::installed::escaped(field)))?;
         let before = was.and_then(value_of).and_then(|value| crate::externals::lent_origin(&value));
         let shown = |origin: &str| crate::installed::escaped(origin);
         let module = self.module;

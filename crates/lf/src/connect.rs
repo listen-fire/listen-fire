@@ -848,11 +848,12 @@ async fn set_up(project: &Project, external: &External, secrets: &Secrets, inter
     Ok(facts)
 }
 
-/// An address lends what the request check reads of it (crate::externals::lent_origin), so one it cannot read is refused.
+/// An address lends what the request check reads of it (crate::externals::typed_address_origin), so one it cannot
+/// read is refused, saying why and not what was given.
 fn http_url_given(flag: &str, url: &str) -> Result<(), String> {
-    match url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") && crate::externals::lent_origin(url).is_some() {
-        true => Ok(()),
-        false => Err(format!("{flag} must be an http(s) URL, not \"{url}\"")),
+    match url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https") {
+        true => crate::externals::typed_address_origin(url).map(drop).map_err(|why| format!("{flag} {why}")),
+        false => Err(format!("{flag} {}", crate::externals::ADDRESS_NOT_READ)),
     }
 }
 
@@ -1103,7 +1104,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some((_, url)) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD)
         && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
     {
-        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} must be an http(s) URL, not \"{}\"", crate::installed::shown(url)).into());
+        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} {}", crate::externals::ADDRESS_NOT_READ).into());
     }
     let settings = fields.iter().cloned().collect();
     print_left_out(&module, &settings, interview);
@@ -1386,7 +1387,7 @@ mod tests {
         // A first connect with the flag writes it; one that is no address is refused by the flag's name.
         let first = rewritten(with_token_address(BTreeMap::new(), Some("http://127.0.0.1:9/token")).unwrap());
         assert!(first.contains(&("oauth_token_url".to_string(), "http://127.0.0.1:9/token".to_string())), "{first:?}");
-        assert_eq!(with_token_address(held, Some("ftp://x")).unwrap_err(), "--oauth-token-url must be an http(s) URL, not \"ftp://x\"");
+        assert_eq!(with_token_address(held, Some("ftp://x")).unwrap_err(), "--oauth-token-url must be an http or https URL with a host");
     }
 
     #[test]
