@@ -231,6 +231,10 @@ test('an entry from the environment makes no token until it holds what connect -
       LF_SECRET__ACME__CLIENT_EMAIL: EMAIL,
       LF_SECRET__ACME__PRIVATE_KEY: pem('pkcs8_2048.pem').replaceAll('\n', '\\n'),
     };
+    // connect cannot write an entry from the environment: it says what to set instead.
+    const told = await ok(connect(dir, fake.url, { env: entry }));
+    assert.match(told, /^credential "acme" comes from the environment, which listen-fire cannot write; to approve this declaration for it, set:$/m);
+    assert.match(told, /^ {2}LF_SECRET__ACME__LF_TOKEN_DECLARATION=[0-9a-f]{64}$/m);
     const unpinned = await lf(dir, ['run', '--event', EVENT], { env: entry }).done;
     assert.notEqual(unpinned.code, 0, unpinned.out);
     assert.match(unpinned.out, /TOKEN_DECLARATION_CHANGED: acme_crm's credential "acme"/);
