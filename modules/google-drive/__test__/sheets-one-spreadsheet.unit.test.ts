@@ -24,7 +24,13 @@ interface Calls {
 
 /** Spreadsheets `A` and `B` each hold a table called Companies; `granted` is
  *  the state the host lends: id → the name stored when it was granted. */
-function build(input: { granted: Record<string, string>; spreadsheet?: string; tablesIn?: string[] }) {
+function build(input: {
+  granted: Record<string, string>;
+  spreadsheet?: string;
+  tablesIn?: string[];
+  /** Spreadsheets whose table list the fake fails (a 5xx, a revoked share). */
+  unreadable?: string[];
+}) {
   const kv: ModuleKv = {
     get: async () => undefined,
     set: async () => undefined,
@@ -50,6 +56,7 @@ function build(input: { granted: Record<string, string>; spreadsheet?: string; t
   const client = {
     listTables: async ({ spreadsheetId }: { spreadsheetId: string }) => {
       calls.requests.push(`listTables ${spreadsheetId}`);
+      if (input.unreadable?.includes(spreadsheetId)) throw new Error('Google answered HTTP 503');
       return tablesIn.includes(spreadsheetId)
         ? [{ tableId: `tbl-${spreadsheetId}`, name: 'Companies', sheetId: 1, sheetName: 'Leads', range: {}, columns }]
         : [];
@@ -166,6 +173,14 @@ describe('a connection positioned at a spreadsheet', () => {
     await expect(adapter.createRecord(write())).rejects.toThrow(/"Companies \(table\)" is in 2 granted spreadsheets/);
     expect(calls.addTableRow).toEqual([]);
     await expect(adapter.resolveEntity(uniqueByName())).rejects.toThrow(/is in 2 granted spreadsheets/);
+  });
+
+  it('with no spreadsheet named, a granted spreadsheet that cannot be read fails the write by name: nothing lands in the other one', async () => {
+    const { adapter, calls } = build({ granted: { A: 'One', B: 'Two' }, unreadable: ['A'] });
+    await expect(adapter.createRecord(write())).rejects.toThrow(/spreadsheet A is granted here, but could not be read.*503/s);
+    expect(calls.addTableRow).toEqual([]);
+    await expect(adapter.resolveEntity(uniqueByName())).rejects.toThrow(/spreadsheet A is granted here, but could not be read/);
+    expect(calls.requests.filter((r) => r.startsWith('getTableRows') || r.startsWith('updateTableRow'))).toEqual([]);
   });
 
   it('with no spreadsheet named and the table in one granted spreadsheet only, the write goes there', async () => {

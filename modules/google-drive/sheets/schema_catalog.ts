@@ -511,18 +511,21 @@ export async function loadSpreadsheetSurface(input: {
 }
 
 /**
- * The cross-grant catalog: every grant's surface, merged. TOLERANT per grant —
- * this feeds the name→id cache the WRITE path resolves through, and one stale
- * grant must not take down writes to every healthy spreadsheet; the failure is
- * logged, and the honest per-spreadsheet error lives on the grant hop
- * (`loadSpreadsheetSurface`), which is where a single sheet is actually asked
- * about.
+ * The cross-grant catalog: every grant's surface, merged. LENIENT per grant by
+ * default — this feeds describing (the catalog, a type's shape), where one
+ * stale grant must not hide every healthy spreadsheet; the failure is logged,
+ * and the honest per-spreadsheet error lives on the grant hop
+ * (`loadSpreadsheetSurface`). With `strict`, a grant that cannot be read throws
+ * by name instead: a write that names no spreadsheet picks its target by
+ * "the one spreadsheet holding the table", and a skipped grant would let it
+ * pick a spreadsheet it could not have picked had that grant been readable.
  */
 export async function loadTableCatalog(input: {
   client: GoogleSheetsApiClient;
   /** The credential's granted spreadsheets (ids + remembered names). */
   grants: readonly { spreadsheetId: string; name: string | null }[];
   log: ModuleLog;
+  strict?: boolean;
 }): Promise<SheetsTableCatalog> {
   const merged: SheetsTableCatalog = { tables: [], tabs: [], ranges: [] };
   for (const grant of input.grants) {
@@ -535,7 +538,7 @@ export async function loadTableCatalog(input: {
       merged.tabs.push(...surface.tabs);
       merged.ranges.push(...surface.ranges);
     } catch (err) {
-      if (err instanceof CredentialRefusedError) throw err;
+      if (err instanceof CredentialRefusedError || input.strict) throw err;
       input.log.warn('[GoogleSheetsAdapter.loadTableCatalog] failed to enumerate spreadsheet', {
         spreadsheetId: grant.spreadsheetId,
         error: err instanceof Error ? err.message : String(err),

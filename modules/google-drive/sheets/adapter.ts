@@ -229,7 +229,15 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       const client = await this.getApiClient();
       return { catalog: await loadSpreadsheetSurface({ client, spreadsheetId }), spreadsheetId };
     }
-    const catalog = await this.catalog();
+    // Strict and uncached: a granted spreadsheet that cannot be read fails the
+    // write by name, before any request that changes data (the describing paths
+    // through `catalog()` stay lenient).
+    const catalog = await loadTableCatalog({
+      client: await this.getApiClient(),
+      grants: await this.grants.list(),
+      log: this.log,
+      strict: true,
+    });
     const holders = spreadsheetsHolding(catalog, name);
     if (holders.length > 1) {
       throw new Error(
