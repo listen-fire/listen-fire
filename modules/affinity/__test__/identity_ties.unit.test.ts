@@ -99,3 +99,25 @@ describe('a second holder past the first 50 records', () => {
     );
   });
 });
+
+describe('the refusal for a tie names the tied records', () => {
+  it('a domain tie: each record by id, name and the domain, at most five, then how many more', async () => {
+    const eight = Array.from({ length: 8 }, (_, i) => org(i + 1, 'acme.com'));
+    await expect(findMatchingOrganisation(fakeClient(eight), { name: 'Acme', domain: 'www.acme.com' })).rejects.toThrow(
+      'AffinityAdapter: 8 organisations in Affinity hold the domain "acme.com", so the write cannot tell which one to change. Merge them in Affinity. ' +
+        'They are: id 1 "Acme 1" (domain acme.com); id 2 "Acme 2" (domain acme.com); id 3 "Acme 3" (domain acme.com); id 4 "Acme 4" (domain acme.com); id 5 "Acme 5" (domain acme.com) and 3 more.',
+    );
+  });
+
+  it('an email tie: each person by id, name and the email, and no other field', async () => {
+    const people = [
+      { id: 1, first_name: 'Jo', last_name: 'A', primary_email: 'jo@x.test', emails: ['jo@x.test', 'private@x.test'] },
+      { id: 2, first_name: 'Jo', last_name: 'B', primary_email: null, emails: ['JO@x.test'] },
+    ];
+    const client = { findManyPeople: jest.fn(async () => people) } as unknown as AffinityAPIClient;
+    await expect(new AffinityOperations(client).findMatchingPerson({ name: 'Jo C', email: 'Jo@x.test' })).rejects.toThrow(
+      'AffinityAdapter: 2 people in Affinity hold the email "jo@x.test", so the write cannot tell which one to change. Merge them in Affinity. ' +
+        'They are: id 1 "Jo A" (email jo@x.test); id 2 "Jo B" (email jo@x.test).',
+    );
+  });
+});

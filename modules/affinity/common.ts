@@ -86,6 +86,8 @@ class AffinityAmbiguousMatch extends Error {
     message: string,
     /** How many records fit the rule. */
     readonly count: number,
+    /** The records, as the text names them. */
+    readonly records: string = '',
   ) {
     super(`AffinityAdapter: ${message}`);
     this.name = 'AffinityAmbiguousMatch';
@@ -104,22 +106,34 @@ class AffinityUnsearchableKey extends Error {
   }
 }
 
+const NAMED_RECORDS = 5;
+
+/** The tied records one by one, up to five, then how many more. */
+function namedRecords<T>(tied: T[], describe: (record: T) => string): string {
+  const more = tied.length - NAMED_RECORDS;
+  return tied.slice(0, NAMED_RECORDS).map(describe).join('; ') + (more > 0 ? ` and ${more} more` : '');
+}
+
 /** The one record in `fitting`, null for none. Every exact rule decides
  *  through it: records of the user's own are preferred over ones only on
- *  Affinity's global list, and more than one left refuses. */
+ *  Affinity's global list, and more than one left refuses, the text naming
+ *  them with `describe`. */
 function theOneFitting<T>({
   fitting,
   isGlobal = () => false,
+  describe,
   refusal,
 }: {
   fitting: T[];
   isGlobal?: (record: T) => boolean;
+  describe: (record: T) => string;
   refusal: (count: number) => string;
 }): T | null {
   const own = fitting.filter((record) => !isGlobal(record));
   const standing = own.length > 0 ? own : fitting;
   if (standing.length > 1) {
-    throw new AffinityAmbiguousMatch(refusal(standing.length), standing.length);
+    const records = namedRecords(standing, describe);
+    throw new AffinityAmbiguousMatch(`${refusal(standing.length)} They are: ${records}.`, standing.length, records);
   }
   return standing[0] ?? null;
 }
@@ -174,6 +188,7 @@ async function findMatchingOrganisation(
     const orgByDomain = theOneFitting({
       fitting: holders.length > 0 ? holders : orgsByDomain.filter(holdsParent),
       isGlobal: (org) => Boolean(org.global),
+      describe: (org) => `id ${org.id} "${org.name}" (domain ${heldDomain})`,
       refusal: (count) => `${count} organisations in Affinity hold the domain "${heldDomain}", so the write cannot tell which one to change. Merge them in Affinity.`,
     });
     if (orgByDomain) return found('domain', orgByDomain);
@@ -188,6 +203,7 @@ async function findMatchingOrganisation(
   const orgsByName = await client.findManyOrganisations({ search: name, includeGlobal: true });
   const orgByName = theOneFitting({
     fitting: orgsByName.filter(named),
+    describe: (org) => `id ${org.id} "${org.name}"`,
     refusal: (count) =>
       writtenHost
         ? `${count} organisations in Affinity are named "${name}" and none holds the written domain; write a domain one of them holds.`

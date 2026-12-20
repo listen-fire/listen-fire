@@ -114,7 +114,8 @@ describe('findMatchingOrganisation finds a record only by its rules', () => {
 
     await expect(findMatchingOrganisation(client, { name: 'Fyvie' })).rejects.toThrow(
       '2 organisations in Affinity are named "Fyvie", so the write cannot tell which one to change. ' +
-        'Write the Domain of the one you mean, and the write finds it by its domain.',
+        'Write the Domain of the one you mean, and the write finds it by its domain. ' +
+        'They are: id 11 "Fyvie"; id 14 "FYVIE".',
     );
   });
 
@@ -135,7 +136,8 @@ describe('findMatchingOrganisation finds a record only by its rules', () => {
     const { client } = clientWith([A, B]);
 
     await expect(findMatchingOrganisation(client, { name: 'Fyvie', domain: 'fyvie.example' })).rejects.toThrow(
-      '2 organisations in Affinity are named "Fyvie" and none holds the written domain; write a domain one of them holds.',
+      '2 organisations in Affinity are named "Fyvie" and none holds the written domain; write a domain one of them holds. ' +
+        'They are: id 30 "Fyvie"; id 31 "Fyvie".',
     );
   });
 

@@ -534,10 +534,11 @@ async function findReference(
     throw new AffinityAmbiguousMatch(
       person
         ? `${err.count} people in Affinity are named "${name}", so ${label} cannot tell which one to point at. ` +
-            "Write the person with their Email and link them through the field's edge."
+            `Write the person with their Email and link them through the field's edge. They are: ${err.records}.`
         : `${err.count} organisations in Affinity are named "${name}", so ${label} cannot tell which one to point at. ` +
-            "Write the organisation with its Domain and link it through the field's edge.",
+            `Write the organisation with its Domain and link it through the field's edge. They are: ${err.records}.`,
       err.count,
+      err.records,
     );
   }
 }

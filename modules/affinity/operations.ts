@@ -87,6 +87,7 @@ export class AffinityOperations {
       const people = await this.client.findManyPeople({ search: wanted, exhaustive: true });
       const person = theOneFitting({
         fitting: people.filter(holdsEmail),
+        describe: (person) => `id ${person.id} "${person.first_name} ${person.last_name}" (email ${wanted})`,
         refusal: (count) => `${count} people in Affinity hold the email "${wanted}", so the write cannot tell which one to change. Merge them in Affinity.`,
       });
       if (person) return found('email', person);
@@ -103,6 +104,7 @@ export class AffinityOperations {
     const people = await this.client.findManyPeople({ search: name });
     const person = theOneFitting({
       fitting: people.filter(named),
+      describe: (person) => `id ${person.id} "${person.first_name} ${person.last_name}"`,
       refusal: (count) =>
         `${count} people in Affinity are named "${name}", so the write cannot tell which one to change. ` +
         "Write the person's Email, and the write finds them by their email.",
