@@ -45,9 +45,11 @@ export async function createNote(input: {
 
   const content = typeof write.fields.content === 'string' ? write.fields.content : '';
   if (!content.trim()) {
-    // Nothing to write; surface an empty result rather than a thrown error so
-    // an unconfigured note action no-ops cleanly.
-    return { adapterType: AFFINITY_ADAPTER_TYPE, externalId: '', data: {} };
+    // A note with nothing in it is not written, and a write that reports
+    // success while writing nothing is a note silently lost.
+    throw new WriteNotAppliedError(
+      'AffinityAdapter.createNote: the note\'s Content is empty, so no note was written. Give the note its Content.',
+    );
   }
 
   const created = await operations.createNote({
@@ -111,8 +113,7 @@ export async function createFile(input: {
 
   const fileValue = asFileValue(write.fields.file);
   if (!fileValue) {
-    logger.warn('[AffinityAdapter.createFile] no file value mapped — skipping upload');
-    return { adapterType: AFFINITY_ADAPTER_TYPE, externalId: '', data: {} };
+    throw new WriteNotAppliedError('AffinityAdapter.createFile: the write gives no File, so nothing was uploaded. Give the write its File.');
   }
 
   const fileName = fileValue.name ?? 'file';
