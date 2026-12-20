@@ -7,7 +7,6 @@ import { declaredRequests, endedByHost, isLimitReached, retryingFetch, type Retr
 import { logger } from 'movement-engine/public/log';
 import { CallMemo } from './call_memo';
 import packageJson from './package.json';
-import { reportAffinityWriteFailure } from './write_failures';
 
 async function parseJsonResponse(response: Response, serviceName: string): Promise<unknown> {
   const text = await response.text();
@@ -148,13 +147,6 @@ class AffinityWriteRefusedError extends WriteNotAppliedError {
 /** Affinity refusing an organisation's domain as badly formatted. */
 function isDomainRefusal(e: unknown): boolean {
   return (e instanceof AffinityRequestError || e instanceof AffinityWriteRefusedError) && e.status === 422 && (e.body ?? '').includes('Field domain');
-}
-
-/** Affinity refusing a note's own content: a rejected body, or a parent that
- *  was merged away (its 422). Nothing else is a note to give up on. */
-function refusesNoteContent(e: unknown): boolean {
-  if (e instanceof AffinityMergedEntityError) return true;
-  return e instanceof AffinityWriteRefusedError && (e.status === 400 || e.status === 422);
 }
 
 /** The host stopped the request: its limits gave it no place in time, or the
@@ -1458,18 +1450,9 @@ class AffinityAPIClient {
         responseValidator: noteValidator.passthrough(),
       });
     } catch (e) {
-      // Only Affinity refusing this note's own content (400, 422) is reported and
-      // walked past. Every other failure is the caller's to see: a lost note must
-      // not hide a revoked key (401, 403), and a write that may have been applied
-      // would be written twice by a retry.
-      if (!refusesNoteContent(e)) throw e;
-      logger.error(e);
-
-      await reportAffinityWriteFailure({
-        kind: 'note',
-        detail: `orgs: ${orgIds.join(',') || '—'}, persons: ${person_ids?.join(',') ?? '—'}, opportunities: ${opportunity_ids?.join(',') ?? '—'}, parent: ${parent_id ?? '—'}`,
-      });
-      return null;
+      // A parent merged away was named by its old id, so the note was written to no record.
+      if (e instanceof AffinityMergedEntityError) throw new WriteNotAppliedError(`Affinity Error: 422: ${e.message}`, { status: 422, cause: e });
+      throw e;
     }
   }
 

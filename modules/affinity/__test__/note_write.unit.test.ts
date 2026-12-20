@@ -1,6 +1,5 @@
-// What a note's create tells the caller when it fails: a refusal Affinity gave
-// stays reported and answers null; the host ending the call and a write that
-// may have been applied reach the caller.
+// What a note's create tells the caller when it fails: every failure reaches
+// the caller; a refusal is a write that was not applied, with Affinity's message.
 
 jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -30,10 +29,20 @@ describe('creating a note', () => {
     });
   });
 
-  it.each([400, 422])('a note whose own content Affinity refuses with %i is reported and answers null', async (status) => {
-    const client = clientOver(async () => new Response('bad', { status }));
-    await expect(client.createNote(note)).resolves.toBeNull();
-    expect(reported).toHaveLength(1);
+  it.each([400, 422])('a note whose own content Affinity refuses with %i fails the write as not applied, with the message kept', async (status) => {
+    const client = clientOver(async () => new Response('content is too long', { status }));
+    const error: unknown = await client.createNote(note).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toMatchObject({ message: expect.stringContaining('content is too long'), status });
+    expect(reported).toHaveLength(0);
+  });
+
+  it('a note whose parent was merged away fails the write as not applied, with the message kept', async () => {
+    const client = clientOver(async () => new Response('organization_ids: 3 no longer exists as it has been merged into 8', { status: 422 }));
+    const error: unknown = await client.createNote(note).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toMatchObject({ message: expect.stringContaining('merged into 8'), status: 422 });
+    expect(reported).toHaveLength(0);
   });
 
   it.each([401, 403, 404, 409])('a note refused with %i fails the write and is not reported as a lost note', async (status) => {
