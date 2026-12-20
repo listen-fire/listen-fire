@@ -1604,14 +1604,33 @@ two fields of one credential:
   `PRIVATE_KEY_IN_FIELD: the field {field} holds a private key; {module} is
   sent every field but {key}`. `listen-fire credential add` and `update`
   refuse such a value typed into any field but the key, and `listen-fire
-  connect` one typed into an adapter's setting, with the same name. A role
-  module's settings are not checked yet.
+  connect` one typed into an adapter's or a role module's setting, with the
+  same name.
 - The key field's name stored on an entry (`lf_token_key_field`) withholds
   that field from every call to an adapter module, whether a WebAssembly
   module, one served as its own process or one reached at a URL, as a
   setting, a credential field and the bearer, the first manifest call
-  included, before any declaration is read. A role module's settings are not
-  covered yet.
+  included, before any declaration is read. It withholds it too from every
+  call to a WebAssembly module that fills a role, the first included.
+- A WebAssembly module that fills a role may declare one credential in its
+  manifest answer, which its install entry fills. Its settings never carry,
+  on any call, the key field its declaration or the stored name gives,
+  `access_token`, `expires_at`, the kept answer fields, or any `lf_token_`
+  field. Its first call, which asks what it declares, leaves out every value
+  shaped like a private key; after it, a value shaped like a private key in
+  any other setting of a module that declares a `jwtBearer` credential, or
+  whose install is pinned, fails the call with `PRIVATE_KEY_IN_FIELD`.
+  `listen-fire connect role=@publisher/name` prints its declaration, with the
+  line that one copy of the module serves every tenant of the host so the
+  identity its key gives is used for every tenant's calls to that role, and
+  pins its install by the rules above.
+- A role module that declares no `jwtBearer` credential is sent its settings
+  as before, a value shaped like a private key included (for a WebAssembly
+  one, from its second call on). The role modules served as their own
+  processes (`@listen-fire/document-ai`, `@listen-fire/models` and
+  `@listen-fire/wake-cloud-tasks`) still receive a Google key as a setting on
+  every call and sign with it themselves. A module that declares a
+  `jwtBearer` credential is never sent its key.
 - The numbers an operator may set, each read once at start; a value that is
   not a positive whole number stops listen-fire by name:
 
