@@ -14,22 +14,25 @@ import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
 import { DropboxAdapter, type DropboxClientSource } from './adapter';
 import { DropboxClient } from './api_client';
 import { DROPBOX_MANIFEST, DROPBOX_OAUTH2 } from './manifest';
+import { DROPBOX_SETTING_DECLARATIONS, dropboxSettingsFrom } from './settings';
 
 /** The client the context's credential reaches Dropbox with. */
 export function dropboxClientFrom(ctx: ModuleContext<ModuleFileStreams>): DropboxClientSource {
   // The client for the fields last read: a host hands back the same fields
   // until the credential changes, so one client serves until then.
-  let last: { fields: CredentialFields; client: DropboxClient } | undefined;
+  let last: { fields: CredentialFields; folderPages: number; client: DropboxClient } | undefined;
   return async () => {
     const fields = await ctx.credential.fields();
-    if (last?.fields === fields) return last.client;
+    // Read on every call, so a changed setting applies to the next one and a value that cannot be read fails that call by name.
+    const { folderPages } = dropboxSettingsFrom(ctx.config.constructionArgs);
+    if (last?.fields === fields && last.folderPages === folderPages) return last.client;
     const accessToken = fields.access_token;
     if (accessToken === undefined || accessToken === '') {
       throw new Error('Dropbox: the connected credential holds no access token. Connect Dropbox.');
     }
     const baseUrl = ctx.config.baseUrlOverride ?? fields.baseUrl;
-    const client = new DropboxClient(accessToken, { fetch: ctx.fetch, log: ctx.log, ...(baseUrl !== undefined && baseUrl !== '' ? { baseUrl } : {}) });
-    last = { fields, client };
+    const client = new DropboxClient(accessToken, { fetch: ctx.fetch, log: ctx.log, folderPages, ...(baseUrl !== undefined && baseUrl !== '' ? { baseUrl } : {}) });
+    last = { fields, folderPages, client };
     return client;
   };
 }
@@ -58,6 +61,8 @@ export function defineDropboxModule() {
     kind: 'adapter',
     name: '@lf/dropbox',
     manifest: DROPBOX_MANIFEST,
+    // How many pages of a folder one read takes; a value that cannot be read fails the call (`settings.ts`).
+    settings: DROPBOX_SETTING_DECLARATIONS,
     // The stored payload the connect flow writes: `{ accessToken, refreshToken,
     // expiresAt }` (the host reads it as the protocol's token fields), and
     // `baseUrl` where the dev loop redirects it.

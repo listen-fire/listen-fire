@@ -50,6 +50,10 @@
         },
         {
           "method": "POST",
+          "path": "/2/files/list_folder/continue"
+        },
+        {
+          "method": "POST",
           "path": "/2/files/download"
         }
       ],

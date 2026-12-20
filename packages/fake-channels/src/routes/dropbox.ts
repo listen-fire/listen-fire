@@ -38,13 +38,35 @@ export function dropboxRoutes(store: EntityStore): Router {
     next();
   });
 
-  r.post('/2/files/list_folder', (req, res) => {
-    const path = String(req.body.path ?? '');
-    const entries = store
+  // A listing is paged as Dropbox pages one: `limit` entries (all of them when
+  // none is asked for) and a cursor that `list_folder/continue` resumes from.
+  // The cursor carries its folder and place, so the fake keeps no state.
+  const listing = (path: string, from: number, limit: number | undefined) => {
+    const all = store
       .list(SVC, 'entry')
       .filter((e) => parentOf(String(e.data.path)) === path)
       .map((e) => toApiEntry(e.data));
-    res.json({ entries, cursor: 'fake-cursor', has_more: false });
+    const to = limit === undefined ? all.length : Math.min(all.length, from + limit);
+    return {
+      entries: all.slice(from, to),
+      cursor: Buffer.from(JSON.stringify({ path, from: to, limit })).toString('base64url'),
+      has_more: to < all.length,
+    };
+  };
+
+  r.post('/2/files/list_folder', (req, res) => {
+    const limit = typeof req.body.limit === 'number' && req.body.limit >= 1 ? req.body.limit : undefined;
+    res.json(listing(String(req.body.path ?? ''), 0, limit));
+  });
+
+  r.post('/2/files/list_folder/continue', (req, res) => {
+    try {
+      const { path, from, limit } = JSON.parse(Buffer.from(String(req.body.cursor ?? ''), 'base64url').toString('utf-8'));
+      if (typeof path !== 'string' || typeof from !== 'number') throw new Error('not a cursor');
+      res.json(listing(path, from, typeof limit === 'number' ? limit : undefined));
+    } catch {
+      res.status(409).json({ error_summary: 'reset/..' });
+    }
   });
 
   r.post('/2/files/create_folder_v2', (req, res) => {
