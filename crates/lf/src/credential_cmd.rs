@@ -231,7 +231,7 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
             .into_iter()
             .filter(|(k, _)| !["external", "module", "credential"].contains(&k.as_str()) && !cleared.contains(&k.as_str()))
             .collect();
-        let kept = without_an_old_keys_token(kept, declaration, &edited);
+        let kept = without_a_token_made_from_other_fields(kept, declaration, &edited);
         let mut changed: Vec<(String, String)> = edited.iter().filter(|(k, _)| !cleared.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
         let stored_id = kept.iter().find(|(k, v)| k == STATE_ID_FIELD && !v.is_empty()).map(|(_, v)| v.as_str());
         let choice = state_id_after(stored_id, signed_in_again);
@@ -251,19 +251,23 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     }
 }
 
-/// `kept` without the token and the last attempt's marks when the update changes the key they were made from:
-/// that token is not the new key's, and the new key is tried at the next call.
-fn without_an_old_keys_token(kept: Vec<(String, String)>, declaration: &Declaration, edited: &Fields) -> Vec<(String, String)> {
-    use crate::oauth2::{JWT_BEARER_TOKEN_FIELDS, TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD};
+/// `kept` without the token, its kept answer fields and the last attempt's marks when the update changes a field
+/// the token was made from (the key, or a field a claim or the token address reads, such as the identity): that
+/// token is not the new fields', and they are tried at the next call.
+fn without_a_token_made_from_other_fields(kept: Vec<(String, String)>, declaration: &Declaration, edited: &Fields) -> Vec<(String, String)> {
+    use crate::oauth2::{TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD};
     use crate::secrets::same_name;
-    let Some(key) = declaration.jwt_bearer().map(|jwt| jwt.key.as_str()) else { return kept };
-    let new_key = edited.iter().find(|(name, _)| same_name(name, key)).map(|(_, value)| value);
-    let old_key = kept.iter().find(|(name, _)| same_name(name, key)).map(|(_, value)| value);
-    if new_key.is_none() || new_key == old_key {
+    let Some(jwt) = declaration.jwt_bearer() else { return kept };
+    let changed = jwt.signing_fields().any(|field| {
+        let new = edited.iter().find(|(name, _)| same_name(name, field)).map(|(_, value)| value);
+        let old = kept.iter().find(|(name, _)| same_name(name, field)).map(|(_, value)| value);
+        new.is_some() && new != old
+    });
+    if !changed {
         return kept;
     }
-    let of_the_old_key = |name: &str| JWT_BEARER_TOKEN_FIELDS.iter().chain(&[TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD]).any(|field| same_name(field, name));
-    kept.into_iter().filter(|(name, _)| !of_the_old_key(name)).collect()
+    let made_with_the_token = |name: &str| jwt.answer_fields().chain([TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD]).any(|field| same_name(field, name));
+    kept.into_iter().filter(|(name, _)| !made_with_the_token(name)).collect()
 }
 
 /// The state a credential no longer reaches, and every credential as the store holds them after the change.
@@ -949,25 +953,34 @@ mod tests {
         (changed_declaration_approved(&asking, &credential, &[], &mut prompter).await, credential.fields)
     }
 
-    /// A token made from the key an update replaces is not kept beside the new key, nor the marks of its last
-    /// attempt; an update that keeps the key keeps its token.
+    /// A token made from fields an update changes (the key, or a field a claim or the token address reads, such as
+    /// the identity) is not kept beside them, nor its kept answer fields, nor the marks of its last attempt; an
+    /// update that changes none of them keeps the token.
     #[test]
-    fn an_update_that_changes_the_key_drops_the_token_made_from_the_old_one() {
-        let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{WAKE}]}}").as_bytes()).unwrap()).unwrap().remove(0);
+    fn an_update_that_changes_a_field_the_token_is_made_from_drops_the_token_made_from_the_old_ones() {
+        let keeping = WAKE.replace(r#""expiresIn": "expires_in" }"#, r#""expiresIn": "expires_in", "keep": ["instance_url"] }"#);
+        let declaration = crate::oauth2::declarations_of(&Js::parse(format!("{{\"credentials\": [{keeping}]}}").as_bytes()).unwrap()).unwrap().remove(0);
         let pairs = |all: &[(&str, &str)]| all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
         let kept = pairs(&[
             ("client_email", "wake@p.example"),
             ("private_key", "old key"),
             ("access_token", "ya29.old"),
             ("expires_at", "2099-01-01T00:00:00.000Z"),
+            ("instance_url", "https://old.example"),
             (crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, "2026-12-20T00:00:00.000Z"),
             (crate::oauth2::TOKEN_LAST_FAILURE_FIELD, "refused"),
             ("region", "eu"),
         ]);
-        let edited = |key: &str| -> Fields { pairs(&[("client_email", "wake@p.example"), ("private_key", key)]).into_iter().collect() };
+        let edited = |email: &str, key: &str| -> Fields { pairs(&[("client_email", email), ("private_key", key)]).into_iter().collect() };
         let names = |fields: Vec<(String, String)>| fields.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
-        assert_eq!(names(without_an_old_keys_token(kept.clone(), &declaration, &edited("new key"))), ["client_email", "private_key", "region"]);
-        assert_eq!(without_an_old_keys_token(kept.clone(), &declaration, &edited("old key")), kept);
+        let dropped = ["client_email", "private_key", "region"];
+        assert_eq!(names(without_a_token_made_from_other_fields(kept.clone(), &declaration, &edited("wake@p.example", "new key"))), dropped, "a new key");
+        assert_eq!(names(without_a_token_made_from_other_fields(kept.clone(), &declaration, &edited("other@p.example", "old key"))), dropped, "a new identity");
+        let in_another_case: Fields = pairs(&[("Client_Email", "other@p.example")]).into_iter().collect();
+        assert_eq!(names(without_a_token_made_from_other_fields(kept.clone(), &declaration, &in_another_case)), dropped, "a field named in another case");
+        assert_eq!(without_a_token_made_from_other_fields(kept.clone(), &declaration, &edited("wake@p.example", "old key")), kept);
+        let region_only: Fields = pairs(&[("region", "us")]).into_iter().collect();
+        assert_eq!(without_a_token_made_from_other_fields(kept.clone(), &declaration, &region_only), kept);
     }
 
     #[tokio::test]
