@@ -15,9 +15,16 @@ const LOCK_WAIT_MS = 10_000;
 
 export class SecretsSlotBackend implements SecretsBackend {
   private readonly client: SlotClient;
+  private readonly leaseMs: number;
 
-  constructor(address: SlotAddress, settings: Record<string, string> = {}) {
+  /** The lease a token call of at most `callTimeoutMs` (`LF_TOKEN_CALL_TIMEOUT_MS`) ends well inside: its time limit and ten seconds more, never under the default's 30. A call that outlasts its lease lets a second process make a token at the same time. */
+  static leaseFor(callTimeoutMs: number): number {
+    return Math.max(LEASE_TTL_MS, callTimeoutMs + 10_000);
+  }
+
+  constructor(address: SlotAddress, settings: Record<string, string> = {}, options: { leaseMs?: number } = {}) {
     this.client = new SlotClient(address, settings);
+    this.leaseMs = options.leaseMs ?? LEASE_TTL_MS;
   }
 
   resolve(ref: string): Promise<SecretRecord | null> {
@@ -32,7 +39,7 @@ export class SecretsSlotBackend implements SecretsBackend {
   async exclusive<T>(ref: string, body: (store: SecretsBackend) => Promise<T>): Promise<T> {
     const until = Date.now() + LOCK_WAIT_MS;
     for (;;) {
-      const lease = await this.client.read('secrets.lock', { ref, ttlMs: LEASE_TTL_MS }, SecretsLockAnswer);
+      const lease = await this.client.read('secrets.lock', { ref, ttlMs: this.leaseMs }, SecretsLockAnswer);
       if (lease !== null) {
         try {
           return await body(this);
