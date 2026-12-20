@@ -463,7 +463,7 @@ const webhookSubscriptionValidator = z
  *  clients made for that credential (`getAffinityClient`). The PROMISE is
  *  stored, not the payload, so callers that ask at the same moment share one
  *  request instead of racing into several. */
-type WorkspaceShape = Map<string, { at: number; value: Promise<unknown> }>;
+type WorkspaceShape = Map<string, { at: number; value: Promise<unknown>; owner: object }>;
 
 interface AffinityClientOptions {
   apiKey: string;
@@ -616,7 +616,16 @@ class AffinityAPIClient {
 
   private cachedSchema<T>(key: string, load: () => Promise<T>): Promise<T> {
     const hit = this.schemaCache.get(key);
-    if (hit && Date.now() - hit.at < SCHEMA_TTL) return hit.value as Promise<T>;
+    if (hit && Date.now() - hit.at < SCHEMA_TTL) {
+      const shared = hit.value as Promise<T>;
+      if (hit.owner === this) return shared;
+      // The load was started under another call's fetch: the host ending THAT
+      // call says nothing about this one, so this call asks again under its own.
+      return shared.catch((err: unknown) => {
+        if (!isHostStop(err)) throw err;
+        return this.cachedSchema(key, load);
+      });
+    }
     // A FAILED load is not an answer — remembering it would serve the error to
     // everyone for the rest of the TTL, and the retry that would have fixed it
     // never happens.
@@ -625,7 +634,7 @@ class AffinityAPIClient {
       if (this.schemaCache.get(key)?.value === value) this.schemaCache.delete(key);
       throw err;
     });
-    this.schemaCache.set(key, { at: Date.now(), value });
+    this.schemaCache.set(key, { at: Date.now(), value, owner: this });
     return value;
   }
 
@@ -1660,14 +1669,38 @@ const whoamiValidator = z.object({
   }),
 });
 
-const shapesByCredential: Record<string, WorkspaceShape> = {};
+/** Each credential's shape lives for the TTL below and is dropped when the
+ *  cache is next touched past it. The cap is what a host serving many
+ *  credentials holds at most: a shape is a field catalog, so 256 of them is
+ *  a few megabytes, and a credential dropped early only pays for its shape again. */
+const MAX_HELD_SHAPES = 256;
+const shapesByCredential = new Map<string, WorkspaceShape>();
+
+function dropSpentShapes(): void {
+  const now = Date.now();
+  for (const [credential, shape] of shapesByCredential) {
+    // A shape with nothing in it yet is a client about to load: dropping it would split the clients that share it.
+    if (shape.size === 0) continue;
+    for (const [name, entry] of shape) if (now - entry.at >= SCHEMA_TTL) shape.delete(name);
+    if (shape.size === 0) shapesByCredential.delete(credential);
+  }
+}
 
 /** A client for one call of the module, over that call's fetch. The
  *  workspace's shape is shared by every client of the same key, so a call pays
  *  for it once in five minutes; what a client reads otherwise is its own. */
 const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options: { fetch: typeof fetch }): AffinityAPIClient => {
   const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
-  const shape = (shapesByCredential[cacheKey] ??= new Map());
+  dropSpentShapes();
+  let shape = shapesByCredential.get(cacheKey);
+  if (!shape) {
+    if (shapesByCredential.size >= MAX_HELD_SHAPES) {
+      const oldest = shapesByCredential.keys().next();
+      if (!oldest.done) shapesByCredential.delete(oldest.value);
+    }
+    shape = new Map();
+    shapesByCredential.set(cacheKey, shape);
+  }
   return new AffinityAPIClient({ apiKey, baseUrl, fetch: options.fetch, shape });
 };
 
@@ -1680,10 +1713,14 @@ const getAffinityClient = (apiKey: string, baseUrl: string | undefined, options:
  */
 const forgetAffinityWorkspace = (apiKey: string, baseUrl?: string): void => {
   const cacheKey = baseUrl ? `${apiKey}:${baseUrl}` : apiKey;
-  shapesByCredential[cacheKey]?.clear();
+  shapesByCredential.get(cacheKey)?.clear();
 };
 
+const heldShapeCount = (): number => shapesByCredential.size;
+
 export {
+  MAX_HELD_SHAPES,
+  heldShapeCount,
   AFFINITY_LIMITS,
   AffinityAPIClient,
   type AffinityClientOptions,
