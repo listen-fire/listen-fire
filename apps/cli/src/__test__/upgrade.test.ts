@@ -739,7 +739,7 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
 
   const { dir } = await gmailProject(fake as Parameters<typeof gmailProject>[0], 'gmail', 'mail_key');
   await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
-  await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: [''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: ['', ''] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'resend', 'mail'], { answers: ['re_test_key', ''] }));
   await ok(lfAsked(dir, ['connect', '@lf/webhook', '--yes'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'webhook', 'hook_key'], { answers: ['none', '', '', '', ''] }));

@@ -31,7 +31,7 @@ const program = (connection: string): string =>
 test('a program that connects @lf/email fails check as for any module that is not installed; written for @lf/resend it checks clean', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lf-email-removed-'));
   assert.equal(lf(dir, 'init', dir).code, 0);
-  assert.match(await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: [''] })), /connected resend/);
+  assert.match(await ok(lfAsked(dir, ['connect', '@lf/resend', '--webhook-secret', 'whsec_c2VjcmV0'], { answers: ['', ''] })), /connected resend/);
   assert.match(await ok(lfAsked(dir, ['credential', 'add', '--module', 'resend', 'mail'], { answers: ['re_test_key', ''] })), /added mail/);
 
   writeFileSync(join(dir, 'movements/intake.mvt'), program('`@lf/email`'));
