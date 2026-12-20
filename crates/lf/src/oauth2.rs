@@ -278,7 +278,14 @@ pub const OAUTH2_TOKEN_FIELDS: [&str; 3] = ["access_token", "refresh_token", "ex
 pub fn declarations_of(manifest: &Js) -> Result<Vec<Declaration>, DeclarationError> {
     let Some(raw) = manifest.get("credentials") else { return Ok(Vec::new()) };
     let items = raw.as_array().ok_or("credentials: expected an array")?;
-    items.iter().map(declaration_of).collect()
+    let declarations: Vec<Declaration> = items.iter().map(declaration_of).collect::<Result<_, _>>()?;
+    // A call takes the first of a name, and the environment matches names ignoring case.
+    for (at, declaration) in declarations.iter().enumerate() {
+        if declarations[..at].iter().any(|earlier| same_name(&earlier.name, &declaration.name)) {
+            return Err(format!("credentials: `{}` is declared twice", declaration.name).into());
+        }
+    }
+    Ok(declarations)
 }
 
 /// What a module's declarations may say given its package and its methods,
@@ -1014,5 +1021,16 @@ mod tests {
         assert_eq!(declared_fields(&held, &stored).keys().collect::<Vec<_>>(), vec!["client_email"], "a stored field the key names ignoring case stays");
         let update = Fields::from([("CLIENT_EMAIL".to_string(), "x".to_string())]);
         assert!(accepted_fields("wake", &read[0], update).unwrap_err().starts_with("CREDENTIAL_UPDATE_REFUSED"));
+    }
+
+    /// As TypeScript's schema refuses it: a call takes the first declaration of a name, so a `static` one
+    /// declared before a `jwtBearer` one of the same name would be sent every field, the key included.
+    #[test]
+    fn a_credential_name_declared_twice_is_refused() {
+        let jwt = format!(r#"{{ "name": "gsa", "kind": "jwtBearer", "fields": {GOOGLE_FIELDS}, "jwtBearer": {GOOGLE} }}"#);
+        for first in ["gsa", "GSA"] {
+            let twice = declared(&format!(r#"[{{ "name": "{first}", "kind": "static", "fields": [{{ "name": "private_key" }}] }}, {jwt}]"#));
+            assert_eq!(twice, Err(DeclarationError::Shape("credentials: `gsa` is declared twice".into())), "{first}");
+        }
     }
 }
