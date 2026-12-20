@@ -14,7 +14,9 @@ const HANDBOOK = `## MCP servers
 - A read-only tool (its server marks it \`readOnlyHint\`, and not destructive) is a type you read from the connection: its arguments are the \`==\` tests of the hop's \`WHERE\`, and it answers one record holding them and the answer.
 - Every answer has \`text\` (its text parts, joined) and \`content\` (every part, as json). A tool with an output schema adds \`structured\` (the whole answer, as json) and one field per top-level output property.
 - A refused call fails the run with the server's own text.
-- A server must answer over https and end an event stream after its result. A server that sends the client a request of its own (sampling, elicitation), or leaves its stream open, fails the call, naming it.
+- The server is reached at the address in the credential's \`url\`, over http or https. The Node host lends https on port 443 only, unless the program that embeds it allows others. A server must end an event stream after its result. A server that sends the client a request of its own (sampling, elicitation), or leaves its stream open, fails the call, naming it.
+- A connected server is trusted: its \`readOnlyHint\` decides which tools are reads, and a tool's answer reaches the program as the server gave it.
+- A call to a tool that changes things reports whether it may have been applied: a rerun of such a run is refused unless forced.
 
 \`\`\`
 crm = connect #acme_crm using acme
