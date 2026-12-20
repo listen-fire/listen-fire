@@ -641,8 +641,9 @@ export async function valueAffinityTakes({
       return date.toISOString();
     }
   }
-  // TEXT, DROPDOWN, and other types: pass through as string.
-  return String(value);
+  // TEXT, DROPDOWN, and other types: written as text.
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value);
+  throw cannotTake({ label, value, takes: 'text, a number or a truth value' });
 }
 
 /**

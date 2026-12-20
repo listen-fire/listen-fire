@@ -66,6 +66,34 @@ describe('a value the field cannot take', () => {
     expect(sent(fake)).toEqual([]);
   });
 
+  it.each([
+    ['a record', { city: 'Paris' }, 'the record {"city":"Paris"}'],
+    ['a list', ['a', 'b'], 'the list ["a","b"]'],
+  ])('%s written to a text field fails the write by name, as not applied, and nothing is sent', async (_case, value, written) => {
+    const fake = new FakeAffinity();
+    const failure = await adapterOn(fake)
+      .createRecord({ recordType: 'Person', fields: { 'First name': 'Ada', 'LinkedIn URL': value }, parentLinks: [], mutationContext: MUTATION })
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    expect(failure).toMatchObject({ message: `AffinityAdapter: the field "LinkedIn URL" takes text, a number or a truth value; the write gave ${written}. Nothing was written.` });
+    expect(writeFailureUnder(failure)?.code).toBe(WRITE_NOT_APPLIED_CODE);
+    expect(sent(fake)).toEqual([]);
+  });
+
+  it.each([['text', 'https://l.test/ada', 'https://l.test/ada'], ['a number', 7, '7'], ['a truth value', true, 'true']])('%s is written to a text field', async (_case, value, sentAs) => {
+    const fake = new FakeAffinity();
+    const failure = await adapterOn(fake)
+      .createRecord({ recordType: 'Person', fields: { 'First name': 'Ada', 'LinkedIn URL': value }, parentLinks: [], mutationContext: MUTATION })
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    expect(failure).toBeUndefined();
+    expect([...fake.values.values()].map((row) => row.value)).toEqual([sentAs]);
+  });
+
   it('a list\'s field on the company itself fails by name, and nothing is sent', async () => {
     const fake = new FakeAffinity();
     const failure = await createAcme(adapterOn(fake), { '[Master Deals List] Status': 'Current Dealflow' });

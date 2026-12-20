@@ -8,6 +8,7 @@
 import type { FileRef } from 'movement-engine/public/adapter';
 
 import { AffinityAdapter } from './adapter';
+import { AffinityRequestError } from './api_client';
 
 /** Files the host holds, by handle: what `ctx.files.read` redeems. */
 const heldFiles = new Map<string, Uint8Array>();
@@ -340,7 +341,7 @@ export function makeAdapter(input?: {
     },
     getOrganisationById: async (id: number) => ({ id, name: 'Acme', domain: 'acme.com', domains: ['acme.com'], person_ids: [] }),
     getPersonById: async (id: number) => {
-      if (input?.personUpdate404) throw new Error('Affinity Error: 404 Not Found');
+      if (input?.personUpdate404) throw new AffinityRequestError(404, undefined, 'Not Found');
       return { id, first_name: 'Jane', last_name: 'Doe', primary_email: 'jane@acme.com', emails: ['jane@acme.com'], organization_ids: input?.personOrgIds ?? [] };
     },
     updatePerson: async (id: number, payload: { organization_ids?: number[] }) => {
