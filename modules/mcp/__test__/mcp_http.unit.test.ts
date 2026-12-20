@@ -546,7 +546,7 @@ describe('a connection over a server that streams', () => {
     try {
       server.replies['tools/list'] = (res) => stream(res, [': still working\n\n'], { end: false });
       const connection = new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: server.url, token: 't' }), fetch, { timeoutMs: 80 });
-      await expect(connection.listTools()).rejects.toThrow(`MCP server ${server.url}: the server did not answer tools/list within 80 ms`);
+      await expect(connection.listTools()).rejects.toThrow(`MCP server ${new URL(server.url).origin}: the server did not answer tools/list within 80 ms`);
     } finally {
       await server.close();
     }

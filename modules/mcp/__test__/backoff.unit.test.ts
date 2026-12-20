@@ -112,7 +112,7 @@ describe('an MCP connection to a flaky server', () => {
   it('gives up after four attempts, saying the status, the attempts and the wait', async () => {
     fake.faults.push({ rpc: 'tools/list', status: 502, times: 10 });
     const error = await connection().listTools().catch((e: unknown) => e);
-    expect((error as Error).message).toBe(`MCP server ${fake.url}: HTTP 502 after 4 attempts (waited 0.7s): fault 502`);
+    expect((error as Error).message).toBe(`MCP server ${new URL(fake.url).origin}: HTTP 502 after 4 attempts (waited 0.7s): fault 502`);
     expect(sent('tools/list')).toBe(4);
     expect(waits).toEqual([100, 200, 400]);
   });
@@ -127,7 +127,7 @@ describe('an MCP connection to a flaky server', () => {
 
   it('does not retry a refused credential: it fails at once, naming the credential', async () => {
     const error = await connection('wrong').listTools().catch((e: unknown) => e);
-    expect((error as Error).message).toBe(`MCP server ${fake.url} refused the credential (HTTP 401).`);
+    expect((error as Error).message).toBe(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
     expect(waits).toEqual([]);
   });
 

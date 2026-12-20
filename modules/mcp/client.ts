@@ -9,6 +9,7 @@ import { RetriesExhaustedError, neverConnected, retryingFetch, type AttemptFailu
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
+import { rememberListing, rememberedListing } from './listing_cache';
 import { changesSince, isReadOnly, usableTools, type McpCallResult, type McpTool } from './tools';
 import { writeFailure, writeOutcomeOf } from './write_failure';
 
@@ -21,6 +22,8 @@ export const TOKEN_CREDENTIAL = 'mcp_token';
 /** Where a connection reaches its server, and the header it signs in with. */
 export interface ServerAddress {
   url: string;
+  /** Scheme, host and port of `url`: what every text names the server by, since a path or query may hold a key. */
+  origin: string;
   header: { name: string; value: string };
 }
 
@@ -30,16 +33,24 @@ export interface ServerAddress {
 export function addressOf(credential: string, fields: CredentialFields): ServerAddress {
   const url = fields.url?.trim() ?? '';
   if (url === '') throw new Error(`MCP: the credential holds no server url. Add it: listen-fire credential update <name>.`);
-  if (!/^https?:\/\//.test(url)) throw new Error(`MCP: the server url "${url}" is not an http(s) URL; a connection reaches its server over streamable HTTP only.`);
+  // What was typed is never repeated: a path or query may hold a key.
+  let origin: string;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('not http(s)');
+    origin = parsed.origin;
+  } catch {
+    throw new Error('MCP: the credential\'s server url is not an http(s) URL; a connection reaches its server over streamable HTTP only.');
+  }
   if (credential === TOKEN_CREDENTIAL) {
     const token = fields.token ?? '';
     if (token === '') throw new Error('MCP: the credential holds no token.');
     const header = fields.header?.trim() ?? '';
-    return { url, header: header === '' ? { name: 'authorization', value: `Bearer ${token}` } : { name: header, value: token } };
+    return { url, origin, header: header === '' ? { name: 'authorization', value: `Bearer ${token}` } : { name: header, value: token } };
   }
   const token = fields.access_token ?? '';
   if (token === '') throw new Error('MCP: the credential holds no access token. Sign in again: listen-fire credential update <name>.');
-  return { url, header: { name: 'authorization', value: `Bearer ${token}` } };
+  return { url, origin, header: { name: 'authorization', value: `Bearer ${token}` } };
 }
 
 /** The most pages of tools one listing reads, and the most tools it keeps: a
@@ -70,12 +81,12 @@ function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefin
 /** What a failed exchange with the server says, the server's own words kept. */
 function failure(address: ServerAddress, error: unknown): Error {
   if (error instanceof McpHttpError && (error.status === 401 || error.status === 403)) {
-    return new Error(`MCP server ${address.url} refused the credential (HTTP ${error.status}).`);
+    return new Error(`MCP server ${address.origin} refused the credential (HTTP ${error.status}).`);
   }
   // The kit words a write's failure for a write; here it is any request, so what is said is what failed under it.
   const said = error instanceof WriteNotAppliedError || error instanceof WriteMayHaveAppliedError ? (error.cause ?? error) : error;
   const message = said instanceof Error ? said.message : String(said);
-  return new Error(`MCP server ${address.url}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
+  return new Error(`MCP server ${address.origin}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
 }
 
 /** What a session learns while it makes one tool call. */
@@ -95,16 +106,6 @@ export class McpNotSent extends Error {
 
 /** The caller's own refusal of a call once it knows the tool: said as it words it. */
 class Refused extends Error {}
-
-/** The tools each server last listed, by server and sign-in: a describe lists
- *  them afresh, and the calls after it read them from here. */
-const listed = new Map<string, McpTool[]>();
-/** Servers whose tool lists are kept at once; the oldest is forgotten past it. */
-const KEPT = 64;
-
-function keyOf(address: ServerAddress): string {
-  return JSON.stringify([address.url, address.header.name, address.header.value]);
-}
 
 /**
  * One adapter call's reach to its server, through the host's fetch for that
@@ -199,19 +200,13 @@ export class McpConnection {
     const listing = await this.session(async (client) => usableTools(await this.pages(client)));
     if (listing.leftOut !== undefined) this.options.onWarn?.(`@lf/mcp: ${listing.leftOut}`);
     const tools = listing.tools;
-    const key = keyOf(this.address);
-    listed.delete(key);
-    listed.set(key, tools);
-    if (listed.size > KEPT) {
-      const [oldest] = listed.keys();
-      if (oldest !== undefined) listed.delete(oldest);
-    }
+    rememberListing(this.address, tools);
     return tools;
   }
 
   /** The tools last listed, listed now if none were. */
   async knownTools(): Promise<McpTool[]> {
-    return listed.get(keyOf(this.address)) ?? this.listTools();
+    return rememberedListing(this.address) ?? this.listTools();
   }
 
   /**

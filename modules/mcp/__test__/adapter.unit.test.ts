@@ -61,7 +61,7 @@ describe('the MCP adapter against a fake server', () => {
   });
 
   it('says the server refused the credential', async () => {
-    await expect(adapterFor({ url: fake.url, token: 'wrong' }).listEntryPoints()).rejects.toThrow(`MCP server ${fake.url} refused the credential (HTTP 401).`);
+    await expect(adapterFor({ url: fake.url, token: 'wrong' }).listEntryPoints()).rejects.toThrow(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
   });
 
   it('sends the token under the header the credential names', async () => {
