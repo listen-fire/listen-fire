@@ -809,6 +809,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_exchange_leaves_a_still_valid_token_in_place() {
+        on_one_thread(async {
+            let (port, seen) = fake_address(vec![Reply::Answer { status: 503, body: r#"{"error":"unavailable"}"#.into() }]).await;
+            let declaration = google(&format!("http://127.0.0.1:{port}/token"));
+            let ends = iso_instant(now_ms() + 600_000);
+            let mut held = google_entry();
+            held.extend(entry(&[("access_token", "ya29.still-valid"), ("expires_at", &ends)]));
+            let (family, _) = family_over(held);
+            let counted = Cell::new(0);
+            // As after a call the vendor answered unauthorized: the token is refreshed while it still has time left.
+            refresh_through(&family, &declaration, quick(), &counted).await.unwrap_err();
+            assert_eq!(seen.borrow().len(), 1);
+            let entry = family.resolve("gsa").unwrap().fields;
+            assert_eq!((entry["access_token"].as_str(), entry["expires_at"].as_str()), ("ya29.still-valid", ends.as_str()));
+            assert!(entry[TOKEN_LAST_FAILURE_FIELD].starts_with("HTTP 503 from "), "{}", entry[TOKEN_LAST_FAILURE_FIELD]);
+        });
+    }
+
+    #[test]
     fn no_failure_text_holds_the_key_the_statement_or_the_token() {
         on_one_thread(async {
             let fields = google_entry();
