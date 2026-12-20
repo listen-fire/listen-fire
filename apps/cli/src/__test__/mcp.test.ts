@@ -255,8 +255,8 @@ test('listen-fire connect @lf/mcp for tokens asks for no OAuth app, and an OAuth
   assert.doesNotMatch(quiet, /client id/);
   assert.match(quiet, /mcp: no OAuth app, so its OAuth sign-in \(mcp\) is off; listen-fire connect mcp again sets one up/);
 
-  // Asked, an empty answer is no.
-  const asked = await ok(lf(dir, ['connect', '@lf/mcp'], { answers: [''] }));
+  // Asked, an empty answer is no; the six optional settings that follow take their defaults on an empty answer.
+  const asked = await ok(lf(dir, ['connect', '@lf/mcp'], { answers: ['', '', '', '', '', '', ''] }));
   assert.match(asked, /set up your OAuth app at the provider now\? \[y\/N\]/);
   assert.doesNotMatch(asked, /client id/);
 
