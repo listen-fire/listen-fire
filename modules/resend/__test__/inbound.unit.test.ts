@@ -67,7 +67,7 @@ describe('@lf/resend checks its own inbound', () => {
     if (answer.outcome !== 'accepted') return;
     expect(answer.events).toEqual([]);
     expect(answer.arrivals).toHaveLength(1);
-    expect(answer.arrivals?.[0]).toMatchObject({ edge: 'Emails', identity: '<m-1@example.com>', landing: { recordType: 'Email', fields: { subject: 'Hello', bodyText: 'Hi', content: 'Hi', Key: 'k' } } });
+    expect(answer.arrivals?.[0]).toMatchObject({ edge: 'Emails', identity: 'em_1', landing: { recordType: 'Email', fields: { subject: 'Hello', bodyText: 'Hi', content: 'Hi', Key: 'k' } } });
     expect(answer.arrivals?.[0]).not.toHaveProperty('key');
     expect(calls[0]).toBe('https://api.resend.com/emails/receiving/em_1');
   });
@@ -127,7 +127,7 @@ describe('@lf/resend checks its own inbound', () => {
     const { adapter, calls } = load({ apiKey: 're_1' });
     const stale = { 'svix-id': 'msg_1', 'svix-timestamp': String(Math.floor(Date.now() / 1000) - 86_400), 'svix-signature': 'v1,not-the-signature' };
     const replayed = await adapter.checkInbound!({ ...request({ body: RECEIVED, headers: stale }), replayed: true });
-    expect(replayed).toMatchObject({ outcome: 'accepted', arrivals: [{ edge: 'Emails', identity: '<m-1@example.com>' }] });
+    expect(replayed).toMatchObject({ outcome: 'accepted', arrivals: [{ edge: 'Emails', identity: 'em_1' }] });
     // The message is still fetched afresh: replay skips the check, not the lookup.
     expect(calls[0]).toBe('https://api.resend.com/emails/receiving/em_1');
     expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: stale, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
@@ -157,5 +157,26 @@ describe('@lf/resend checks its own inbound', () => {
   it('takes no GET', async () => {
     const { adapter } = load();
     expect(await adapter.checkInbound!(request({ body: '', method: 'GET', secret: SECRET }))).toEqual({ outcome: 'refused', status: 405 });
+  });
+});
+
+describe('@lf/resend names an email by Resend\'s id of it, not by the header its sender writes', () => {
+  const received = (emailId: string) => JSON.stringify({ type: 'email.received', data: { email_id: emailId, from: 'Ada <ada@example.com>', to: ['in+k@lf.test'] } });
+  const arrived = async (emailId: string) => {
+    const { adapter } = load({ apiKey: 're_1' });
+    const body = received(emailId);
+    const answer = await adapter.checkInbound!(request({ body, headers: delivery(body), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    expect(arrival.landing.recordId).toBe(arrival.identity);
+    return arrival.identity;
+  };
+
+  it('two different emails whose Message-ID is the same are two arrivals', async () => {
+    expect(await arrived('em_1')).not.toBe(await arrived('em_2'));
+  });
+
+  it('one email delivered twice is one arrival', async () => {
+    expect(await arrived('em_1')).toBe(await arrived('em_1'));
   });
 });

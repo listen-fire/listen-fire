@@ -11,13 +11,13 @@ function present(payload: Record<string, unknown>, deliveryId: string) {
 }
 
 describe('the arrival of an email', () => {
-  it('names the record by the message id, else the id the provider delivered it under', () => {
-    expect(present({ messageId: '<m-1@example.com>', recipient: 'in+k@lf.test' }, 'em_1').landing).toMatchObject({ recordId: '<m-1@example.com>', recordType: 'Email' });
-    expect(present({ recipient: 'in+k@lf.test' }, 'em_2').landing).toMatchObject({ recordId: 'em_2', recordType: 'Email' });
+  it('names the record by the identity its module gives, never by the message id the sender writes', () => {
+    expect(present({ messageId: '<m-1@example.com>', recipient: 'in+k@lf.test' }, 'em_1').landing).toMatchObject({ recordId: 'em_1', recordType: 'Email' });
   });
 
   it('names the same record as its identity, so a redelivery is one record', () => {
     const arrival = present({ messageId: '<m-1@example.com>' }, 'em_1');
     expect(arrival.landing.recordId).toBe(arrival.identity);
+    expect(arrival.identity).toBe('em_1');
   });
 });

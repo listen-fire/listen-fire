@@ -3,6 +3,7 @@
 // — so none of them answers with a code Mailgun would retry.
 
 import type { AdapterModuleDefinition } from 'module-kit/define';
+import { sha256, toHex, utf8 } from 'module-kit/hashing';
 import { hmacSha256Hex, sameText } from 'module-kit/inbound';
 
 import type { EmailAttachment, EmailPayload } from './types';
@@ -139,3 +140,36 @@ export function normaliseInboundEmailPayload(
   return { ...raw, ...normalised };
 }
 
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * The identity of the email a post carries: a digest of the email's own
+ * content, never of the post's timestamp, token or signature (those change on
+ * each delivery of one email) and never of the attachment links (which may).
+ * The sender writes the Message-ID, so it cannot be the identity alone: two
+ * different emails sharing one would be one arrival. Mailgun's field that
+ * stays the same across its own retries is not known, so a retry of one email
+ * has one identity only while these fields stay as posted.
+ */
+export function mailgunEmailIdentity(payload: Record<string, unknown>): string {
+  const attachments = Array.isArray(payload['attachments']) ? payload['attachments'] : [];
+  const own = [
+    textOf(payload['messageId']),
+    textOf(payload['sender']),
+    textOf(payload['recipient']),
+    textOf(payload['subject']),
+    textOf(payload['Date'] ?? payload['date']),
+    textOf(payload['bodyText']),
+    textOf(payload['bodyHtml']),
+    attachments.map((entry: unknown) => {
+      if (entry === null || typeof entry !== 'object') return ['', null];
+      const filename = 'filename' in entry ? entry.filename : undefined;
+      const size = 'size' in entry ? entry.size : undefined;
+      return [textOf(filename), typeof size === 'number' ? size : null];
+    }),
+  ];
+  return `mailgun-${toHex(sha256(utf8(JSON.stringify(own))))}`;
+}

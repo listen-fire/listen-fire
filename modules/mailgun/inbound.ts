@@ -14,7 +14,7 @@ import { accepted, inboundRequest, refused, reply } from 'module-kit/inbound';
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
 import { emailArrival } from './adapter';
-import { mailgunSignatureVerifies, normaliseInboundEmailPayload, readMailgunSignature, signatureAgeRefusal, withoutMailgunSigning } from './form';
+import { mailgunEmailIdentity, mailgunSignatureVerifies, normaliseInboundEmailPayload, readMailgunSignature, signatureAgeRefusal, withoutMailgunSigning } from './form';
 
 /** What checking takes besides the request: the clock and the limit, read per call. */
 export interface MailgunInboundSources {
@@ -40,5 +40,6 @@ export function checkMailgunInbound(input: InboundCheckInput, sources: MailgunIn
     const tooFar = signatureAgeRefusal(signed.timestamp, { nowSeconds: sources.nowSeconds(), maxAgeSeconds: sources.maxAgeSeconds() });
     if (tooFar !== undefined) return reply(406, { text: tooFar });
   }
-  return accepted([], { arrivals: [emailArrival(normaliseInboundEmailPayload(withoutMailgunSigning(form)), signed.token || undefined)] });
+  const payload = normaliseInboundEmailPayload(withoutMailgunSigning(form));
+  return accepted([], { arrivals: [emailArrival(payload, mailgunEmailIdentity(payload))] });
 }

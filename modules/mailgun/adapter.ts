@@ -520,13 +520,14 @@ function pushForwardingHeaders(payload: Record<string, unknown>, push: (raw: str
  *  its fields as the message holds them, keyed by the module's field ids
  *  (the host reads them by name, `Subject` as `subject`), with the key it
  *  was routed by and the derived `Body` (`content`), so a listen's filter
- *  reads every field a run does. Its identity is the message id, else the id
- *  the provider delivered it under: a provider redelivers on anything but a
- *  2xx, and one email is one run. */
-export function emailArrival(payload: Record<string, unknown>, deliveryId?: string): Arrival {
-  const messageId = typeof payload['messageId'] === 'string' && payload['messageId'].length > 0 ? payload['messageId'] : undefined;
+ *  reads every field a run does. Its identity is the one its provider's module
+ *  gives it, never the message id: the sender writes that header, and two
+ *  different emails sharing one would be one arrival, the second silently
+ *  dropped. A provider redelivers on anything but a 2xx, and one email is one
+ *  run. */
+export function emailArrival(payload: Record<string, unknown>, identityOf?: string): Arrival {
   const recipient = typeof payload['recipient'] === 'string' ? payload['recipient'] : undefined;
-  const identity = messageId ?? deliveryId ?? crypto.randomUUID();
+  const identity = identityOf ?? crypto.randomUUID();
   return {
     edge: EMAILS_EDGE,
     identity,
