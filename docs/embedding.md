@@ -250,6 +250,29 @@ The host doesn't stop loops. If a program writes the kind of record it listens f
 
 `host.run(tenant, { program, text? })` starts a saved program now, as `listen-fire run` does. It runs the program's listens on `manual-[:Invocations]->`, and the program reads `text` as `run.Text`. It answers `[]` when the program isn't saved or has no such listen.
 
+### Telling programs what happened to the host
+
+Every tenant's programs can listen to `system`, the host's own events (a run failed, a wait lost its record, a release was applied), with no import and no connect: `listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire report`. The host keeps no facts about your runs and has no timer, so nothing arrives until you hand it the events:
+
+```ts
+import { createEmbeddedHost, systemEvents, type SystemRecords } from '@listen-fire/embed';
+
+const records: SystemRecords = { /* failedRuns, pausedRuns, strandedWaits, releases, unjudgedArrivals, webBaseUrl, read from your tables */ };
+let cursor: unknown;
+
+// On your own schedule, once a minute for example:
+const answer = await systemEvents(records, { cursor, filter });
+cursor = answer.cursor;
+await host.dispatch(tenant, { adapterType: 'system', arrivals: answer.arrivals });
+```
+
+- Keep `cursor` between calls. The first call sets it and reports nothing, so going live never replays what happened before.
+- `filter` is the WHERE of the listen the poll is for, so only the kinds it names are read. Leave it out to read every kind.
+- A host that never calls `systemEvents` still saves programs that listen to `system`. No event arrives for them.
+- A module you register under the adapter type `system` takes the place of the unit.
+
+The events and their fields are in [system events](contracts/system-events.md).
+
 ### Continuing waiting runs
 
 A run that waits is kept in your store. A run that sleeps (`await sleep(1h)`) continues on the first `tick` after the hour. A run that waits for a reply (`await new msg-[:Replies]->`) continues when you report the reply.

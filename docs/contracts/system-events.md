@@ -94,12 +94,12 @@ A handler that fails on another listen's failures, which fails in turn, is a cha
 - So a fact within the settle lag before the first poll is reported by the next one. A fresh project's first `serve` or `drain` notes its release as it opens the store, usually seconds before that first poll, so its `Release Applied` is reported once; an older release is not.
 - A kind a listen asks for that its cursor has no mark for (the module learned it after the cursor was made) is armed at now less the settle lag on that poll, and reports nothing from before.
 - Marks are kept per kind as `(at, id)`, so two facts at one instant are neither skipped nor reported twice.
-- A host reports `Validation Issue` and `Deprecated Version` only by supplying their readers (below, Adopting it elsewhere). Without a reader a kind is never armed and reports nothing, whatever a listen asks for.
+- A host reports `Validation Issue` and `Deprecated Version` only by supplying their readers (below, How each host supplies it). Without a reader a kind is never armed and reports nothing, whatever a listen asks for.
 - A `Validation Issue` or `Deprecated Version` is about one program and no run: `Automation` and `Automation Id` name the program, `Run Id` is empty, `Version` is the release involved (the running release a program fails to validate under; the deprecated version it is pinned to), `Reason` says what to repair or which version to move to, and the event is neither `about` a run nor `notFor` any listen. Its `Event Id` is `<kind>:<Automation Id>:<Version>:<At>`, so a program the host finds failing again later is reported again.
 
 ## The records door
 
-listen-fire's unit reads its facts through the records door's reads, in process. The same reads answer at `POST {host}/api/public/adapter/{module}/records`, beside the models, OCR and limits doors, under the host token (`LF_HOST_TOKEN`), for a module that reads them as `ctx.records.read(method, params)` (module-kit); the Node module `@lf/system` was its one such reader. The door answers `{ result }`, or an error with a `message`. It names no event kind:
+listen-fire's unit reads its facts through the records door's reads, called in process: no request is made. The same reads still answer at `POST {host}/api/public/adapter/{module}/records`, beside the models, OCR and limits doors, under the host token (`LF_HOST_TOKEN`), for a module that reads them as `ctx.records.read(method, params)` (module-kit). The Node module `@lf/system` was the one such reader, and it is no longer bundled, so nothing in this repository calls the route. The door answers `{ result }`, or an error with a `message`. It names no event kind:
 
 | method | params | result |
 |---|---|---|
@@ -119,11 +119,23 @@ listen-fire's unit reads its facts through the records door's reads, in process.
 - The door keeps the run an unjudged arrival names as its `cause` in the write ledger, as it keeps any run it reports on.
 - The store methods it reads are in [store-slot.md](store-slot.md): `runs.failed`, `releases.note`, `releases.list`, `unjudged.note`, `unjudged.list` and `waits.stranded`.
 
-## Adopting it elsewhere
+## How each host supplies it
 
-A host that keeps its facts in its own tables hands them in with `systemModuleWith((ctx) => records)`, its `SystemRecords` (`records.ts`). lf-platform does this, and:
+The unit is the same in every host: the edge `Events`, the `Event` record and its fields, the kinds, and the events a given set of facts makes. A host differs in where it keeps the facts and who polls them.
 
-- moves its module to the one `Events` edge with `Kind` (from one edge per kind);
+**listen-fire** keeps the facts in its run store, reads them through the records door's reads, and polls them in process (above).
+
+**An embedder** (`createEmbeddedHost`, package `@listen-fire/embed`) has the unit in every tenant's scope with no connection, as it has `manual`. It keeps no facts and has no poller, so it is handed both:
+
+- The embedder implements `SystemRecords`: the same reads as the table above, each a page after a mark, oldest first.
+- It calls `systemEvents(records, { cursor, filter })` on its own schedule. The answer is `{ arrivals, cursor }`: keep the cursor and pass it to the next call, which is what makes the first call report nothing and a repeat call report nothing twice. Pass `filter` as the listen's WHERE, so only the kinds it names are read.
+- It hands the arrivals to the host with `dispatch(tenant, { adapterType: 'system', arrivals })`, which runs every saved listen on `Events` that the arrival fires, except the listen it is `notFor`. A delivery to `system` names no `connection`.
+- A host that hands in nothing still checks and saves programs that listen to `system`, and no event ever arrives. That is the rule above: a kind the host does not report never fires.
+- A module registered under the adapter type `system` replaces the unit, as a project external of that name replaces it in listen-fire. A host whose `system` module was written for `@lf/system` (lf-platform's, from `systemModuleWith`) keeps working that way until it moves to `systemEvents`.
+
+A host that keeps its facts in its own tables (lf-platform does) also:
+
+- moves to the one `Events` edge with `Kind` (from one edge per kind);
 - answers `failedRuns`, `pausedRuns`, `strandedWaits`, `releases`, `unjudgedArrivals` and `webBaseUrl` from its tables;
 - keeps an unjudged arrival wherever its host judges an arrival undecided (`listenFires` answers `{ undecided }`), once per listen, arrival and attempt, with the listen's pipeline, the delivery, the arrival's receipt key, edge, the module it came from, record, what landed (as its module reported it), reason, the run whose write caused it, the time and the attempt, as listen-fire's host does;
 - keeps each delivery's request as received (its body and query string without the fields its module names in `inbound.redactFields`, and only the headers its module names in `inbound.captureHeaders`, beside the content type and the delivery id header under a declared scheme; never a signature header; the body is otherwise as received, and may hold what the provider puts in it) with the ids of the arrivals it brought, for as long as it keeps the delivery, and shows it only to a person who asks;
@@ -140,4 +152,4 @@ A host that keeps its facts in its own tables hands them in with `systemModuleWi
 - 0.13.x (2026-11-02): an unjudged arrival keeps the module it came from (`adapter`) and what landed (`landing`), and the module knows its own `Arrival Not Judged` events by their landing's `Kind` on its own `Events`, not by a prefix of the record id it minted. Why: a record id is compared, never parsed. The `Event` record programs read is unchanged.
 - 0.13.0 (2026-11-01, latest): a replay tells a module that checks its own requests it is one (`checkInbound`'s `replayed`, adapter protocol 2.6), so it skips its signature and timestamp checks; a poll's delivery keeps the page it read, and a replay judges those arrivals again, asking the module nothing. Why: a Stripe delivery replayed days later was refused by its five minute window, and a polled listen could not be replayed at all.
 - Unreleased (2026-11-02): `Validation Issue` and `Deprecated Version` have a reader: `SystemRecords` gains the optional `validationIssues` and `deprecatedVersions`, each with a mark of its own in the poll's cursor. Why: lf-platform's deploy check finds both, and without a reader a listen on `Events` could never hear of them. A host without the readers reports none, as before; listen-fire supplies none.
-- 0.18.0: `system` is a run host unit, built into listen-fire and polled in Rust from the records door's reads, with no module and no Node; `@lf/system` is refused by name (`MODULE_RETIRED`) in a program, in `connect`, `add` and `modules publish`, and in a project's `externals/`. The settle lag and the page size are no longer settings. Why: the host's own events are the host's, not an installed module's.
+- 0.18.0: `system` is a run host unit, built into listen-fire and polled in Rust from the records door's reads, with no module and no Node, and into the embedder, which is handed its facts through `systemEvents` and `dispatch`; `@lf/system` is refused by name (`MODULE_RETIRED`) in a program, in `connect`, `add` and `modules publish`, and in a project's `externals/`. The settle lag and the page size are no longer settings. Why: the host's own events are the host's, not an installed module's.
