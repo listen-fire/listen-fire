@@ -4,6 +4,8 @@
 // Every test gives the client a fixed number of answers, so a read that does
 // not stop where it should fails at once ("no answer left") instead of hanging.
 
+import { lentContext, refusingFiles, refusingKv } from 'module-kit/in_process';
+import { googleDriveClientFrom } from '../drive_module';
 import { GoogleDriveClient } from '../drive/drive_client';
 import { driveSettingsFrom } from '../settings';
 
@@ -109,5 +111,38 @@ describe('the setting upload_sends', () => {
     expect(driveSettingsFrom({}).uploadSends).toBe(20);
     expect(driveSettingsFrom({ upload_sends: '50' }).uploadSends).toBe(50);
     expect(() => driveSettingsFrom({ upload_sends: '0' })).toThrow(/Google Drive setting upload_sends: a whole number of at least 1 \(default 20\)/);
+  });
+});
+
+describe('the setting upload_sends, as the module hands it to its client', () => {
+  /** A Google that opens a session, cuts every PUT, and holds one byte more each time it is asked. */
+  async function sendsBefore(settings: Record<string, string>): Promise<unknown> {
+    let held = 0;
+    const fetch: typeof globalThis.fetch = async (_url, init) => {
+      if (init?.method === 'POST') return new Response(null, { status: 200, headers: { Location: 'https://drive.test/upload?upload_id=s' } });
+      const range = new Headers(init?.headers).get('content-range') ?? '';
+      if (!range.startsWith('bytes */')) throw new TypeError('fetch failed: the connection was reset');
+      held += 1;
+      return new Response(null, { status: 308, headers: { Range: `bytes=0-${held - 1}` } });
+    };
+    const source = googleDriveClientFrom(
+      lentContext({
+        tenant: 't',
+        credential: { name: 'google', fields: async () => ({ access_token: 'tok' }), update: async () => {} },
+        fetch,
+        log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+        files: refusingFiles('no files here'),
+        kv: refusingKv('no store here'),
+        baseUrlOverride: 'https://drive.test',
+        constructionArgs: settings,
+      }),
+    );
+    const client = await source();
+    return client.uploadFile({ name: 'a.txt', parentId: 'f', length: 40, body: async function* () { yield new Uint8Array(40); } }).catch((err: unknown) => err);
+  }
+
+  it('reaches the upload: it stops after 3 sends when the setting says 3, and after 20 when no setting is given', async () => {
+    expect(String(await sendsBefore({ upload_sends: '3' }))).toMatch(/Google holds 3 of its 40 bytes after 3 sends/);
+    expect(String(await sendsBefore({}))).toMatch(/Google holds 20 of its 40 bytes after 20 sends/);
   });
 });

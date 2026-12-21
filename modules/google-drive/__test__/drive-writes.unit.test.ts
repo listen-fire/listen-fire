@@ -6,6 +6,7 @@ import type { ModuleLog } from 'module-kit';
 import type { WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
@@ -73,6 +74,7 @@ describe.each(WRITES)('$what that fails', ({ before, write, names }) => {
   it.each([
     ['400', 400],
     ['403', 403],
+    ['404', 404],
     ['409', 409],
   ])('is not applied when Google refuses it with a %s, and is sent once', async (_what, status) => {
     const { adapter, sent } = harness([...before, () => Response.json({ error: { code: status, message: 'No' } }, { status })]);
@@ -80,6 +82,21 @@ describe.each(WRITES)('$what that fails', ({ before, write, names }) => {
     await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
     await expect(failed).rejects.toMatchObject({ status });
     expect(sent.filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+
+  it('passes on a token Google refuses (401), for the host to sign in again, and is sent once', async () => {
+    const { adapter, sent } = harness([...before, () => Response.json({ error: { code: 401, message: 'Invalid Credentials' } }, { status: 401 })]);
+    const failed = adapter.createRecord(write);
+    await expect(failed).rejects.toBeInstanceOf(CredentialRefusedError);
+    expect(sent.filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+
+  it('is not applied after four sends when Google answers 429 every time: nothing was processed', async () => {
+    const tooMany = (): Response => Response.json({ error: { code: 429, message: 'Rate Limit Exceeded' } }, { status: 429 });
+    const { adapter, sent } = harness([...before, tooMany, tooMany, tooMany, tooMany]);
+    const failed = adapter.createRecord(write);
+    await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect(sent.filter((r) => r.method === 'POST')).toHaveLength(4);
   });
 
   it.each([

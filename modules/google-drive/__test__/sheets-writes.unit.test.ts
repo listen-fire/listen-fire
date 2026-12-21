@@ -8,6 +8,7 @@ import type { ModuleLog } from 'module-kit';
 import type { WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleSheetsAdapter } from '../sheets/adapter';
 import { GoogleSheetsApiClient } from '../sheets/api_client';
@@ -98,12 +99,26 @@ describe.each(WRITES)('$what that fails', ({ reads, run, readsAnswer, names }) =
   it.each([
     ['400', json({ error: { code: 400, message: 'Invalid' } }, 400)],
     ['403', json({ error: { code: 403, message: 'Forbidden' } }, 403)],
+    ['404', json({ error: { code: 404, message: 'Requested entity was not found.' } }, 404)],
     ['409', json({ error: { code: 409, message: 'Aborted' } }, 409)],
   ])('is not applied when Google refuses it with a %s', async (_what, refused) => {
     const { sent, fetch } = scripted([...reads, refused]);
     const failed = run(client(fetch));
     await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
     expect(sent.filter((r) => r.startsWith('POST'))).toHaveLength(1);
+  });
+
+  it('passes on a token Google refuses (401), for the host to sign in again, and is sent once', async () => {
+    const { sent, fetch } = scripted([...reads, json({ error: { code: 401, message: 'Invalid Credentials' } }, 401)]);
+    await expect(run(client(fetch))).rejects.toBeInstanceOf(CredentialRefusedError);
+    expect(sent.filter((r) => r.startsWith('POST'))).toHaveLength(1);
+  });
+
+  it('is not applied after four sends when Google answers 429 every time: nothing was processed', async () => {
+    const tooMany = json({ error: { code: 429, message: 'Rate Limit Exceeded' } }, 429);
+    const { sent, fetch } = scripted([...reads, tooMany, tooMany, tooMany, tooMany]);
+    await expect(run(client(fetch))).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect(sent.filter((r) => r.startsWith('POST'))).toHaveLength(4);
   });
 
   const failures: Array<[string, () => Response]> = [

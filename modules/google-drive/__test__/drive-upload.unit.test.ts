@@ -7,6 +7,7 @@ import type { ModuleLog } from 'module-kit';
 import type { FileRef, WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
@@ -217,6 +218,17 @@ describe('an upload interrupted after it may have reached Google', () => {
     expect(sent.slice(2).every(askedStatus)).toBe(true);
   });
 
+  it('is not worded as a token refused when the status question meets a 401: the cut PUT may have made the file', async () => {
+    const refused = (): Response => Response.json({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }, { status: 401 });
+    const { adapter, sent } = harness({ answers: [opensSession, cut, refused], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.not.toBeInstanceOf(CredentialRefusedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: .+\. Look in the folder before running again\.$/);
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT', 'PUT']);
+    expect(askedStatus(sent[2])).toBe(true);
+  });
+
   it('may have made the file when Google says the session is gone', async () => {
     const { adapter } = harness({ answers: [opensSession, cut, gone], chunks });
     const upload = adapter.createRecord(write(stored(6)));
@@ -418,6 +430,13 @@ describe('what an upload that fails is reported as', () => {
     await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
     await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' failed: no upload session was opened \(.*\)\. Nothing was sent\.$/);
     expect(opened).toEqual([]);
+  });
+
+  it('passes on a token Google refuses on the first PUT (401), for the host to sign in again, and sends it once', async () => {
+    const refused = (): Response => Response.json({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }, { status: 401 });
+    const { adapter, sent } = harness({ answers: [opensSession, refused], chunks });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toBeInstanceOf(CredentialRefusedError);
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT']);
   });
 
   it.each([
