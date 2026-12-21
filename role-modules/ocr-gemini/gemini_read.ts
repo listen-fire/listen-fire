@@ -5,7 +5,7 @@
 // packages/anthropic/behaviour.json (the numbers the shared client retries by):
 // only a timeout, a conflict, a 429, a 5xx or a lost connection is retried.
 
-import behaviour from '../../packages/anthropic/behaviour.json';
+import behaviour from './behaviour.json';
 
 const API_VERSION = 'v1beta';
 const CONNECT_FAILED = 'could not connect to the Gemini API';

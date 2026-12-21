@@ -20,8 +20,8 @@ import {
 } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../packages/anthropic/behaviour.json';
-import pricing from '../../packages/anthropic/prices.json';
+import behaviour from './behaviour.json';
+import pricing from './prices.json';
 
 import { ReadFailure, generate, withoutKey, type TokenCounts, type Transport } from './gemini_read';
 
@@ -147,7 +147,7 @@ function readInstall(settings: Record<string, unknown>): Install {
   const model = mapLines(text(settings, 'model_map')).get(READER_NAME) ?? text(settings, 'model') ?? DEFAULT_MODEL;
   const price = priceFor(model);
   if (price === undefined) {
-    throw new SlotRefusal('bad_setting', `a file is read on ${PROVIDER}/${model}, which has no price: name a priced model (packages/anthropic/prices.json lists them)`);
+    throw new SlotRefusal('bad_setting', `a file is read on ${PROVIDER}/${model}, which has no price: name a priced model (prices.json, in this module's folder, lists them)`);
   }
   return {
     model,
