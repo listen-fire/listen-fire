@@ -119,7 +119,7 @@ function secretsOf(address: ServerAddress): string[] {
 /** What a failed exchange with the server says, the server's own words kept, and the sign-in left out of them. */
 function failure(address: ServerAddress, error: unknown): Error {
   if (error instanceof McpHttpError && (error.status === 401 || error.status === 403)) {
-    return new Error(`MCP server ${address.origin} refused the credential (HTTP ${error.status}).`);
+    return new Error(`MCP server ${address.origin} refused the credential (HTTP ${error.status}). Reconnect the @lf/mcp credential.`);
   }
   // The kit words a write's failure for a write; here it is any request, so what is said is what failed under it.
   const said = error instanceof WriteNotAppliedError || error instanceof WriteMayHaveAppliedError ? (error.cause ?? error) : error;

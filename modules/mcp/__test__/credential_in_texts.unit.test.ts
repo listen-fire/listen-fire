@@ -95,7 +95,7 @@ describe.each(PLACES)('a credential url with a key in %s', (_place, keyed) => {
 
   it('holds the key in no refusal of the credential, and no retry note', async () => {
     const error = await failureOf(connection({ token: 'wrong' }).listTools());
-    expect(textsOf(error)).toBe(`Error\nMCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
+    expect(textsOf(error)).toBe(`Error\nMCP server ${new URL(fake.url).origin} refused the credential (HTTP 401). Reconnect the @lf/mcp credential.`);
     fake.faults.push({ rpc: 'tools/list', status: 503 });
     await connection().listTools();
     expect(notes.length).toBeGreaterThan(0);

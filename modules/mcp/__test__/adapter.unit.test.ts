@@ -73,8 +73,12 @@ describe('the MCP adapter against a fake server', () => {
     );
   });
 
+  it('names the module in a write the server refused the credential for, as in a read', async () => {
+    await expect(adapterFor({ url: fake.url, token: 'wrong' }).createRecord({ recordType: 'create_issue', fields: { title: 'x', team: 'ENG' } } as never)).rejects.toThrow('Reconnect the @lf/mcp credential.');
+  });
+
   it('says the server refused the credential', async () => {
-    await expect(adapterFor({ url: fake.url, token: 'wrong' }).listEntryPoints()).rejects.toThrow(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
+    await expect(adapterFor({ url: fake.url, token: 'wrong' }).listEntryPoints()).rejects.toThrow(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401). Reconnect the @lf/mcp credential.`);
   });
 
   it('sends the token under the header the credential names', async () => {
