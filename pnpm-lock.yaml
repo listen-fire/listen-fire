@@ -1798,9 +1798,18 @@ importers:
 
   packages/parity-tests:
     devDependencies:
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../movement-engine
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../engine-contracts
+      '@listen-fire/google-drive':
+        specifier: workspace:^
+        version: link:../../modules/google-drive
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../module-kit
       '@listen-fire/module-runtime':
         specifier: workspace:^
         version: link:../module-runtime
@@ -1813,12 +1822,21 @@ importers:
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../engine-contracts
+      module-kit:
+        specifier: workspace:@listen-fire/module-kit@*
+        version: link:../module-kit
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../module-runtime
+      movement-engine:
+        specifier: workspace:@listen-fire/engine@*
+        version: link:../movement-engine
       typescript:
         specifier: 5.5.4
         version: 5.5.4
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   role-modules/files-s3:
     devDependencies:

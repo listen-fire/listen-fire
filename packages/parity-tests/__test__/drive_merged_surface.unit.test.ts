@@ -1,3 +1,6 @@
+// Lives here, not in modules/google-drive, because it reads this repository's git history and that
+// folder must stand alone once it moves to a repository of its own.
+//
 // The merged module shows every record type, edge and field the two old
 // modules showed, and nothing else but the grants (a `Grants` collection of
 // `Grant` records, added with the grant write). The old Drive and Sheets adapters are read
@@ -20,7 +23,7 @@ import type { EdgesFromResult } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 
 import { META_RECORD_TYPE, makeMetaPosition } from 'movement-engine/public/catalog';
-import { GoogleDriveAdapter } from '../adapter';
+import { GoogleDriveAdapter } from '@listen-fire/google-drive/adapter';
 
 jest.mock('googleapis', () => ({ google: {} }), { virtual: true });
 jest.mock('exponential-backoff', () => ({ backOff: () => Promise.reject(new Error('not called by a walk')) }), { virtual: true });

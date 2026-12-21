@@ -13,12 +13,18 @@
   },
   "type": "commonjs",
   "devDependencies": {
+    "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/google-drive": "workspace:^",
+    "@listen-fire/module-kit": "workspace:^",
     "@listen-fire/module-runtime": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "module-kit": "workspace:@listen-fire/module-kit@*",
     "module-runtime": "workspace:@listen-fire/module-runtime@*",
-    "typescript": "5.5.4"
+    "movement-engine": "workspace:@listen-fire/engine@*",
+    "typescript": "5.5.4",
+    "zod": "4.6.7"
   }
 }
