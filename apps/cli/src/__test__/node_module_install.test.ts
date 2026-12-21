@@ -1,14 +1,15 @@
-// `listen-fire add` of a Node module from the modules list, end to end: the real binary reads the entry
-// from a list in memory, runs this machine's npm against an npm registry stand in on loopback, and
-// checks what npm placed. The packages are made by the test (a few lines each) and never leave this
-// machine. npm runs with a scratch HOME, cache and user config file, so no setting or token of this
-// machine's user is read or sent. Without node 24 and npm on the path, every test skips by name.
+// `listen-fire add`, `install` and `update` of a Node module from the modules list, end to end: the real binary
+// reads the entry from a list in memory, runs this machine's npm against npm registry stand ins on loopback (https,
+// with a certificate made for the run), and checks what npm fetched and placed. The packages are made by the test
+// (a few lines each) and never leave this machine. npm runs with a scratch HOME, cache and user config file, so no
+// setting or token of this machine's user is read or sent. Without node 24 and npm on the path, or openssl to make
+// the certificate, every test skips by name.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,6 +22,8 @@ import { lfBinary } from './lf_bin';
 const NAME = '@acme/doc';
 const PACKAGE = '@lf-test/doc-module';
 const DEP = 'lf-fixture-dep';
+const PEER = 'lf-fixture-peer';
+const EXTRA = 'lf-fixture-extra';
 
 /** This machine's node and npm, when node is 24 or later and npm sits beside it. */
 function nodeAndNpm(): { node: string; npmCli: string } | undefined {
@@ -32,8 +35,17 @@ function nodeAndNpm(): { node: string; npmCli: string } | undefined {
   return existsSync(npmCli) ? { node, npmCli } : undefined;
 }
 
+/** A certificate for 127.0.0.1 made for this run, which the scratch npm config names as its authority. */
+function certificate(): { key: string; cert: string; file: string } | undefined {
+  const dir = mkdtempSync(join(tmpdir(), 'lf-node-install-cert-'));
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { encoding: 'utf8' });
+  if (made.status !== 0) return undefined;
+  return { key: readFileSync(join(dir, 'key.pem'), 'utf8'), cert: readFileSync(join(dir, 'cert.pem'), 'utf8'), file: join(dir, 'cert.pem') };
+}
+
 const TOOLS = nodeAndNpm();
-const SKIP = TOOLS === undefined ? 'skipped: needs node 24 or later with its npm on the path' : false;
+const CERT = TOOLS === undefined ? undefined : certificate();
+const SKIP = TOOLS === undefined ? 'skipped: needs node 24 or later with its npm on the path' : CERT === undefined ? 'skipped: needs openssl to make a certificate for the loopback registry' : false;
 
 const closing: (() => Promise<void>)[] = [];
 after(async () => {
@@ -57,17 +69,21 @@ function pack(scratch: string, files: Record<string, string>): Buffer {
 
 interface Registry {
   url: string;
-  /** Serves `version` of `name`; its packument names the tarball's own integrity. */
-  publish(name: string, version: string, manifest: Record<string, unknown>, tarball: Buffer): void;
+  /** Every request: its path and the authorization it carried. */
+  requests: { path: string; authorization: string | undefined }[];
+  /** Serves `version` of `name`; its packument names the tarball's own integrity. Returns that integrity. */
+  publish(name: string, version: string, manifest: Record<string, unknown>, tarball: Buffer): string;
   tarballUrl(name: string, version: string): string;
 }
 
-/** An npm registry stand in: packuments and tarballs, on loopback, from memory. */
+/** An npm registry stand in: packuments and tarballs, on loopback over https, from memory. */
 async function startNpmRegistry(): Promise<Registry> {
   const packuments = new Map<string, { name: string; 'dist-tags': Record<string, string>; versions: Record<string, unknown> }>();
   const tarballs = new Map<string, Buffer>();
-  const server = createServer((request, response) => {
+  const requests: Registry['requests'] = [];
+  const server: Server = createServer({ key: CERT?.key, cert: CERT?.cert }, (request, response) => {
     const path = decodeURIComponent(request.url ?? '');
+    requests.push({ path, authorization: request.headers.authorization });
     const tarball = tarballs.get(path);
     if (tarball !== undefined) {
       response.writeHead(200, { 'content-type': 'application/octet-stream' });
@@ -83,17 +99,20 @@ async function startNpmRegistry(): Promise<Registry> {
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   closing.push(() => new Promise<void>((done) => server.close(() => done())));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const tarballPath = (name: string, version: string) => `/${name}/-/${name.split('/').pop()}-${version}.tgz`;
   return {
     url,
+    requests,
     tarballUrl: (name, version) => `${url}${tarballPath(name, version)}`,
     publish(name, version, manifest, tarball) {
       const held = packuments.get(name) ?? { name, 'dist-tags': {}, versions: {} };
-      held.versions[version] = { ...manifest, name, version, dist: { tarball: `${url}${tarballPath(name, version)}`, integrity: integrityOf(tarball) } };
+      const integrity = integrityOf(tarball);
+      held.versions[version] = { ...manifest, name, version, dist: { tarball: `${url}${tarballPath(name, version)}`, integrity } };
       held['dist-tags'].latest = version;
       packuments.set(name, held);
       tarballs.set(tarballPath(name, version), tarball);
+      return integrity;
     },
   };
 }
@@ -106,12 +125,51 @@ interface World {
   /** Where the dependency's install script would write, had npm run it. */
   marker: string;
   env: Record<string, string>;
+  /** The integrity of each dependency's 1.0.0, which an honest shrinkwrap pins. */
+  pinned: Record<string, string>;
+}
+
+/** How a version of the top package is made: its dependencies, its peers, and what its shrinkwrap pins. */
+interface Top {
+  dependencies?: Record<string, string>;
+  peers?: Record<string, string>;
+  /** The dependencies (and peers) its shrinkwrap leaves out; `true` for no shrinkwrap at all. */
+  unpinned?: string[] | true;
+  /** A shrinkwrap entry without its integrity value. */
+  noIntegrity?: string;
+  /** What the package.json inside the file says its version is. */
+  innerVersion?: string;
+}
+
+/** Publishes a version of the top package and returns its integrity. Dependencies are pinned at 1.0.0, a
+ *  peer as npm itself records one it installed (`peer: true`), unless `unpinned` leaves them out. */
+function publishTop(at: World, version: string, top: Top = {}): string {
+  const dependencies = top.dependencies ?? { [DEP]: '^1.0.0' };
+  const manifest = { name: PACKAGE, version: top.innerVersion ?? version, main: 'index.js', dependencies, ...(top.peers ? { peerDependencies: top.peers } : {}), engines: { node: '>=24' } };
+  const entry = (name: string, peer: boolean) => ({
+    version: '1.0.0',
+    resolved: at.registry.tarballUrl(name, '1.0.0'),
+    ...(top.noIntegrity === name ? {} : { integrity: at.pinned[name] }),
+    ...(name === DEP ? { hasInstallScript: true } : {}),
+    ...(peer ? { peer: true } : {}),
+  });
+  const left = top.unpinned === true ? [] : (top.unpinned ?? []);
+  const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...(top.peers ? { peerDependencies: top.peers } : {}) } };
+  for (const name of Object.keys(dependencies)) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, false);
+  for (const name of Object.keys(top.peers ?? {})) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, true);
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify(manifest),
+    'index.js': `module.exports = require(${JSON.stringify(DEP)});\n`,
+    'lf-external.yaml': 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n',
+  };
+  if (top.unpinned !== true) files['npm-shrinkwrap.json'] = JSON.stringify({ name: PACKAGE, version, lockfileVersion: 3, requires: true, packages });
+  return at.registry.publish(PACKAGE, version, { ...manifest, version }, pack(at.scratch, files));
 }
 
 const LIST_ENTRY = (versions: Record<string, unknown>) =>
   JSON.stringify({ name: NAME, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions } });
 
-/** The facts a list entry records for a version, with npm's integrity of `tarball`. */
+/** The facts a list entry records for a version, with npm's integrity of its file. */
 const facts = (integrity: string) => ({
   integrity,
   engines: '>=24',
@@ -122,49 +180,42 @@ const facts = (integrity: string) => ({
   revision: 'abc1234',
 });
 
+/** The list entry holds exactly these versions, each with its integrity. */
+function listed(at: World, versions: Record<string, string>): void {
+  at.list.put(NAME, LIST_ENTRY(Object.fromEntries(Object.entries(versions).map(([version, integrity]) => [version, facts(integrity)]))));
+}
+
+/** An npm user config file in the scratch folder: the registry, the run's certificate, and what else is given. */
+function userConfig(scratch: string, registry: string, extra: Record<string, string>): string {
+  const npmrc = join(scratch, 'npmrc');
+  const config = { registry: `${registry}/`, cafile: CERT?.file ?? '', 'ignore-scripts': 'false', 'fetch-retries': '0', 'update-notifier': 'false', ...extra };
+  writeFileSync(npmrc, Object.entries(config).map(([key, value]) => `${key}=${value}\n`).join(''));
+  return npmrc;
+}
+
 /**
- * A project; a list; an npm registry holding the dependency (whose install script would write the marker) and
- * `@lf-test/doc-module` 1.0.0 with its shrinkwrap, and 1.1.0 without one; and a scratch npm user config file that
- * points at the registry and, as a person's own might, turns install scripts on.
+ * A project; a list; an npm registry holding the dependency (whose install script would write the marker) at
+ * 1.0.0 and a newer 1.1.0, a peer and one more package likewise; and a scratch npm user config file that points
+ * at the registry and, as a person's own might, turns install scripts on.
  */
-async function world(userConfig: Record<string, string> = {}): Promise<World> {
+async function world(extraConfig: Record<string, string> = {}): Promise<World> {
   const scratch = mkdtempSync(join(tmpdir(), 'lf-node-install-'));
   const list = await startFakeModulesList();
   closing.push(() => list.close());
   const registry = await startNpmRegistry();
   const marker = join(scratch, 'the-install-script-ran');
-  const depManifest = { name: DEP, version: '1.0.0', main: 'index.js', scripts: { postinstall: `node -e 'require("fs").writeFileSync(${JSON.stringify(marker)}, "ran")'` } };
-  const dep = pack(scratch, { 'package.json': JSON.stringify(depManifest), 'index.js': 'module.exports = 1;\n' });
-  registry.publish(DEP, '1.0.0', { ...depManifest, hasInstallScript: true }, dep);
-  const top = (version: string, withShrinkwrap: boolean) => {
-    const manifest = { name: PACKAGE, version, main: 'index.js', dependencies: { [DEP]: '1.0.0' }, engines: { node: '>=24' } };
-    const shrinkwrap = {
-      name: PACKAGE,
-      version,
-      lockfileVersion: 3,
-      requires: true,
-      packages: {
-        '': { name: PACKAGE, version, dependencies: { [DEP]: '1.0.0' } },
-        [`node_modules/${DEP}`]: { version: '1.0.0', resolved: registry.tarballUrl(DEP, '1.0.0'), integrity: integrityOf(dep), hasInstallScript: true },
-      },
-    };
-    const files: Record<string, string> = {
-      'package.json': JSON.stringify(manifest),
-      'index.js': `module.exports = require(${JSON.stringify(DEP)});\n`,
-      'lf-external.yaml': 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n',
-    };
-    if (withShrinkwrap) files['npm-shrinkwrap.json'] = JSON.stringify(shrinkwrap);
-    const tarball = pack(scratch, files);
-    registry.publish(PACKAGE, version, manifest, tarball);
-    return tarball;
-  };
-  top('1.0.0', true);
-  top('1.1.0', false);
+  const pinned: Record<string, string> = {};
+  for (const name of [DEP, PEER, EXTRA]) {
+    for (const version of ['1.0.0', '1.1.0']) {
+      const scripts = name === DEP ? { postinstall: `node -e 'require("fs").writeFileSync(${JSON.stringify(marker)}, "ran")'` } : {};
+      const manifest = { name, version, main: 'index.js', scripts };
+      const integrity = registry.publish(name, version, { ...manifest, ...(name === DEP ? { hasInstallScript: true } : {}) }, pack(scratch, { 'package.json': JSON.stringify(manifest), 'index.js': `module.exports = ${JSON.stringify(version)};\n` }));
+      if (version === '1.0.0') pinned[name] = integrity;
+    }
+  }
   const home = join(scratch, 'home');
   mkdirSync(home);
-  const npmrc = join(scratch, 'npmrc');
-  const config = { registry: `${registry.url}/`, 'ignore-scripts': 'false', 'fetch-retries': '0', 'update-notifier': 'false', ...userConfig };
-  writeFileSync(npmrc, Object.entries(config).map(([key, value]) => `${key}=${value}\n`).join(''));
+  const npmrc = userConfig(scratch, registry.url, extraConfig);
   writeFileSync(join(scratch, 'globalnpmrc'), '');
   const parent = join(scratch, 'projects');
   mkdirSync(parent);
@@ -180,7 +231,7 @@ async function world(userConfig: Record<string, string> = {}): Promise<World> {
     // A person's environment may turn scripts on too; the command line listen-fire gives npm wins over both.
     npm_config_ignore_scripts: 'false',
   };
-  return { dir: join(parent, 'proj'), scratch, list, registry, marker, env };
+  return { dir: join(parent, 'proj'), scratch, list, registry, marker, env, pinned };
 }
 
 /** listen-fire with exactly `env`: nothing of this machine's npm settings comes through the test's own environment.
@@ -198,95 +249,106 @@ function lockOf(dir: string): { modules: Record<string, Record<string, unknown>>
   return JSON.parse(readFileSync(join(dir, 'lf.lock'), 'utf8'));
 }
 
+const lockText = (at: World): string | undefined => (existsSync(join(at.dir, 'lf.lock')) ? readFileSync(join(at.dir, 'lf.lock'), 'utf8') : undefined);
+
 /** Nothing of the module is left: no folder for it, no partial folder, and `lf.lock` as it was. */
 function nothingLeft(at: World, lockBefore: string | undefined): void {
   const modules = join(at.dir, 'lf-modules');
   const left = existsSync(modules) ? readdirSync(modules) : [];
   assert.deepEqual(left, [], `lf-modules/ holds ${left.join(', ')}`);
-  assert.equal(existsSync(join(at.dir, 'lf.lock')) ? readFileSync(join(at.dir, 'lf.lock'), 'utf8') : undefined, lockBefore);
+  assert.equal(lockText(at), lockBefore);
 }
 
-function listed(at: World, version: string, integrity: string): void {
-  at.list.put(NAME, LIST_ENTRY({ [version]: facts(integrity) }));
-}
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
-const publishedIntegrity = async (at: World, version: string): Promise<string> => {
-  const packument = await (await fetch(`${at.registry.url}/${encodeURIComponent(PACKAGE)}`)).json();
-  return packument.versions[version].dist.integrity;
-};
+const installed = (at: World, name: string): string => join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules', name);
+
+/** The lock entry `add` writes for `version`. */
+const lockEntry = (version: string, integrity: string) => ({ listed: true, node: { engines: '>=24', integrity, package: PACKAGE, start: 'lf-external.yaml' }, range: '1', version });
+
+/** A clone of a project that added the module: `lf.lock` pins it, and nothing is installed. */
+function cloned(at: World, version: string, integrity: string): string {
+  const text = `${JSON.stringify({ lockVersion: 2, modules: { [NAME]: lockEntry(version, integrity) } }, null, 2)}\n`;
+  writeFileSync(join(at.dir, 'lf.lock'), text);
+  return text;
+}
 
 test('add installs the package into lf-modules and pins its integrity', { skip: SKIP }, async () => {
   const at = await world();
-  const integrity = await publishedIntegrity(at, '1.0.0');
-  listed(at, '1.0.0', integrity);
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
   writeFileSync(join(at.dir, 'package.json'), '{"name": "the-persons-own"}\n');
   const added = await run(at, ['add', NAME, '--yes']);
   assert.equal(added.code, 0, added.out);
   assert.match(added.out, /@acme\/doc 1\.0\.0 is a Node module: npm installs it and its packages as your user, and listen-fire does not limit what it does\./);
-  const folder = join(at.dir, 'lf-modules', '@acme', 'doc');
-  assert.ok(existsSync(join(folder, 'node_modules', PACKAGE, 'lf-external.yaml')), added.out);
-  assert.ok(existsSync(join(folder, 'node_modules', PACKAGE, 'npm-shrinkwrap.json')), 'npm keeps the shrinkwrap in the installed package');
-  assert.ok(existsSync(join(folder, 'node_modules', DEP, 'index.js')), 'the dependency the shrinkwrap names is installed');
-  assert.deepEqual(lockOf(at.dir).modules[NAME], {
-    listed: true,
-    node: { engines: '>=24', integrity, package: PACKAGE, start: 'lf-external.yaml' },
-    range: '1',
-    version: '1.0.0',
-  });
+  assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
+  assert.ok(existsSync(join(installed(at, PACKAGE), 'npm-shrinkwrap.json')), 'npm keeps the shrinkwrap in the installed package');
+  assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
   assert.equal(readFileSync(join(at.dir, 'package.json'), 'utf8'), '{"name": "the-persons-own"}\n', "npm never writes into the person's own package.json");
   assert.deepEqual(readdirSync(join(at.dir, 'lf-modules')), ['@acme'], 'no partial folder is left');
-  const again = await run(at, ['install']);
-  assert.equal(again.code, 0, again.out);
-  assert.match(again.out, /@acme\/doc 1\.0\.0: already installed/);
 });
 
-test("a published file that differs from the entry's integrity is refused and the folder removed", { skip: SKIP }, async () => {
+test("a file whose bytes differ from the entry's integrity is refused and the folder removed", { skip: SKIP }, async () => {
   const at = await world();
+  const published = publishTop(at, '1.0.0');
   const listedIntegrity = integrityOf(Buffer.from('the file the list reviewed'));
-  listed(at, '1.0.0', listedIntegrity);
+  listed(at, { '1.0.0': listedIntegrity });
   const refused = await run(at, ['add', NAME, '--yes']);
   assert.equal(refused.code, 1, refused.out);
-  assert.match(refused.out, new RegExp(`npm installed ${PACKAGE}@1\\.0\\.0 with integrity ${(await publishedIntegrity(at, '1.0.0')).replace(/[+/]/g, '\\$&')}, but the modules list records ${listedIntegrity.replace(/[+/]/g, '\\$&')}\\. Nothing from it ran\\.`));
+  assert.match(refused.out, new RegExp(`npm fetched ${escaped(PACKAGE)}@1\\.0\\.0, and its file's SHA-512 is ${escaped(published)}, but the modules list records ${escaped(listedIntegrity)}\\. Nothing from it was installed\\.`));
   assert.match(refused.out, /\(NODE_MODULE_INTEGRITY_MISMATCH\)/);
+  nothingLeft(at, undefined);
+});
+
+test("a file whose package.json names another version than the entry's is refused", { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.6.0': publishTop(at, '1.6.0', { innerVersion: '9.9.9' }) });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm fetched @lf-test\/doc-module@1\.6\.0, and the package\.json inside its file names @lf-test\/doc-module@9\.9\.9\. Nothing from it was installed\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
   nothingLeft(at, undefined);
 });
 
 test('a version without npm-shrinkwrap.json is refused', { skip: SKIP }, async () => {
   const at = await world();
-  listed(at, '1.1.0', await publishedIntegrity(at, '1.1.0'));
+  listed(at, { '1.1.0': publishTop(at, '1.1.0', { unpinned: true }) });
   const refused = await run(at, ['add', NAME, '--yes']);
   assert.equal(refused.code, 1, refused.out);
-  assert.match(refused.out, /@lf-test\/doc-module@1\.1\.0 holds no npm-shrinkwrap\.json, so the packages under it are not fixed by its version\. Nothing from it ran\./);
+  assert.match(refused.out, /@lf-test\/doc-module@1\.1\.0 holds no npm-shrinkwrap\.json, so the packages under it are not fixed by its version\. Nothing from it was installed\./);
   assert.match(refused.out, /\(NODE_MODULE_SHRINKWRAP_MISSING\)/);
   nothingLeft(at, undefined);
 });
 
 test("a dependency's install script does not run", { skip: SKIP }, async () => {
   const at = await world();
-  listed(at, '1.0.0', await publishedIntegrity(at, '1.0.0'));
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
   const added = await run(at, ['add', NAME, '--yes']);
   assert.equal(added.code, 0, added.out);
-  assert.ok(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules', DEP, 'package.json')));
+  assert.ok(existsSync(join(installed(at, DEP), 'package.json')));
   assert.equal(existsSync(at.marker), false, "the dependency's postinstall ran, though the user config and the environment turn scripts on");
 });
 
 test('no npm is refused by name before anything is written', { skip: SKIP }, async () => {
   const at = await world();
-  listed(at, '1.0.0', await publishedIntegrity(at, '1.0.0'));
-  // A path that holds node and nothing else.
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  // A path that holds node and nothing else; a relative entry would let the project choose the program.
   const bin = join(at.scratch, 'only-node');
   mkdirSync(bin);
   writeFileSync(join(bin, 'node'), `#!/bin/sh\nexec ${JSON.stringify(TOOLS?.node)} "$@"\n`);
   chmodSync(join(bin, 'node'), 0o755);
-  const refused = await run(at, ['add', NAME, '--yes'], { PATH: bin });
+  mkdirSync(join(at.dir, 'bin'));
+  writeFileSync(join(at.dir, 'bin', 'npm'), `#!/bin/sh\ntouch ${JSON.stringify(join(at.scratch, 'planted-npm-ran'))}\necho 11.0.0\n`);
+  chmodSync(join(at.dir, 'bin', 'npm'), 0o755);
+  const refused = await run(at, ['add', NAME, '--yes'], { PATH: `bin:${bin}` });
   assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /@acme\/doc 1\.0\.0 is a Node module, which listen-fire installs with npm 10 or later, and npm is not on this machine \(LF_NPM names another npm\)\. Nothing was added\. \(NODE_MODULE_NPM_MISSING\)/);
+  assert.equal(existsSync(join(at.scratch, 'planted-npm-ran')), false, 'an npm in the project ran through a relative path entry');
   nothingLeft(at, undefined);
 });
 
 test('a machine without node 24 is refused by name', { skip: SKIP }, async () => {
   const at = await world();
-  listed(at, '1.0.0', await publishedIntegrity(at, '1.0.0'));
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
   const bin = join(at.scratch, 'old-node');
   mkdirSync(bin);
   writeFileSync(join(bin, 'node'), '#!/bin/sh\necho v22.1.0\n');
@@ -302,8 +364,8 @@ test('a machine without node 24 is refused by name', { skip: SKIP }, async () =>
 });
 
 test('no network: NODE_MODULE_NOT_FETCHED and lf.lock unchanged', { skip: SKIP }, async () => {
-  const at = await world({ registry: 'http://127.0.0.1:9/' });
-  listed(at, '1.0.0', await publishedIntegrity(at, '1.0.0'));
+  const at = await world({ registry: 'https://127.0.0.1:9/' });
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
   writeFileSync(join(at.dir, 'lf.lock'), '{\n  "lockVersion": 2,\n  "modules": {}\n}\n');
   const refused = await run(at, ['add', NAME, '--yes']);
   assert.equal(refused.code, 1, refused.out);

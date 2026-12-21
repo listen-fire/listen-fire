@@ -355,7 +355,7 @@ fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<Option<Str
     }
     let npm = node_install::find_npm(&install)?;
     node_install::check_node(&install)?;
-    node_install::install(&npm, &install)
+    node_install::stage(&npm, &install)?.place()
 }
 
 struct UpdateNode<'a> {

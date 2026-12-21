@@ -63,7 +63,7 @@ pdf = ["cli", "dep:lopdf", "dep:libc"]
 wasm = ["cli", "tls", "dep:module-component"]
 # `listen-fire add`, `install` and `update`: a module fetched from a container registry into lf-modules/ (src/registry.rs). The light build refuses them by name.
 # libc: `modules publish` opens the module file without following a link.
-registry = ["cli", "tls", "dep:libc"]
+registry = ["cli", "tls", "dep:libc", "dep:flate2"]
 
 # `cargo binstall listen-fire` fetches the release tarball (lf-release.yml's
 # Archive step) instead of compiling; the tarball nests everything in one directory.
@@ -116,6 +116,8 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 # PKCE verifier (src/oauth2.rs).
 getrandom = { version = "0.4", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
+# A Node module's package file, read by `add` before npm installs it (src/node_install.rs).
+flate2 = { version = "1", optional = true }
 # A park's library text is named by its sha-256 (`parkSources`).
 sha2 = { version = "0.11", optional = true }
 # The engine's pin: ISO instants written as `Date.toISOString` writes them.
