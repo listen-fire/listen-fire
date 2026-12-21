@@ -182,6 +182,8 @@ interface World {
 interface Top {
   dependencies?: Record<string, string>;
   peers?: Record<string, string>;
+  /** Its optional dependencies, which its shrinkwrap pins like its dependencies unless `unpinned` leaves them out. */
+  optional?: Record<string, string>;
   /** The dependencies (and peers) its shrinkwrap leaves out; `true` for no shrinkwrap at all. */
   unpinned?: string[] | true;
   /** A shrinkwrap entry without its integrity value. */
@@ -198,7 +200,8 @@ interface Top {
  *  peer as npm itself records one it installed (`peer: true`), unless `unpinned` leaves them out. */
 function publishTop(at: World, version: string, top: Top = {}): string {
   const dependencies = top.dependencies ?? { [DEP]: '^1.0.0' };
-  const manifest = { name: PACKAGE, version: top.innerVersion ?? version, main: 'index.js', dependencies, ...(top.peers ? { peerDependencies: top.peers } : {}), engines: { node: '>=24' } };
+  const optional = top.optional ? { optionalDependencies: top.optional } : {};
+  const manifest = { name: PACKAGE, version: top.innerVersion ?? version, main: 'index.js', dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}), engines: { node: '>=24' } };
   const entry = (name: string, peer: boolean) => ({
     version: '1.0.0',
     resolved: at.registry.tarballUrl(name, '1.0.0'),
@@ -208,8 +211,8 @@ function publishTop(at: World, version: string, top: Top = {}): string {
     ...(name === DEP ? top.entry : {}),
   });
   const left = top.unpinned === true ? [] : (top.unpinned ?? []);
-  const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...(top.peers ? { peerDependencies: top.peers } : {}) } };
-  for (const name of Object.keys(dependencies)) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, false);
+  const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}) } };
+  for (const name of [...Object.keys(dependencies), ...Object.keys(top.optional ?? {})]) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, false);
   for (const name of Object.keys(top.peers ?? {})) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, true);
   const files: Record<string, string> = {
     'package.json': JSON.stringify(manifest),
@@ -675,6 +678,39 @@ test('a dependency written as git, a web address, file:, link:, workspace: or an
   }
 });
 
+test('every name npm could ask the registry for is pinned, or the install is refused by name before npm runs', { skip: SKIP }, async () => {
+  const cases: { where: string; top: Top }[] = [
+    { where: "the module's optionalDependencies", top: { optional: { [EXTRA]: '^1.0.0' }, unpinned: [EXTRA] } },
+    { where: "an optional entry's dependencies", top: { entry: { optional: true, dependencies: { [EXTRA]: '^1.0.0' } } } },
+    { where: "a development entry's dependencies", top: { entry: { dev: true, dependencies: { [EXTRA]: '^1.0.0' } } } },
+    { where: "an entry's optionalDependencies", top: { entry: { optionalDependencies: { [EXTRA]: '^1.0.0' } } } },
+  ];
+  const seen: Record<string, unknown>[] = [];
+  for (const one of cases) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0', one.top) });
+    const npm = loggingNpm(at);
+    const result = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    const asked = at.registry.requests.map((request) => request.path).filter((path) => path.includes(EXTRA));
+    seen.push({ where: one.where, code: result.code, asked, npm: npm.commands(), said: result.out.split('\n').filter((line) => /\(NODE_MODULE_|npm error/.test(line)).slice(0, 2) });
+  }
+  console.log(JSON.stringify(seen, null, 1));
+  for (const one of seen) {
+    assert.deepEqual(one.asked, [], `${String(one.where)}: the registry was asked for ${EXTRA}`);
+    assert.equal(one.code, 1, String(one.where));
+    assert.equal((one.npm as string[]).includes('ci'), false, `${String(one.where)}: npm ci ran`);
+    assert.match((one.said as string[]).join('\n'), new RegExp(`pins no ${EXTRA}, which .* depends on.*\\(NODE_MODULE_TREE_DIFFERS\\)`), String(one.where));
+  }
+});
+
+test('an optional peer the shrinkwrap does not pin is not asked for, and the module installs', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0', { entry: { peerDependencies: { [EXTRA]: '^1.0.0' }, peerDependenciesMeta: { [EXTRA]: { optional: true } } } }) });
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.deepEqual(at.registry.requests.map((request) => request.path).filter((path) => path.includes(EXTRA)), []);
+});
+
 test("a shrinkwrap entry resolved on another host, from git or file:, or marked a link, is refused before npm fetches it", { skip: SKIP }, async () => {
   const other = await startOtherHost();
   const cases: [Record<string, unknown>, RegExp][] = [
@@ -782,3 +818,4 @@ test("the person's global npm settings file is read, though npm runs with --pref
   assert.equal(added.code, 0, added.out);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
 });
+

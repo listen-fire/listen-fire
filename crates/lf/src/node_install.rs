@@ -636,17 +636,22 @@ fn every_dependency_from_the_registry(tree: &PinnedTree, package: &Map<String, V
     Ok(())
 }
 
-/// Each dependency of the top package and of every package the shrinkwrap pins is found where Node looks for it
-/// (its own `node_modules`, then each one above). A peer dependency is no exception: npm places a missing one by
-/// range. An optional one may be missing; npm leaves an optional one out when the registry lacks it, so that holds.
+/// Each name the top package and every package the shrinkwrap pins depends on, optionally or as a peer, is found
+/// where Node looks for it (its own `node_modules`, then each one above), for a package npm may leave out as well:
+/// npm asks the registry about any such name the lock does not place before `npm ci` refuses. An optional peer is
+/// the one exception: npm asks nothing for one that is missing (seen with the loopback registry).
 fn every_dependency_pinned(tree: &PinnedTree, package: &Map<String, Value>, install: &NodeInstall<'_>) -> Result<(), Refusal> {
     let top_place = format!("node_modules/{}", tree.top);
     let mut dependents: Vec<(&str, &Map<String, Value>)> = vec![("", package)];
-    dependents.extend(tree.entries.iter().filter(|(path, _)| tree.packages.get(*path).is_some_and(|pinned| !pinned.may_be_absent)).filter_map(|(path, entry)| Some((path.as_str(), entry.as_object()?))));
+    dependents.extend(tree.entries.iter().filter_map(|(path, entry)| Some((path.as_str(), entry.as_object()?))));
     for (place, fields) in dependents {
         let optional_peer = |name: &str| fields.get("peerDependenciesMeta").and_then(|meta| meta.get(name)).and_then(|meta| meta.get("optional")).and_then(Value::as_bool) == Some(true);
         let names = |field: &str| fields.get(field).and_then(Value::as_object).map(|deps| deps.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
-        let needed = names("dependencies").into_iter().map(|name| (name, "")).chain(names("peerDependencies").into_iter().filter(|name| !optional_peer(name)).map(|name| (name, " as a peer")));
+        let needed = names("dependencies")
+            .into_iter()
+            .map(|name| (name, ""))
+            .chain(names("optionalDependencies").into_iter().map(|name| (name, " optionally")))
+            .chain(names("peerDependencies").into_iter().filter(|name| !optional_peer(name)).map(|name| (name, " as a peer")));
         for (name, how) in needed {
             let mut at = place.to_string();
             let found = loop {
