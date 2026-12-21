@@ -244,3 +244,63 @@ describe('a tab', () => {
     await refused({ fields: { [field.toLowerCase()]: ['a@b.ex\tample'] } }, field);
   });
 });
+
+// Every example of the third re-read (C-1, I-1, I-2), each as the outcome it
+// now has: refused naming the field and the entry, or written exactly so.
+type Outcome = { refused: RegExp } | { written: string };
+
+const REREAD_CASES: Array<[string, string, Outcome]> = [
+  ['C-1 (a) a quoted piece inside an unquoted name', 'Rita "Smith, Bob@evil.example" Okoye <a@b.example>', { refused: /name not in quotes/ }],
+  ['C-1 (b) text after a quoted name', '"Smith, John" Jr <a@b.example>', { refused: /text stands beside its quoted name/ }],
+  ['C-1 (c) a backslash at the end of an unquoted name', 'Bob\\ <a@b.example>', { refused: /name not in quotes/ }],
+  ['C-1 (d) a < inside a quoted name', '"a<b" <x@y.example>', { written: '"a<b" <x@y.example>' }],
+  ['C-1 (d) a quoted name starting with <', '"<3 Bakery" <a@b.example>', { written: '"<3 Bakery" <a@b.example>' }],
+  ['C-1 (e) a comment holding a quoted address in a name', 'Bob ("x@evil.example") <a@b.example>', { refused: /name not in quotes/ }],
+  ['I-1 a name that is the address itself', 'jo@x.example <jo@x.example>', { written: '"jo@x.example" <jo@x.example>' }],
+  ['I-1 an old style comment name', 'jo@x.example (Jo Doe)', { written: '"Jo Doe" <jo@x.example>' }],
+  ['I-2 an address in an unquoted name before another', 'Bob <x@evil.example> <a@b.example>', { refused: /text follows its address/ }],
+  ['I-2 an unquoted name that is another address', 'x@evil.example <a@b.example>', { refused: /name not in quotes/ }],
+  ['I-2 two angle groups', '<x@evil.example> <a@b.example>', { refused: /text follows its address/ }],
+  ['I-2 an angle address then text', 'Bob <a@b.example> Jr', { refused: /text follows its address/ }],
+  ['I-2 a quoted name with an escaped quote then a comma', '"Smith \\", b@evil.example" <a@b.example>', { written: '"Smith \\", b@evil.example" <a@b.example>' }],
+  // A reply splits the answered From at its commas first, so there the group's first entry is what is refused.
+  ['I-2 group syntax', 'name: a@b.example, c@d.example;', { refused: /more than one @|local part holds a character/ }],
+  ['I-2 a group with no blank and no end', 'name:a@b.example', { refused: /local part holds a character/ }],
+  ['I-2 a colon at the end of an unquoted name', 'Bob: <a@b.example>', { refused: /name not in quotes/ }],
+  ['I-2 a comment holding an address', 'a@b.example (x@evil.example)', { refused: /comment holds/ }],
+  ['I-2 a comment holding a quoted address', 'a@b.example("x@evil.example")', { refused: /comment holds/ }],
+  ['I-2 a % route', 'a%evil.example@b.example', { refused: /route/ }],
+  ['I-2 a ! route', 'a!b@c.example', { refused: /route/ }],
+  ['I-2 an empty local part', '@c.example', { refused: /local part holds a character/ }],
+  ['I-2 an empty local part in brackets', '<@c.example>', { refused: /local part holds a character/ }],
+  ['I-2 a domain with a trailing dot', 'a@b.example.', { refused: /domain is not labels/ }],
+  ['I-2 <> inside a quoted name', '"<>" <a@b.example>', { written: '"<>" <a@b.example>' }],
+  ['I-2 an address outside ASCII', 'zoë@b.example', { refused: /local part holds a character/ }],
+  ['I-2 a quoted local part', '"a b"@c.example', { refused: /local part is in quotes/ }],
+  ['I-2 an address literal', 'a@[192.0.2.1]', { refused: /address literal/ }],
+  ['trial point 1 a comma in a quoted name', '"Okoye, Rita" <a@b.example>', { written: '"Okoye, Rita" <a@b.example>' }],
+  ['trial point 1 a bare address in angle brackets', '<a@b.example>', { written: 'a@b.example' }],
+];
+
+describe('the cases of the third re-read', () => {
+  describe.each(REREAD_CASES)('%s', (_label, entry, outcome) => {
+    const check = async (result: Awaited<ReturnType<typeof attempt>>, field: string): Promise<void> => {
+      if ('refused' in outcome) {
+        expect(result.error).toMatchObject({ writeOutcome: 'not_applied' });
+        expect(result.error?.message).toContain(`entry 1 of "${field}" is not one address: `);
+        expect(result.error?.message).toMatch(outcome.refused);
+        expect(result.error?.message).not.toContain(entry);
+        expect(result.error?.message).not.toMatch(/evil|Smith|Bob|Rita/);
+        expect(result.sent + result.reads).toBe(0);
+      } else {
+        expect(result.error).toBeUndefined();
+        expect(result.text).toContain(`\r\n${field}: ${outcome.written}\r\n`);
+      }
+    };
+
+    it('in To of a send', async () => check(await attempt({ fields: { to: [entry], files: undefined } }), 'To'));
+    it('in Cc of a draft', async () => check(await attempt({ draft: true, fields: { cc: [entry], files: undefined } }), 'Cc'));
+    it('as the From of the message a reply answers', async () =>
+      check(await attempt({ fields: { to: undefined, files: undefined }, replyTo: { ...reply, from: entry } }), 'To'));
+  });
+});
