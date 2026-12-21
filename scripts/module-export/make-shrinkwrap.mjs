@@ -296,6 +296,15 @@ export function checkShrinkwrap({ shrinkwrap, packageJson, semver, registry = RE
       else if (typeof top.version === 'string' && !semver.satisfies(top.version, wanted)) problems.push(`package.json declares ${name} "${range}", and the shrinkwrap places ${name} ${top.version}`);
     }
   }
+  // npm installs a peer with the module, so the list pins one, at the version the importer gives it: the range the module declares for it must hold.
+  for (const [name, range] of Object.entries(packageJson.peerDependencies ?? {})) {
+    const top = packages[`node_modules/${name}`];
+    const optional = packageJson.peerDependenciesMeta?.[name]?.optional === true;
+    if (top === undefined) {
+      if (!optional) problems.push(`package.json declares the peer ${name} "${range}", and the shrinkwrap places no ${name} at node_modules/${name}`);
+    } else if (semver.validRange(range) === null) problems.push(`package.json declares the peer ${name} as "${range}", which is no version range a shrinkwrap can be judged against`);
+    else if (typeof top.version === 'string' && !semver.satisfies(top.version, range)) problems.push(`package.json declares the peer ${name} "${range}", and the shrinkwrap places ${name} ${top.version}`);
+  }
   return problems;
 }
 

@@ -1928,6 +1928,21 @@ test('shrinkwrap: a peer the module marks optional is not listed (npm installs n
   pinRefusal(() => makeShrinkwrap({ lock: readFullLock(SHRINK_LOCK), importer: 'modules/procy', manifest: { ...SHRINK_MANIFEST, peerDependencies: { '@listen-fire/engine-contracts': '>=0.12.0 <1.0.0' } } }), /@listen-fire\/procy declares @listen-fire\/engine-contracts as a peer dependency, which npm installs with it, and pnpm-lock\.yaml's importer modules\/procy gives no version/);
 });
 
+test('shrinkwrap: a peer the list pins outside the range the module declares for it is refused by name; a missing peer too; an optional peer that is not listed passes', () => {
+  const { shrinkwrap } = shrinkOf();
+  const semver = realSemver();
+  const found = (change, packageJson = SHRINK_MANIFEST) => {
+    const copy = structuredClone(shrinkwrap);
+    change(copy.packages);
+    return checkShrinkwrap({ shrinkwrap: copy, packageJson, semver }).join('\n');
+  };
+  assert.match(found((p) => (p['node_modules/@listen-fire/engine'].version = '1.2.0')), /package\.json declares the peer @listen-fire\/engine ">=0\.12\.0 <1\.0\.0", and the shrinkwrap places @listen-fire\/engine 1\.2\.0/);
+  assert.match(found((p) => delete p['node_modules/@listen-fire/engine']), /package\.json declares the peer @listen-fire\/engine ">=0\.12\.0 <1\.0\.0", and the shrinkwrap places no @listen-fire\/engine at node_modules\/@listen-fire\/engine/);
+  const optional = { ...SHRINK_MANIFEST, peerDependenciesMeta: { '@listen-fire/engine': { optional: true } } };
+  assert.equal(found((p) => delete p['node_modules/@listen-fire/engine'], optional), '');
+  assert.match(found((p) => (p['node_modules/@listen-fire/engine'].version = '1.2.0'), optional), /declares the peer @listen-fire\/engine/, 'an optional peer that is listed is held to its range');
+});
+
 test('shrinkwrap: a package from git, a folder or a web address, or with no checksum, in the lock is refused by name, not written', () => {
   const swap = (from, to) => SHRINK_LOCK.replace(from, to);
   pinRefusal(() => shrinkOf(swap(`resolution: {integrity: ${SRI('b')}}`, 'resolution: {commit: abc, repo: https://github.com/x/aws, type: git}')), /aws@1\.0\.0 .*comes from a git/);
