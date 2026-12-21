@@ -7,7 +7,7 @@ import { MODELS_METHODS, ModelsCallAnswer, ModelsPricesAnswer } from 'engine-con
 import { SlotClient, SlotRefused, commonSlotCases, modelsSlotCases, serveSlot, type ServedSlot } from 'module-runtime/module-wire';
 
 import { MODELS_MANIFEST, modelsAnswer } from '../models';
-import { FAKE_TEXT, fakeCutOffOpenAi, fakeGemini, fakeOpenAi, type FakeVendor } from './fake_vendors';
+import { FAKE_TEXT, fakeCutOffOpenAi, fakeGemini, fakeOpenAi, type FakeVendor } from '../../../apps/cli/src/__test__/fake_vendors';
 
 let served: ServedSlot;
 

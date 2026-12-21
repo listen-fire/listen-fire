@@ -1,4 +1,4 @@
-// Fake vendor APIs for the models module's tests: local HTTP servers that
+// Fake vendor APIs for the models role modules' tests: local HTTP servers that
 // answer the real vendor SDKs' streamed requests the way the vendor would,
 // so what reaches them is the wire request a real key would send.
 //

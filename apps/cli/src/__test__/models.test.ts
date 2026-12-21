@@ -10,7 +10,7 @@ import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { FAKE_TEXT as GEMINI_TEXT, fakeGemini } from '../../../../modules/models/__test__/fake_vendors';
+import { FAKE_TEXT as GEMINI_TEXT, fakeGemini } from './fake_vendors';
 import { companies, lfCommand, project } from './example';
 import { ACME_LLM_ANSWER, withModelsModule } from './models_module/project';
 import { withAnthropicModels } from './role_module';

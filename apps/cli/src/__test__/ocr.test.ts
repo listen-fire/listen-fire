@@ -20,7 +20,7 @@ import { OCR_METHODS } from 'engine-contracts/slots';
 import { SlotClient, commonSlotCases, ocrSlotCases, scannedPdfOf, startModule, textImage, type StartedModule } from 'movement-engine/public/module-wire';
 
 import { fakeDocumentAi, pageText, type FakeDocumentAi } from '../../../../modules/document-ai/__test__/fake_document_ai';
-import { fakeGemini, type FakeVendor } from '../../../../modules/models/__test__/fake_vendors';
+import { fakeGemini, type FakeVendor } from './fake_vendors';
 import { companies, lfCommand, project } from './example';
 import { lfBinary } from './lf_bin';
 import { withAnthropicModels } from './role_module';

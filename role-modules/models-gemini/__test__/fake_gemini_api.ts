@@ -1,7 +1,7 @@
 // A fake Gemini API on this machine, scripted like the other role modules'
 // fakes: it answers a script in order, then repeats its last answer, and keeps
 // every request it saw. Its streams are the chunks the repository's own fake
-// Gemini (modules/models/__test__/fake_vendors.ts) writes, so a reply here is
+// Gemini (apps/cli/src/__test__/fake_vendors.ts) writes, so a reply here is
 // one that fake could have sent.
 
 import http from 'node:http';

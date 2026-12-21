@@ -1,7 +1,7 @@
 // A fake Chat Completions API on this machine, scripted like the Anthropic
 // module's fake (fake_messages_api.ts): it answers a script in order, then
 // repeats its last answer, and keeps every request it saw. Its streams are the
-// chunks the repository's own fake OpenAI (modules/models/__test__/fake_vendors.ts)
+// chunks the repository's own fake OpenAI (apps/cli/src/__test__/fake_vendors.ts)
 // writes, so a reply here is one that fake could have sent.
 
 import http from 'node:http';

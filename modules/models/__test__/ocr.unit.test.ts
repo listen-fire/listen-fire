@@ -6,7 +6,7 @@ import { OCR_METHODS, OcrPricesAnswer, OcrReadAnswer } from 'engine-contracts/sl
 import { SlotClient, commonSlotCases, ocrSlotCases, pngOf, scannedPdfOf, serveSlot, textImage, type ServedSlot } from 'module-runtime/module-wire';
 
 import { MODELS_OCR_MANIFEST, modelsOcrAnswer } from '../ocr';
-import { FAKE_TEXT, fakeGemini, fakeOpenAi, type FakeVendor } from './fake_vendors';
+import { FAKE_TEXT, fakeGemini, fakeOpenAi, type FakeVendor } from '../../../apps/cli/src/__test__/fake_vendors';
 
 let served: ServedSlot;
 let api: FakeVendor;
