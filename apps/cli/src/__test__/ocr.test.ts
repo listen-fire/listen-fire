@@ -8,7 +8,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -20,7 +20,7 @@ import { SlotClient, commonSlotCases, ocrSlotCases, scannedPdfOf, startModule, t
 
 import { companies, lfCommand, project } from './example';
 import { lfBinary } from './lf_bin';
-import { PAGE_MICRODOLLARS, deckText, withOcrModule } from './ocr_module/project';
+import { PAGE_MICRODOLLARS, WATERMARK_SETTING, deckText, withOcrModule } from './ocr_module/project';
 import { withAnthropicModels } from './role_module';
 
 /** A project whose ocr slot is the test module, and the file it appends each read to. */
@@ -142,6 +142,16 @@ test('listen-fire run: File.read of a deck of screenshots is read by the ocr slo
   assert.equal(asked[0]?.contentType, 'application/pdf');
   assert.equal(Buffer.from(String(asked[0]?.bytes), 'base64').equals(DECK), true);
   assert.deepEqual(spent(dir), [2 * PAGE_MICRODOLLARS]);
+});
+
+test("listen-fire run: a setting kept in the project's secrets file reaches the process module filling the ocr slot", async () => {
+  const { dir } = ocrProject();
+  withScanner(dir);
+  appendFileSync(join(dir, '.lf/secrets.yaml'), `\nacme_ocr:\n  external: acme_ocr\n  ${WATERMARK_SETTING}: from-the-secrets-file\n`);
+  movement(dir, '  deck = scanner.scan()\n  write crm-[:Company]-> { Name: coalesce(File.read(deck), "none") }');
+  const run = await lfRun(dir, {});
+  assert.equal(run.code, 0, run.out);
+  assert.ok(companies(dir).includes(deckText(2, ' from-the-secrets-file')), `${JSON.stringify(companies(dir))}\n${run.out}`);
 });
 
 /** The Messages API the extraction asks, answering every call with `answer`. */
