@@ -32,6 +32,8 @@ pub struct CleanRun {
     pub only_reads: Vec<RequestPattern>,
     /// `lf.kit.kindByBody`: a request one of them tells is a read pages by its body too.
     pub by_body: Vec<BodyMatch>,
+    /// `lf.kit.neverPages`: the record types of collections whose list the vendor never pages.
+    pub never_pages: Vec<String>,
 }
 
 pub struct Coverage {
@@ -49,10 +51,43 @@ pub enum SecondPage {
     NotSeen,
     /// The module has no collection a program can read, so it has no list to page.
     NoReadableCollection,
+    /// Every collection the kit reads is of a type `lf.kit.neverPages` declares, so no second page is judged.
+    DeclaredNeverPages,
 }
 
 impl SecondPage {
     pub const NO_READABLE_COLLECTION: &'static str = "the module has no collection a program can read, so it has no list to page";
+    pub const DECLARED_NEVER_PAGES: &'static str = "every list the kit reads is of a type lf.kit.neverPages declares never pages, so no second page is judged";
+}
+
+/// Each type `lf.kit.neverPages` names must be the record type of a collection the read program reads whole: a list is what pages.
+pub fn never_paging_checked(plan: &ReadPlan, declared: &[String]) -> Result<(), String> {
+    let listed: BTreeSet<&str> = plan.collections.iter().map(|collection| collection.record.type_name.as_str()).collect();
+    match declared.iter().find(|type_name| !listed.contains(type_name.as_str())) {
+        Some(unlisted) => Err(format!(
+            "lf.kit.neverPages names {unlisted}, which is the record type of no collection the kit's read program reads whole (it reads: {}): name the record type of a collection",
+            listed.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The one line the run says of `lf.kit.neverPages`, when the module declares it.
+pub fn never_paging_said(plan: &ReadPlan, declared: &[String]) -> Option<String> {
+    if declared.is_empty() {
+        return None;
+    }
+    let every_list = every_list_never_pages(plan, declared);
+    let named = declared.join(", ");
+    Some(if every_list {
+        format!("{named}: declared never to page, and that is every list the kit reads, so no second page is judged")
+    } else {
+        format!("{named}: declared never to page; the kit's other lists are still judged for a second page")
+    })
+}
+
+fn every_list_never_pages(plan: &ReadPlan, declared: &[String]) -> bool {
+    !plan.collections.is_empty() && plan.collections.iter().all(|collection| declared.contains(&collection.record.type_name))
 }
 
 pub struct Count {
@@ -116,6 +151,8 @@ impl Coverage {
 
         let second_page = if plan.collections.is_empty() {
             SecondPage::NoReadableCollection
+        } else if every_list_never_pages(plan, &clean.never_pages) {
+            SecondPage::DeclaredNeverPages
         } else if std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads, &clean.by_body)) {
             SecondPage::Seen
         } else {
@@ -276,7 +313,7 @@ mod tests {
     }
 
     fn clean(returned: &str, reads: Vec<Exchange>, writes: Vec<ProgramRun>) -> CleanRun {
-        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] }
+        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] }
     }
 
     fn failures(clean: &CleanRun) -> Vec<String> {
@@ -306,7 +343,7 @@ mod tests {
     fn a_module_with_no_readable_collection_has_no_list_to_page_and_is_not_failed_for_it() {
         let plan = read_plan_of_module(&Js::parse(ONLY_DELIVERED.as_bytes()).unwrap()).unwrap();
         let reply = RunResult { write_records: vec![Js::parse(br#"{"recordType":"Reply","action":"create","committed":true}"#).unwrap()], ..run_returning("null") };
-        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] };
+        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] };
         let coverage = Coverage::of(&plan, &run);
         assert_eq!(coverage.failures, Vec::<String>::new());
         assert_eq!(coverage.second_page, SecondPage::NoReadableCollection);
@@ -368,9 +405,9 @@ mod tests {
     #[test]
     fn a_read_program_that_failed_is_reported_as_that_and_not_as_collections_that_read_nothing() {
         let stopped = RunResult { status: "failed".into(), error: Some("Remote adapter call ceiling reached".into()), ..run_returning("null") };
-        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] }).failures;
+        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] }).failures;
         assert_eq!(failures, vec!["the read program failed, so nothing it would have read is counted: Remote adapter call ceiling reached".to_string(), UNREACHED_TAG.to_string()]);
-        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] };
+        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] };
         assert_eq!(Coverage::of(&plan(), &unread).failures[0], "the read program failed, so nothing it would have read is counted: listen-fire run kit_reads printed no JSON");
     }
 
@@ -390,6 +427,32 @@ mod tests {
     fn no_second_page_fails_by_name() {
         let failures = failures(&clean(ALL_READ, vec![exchange("GET", "/v1/things", "", passed(200))], vec![created_thing()]));
         assert!(failures.contains(&"no list needed a second page: seed more records than one page holds, or have the fake give small pages".to_string()), "{failures:?}");
+    }
+
+    #[test]
+    fn a_list_declared_never_to_page_is_not_judged_and_the_others_still_are() {
+        let unpaged = vec![exchange("GET", "/v1/things", "", passed(200))];
+        let mut run = clean(ALL_READ, unpaged, vec![created_thing()]);
+        run.never_pages = vec!["Thing".into(), "Person".into()];
+        let coverage = Coverage::of(&plan(), &run);
+        assert_eq!(coverage.second_page, SecondPage::DeclaredNeverPages);
+        assert_eq!(coverage.failures, vec![UNREACHED_TAG.to_string()]);
+        assert_eq!(never_paging_said(&plan(), &run.never_pages).unwrap(), "Thing, Person: declared never to page, and that is every list the kit reads, so no second page is judged");
+        run.never_pages = vec!["Thing".into()];
+        let coverage = Coverage::of(&plan(), &run);
+        assert_eq!(coverage.second_page, SecondPage::NotSeen);
+        assert!(coverage.failures.contains(&"no list needed a second page: seed more records than one page holds, or have the fake give small pages".to_string()));
+        assert_eq!(never_paging_said(&plan(), &run.never_pages).unwrap(), "Thing: declared never to page; the kit's other lists are still judged for a second page");
+        assert_eq!(never_paging_said(&plan(), &[]), None);
+    }
+
+    #[test]
+    fn a_never_paging_type_that_no_collection_lists_is_refused_by_name() {
+        assert_eq!(never_paging_checked(&plan(), &["Thing".into()]), Ok(()));
+        assert_eq!(
+            never_paging_checked(&plan(), &["Thing".into(), "Tag".into()]).unwrap_err(),
+            "lf.kit.neverPages names Tag, which is the record type of no collection the kit's read program reads whole (it reads: Person, Thing): name the record type of a collection"
+        );
     }
 
     #[test]

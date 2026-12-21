@@ -34,6 +34,8 @@ pub struct Facts {
     pub kind_by_body: Vec<BodyMatch>,
     /// `lf.kit.where`: the record types the kit's read programs read only with a filter, for a read that answers only what its WHERE names.
     pub filters: Vec<ReadFilter>,
+    /// `lf.kit.neverPages`: the record types of collections whose list the vendor never pages, which the kit does not judge for a second page.
+    pub never_pages: Vec<String>,
 }
 
 /// One entry of `lf.kit.where`: a record type, and the fields and values every walk onto it is narrowed by.
@@ -211,7 +213,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody", "where"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody", "where", "neverPages"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -278,6 +280,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
     let only_reads = patterns(kit.get("onlyReads"), "lf.kit.onlyReads")?;
     let kind_by_body = body_matches(kit.get("kindByBody"))?;
     let filters = read_filters(kit.get("where"))?;
+    let never_pages = never_paging(kit.get("neverPages"))?;
     let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
         .map(|s| -> Result<SlowDownAnswer, String> {
             let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
@@ -342,7 +345,18 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         state_writes,
         kind_by_body,
         filters,
+        never_pages,
     })
+}
+
+/// `lf.kit.neverPages`: `["<record type>"]`, keyed by type as `where` is. Held against the read plan once it is known.
+fn never_paging(value: Option<&Value>) -> Result<Vec<String>, String> {
+    const SHAPE: &str = "lf.kit.neverPages must be a list of record types, such as [\"Issue\"]: each the record type of a collection whose list the vendor never pages";
+    match value {
+        None => Ok(Vec::new()),
+        Some(Value::Array(types)) => types.iter().map(|type_name| type_name.as_str().filter(|name| !name.is_empty()).map(String::from).ok_or(SHAPE.to_string())).collect(),
+        Some(_) => Err(SHAPE.into()),
+    }
 }
 
 /// `lf.kit.where`: `{ "<record type>": { "<field>": <text, number, true or false> } }`. Keyed by type, not written as WHERE text, because the
@@ -854,6 +868,17 @@ mod tests {
         assert_eq!(kind_by_body(&kinds, br#"{"op":7,"dry":true}"#), Some(RequestKind::Read));
         assert_eq!(kind_by_body(&kinds, br#"{"op":"7","dry":true}"#), None, "a value is matched as it is, text never as a number");
         assert!(facts_in("@lf/x", &folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#)).unwrap().kind_by_body.is_empty());
+    }
+
+    #[test]
+    fn never_pages_is_a_list_of_record_types_and_anything_else_is_refused_by_name() {
+        let with = |types: &str| folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "neverPages": {types} }} }} }}"#));
+        assert_eq!(facts_in("@lf/x", &with(r#"["Issue", "Label"]"#)).unwrap().never_pages, vec!["Issue".to_string(), "Label".to_string()]);
+        let shape = r#"lf.kit.neverPages must be a list of record types, such as ["Issue"]: each the record type of a collection whose list the vendor never pages"#;
+        for wrong in [r#""Issue""#, r#"[""]"#, r#"[3]"#, r#"{ "Issue": true }"#] {
+            assert_eq!(facts_in("@lf/x", &with(wrong)).err().unwrap(), shape, "{wrong}");
+        }
+        assert!(facts_in("@lf/x", &folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#)).unwrap().never_pages.is_empty());
     }
 
     #[test]

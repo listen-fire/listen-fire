@@ -435,6 +435,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
         return functions::tested_with_vendor(&vendor, options).await;
     }
     let Planned { plan, adapter } = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show, &facts.filters).await?;
+    coverage::never_paging_checked(&plan, &facts.never_pages)?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -448,7 +449,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
     let nested = second_read(&bench, &facts, &plan, &reads).await?;
-    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone(), by_body: facts.kind_by_body.clone() };
+    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone(), by_body: facts.kind_by_body.clone(), never_pages: facts.never_pages.clone() };
     let every_program: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(&clean.writes).collect();
     let with_second_read: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(clean.nested.iter().map(|nested| &nested.run)).chain(&clean.writes).collect();
     let mut clean_judged = clean_pass(&facts, &with_second_read, &plan.refusals);
@@ -471,6 +472,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let mut used = credential_used(&facts, &format!("{}{fake_path}", proxy.url));
     used.extend(told_by_body(&facts, &with_second_read));
     used.extend(plan.filters.iter().map(|filter| report::Used { declared: "where", label: "read with a filter", says: format!("every walk onto {} reads WHERE {}", filter.type_name, programs::condition(filter, None)) }));
+    used.extend(coverage::never_paging_said(&plan, &facts.never_pages).map(|says| report::Used { declared: "neverPages", label: "never pages", says }));
     reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused, used }, options)
 }
 

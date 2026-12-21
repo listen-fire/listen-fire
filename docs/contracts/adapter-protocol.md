@@ -2857,6 +2857,7 @@ The kit refuses a key it does not know, and says which.
 - `deliveries`: the write programs a delivery starts, for a module whose writes answer a record only the vendor delivers, and the deliveries the module must refuse ([A program a delivery starts](#a-program-a-delivery-starts)).
 - `stateWrites`: the write programs whose write lands in the module's state, not at the vendor ([A write that lands in the module's state](#a-write-that-lands-in-the-modules-state)).
 - `where`: the record types the kit's read programs read only with a filter, for a read that answers only what its `WHERE` names ([A read that needs a filter](#a-read-that-needs-a-filter)).
+- `neverPages`: the record types of collections whose list the vendor never pages, which the kit does not judge for a second page ([A list that never pages](#a-list-that-never-pages)).
 
 ### Write programs
 
@@ -2887,6 +2888,18 @@ The program must pass `listen-fire check`. Do not name a program `kit_reads` or 
 The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. A module with no collection a program can read has no list to page, so the kit skips that last check for it, and the report says so in a line of its own: `second page  not applicable: the module has no collection a program can read, so it has no list to page`. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, or one a `kindByBody` entry tells is a read, a different body counts too (with `kindByBody` declared, a different body apart from its top level `id`). When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
 
 A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not read such a record. A write program can still answer one, when a delivery starts it.
+
+### A list that never pages
+
+Some vendors answer a list whole, in one answer, with no next page to ask for. An MCP server's read only tool is one: it answers one result, and nothing in the protocol asks it for more. No seeding makes such a list page, so the kit's check that some list needed a second page can only fail.
+
+`neverPages` names the record types of such lists. Each must be the record type of a collection the kit's read program reads whole. A type no collection lists, and anything but a list of record types, is refused by name before the kit runs a program.
+
+```json
+"neverPages": ["list_issues"]
+```
+
+When every list the kit reads is of a declared type, the kit does not judge a second page, and the report says so in one line, for example `never pages                 list_issues: declared never to page, and that is every list the kit reads, so no second page is judged`. When only some are, the line says the kit's other lists are still judged, and some list must still need a second page.
 
 ### A read that needs a filter
 

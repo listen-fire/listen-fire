@@ -322,6 +322,7 @@ mod tests {
             state_writes: vec![],
             kind_by_body: vec![],
             filters: vec![],
+            never_pages: vec![],
         }
     }
 

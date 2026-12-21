@@ -348,12 +348,18 @@ impl Report {
                         "secondPage" => match c.second_page {
                             SecondPage::Seen => Js::Bool(true),
                             SecondPage::NotSeen => Js::Bool(false),
-                            SecondPage::NoReadableCollection => Js::Null,
+                            SecondPage::NoReadableCollection | SecondPage::DeclaredNeverPages => Js::Null,
                         },
                         "failures" => Js::strings(&c.failures),
                     };
-                    if c.second_page == SecondPage::NoReadableCollection {
-                        coverage.insert("secondPageNotApplicable".into(), Js::str(SecondPage::NO_READABLE_COLLECTION));
+                    match c.second_page {
+                        SecondPage::NoReadableCollection => {
+                            coverage.insert("secondPageNotApplicable".into(), Js::str(SecondPage::NO_READABLE_COLLECTION));
+                        }
+                        SecondPage::DeclaredNeverPages => {
+                            coverage.insert("secondPageNotJudged".into(), Js::str(SecondPage::DECLARED_NEVER_PAGES));
+                        }
+                        SecondPage::Seen | SecondPage::NotSeen => {}
                     }
                     Js::Obj(coverage)
                 }
@@ -655,6 +661,15 @@ mod tests {
         assert!(text.contains("covered                     0 of 0 collections, 0 of 0 links, 1 of 1 creates\nsecond page                 not applicable: the module has no collection a program can read, so it has no list to page\n"), "{text}");
         let coverage = report.to_json().get("coverage").unwrap().to_json();
         assert_eq!(coverage, r#"{"collections":{"done":0,"of":0},"links":{"done":0,"of":0},"writes":{"done":1,"of":1},"secondPage":null,"failures":[],"secondPageNotApplicable":"the module has no collection a program can read, so it has no list to page"}"#);
+    }
+
+    #[test]
+    fn a_module_whose_every_list_never_pages_has_its_second_page_not_judged_and_says_so_in_the_json() {
+        let mut report = report(vec![], vec![]);
+        report.coverage = Covered::Adapter(Coverage { collections: Count { done: 1, of: 1 }, links: Count { done: 0, of: 0 }, writes: Count { done: 1, of: 1 }, second_page: SecondPage::DeclaredNeverPages, failures: vec![] });
+        assert!(!report.to_text().contains("second page "), "the declaration's own line says it");
+        let coverage = report.to_json().get("coverage").unwrap().to_json();
+        assert_eq!(coverage, r#"{"collections":{"done":1,"of":1},"links":{"done":0,"of":0},"writes":{"done":1,"of":1},"secondPage":null,"failures":[],"secondPageNotJudged":"every list the kit reads is of a type lf.kit.neverPages declares never pages, so no second page is judged"}"#);
     }
 
     #[test]

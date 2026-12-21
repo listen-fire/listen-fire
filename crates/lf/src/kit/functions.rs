@@ -21,10 +21,13 @@ pub fn offers_functions(show: &Js) -> bool {
 }
 
 /// A delivery needs a door and a listen to take it, which a module that offers functions lacks: a declaration that would go unjudged is refused by name.
-/// So is a filter: the kit writes no read program for a module it tests by its functions.
+/// So is a filter or a list that never pages: the kit writes no read program for a module it tests by its functions.
 fn refuse_declared_deliveries(facts: &Facts) -> Result<(), Stop> {
     if let Some(filter) = facts.filters.first() {
         return Err(Stop::Module(format!("lf.kit.where names {}, and the kit tests this module by its functions, so it writes no read program to narrow: take the declaration out", filter.type_name)));
+    }
+    if let Some(type_name) = facts.never_pages.first() {
+        return Err(Stop::Module(format!("lf.kit.neverPages names {type_name}, and the kit tests this module by its functions, so it reads no list to judge for a second page: take the declaration out")));
     }
     match facts.deliveries.refused.first() {
         Some(delivery) => Err(Stop::Module(super::functions_take_no_delivery(&delivery.name))),

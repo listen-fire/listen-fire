@@ -1,7 +1,8 @@
 // The module test kit on a module reached as an MCP server is (test-modules/kit-fixture/rpc): every request one JSON-RPC POST to the one address its
 // credential holds. Through `listen-fire modules test`, with the real binary: the kit types the address of its proxy in front of the fake for the
 // credential's address (`{baseUrl}` in `lf.kit.credential.answers`), tells a write from a read by the request's JSON body (`lf.kit.kindByBody`), and
-// reads a thing's labels, which answer only the codes a hop's WHERE names, with a filter (`lf.kit.where`).
+// reads a thing's labels, which answer only the codes a hop's WHERE names, with a filter (`lf.kit.where`). Reads told by their body are compared for a second
+// page without the envelope's request number, and a list declared never to page (`lf.kit.neverPages`) is not judged for one.
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -163,4 +164,38 @@ test('two reads whose params differ by a cursor are a second page', (t) => {
   const ran = kit(folder);
   assert.doesNotMatch(ran.out, /no list needed a second page/);
   assert.equal(secondPageOf(folder), true, ran.out);
+});
+
+test('a list declared never to page is not judged for a second page, said in one line', (t) => {
+  // The same run as the one above that fails for no second page, with the declaration.
+  const folder = readingThingsTwice(t, 10);
+  const manifest: { lf: { kit: Kit } } = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.kit['neverPages'] = ['Thing'];
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  const ran = kit(folder);
+  assert.match(ran.out, /\nnever pages                 Thing: declared never to page, and that is every list the kit reads, so no second page is judged\n/);
+  assert.doesNotMatch(ran.out, /no list needed a second page/);
+  assert.equal(secondPageOf(folder), null, ran.out);
+  const report = JSON.parse(readFileSync(join(folder, 'kit-report.json'), 'utf8')) as { used?: Array<{ declared: string }>; coverage: { secondPageNotJudged?: string } };
+  assert.deepEqual(report.used?.map((u) => u.declared), ['credential.answers', 'kindByBody', 'neverPages']);
+  assert.equal(report.coverage.secondPageNotJudged, 'every list the kit reads is of a type lf.kit.neverPages declares never pages, so no second page is judged');
+});
+
+test('a never paging type no collection lists fails by name before any program runs', (t) => {
+  const folder = rpcCopy(t, (kit) => {
+    kit['neverPages'] = ['Label'];
+  });
+  const ran = kit(folder);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /lf\.kit\.neverPages names Label, which is the record type of no collection the kit's read program reads whole \(it reads: Thing\): name the record type of a collection/);
+  assert.doesNotMatch(ran.out, /clean run/);
+});
+
+test('a neverPages that is not a list of record types fails by name before anything is started', (t) => {
+  const folder = rpcCopy(t, (kit) => {
+    kit['neverPages'] = 'Thing';
+  });
+  const ran = kit(folder);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /lf\.kit\.neverPages must be a list of record types, such as \["Issue"\]/);
 });
