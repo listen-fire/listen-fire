@@ -377,7 +377,8 @@ fn node_listing(block: &Value, invalid: &dyn Fn(String) -> Refusal) -> Result<No
 
 /// One version in a `node` block. Every fact is required: a person reads them before agreeing to the install.
 fn node_version(key: &str, facts: &Value, invalid: &dyn Fn(String) -> Refusal) -> Result<NodeVersion, Refusal> {
-    let version = Version::parse(key).map_err(|_| invalid(format!("its \"node.versions\" names \"{}\", which is not a version", shown(key))))?;
+    // npm reads `1.0.0+x` as `1.0.0`, so a build suffix would let one entry hold one version under two keys.
+    let version = Version::parse(key).ok().filter(|version| version.build.is_empty()).ok_or_else(|| invalid(format!("its \"node.versions\" names \"{}\", which is not a version npm installs as written", shown(key))))?;
     let Value::Object(facts) = facts else {
         return Err(invalid(format!("its \"node.versions\" entry for {key} is not an object")));
     };
@@ -856,6 +857,16 @@ mod tests {
         let refused = node_parsed(&body).unwrap_err();
         assert_eq!(refused.code, "MODULES_LIST_ENTRY_INVALID");
         assert_eq!(refused.message, format!("The modules list's entry for ocr=@lf/gcp-document-ai at {URL} cannot be used: it lists 0.13.0 both as a WebAssembly component and as a Node module. Nothing was added."));
+    }
+
+    #[test]
+    fn a_node_version_with_a_build_suffix_is_refused() {
+        let body = format!(
+            r#"{{"name": "@lf/gcp-document-ai", "role": "ocr", "hosts": [], "node": {{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0+b": {}}}}}}}"#,
+            node_version_json(&crate::node_module::tests::integrity(3))
+        );
+        let refused = node_parsed(&body).unwrap_err();
+        assert_eq!(refused.message, format!("The modules list's entry for ocr=@lf/gcp-document-ai at {URL} cannot be used: its \"node.versions\" names \"0.13.0+b\", which is not a version npm installs as written. Nothing was added."));
     }
 
     #[test]
