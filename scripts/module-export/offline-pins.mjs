@@ -11,7 +11,8 @@
 //       the version each of the engine's packages resolved to in the install, against the declared range.
 //
 // A pin is taken only when the version satisfies the range the declaring package's own package.json gives:
-//   - a dependency of a module (a direct one) is pinned to a version the engine checkout's lock file holds, in the module's range;
+//   - a dependency of a module (a direct one) is pinned to a version the engine checkout's lock file holds, in the module's range, and the
+//     override is scoped to that module (`<module>>name`), so no other package's dependency on the same name moves;
 //   - a dependency of a dependency is held to the version the lock file holds for the same parent version, in the range the parent declares.
 // Anything else is a refusal that names the range and what the lock file holds. Nothing is written but the scratch copy's root package.json.
 import { execFileSync } from 'node:child_process';
@@ -54,13 +55,13 @@ export function moduleManifests(modulesFolder) {
     .map((entry) => ({ folder: entry.name, manifest: JSON.parse(fs.readFileSync(path.join(modulesFolder, entry.name, 'package.json'), 'utf8')) }));
 }
 
-/** Each range a module declares for `name`: { where, field, range }. */
+/** Each range a module declares for `name`: { where, package, field, range }. */
 export function declaredFor(manifests, name) {
   const found = [];
   for (const { folder, manifest } of manifests) {
     for (const field of DEPENDENCY_FIELDS) {
       const range = manifest[field]?.[name];
-      if (range !== undefined) found.push({ where: `modules/${folder}/package.json`, field, range });
+      if (range !== undefined) found.push({ where: `modules/${folder}/package.json`, package: manifest.name, field, range });
     }
   }
   return found;
@@ -213,7 +214,8 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
     if (fits.length === 0) {
       throw new Refusal(`Expected the engine's lock file to hold a ${name} in ${declared.map(({ where, range }) => `"${range}" (${where})`).join(' and ')}, for pnpm's ${version} is not in the store; it holds ${held.length === 0 ? 'none' : held.join(', ')}.`);
     }
-    return { kind: 'direct', name, parent: undefined, range: declared.map(({ range }) => range).join(' && '), version: fits[fits.length - 1], missing: version };
+    // The scope is each module that declares the package: the pin was checked against those modules' ranges alone, so it reaches nothing else.
+    return { kind: 'direct', name, parent: undefined, scope: [...new Set(declared.map((each) => each.package))], range: declared.map(({ range }) => range).join(' && '), version: fits[fits.length - 1], missing: version };
   }
   const parentId = `${parent.name}@${parent.version}`;
   const fromParent = [...(lock.dependenciesOf.get(parentId)?.get(name) ?? [])];
@@ -233,13 +235,16 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
   return { kind: 'held', name, parent: parentId, range, version: fits[fits.length - 1], missing: version };
 }
 
-/** The override pnpm takes for a pin: a direct one by name, a held one only under its parent. */
-export const overrideKey = (pin) => (pin.kind === 'direct' ? pin.name : `${pin.parent}>${pin.name}`);
+/**
+ * The overrides pnpm takes for a pin, each in its `parent>dependency` form: a direct pin under each module that declares the package, a held
+ * one under its parent version. An override by bare name would also move every other package that depends on the same name, unchecked.
+ */
+export const overrideKeys = (pin) => (pin.kind === 'direct' ? pin.scope.map((module) => `${module}>${pin.name}`) : [`${pin.parent}>${pin.name}`]);
 
 /** What a pin says when it is made. */
 export const pinSaid = (pin) =>
   pin.kind === 'direct'
-    ? `pinned: ${pin.name} declared "${pin.range}", pinned to ${pin.version} (the version the engine's lock file holds; pnpm wanted ${pin.missing})`
+    ? `pinned: ${pin.name} declared "${pin.range}", pinned to ${pin.version} for ${pin.scope.join(', ')} only (the version the engine's lock file holds; pnpm wanted ${pin.missing})`
     : `held: ${pin.name} of ${pin.parent}, which declares "${pin.range}" for it, held to ${pin.version} (the version the engine's lock file gives that parent; pnpm wanted ${pin.missing})`;
 
 // ---- pnpm's cached list of a package's versions ----------------------------------------------------------------------------
@@ -312,7 +317,7 @@ function run(command, args) {
     for (const each of missing) pins.push(decide({ missing: each, manifests, lock, parentDependencies: read, semver, existing: [...existing, ...pins] }));
     const packageFile = need('package');
     const root = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
-    for (const pin of pins) root.pnpm.overrides[overrideKey(pin)] = pin.version;
+    for (const pin of pins) for (const key of overrideKeys(pin)) root.pnpm.overrides[key] = pin.version;
     fs.writeFileSync(packageFile, `${JSON.stringify(root, null, 2)}\n`);
     fs.writeFileSync(record, `${JSON.stringify([...existing, ...pins], null, 2)}\n`);
     for (const pin of pins) console.log(pinSaid(pin));

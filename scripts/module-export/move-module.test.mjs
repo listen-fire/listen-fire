@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkInstalled, checkPacked, decide, loadSemver, overrideKey, parseMissing, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
+import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
@@ -992,7 +992,18 @@ const pinRefusal = (fn, pattern) => assert.throws(fn, (error) => error instanceo
 
 test('pins: a missing direct dependency is pinned to the lock file version inside the declared range', () => {
   const pin = pinFor({ name: 'tldts-core', version: '7.4.0' }, { dependencies: { 'tldts-core': '^7.0.0' } });
-  assert.deepEqual([pin.kind, pin.version, pin.range, overrideKey(pin)], ['direct', '7.0.1', '^7.0.0', 'tldts-core']);
+  assert.deepEqual([pin.kind, pin.version, pin.range, overrideKeys(pin)], ['direct', '7.0.1', '^7.0.0', ['@listen-fire/foo>tldts-core']]);
+});
+
+test('pins: a direct pin is scoped to the module that declares the package, one key for each declaring module, never a global override', () => {
+  const manifests = [
+    { folder: 'a', manifest: { name: '@listen-fire/a', dependencies: { 'tldts-core': '^7.0.0' } } },
+    { folder: 'b', manifest: { name: '@listen-fire/b', devDependencies: { 'tldts-core': '>=7' } } },
+    { folder: 'c', manifest: { name: '@listen-fire/c', dependencies: { other: '1' } } },
+  ];
+  const pin = decide({ missing: { name: 'tldts-core', version: '7.4.0' }, manifests, lock: readLock(LOCK), parentDependencies: () => undefined, semver, existing: [] });
+  assert.deepEqual(overrideKeys(pin), ['@listen-fire/a>tldts-core', '@listen-fire/b>tldts-core']);
+  assert.ok(overrideKeys(pin).every((key) => key.includes('>')));
 });
 
 test('pins: a version outside the declared range is refused, naming the range and what the lock file holds', () => {
@@ -1050,7 +1061,7 @@ test('pin command: exits 3 when the log names nothing, 0 when it pinned, 1 when 
   const pinned = run();
   assert.equal(pinned.status, 0, pinned.stderr);
   assert.match(pinned.stdout, /pinned: tldts-core declared "\^7\.0\.0", pinned to 7\.0\.1/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'repo/package.json'), 'utf8')).pnpm.overrides, { 'tldts-core': '7.0.1' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'repo/package.json'), 'utf8')).pnpm.overrides, { '@listen-fire/foo>tldts-core': '7.0.1' });
   const again = run();
   assert.equal(again.status, 1);
   assert.match(again.stderr, /pinned it to/);
@@ -1140,9 +1151,9 @@ const heldFor = (missing, parentRange, lock = PARENT_LOCK) => decide({ missing, 
 
 test('held: a dependency of a dependency is held to the version the lock gives that same parent, and only under that parent', () => {
   const pin = heldFor({ name: 'qs', version: '6.17.2', parent: { name: 'express', version: '5.3.0' } }, '^6.16.0');
-  assert.deepEqual([pin.kind, pin.version, pin.parent, pin.range, overrideKey(pin)], ['held', '6.16.1', 'express@5.3.0', '^6.16.0', 'express@5.3.0>qs']);
+  assert.deepEqual([pin.kind, pin.version, pin.parent, pin.range, overrideKeys(pin)], ['held', '6.16.1', 'express@5.3.0', '^6.16.0', ['express@5.3.0>qs']]);
   const jose = heldFor({ name: 'jose', version: '6.3.1', parent: { name: '@modelcontextprotocol/sdk', version: '1.32.1' } }, '^6.1.0');
-  assert.deepEqual([jose.version, overrideKey(jose)], ['6.2.13', '@modelcontextprotocol/sdk@1.32.1>jose']);
+  assert.deepEqual([jose.version, overrideKeys(jose)], ['6.2.13', ['@modelcontextprotocol/sdk@1.32.1>jose']]);
 });
 
 test('held: a version outside the range the parent declares is refused, naming the range and the version', () => {
