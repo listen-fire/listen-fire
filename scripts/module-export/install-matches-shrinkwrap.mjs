@@ -414,9 +414,44 @@ export function startProblems({ folder, name }) {
   return problems;
 }
 
+/** Each install entry at the top of the placed package with the slot it fills, for the entries the check prints. */
+function startsOf({ folder, name }) {
+  const packageAt = path.join(folder, 'node_modules', name);
+  return fs.readdirSync(packageAt).filter((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file)).sort().map((file) => ({ file, slot: installEntryFields(fs.readFileSync(path.join(packageAt, file), 'utf8')).slot }));
+}
+
 /** The staging folder holds, beside node_modules, only what this check wrote there, as listen-fire's only_what_was_written. */
 function besideNodeModules({ folder, file }) {
   return fs.readdirSync(folder).filter((name) => !['node_modules', 'package.json', 'package-lock.json', file].includes(name)).map((name) => asListenFire(TREE_DIFFERS, `npm placed ${shown(name)} beside node_modules, which the check did not write there`));
+}
+
+/**
+ * The facts a modules list entry gives for this version that listen-fire holds a listed Node module to, counted from the pinned list, the same
+ * on every machine: `packages` is the number of packages the shrinkwrap pins (every entry under "packages" except the root, an optional one
+ * included), and `installScripts` the pinned packages whose entry declares install scripts (`hasInstallScript`), each name@version, in order.
+ */
+export function listedCounts(shrinkwrap) {
+  const pinned = Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '');
+  const installScripts = pinned.filter(([, entry]) => truthy(entry.hasInstallScript)).map(([at, entry]) => `${entry.name ?? lastName(at)}@${entry.version}`).sort();
+  return { packages: pinned.length, installScripts };
+}
+
+/** A Node version range listen-fire reads as a list entry's `engines` (Engines::parse in node_module.rs): `||` alternatives, each of comparators that start with an operator. */
+export const isEngines = (text) => typeof text === 'string' && text.split('||').every((alternative) => {
+  const comparators = alternative.trim().split(/\s+/).filter((part) => part !== '');
+  return comparators.length > 0 && comparators.every((comparator) => /^(?:[<>]=?|=|\^|~)\s*v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?$/.test(comparator));
+});
+
+/**
+ * The parts of a modules list entry this check knows for each install entry of the package, as JSON a maintainer puts in the entry: `hosts`
+ * (from lfNode, when it names them) and `node`, the package, the install entry as `start`, and this version's facts. The list entry's name,
+ * its role (the install entry's slot, given beside each), `holdsKey` and, for a module that reaches any host, the `reachesAnyHost` sentence are
+ * the maintainer's. `source` and `revision` are those given, else none.
+ */
+export function listedEntries({ manifest, shrinkwrap, integrity, bytes, hosts, starts, source, revision }) {
+  const { packages, installScripts } = listedCounts(shrinkwrap);
+  const facts = { integrity, engines: manifest.engines?.node, packages, installedBytes: bytes, installScripts, ...(source === undefined ? {} : { source }), ...(revision === undefined ? {} : { revision }) };
+  return starts.map(({ file, slot }) => ({ role: slot, entry: { ...(hosts === undefined ? {} : { hosts }), node: { package: manifest.name, start: file, versions: { [manifest.version]: facts } } } }));
 }
 
 /** The environment npm runs in: none of this machine user's npm settings, no token; `settings` are written as its user config. */
@@ -511,7 +546,7 @@ function semverIfHeld() {
  *   an entry in another form is refused here, not judged. The role an entry fills is held to the list entry by listen-fire; here, only that
  *   it fills one. listen-fire also holds lfNode's hosts to the list entry's, which a list entry must give the same.
  */
-export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch, read }) {
+export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch, read, source, revision }) {
   const bytes = fs.readFileSync(tarball);
   const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
   const tree = pinnedTree({ shrinkwrap, manifest, registry });
@@ -541,8 +576,12 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   // In listen-fire's order: the tree, the two files, beside node_modules, the hosts; then what a start of the module checks.
   const treeProblems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }).map((problem) => asListenFire(TREE_DIFFERS, problem)), ...placedFilesDiffer({ folder, name: manifest.name, read }).map((problem) => asListenFire(PACKAGE_DIFFERS, problem)), ...besideNodeModules({ folder, file })];
   const lfNode = lfNodeOf(manifest);
-  const problems = [...treeProblems, ...(lfNode.problem === undefined ? [] : [lfNode.problem]), ...(treeProblems.length === 0 ? startProblems({ folder, name: manifest.name }) : [])];
-  return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command, leftOut: optionalLeftOut({ placed, expected }) };
+  const engines = manifest.engines?.node;
+  const enginesProblem = isEngines(engines) ? [] : [asListenFire('MODULES_LIST_ENTRY_INVALID', `${manifest.name}@${manifest.version}'s package.json gives ${engines === undefined ? 'no "engines".node' : `"engines".node as ${shown(engines)}`}, and the modules list entry gives that as its "engines": a Node version range such as >=24.20.0 <25`)];
+  const problems = [...treeProblems, ...(lfNode.problem === undefined ? [] : [lfNode.problem]), ...enginesProblem, ...(treeProblems.length === 0 ? startProblems({ folder, name: manifest.name }) : [])];
+  const installedBytes = bytesUnder(path.join(folder, 'node_modules'));
+  const listed = problems.length > 0 ? [] : listedEntries({ manifest, shrinkwrap, integrity, bytes: installedBytes, hosts: lfNode.hosts, starts: startsOf({ folder, name: manifest.name }), source, revision });
+  return { problems, integrity, packages: Object.keys(placed).length, bytes: installedBytes, command, leftOut: optionalLeftOut({ placed, expected }), listed, anyHost: lfNode.problem === undefined && lfNode.hosts === undefined };
 }
 
 /** A loopback registry: the record and the tarball of one package, and a redirect to `upstream` for every other request. */
@@ -794,11 +833,11 @@ export function filesIn(bytes, wanted, most = packageMaxBytes()) {
 
 async function run(args) {
   const [tarball, ...rest] = args;
-  const usage = 'usage: node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>]';
+  const usage = 'usage: node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>] [--source <url>] [--revision <commit>]';
   const options = {};
   for (let at = 0; at < rest.length; at += 2) {
     const name = rest[at];
-    if ((name !== '--registry' && name !== '--sha512-to') || rest[at + 1] === undefined || name in options) throw new Refusal(usage);
+    if (!['--registry', '--sha512-to', '--source', '--revision'].includes(name) || rest[at + 1] === undefined || name in options) throw new Refusal(usage);
     options[name] = rest[at + 1];
   }
   if (tarball === undefined) throw new Refusal(usage);
@@ -835,7 +874,11 @@ async function run(args) {
   const { text: listText, value: shrinkwrap } = listFile;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-install-check-'));
   try {
-    const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch, read: { 'package.json': manifestText, [SHRINKWRAP]: listText } });
+    // In a release, the repository and the commit the release runs at.
+    const env = process.env;
+    const source = options['--source'] ?? (env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}` : undefined);
+    const revision = options['--revision'] ?? (env.GITHUB_SHA || undefined);
+    const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch, read: { 'package.json': manifestText, [SHRINKWRAP]: listText }, source, revision });
     console.log(gate.command);
     console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
     console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
@@ -846,6 +889,7 @@ async function run(args) {
       return 1;
     }
     if (options['--sha512-to'] !== undefined) fs.appendFileSync(options['--sha512-to'], `sha512=${gate.integrity}\n`);
+    for (const { role, entry } of gate.listed) console.log(`The modules list entry for the ${role ?? '?'} role (its name, "role": ${shown(role ?? '?')}, and "holdsKey" are yours to add${gate.anyHost ? ', and "reachesAnyHost", the sentence that says why it cannot name its hosts' : ''}${entry.node.versions[manifest.version].source === undefined ? '; "source" and "revision" were not given (--source, --revision), so add them' : ''}): ${JSON.stringify(entry)}`);
     console.log(`${manifest.name}@${manifest.version}: the install listen-fire add does placed exactly the ${gate.packages - 1} packages its ${SHRINKWRAP} lists and the package itself (same places, versions and checksums, in npm's record and on the disk), its own package.json and ${SHRINKWRAP} byte for byte as the gate read them from the file, and nothing else, from ${upstream}; ${gate.bytes} bytes on disk`);
     return 0;
   } finally {

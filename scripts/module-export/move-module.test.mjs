@@ -16,7 +16,7 @@ import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, chec
 import { packedManifestOf, problemsWith } from './judge-packed.mjs';
 import { parseWorkflow } from './workflow-yaml.mjs';
 import { entriesOfFolder, rawTarball } from './fixtures/npm-form-tar.mjs';
-import { bareInstallBeside, differences, filesIn, isHostName, isRegistryRange, lfNodeOf, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, filesIn, isEngines, isHostName, isRegistryRange, lfNodeOf, listedCounts, listedEntries, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2400,7 +2400,7 @@ const FIXTURE_PACKAGES = [
   { name: 'peer-p', version: '1.0.0', dependencies: { tidy: '^1.0.0' } },
   { name: 'opt-o', version: '1.0.0' },
 ];
-const MOD = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { 'dep-a': '^1.0.0' }, optionalDependencies: { 'opt-o': '^1.0.0' }, devDependencies: { jest: '29.7.0' }, lfNode: { reaches: ['api.example.com'] } };
+const MOD = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { 'dep-a': '^1.0.0' }, optionalDependencies: { 'opt-o': '^1.0.0' }, devDependencies: { jest: '29.7.0' }, engines: { node: '>=24' }, lfNode: { reaches: ['api.example.com'] } };
 const MOD_ENTRY = 'name: mod\nkind: core\nslot: ocr\ncommand: [node, node_modules/@listen-fire/mod/index.js]\n';
 const WITH_PEER = { ...MOD, peerDependencies: { 'peer-p': '^1.0.0' } };
 
@@ -2498,6 +2498,19 @@ test('gate: a packed file is read only up to the size limit before it is unpacke
   const listed = path.join(path.dirname(file), 'array.tgz');
   fs.writeFileSync(listed, rawTarball([{ name: 'package/package.json', body: '[1]' }]));
   assert.match(gate({}, listed).stderr, /could not be read: its package\.json is not a JSON object.*NODE_MODULE_PACKAGE_DIFFERS/);
+});
+
+test('gate: the facts printed for the modules list are counted from the pinned list, the same on every machine: every entry but the root, an optional one for another system included, and the entries that declare install scripts', () => {
+  const shrinkwrap = fixtureFile('npm-shrinkwrap.json');
+  shrinkwrap.packages['node_modules/fsevents'] = { version: '2.3.3', resolved: 'https://127.0.0.1:4873/fsevents/-/fsevents-2.3.3.tgz', integrity: SRI('f'), optional: true, os: ['darwin'], hasInstallScript: true };
+  shrinkwrap.packages['node_modules/leaf'].hasInstallScript = true;
+  const pinned = Object.keys(shrinkwrap.packages).length - 1;
+  assert.deepEqual(listedCounts(shrinkwrap), { packages: pinned, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'] });
+  const [printed, ...more] = listedEntries({ manifest: { name: '@listen-fire/mod', version: '1.0.0', engines: { node: '>=24.20.0 <25' } }, shrinkwrap, integrity: SRI('m'), bytes: 10, hosts: ['api.example.com'], starts: [{ file: 'lf-external.yaml', slot: 'ocr' }], source: 'https://github.com/acme/mod', revision: 'abc1234' });
+  assert.equal(more.length, 0);
+  assert.deepEqual(printed, { role: 'ocr', entry: { hosts: ['api.example.com'], node: { package: '@listen-fire/mod', start: 'lf-external.yaml', versions: { '1.0.0': { integrity: SRI('m'), engines: '>=24.20.0 <25', packages: pinned, installedBytes: 10, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'], source: 'https://github.com/acme/mod', revision: 'abc1234' } } } } });
+  for (const range of ['>=24', '>=24.20.0 <25', '^24 || ^26', '~24.1', '=24.0.0']) assert.ok(isEngines(range), range);
+  for (const range of [undefined, '', '24', '>= 24', 'latest', '>=24 ||']) assert.equal(isEngines(range), false, String(range));
 });
 
 test('gate: the lfNode block is read as listen-fire reads it (hosts_agree at 008ed11927), its hosts held to the host name grammar the list entry is held to', () => {
@@ -3692,7 +3705,7 @@ test('npm overrides: npm refuses to make the list of a module whose dependency a
   const registry = await loopbackRegistry();
   try {
     for (const manifest of [{ name: 'zz', version: '3.0.0' }, { name: 'zz', version: '4.0.0' }, { name: 'oa', version: '1.0.0', peerDependencies: { zz: '^3.0.0' }, peerDependenciesMeta: { zz: { optional: true } } }]) registry.add(manifest);
-    const conflicted = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { oa: '1.0.0', zz: '4.0.0' }, lfNode: MOD.lfNode };
+    const conflicted = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { oa: '1.0.0', zz: '4.0.0' }, engines: MOD.engines, lfNode: MOD.lfNode };
     const refused = await makeList(npmListRoot(conflicted, {}), registry.url);
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);
     assert.match(refused.stderr, /ERESOLVE/);
