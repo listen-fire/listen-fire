@@ -13,6 +13,7 @@ import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../s
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
+import { WriteCall, writing } from '../write_call';
 
 /** One Drive item as the read surface projects it. */
 export interface DriveItem {
@@ -198,8 +199,9 @@ export class GoogleDriveClient {
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      const message = input.failed !== undefined ? input.failed(googleSaid(response.status, text)) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
-      throw new GoogleApiError(message, response.status, { refusedWrite: input.method !== 'GET' && response.status >= 400 && response.status < 500 });
+      const said = googleSaid(response.status, text);
+      const message = input.failed !== undefined ? input.failed(said) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
+      throw new GoogleApiError(message, response.status, { refusedWrite: input.method !== 'GET' && response.status >= 400 && response.status < 500, said });
     }
     return response;
   }
@@ -284,10 +286,26 @@ export class GoogleDriveClient {
     body: RequestBodySource;
     length: number;
     mimeType?: string;
+    /** The write this upload is part of; else the upload is a write of its own. */
+    call?: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
-    const { length } = options;
-    const contentType = options.mimeType ?? 'application/octet-stream';
     const named = `uploading '${shown(options.name)}'`;
+    const call = options.call ?? new WriteCall();
+    call.named({ subject: `Google Drive: ${named}`, change: 'made the file', look: 'Look in the folder before running again.' });
+    return writing(call, () => this.upload({ ...options, named, call }));
+  }
+
+  private async upload(options: {
+    name: string;
+    parentId: string;
+    body: RequestBodySource;
+    length: number;
+    mimeType?: string;
+    named: string;
+    call: WriteCall;
+  }): Promise<{ id: string; webViewLink: string }> {
+    const { length, named, call } = options;
+    const contentType = options.mimeType ?? 'application/octet-stream';
     const failed = (said: string) => `Google Drive: ${named} failed: Google answered ${said}`;
     let opened: Response;
     try {
@@ -309,9 +327,10 @@ export class GoogleDriveClient {
       throw new WriteNotAppliedError(`Google Drive: ${named} failed: no upload session was opened (${messageOf(err)}). Nothing was sent.`, { cause: err });
     }
     const session = this.uploadSession({ named, location: opened.headers.get('location') });
-    const made = await this.sendToSession({ session, named, contentType, length, body: options.body, failed });
+    const made = await this.sendToSession({ session, named, contentType, length, body: options.body, failed, call });
     if (made.size !== undefined && made.size !== length) {
-      throw new WriteMayHaveAppliedError(`Google Drive: ${named} made the file ${made.id}, but Google holds ${made.size} bytes of it, not the ${length} sent. Look in the folder before running again.`);
+      call.exists(`the file ${made.id}`);
+      throw call.mayHaveApplied(`Google holds ${made.size} bytes of it, not the ${length} sent`);
     }
     return { id: made.id, webViewLink: made.webViewLink };
   }
@@ -324,8 +343,9 @@ export class GoogleDriveClient {
     length: number;
     body: RequestBodySource;
     failed: (said: string) => string;
+    call: WriteCall;
   }): Promise<MadeFile> {
-    const { session, named, contentType, length, failed } = options;
+    const { session, named, contentType, length, failed, call } = options;
     // Each round sends what Google does not hold yet. After a send that may
     // have reached Google, the session is asked what it holds, never a second
     // session opened: a second one would make a second file. A round that
@@ -341,13 +361,10 @@ export class GoogleDriveClient {
         failed,
       });
       if ('file' in round) return round.file;
-      const state = await this.uploadState({ session, length, named, ...round });
+      const state = await this.uploadState({ session, length, call, ...round });
       if ('file' in state) return state.file;
       if (state.held <= lastHeld || state.held >= length) {
-        throw new WriteMayHaveAppliedError(
-          `Google Drive: ${named} may have made the file: ${round.happened}, and Google holds ${state.held} of its ${length} bytes without finishing it. Look in the folder before running again.`,
-          round.cause === undefined ? undefined : { cause: round.cause },
-        );
+        throw call.mayHaveApplied(`${round.happened}, and Google holds ${state.held} of its ${length} bytes without finishing it`, round.cause);
       }
       lastHeld = state.held;
       from = state.held;
@@ -409,13 +426,10 @@ export class GoogleDriveClient {
    *  holds in `Range` (none when it has no `Range`). Asking changes nothing,
    *  so the question is sent again after any passing failure. When the state
    *  cannot be learned, the upload may have made the file. */
-  private async uploadState(input: { session: URL; length: number; named: string; happened: string; cause?: unknown }): Promise<{ file: MadeFile } | { held: number }> {
-    const { named, happened } = input;
+  private async uploadState(input: { session: URL; length: number; call: WriteCall; happened: string; cause?: unknown }): Promise<{ file: MadeFile } | { held: number }> {
+    const { happened } = input;
     const unknown = (why: string, cause?: unknown): WriteMayHaveAppliedError =>
-      new WriteMayHaveAppliedError(
-        `Google Drive: ${named} may have made the file: ${happened}, and Google could not be asked whether it finished (${why}). Look in the folder before running again.`,
-        { cause: cause ?? input.cause },
-      );
+      input.call.mayHaveApplied(`${happened}, and Google could not be asked whether it finished (${why})`, cause ?? input.cause);
     let answer: Response;
     try {
       answer = await this.ask(input.session.href, {

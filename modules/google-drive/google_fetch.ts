@@ -19,14 +19,17 @@ import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
  *  (`writeOutcome`), as the kit's `WriteNotAppliedError` does. */
 export class GoogleApiError extends Error {
   readonly writeOutcome: 'not_applied' | undefined;
+  /** What Google said, as `googleSaid` words it: `HTTP 403, forbidden: …`. */
+  readonly said: string;
   constructor(
     message: string,
     readonly status: number,
-    options: { refusedWrite?: boolean } = {},
+    options: { refusedWrite?: boolean; said?: string } = {},
   ) {
     super(message);
     this.name = 'GoogleApiError';
     this.writeOutcome = options.refusedWrite === true ? 'not_applied' : undefined;
+    this.said = options.said ?? `HTTP ${status}`;
   }
 }
 
