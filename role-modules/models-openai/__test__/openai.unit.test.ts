@@ -346,9 +346,17 @@ test('the client uses behaviour.json\'s retries', () => {
 
 test('a request past its time limit is abandoned and tried again', async () => {
   const sleeps: number[] = [];
-  const api = await fake([{ ...(ok('late') as { stream: string }), delayMs: 400 }, ok()]);
-  const reply = await chatDetailed(options(), transportTo(api.url, { sleeps, requestTimeoutMs: 50 }));
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => void (release = resolve));
+  const api = await fake([{ ...(ok('late') as { stream: string }), hold: released }, ok()]);
+  const transport = transportTo(api.url, { sleeps });
+  // Only the first request has the short limit: a loaded machine cannot make the retry race it.
+  let limits = 0;
+  Object.defineProperty(transport, 'requestTimeoutMs', { get: () => (limits++ === 0 ? 50 : 10_000) });
+  const reply = await chatDetailed(options(), transport);
+  release();
   expect(reply.text).toBe('ok');
+  expect(api.seen.length).toBe(2);
   expect(sleeps).toEqual([behaviour.retry.initialDelayMs]);
 });
 
