@@ -147,8 +147,12 @@ node -p 'JSON.stringify(require(process.argv[1]).pnpm.overrides, null, 2)' "$scr
 pins="$scratch/pins.json"
 step "3. install, offline"
 installed=no
-# pnpm names one missing package for each try, so a module with many dependencies pins them one try at a time.
-for attempt in $(seq 1 40); do
+# pnpm names one missing package for each try, so a module with many dependencies pins them one try at a time. A pin is never made twice, so the
+# tries are bounded by the dependency lines of the modules' closure in the engine's lock file (scripts/offline-pins.mjs bound), up to a hard cap.
+tries="$(node "$here/scripts/offline-pins.mjs" bound --lock "$engine/pnpm-lock.yaml" --modules "$scratch/repo/modules")"
+echo "the install may try $tries times (the dependency lines of the modules' closure in the engine's lock file, up to a hard cap)"
+pinned=0
+for attempt in $(seq 1 "$tries"); do
   if (cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
   pinned=0
   node "$here/scripts/offline-pins.mjs" pin --log "$scratch/install.log" --lock "$engine/pnpm-lock.yaml" --package "$scratch/repo/package.json" --modules "$scratch/repo/modules" --engine "$engine" --pins "$pins" || pinned=$?
@@ -158,6 +162,9 @@ for attempt in $(seq 1 40); do
 done
 [ "$installed" = yes ] || {
   echo "" >&2
+  if [ "$pinned" -eq 0 ]; then
+    echo "Expected the offline install to finish within $tries tries; it was still pinning one package for each try when they ran out ($(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).length' "$pins") pins made, listed in $pins)." >&2
+  fi
   echo "The offline install failed. What pnpm could not find on this machine:" >&2
   grep -oE "ERR_PNPM_[A-Z_]+.*" "$scratch/install.log" | sort -u >&2 || echo "(nothing named; see $scratch/install.log)" >&2
   exit 1

@@ -1163,14 +1163,15 @@ function withAudit(fixture, { overrides = AUDIT_OVERRIDES, lock = AUDIT_LOCK } =
 }
 
 test('overrides: the closure is the module\'s own lists, then every dependency the lock gives, through a workspace link by its runtime lists only', () => {
-  const closure = closureOf(parseLock(AUDIT_LOCK), 'modules/foo');
+  const { names: closure, edges } = closureOf(parseLock(AUDIT_LOCK), 'modules/foo');
+  assert.equal(edges, 8);
   assert.deepEqual([...closure.keys()].sort(), ['@scope/deep', 'aws', 'kitdep', 'leaf', 'parser', 'real', 'zod']);
   assert.deepEqual([...closure.get('aws')], ['1.0.0']);
 });
 
 test('overrides: a name is read from every key form, and only an override naming a package in the closure is chosen, sorted by key', () => {
   assert.deepEqual(['fast-xml-parser@>=4.0.0 <4.5.5', '@grpc/grpc-js@>=1.0.0 <1.14.5', 'plain', 'a>b@<2', '@s/a>@s/b'].map(overriddenName), ['fast-xml-parser', '@grpc/grpc-js', 'plain', 'b', '@s/b']);
-  const chosen = overridesInClosure({ overrides: AUDIT_OVERRIDES, closure: closureOf(parseLock(AUDIT_LOCK), 'modules/foo') });
+  const chosen = overridesInClosure({ overrides: AUDIT_OVERRIDES, closure: closureOf(parseLock(AUDIT_LOCK), 'modules/foo').names });
   assert.deepEqual(chosen.map((each) => each.key), ['@scope/deep@<2.0.1', 'kitdep@<1.0.1', 'leaf@<3', 'parser@>=4.0.0 <4.5.5', 'real@<1.0.1']);
   assert.deepEqual(chosen.find((each) => each.name === 'parser').versions, ['4.5.7']);
 });
@@ -1199,6 +1200,23 @@ test('overrides: a main repository with no overrides copies none, and one with o
   refusal(() => moveModule(options({ ...fixture, first: fixture.audit }, makeTemplate(), path.join(scratch(), 'out')), quiet), /holds pnpm overrides.*no pnpm-lock\.yaml at that commit/);
   const noImporter = withAudit(makeMainCheckout(), { lock: "lockfileVersion: '9.0'\n\nimporters:\n\n  modules/other: {}\n" });
   refusal(() => moveModule(options({ ...noImporter, first: noImporter.audit }, makeTemplate(), path.join(scratch(), 'out')), quiet), /no importer modules\/foo/);
+});
+
+test('pins: the install\'s bound follows the dependency lines of the modules\' closure in the lock, with a hard cap', async () => {
+  const { triesBound, HARD_MAX_PINS } = await import('./offline-pins.mjs');
+  const lock = parseLock(AUDIT_LOCK);
+  // 8 dependency lines in modules/foo's closure, plus a pin's slack, plus the install that finishes.
+  assert.equal(triesBound({ lock, folders: ['foo'] }), 8 + 25 + 1);
+  assert.equal(triesBound({ lock, folders: ['unknown'] }), HARD_MAX_PINS + 1, 'a module the lock does not hold gets the hard cap');
+  const wide = { importers: new Map([['modules/wide', { deps: Array.from({ length: 5000 }, (_, at) => ({ field: 'dependencies', name: `p${at}`, value: '1.0.0' })) }]]), snapshots: new Map() };
+  assert.equal(triesBound({ lock: wide, folders: ['wide'] }), HARD_MAX_PINS + 1);
+});
+
+test('against-local-engine.sh no longer stops its install after a fixed forty tries, and fails by name when its bound runs out', () => {
+  const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
+  assert.doesNotMatch(script, /seq 1 40\b/);
+  assert.match(script, /offline-pins\.mjs" bound/);
+  assert.match(script, /still pinning/);
 });
 
 // ---- the offline proof's last line ------------------------------------------

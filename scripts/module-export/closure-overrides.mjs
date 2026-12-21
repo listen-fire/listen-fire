@@ -66,21 +66,34 @@ function target(dependency, from) {
   return aliased === null ? { id: `${name}@${value}`, name, version: value } : { id: value, name: aliased[1], version: aliased[2] };
 }
 
-/** Each package name the module's install reaches, with the versions the lock holds. `importer` is the module's folder in the main repository. */
+/**
+ * Each package name the module's install reaches, with the versions the lock holds, and how many dependency lines it walked (`edges`).
+ * `importer` is the module's folder in the main repository.
+ */
 export function closureOf(lock, importer) {
   const names = new Map();
+  let edges = 0;
   const seenImporters = new Set();
   const seenIds = new Set();
   const visitId = (id, name, version) => {
     if (seenIds.has(id)) return;
     seenIds.add(id);
     names.set(name, new Set([...(names.get(name) ?? []), version]));
-    for (const snapshot of lock.snapshots.get(id) ?? []) for (const dependency of snapshot.deps) visitDependency(dependency, undefined);
+    for (const snapshot of lock.snapshots.get(id) ?? []) {
+      for (const dependency of snapshot.deps) {
+        edges += 1;
+        visitDependency(dependency, undefined);
+      }
+    }
   };
   const visitImporter = (path, fields) => {
     if (seenImporters.has(path)) return;
     seenImporters.add(path);
-    for (const dependency of lock.importers.get(path)?.deps ?? []) if (fields.includes(dependency.field)) visitDependency(dependency, path);
+    for (const dependency of lock.importers.get(path)?.deps ?? []) {
+      if (!fields.includes(dependency.field)) continue;
+      edges += 1;
+      visitDependency(dependency, path);
+    }
   };
   const visitDependency = (dependency, from) => {
     const reached = target(dependency, from ?? '.');
@@ -88,7 +101,7 @@ export function closureOf(lock, importer) {
     else visitId(reached.id, reached.name, reached.version);
   };
   visitImporter(importer, FIELDS);
-  return names;
+  return { names, edges };
 }
 
 // `fast-xml-parser@>=4.0.0 <4.5.5` is the package fast-xml-parser; `a@1>b` is b under a. A `>` inside a range (`>=4`, `> 4`) is not a parent separator.

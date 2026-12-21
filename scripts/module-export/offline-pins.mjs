@@ -7,6 +7,9 @@
 //                                           --modules <folder> --engine <checkout> --pins <record file>
 //       reads the package pnpm could not find in the offline store from its log, and pins it, or stops the proof by name.
 //       Exits 0 when it pinned (install again), 3 when the log names no missing package, 1 when it refused.
+//   node scripts/offline-pins.mjs bound     --lock <engine lock file> --modules <folder>
+//       the most installs the proof may try: one pin is made for each failed install, so it follows the number of dependency lines in the
+//       modules' closure in the lock file (the most distinct pins there could be), up to a hard cap.
 //   node scripts/offline-pins.mjs installed --modules <folder> --packed <name@version>...
 //       the version each of the engine's packages resolved to in the install, against the declared range.
 //
@@ -21,6 +24,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closureOf, parseLock } from './closure-overrides.mjs';
 
 export class Refusal extends Error {}
 
@@ -188,6 +192,23 @@ export function parseMissing(log) {
   return missing;
 }
 
+// ---- how many installs to try ---------------------------------------------------------------------------------------------------
+
+/** A pin is never made twice, so more pins than the lock file has dependency lines in the closure cannot be wanted; beyond this the proof stops by name. */
+export const HARD_MAX_PINS = 1500;
+const SLACK = 25;
+
+/** The installs to try: the pins the closure could need (its dependency lines, a module the lock does not hold giving the cap), and the install that finishes. */
+export function triesBound({ lock, folders }) {
+  let lines = 0;
+  for (const folder of folders) {
+    const importer = [`modules/${folder}`, `role-modules/${folder}`].find((candidate) => lock.importers.has(candidate));
+    if (importer === undefined) return HARD_MAX_PINS + 1;
+    lines += closureOf(lock, importer).edges;
+  }
+  return Math.min(lines + SLACK, HARD_MAX_PINS) + 1;
+}
+
 // ---- the decision --------------------------------------------------------------------------------------------------------------------
 
 /**
@@ -298,6 +319,10 @@ function run(command, args) {
   const semver = loadSemver(need('engine'));
   const modulesFolder = need('modules');
   const manifests = moduleManifests(modulesFolder);
+  if (command === 'bound') {
+    console.log(triesBound({ lock: parseLock(fs.readFileSync(need('lock'), 'utf8')), folders: manifests.map(({ folder }) => folder) }));
+    return 0;
+  }
   if (command === 'packed') {
     for (const line of checkPacked({ manifests, packed: parsePacked(given.rest), semver, engine: need('engine') })) console.log(line);
     return 0;
@@ -323,7 +348,7 @@ function run(command, args) {
     for (const pin of pins) console.log(pinSaid(pin));
     return 0;
   }
-  throw new Refusal(`usage: node scripts/offline-pins.mjs <packed|pin|installed> ...; found "${command}"`);
+  throw new Refusal(`usage: node scripts/offline-pins.mjs <packed|pin|bound|installed> ...; found "${command}"`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

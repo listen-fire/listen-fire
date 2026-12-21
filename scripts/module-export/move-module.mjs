@@ -524,7 +524,7 @@ export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) 
   if (!lock.importers.has(sourceDir) && declares) {
     throw new Refusal(`pnpm-lock.yaml at commit ${commit.slice(0, 12)} has no importer ${sourceDir}, which declares dependencies, so the move cannot say which of the root's pnpm overrides apply to it. Run pnpm install in main and commit the lock file.`);
   }
-  return overridesInClosure({ overrides, closure: closureOf(lock, sourceDir) });
+  return overridesInClosure({ overrides, closure: closureOf(lock, sourceDir).names });
 }
 
 // Returns { pkg, aliasNames }.
