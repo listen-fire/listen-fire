@@ -897,3 +897,12 @@ test('write-notice runs when it is started by a path through a symlink', () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /usage: node scripts\/write-notice\.mjs/);
 });
+
+test('programs.mjs names only the newest release for a module that fills a role, and asks the tool nothing', () => {
+  const root = scratch();
+  put(root, 'scripts/programs.mjs', fs.readFileSync(path.join(here, 'programs.mjs'), 'utf8'));
+  put(root, 'programs.json', JSON.stringify({ newest: '0.18.0', tooling: '0.18.0', minors: {} }));
+  put(root, 'modules/foo/package.json', JSON.stringify({ name: '@lf/foo-module', lf: { name: '@lf/foo', role: 'files' } }));
+  const out = execFileSync(process.execPath, [path.join(root, 'scripts/programs.mjs'), path.join(root, 'modules/foo')], { encoding: 'utf8', env: { ...process.env, LF_PROGRAMS: '/nonexistent/listen-fire' } });
+  assert.equal(out, '0.18.0 newest\n');
+});

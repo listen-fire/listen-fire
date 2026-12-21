@@ -31,6 +31,13 @@ if (dirname(folder) !== join(root, 'modules') || !existsSync(join(folder, 'packa
 }
 
 const programs = JSON.parse(readFileSync(join(root, 'programs.json'), 'utf8'));
+
+// A module that fills a host role states no adapter protocol minor (it speaks its role's contract, and `modules show` refuses it),
+// so only the newest release is named, which is the one check-module.sh skips the kit run under.
+if (typeof JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')).lf?.role === 'string') {
+  console.log(`${programs.newest} newest`);
+  process.exit(0);
+}
 const local = process.env.LF_PROGRAMS || undefined;
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
 for (const field of ['newest', 'tooling']) {
