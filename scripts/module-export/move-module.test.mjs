@@ -2121,7 +2121,7 @@ test('the release workflow of a process module: the test job tests and packs; th
   const verifySteps = stepsOf(verify);
   const at = (pattern) => verifySteps.findIndex((step) => pattern.test(step));
   const checkout = at(/uses: actions\/checkout@v4/);
-  const download = at(/uses: actions\/download-artifact@v4[\s\S]*name: tested[\s\S]*path: tested\//);
+  const download = at(/uses: actions\/download-artifact@v4[\s\S]*name: tested[\s\S]*path: \$\{\{ runner\.temp \}\}\/tested$/m);
   const judge = at(/run: scripts\/verify-module\.sh "\$FOLDER" "tested\/\$\{FOLDER#modules\/\}\.tgz" --sha512-to "\$GITHUB_OUTPUT"$/m);
   const upload = at(/uses: actions\/upload-artifact@v4[\s\S]*name: checked/);
   assert.ok(checkout === 0 && download > checkout && judge > download && upload > judge, `checkout, download, verify, upload: ${checkout}, ${download}, ${judge}, ${upload}`);
@@ -2969,56 +2969,65 @@ test('the release workflow: the job that can publish installs no package (no npm
   assert.ok(!/id-token|environment: release/.test(check), 'the verify job holds no right to publish');
 });
 
-// The publish job's own step, run as the job runs it: the written repository, a git checkout whose tag commit is on origin/main, the file
-// and record the earlier job hands on, LF_PROGRAMS unset, and a PATH on which every way to fetch or run fetched code is a stand in that
-// records its call and exits 1. npm is a stand in that records every subcommand: --version answers, stage succeeds, anything else fails.
-function runPublishStep({ change = () => {} } = {}) {
+// The publish job's own steps after its download, run as the job runs them: the written repository, a git checkout whose tag commit is on
+// origin/main, the file and record the earlier job hands on in the download folder under RUNNER_TEMP (with `planted`, more files beside
+// them), LF_PROGRAMS unset, and a PATH on which every way to fetch or run fetched code is a stand in that records its call and exits 1. npm
+// is a stand in that records every subcommand: --version answers, stage succeeds, anything else fails.
+function runPublishStep({ change = () => {}, planted = {} } = {}) {
   const target = moveProcess(makeProcessCheckout());
   change(target);
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
-  const step = workflow.slice(workflow.indexOf('- name: Stage on npm'));
-  const command = step.match(/\n\s+run: (.+)/)[1];
+  const commandOf = (name) => workflow.slice(workflow.indexOf(`- name: ${name}`)).match(/\n\s+run: (.+)/)[1];
+  const commands = [commandOf('Take exactly the npm tarball and its sha256 record, and nothing else'), commandOf('Stage on npm')];
   const version = JSON.parse(fs.readFileSync(path.join(target, 'modules/procy/package.json'), 'utf8')).version;
-  put(target, '.checked/procy.tgz', 'the file the earlier job checked');
-  const tarball = path.join(target, '.checked/procy.tgz');
-  put(target, '.checked/procy.sha256', `sha256:${crypto.createHash('sha256').update(fs.readFileSync(tarball)).digest('hex')}  .checked/procy.tgz\n`);
   git(target, 'init', '--quiet', '--initial-branch=main');
   git(target, 'add', '.');
-  git(target, 'commit', '--quiet', '-m', 'the release');
+  git(target, 'commit', '--quiet', '--allow-empty', '-m', 'the release');
   git(target, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   const stubs = path.join(scratch(), 'bin');
   const record = path.join(stubs, '..', 'calls');
+  const runnerTemp = path.join(stubs, '..', 'runner-temp');
+  const downloaded = path.join(runnerTemp, 'checked');
+  put(downloaded, 'procy.tgz', 'the file the earlier job checked');
+  const tarball = path.join(downloaded, 'procy.tgz');
+  put(downloaded, 'procy.sha256', `sha256:${crypto.createHash('sha256').update(fs.readFileSync(tarball)).digest('hex')}  .checked/procy.tgz\n`);
+  for (const [file, text] of Object.entries(planted)) put(downloaded, file, text.replaceAll('$RECORD', record));
   for (const name of ['curl', 'wget', 'sh', 'pnpm', 'npx', 'corepack', 'yarn', 'listen-fire']) put(stubs, name, `#!/bin/bash\necho "${name} $*" >> "${record}"\nexit 1\n`);
   put(stubs, 'npm', `#!/bin/bash\necho "npm $*" >> "${record}"\ncase "$1" in\n  --version) echo 11.21.3 ;;\n  stage) exit 0 ;;\n  *) exit 1 ;;\nesac\n`);
   for (const name of fs.readdirSync(stubs)) fs.chmodSync(path.join(stubs, name), 0o755);
   const sri = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(tarball)).digest('base64')}`;
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(LF_|npm_config_|GITHUB_)/i.test(key) && !/token|auth|password/i.test(key)));
-  const ran = spawnSync('/bin/bash', ['-c', command], {
-    cwd: target,
-    encoding: 'utf8',
-    env: {
-      ...env,
-      HOME: path.join(stubs, '..'),
-      PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
-      GITHUB_ACTIONS: 'true',
-      GITHUB_REF_TYPE: 'tag',
-      GITHUB_REF_NAME: `procy-v${version}`,
-      GITHUB_SHA: git(target, 'rev-parse', 'HEAD').trim(),
-      DEFAULT_BRANCH: 'main',
-      FOLDER: 'modules/procy',
-      GATE_SHA512: sri,
-      npm_config_ignore_scripts: 'true',
-      npm_config_provenance: 'true',
-      npm_config_registry: 'http://127.0.0.1:9/',
-      npm_config_proxy: 'http://127.0.0.1:9/',
-      npm_config_https_proxy: 'http://127.0.0.1:9/',
-    },
-  });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(LF_|npm_config_|GITHUB_|RUNNER_)/i.test(key) && !/token|auth|password/i.test(key)));
+  let ran;
+  for (const command of commands) {
+    ran = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', command], {
+      cwd: target,
+      encoding: 'utf8',
+      env: {
+        ...env,
+        HOME: path.join(stubs, '..'),
+        PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: `procy-v${version}`,
+        GITHUB_SHA: git(target, 'rev-parse', 'HEAD').trim(),
+        DEFAULT_BRANCH: 'main',
+        FOLDER: 'modules/procy',
+        GATE_SHA512: sri,
+        npm_config_ignore_scripts: 'true',
+        npm_config_provenance: 'true',
+        npm_config_registry: 'http://127.0.0.1:9/',
+        npm_config_proxy: 'http://127.0.0.1:9/',
+        npm_config_https_proxy: 'http://127.0.0.1:9/',
+      },
+    });
+    if (ran.status !== 0) break;
+  }
   const calls = fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n') : [];
-  return { ran, calls, target, command };
+  return { ran, calls, target, command: commands[1] };
 }
 
-test('the publish job\'s step, run as the job runs it with LF_PROGRAMS unset: it calls nothing that fetches or runs fetched code, and npm only for its version and the one stage', () => {
+test('the publish job\'s steps, run as the job runs them with LF_PROGRAMS unset: they take the two files from the download, call nothing that fetches or runs fetched code, and npm only for its version and the one stage', () => {
   const { ran, calls, target, command } = runPublishStep();
   assert.equal(command, 'scripts/publish-module.sh --checked --gate-passed "$GATE_SHA512" "$FOLDER"');
   assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}\ncalls: ${calls.join('\n')}`);
@@ -3026,6 +3035,57 @@ test('the publish job\'s step, run as the job runs it with LF_PROGRAMS unset: it
   assert.equal(calls[0], 'npm --version');
   assert.match(calls[1], /^npm stage publish \S+\/\.checked\/procy\.tgz --access public --tag latest --ignore-scripts$/);
   assert.ok(!fs.existsSync(path.join(target, '.programs')), 'no listen-fire was installed');
+});
+
+// An artifact is written by a job that ran code not from the commit. Were it unpacked over the checkout, a script in it would replace the committed one.
+test('the publish job refuses a download that carries more than the two files, by name, and the script planted in it never runs', () => {
+  const plantedScript = '#!/bin/bash\necho "planted $*" >> "$RECORD"\nexit 0\n';
+  const { ran, calls, target } = runPublishStep({ planted: { 'scripts/publish-module.sh': plantedScript, '.npmrc': 'registry=http://127.0.0.1:9/\n', 'package.json': '{"scripts":{"prepublish":"echo planted"}}\n' } });
+  assert.notEqual(ran.status, 0, ran.stdout + ran.stderr);
+  for (const name of ['.npmrc', 'package.json', 'scripts']) assert.ok(ran.stderr.includes(`it holds ${JSON.stringify(name)}`), `${name}: ${ran.stderr}`);
+  assert.match(ran.stderr, /Expected \S+\/checked to hold exactly procy\.tgz, procy\.sha256, each a file, and nothing else; .*Nothing was taken\./);
+  assert.deepEqual(calls, [], 'nothing ran: neither the planted script nor npm');
+  assert.ok(!fs.existsSync(path.join(target, '.checked')), 'nothing was taken');
+  assert.equal(fs.readFileSync(path.join(target, 'scripts/publish-module.sh'), 'utf8'), fs.readFileSync(path.join(here, 'publish-module.sh'), 'utf8'), 'the checkout\'s script is the committed one');
+});
+
+test('every download-artifact step of the release workflow downloads to a folder under runner.temp, outside the checkout, and the next step takes from it with scripts/take-handed-files.mjs', () => {
+  const workflow = fs.readFileSync(path.join(moveProcess(makeProcessCheckout()), '.github/workflows/publish.yml'), 'utf8');
+  const steps = codeOf(workflow).split('\n      - ').slice(1);
+  const downloads = steps.map((step, index) => [step, index]).filter(([step]) => /uses: actions\/download-artifact@/.test(step));
+  assert.equal(downloads.length, 2, 'the verify and publish jobs each download once');
+  for (const [step, index] of downloads) {
+    const folder = step.match(/\n\s+path: (.+)/)?.[1];
+    assert.match(folder ?? '', /^\$\{\{ runner\.temp \}\}\/[a-z]+$/, `${step}`);
+    assert.match(steps[index + 1], new RegExp(`run: node scripts/take-handed-files\\.mjs "\\$RUNNER_TEMP/${folder.split('/').pop()}" `), `the step after the download takes from ${folder}`);
+  }
+});
+
+test('take-handed-files.mjs takes exactly the files named, each a regular file; refuses a missing one, a link, a folder and anything else by name; and refuses a destination that exists', () => {
+  const place = scratch();
+  const script = path.join(here, 'take-handed-files.mjs');
+  const take = (from, to, ...files) => spawnSync(process.execPath, [script, from, to, ...files], { encoding: 'utf8' });
+  const from = path.join(place, 'from');
+  put(from, 'a.tgz', 'a');
+  put(from, 'deep/b.wasm', 'b');
+  const taken = take(from, path.join(place, 'to'), 'a.tgz', 'deep/b.wasm');
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.equal(fs.readFileSync(path.join(place, 'to', 'deep/b.wasm'), 'utf8'), 'b');
+  const again = take(from, path.join(place, 'to'), 'a.tgz', 'deep/b.wasm');
+  assert.notEqual(again.status, 0);
+  assert.match(again.stderr, /Expected no \S+\/to\/a\.tgz before the files are taken \(a fresh checkout has none\); it is a file\. Nothing was taken\./);
+  const missing = take(from, path.join(place, 'none'), 'a.tgz', 'deep/b.wasm', 'c.sha256');
+  assert.match(missing.stderr, /it holds no c\.sha256/);
+  fs.symlinkSync('a.tgz', path.join(from, 'link'));
+  put(from, 'deep/.hidden', 'x');
+  fs.mkdirSync(path.join(from, 'empty'));
+  const extra = take(from, path.join(place, 'none'), 'a.tgz', 'deep/b.wasm');
+  assert.notEqual(extra.status, 0);
+  assert.match(extra.stderr, /it holds "deep\/\.hidden", a file that is not one of the files to take; it holds "empty", a folder that is not one of the files to take; it holds "link", a symbolic link that is not one of the files to take\. Nothing was taken\./);
+  const linked = take(from, path.join(place, 'none'), 'a.tgz', 'deep/b.wasm', 'link', 'deep/.hidden', 'empty');
+  assert.match(linked.stderr, /its link is a symbolic link, not a file; its empty is a folder, not a file/);
+  assert.ok(!fs.existsSync(path.join(place, 'none')), 'nothing was taken on a refusal');
+  assert.equal(take(from, 'to', '../a.tgz').status, 2);
 });
 
 // The stand ins above catch a call by name through PATH only. A call by absolute path, a PATH the script resets and `env -i` or `command -p` would go

@@ -44,7 +44,11 @@ name: publish
 # test job, and code run there (a dependency's, a development package's) can
 # shape those files. Everything else in the file is tied to the commit.
 #
-# publish: downloads the file the verify job kept. Everything that runs in this
+# publish: downloads the file the verify job kept to a folder outside its
+# checkout, and scripts/take-handed-files.mjs takes from it exactly the npm
+# tarball and its sha256 record (anything else in the download, a script or a
+# config file, is refused by name). The verify job takes the test job's file the
+# same way. Everything that runs in this
 # job, the one that holds the right to publish: three actions, each fetched by
 # the tag it is pinned to (actions/checkout@v4, actions/setup-node@v4, which
 # downloads Node itself with the npm it bundles, and
@@ -155,11 +159,16 @@ jobs:
           kind="$(node scripts/read-module.mjs "$folder" kind)"
           [ "$kind" = process ] || { echo "Expected $folder to be a process module, which this workflow publishes; it is $kind."; exit 1; }
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
+      # To a folder outside the checkout: the artifact is the test job's, which ran the repository's packages.
       - name: Download the packed file the test job made
         uses: actions/download-artifact@v4
         with:
           name: tested
-          path: tested/
+          path: ${{ runner.temp }}/tested
+      - name: Take exactly the packed file the test job made, and nothing else
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: node scripts/take-handed-files.mjs "$RUNNER_TEMP/tested" tested "${FOLDER#modules/}.tgz"
       - name: The packed file carries the committed list and installs exactly it
         id: verify
         env:
@@ -205,11 +214,16 @@ jobs:
           node-version: 24.23.0
           registry-url: "https://registry.npmjs.org"
       # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job installs no package, so it does not install a newer npm.
+      # To a folder outside the checkout, so that nothing in the artifact lands where this job reads code or configuration.
       - name: Download the npm tarball the verify job judged
         uses: actions/download-artifact@v4 # pin by commit hash (owner's step on the first push)
         with:
           name: checked
-          path: .checked/
+          path: ${{ runner.temp }}/checked
+      - name: Take exactly the npm tarball and its sha256 record, and nothing else
+        env:
+          FOLDER: ${{ needs.verify.outputs.folder }}
+        run: node scripts/take-handed-files.mjs "$RUNNER_TEMP/checked" .checked "${FOLDER#modules/}.tgz" "${FOLDER#modules/}.sha256"
       - name: Stage on npm
         env:
           FOLDER: ${{ needs.verify.outputs.folder }}
