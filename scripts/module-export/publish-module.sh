@@ -54,8 +54,12 @@
 # can edit the workflow or set GITHUB_ACTIONS can state it falsely, and that is
 # the publisher's own right. Code that runs in the job that gives it, before the
 # gate, could state it falsely too (by changing the file, the gate script or the
-# job's output): publish.yml gives it from the verify job, a fresh checkout in
-# which none of the repository's packages is installed. By hand, with no --gate-passed, the gate runs here. The gate reads the
+# job's output). A process module's publish.yml gives it from the verify job, a
+# fresh checkout in which none of the repository's packages is installed. A
+# module with a component's publish.yml gives it from the judge job, which
+# installs nothing and judges the files the verify job uploaded; that verify job
+# installs the packages and runs the whole check, so the built files are its
+# word. By hand, with no --gate-passed, the gate runs here. The gate reads the
 # npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
 # on 127.0.0.1, and is refused in GitHub Actions. LF_OFFLINE_PROOF=1 marks a
 # run that is an offline proof, which cannot reach the registry: such a run

@@ -116,6 +116,17 @@ const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
 // them gives the release before the split: one job that holds both rights and calls publish-module.sh in a form that no longer pushes.
 export const RELEASE_JOBS = ['verify', 'judge', 'push-component', 'publish'];
 
+// The one line of the template's publish.yml header that says which packages' install scripts run: the move writes it from the data.
+const INSTALL_SCRIPTS_LINE = /^# The packages it names: .*$/gm;
+
+/** The template's publish.yml with its install scripts line saying the module's own list, refused when the template has not exactly one such line. */
+export function releaseWorkflowWith(text, installScripts, templateRoot) {
+  const found = text.match(INSTALL_SCRIPTS_LINE) ?? [];
+  if (found.length !== 1) throw new Refusal(`the template's ${templateRoot}/.github/workflows/publish.yml has ${found.length} lines that begin "# The packages it names: "; the move writes the module's list of packages whose install scripts run on exactly one. The template must carry the release workflow patch (template-release-workflow.patch).`);
+  const names = Object.keys(installScripts);
+  return text.replace(INSTALL_SCRIPTS_LINE, `# The packages it names: ${names.length === 0 ? 'none' : Object.entries(installScripts).map(([each, reason]) => `${each} (${reason})`).join('; ')}.`);
+}
+
 /** Refuses a template whose release workflow, read as YAML, lacks a job of RELEASE_JOBS. */
 export function refuseOldReleaseWorkflow(text, templateRoot) {
   const file = `${templateRoot}/.github/workflows/publish.yml`;
@@ -979,6 +990,7 @@ export function moveModule(options, log = console.log) {
     // Always written, empty or not: an empty list runs no install script, and the template's own root names none.
     const installScripts = installScriptsFor(name, { table: options.installScriptsTable });
     rootPkg.pnpm = { ...rootPkg.pnpm, onlyBuiltDependencies: Object.keys(installScripts) };
+    if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWith(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), installScripts, templateRoot)));
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
     const { all: allAudit, applied: audit } = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
     if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };

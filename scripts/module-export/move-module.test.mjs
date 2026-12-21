@@ -118,7 +118,7 @@ function makeMainCheckout() {
 }
 
 // A release workflow with the jobs named, each a job of one step: the shape the move reads the template's publish.yml for.
-const releaseWorkflowOf = (jobs) => `name: publish\non:\n  push:\n    tags:\n      - "*-v*"\njobs:\n${jobs.map((job) => `  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${job}\n`).join('')}`;
+const releaseWorkflowOf = (jobs) => `name: publish\n# The packages it names: none.\non:\n  push:\n    tags:\n      - "*-v*"\njobs:\n${jobs.map((job) => `  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${job}\n`).join('')}`;
 
 function makeTemplate() {
   const template = scratch();
@@ -140,6 +140,22 @@ function makeTemplate() {
 }
 
 const options = (fixture, template, target, extra = {}) => ({ module: 'foo', from: fixture.main, ref: fixture.first, target, template, ...extra });
+
+test('the release workflow of a module with a component says, on its one line for it, the packages whose install scripts run: slack\'s one, or none; a template without that line is refused', () => {
+  const fixture = makeMainCheckout();
+  const headerOf = (target) => fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8').split('\n').filter((line) => line.startsWith('# The packages it names: '));
+  const slack = installScriptsFor('slack', {});
+  const named = path.join(scratch(), 'named');
+  moveModule(options(fixture, makeTemplate(), named, { installScriptsTable: { foo: slack } }), quiet);
+  assert.deepEqual(headerOf(named), [`# The packages it names: better-sqlite3 (${slack['better-sqlite3']}).`]);
+  const none = path.join(scratch(), 'none');
+  moveModule(options(fixture, makeTemplate(), none, { installScriptsTable: {} }), quiet);
+  assert.deepEqual(headerOf(none), ['# The packages it names: none.']);
+  const template = makeTemplate();
+  put(template, '.github/workflows/publish.yml', releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace('# The packages it names: none.\n', ''));
+  git(template, 'commit', '--quiet', '-am', 'no line');
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /has 0 lines that begin "# The packages it names: "/);
+});
 
 test('the move refuses a template whose release workflow lacks the jobs verify, judge, push-component and publish, read as YAML: it would give the release before the split', () => {
   const fixture = makeMainCheckout();
@@ -3713,7 +3729,7 @@ test('judge-packed.mjs --component, run as the verify job runs it: a clean file 
   assert.match(outside.stderr, /Expected --component to name the component under/);
 });
 
-test('the CONTRIBUTING of a module with a component describes the release in five jobs: the push by push-component.sh, with no npm right, before the npm step, which downloads no program; and the known limit of the installer', () => {
+test('the CONTRIBUTING of a module with a component describes the release in five jobs: the push by push-component.sh, with no npm right, before the npm step, which runs three actions, git, Node, npm and the repository\'s scripts; and the known limit of the installer', () => {
   const text = fs.readFileSync(path.join(here, 'templates/CONTRIBUTING.md'), 'utf8');
   assert.doesNotMatch(text, /Pushing the tag runs the check again/);
   for (const said of [
@@ -3722,7 +3738,9 @@ test('the CONTRIBUTING of a module with a component describes the release in fiv
     'The judge does not cover the built files: the WebAssembly file and anything under `dist/` are the word of the verify job that built them.',
     'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.',
     'The publish job starts once the WebAssembly file is in the registry.',
-    'It runs Node, git and npm, and downloads no program.',
+    'It downloads the files the verify job uploaded with `actions/download-artifact@v4`',
+    'It runs three actions fetched by tag (`actions/checkout@v4`, `actions/setup-node@v4`, which downloads Node itself with the npm it bundles, and `actions/download-artifact@v4`), then git, Node, npm and this repository\'s scripts; it installs no package and runs no installer.',
+    'when the owner has given the `release` environment required reviewers (a setting of the repository on GitHub, which the export does not make)',
     '`scripts/judge-packed.mjs --component`',
     'this repository holds no checksum of its installer',
     'A rerun of the push-component job finds the same file in the registry and passes',
