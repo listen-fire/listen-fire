@@ -148,7 +148,7 @@ pins="$scratch/pins.json"
 if [ -n "${LF_ENGINE_LOCK:-}" ]; then
   [ -f "$LF_ENGINE_LOCK" ] || { echo "Expected LF_ENGINE_LOCK to name a lock file; found $LF_ENGINE_LOCK, which is not one." >&2; exit 2; }
   export LF_ENGINE_LOCK
-  stood_in "the holds and pins read the lock file $LF_ENGINE_LOCK (from another commit of the engine) in place of the checkout's own"
+  stood_in "the holds and pins read the lock file $LF_ENGINE_LOCK ($(node "$here/scripts/sha256.mjs" "$LF_ENGINE_LOCK"), said to be from another commit of the engine, not checked) in place of the checkout's own"
 fi
 step "3. install, offline"
 "$here/scripts/offline-install.sh" "$scratch/repo" "$engine" "$pins" "$scratch"
