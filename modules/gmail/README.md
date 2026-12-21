@@ -85,7 +85,6 @@ Refusals, each before anything is sent or stored:
 A file's name and content type go into the message's headers as follows:
 
 - A name that is a path (`../x`, `a/b.txt`) goes out as its last segment (`x`, `b.txt`); a name with nothing after the last `/`, or only dots or blanks (`.`, `..`), goes out as `attachment`.
-- A `"` or a `\` in a name is written with a `\` before it, so the name ends where the name ends.
 - A name with a character outside ASCII (`Rechnung März.pdf`) goes out twice in each header that carries it: as `filename*=UTF-8''Rechnung%20M%C3%A4rz.pdf` (RFC 2231) and as a plain `filename="Rechnung M_rz.pdf"` with `_` for each such character, so the headers a file adds are all 7 bit. The content type's `name` is written the same way.
 - A `"` or `\` in a file name goes out as `_` (`a"b.txt` is sent as `a_b.txt`); the full name outside ASCII keeps them, percent encoded.
 - A content type goes out as its `type/subtype`, with a `charset` kept on a `text/` type and any other parameter left off. A file made from text in the program goes out as `text/plain; charset=utf-8` (or the type given, with `charset=utf-8` added). One that is not a `type/subtype` made of letters, digits and the symbols `!#$%&'*+.^_`{|}~-`, and any `multipart/` or `message/` type, goes out as `application/octet-stream`: the type is a label for the reader's mail program, the bytes are the file, and the message was wanted, so it is sent rather than refused.
