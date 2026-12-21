@@ -3119,6 +3119,8 @@ test('publish-module.sh: a list that fails the gate stages nothing, with or with
 });
 
 // A written repository as the verify job's fresh checkout holds it: the scripts, the committed lock and module, and no node_modules anywhere.
+// The install entry the verify job's fixture commits: one a start of the module accepts.
+const VERIFY_ENTRY = 'name: procy\nkind: core\nslot: models\ncommand: [node, node_modules/@listen-fire/procy/dist/index.js]\n';
 function verifyRoot({ registryUrl, integrity }) {
   const root = fs.realpathSync(scratch());
   for (const file of fs.readdirSync(here).filter((name) => /\.(mjs|sh)$/.test(name) && !/^move-module/.test(name))) {
@@ -3126,16 +3128,16 @@ function verifyRoot({ registryUrl, integrity }) {
     fs.chmodSync(path.join(root, 'scripts', file), 0o755);
   }
   put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
-  const manifest = { name: '@listen-fire/procy', version: '1.0.0', license: 'Apache-2.0', main: 'dist/index.js', types: 'dist/index.d.ts', lfNode: { reaches: ['api.procy.example'] }, dependencies: { leaf: '^1.0.0' }, files: ['dist', 'lf-external.yaml', 'npm-shrinkwrap.json'] };
+  const manifest = { name: '@listen-fire/procy', version: '1.0.0', license: 'Apache-2.0', main: 'dist/index.js', types: 'dist/index.d.ts', engines: { node: '>=24' }, lfNode: { reaches: ['api.procy.example'] }, dependencies: { leaf: '^1.0.0' }, files: ['dist', 'lf-external.yaml', 'npm-shrinkwrap.json'] };
   put(root, 'modules/procy/package.json', `${JSON.stringify(manifest, null, 2)}\n`);
-  put(root, 'modules/procy/lf-external.yaml', 'name: procy\n');
+  put(root, 'modules/procy/lf-external.yaml', VERIFY_ENTRY);
   put(root, 'pnpm-lock.yaml', `lockfileVersion: '9.0'\n\nimporters:\n\n  modules/procy:\n    dependencies:\n      leaf:\n        specifier: ^1.0.0\n        version: 1.0.5\n\npackages:\n\n  leaf@1.0.5:\n    resolution: {integrity: ${integrity}}\n\nsnapshots:\n\n  leaf@1.0.5: {}\n`);
   // The list as the test job makes it, from the same lock, for the file it packs.
   const made = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/procy'), '--lock', path.join(root, 'pnpm-lock.yaml'), '--registry', registryUrl], { cwd: root, encoding: 'utf8' });
   assert.equal(made.status, 0, made.stdout + made.stderr);
   const list = fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8');
   fs.rmSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'));
-  const pack = ({ packed = manifest, shrinkwrap = list, entry = 'name: procy\n', link = false, extra = {}, without = [] } = {}) => {
+  const pack = ({ packed = manifest, shrinkwrap = list, entry = VERIFY_ENTRY, link = false, extra = {}, without = [] } = {}) => {
     const dir = fs.mkdtempSync(path.join(root, 'pack-'));
     put(dir, 'package/package.json', JSON.stringify(packed));
     put(dir, 'package/npm-shrinkwrap.json', shrinkwrap);
