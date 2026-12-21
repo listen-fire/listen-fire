@@ -30,6 +30,44 @@ pub struct Facts {
     pub deliveries: Deliveries,
     /// `lf.kit.stateWrites`: the write programs whose write lands in the module's state, not at the vendor.
     pub state_writes: Vec<String>,
+    /// `lf.kit.kindByBody`: what a request is, told by its JSON body, for a vendor whose every request is one POST to one path.
+    pub kind_by_body: Vec<BodyMatch>,
+    /// `lf.kit.where`: the record types the kit's read programs read only with a filter, for a read that answers only what its WHERE names.
+    pub filters: Vec<ReadFilter>,
+    /// `lf.kit.neverPages`: the record types of collections whose list the vendor never pages, which the kit does not judge for a second page.
+    pub never_pages: Vec<String>,
+}
+
+/// One entry of `lf.kit.where`: a record type, and the fields and values every walk onto it is narrowed by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadFilter {
+    pub type_name: String,
+    pub fields: Vec<(String, Value)>,
+}
+
+/// What a request is to the kit's judges: a write, a read, or neither (a handshake, or a listing the run should not judge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RequestKind {
+    Write,
+    Read,
+    Neither,
+}
+
+/// One entry of `lf.kit.kindByBody`: members of a request's JSON body, each named by its path (`params.name`), and the value each must hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyMatch {
+    pub fields: Vec<(String, Value)>,
+    pub kind: RequestKind,
+}
+
+/// The kind the first entry that takes `body` declares. A body that is not JSON is taken by none.
+pub fn kind_by_body(matches: &[BodyMatch], body: &[u8]) -> Option<RequestKind> {
+    if matches.is_empty() {
+        return None;
+    }
+    let json: Value = serde_json::from_slice(body).ok()?;
+    let holds = |path: &str, want: &Value| path.split('.').try_fold(&json, |at, member| at.get(member)) == Some(want);
+    matches.iter().find(|entry| entry.fields.iter().all(|(path, want)| holds(path, want))).map(|entry| entry.kind)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -82,6 +120,40 @@ pub const REFUSED_FOR_SIGNATURE: &str = "signature_invalid";
 pub struct CredentialFacts {
     pub answers: Vec<String>,
     pub declared: Option<String>,
+}
+
+/// Written at the start of a credential answer, it stands for the address the module is told its vendor is at: the kit's proxy, with the fake's path.
+/// The kit calls that address `baseUrl` already (the delivery a fake makes is asked for with it), so the slot takes its name.
+pub const BASE_URL_SLOT: &str = "{baseUrl}";
+
+impl CredentialFacts {
+    /// The answers as the kit types them, each `{baseUrl}` replaced with `base_url`.
+    pub fn answers_at(&self, base_url: &str) -> Vec<String> {
+        self.answers.iter().map(|answer| match answer.strip_prefix(BASE_URL_SLOT) {
+            Some(path) => format!("{}{path}", base_url.trim_end_matches('/')),
+            None => answer.clone(),
+        }).collect()
+    }
+
+    /// The answers that hold `{baseUrl}`, by their index in the list.
+    pub fn pointed_at_the_fake(&self) -> Vec<(usize, &str)> {
+        self.answers.iter().enumerate().filter(|(_, answer)| answer.starts_with(BASE_URL_SLOT)).map(|(at, answer)| (at, answer.as_str())).collect()
+    }
+}
+
+/// `{baseUrl}` begins an answer, and only a path may follow it: the slot is the whole address up to there.
+fn base_url_slot_checked(answers: &[String], fake: bool) -> Result<(), String> {
+    for (at, answer) in answers.iter().enumerate() {
+        let Some(found) = answer.find(BASE_URL_SLOT) else { continue };
+        let rest = &answer[found + BASE_URL_SLOT.len()..];
+        if found != 0 || !(rest.is_empty() || rest.starts_with('/')) {
+            return Err(format!("lf.kit.credential.answers[{at}] is \"{answer}\": {BASE_URL_SLOT} begins an answer, and only a path that starts with / may follow it"));
+        }
+        if !fake {
+            return Err(format!("lf.kit.credential.answers[{at}] is \"{answer}\": {BASE_URL_SLOT} stands for the address of the fake the kit starts, and the module declares no fake (lf.kit.fake); declare one, or type the address"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -141,7 +213,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody", "where", "neverPages"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -183,6 +255,9 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
     if fake.is_some() && credential.is_none() {
         return Err("lf.kit.credential is required: { \"answers\": [...] }".into());
     }
+    if let Some(credential) = &credential {
+        base_url_slot_checked(&credential.answers, fake.is_some())?;
+    }
     let oauth = object(kit.get("oauth"), "lf.kit.oauth")?
         .map(|o| -> Result<OauthFacts, String> {
             Ok(OauthFacts {
@@ -203,6 +278,9 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         })
         .transpose()?;
     let only_reads = patterns(kit.get("onlyReads"), "lf.kit.onlyReads")?;
+    let kind_by_body = body_matches(kit.get("kindByBody"))?;
+    let filters = read_filters(kit.get("where"))?;
+    let never_pages = never_paging(kit.get("neverPages"))?;
     let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
         .map(|s| -> Result<SlowDownAnswer, String> {
             let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
@@ -265,7 +343,91 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         state,
         deliveries,
         state_writes,
+        kind_by_body,
+        filters,
+        never_pages,
     })
+}
+
+/// `lf.kit.neverPages`: `["<record type>"]`, keyed by type as `where` is. Held against the read plan once it is known.
+fn never_paging(value: Option<&Value>) -> Result<Vec<String>, String> {
+    const SHAPE: &str = "lf.kit.neverPages must be a list of record types, such as [\"Issue\"]: each the record type of a collection whose list the vendor never pages";
+    match value {
+        None => Ok(Vec::new()),
+        Some(Value::Array(types)) => types.iter().map(|type_name| type_name.as_str().filter(|name| !name.is_empty()).map(String::from).ok_or(SHAPE.to_string())).collect(),
+        Some(_) => Err(SHAPE.into()),
+    }
+}
+
+/// `lf.kit.where`: `{ "<record type>": { "<field>": <text, number, true or false> } }`. Keyed by type, not written as WHERE text, because the
+/// kit decides which walks its read programs take and puts the filter on every one that lands on the type.
+fn read_filters(value: Option<&Value>) -> Result<Vec<ReadFilter>, String> {
+    let types = match value {
+        None => return Ok(Vec::new()),
+        Some(Value::Object(types)) => types,
+        Some(_) => return Err("lf.kit.where must be an object: { \"<record type>\": { \"<field>\": <value> } }".into()),
+    };
+    types
+        .iter()
+        .map(|(type_name, fields)| {
+            let at = format!("lf.kit.where.{type_name}");
+            let fields = match fields {
+                Value::Object(fields) if !fields.is_empty() => fields,
+                _ => return Err(format!("{at} must be an object naming at least one field and the value the read asks for, such as {{ \"Cell\": \"A1\" }}")),
+            };
+            let fields = fields
+                .iter()
+                .map(|(field, value)| match value {
+                    Value::String(_) | Value::Number(_) | Value::Bool(_) => Ok((field.clone(), value.clone())),
+                    _ => Err(format!("{at}.{field} must be text, a number, true or false: the read asks for records whose field equals it")),
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(ReadFilter { type_name: type_name.clone(), fields })
+        })
+        .collect()
+}
+
+/// `lf.kit.kindByBody`: `[{ "match": { "<member path>": <value> }, "kind": "write" | "read" | "neither" }]`, the first entry that takes a request deciding.
+fn body_matches(value: Option<&Value>) -> Result<Vec<BodyMatch>, String> {
+    let entries = match value {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err("lf.kit.kindByBody must be a list of { \"match\": { \"<member>\": <value> }, \"kind\": \"write\" | \"read\" | \"neither\" }".into()),
+    };
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let at = format!("lf.kit.kindByBody[{index}]");
+            let entry = entry.as_object().ok_or_else(|| format!("{at} is not an object: give {{ \"match\": {{ \"<member>\": <value> }}, \"kind\": \"write\" | \"read\" | \"neither\" }}"))?;
+            if let Some(unknown) = entry.keys().find(|key| !["match", "kind"].contains(&key.as_str())) {
+                return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: match, kind)"));
+            }
+            let kind = match entry.get("kind").and_then(Value::as_str) {
+                Some("write") => RequestKind::Write,
+                Some("read") => RequestKind::Read,
+                Some("neither") => RequestKind::Neither,
+                _ => return Err(format!("{at}.kind must be \"write\", \"read\" or \"neither\"")),
+            };
+            let fields = match entry.get("match") {
+                Some(Value::Object(fields)) if !fields.is_empty() => fields,
+                _ => return Err(format!("{at}.match must be an object naming at least one member of the request's JSON body, such as {{ \"method\": \"tools/call\" }}")),
+            };
+            let fields = fields
+                .iter()
+                .map(|(path, want)| {
+                    if path.split('.').any(str::is_empty) {
+                        return Err(format!("{at}.match has \"{path}\", which is no member's path: name members joined by ., such as params.name"));
+                    }
+                    if want.is_object() || want.is_array() {
+                        return Err(format!("{at}.match.{path} must be text, a number, true, false or null: a member is matched by its value"));
+                    }
+                    Ok((path.clone(), want.clone()))
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(BodyMatch { fields, kind })
+        })
+        .collect()
 }
 
 /// `[{ "method": ..., "path": ... }]`, as `lf.kit.onlyReads` and a refused delivery's `mayReach` list requests.
@@ -677,6 +839,104 @@ mod tests {
         let manifest = std::fs::read_to_string(dir2.join("package.json")).unwrap().replace(r#""deliveries":"#, r#""stateWrites": ["grant"], "deliveries":"#);
         std::fs::write(dir2.join("package.json"), manifest).unwrap();
         assert_eq!(facts_in("@lf/x", &dir2).err().unwrap(), format!("lf.kit.stateWrites names grant, which is no program: there is no grant.mvt in {}", dir2.join("kit-writes").display()));
+    }
+
+    const RPC_KINDS: &str = r#"[
+        { "match": { "method": "initialize" }, "kind": "neither" },
+        { "match": { "method": "tools/call", "params.name": "create_issue" }, "kind": "write" },
+        { "match": { "method": "tools/call" }, "kind": "read" }
+    ]"#;
+
+    fn with_kinds(kinds: &str) -> Folder {
+        folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "kindByBody": {kinds} }} }} }}"#))
+    }
+
+    #[test]
+    fn a_request_is_told_by_the_first_entry_its_json_body_matches_and_a_body_that_is_not_json_by_none() {
+        let dir = with_kinds(RPC_KINDS);
+        let kinds = facts_in("@lf/x", &dir).unwrap().kind_by_body;
+        let told = |body: &str| kind_by_body(&kinds, body.as_bytes());
+        assert_eq!(told(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), Some(RequestKind::Neither));
+        assert_eq!(told(r#"{"id":2,"method":"tools/call","params":{"name":"create_issue","arguments":{}}}"#), Some(RequestKind::Write));
+        assert_eq!(told(r#"{"id":3,"method":"tools/call","params":{"name":"list_issues"}}"#), Some(RequestKind::Read));
+        assert_eq!(told(r#"{"id":4,"method":"tools/list"}"#), None, "no entry takes it, so its method and path tell it");
+        assert_eq!(told(r#"{"method":"tools/call","params":"create_issue"}"#), Some(RequestKind::Read), "params.name is no member of a text");
+        assert_eq!(told("method=initialize"), None);
+        assert_eq!(told(""), None);
+        let numbers = with_kinds(r#"[{ "match": { "op": 7, "dry": true }, "kind": "read" }]"#);
+        let kinds = facts_in("@lf/x", &numbers).unwrap().kind_by_body;
+        assert_eq!(kind_by_body(&kinds, br#"{"op":7,"dry":true}"#), Some(RequestKind::Read));
+        assert_eq!(kind_by_body(&kinds, br#"{"op":"7","dry":true}"#), None, "a value is matched as it is, text never as a number");
+        assert!(facts_in("@lf/x", &folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#)).unwrap().kind_by_body.is_empty());
+    }
+
+    #[test]
+    fn never_pages_is_a_list_of_record_types_and_anything_else_is_refused_by_name() {
+        let with = |types: &str| folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "neverPages": {types} }} }} }}"#));
+        assert_eq!(facts_in("@lf/x", &with(r#"["Issue", "Label"]"#)).unwrap().never_pages, vec!["Issue".to_string(), "Label".to_string()]);
+        let shape = r#"lf.kit.neverPages must be a list of record types, such as ["Issue"]: each the record type of a collection whose list the vendor never pages"#;
+        for wrong in [r#""Issue""#, r#"[""]"#, r#"[3]"#, r#"{ "Issue": true }"#] {
+            assert_eq!(facts_in("@lf/x", &with(wrong)).err().unwrap(), shape, "{wrong}");
+        }
+        assert!(facts_in("@lf/x", &folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#)).unwrap().never_pages.is_empty());
+    }
+
+    #[test]
+    fn a_kind_by_body_entry_that_is_not_an_object_or_matches_nothing_is_refused_by_name() {
+        let refused = |kinds: &str| facts_in("@lf/x", &with_kinds(kinds)).err().unwrap();
+        assert_eq!(refused(r#"{ "method": "initialize" }"#), r#"lf.kit.kindByBody must be a list of { "match": { "<member>": <value> }, "kind": "write" | "read" | "neither" }"#);
+        assert_eq!(refused(r#"["initialize"]"#), r#"lf.kit.kindByBody[0] is not an object: give { "match": { "<member>": <value> }, "kind": "write" | "read" | "neither" }"#);
+        assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "write" }, { "match": {}, "kind": "read" }]"#), r#"lf.kit.kindByBody[1].match must be an object naming at least one member of the request's JSON body, such as { "method": "tools/call" }"#);
+        assert_eq!(refused(r#"[{ "match": "tools/call", "kind": "read" }]"#), r#"lf.kit.kindByBody[0].match must be an object naming at least one member of the request's JSON body, such as { "method": "tools/call" }"#);
+        assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "writes" }]"#), r#"lf.kit.kindByBody[0].kind must be "write", "read" or "neither""#);
+        assert_eq!(refused(r#"[{ "match": { "params": { "name": "x" } }, "kind": "write" }]"#), r#"lf.kit.kindByBody[0].match.params must be text, a number, true, false or null: a member is matched by its value"#);
+        assert_eq!(refused(r#"[{ "match": { "params..name": "x" }, "kind": "write" }]"#), r#"lf.kit.kindByBody[0].match has "params..name", which is no member's path: name members joined by ., such as params.name"#);
+        assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "write", "path": "/rpc" }]"#), r#"lf.kit.kindByBody[0] has "path", which the kit does not read (it reads: match, kind)"#);
+    }
+
+    #[test]
+    fn a_filter_is_read_by_record_type_with_its_fields_and_values() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] }, "where": { "Cell": { "Cell": "A1" }, "Label": { "Code": "red", "Rank": 2, "Open": false } } } } }"#);
+        let filters = facts_in("@lf/x", &dir).unwrap().filters;
+        assert_eq!(
+            filters,
+            vec![
+                ReadFilter { type_name: "Cell".into(), fields: vec![("Cell".into(), serde_json::json!("A1"))] },
+                ReadFilter { type_name: "Label".into(), fields: vec![("Code".into(), serde_json::json!("red")), ("Open".into(), serde_json::json!(false)), ("Rank".into(), serde_json::json!(2))] },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filter_that_is_not_an_object_of_fields_and_plain_values_is_refused_by_name() {
+        let refused = |filters: &str| facts_in("@lf/x", &folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "where": {filters} }} }} }}"#))).err().unwrap();
+        assert_eq!(refused(r#"["Cell"]"#), r#"lf.kit.where must be an object: { "<record type>": { "<field>": <value> } }"#);
+        assert_eq!(refused(r#"{ "Cell": "A1" }"#), r#"lf.kit.where.Cell must be an object naming at least one field and the value the read asks for, such as { "Cell": "A1" }"#);
+        assert_eq!(refused(r#"{ "Cell": {} }"#), r#"lf.kit.where.Cell must be an object naming at least one field and the value the read asks for, such as { "Cell": "A1" }"#);
+        for value in ["null", "[\"A1\"]", "{ \"a\": 1 }"] {
+            assert_eq!(refused(&format!(r#"{{ "Cell": {{ "Cell": {value} }} }}"#)), "lf.kit.where.Cell.Cell must be text, a number, true or false: the read asks for records whose field equals it");
+        }
+    }
+
+    #[test]
+    fn a_credential_answer_may_begin_with_the_fakes_address_and_a_path() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": ["{baseUrl}/mcp", "token", "{baseUrl}"] } } } }"#);
+        let credential = facts_in("@lf/x", &dir).unwrap().credential.unwrap();
+        assert_eq!(credential.answers_at("http://127.0.0.1:4567/v1/"), vec!["http://127.0.0.1:4567/v1/mcp", "token", "http://127.0.0.1:4567/v1"]);
+        assert_eq!(credential.pointed_at_the_fake(), vec![(0, "{baseUrl}/mcp"), (2, "{baseUrl}")]);
+        let plain = CredentialFacts { answers: vec!["token".into()], declared: None };
+        assert_eq!(plain.answers_at("http://127.0.0.1:1"), vec!["token"]);
+        assert!(plain.pointed_at_the_fake().is_empty());
+    }
+
+    #[test]
+    fn the_fakes_address_in_an_answer_with_no_fake_or_not_at_its_start_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@acme/words", "lf": { "kit": { "credential": { "answers": ["{baseUrl}/mcp"] } } } }"#);
+        assert_eq!(facts_in("@acme/words", &dir).err().unwrap(), "lf.kit.credential.answers[0] is \"{baseUrl}/mcp\": {baseUrl} stands for the address of the fake the kit starts, and the module declares no fake (lf.kit.fake); declare one, or type the address");
+        for answer in ["https://x{baseUrl}", "{baseUrl}mcp", "{baseUrl}?a=1"] {
+            let dir = folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": ["t", "{answer}"] }} }} }} }}"#));
+            assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), format!("lf.kit.credential.answers[1] is \"{answer}\": {{baseUrl}} begins an answer, and only a path that starts with / may follow it"));
+        }
     }
 
     #[test]

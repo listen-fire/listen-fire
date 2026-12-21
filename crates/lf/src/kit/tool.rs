@@ -258,7 +258,7 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
         ]);
     }
     tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await?;
-    credential_added(tool, facts, &proxy).await?;
+    credential_added(tool, facts, &setup.base_url).await?;
     seed_state(tool, facts)
 }
 
@@ -330,16 +330,17 @@ fn credential_add(facts: &Facts, credential: &CredentialFacts) -> Vec<String> {
     add
 }
 
-/// The credential `kit_test`, signed in at `proxy` for a module that signs in with OAuth.
-async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
+/// The credential `kit_test`, its answers pointed at `base_url` where they say `{baseUrl}`, and signed in at the proxy for a module that signs in with OAuth.
+async fn credential_added(tool: &Tool, facts: &Facts, base_url: &str) -> Result<(), Stop> {
     let credential = facts.credential.as_ref().ok_or(CREDENTIAL_REQUIRED)?;
     let mut add = credential_add(facts, credential);
+    let answers = credential.answers_at(base_url);
     match &facts.oauth {
-        None => tool.must(&add.iter().map(String::as_str).collect::<Vec<_>>(), &credential.answers).await.map(|_| ()),
+        None => tool.must(&add.iter().map(String::as_str).collect::<Vec<_>>(), &answers).await.map(|_| ()),
         Some(oauth) => {
             let port = free_port().await?;
             add.extend(["--headless".into(), "--redirect-port".into(), port.to_string()]);
-            signed_in(tool, &add, &credential.answers, &joined(proxy, &oauth.authorize_path)).await
+            signed_in(tool, &add, &answers, &joined(&origin_of(base_url)?, &oauth.authorize_path)).await
         }
     }
 }
@@ -347,10 +348,10 @@ async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(),
 /// A module with a fake always has a credential (crate::kit::facts); this is for one that reached here without.
 const CREDENTIAL_REQUIRED: &str = "lf.kit.credential is required: { \"answers\": [...] }";
 
-/// A fresh fake never issued the tokens an earlier fake did, so a module that signs in with OAuth signs in again on each one; `proxy` already points at it.
-pub async fn signed_in_again(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
+/// A fresh fake never issued the tokens an earlier fake did, so a module that signs in with OAuth signs in again on each one; `base_url` (the proxy, with the fake's path) already points at it.
+pub async fn signed_in_again(tool: &Tool, facts: &Facts, base_url: &str) -> Result<(), Stop> {
     tool.must(&["credential", "delete", CREDENTIAL], &[]).await?;
-    credential_added(tool, facts, proxy).await?;
+    credential_added(tool, facts, base_url).await?;
     seed_state(tool, facts)
 }
 

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::compare::{NoRun, RunResult};
-use super::facts::RequestPattern;
+use super::facts::{kind_by_body, BodyMatch, RequestKind, RequestPattern};
 use super::programs::{NestedRead, ReadPlan, RecordRead};
 use super::proxy::Exchange;
 use crate::json::Js;
@@ -30,6 +30,10 @@ pub struct CleanRun {
     pub writes_folder: String,
     /// The module's requests that only read though they are not GET (`lf.kit.onlyReads`): such a query may carry its page in its body.
     pub only_reads: Vec<RequestPattern>,
+    /// `lf.kit.kindByBody`: a request one of them tells is a read pages by its body too.
+    pub by_body: Vec<BodyMatch>,
+    /// `lf.kit.neverPages`: the record types of collections whose list the vendor never pages.
+    pub never_pages: Vec<String>,
 }
 
 pub struct Coverage {
@@ -47,10 +51,43 @@ pub enum SecondPage {
     NotSeen,
     /// The module has no collection a program can read, so it has no list to page.
     NoReadableCollection,
+    /// Every collection the kit reads is of a type `lf.kit.neverPages` declares, so no second page is judged.
+    DeclaredNeverPages,
 }
 
 impl SecondPage {
     pub const NO_READABLE_COLLECTION: &'static str = "the module has no collection a program can read, so it has no list to page";
+    pub const DECLARED_NEVER_PAGES: &'static str = "every list the kit reads is of a type lf.kit.neverPages declares never pages, so no second page is judged";
+}
+
+/// Each type `lf.kit.neverPages` names must be the record type of a collection the read program reads whole: a list is what pages.
+pub fn never_paging_checked(plan: &ReadPlan, declared: &[String]) -> Result<(), String> {
+    let listed: BTreeSet<&str> = plan.collections.iter().map(|collection| collection.record.type_name.as_str()).collect();
+    match declared.iter().find(|type_name| !listed.contains(type_name.as_str())) {
+        Some(unlisted) => Err(format!(
+            "lf.kit.neverPages names {unlisted}, which is the record type of no collection the kit's read program reads whole (it reads: {}): name the record type of a collection",
+            listed.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The one line the run says of `lf.kit.neverPages`, when the module declares it.
+pub fn never_paging_said(plan: &ReadPlan, declared: &[String]) -> Option<String> {
+    if declared.is_empty() {
+        return None;
+    }
+    let every_list = every_list_never_pages(plan, declared);
+    let named = declared.join(", ");
+    Some(if every_list {
+        format!("{named}: declared never to page, and that is every list the kit reads, so no second page is judged")
+    } else {
+        format!("{named}: declared never to page; the kit's other lists are still judged for a second page")
+    })
+}
+
+fn every_list_never_pages(plan: &ReadPlan, declared: &[String]) -> bool {
+    !plan.collections.is_empty() && plan.collections.iter().all(|collection| declared.contains(&collection.record.type_name))
 }
 
 pub struct Count {
@@ -114,7 +151,9 @@ impl Coverage {
 
         let second_page = if plan.collections.is_empty() {
             SecondPage::NoReadableCollection
-        } else if std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads)) {
+        } else if every_list_never_pages(plan, &clean.never_pages) {
+            SecondPage::DeclaredNeverPages
+        } else if std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads, &clean.by_body)) {
             SecondPage::Seen
         } else {
             SecondPage::NotSeen
@@ -205,13 +244,37 @@ impl Links {
 }
 
 /// Two requests to one method and path with different queries, or, for a declared query that only reads, different bodies: the module asked for a next page.
-fn paged(exchanges: &[Exchange], only_reads: &[RequestPattern]) -> bool {
-    let mut seen: BTreeSet<(&str, &str, &str, &[u8])> = BTreeSet::new();
+/// A query is declared to read by `onlyReads`, or by a `kindByBody` entry that tells it is a read.
+fn paged(exchanges: &[Exchange], only_reads: &[RequestPattern], by_body: &[BodyMatch]) -> bool {
+    let mut seen: BTreeSet<(&str, &str, &str, Vec<u8>)> = BTreeSet::new();
     for exchange in exchanges {
-        let body: &[u8] = if only_reads.iter().any(|pattern| pattern.matches(&exchange.method, &exchange.path)) { &exchange.body } else { &[] };
+        let told = kind_by_body(by_body, &exchange.body);
+        // Every request told by body goes to one path, so a handshake or a write there would differ from any read and pass for its next page.
+        if matches!(told, Some(RequestKind::Write | RequestKind::Neither)) {
+            continue;
+        }
+        let declared_read = only_reads.iter().any(|pattern| pattern.matches(&exchange.method, &exchange.path)) || told == Some(RequestKind::Read);
+        let body = if !declared_read {
+            Vec::new()
+        } else if by_body.is_empty() {
+            exchange.body.clone()
+        } else {
+            without_request_number(&exchange.body)
+        };
         seen.insert((&exchange.method, &exchange.path, &exchange.query, body));
     }
     seen.iter().zip(seen.iter().skip(1)).any(|(a, b)| a.0 == b.0 && a.1 == b.1)
+}
+
+/// A JSON body without its top level `id`: JSON-RPC numbers every request, so the same read sent again would otherwise look like a further page.
+fn without_request_number(body: &[u8]) -> Vec<u8> {
+    match serde_json::from_slice(body) {
+        Ok(serde_json::Value::Object(mut members)) => {
+            members.remove("id");
+            serde_json::Value::Object(members).to_string().into_bytes()
+        }
+        _ => body.to_vec(),
+    }
 }
 
 #[cfg(test)]
@@ -250,7 +313,7 @@ mod tests {
     }
 
     fn clean(returned: &str, reads: Vec<Exchange>, writes: Vec<ProgramRun>) -> CleanRun {
-        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![] }
+        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] }
     }
 
     fn failures(clean: &CleanRun) -> Vec<String> {
@@ -280,7 +343,7 @@ mod tests {
     fn a_module_with_no_readable_collection_has_no_list_to_page_and_is_not_failed_for_it() {
         let plan = read_plan_of_module(&Js::parse(ONLY_DELIVERED.as_bytes()).unwrap()).unwrap();
         let reply = RunResult { write_records: vec![Js::parse(br#"{"recordType":"Reply","action":"create","committed":true}"#).unwrap()], ..run_returning("null") };
-        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![] };
+        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] };
         let coverage = Coverage::of(&plan, &run);
         assert_eq!(coverage.failures, Vec::<String>::new());
         assert_eq!(coverage.second_page, SecondPage::NoReadableCollection);
@@ -291,7 +354,7 @@ mod tests {
 
     fn second_read(returned: &str) -> NestedRun {
         let record = RecordRead { type_name: "Thing".into(), fields: vec![], links: vec![LinkRead { name: "Owner".into(), target: "Person".into(), expanded: None }] };
-        NestedRun { read: NestedRead { collections: vec![CollectionRead { name: "Things".into(), record }], reads: vec![("Thing".into(), "Owner".into())] }, run: program("kit_reads_nested", run_returning(returned), vec![]) }
+        NestedRun { read: NestedRead { collections: vec![CollectionRead { name: "Things".into(), record }], filters: vec![], reads: vec![("Thing".into(), "Owner".into())] }, run: program("kit_reads_nested", run_returning(returned), vec![]) }
     }
 
     #[test]
@@ -342,9 +405,9 @@ mod tests {
     #[test]
     fn a_read_program_that_failed_is_reported_as_that_and_not_as_collections_that_read_nothing() {
         let stopped = RunResult { status: "failed".into(), error: Some("Remote adapter call ceiling reached".into()), ..run_returning("null") };
-        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] }).failures;
+        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] }).failures;
         assert_eq!(failures, vec!["the read program failed, so nothing it would have read is counted: Remote adapter call ceiling reached".to_string(), UNREACHED_TAG.to_string()]);
-        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] };
+        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![], never_pages: vec![] };
         assert_eq!(Coverage::of(&plan(), &unread).failures[0], "the read program failed, so nothing it would have read is counted: listen-fire run kit_reads printed no JSON");
     }
 
@@ -367,10 +430,36 @@ mod tests {
     }
 
     #[test]
+    fn a_list_declared_never_to_page_is_not_judged_and_the_others_still_are() {
+        let unpaged = vec![exchange("GET", "/v1/things", "", passed(200))];
+        let mut run = clean(ALL_READ, unpaged, vec![created_thing()]);
+        run.never_pages = vec!["Thing".into(), "Person".into()];
+        let coverage = Coverage::of(&plan(), &run);
+        assert_eq!(coverage.second_page, SecondPage::DeclaredNeverPages);
+        assert_eq!(coverage.failures, vec![UNREACHED_TAG.to_string()]);
+        assert_eq!(never_paging_said(&plan(), &run.never_pages).unwrap(), "Thing, Person: declared never to page, and that is every list the kit reads, so no second page is judged");
+        run.never_pages = vec!["Thing".into()];
+        let coverage = Coverage::of(&plan(), &run);
+        assert_eq!(coverage.second_page, SecondPage::NotSeen);
+        assert!(coverage.failures.contains(&"no list needed a second page: seed more records than one page holds, or have the fake give small pages".to_string()));
+        assert_eq!(never_paging_said(&plan(), &run.never_pages).unwrap(), "Thing: declared never to page; the kit's other lists are still judged for a second page");
+        assert_eq!(never_paging_said(&plan(), &[]), None);
+    }
+
+    #[test]
+    fn a_never_paging_type_that_no_collection_lists_is_refused_by_name() {
+        assert_eq!(never_paging_checked(&plan(), &["Thing".into()]), Ok(()));
+        assert_eq!(
+            never_paging_checked(&plan(), &["Thing".into(), "Tag".into()]).unwrap_err(),
+            "lf.kit.neverPages names Tag, which is the record type of no collection the kit's read program reads whole (it reads: Person, Thing): name the record type of a collection"
+        );
+    }
+
+    #[test]
     fn two_requests_to_one_path_with_different_queries_are_a_second_page() {
-        assert!(paged(&paging(), &[]));
-        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/people", "a=2", passed(200))], &[]));
-        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/things", "a=1", passed(200))], &[]));
+        assert!(paged(&paging(), &[], &[]));
+        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/people", "a=2", passed(200))], &[], &[]));
+        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/things", "a=1", passed(200))], &[], &[]));
     }
 
     #[test]
@@ -384,9 +473,51 @@ mod tests {
     fn a_query_sent_as_post_pages_by_its_body_when_the_module_declares_it_only_reads() {
         let query = |offset: &str| Exchange { body: format!(r#"{{"limit":2,"offset":{offset}}}"#).into_bytes(), ..exchange("POST", "/v2/objects/people/records/query", "", passed(200)) };
         let declared = [RequestPattern { method: "POST".into(), path: "/v2/objects/{object}/records/query".into() }];
-        assert!(paged(&[query("0"), query("2")], &declared));
-        assert!(!paged(&[query("0"), query("0")], &declared));
-        assert!(!paged(&[query("0"), query("2")], &[]), "a write with two bodies is two writes, not two pages");
+        assert!(paged(&[query("0"), query("2")], &declared, &[]));
+        assert!(!paged(&[query("0"), query("0")], &declared, &[]));
+        assert!(!paged(&[query("0"), query("2")], &[], &[]), "a write with two bodies is two writes, not two pages");
+    }
+
+    #[test]
+    fn a_query_a_body_match_tells_is_a_read_pages_by_its_body_and_one_it_tells_is_neither_does_not() {
+        let call = |method: &str, cursor: &str| Exchange { body: format!(r#"{{"method":"{method}","params":{{"cursor":"{cursor}"}}}}"#).into_bytes(), ..exchange("POST", "/rpc", "", passed(200)) };
+        let told = |kind| vec![BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call"))], kind }];
+        assert!(paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Read)));
+        assert!(!paged(&[call("tools/call", "0"), call("tools/call", "0")], &[], &told(RequestKind::Read)));
+        assert!(!paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Neither)));
+        assert!(!paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Write)));
+        assert!(!paged(&[call("tools/list", "0"), call("tools/list", "2")], &[], &told(RequestKind::Read)), "a body no entry takes is told as before");
+    }
+
+    #[test]
+    fn reads_told_by_body_are_compared_without_the_request_number() {
+        let call = |id: &str, cursor: &str| Exchange {
+            body: format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"list_issues","arguments":{{"cursor":"{cursor}"}}}}}}"#).into_bytes(),
+            ..exchange("POST", "/mcp", "", passed(200))
+        };
+        let told = [BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call"))], kind: RequestKind::Read }];
+        assert!(!paged(&[call("1", "0"), call("2", "0")], &[], &told), "the same read again, numbered anew, is not a further page");
+        assert!(!paged(&[call("\"a\"", "0"), call("\"b\"", "0")], &[], &told), "a request number may be text");
+        assert!(paged(&[call("1", "0"), call("2", "2")], &[], &told), "params that differ by a cursor are a further page");
+        let nested = |id: &str| Exchange { body: format!(r#"{{"id":1,"method":"tools/call","params":{{"id":{id}}}}}"#).into_bytes(), ..exchange("POST", "/mcp", "", passed(200)) };
+        assert!(paged(&[nested("1"), nested("2")], &[], &told), "only the envelope's id is left out: params are compared whole");
+        let query = |id: &str| Exchange { body: format!(r#"{{"id":{id},"limit":2}}"#).into_bytes(), ..exchange("POST", "/v2/records/query", "", passed(200)) };
+        let declared = [RequestPattern { method: "POST".into(), path: "/v2/records/query".into() }];
+        assert!(paged(&[query("1"), query("2")], &declared, &[]), "a module that declares no kindByBody is compared as before, its body whole");
+    }
+
+    #[test]
+    fn a_handshake_or_a_write_told_by_body_is_no_page_of_the_read_beside_it() {
+        let sent = |body: &str| Exchange { body: body.as_bytes().to_vec(), ..exchange("POST", "/mcp", "", passed(200)) };
+        let told = [
+            BodyMatch { fields: vec![("method".into(), serde_json::json!("initialize"))], kind: RequestKind::Neither },
+            BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call")), ("params.name".into(), serde_json::json!("create_issue"))], kind: RequestKind::Write },
+            BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call"))], kind: RequestKind::Read },
+        ];
+        let handshake = sent(r#"{"id":1,"method":"initialize"}"#);
+        let read = sent(r#"{"id":2,"method":"tools/call","params":{"name":"list_issues"}}"#);
+        let write = sent(r#"{"id":3,"method":"tools/call","params":{"name":"create_issue"}}"#);
+        assert!(!paged(&[handshake, read, write], &[], &told));
     }
 
     #[test]

@@ -1,0 +1,25 @@
+{
+  "name": "@listen-fire/kit-rpc",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A tiny made up module reached as an MCP server is (JSON-RPC calls to one address its credential holds), with its own fake vendor, which the module test kit's own tests run against. It uses the kit fixture's node_modules.",
+  "main": "index.ts",
+  "types": "index.ts",
+  "type": "commonjs",
+  "lf": {
+    "name": "@lf/kit-rpc",
+    "reaches": [],
+    "addressField": "url",
+    "kit": {
+      "fake": ["node", "--require", "tsx/cjs", "fake.ts"],
+      "credential": { "answers": ["{baseUrl}", "kit-rpc-token"] },
+      "writes": "kit-writes",
+      "kindByBody": [
+        { "match": { "method": "initialize" }, "kind": "neither" },
+        { "match": { "method": "tools/call", "params.name": "create_thing" }, "kind": "write" },
+        { "match": { "method": "tools/call" }, "kind": "read" }
+      ],
+      "where": { "Label": { "Code": "red" } }
+    }
+  }
+}

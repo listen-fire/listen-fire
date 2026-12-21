@@ -17,7 +17,7 @@ use std::path::Path;
 
 use crate::json::Js;
 
-use super::facts::{DeclaredDelivery, Deliveries};
+use super::facts::{DeclaredDelivery, Deliveries, ReadFilter};
 use super::tool::CREDENTIAL;
 
 pub const READ_FUNCTION: &str = "kit_reads";
@@ -44,6 +44,48 @@ pub struct ReadPlan {
     /// Links of record types the read program cannot follow.
     pub unfollowed: Vec<Unfollowed>,
     pub refusals: Refusals,
+    /// `lf.kit.where`: every walk onto one of these record types is narrowed by its fields, in both read programs.
+    pub filters: Vec<ReadFilter>,
+}
+
+impl ReadPlan {
+    /// Every record type a walk of the read program lands on.
+    fn types_read(&self) -> std::collections::BTreeSet<&str> {
+        fn walk<'a>(record: &'a RecordRead, out: &mut std::collections::BTreeSet<&'a str>) {
+            out.insert(&record.type_name);
+            for link in &record.links {
+                out.insert(&link.target);
+                if let Some(expanded) = &link.expanded {
+                    walk(expanded, out);
+                }
+            }
+        }
+        let mut read = std::collections::BTreeSet::new();
+        self.collections.iter().for_each(|collection| walk(&collection.record, &mut read));
+        read
+    }
+}
+
+/// `plan`, its reads narrowed by `filters`; a filter for a type no walk lands on is refused by name, since it would narrow nothing.
+pub fn filtered(plan: ReadPlan, filters: &[ReadFilter]) -> Result<ReadPlan, String> {
+    let read = plan.types_read();
+    if let Some(unread) = filters.iter().find(|filter| !read.contains(filter.type_name.as_str())) {
+        let read: Vec<&str> = read.into_iter().collect();
+        return Err(format!("lf.kit.where names {}, which no walk of the kit's read program lands on (it reads: {}): name a record type a collection or a link leads to", unread.type_name, read.join(", ")));
+    }
+    Ok(ReadPlan { filters: filters.to_vec(), ..plan })
+}
+
+/// `Cell == "A1"`, or with `record` given, `r.Cell == "A1"`: the fields of a filter as a hop's WHERE names them, all of them to hold.
+pub fn condition(filter: &ReadFilter, record: Option<&str>) -> String {
+    let literal = |value: &serde_json::Value| match value {
+        // Inside a walk the words are CAPS.
+        serde_json::Value::Bool(true) => "TRUE".to_string(),
+        serde_json::Value::Bool(false) => "FALSE".to_string(),
+        other => other.to_string(),
+    };
+    let of = record.map(|record| format!("{record}.")).unwrap_or_default();
+    filter.fields.iter().map(|(field, value)| format!("{of}{} == {}", name(field), literal(value))).collect::<Vec<_>>().join(" AND ")
 }
 
 pub struct CollectionRead {
@@ -272,7 +314,7 @@ fn plan_of(shapes: &Shapes) -> ReadPlan {
             unfollowed.push(Unfollowed { type_name: type_name.clone(), link: link.clone(), why: why.clone() });
         }
     }
-    ReadPlan { collections, writable: shapes.writable.clone(), unfollowed, refusals: Refusals::new() }
+    ReadPlan { collections, writable: shapes.writable.clone(), unfollowed, refusals: Refusals::new(), filters: Vec::new() }
 }
 
 /// Every type reached from `starts` along readable edges, the starts included.
@@ -313,6 +355,8 @@ pub struct NestedRead {
     pub collections: Vec<CollectionRead>,
     /// The links it reads, as (record type, link).
     pub reads: Vec<(String, String)>,
+    /// The first read's, so a walk onto a filtered type is narrowed in the second read too.
+    pub filters: Vec<ReadFilter>,
 }
 
 impl NestedRead {
@@ -358,7 +402,7 @@ pub fn nested_read(plan: &ReadPlan, unlanded: &std::collections::BTreeSet<(Strin
     }
     let collections: Vec<CollectionRead> = plan.collections.iter().filter_map(|c| narrowed(&c.record, &vias).map(|record| CollectionRead { name: c.name.clone(), record })).collect();
     let reads: Vec<(String, String)> = vias.iter().flat_map(|via| via.wanted.iter().map(|link| (via.target.clone(), link.name.clone()))).collect();
-    (!collections.is_empty()).then_some(NestedRead { collections, reads })
+    (!collections.is_empty()).then_some(NestedRead { collections, reads, filters: plan.filters.clone() })
 }
 
 /// `record` cut down to the links that lead to a `Via`, with no fields; where a link is a via, the records it lands on read only the wanted links.
@@ -396,19 +440,19 @@ fn name(text: &str) -> String {
 }
 
 pub fn nested_read_program(nested: &NestedRead, connect: &ConnectLine<'_>) -> String {
-    program_of(&nested.collections, NESTED_READ_FUNCTION, connect)
+    program_of(&nested.collections, NESTED_READ_FUNCTION, connect, &nested.filters)
 }
 
 pub fn read_program(plan: &ReadPlan, connect: &ConnectLine<'_>) -> String {
-    program_of(&plan.collections, READ_FUNCTION, connect)
+    program_of(&plan.collections, READ_FUNCTION, connect, &plan.filters)
 }
 
-fn program_of(collections: &[CollectionRead], function: &str, connect: &ConnectLine<'_>) -> String {
+fn program_of(collections: &[CollectionRead], function: &str, connect: &ConnectLine<'_>, filters: &[ReadFilter]) -> String {
     let with = connect.with.map(|with| format!(" {with}")).unwrap_or_default();
-    let mut writer = Writer { out: format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {function}(run: <manual-[:Invocations]->>) {{\n", connect.module), named: 0, depth: 1 };
+    let mut writer = Writer { out: format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {function}(run: <manual-[:Invocations]->>) {{\n", connect.module), named: 0, depth: 1, filters };
     let mut returned = Vec::new();
     for collection in collections {
-        let records = writer.walked_to_records("c", &collection.name);
+        let records = writer.walked_to_records("c", &collection.name, &collection.record.type_name);
         let first = writer.followed(&records, Some(&collection.record));
         returned.push(format!("{}: {{ records: count({records}), first: {first} }}", name(&collection.name)));
     }
@@ -423,24 +467,26 @@ pub fn connection_program(connect: &ConnectLine<'_>) -> String {
     format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n  return true\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", connect.module)
 }
 
-/// The read program as it is written: its text so far, how many names it has made, and how deep in walks the next line goes.
-struct Writer {
+/// The read program as it is written: its text so far, how many names it has made, how deep in walks the next line goes, and the filters its walks take.
+struct Writer<'f> {
     out: String,
     named: usize,
     depth: usize,
+    filters: &'f [ReadFilter],
 }
 
-impl Writer {
+impl Writer<'_> {
     fn next(&mut self, prefix: &str) -> String {
         self.named += 1;
         format!("{prefix}{}", self.named)
     }
 
-    /// `<list> = <from>-[r:<edge>]-> { return r }`: every record the walk lands on; the list's name.
-    fn walked_to_records(&mut self, from: &str, edge: &str) -> String {
+    /// `<list> = <from>-[r:<edge>]-> { return r }`: every record the walk lands on, or those a declared filter of `target` asks for; the list's name.
+    fn walked_to_records(&mut self, from: &str, edge: &str, target: &str) -> String {
         let (list, r) = (self.next("l"), self.next("r"));
         let indent = "  ".repeat(self.depth);
-        self.out.push_str(&format!("{indent}{list} = {from}-[{r}:{}]-> {{\n{indent}  return {r}\n{indent}}}\n", name(edge)));
+        let narrowed = self.filters.iter().find(|filter| filter.type_name == target).map(|filter| format!(" WHERE {}", condition(filter, Some(&r)))).unwrap_or_default();
+        self.out.push_str(&format!("{indent}{list} = {from}-[{r}:{}{narrowed}]-> {{\n{indent}  return {r}\n{indent}}}\n", name(edge)));
         list
     }
 
@@ -454,7 +500,7 @@ impl Writer {
         let mut links = Vec::new();
         self.depth += 1;
         for link in record.map(|record| record.links.as_slice()).unwrap_or_default() {
-            let landed = self.walked_to_records(&r, &link.name);
+            let landed = self.walked_to_records(&r, &link.name, &link.target);
             links.push((link.name.as_str(), self.followed(&landed, link.expanded.as_ref())));
         }
         self.depth -= 1;
@@ -654,6 +700,38 @@ mod tests {
   return { Deals: { records: count(l1), first: v4 } }
 ";
         assert!(program.contains(expected), "{program}");
+    }
+
+    fn filter(type_name: &str, fields: &[(&str, serde_json::Value)]) -> ReadFilter {
+        ReadFilter { type_name: type_name.into(), fields: fields.iter().map(|(field, value)| (field.to_string(), value.clone())).collect() }
+    }
+
+    #[test]
+    fn a_walk_onto_a_filtered_type_is_narrowed_by_its_fields_in_both_read_programs_and_no_other_walk_is() {
+        let plan = filtered(read_plan_of_module(&show(DEALS)).unwrap(), &[filter("Organization", &[("Full Name", serde_json::json!("Acme \"Ltd\"")), ("Active", serde_json::json!(true)), ("Size", serde_json::json!(3))])]).unwrap();
+        let program = read_program(&plan, &ConnectLine { module: "@lf/crm", with: None });
+        assert!(program.contains(r#"l22 = r7-[r23:Organization WHERE r23.`Full Name` == "Acme \"Ltd\"" AND r23.Active == TRUE AND r23.Size == 3]-> {"#), "{program}");
+        assert!(program.contains("l15 = r14-[r16:Organization WHERE r16."), "every walk onto Organization is narrowed, under Person too: {program}");
+        assert!(program.contains("l1 = c-[r2:Deals]-> {") && program.contains("l8 = r7-[r9:Person]-> {"), "a walk onto another type is not: {program}");
+        let nested = nested_read(&plan, &[("Person".to_string(), "Organization".to_string())].into_iter().collect()).expect("Deal links to Person");
+        let second = nested_read_program(&nested, &ConnectLine { module: "@lf/crm", with: None });
+        assert!(second.contains(":Organization WHERE ") && second.contains(".Size == 3]->"), "{second}");
+        assert_eq!(condition(&plan.filters[0], None), r#"`Full Name` == "Acme \"Ltd\"" AND Active == TRUE AND Size == 3"#);
+    }
+
+    #[test]
+    fn a_plan_without_filters_writes_its_walks_as_before() {
+        let plain = read_program(&read_plan_of_module(&show(DEALS)).unwrap(), &ConnectLine { module: "@lf/crm", with: None });
+        let with_none = read_program(&filtered(read_plan_of_module(&show(DEALS)).unwrap(), &[]).unwrap(), &ConnectLine { module: "@lf/crm", with: None });
+        assert_eq!(plain, with_none);
+        assert!(!plain.contains("WHERE"), "{plain}");
+    }
+
+    #[test]
+    fn a_filter_for_a_type_no_walk_lands_on_is_refused_by_name() {
+        let error = filtered(read_plan_of_module(&show(DEALS)).unwrap(), &[filter("Note", &[("Text", serde_json::json!("x"))])]).err().unwrap();
+        assert_eq!(error, "lf.kit.where names Note, which no walk of the kit's read program lands on (it reads: Deal, Organization, Person): name a record type a collection or a link leads to");
+        assert!(filtered(read_plan_of_module(&show(DEALS)).unwrap(), &[filter("Cell", &[("Cell", serde_json::json!("A1"))])]).err().unwrap().starts_with("lf.kit.where names Cell, which no walk"));
     }
 
     #[test]

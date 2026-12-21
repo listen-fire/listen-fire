@@ -119,7 +119,7 @@ impl Bench<'_> {
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
         if self.facts.oauth.is_some() {
             self.proxy.trouble(None);
-            let signed_in = tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await;
+            let signed_in = tool::signed_in_again(self.tool, self.facts, &format!("{}{}", self.proxy.url, fake.path)).await;
             self.proxy.take();
             if let Err(stop) = signed_in {
                 fake.stop().await;
@@ -180,7 +180,7 @@ impl Bench<'_> {
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
         self.proxy.trouble(None);
         let signed_in = match self.facts.oauth {
-            Some(_) => tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await,
+            Some(_) => tool::signed_in_again(self.tool, self.facts, &format!("{}{}", self.proxy.url, fake.path)).await,
             None => Ok(()),
         };
         let checked = match signed_in {
@@ -264,9 +264,9 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
     }
 }
 
-async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, Stop> {
+async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>, filters: &[facts::ReadFilter]) -> Result<ReadPlan, Stop> {
     let show = modules_show(tool, connect.module).await?;
-    Ok(read_plan_of(tool, connect, &show).await?.plan)
+    Ok(read_plan_of(tool, connect, &show, filters).await?.plan)
 }
 
 /// The read plan, and the module's connection as the catalog names it.
@@ -289,7 +289,8 @@ async fn catalog_json(tool: &Tool) -> Result<(Js, String), Stop> {
     Ok((snapshot, said))
 }
 
-async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Result<Planned, Stop> {
+/// `filters` (`lf.kit.where`) are held against the plan before any program is written, so one naming a type no walk lands on stops the kit by name.
+async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js, filters: &[facts::ReadFilter]) -> Result<Planned, Stop> {
     let module = connect.module;
     let from_account = show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) == Some("account");
     let described = if from_account { None } else { Some(programs::read_plan_of_module(show)?) };
@@ -305,7 +306,7 @@ async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Resu
         Some(plan) => ReadPlan { refusals: programs::refusals_of_catalog(&snapshot, &adapter)?, ..plan },
         None => programs::read_plan_of_catalog(&snapshot, &adapter)?,
     };
-    Ok(Planned { plan, adapter })
+    Ok(Planned { plan: programs::filtered(plan, filters)?, adapter })
 }
 
 struct InPlace<'a> {
@@ -359,7 +360,7 @@ fn refused_without_live(options: &KitOptions) -> Result<(), String> {
 
 /// The fake's own sign in paths, which no trouble touches.
 fn classify_of(facts: &Facts) -> Classify {
-    Classify { only_reads: facts.only_reads.clone(), exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default() }
+    Classify { only_reads: facts.only_reads.clone(), exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default(), by_body: facts.kind_by_body.clone() }
 }
 
 /// A module's failure goes back as an error, which exits 1; the kit's own trouble is said here and exits 2.
@@ -433,7 +434,8 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
         let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
         return functions::tested_with_vendor(&vendor, options).await;
     }
-    let Planned { plan, adapter } = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show).await?;
+    let Planned { plan, adapter } = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show, &facts.filters).await?;
+    coverage::never_paging_checked(&plan, &facts.never_pages)?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -447,7 +449,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
     let nested = second_read(&bench, &facts, &plan, &reads).await?;
-    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
+    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone(), by_body: facts.kind_by_body.clone(), never_pages: facts.never_pages.clone() };
     let every_program: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(&clean.writes).collect();
     let with_second_read: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(clean.nested.iter().map(|nested| &nested.run)).chain(&clean.writes).collect();
     let mut clean_judged = clean_pass(&facts, &with_second_read, &plan.refusals);
@@ -467,7 +469,35 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
     let (rests_on, messages) = vouched(&vendor, &with_second_read).await;
     let delivered = facts.deliveries.programs.iter().map(|delivery| delivery.program.clone()).collect();
-    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused }, options)
+    let mut used = credential_used(&facts, &format!("{}{fake_path}", proxy.url));
+    used.extend(told_by_body(&facts, &with_second_read));
+    used.extend(plan.filters.iter().map(|filter| report::Used { declared: "where", label: "read with a filter", says: format!("every walk onto {} reads WHERE {}", filter.type_name, programs::condition(filter, None)) }));
+    used.extend(coverage::never_paging_said(&plan, &facts.never_pages).map(|says| report::Used { declared: "neverPages", label: "never pages", says }));
+    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused, used }, options)
+}
+
+/// How many of the clean run's requests a `kindByBody` entry told, and as what: one line, when the module declares any.
+fn told_by_body(facts: &Facts, clean: &[&ProgramRun]) -> Option<report::Used> {
+    if facts.kind_by_body.is_empty() {
+        return None;
+    }
+    let exchanges: Vec<&proxy::Exchange> = clean.iter().flat_map(|run| &run.exchanges).collect();
+    let told: Vec<facts::RequestKind> = exchanges.iter().filter_map(|e| facts::kind_by_body(&facts.kind_by_body, &e.body)).collect();
+    let of = |kind: facts::RequestKind| told.iter().filter(|&&told| told == kind).count();
+    let (writes, reads, neither) = (of(facts::RequestKind::Write), of(facts::RequestKind::Read), of(facts::RequestKind::Neither));
+    let says = format!("{} of the clean run's {} requests told by their JSON body: {writes} write, {reads} read, {neither} neither; the request number (the body's top level id) is left out when two reads are compared for a second page", told.len(), exchanges.len());
+    Some(report::Used { declared: "kindByBody", label: "requests told by body", says })
+}
+
+/// One line for each credential answer the kit pointed at its own proxy in front of the fake (`{baseUrl}`).
+fn credential_used(facts: &Facts, base_url: &str) -> Vec<report::Used> {
+    let Some(credential) = &facts.credential else { return Vec::new() };
+    let typed = credential.answers_at(base_url);
+    credential
+        .pointed_at_the_fake()
+        .into_iter()
+        .map(|(at, answer)| report::Used { declared: "credential.answers", label: "credential at the fake", says: format!("answers[{at}] is {answer}, typed as {}: the kit's proxy in front of the fake", typed[at]) })
+        .collect()
 }
 
 /// The second read program, written and run only when the first left a link landing nothing: the links only records one level down have.
@@ -599,7 +629,7 @@ async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true }, classify_of(facts)).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project(facts)?;
     tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
-    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
+    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &facts.filters).await?;
     programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -616,7 +646,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let connect_with = connect_argument(facts.connect_with.as_deref(), options).map_err(Stop::Kit)?;
     let origin = vendor_origin(&facts, options).map_err(Stop::Kit)?;
     // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
-    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new() };
+    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new(), by_body: facts.kind_by_body.clone() };
     let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new(), forward_host: false }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.
@@ -666,7 +696,7 @@ struct Account<'a> {
 async fn record_shapes(account: &Account<'_>, fake: &shapes::FakeAnswers) -> Result<shapes::Recording, Stop> {
     let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
     tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
-    let plan = read_plan(tool, &ConnectLine { module, with: connect_with }).await?;
+    let plan = read_plan(tool, &ConnectLine { module, with: connect_with }, &facts.filters).await?;
     programs_in_place(tool, &InPlace { facts, plan: &plan, connect_with, only_reads: true }).await?;
     proxy.take();
     let ran = tool::run_program(tool, programs::READ_FUNCTION).await;
@@ -1054,7 +1084,7 @@ mod tests {
         std::fs::write(&exe, "#!/bin/sh\necho 'movements/kit_reads.mvt:3: no type Pipeline Tracker' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let facts = facts::facts_in("@lf/x", &module).unwrap();
-        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new(), refusals: Default::default() };
+        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new(), refusals: Default::default(), filters: Vec::new() };
         let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
 
         let live = Tool::at(Place { exe: exe.clone(), dir: project.clone() }, &facts).withholding_output();

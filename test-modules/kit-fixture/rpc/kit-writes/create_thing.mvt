@@ -1,0 +1,7 @@
+rpc = connect `@lf/kit-rpc` using kit_test
+
+function create_thing(run: <manual-[:Invocations]->>) {
+  write rpc-[:Things]-> { Name: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_thing

@@ -2822,11 +2822,33 @@ The kit refuses a key it does not know, and says which.
   - The kit starts the fake as the leader of its own process group. It stops the fake by killing that whole group, so a helper process the fake starts stops with it. The kit stops the fake, with its helper processes, when the kit ends, when you interrupt it with Ctrl-C, and when it is sent SIGTERM (as a CI job's timeout does). A kit killed outright (SIGKILL) leaves the fake running, and in live mode its temporary project too.
   - The kit keeps what the fake prints to itself. It shows it only when the fake fails to start, or exits before the kit is done with it.
 - `credential` (required): `answers` lists what the kit types when `listen-fire connect` asks for the credential. `declared` names the credential's kind when the module has more than one.
+  - An answer may begin with `{baseUrl}`, optionally followed by a path. The kit types its own proxy's address there, with the fake's path: the address the module is told its vendor is at. It is for a module whose address comes from its credential (`lf.addressField`), such as one that holds a whole endpoint. The text report says so in a line of its own, for example `credential at the fake      answers[0] is {baseUrl}/mcp, typed as http://127.0.0.1:52144/mcp: the kit's proxy in front of the fake`.
+  - `{baseUrl}` only begins an answer, and only a path that starts with `/` may follow it. A module that declares no `fake` has no address for it. The kit refuses both by name, before it starts anything.
+
+  ```json
+  "credential": { "answers": ["{baseUrl}", "kit-rpc-token"] }
+  ```
 - `oauth`: for a module that signs in with OAuth. It gives `authorizePath`, `tokenPath`, `clientId` and `clientSecret`. Your fake serves the token address too. The kit leaves these two paths out of the message checks. When the vendor refuses the module's sign in, the module must refresh it exactly once, and then give the clean result ([not signed in](#the-passes)). A fresh fake knows none of the tokens an earlier fake gave, so the kit signs in again on each fresh fake, before the run. Your fake may refuse a refresh token it did not give.
 - `writes`: the folder of write programs, relative to the module. The default is `kit-writes`. It must be inside the module's folder: the kit refuses an absolute path and one with `..`.
 - `description`: where the vendor's own description of its API is (`url`) and its checksum (`sha256`, 64 hex characters). It must be an OpenAPI 3 file, in YAML or JSON. Without it, the kit cannot check your messages, and the report says the fake rests on documentation only.
 - `repeatHeader`: the header the vendor uses to apply the same write once when it is sent twice, such as `Idempotency-Key`. Declare it when the vendor has one. It changes what the kit expects (below).
 - `onlyReads`: requests that look like writes but only read, such as a search sent as POST. Each is `{ "method": "POST", "path": "/v2/objects/{object}/records/query" }`. `{name}` stands for any one path segment, and the path may be the end of the whole path. The path must name at least one fixed word: one with none would match every request of its method, and the kit refuses it.
+- `kindByBody`: for a vendor whose every request is one POST to one path, such as an MCP server's JSON-RPC calls, how the kit tells a write from a read by what the request's JSON body says. Each entry is `{ "match": { "<member>": <value> }, "kind": "write" | "read" | "neither" }`.
+  - A member is named by its path in the body, members joined by `.`, such as `params.name`. Its value is text, a number, `true`, `false` or `null`, and must equal the body's exactly. An entry takes a request when every member it names matches.
+  - The first entry that takes a request says what it is. A request no entry takes, and one whose body is not JSON, is told by its method and path as before: GET and HEAD read, `onlyReads` reads, anything else writes. A body that is not JSON never fails the run by itself.
+  - `neither` is for a request the run should judge as neither a read nor a write, such as a handshake (`initialize`) or the listing of a server's tools. The kit troubles it in no pass, as it troubles no sign in, and never counts it as a write.
+  - A request an entry tells is a read pages by its body, as one `onlyReads` matches does. The body's top level `id` is left out of that comparison: JSON-RPC numbers every request, so the same read sent twice carries two numbers and is still not a further page. Everything else in the body, `params` whole, is compared. A request an entry tells is a write or neither is no page of a list, and is left out of the comparison.
+  - The text report says how the clean run's requests were told, in a line of its own, for example `requests told by body       9 of the clean run's 9 requests told by their JSON body: 1 write, 4 read, 4 neither; the request number (the body's top level id) is left out when two reads are compared for a second page`.
+  - An entry that is not an object, a `match` that names no member, a value that is an object or a list, and a `kind` the kit does not know are refused by name, before the kit starts anything.
+
+  ```json
+  "kindByBody": [
+    { "match": { "method": "initialize" }, "kind": "neither" },
+    { "match": { "method": "tools/list" }, "kind": "neither" },
+    { "match": { "method": "tools/call", "params.name": "create_issue" }, "kind": "write" },
+    { "match": { "method": "tools/call" }, "kind": "read" }
+  ]
+  ```
 - `slowDown`: the vendor's own "slow down" answer, when it is not the plain 429 with a `Retry-After` header. Give its `status`, any `headers` (write `{seconds}` where the wait goes, in a header or in the body), its `body`, and `waitSeconds` when the vendor names a wait. Airtable's answer names no wait, but its documentation says to wait 30 seconds, so its module declares `waitSeconds: 30`. The `status` is 400 to 599, and `waitSeconds` is from 0 to 300.
   - With `{seconds}` in the answer, or with the plain 429, the kit slows the first read and the first write of each program, and asks for 1 second each time. It slows nothing else.
   - A `waitSeconds` with no `{seconds}` anywhere slows one request of each program: the first read of the kit's read program, and the first write of each of your write programs.
@@ -2834,6 +2856,8 @@ The kit refuses a key it does not know, and says which.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
 - `deliveries`: the write programs a delivery starts, for a module whose writes answer a record only the vendor delivers, and the deliveries the module must refuse ([A program a delivery starts](#a-program-a-delivery-starts)).
 - `stateWrites`: the write programs whose write lands in the module's state, not at the vendor ([A write that lands in the module's state](#a-write-that-lands-in-the-modules-state)).
+- `where`: the record types the kit's read programs read only with a filter, for a read that answers only what its `WHERE` names ([A read that needs a filter](#a-read-that-needs-a-filter)).
+- `neverPages`: the record types of collections whose list the vendor never pages, which the kit does not judge for a second page ([A list that never pages](#a-list-that-never-pages)).
 
 ### Write programs
 
@@ -2861,9 +2885,35 @@ The program must pass `listen-fire check`. Do not name a program `kit_reads` or 
 - It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
 - A file a program made from text it wrote inline is stored under a new key on each run. A pass compares two such files by name, content type and size. A pass that wrote different text of the same length under the same name is not noticed. Every other file value is compared exactly.
 
-The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. A module with no collection a program can read has no list to page, so the kit skips that last check for it, and the report says so in a line of its own: `second page  not applicable: the module has no collection a program can read, so it has no list to page`. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. A module with no collection a program can read has no list to page, so the kit skips that last check for it, and the report says so in a line of its own: `second page  not applicable: the module has no collection a program can read, so it has no list to page`. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, or one a `kindByBody` entry tells is a read, a different body counts too (with `kindByBody` declared, a different body apart from its top level `id`). When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
 
 A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not read such a record. A write program can still answer one, when a delivery starts it.
+
+### A list that never pages
+
+Some vendors answer a list whole, in one answer, with no next page to ask for. An MCP server's read only tool is one: it answers one result, and nothing in the protocol asks it for more. No seeding makes such a list page, so the kit's check that some list needed a second page can only fail.
+
+`neverPages` names the record types of such lists. Each must be the record type of a collection the kit's read program reads whole. A type no collection lists, and anything but a list of record types, is refused by name before the kit runs a program.
+
+```json
+"neverPages": ["list_issues"]
+```
+
+When every list the kit reads is of a declared type, the kit does not judge a second page, and the report says so in one line, for example `never pages                 list_issues: declared never to page, and that is every list the kit reads, so no second page is judged`. When only some are, the line says the kit's other lists are still judged, and some list must still need a second page.
+
+### A read that needs a filter
+
+Some reads answer only what the hop's `WHERE` names. Google Sheets' `Cells` of a spreadsheet is one: a grid has no list of its cells, so the module reads the cells whose addresses the `WHERE` gives (`-[c:Cells WHERE c.Cell == "A1"]->`), and none without one. The kit's read programs read every link with no `WHERE`, so such a link lands nothing, and no seeding can change that.
+
+`where` names, for a record type, the fields and values the kit narrows every walk onto that type by. It is keyed by the type the walk lands on, not by the link: every link to that type, in the read program and in the second read, is narrowed the same way. Each value is text, a number, `true` or `false`, and the record's field must equal it. With several fields, all must hold.
+
+```json
+"where": { "Cell": { "Cell": "A1" } }
+```
+
+The kit writes the `WHERE` through the hop's own name for the record (`-[r23:Cells WHERE r23.Cell == "A1"]->`), so the module receives each field as a field of the hop (`edge_property`), as from any program. A read with a filter is judged as any other read. A type without one is read as before. The text report says so in a line of its own for each type, for example `read with a filter          every walk onto Cell reads WHERE Cell == "A1"`.
+
+The kit refuses by name, before it runs any program, a type that no walk of its read program lands on, and a value that is an object, a list or `null`. A module the kit tests by its functions has no read program, so `where` is refused for it too.
 
 ### A program a delivery starts
 

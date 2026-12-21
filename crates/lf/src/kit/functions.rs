@@ -21,7 +21,14 @@ pub fn offers_functions(show: &Js) -> bool {
 }
 
 /// A delivery needs a door and a listen to take it, which a module that offers functions lacks: a declaration that would go unjudged is refused by name.
+/// So is a filter or a list that never pages: the kit writes no read program for a module it tests by its functions.
 fn refuse_declared_deliveries(facts: &Facts) -> Result<(), Stop> {
+    if let Some(filter) = facts.filters.first() {
+        return Err(Stop::Module(format!("lf.kit.where names {}, and the kit tests this module by its functions, so it writes no read program to narrow: take the declaration out", filter.type_name)));
+    }
+    if let Some(type_name) = facts.never_pages.first() {
+        return Err(Stop::Module(format!("lf.kit.neverPages names {type_name}, and the kit tests this module by its functions, so it reads no list to judge for a second page: take the declaration out")));
+    }
     match facts.deliveries.refused.first() {
         Some(delivery) => Err(Stop::Module(super::functions_take_no_delivery(&delivery.name))),
         None => Ok(()),
@@ -45,7 +52,7 @@ pub(super) async fn tested_with_vendor(vendor: &Vendor<'_>, options: &KitOptions
     passes.extend(trouble_passes(bench, &clean, &refusals).await?);
     let (rests_on, messages) = super::vouched(vendor, &clean).await;
     let coverage = Covered::Functions(FunctionCoverage::of(&declared, &runs, &facts.calls.display().to_string()));
-    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on, coverage, messages, passes, delivered: Vec::new(), refused: Vec::new() }, options)
+    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on, coverage, messages, passes, delivered: Vec::new(), refused: Vec::new(), used: super::credential_used(facts, &format!("{}{}", bench.proxy.url, vendor.fake_path)) }, options)
 }
 
 /// A module with no fake: it must offer functions, and none of them may call a vendor.
@@ -72,7 +79,7 @@ pub(super) async fn tested_without_vendor(facts: &Facts, options: &KitOptions) -
     let clean: Vec<&ProgramRun> = runs.iter().collect();
     let passes = vec![clean_pass(facts, &clean, &Refusals::new())];
     let coverage = Covered::Functions(FunctionCoverage::of(&declared, &runs, &facts.calls.display().to_string()));
-    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes, delivered: Vec::new(), refused: Vec::new() }, options)
+    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes, delivered: Vec::new(), refused: Vec::new(), used: Vec::new() }, options)
 }
 
 /// The functions the module declares, as the kit's project's catalog has them: read once the programs that import the module are in place, since the catalog starts only the modules a program imports.
