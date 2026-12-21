@@ -899,7 +899,7 @@ test('write-notice runs when it is started by a path through a symlink', () => {
 });
 
 test('programs.mjs names only the newest release for a module that fills a role, and asks the tool nothing', () => {
-  const root = scratch();
+  const root = fs.realpathSync(scratch());
   put(root, 'scripts/programs.mjs', fs.readFileSync(path.join(here, 'programs.mjs'), 'utf8'));
   put(root, 'programs.json', JSON.stringify({ newest: '0.18.0', tooling: '0.18.0', minors: {} }));
   put(root, 'modules/foo/package.json', JSON.stringify({ name: '@lf/foo-module', lf: { name: '@lf/foo', role: 'files' } }));
