@@ -152,20 +152,34 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
     let itself = Itself::load(facts, Lending { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings, log: &log })?;
     let mut withheld = Withheld { file: log.clone(), read: 0, module: &written, role, given_an_address: vendor.is_some() };
-    let judgments = every_role_s(&itself, role, &mut withheld).await?;
-    drop(bridge);
+    let (mut judgments, manifest) = every_role_s(&itself, role, &mut withheld).await?;
     let lent = Used { declared: "reaches", label: "hosts lent", says: hosts_lent(role, vendor.is_some(), &facts.reaches) };
 
     let (rests_on, messages, used) = match vendor {
         Some((fake, proxy, base_url)) => {
+            let fake_path = fake.path.clone();
+            let listed = listed_of(manifest.as_ref());
+            let secrets = secrets_of(manifest.as_ref(), &super::tool::settings_of(facts, &options.settings));
+            let mut asking = super::role_cases::Asking { bridge: &bridge, withheld: &mut withheld, facts, proxy: &proxy, fake_path: &fake_path, listed, secrets };
+            judgments.extend(match role {
+                Slot::Models => super::role_cases::models(&mut asking).await?,
+                Slot::Ocr => super::role_cases::ocr(&mut asking).await?,
+                Slot::Files | Slot::Judge | Slot::Limiter | Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => Vec::new(),
+            });
+            // The clean calls' requests, which the vendor's description is checked against; each pass starts its own fake.
             let exchanges = proxy.take();
-            let traffic = super::proxy::Traffic { exchanges: exchanges.iter().collect(), fake_path: &fake.path, sign_in: &[] };
+            fake.stop().await;
+            judgments.extend(super::role_cases::trouble_passes(&mut asking, role).await?);
+            drop(bridge);
+            let traffic = super::proxy::Traffic { exchanges: exchanges.iter().collect(), fake_path: &fake_path, sign_in: &[] };
             let recorded = Shapes::read(&facts.folder)?;
             let (rests_on, messages) = vouched_by(facts, recorded.as_ref(), &traffic).await;
-            fake.stop().await;
             (rests_on, messages, vec![Used { declared: "fake", label: base_url_override, says: format!("the kit's proxy, {base_url}") }, lent])
         }
-        None => (RestsOn::NoVendor, None, vec![lent]),
+        None => {
+            drop(bridge);
+            (RestsOn::NoVendor, None, vec![lent])
+        }
     };
     let coverage = Covered::Role(RoleJudged { role, judgments });
     reported(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
@@ -203,12 +217,17 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
 
 /// Section 2.0 of the design: the manifest, a method the module does not have, an older protocol, and a bad request, each
 /// asked of the module itself. Each call fails too for every request the host withheld from the module while it ran.
-async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) -> Result<Vec<RoleJudgment>, Stop> {
+/// Also the module's own manifest, when it answered one: the role's cases read its methods and secret settings from it.
+async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) -> Result<(Vec<RoleJudgment>, Option<Js>), Stop> {
     let mut judged = Vec::new();
+    let mut manifest = None;
     for general in General::ALL {
         // A judgment the role has no request for is left out, and so stays not judged unless it is not applicable.
         let Some(asked) = general.asked(role) else { continue };
         let answered = itself.ask(&asked).await;
+        if let (General::Manifest, Answered::Result(answer)) = (general, &answered) {
+            manifest = Some(answer.clone());
+        }
         let found = match general {
             General::Manifest => manifest_judged(role, &answered),
             General::UnknownMethod => refused_as(&asked.method, "method_not_implemented", &answered),
@@ -217,7 +236,22 @@ async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) 
         };
         judged.push(withheld.judged(general.name(), found)?);
     }
-    Ok(judged)
+    Ok((judged, manifest))
+}
+
+/// The methods the module's manifest lists.
+fn listed_of(manifest: Option<&Js>) -> Vec<String> {
+    manifest.and_then(|manifest| manifest.get("methods")).and_then(Js::as_array).into_iter().flatten().filter_map(Js::as_str).map(str::to_string).collect()
+}
+
+/// The settings the module's manifest marks secret (`settings: [{ name, secret: true }]`), each with the value the kit gave it.
+fn secrets_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(String, String)> {
+    let declared = manifest.and_then(|manifest| manifest.get("settings")).and_then(Js::as_array).into_iter().flatten();
+    declared
+        .filter(|setting| Js::is_true(setting.get("secret")))
+        .filter_map(|setting| setting.get("name").and_then(Js::as_str))
+        .map(|name| (name.to_string(), given.iter().find(|(given, _)| given == name).map(|(_, value)| value.clone()).unwrap_or_default()))
+        .collect()
 }
 
 /// The only calls the module's second loading (`Itself`) is asked: section 2.0's judgments. Each is answered from the
@@ -357,7 +391,7 @@ const WITHHELD_SHOWN: usize = 10;
 
 /// The requests the host withheld from the module in the kit's project (crate::externals::KIT_WITHHELD_LOG), read after each
 /// call from where the last read ended. A file, not the call's answer: a module may catch the refusal and answer anyway.
-struct Withheld<'a> {
+pub(super) struct Withheld<'a> {
     file: std::path::PathBuf,
     /// How many bytes of the file the calls before have taken.
     read: usize,
@@ -370,7 +404,7 @@ struct Withheld<'a> {
 
 impl Withheld<'_> {
     /// `found` for the call just made, failing as well for each request withheld since the call before.
-    fn judged(&mut self, name: &'static str, found: Found) -> Result<RoleJudgment, Stop> {
+    pub(super) fn judged(&mut self, name: &'static str, found: Found) -> Result<RoleJudgment, Stop> {
         let mut judgment = RoleJudgment::of(name, found);
         judgment.failures.extend(self.since_last()?);
         Ok(judgment)
@@ -441,7 +475,7 @@ fn hosts_lent(role: Slot, given_an_address: bool, declared: &[String]) -> String
 }
 
 /// What a judgment found: what it says when it passed, or each failure.
-type Found = Result<String, Vec<String>>;
+pub(super) type Found = Result<String, Vec<String>>;
 
 /// The manifest names the role and lists each of the role's methods.
 fn manifest_judged(role: Slot, answered: &Answered) -> Found {
@@ -484,7 +518,7 @@ fn unreadable(asked: &str, said: &str) -> String {
 }
 
 /// An answer quoted in a failure, at most 300 characters of it.
-fn shortened(text: &str) -> String {
+pub(super) fn shortened(text: &str) -> String {
     let mut quoted: String = text.chars().take(300).collect();
     if quoted.len() < text.len() {
         quoted.push('…');

@@ -251,7 +251,7 @@ pub fn troubled_nothing(pass: Pass, exchanges: &[Exchange]) -> bool {
 }
 
 /// The proxy broke this request's answer: refused it, or lost it.
-fn troubled(exchange: &Exchange) -> bool {
+pub(super) fn troubled(exchange: &Exchange) -> bool {
     matches!(exchange.answer, Answered::Troubled { .. } | Answered::Dropped { .. })
 }
 

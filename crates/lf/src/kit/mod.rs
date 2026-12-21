@@ -13,6 +13,7 @@ pub mod paths;
 pub mod programs;
 pub mod proxy;
 pub mod report;
+pub mod role_cases;
 pub mod roles;
 pub mod schema;
 pub mod shapes;

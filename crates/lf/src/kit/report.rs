@@ -251,7 +251,8 @@ impl Report {
     }
 
     pub fn to_text(&self) -> String {
-        let line = |label: &str, value: &str| format!("{label:<LABEL_WIDTH$}{value}\n");
+        // A role case's name can be as long as the column: it keeps one space before what it says.
+        let line = |label: &str, value: &str| format!("{label:<width$} {value}\n", width = LABEL_WIDTH - 1);
         let mut out = format!("{} tested by listen-fire {}\n\n", self.module, env!("CARGO_PKG_VERSION"));
         let rests_on = match &self.rests_on {
             RestsOn::Description { file_name, sha256, shapes, .. } => {
