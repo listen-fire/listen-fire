@@ -293,13 +293,15 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
         return Ok(0);
     }
     let mut lock = Lock::read(&project.root)?.unwrap_or_default();
+    // What is replaced, its folder, state and lock entry, goes only once the new install has passed every check.
+    let staged = install_node(installing, consent)?;
     if let Some(was) = lock.modules.get(name) {
         let forgotten = installed::forget_state_a_replacement_drops(project, Replacing { name, was, becomes: &locked }).map_err(|why| installed::state_not_deleted(name, &why, "added"))?;
         for text in forgotten {
             line(out, &text)?;
         }
     }
-    let note = install_node(installing, consent)?;
+    let note = staged.place()?;
     lock.modules.insert(name.to_string(), locked.clone());
     if let Err(refusal) = lock.write(&project.root) {
         say_notes(out, note)?;
@@ -340,8 +342,8 @@ enum Consent {
 }
 
 /// The npm step, behind what the person was told: the line goes to the error stream before npm runs, and with
-/// nothing written by a person (an answer or `--yes`) npm never runs.
-fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<Option<String>, Refusal> {
+/// nothing written by a person (an answer or `--yes`) npm never runs. The checked install is not yet in place.
+fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<node_install::Staged, Refusal> {
     let NodeInstall { name, version, outcome, .. } = install;
     eprintln!("{name} {version} is a Node module: npm installs it and its packages as your user, and listen-fire does not limit what it does.");
     match consent {
@@ -355,7 +357,7 @@ fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<Option<Str
     }
     let npm = node_install::find_npm(&install)?;
     node_install::check_node(&install)?;
-    node_install::stage(&npm, &install)?.place()
+    node_install::stage(&npm, &install)
 }
 
 struct UpdateNode<'a> {
@@ -397,7 +399,7 @@ async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Upda
     let kept = purpose.outcome(name);
     let note = match dry_run {
         true => None,
-        false => install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true }, Consent::Flag { yes })?,
+        false => install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true }, Consent::Flag { yes })?.place()?,
     };
     let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(new_pin) };
     Ok(Updated::Moved { to, locked: updated, note, forgotten: None, reason: None, unlent: None })
@@ -498,7 +500,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
                     }
                     let kept = format!("{LOCK_FILE} is unchanged.");
                     let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen };
-                    notes.extend(install_node(installing, Consent::Flag { yes })?);
+                    notes.extend(install_node(installing, Consent::Flag { yes })?.place()?);
                     line(out, &format!("{name} {}: installed", locked.version))?;
                     continue;
                 }

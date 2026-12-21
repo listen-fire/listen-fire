@@ -562,6 +562,27 @@ test('update leaves the state a module kept', async () => {
   assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
 });
 
+test('a component replaced by a Node module that is then refused keeps its folder, its state and its lock entry', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  const entry = await (await fetch(`${list.base}/@lf/keeper.json`)).json();
+  const integrity = `sha512-${createHash('sha512').update('a file').digest('base64')}`;
+  const facts = { integrity, engines: '>=24', packages: 1, installedBytes: 1024, installScripts: [], source: 'https://github.com/acme/keeper', revision: 'abc1234' };
+  list.put('@lf/keeper', { ...entry, node: { package: '@lf-test/keeper', start: 'lf-external.yaml', versions: { '0.2.0': facts } } });
+  const lock = readFileSync(join(at.dir, 'lf.lock'), 'utf8');
+  const wasm = readFileSync(join(at.dir, 'lf-modules/@lf/keeper/module.wasm'));
+  // No consent; then consent and no npm.
+  for (const [args, code] of [[['add', '@lf/keeper@0.2.0'], 'NODE_MODULE_NOT_CONSENTED'], [['add', '@lf/keeper@0.2.0', '--yes'], 'NODE_MODULE_NPM_MISSING']] as const) {
+    const refused = await lf(at.dir, [...args], { answers: [], env: { ...at.env, LF_NPM: join(at.dir, 'no-such-npm') } }).done;
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, new RegExp(`\\(${code}\\)`));
+    assert.doesNotMatch(refused.out, /deleted/);
+    assert.equal(readFileSync(join(at.dir, 'lf.lock'), 'utf8'), lock);
+    assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/keeper/module.wasm')), wasm);
+    assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
+  }
+});
+
 test('update to a version that no longer declares state deletes the state first and says so', async () => {
   const fake = await registry();
   const at = await keeping(fake);

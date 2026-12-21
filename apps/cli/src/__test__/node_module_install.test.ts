@@ -422,6 +422,23 @@ test('update --yes moves it to the newest listed version, and without --yes it i
   assert.equal(JSON.parse(readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8')).version, '1.7.0');
 });
 
+test('a refused install leaves the earlier install as it was', { skip: SKIP }, async () => {
+  const at = await world();
+  const first = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': first });
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  const lock = lockText(at);
+  const top = readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8');
+  listed(at, { '1.0.0': first, '1.3.0': publishTop(at, '1.3.0', { noIntegrity: DEP }) });
+  for (const args of [['add', `${NAME}@1.3.0`, '--yes'], ['update', '--yes'], ['add', `${NAME}@1.3.0`]]) {
+    const refused = await run(at, args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.equal(lockText(at), lock, args.join(' '));
+    assert.equal(readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8'), top, args.join(' '));
+    assert.deepEqual(readdirSync(join(at.dir, 'lf-modules')), ['@acme'], 'no partial folder is left');
+  }
+});
+
 test('no npm is refused by name before anything is written', { skip: SKIP }, async () => {
   const at = await world();
   listed(at, { '1.0.0': publishTop(at, '1.0.0') });
