@@ -11,7 +11,7 @@ import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write
 import { McpHttpClient, McpHttpError } from './mcp_http';
 import { rememberListing, rememberedListing } from './listing_cache';
 import { changesSince, isReadOnly, usableTools, type McpCallResult, type McpTool } from './tools';
-import { writeFailure, writeOutcomeOf } from './write_failure';
+import { attemptReach, writeFailure, writeOutcomeOf, type Reach } from './write_failure';
 
 export type { RetryNote };
 
@@ -78,8 +78,9 @@ function isToolCall(init: StreamingRequestInit | undefined): boolean {
  *  server answered 429 (not processed, slow down) or the connection was never
  *  made. A 503 is not one, Retry-After or not: a gateway may have passed the
  *  call on before answering it (the kit's rule since e228da3). */
-function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, readOnlyCall: boolean): boolean {
-  if (readOnlyCall || !isToolCall(init)) return true;
+function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, call: CallState): boolean {
+  if (call.readOnly || !isToolCall(init)) return true;
+  if (call.reach === 'may have reached') return false;
   if (failure.kind === 'network') return neverConnected(failure.error);
   return failure.status === 429;
 }
@@ -101,11 +102,32 @@ function failure(address: ServerAddress, error: unknown): Error {
   return new Error(`MCP server ${address.origin}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
 }
 
-/** What a session learns while it makes one tool call. */
+/** What a session learns while it makes one tool call: the tool's kind, and how far the call got (set only by `handedOver`). */
 interface CallState {
   readOnly: boolean;
-  sent: boolean;
-  reached: boolean;
+  reach: Reach;
+}
+
+/** The host's fetch, telling `call` what each attempt of the tool call handed
+ *  to it shows of the work: every attempt and every redirect passes here. An
+ *  attempt still unanswered when the call fails shows nothing here; the
+ *  classifier's cautious default covers it. */
+function handedOver(fetch: typeof globalThis.fetch, call: CallState): typeof globalThis.fetch {
+  const learn = (shown: Reach): void => {
+    if (shown === 'may have reached' || call.reach === 'not sent') call.reach = shown;
+  };
+  return async (input, init) => {
+    if (!isToolCall(init)) return fetch(input, init);
+    learn('not processed');
+    try {
+      const response = await fetch(input, init);
+      learn(attemptReach({ status: response.status }));
+      return response;
+    } catch (error) {
+      learn(attemptReach({ error }));
+      throw error;
+    }
+  };
 }
 
 /** A call that did not leave: the server, the tool or the program's arguments were refused first. */
@@ -154,21 +176,17 @@ export class McpConnection {
   ) {}
 
   /** One session: initialize, `work`, close. A session that makes a tool call
-   *  tells `state` what it learns as it goes (the tool's kind, that the call
-   *  is about to be sent), so a failure of the call is reported by what it
-   *  may have done, and a failure before it as a call not sent. */
+   *  tells `state` the tool's kind, and the host's fetch tells it how far the
+   *  call got, so a failure of the call is reported by what it may have done,
+   *  and a failure before it was handed to the host as a call not sent. */
   private async session<T>(work: (client: McpHttpClient, state: CallState) => Promise<T>, calling = false): Promise<T> {
-    const state: CallState = { readOnly: false, sent: false, reached: false };
+    const state: CallState = { readOnly: false, reach: 'not sent' };
     const client = new McpHttpClient({
       url: this.address.url,
       headers: { [this.address.header.name]: this.address.header.value },
-      fetch: retryingFetch(this.fetch, {
+      fetch: retryingFetch(handedOver(this.fetch, state), {
         ...this.options.retry,
-        mayRetry: (failure, init) => {
-          // A 503 may come from a gateway that already passed the call on.
-          if (isToolCall(init) && failure.kind === 'status' && failure.status !== 429) state.reached = true;
-          return mayResend(failure, init, state.readOnly);
-        },
+        mayRetry: (failure, init) => mayResend(failure, init, state),
         ...(this.options.onRetry === undefined ? {} : { onRetry: this.options.onRetry }),
       }),
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
@@ -183,9 +201,9 @@ export class McpConnection {
       if (error instanceof Refused) throw new McpNotSent(error.message, { cause: error });
       const failed = failure(this.address, error);
       if (!calling) throw failed;
-      if (!state.sent) throw new McpNotSent(failed.message, { cause: error });
+      if (state.reach === 'not sent') throw new McpNotSent(failed.message, { cause: error });
       if (state.readOnly) throw failed;
-      throw writeFailure(failed.message, writeOutcomeOf(error, { reached: state.reached }), error);
+      throw writeFailure(failed.message, writeOutcomeOf(error, { reach: state.reach }), error);
     } finally {
       await client.close().catch(() => undefined);
     }
@@ -250,7 +268,6 @@ export class McpConnection {
       const changed = changesSince(tool, args);
       if (changed !== undefined) throw new Error(`the tool "${name}" changed since the program was checked (${changed}); run listen-fire check again.`);
       state.readOnly = isReadOnly(tool);
-      state.sent = true;
       return { tool, result: await client.callTool(name, args) };
     }, true);
   }

@@ -8,6 +8,7 @@ import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write
 
 import { McpAdapter } from '../adapter';
 import { McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
+import { writeOutcomeOf } from '../write_failure';
 import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
 import { SCRIPTED_TOKEN, startScriptedMcpServer } from './scripted_server';
 
@@ -98,6 +99,12 @@ describe('a failed call to a tool that changes things', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it('a 429, then a 503 on the one attempt sent again, may have applied: two requests carried the call', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '1' }, { rpc: 'tools/call', tool: 'create_issue', status: 503, retryAfter: '1' });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(fake.requests.filter((r) => r === 'tools/call:create_issue')).toHaveLength(2);
+  });
+
   it('a 429 that never cleared was not applied', async () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '1', times: 10 });
     expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
@@ -140,5 +147,19 @@ describe('a failed call to a tool that changes things', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(WriteMayHaveAppliedError);
     expect(error).not.toBeInstanceOf(WriteNotAppliedError);
+  });
+});
+
+describe('what a failed write is reported as, once an attempt may have reached the work', () => {
+  it.each([
+    ['the kit saying not applied (the host refused a later attempt)', new WriteNotAppliedError('POST /mcp: listen-fire refused this request: the call ended; the write was not applied')],
+    ['a 4xx on a later attempt', new Error('HTTP 400 from the server')],
+    ['a connection never made on a later attempt', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })],
+  ])('%s may have applied', (_name, error) => {
+    expect(writeOutcomeOf(error, { reach: 'may have reached' })).toBe('may_have_applied');
+  });
+
+  it('the kit saying not applied, when no attempt reached the work, was not applied', () => {
+    expect(writeOutcomeOf(new WriteNotAppliedError('refused; the write was not applied'), { reach: 'not processed' })).toBe('not_applied');
   });
 });
