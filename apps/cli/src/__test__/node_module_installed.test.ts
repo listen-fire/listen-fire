@@ -237,7 +237,10 @@ test('an install entry that sets NODE_PATH is refused', { skip: SKIP }, async ()
   const at = await added('ocr');
   writeFileSync(join(at.packageFolder, 'lf-external.yaml'), `${installEntry('ocr')}env:\n  NODE_PATH: /elsewhere\n`);
   const out = await refusedBeforeTheStart(at, 'NODE_MODULE_ENV_REFUSED');
-  assert.match(out, /lf-external\.yaml sets NODE_PATH in `env`/);
+  assert.match(
+    out,
+    /lf-external\.yaml sets NODE_PATH in `env`: a Node module's install entry may not set, in any case, a name that begins NODE_, LD_, DYLD_ or npm_config_, nor HOME, PATH, OPENSSL_CONF, MODULE_TOKEN, PORT, MODULE_SOCKET, LF_EXIT_WITH_PARENT, LF_HOST_URL or LF_HOST_TOKEN\./,
+  );
 });
 
 test('a role that differs is refused', { skip: SKIP }, async () => {

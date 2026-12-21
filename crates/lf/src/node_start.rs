@@ -224,13 +224,15 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
     })
 }
 
-/// Whether a Node module's install entry may set `name` in the process's environment: not a variable that changes
-/// what node or the system's loader loads (`NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, ...),
-/// nor one listen-fire gives the process itself.
+/// The names a Node module's install entry may not set in the process's environment, compared without regard to
+/// case: these prefixes, and these names (listen-fire gives the process the last seven itself).
+const REFUSED_PREFIXES: &[&str] = &["NODE_", "LD_", "DYLD_", "NPM_CONFIG_"];
+const REFUSED_NAMES: &[&str] = &["HOME", "PATH", "OPENSSL_CONF", "MODULE_TOKEN", "PORT", "MODULE_SOCKET", "LF_EXIT_WITH_PARENT", "LF_HOST_URL", "LF_HOST_TOKEN"];
+
+/// Upper case as JavaScript's `toUpperCase` gives it, so a name the list's own check refuses is refused here too.
 fn may_set(name: &str) -> bool {
-    const GIVEN: &[&str] = &["PATH", "MODULE_TOKEN", "PORT", "MODULE_SOCKET", "LF_EXIT_WITH_PARENT", "LF_HOST_URL", "LF_HOST_TOKEN"];
-    let upper = name.to_ascii_uppercase();
-    !(["NODE_", "LD_", "DYLD_"].iter().any(|prefix| upper.starts_with(prefix)) || GIVEN.contains(&upper.as_str()))
+    let upper = name.to_uppercase();
+    !(REFUSED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) || REFUSED_NAMES.contains(&upper.as_str()))
 }
 
 /// A Node module the lock holds under a role, not yet started.
@@ -332,7 +334,7 @@ impl NodeStart {
             return Err(Refusal {
                 code: "NODE_MODULE_ENV_REFUSED",
                 message: format!(
-                    "{shown_entry} sets {} in `env`: a Node module's install entry may not set a variable that changes what node or the system loads (NODE_*, LD_*, DYLD_*) or one listen-fire gives the process itself. {} was not started.",
+                    "{shown_entry} sets {} in `env`: a Node module's install entry may not set, in any case, a name that begins NODE_, LD_, DYLD_ or npm_config_, nor HOME, PATH, OPENSSL_CONF, MODULE_TOKEN, PORT, MODULE_SOCKET, LF_EXIT_WITH_PARENT, LF_HOST_URL or LF_HOST_TOKEN. {} was not started.",
                     shown(name),
                     self.name
                 ),
@@ -688,7 +690,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_install_entry_env_that_changes_what_node_loads_or_sets_listen_fires_own_variables_is_refused() {
-        for name in ["NODE_PATH", "NODE_OPTIONS", "node_options", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "MODULE_TOKEN", "LF_HOST_TOKEN"] {
+        let refused_names = ["NODE_PATH", "NODE_OPTIONS", "node_options", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "MODULE_TOKEN", "LF_HOST_TOKEN"];
+        let added = ["HOME", "home", "OPENSSL_CONF", "openssl_conf", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "Npm_Config_Cache", "port", "LF_EX\u{131}T_WITH_PARENT"];
+        for name in refused_names.into_iter().chain(added) {
             let at = placed(&ENTRY.replace("ACME_DOC_MODE: plain", &format!("{name}: x")));
             let refusal = refused(&at);
             assert_eq!(refusal.code, "NODE_MODULE_ENV_REFUSED", "{name}");

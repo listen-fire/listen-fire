@@ -373,7 +373,7 @@ Before every start of its process the host checks what is on disk at that moment
 - the folder's `.lf-install` holds the value of that record; a project deleted and cloned again at the same path ships a folder with no value or another one (`NODE_MODULE_NOT_INSTALLED_HERE`);
 - npm's record of the folder, `lf-modules/<written name>/node_modules/.package-lock.json`, still names the locked version and `integrity` (`NODE_MODULE_NOT_INSTALLED_HERE`);
 - nothing named `node_modules` (a folder, a file or a link) sits directly in a folder above the module's own folder, up to and including `lf-modules/`: `lf-modules/<role>=@<scope>/node_modules` and `lf-modules/node_modules` (`NODE_MODULE_LOOKUP_ABOVE`);
-- the install entry's `env` sets no variable that changes what node or the system loads (`NODE_*`, `LD_*`, `DYLD_*`) and none listen-fire gives the process itself (`NODE_MODULE_ENV_REFUSED`);
+- the install entry's `env` sets, in any case, no name that begins `NODE_`, `LD_`, `DYLD_` or `npm_config_`, and none of `HOME`, `PATH`, `OPENSSL_CONF`, `MODULE_TOKEN`, `PORT`, `MODULE_SOCKET`, `LF_EXIT_WITH_PARENT`, `LF_HOST_URL` and `LF_HOST_TOKEN` (`NODE_MODULE_ENV_REFUSED`);
 - the install entry, and the file its `command: [node, <file>, ...]` starts, are inside the package's folder once links are followed (`NODE_MODULE_START_OUTSIDE`), and the command has that form (`NODE_MODULE_START_UNREADABLE`);
 - the entry's `slot` is the role the lock gives the module (`NODE_MODULE_ROLE_DIFFERS`);
 - the `node` on the path is in the version's `engines` (`NODE_MODULE_NODE_MISSING`).
