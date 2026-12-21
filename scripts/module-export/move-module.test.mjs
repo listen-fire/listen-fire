@@ -2926,6 +2926,23 @@ test('the release workflow refuses LF_OFFLINE_PROOF in every job before anything
   assert.ok(!/\|\|\s*true/.test(workflow));
 });
 
+test('the texts name everything that runs in the publish job: each action by name and tag, git, Node, npm and the repository\'s scripts; and each `uses:` line of the job carries the comment that marks its pin for the owner', () => {
+  const target = moveProcess(makeProcessCheckout());
+  const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
+  const publish = jobOf(workflow, 'publish');
+  const actions = [...publish.matchAll(/^\s*(?:- )?uses: (\S+)(.*)$/gm)];
+  assert.deepEqual(actions.map((match) => match[1]), ['actions/checkout@v4', 'actions/setup-node@v4', 'actions/download-artifact@v4'], 'a new action in the publish job fails here until the texts name it');
+  for (const [line, action, rest] of actions) assert.match(rest, /^ # pin by commit hash \(owner's step on the first push\)$/, `${line.trim()} carries the mark`);
+  const header = workflow.slice(0, workflow.indexOf('\non:')).replace(/\n# ?/g, ' ');
+  const contributing = fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8');
+  for (const [, action] of actions) {
+    assert.ok(header.includes(action), `the workflow header names ${action}`);
+    assert.ok(contributing.includes(`\`${action}\``), `CONTRIBUTING names ${action}`);
+  }
+  assert.match(header, /then git, Node, npm, and this repository's scripts\. It installs no package and runs no installer\. Pinning each action by commit hash, not by tag, is the repository owner's step on the first push/);
+  assert.match(contributing, /runs three actions fetched by tag \(.*\), git, Node, npm and this repository's scripts, and installs no package and runs no installer/);
+});
+
 test('the release workflow: the job that can publish installs no package (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the verify job\'s gate passed for', () => {
   const target = moveProcess(makeProcessCheckout());
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');

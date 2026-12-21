@@ -41,10 +41,14 @@ name: publish
 # test job, and code run there (a dependency's, a development package's) can
 # shape those files. Everything else in the file is tied to the commit.
 #
-# publish: downloads the file the verify job kept. It installs no package and
-# runs no installer: setup-node downloads Node itself, with the npm it
-# bundles, and besides that the job runs git, Node, npm and this repository's
-# scripts. It runs none of the module's code and no install check, and
+# publish: downloads the file the verify job kept. Everything that runs in this
+# job, the one that holds the right to publish: three actions, each fetched by
+# the tag it is pinned to (actions/checkout@v4, actions/setup-node@v4, which
+# downloads Node itself with the npm it bundles, and
+# actions/download-artifact@v4); then git, Node, npm, and this repository's
+# scripts. It installs no package and runs no installer. Pinning each action by
+# commit hash, not by tag, is the repository owner's step on the first push: each
+# `uses:` line of this job carries a comment that marks it. It runs none of the module's code and no install check, and
 # scripts/publish-module.sh --checked --gate-passed takes its own sha512 of the
 # file, refuses unless it equals the one the verify job handed on, and stages
 # that file on npm. Staged is not published: a maintainer approves it on
@@ -182,7 +186,7 @@ jobs:
       npm_config_provenance: "true"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4 # pin by commit hash (owner's step on the first push)
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -193,13 +197,13 @@ jobs:
           [ -z "${LF_OFFLINE_PROOF:-}" ] && [ -z "$REPOSITORY_VARIABLE" ] || { echo "Expected LF_OFFLINE_PROOF to be unset in a release; it marks a run that is an offline proof."; exit 1; }
       - name: The tag is on a commit of the default branch
         run: scripts/tag-on-default-branch.sh
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4 # pin by commit hash (owner's step on the first push)
         with:
           node-version: 24.23.0
           registry-url: "https://registry.npmjs.org"
       # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job installs no package, so it does not install a newer npm.
       - name: Download the npm tarball the verify job judged
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v4 # pin by commit hash (owner's step on the first push)
         with:
           name: checked
           path: .checked/

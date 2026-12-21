@@ -48,8 +48,9 @@
 # earlier job, for the file with that sha512 (as npm writes it, sha512-<base64>).
 # publish.yml's publish job gives it, so that the job that can publish installs
 # no package and runs no install check (whose npm fetches the list's packages).
-# In that form, for a process module, this script runs only node, git and
-# npm (its --version and the one stage), and no installer. It is accepted only
+# In that form, for a process module, this script runs node, git, npm (its
+# --version and the one stage) and the shell's own tools (mktemp, tee, grep, cat),
+# and no installer. It is accepted only
 # with --checked, only in GitHub Actions, and only when the tarball's own sha512
 # equals it, checked before anything is published; any other case is refused,
 # never turned into a run of the gate. It is a guard against a mistake: whoever
