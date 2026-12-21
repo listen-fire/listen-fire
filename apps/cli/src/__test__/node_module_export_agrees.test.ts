@@ -11,13 +11,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 import { lf as lfNow } from './example';
 import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
@@ -32,13 +33,13 @@ const EXTRA = 'lf-fixture-extra';
 const HOSTS = ['doc.example'];
 const EXPORT_CHECK = resolve(__dirname, '../../../../scripts/module-export/install-matches-shrinkwrap.mjs');
 
-function nodeAndNpm(): { node: string; npmCli: string } | undefined {
+// Both tools run the `node` and `npm` on PATH, so those are the ones this file asks for.
+function nodeAndNpm(): { node: string } | undefined {
   const found = spawnSync('node', ['-p', 'process.execPath + "\\n" + process.versions.node'], { encoding: 'utf8' });
   if (found.status !== 0) return undefined;
   const [node, version] = found.stdout.trim().split('\n');
   if (node === undefined || Number(version?.split('.')[0]) < 24) return undefined;
-  const npmCli = join(dirname(realpathSync(node)), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
-  return existsSync(npmCli) ? { node, npmCli } : undefined;
+  return spawnSync('npm', ['--version'], { encoding: 'utf8' }).status === 0 ? { node } : undefined;
 }
 
 function certificate(): { key: string; cert: string; file: string } | undefined {
@@ -58,6 +59,30 @@ after(async () => {
 });
 
 const integrityOf = (bytes: Buffer): string => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
+/** A gzipped tar whose entries are exactly `files`, in order, each a plain file: two names a case-insensitive disk would take as one stay two. */
+function rawPack(files: [string, string][]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const [name, text] of files) {
+    const body = Buffer.from(text);
+    const header = Buffer.alloc(512);
+    header.write(`package/${name}`, 0, 100, 'utf8');
+    header.write('0000644\0', 100);
+    header.write('0000000\0', 108);
+    header.write('0000000\0', 116);
+    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124);
+    header.write('00000000000\0', 136);
+    header.write('0', 156);
+    header.write('ustar\0', 257);
+    header.write('00', 263);
+    header.write('        ', 148);
+    const sum = header.reduce((total, byte) => total + byte, 0);
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
 
 function pack(scratch: string, files: Record<string, string>): Buffer {
   const dir = mkdtempSync(join(scratch, 'pack-'));
@@ -128,7 +153,7 @@ interface World {
 
 const DEAD_PROXY = 'http://127.0.0.1:9';
 
-async function world(): Promise<World> {
+async function world(options: { depFiles?: Record<string, string> } = {}): Promise<World> {
   const scratch = mkdtempSync(join(tmpdir(), 'lf-export-agrees-'));
   const list = await startFakeModulesList();
   closing.push(() => list.close());
@@ -136,7 +161,8 @@ async function world(): Promise<World> {
   const pinned: Record<string, string> = {};
   for (const name of [DEP, SCOPED, PEER, EXTRA]) {
     const manifest = { name, version: '1.0.0', main: 'index.js' };
-    pinned[name] = registry.publish(name, '1.0.0', manifest, pack(scratch, { 'package.json': JSON.stringify(manifest), 'index.js': 'module.exports = "1.0.0";\n' }));
+    const extra = name === DEP ? (options.depFiles ?? {}) : {};
+    pinned[name] = registry.publish(name, '1.0.0', manifest, pack(scratch, { 'package.json': JSON.stringify(manifest), 'index.js': 'module.exports = "1.0.0";\n', ...extra }));
   }
   const home = join(scratch, 'home');
   mkdirSync(home);
@@ -164,23 +190,36 @@ async function world(): Promise<World> {
   return { dir: join(parent, 'proj'), scratch, list, registry, pinned, env };
 }
 
+interface FixtureOptions {
+  /** Dependencies the shrinkwrap leaves out. */
+  unpinned?: string[];
+  /** What the module's package.json gives as its range for EXTRA. */
+  extraRange?: string;
+  /** A change to the shrinkwrap's packages. */
+  entries?: (packages: Record<string, Record<string, unknown>>) => void;
+  /** More files of the packed file, after the usual ones, in order. */
+  files?: [string, string][];
+}
+
 /** The packed file of the fixture module: three dependencies (one scoped), one peer, all pinned by its shrinkwrap except what `unpinned` leaves out. */
-function packFixture(at: World, options: { unpinned?: string[] } = {}): { tarball: string; integrity: string } {
+function packFixture(at: World, options: FixtureOptions = {}): { tarball: string; integrity: string } {
   const version = '1.0.0';
-  const dependencies = { [DEP]: '^1.0.0', [SCOPED]: '^1.0.0', [EXTRA]: '^1.0.0' };
+  const dependencies = { [DEP]: '^1.0.0', [SCOPED]: '^1.0.0', [EXTRA]: options.extraRange ?? '^1.0.0' };
   const peers = { [PEER]: '^1.0.0' };
   const manifest = { name: PACKAGE, version, main: 'index.js', dependencies, peerDependencies: peers, engines: { node: '>=24' }, lfNode: { reaches: HOSTS } };
   const left = options.unpinned ?? [];
-  const entry = (name: string, peer: boolean) => ({ version: '1.0.0', resolved: at.registry.tarballUrl(name, '1.0.0'), integrity: at.pinned[name], ...(peer ? { peer: true } : {}) });
-  const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, peerDependencies: peers } };
+  const entry = (name: string, peer: boolean): Record<string, unknown> => ({ version: '1.0.0', resolved: at.registry.tarballUrl(name, '1.0.0'), integrity: at.pinned[name], ...(peer ? { peer: true } : {}) });
+  const packages: Record<string, Record<string, unknown>> = { '': { name: PACKAGE, version, dependencies, peerDependencies: peers } };
   for (const name of Object.keys(dependencies)) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, false);
   for (const name of Object.keys(peers)) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, true);
-  const bytes = pack(at.scratch, {
-    'package.json': JSON.stringify(manifest),
-    'index.js': 'module.exports = require("lf-fixture-dep");\n',
-    'lf-external.yaml': 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n',
-    'npm-shrinkwrap.json': JSON.stringify({ name: PACKAGE, version, lockfileVersion: 3, requires: true, packages }),
-  });
+  options.entries?.(packages);
+  const bytes = rawPack([
+    ['package.json', JSON.stringify(manifest)],
+    ['index.js', 'module.exports = require("lf-fixture-dep");\n'],
+    ['lf-external.yaml', 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n'],
+    ['npm-shrinkwrap.json', JSON.stringify({ name: PACKAGE, version, lockfileVersion: 3, requires: true, packages })],
+    ...(options.files ?? []),
+  ]);
   const integrity = at.registry.publish(PACKAGE, version, manifest, bytes);
   const tarball = join(mkdtempSync(join(at.scratch, 'packed-')), 'doc-module.tgz');
   writeFileSync(tarball, bytes);
@@ -282,3 +321,68 @@ test('a packed file the export check refuses for a dependency the list does not 
   assert.match(added.out, /\(NODE_MODULE_TREE_DIFFERS\)/);
   assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme')), false, 'nothing was placed');
 });
+
+// Packed files `listen-fire add` refuses at f63fae2122 (node_install.rs: files_in, pinned_tree, every_dependency_from_the_registry,
+// compare_disk), each refused by the export's check too. Not here: a .bin link that lands on node_modules itself, which npm does not make
+// (it reads a package's bin paths inside the package), so only the checks' own disk tests reach it.
+const REFUSED_BY_BOTH: { what: string; world?: { depFiles: Record<string, string> }; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp }[] = [
+  {
+    what: 'two names in the packed file that differ only by case',
+    fixture: { files: [['INDEX.js', 'module.exports = 2;\n']] },
+    exportSays: /holds "package\/INDEX\.js" twice, or with another of the same name but for case/,
+    toolSays: /holds .*package\/INDEX\.js.* twice, or with another of the same name but for case/,
+  },
+  {
+    what: 'a node_modules folder inside the packed file',
+    fixture: { files: [['lib/node_modules/lf-fixture-sneak/index.js', 'module.exports = 3;\n']] },
+    exportSays: /holds "package\/lib\/node_modules\/lf-fixture-sneak\/index\.js", inside a node_modules folder/,
+    toolSays: /holds .*package\/lib\/node_modules\/lf-fixture-sneak\/index\.js.*, inside a node_modules folder/,
+  },
+  {
+    what: "a node_modules folder deeper than a dependency's top",
+    world: { depFiles: { 'lib/node_modules/lf-fixture-sneak/package.json': JSON.stringify({ name: 'lf-fixture-sneak', version: '1.0.0' }), 'lib/node_modules/lf-fixture-sneak/index.js': 'module.exports = 4;\n' } },
+    fixture: {},
+    exportSays: /one package more: the disk holds lf-fixture-sneak@1\.0\.0 at node_modules\/lf-fixture-dep\/lib\/node_modules\/lf-fixture-sneak/,
+    toolSays: /npm placed .*node_modules\/lf-fixture-dep\/lib\/node_modules\/lf-fixture-sneak.*lists no package there/,
+  },
+  {
+    what: 'an npm alias in the list',
+    fixture: { entries: (packages) => void (packages[`node_modules/${EXTRA}`] = { ...packages[`node_modules/${EXTRA}`], name: DEP }) },
+    exportSays: /under the name "lf-fixture-dep": an npm alias names another package than its place/,
+    toolSays: /under the name .*lf-fixture-dep.*: an npm alias names another package than its place/,
+  },
+  {
+    what: 'an entry of the list marked inBundle',
+    fixture: { entries: (packages) => void (packages[`node_modules/${EXTRA}`] = { ...packages[`node_modules/${EXTRA}`], inBundle: true }) },
+    exportSays: /lists lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra as bundled inside another package/,
+    toolSays: /lists lf-fixture-extra@.*1\.0\.0.* at node_modules\/lf-fixture-extra as bundled inside another package/,
+  },
+  {
+    what: 'a git range',
+    fixture: { extraRange: 'git+https://127.0.0.1:9/extra.git' },
+    exportSays: /gives "lf-fixture-extra" in its dependencies as "git\+https:\/\/127\.0\.0\.1:9\/extra\.git", which is not a version or a range of a package on the registry/,
+    toolSays: /gives .*lf-fixture-extra.* in its dependencies as .*git\+https:\/\/127\.0\.0\.1:9\/extra\.git.*, which is not a version or a range of a package on the registry/,
+  },
+  {
+    what: 'a web address range',
+    fixture: { extraRange: 'https://127.0.0.1:9/extra.tgz' },
+    exportSays: /gives "lf-fixture-extra" in its dependencies as "https:\/\/127\.0\.0\.1:9\/extra\.tgz", which is not a version or a range of a package on the registry/,
+    toolSays: /gives .*lf-fixture-extra.* in its dependencies as .*https:\/\/127\.0\.0\.1:9\/extra\.tgz.*, which is not a version or a range of a package on the registry/,
+  },
+];
+
+for (const { what, world: worldOptions, fixture, exportSays, toolSays } of REFUSED_BY_BOTH) {
+  test(`a packed file with ${what} is refused by the export check and by listen-fire add`, { skip: SKIP }, async () => {
+    const at = await world(worldOptions);
+    const { tarball, integrity } = packFixture(at, fixture);
+
+    const checked = await exportCheck(at, tarball);
+    assert.equal(checked.code, 1, checked.out);
+    assert.match(checked.out, exportSays);
+
+    const added = await listenFireAdd(at, integrity);
+    assert.equal(added.code, 1, added.out);
+    assert.match(added.out, toolSays);
+    assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme')), false, 'nothing was placed');
+  });
+}

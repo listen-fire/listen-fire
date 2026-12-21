@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
-import { bareInstallBeside, differences, optionalLeftOut, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, filesIn, isRegistryRange, optionalLeftOut, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -27,6 +27,8 @@ Object.assign(process.env, {
   GIT_COMMITTER_EMAIL: 'test@example.com',
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_SYSTEM: '/dev/null',
+  // macOS's tar would add an AppleDouble entry (._name) beside each file, which no npm pack writes and listen-fire add refuses.
+  COPYFILE_DISABLE: '1',
 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -2362,6 +2364,61 @@ test('gate: before npm runs, a list that leaves a need to npm\'s choice, or hold
   refused((p) => (p['../outside'] = p['node_modules/leaf']), /places a package at \.\.\/outside, which is not a place in node_modules/);
   refused((p) => (p['node_modules/@listen-fire/mod'] = p['node_modules/leaf']), /lists @listen-fire\/mod itself/);
   assert.throws(() => pinnedTree({ shrinkwrap: fixtureFile('npm-shrinkwrap.json'), manifest, registry: 'http://127.0.0.2:4873/' }), /Expected the registry to be an https address \(or http on 127\.0\.0\.1, for a test\)/);
+  // As listen-fire add at f63fae2122 refuses them (pinned_tree, every_dependency_from_the_registry).
+  refused((p) => (p['node_modules/leaf'].version = '1.0'), /lists leaf@1\.0 at node_modules\/leaf, and its "version" is not a version/);
+  refused((p) => (p['node_modules/leaf'].version = 'v1.0.5'), /its "version" is not a version/);
+  refused((p) => (p['node_modules/leaf'].link = 1), /lists leaf@1\.0\.5 at node_modules\/leaf as a link/);
+  refused((p) => (p['node_modules/leaf'].inBundle = true), /lists leaf@1\.0\.5 at node_modules\/leaf as bundled inside another package, which npm takes from that package's file, not from the registry/);
+  refused((p) => (p['node_modules/leaf'].name = 'other'), /lists leaf@1\.0\.5 at node_modules\/leaf under the name "other": an npm alias names another package than its place/);
+  refused((p) => (p['node_modules/dep-a'].dependencies = { leaf: 'git+https://example.com/leaf.git' }), /dep-a gives "leaf" in its dependencies as "git\+https:\/\/example\.com\/leaf\.git", which is not a version or a range of a package on the registry/);
+  refused((p) => (p['node_modules/dep-a'].dependencies = { leaf: 'npm:other@1.0.0' }), /dep-a gives "leaf" in its dependencies as "npm:other@1\.0\.0"/);
+  refused((p) => (p['node_modules/dep-a'].dependencies = { leaf: 'leaf-1.0.5.tgz' }), /dep-a gives "leaf" in its dependencies as "leaf-1\.0\.5\.tgz"/);
+  for (const range of ['https://example.com/leaf.tgz', 'file:../leaf', 'github:acme/leaf', './leaf']) {
+    assert.throws(() => pinnedTree({ shrinkwrap: fixtureFile('npm-shrinkwrap.json'), manifest: { ...manifest, dependencies: { ...manifest.dependencies, 'dep-a': range } }, registry }), (error) => error instanceof PinRefusal && error.message.includes(`@listen-fire/mod gives "dep-a" in its dependencies as ${JSON.stringify(range)}, which is not a version or a range`), range);
+  }
+  for (const range of ['^1.0.0', '>=1.0.0 <2.0.0 || 3.x', 'latest', '*', '1.0.0-beta.1']) assert.ok(isRegistryRange(range), range);
+});
+
+// A gzipped tar of `entries`, each { name, type ('0' a file, '5' a folder, '2' a link, 'x' a pax header), body, prefix }, as npm packs one.
+function rawTarball(entries) {
+  const blocks = [];
+  for (const { name, type = '0', body = '', prefix = '' } of entries) {
+    const data = Buffer.from(body);
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, 'utf8');
+    header.write('0000644\0', 100);
+    header.write('0000000\0', 108);
+    header.write('0000000\0', 116);
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124);
+    header.write('00000000000\0', 136);
+    header.write(type, 156);
+    header.write('ustar\0', 257);
+    header.write('00', 263);
+    header.write(prefix, 345, 155, 'utf8');
+    header.write('        ', 148);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+test('gate: the packed file is read the way listen-fire add reads it (files_in at f63fae2122); a name twice but for case, a node_modules folder, a link, a `..` part, a pax size that differs and a file past the limit are each refused by name', () => {
+  const plain = [{ name: 'package/', type: '5' }, { name: 'package/package.json', body: '{"name":"x"}' }, { name: 'index.js', prefix: 'package', body: '1' }];
+  const files = filesIn(rawTarball(plain), ['package.json', 'index.js']);
+  assert.equal(files.get('package.json').toString(), '{"name":"x"}');
+  assert.equal(files.get('index.js').toString(), '1', 'a ustar prefix is part of the name');
+  const refused = (entries, pattern, most) => assert.throws(() => filesIn(rawTarball(entries), ['package.json'], most), (error) => error instanceof PinRefusal && pattern.test(error.message), `expected ${pattern}`);
+  refused([...plain, { name: 'package/INDEX.js', body: '2' }], /holds "package\/INDEX\.js" twice, or with another of the same name but for case/);
+  refused([...plain, { name: 'package/lib/node_modules/x/index.js', body: '' }], /holds "package\/lib\/node_modules\/x\/index\.js", inside a node_modules folder: a package file brings no packages of its own/);
+  refused([...plain, { name: 'package/link', type: '2' }], /holds "package\/link", an entry that is neither a file nor a folder \(tar type "2"\)/);
+  refused([...plain, { name: 'package/a/../b.js' }], /a name with an empty, `\.` or `\.\.` part/);
+  refused([{ name: 'other/package.json', body: '{}' }], /which is not inside its top folder package\//);
+  refused([...plain, { name: 'PaxHeader', type: 'x', body: '12 size=999\n' }, { name: 'package/c.js', body: 'abc' }], /holds "package\/c\.js", whose size its header and its extended header give differently/);
+  refused([...plain, { name: 'PaxHeader', type: 'x', body: '30 path=package/node_modules/y\n' }, { name: 'package/c.js', body: 'abc' }], /holds "package\/node_modules\/y", inside a node_modules folder/);
+  refused(plain, /unpacks to more than 1000 bytes, the most listen-fire reads of a package file \(LF_NODE_PACKAGE_MAX_BYTES\)/, 1000);
 });
 
 test('gate: what npm recorded and what the disk holds are each compared with the list: one more, one less and one different are each named', () => {
@@ -2380,6 +2437,7 @@ test('gate: what npm recorded and what the disk holds are each compared with the
   assert.deepEqual(differences({ placed: { 'node_modules/a': placed['node_modules/a'] }, onDisk: new Map(), expected: new Map([['node_modules/a', expected.get('node_modules/a')]]), whose: 'its list' }), ['one package less: npm\'s record holds a@1.0.0 at node_modules/a, and the disk holds no folder there']);
 });
 
+const pkg2 = (root, at, name) => put(root, `${at}/package.json`, JSON.stringify({ name, version: '1.0.0' }));
 test('gate: a node_modules folder holds only pinned packages\' folders, scope folders, .bin links that point inside and npm\'s record; a stray file, a dot folder and a loose .bin entry are each named', () => {
   const root = scratch();
   const pkg = (at, name) => put(root, `${at}/package.json`, JSON.stringify({ name, version: '1.0.0' }));
@@ -2408,6 +2466,20 @@ test('gate: a node_modules folder holds only pinned packages\' folders, scope fo
   ]);
   const problems = differences({ placed: {}, onDisk: found, expected: new Map(), whose: 'its list' }).filter((problem) => /^one entry more/.test(problem));
   assert.equal(problems.length, 6);
+
+  // As listen-fire's compare_disk at f63fae2122: a .bin link that lands on node_modules itself, a node_modules folder deeper inside a package (Node
+  // looks in lib/node_modules from lib/), and a link inside a package's own folders.
+  const deeper = scratch();
+  pkg2(deeper, 'node_modules/a', 'a');
+  pkg2(deeper, 'node_modules/a/lib/node_modules/b', 'b');
+  fs.mkdirSync(path.join(deeper, 'node_modules/.bin'));
+  fs.symlinkSync('..', path.join(deeper, 'node_modules/.bin/top'));
+  fs.symlinkSync('/etc/hosts', path.join(deeper, 'node_modules/a/hosts'));
+  const atDeeper = packagesOnDisk(deeper);
+  assert.deepEqual(atDeeper.get('node_modules/a/lib/node_modules/b'), { name: 'b', version: '1.0.0' });
+  assert.deepEqual(atDeeper.get('node_modules/.bin/top'), { stray: 'a .bin entry that is not a link pointing inside node_modules' });
+  assert.deepEqual(atDeeper.get('node_modules/a/hosts'), { stray: "a link inside a package's folder" });
+  assert.deepEqual(differences({ placed: {}, onDisk: atDeeper, expected: new Map([['node_modules/a', { version: '1.0.0', integrity: realSri('a'), mayBeAbsent: false, name: 'a' }]]), whose: 'its list' }).filter((problem) => /lib\/node_modules\/b/.test(problem)), ['one package more: the disk holds b@1.0.0 at node_modules/a/lib/node_modules/b, which its list does not list']);
   assert.match(problems.find((problem) => /lodash\.js/.test(problem)), /^one entry more: the disk holds a file at node_modules\/lodash\.js, which its list does not account for/);
 });
 
@@ -2858,7 +2930,7 @@ test('publish-module.sh --gate-passed: the gate is not run again; a file whose s
 
   const hand = await publish(root, { flags: ['--checked'], tarball, registry: 'http://127.0.0.1:9/' });
   assert.notEqual(hand.status, 0);
-  assert.match(hand.stdout + hand.stderr, /Expected .* to be an npm tarball holding package\/package\.json|holds none/, 'by hand, without the statement, the gate ran');
+  assert.match(hand.stdout + hand.stderr, /Expected .* to be an npm tarball holding package\/package\.json|holds none|it is not a gzipped file/, 'by hand, without the statement, the gate ran');
   assert.ok(!staged());
 });
 

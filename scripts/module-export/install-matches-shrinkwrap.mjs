@@ -12,12 +12,12 @@
 // to the one the gate passed (scripts/publish-module.sh --gate-passed) and install no package itself.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { Refusal, loadSemver } from './load-semver.mjs';
 
 export const NPM_REGISTRY = 'https://registry.npmjs.org/';
@@ -66,6 +66,35 @@ function originOf(address) {
  * depends on (a non-optional peer included) is listed where Node looks for it, so npm chooses nothing by range. Returns { packages, entries }:
  * `packages` maps each place to { version, integrity, mayBeAbsent }, and `entries` holds the list's entries as written.
  */
+// listen-fire's semver::Version::parse: a version as Semantic Versioning 2.0.0 writes it, nothing around it.
+const isVersion = (text) => typeof text === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/.test(text);
+// A lock field as npm reads it, as JavaScript does: `"link": 1` is a link.
+const truthy = (value) => Boolean(value);
+const shown = (text) => JSON.stringify(text);
+
+/**
+ * What npm reads as a version, a range or a tag of the package of that name on the registry, as listen-fire's is_registry_range. Every other
+ * form npm takes (git, a web address, `file:`, `link:`, `workspace:`, an `npm:` alias, a path or a file name) names another host, another
+ * package or a place on this machine, which npm acts on before `npm ci` compares the lock.
+ */
+export function isRegistryRange(spec) {
+  return typeof spec === 'string' && /^[A-Za-z0-9 .\-+^~<>=|*]*$/.test(spec) && !spec.startsWith('.') && !['.tgz', '.tar', '.tar.gz'].some((file) => spec.toLowerCase().endsWith(file));
+}
+
+/** Each dependency, optional dependency and peer dependency of the module and of every listed package is a range of a registry package under its own name, as listen-fire's every_dependency_from_the_registry. */
+function everyDependencyFromTheRegistry({ entries, manifest, whose }) {
+  const listed = Object.entries(entries).map(([at, entry]) => [namesAlong(at).at(-1), entry]);
+  for (const [who, fields] of [[manifest.name, manifest], ...listed]) {
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+      const deps = fields[field];
+      if (deps === undefined) continue;
+      if (deps === null || typeof deps !== 'object' || Array.isArray(deps)) throw new Refusal(`${whose} gives ${who} a "${field}" that is not an object`);
+      const found = Object.entries(deps).find(([, spec]) => !isRegistryRange(spec));
+      if (found !== undefined) throw new Refusal(`${who} gives ${shown(found[0])} in its ${field} as ${typeof found[1] === 'string' ? shown(found[1]) : JSON.stringify(found[1])}, which is not a version or a range of a package on the registry, so npm would fetch it from where it points before it checks the lock`);
+    }
+  }
+}
+
 export function pinnedTree({ shrinkwrap, manifest, registry }) {
   const top = manifest.name;
   const whose = `${top}@${manifest.version}'s ${SHRINKWRAP}`;
@@ -81,13 +110,17 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
     if (names === undefined) throw new Refusal(`${whose} places a package at ${at}, which is not a place in node_modules`);
     if (at === `node_modules/${top}`) throw new Refusal(`${whose} lists ${top} itself`);
     const label = `${names.at(-1)}@${entry.version ?? ''}`;
-    if (entry.link === true) throw new Refusal(`${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
+    if (!isVersion(entry.version)) throw new Refusal(`${whose} lists ${label} at ${at}, and its "version" is not a version`);
+    if (truthy(entry.link)) throw new Refusal(`${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
+    if (truthy(entry.inBundle)) throw new Refusal(`${whose} lists ${label} at ${at} as bundled inside another package, which npm takes from that package's file, not from the registry`);
     if ((entry.integrity ?? '') === '') throw new Refusal(`${whose} lists ${label} with no integrity value`);
     if (!isIntegrity(entry.integrity)) throw new Refusal(`${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);
     if (originOf(entry.resolved ?? '') !== origin) throw new Refusal(`${whose} lists ${label} from ${entry.resolved ?? ''}, which is not an address on the registry ${top} is installed from (${origin})`);
-    packages.set(at, { version: entry.version ?? '', integrity: entry.integrity, mayBeAbsent: entry.dev === true || entry.optional === true || entry.devOptional === true });
+    if (entry.name !== undefined && entry.name !== names.at(-1)) throw new Refusal(`${whose} lists ${label} at ${at} under the name ${JSON.stringify(entry.name)}: an npm alias names another package than its place`);
+    packages.set(at, { version: entry.version, integrity: entry.integrity, mayBeAbsent: truthy(entry.dev) || truthy(entry.optional) || truthy(entry.devOptional) });
     entries[at] = entry;
   }
+  everyDependencyFromTheRegistry({ entries, manifest, whose });
   const topPlace = `node_modules/${top}`;
   const dependents = [['', manifest], ...Object.entries(entries).filter(([at]) => !packages.get(at).mayBeAbsent)];
   for (const [place, fields] of dependents) {
@@ -142,8 +175,8 @@ export function packagesOnDisk(folder, under = 'node_modules', top = path.join(f
       if (!entry.isDirectory()) stray(here, 'a .bin that is not a folder');
       else
         for (const bin of fs.readdirSync(path.join(at, '.bin'), { withFileTypes: true })) {
-          const inside = bin.isSymbolicLink() && `${path.resolve(path.join(at, '.bin'), fs.readlinkSync(path.join(at, '.bin', bin.name)))}${path.sep}`.startsWith(`${top}${path.sep}`);
-          if (!inside) stray(`${here}/${bin.name}`, 'a .bin entry that is not a link pointing inside node_modules');
+          const lands = bin.isSymbolicLink() ? path.resolve(path.join(at, '.bin'), fs.readlinkSync(path.join(at, '.bin', bin.name))) : undefined;
+          if (lands === undefined || lands === top || !lands.startsWith(`${top}${path.sep}`)) stray(`${here}/${bin.name}`, 'a .bin entry that is not a link pointing inside node_modules');
         }
       continue;
     }
@@ -171,8 +204,24 @@ export function packagesOnDisk(folder, under = 'node_modules', top = path.join(f
       const manifestAt = path.join(folder, place, 'package.json');
       const own = fs.existsSync(manifestAt) ? JSON.parse(fs.readFileSync(manifestAt, 'utf8')) : {};
       found.set(place, { name: own.name, version: own.version });
-      for (const [inner, value] of packagesOnDisk(folder, `${place}/node_modules`, top)) found.set(inner, value);
+      for (const [inner, value] of contentsOnDisk(folder, place, top)) found.set(inner, value);
     }
+  }
+  return found;
+}
+
+/**
+ * A package's own files and folders, as listen-fire's compare_disk walks them: a `node_modules` folder among them, at any depth (Node looks in
+ * `lib/node_modules` from `lib/`), is read as one; a link, or an entry that is neither a file nor a folder, is named.
+ */
+function contentsOnDisk(folder, under, top) {
+  const found = new Map();
+  for (const entry of fs.readdirSync(path.join(folder, under), { withFileTypes: true })) {
+    const at = `${under}/${entry.name}`;
+    if (entry.isSymbolicLink()) found.set(at, { stray: "a link inside a package's folder" });
+    else if (entry.isDirectory() && entry.name === 'node_modules') for (const [inner, value] of packagesOnDisk(folder, at, top)) found.set(inner, value);
+    else if (entry.isDirectory()) for (const [inner, value] of contentsOnDisk(folder, at, top)) found.set(inner, value);
+    else if (!entry.isFile()) found.set(at, { stray: 'an entry that is neither a file nor a folder' });
   }
   return found;
 }
@@ -312,8 +361,9 @@ function semverIfHeld() {
 /**
  * The install `listen-fire add` does, of a tarball not yet published, in `scratch`. Returns { problems, packages, bytes, command }.
  *
- * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit ee90d97961 (with pinned_tree, every_dependency_pinned, write_lock,
- * the npm ci command line and compare_placed). Where it cannot do the same, and why:
+ * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit f63fae2122 (with files_in and plain_name, which read the packed
+ * file, pinned_tree, every_dependency_from_the_registry, every_dependency_pinned, write_lock, the npm ci command line, compare_placed and
+ * compare_disk). Where it cannot do the same, and why:
  * - The package's file is the tarball the release packed, not one `npm pack` fetched (`npm view` and `npm pack` are not run): it is not on the
  *   registry before it is published. So its pin (name, version, sha512) is read from the file itself, and listen-fire's checks of the bytes
  *   against the modules list's integrity and of the name and version inside have nothing to compare.
@@ -321,8 +371,7 @@ function semverIfHeld() {
  *   registry gives for the package's file. http is accepted on 127.0.0.1 only, for the tests' loopback registry; listen-fire accepts https only.
  * - npm runs with a scratch home and a user config that names the registry and bounds npm's retries; listen-fire passes the person's own.
  * - The module's own package.json and npm-shrinkwrap.json that npm placed are compared byte for byte with what the gate read from the file.
- * - After npm's record the folders on the disk are compared too, and every difference is named; listen-fire reads npm's record only, and
- *   stops at the first difference.
+ * - npm's record and the folders on the disk are compared, and every difference is named; listen-fire stops at the first.
  */
 export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch, read }) {
   const bytes = fs.readFileSync(tarball);
@@ -349,7 +398,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const recordAt = path.join(folder, PLACED_RECORD);
   if (!fs.existsSync(recordAt)) throw new Refusal(`Expected npm to write its record of what it installed, ${recordAt}; found none.`);
   const placed = JSON.parse(fs.readFileSync(recordAt, 'utf8')).packages ?? {};
-  const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: tree.entries[at].name ?? lastName(at) }]));
+  const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: lastName(at) }]));
   expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
   const problems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }), ...placedFilesDiffer({ folder, name: manifest.name, read })];
   return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command, leftOut: optionalLeftOut({ placed, expected }) };
@@ -408,13 +457,104 @@ export async function bareInstallBeside({ tarball, manifest, upstream, scratch }
   }
 }
 
-const readFromTarball = (tarball, file) => {
-  try {
-    return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
-  } catch {
-    return undefined;
-  }
+const PACKAGE_MAX_BYTES = 256 * 1024 * 1024;
+const PACKAGE_MAX_BYTES_ENV = 'LF_NODE_PACKAGE_MAX_BYTES';
+const packageMaxBytes = () => {
+  const raw = process.env[PACKAGE_MAX_BYTES_ENV];
+  if (raw === undefined) return PACKAGE_MAX_BYTES;
+  if (!/^[1-9]\d*$/.test(raw)) throw new Refusal(`Expected ${PACKAGE_MAX_BYTES_ENV} to be a positive whole number of bytes; found ${shown(raw)}.`);
+  return Number(raw);
 };
+
+/** The name of an entry under `package/`, read as npm unpacks it, as listen-fire's plain_name; a Refusal for any name npm would read otherwise. */
+function plainName(name, folder) {
+  const trimmed = folder && name.endsWith('/') ? name.slice(0, -1) : name;
+  if (trimmed === 'package' && folder) return '';
+  if (!trimmed.startsWith('package/')) throw new Refusal(`holds ${shown(name)}, which is not inside its top folder package/`);
+  const parts = trimmed.slice('package/'.length).split('/');
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) throw new Refusal(`holds ${shown(name)}, a name with an empty, \`.\` or \`..\` part`);
+  if (parts.includes('node_modules')) throw new Refusal(`holds ${shown(name)}, inside a node_modules folder: a package file brings no packages of its own`);
+  return parts.join('/');
+}
+
+/** The records of a pax extended header that change how the next entry is read: lines of `<length> <key>=<value>`. */
+function extendedOf(body) {
+  const record = (key) => {
+    for (const line of body.toString('utf8').split('\n')) {
+      const space = line.indexOf(' ');
+      if (space >= 0 && line.slice(space + 1).startsWith(`${key}=`)) return line.slice(space + 1 + key.length + 1);
+    }
+    return undefined;
+  };
+  const size = record('size');
+  // A size that is not a number cannot equal the header's: it is refused as differing.
+  return { path: record('path'), size: size === undefined ? undefined : /^\d+$/.test(size) ? Number(size) : Infinity };
+}
+
+/**
+ * The files `wanted` names inside an npm package file, read strictly as listen-fire's files_in reads it, so that the check never reads one
+ * file where npm unpacks another: only files and folders, under `package/`, each name plain (no `..`, `.` or empty part) and outside any
+ * `node_modules`, no two names the same when case is ignored, and an extended header's size the header's own. A Refusal says what it holds.
+ */
+export function filesIn(bytes, wanted, most = packageMaxBytes()) {
+  let tar;
+  try {
+    tar = zlib.gunzipSync(bytes, { maxOutputLength: most + 1 });
+  } catch (error) {
+    if (error?.code === 'ERR_BUFFER_TOO_LARGE') throw new Refusal(`unpacks to more than ${most} bytes, the most listen-fire reads of a package file (${PACKAGE_MAX_BYTES_ENV})`);
+    throw new Refusal(`could not be read: it is not a gzipped file (${error.message})`);
+  }
+  if (tar.length > most) throw new Refusal(`unpacks to more than ${most} bytes, the most listen-fire reads of a package file (${PACKAGE_MAX_BYTES_ENV})`);
+  const text = (slice) => {
+    const end = slice.indexOf(0);
+    return slice.subarray(0, end < 0 ? slice.length : end).toString('utf8');
+  };
+  const found = new Map();
+  const names = new Set();
+  let longName;
+  let extended = {};
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const header = tar.subarray(at, at + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const sizeText = text(header.subarray(124, 136)).trim();
+    if (!/^\+?[0-7]+$/.test(sizeText)) throw new Refusal("could not be read: a tar entry's size is not a number");
+    const size = parseInt(sizeText, 8);
+    if (at + 512 + size > tar.length) throw new Refusal('could not be read: a tar entry runs past the end of the file');
+    const body = tar.subarray(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+    const type = header[156];
+    if (type === 0x78) {
+      extended = extendedOf(body);
+      continue;
+    }
+    if (type === 0x4c) {
+      longName = text(body);
+      continue;
+    }
+    let name;
+    if (extended.path !== undefined) {
+      name = extended.path;
+      extended.path = undefined;
+    } else if (longName !== undefined) {
+      name = longName;
+      longName = undefined;
+    } else {
+      const prefix = text(header.subarray(345, 500));
+      name = header.subarray(257, 262).toString('latin1') === 'ustar' && prefix !== '' ? `${prefix}/${text(header.subarray(0, 100))}` : text(header.subarray(0, 100));
+    }
+    if (type !== 0x30 && type !== 0 && type !== 0x35) throw new Refusal(`holds ${shown(name)}, an entry that is neither a file nor a folder (tar type ${shown(String.fromCharCode(type))})`);
+    const folder = type === 0x35;
+    const said = extended.size;
+    extended.size = undefined;
+    if (said !== undefined && said !== size) throw new Refusal(`holds ${shown(name)}, whose size its header and its extended header give differently`);
+    const inside = plainName(name, folder);
+    const key = name.replace(/\/+$/, '').toLowerCase();
+    if (names.has(key)) throw new Refusal(`holds ${shown(name)} twice, or with another of the same name but for case`);
+    names.add(key);
+    if (!folder && wanted.includes(inside)) found.set(inside, Buffer.from(body));
+  }
+  return found;
+}
 
 async function run(args) {
   const [tarball, ...rest] = args;
@@ -429,10 +569,17 @@ async function run(args) {
   const upstream = options['--registry'] === undefined ? NPM_REGISTRY : options['--registry'].replace(/\/?$/, '/');
   if (upstream !== NPM_REGISTRY && (process.env.GITHUB_ACTIONS ?? '') !== '') throw new Refusal(`Expected the npm registry, ${NPM_REGISTRY}, in GitHub Actions, where a release is proved; found --registry ${upstream}.`);
   if (!fs.existsSync(tarball)) throw new Refusal(`Expected the npm tarball at ${tarball}; found no such file.`);
-  const manifestText = readFromTarball(tarball, 'package.json');
+  let files;
+  try {
+    files = filesIn(fs.readFileSync(tarball), ['package.json', SHRINKWRAP]);
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    throw new Refusal(`The packed file ${tarball} ${error.message}, so listen-fire add refuses it (it reads a package file this way). Nothing was installed.`);
+  }
+  const manifestText = files.get('package.json');
   if (manifestText === undefined) throw new Refusal(`Expected ${tarball} to be an npm tarball holding package/package.json; it holds none.`);
   const manifest = JSON.parse(manifestText.toString('utf8'));
-  const listText = readFromTarball(tarball, SHRINKWRAP);
+  const listText = files.get(SHRINKWRAP);
   if (listText === undefined) throw new Refusal(`Expected ${tarball} to hold ${SHRINKWRAP}, the list of what it installs; it holds none.`);
   const shrinkwrap = JSON.parse(listText.toString('utf8'));
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-install-check-'));
