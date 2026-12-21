@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3';
 import { FILES_METHODS, FilesOpenRequest, FilesOwnsRequest, FilesPutRequest, type StoredFileShape, type WireSlotManifestShape } from 'engine-contracts/slots';
-import { storeKey } from 'files-s3';
+import { storeKey } from './files-s3';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module-wire';
 
 export const S3_FILES_MANIFEST: WireSlotManifestShape = { protocolVersion: 2, name: 's3_files', kind: 'core', slot: 'files', methods: [...FILES_METHODS] };

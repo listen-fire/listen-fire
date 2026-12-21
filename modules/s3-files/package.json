@@ -20,7 +20,7 @@
   "type": "commonjs",
   "dependencies": {
     "@aws-sdk/client-s3": "3.649.0",
-    "@listen-fire/files-s3": "workspace:^",
+    "@aws-sdk/s3-request-presigner": "3.649.0",
     "@listen-fire/module-runtime": "workspace:^"
   },
   "peerDependencies": {
@@ -31,7 +31,6 @@
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
-    "files-s3": "workspace:@listen-fire/files-s3@*",
     "module-runtime": "workspace:@listen-fire/module-runtime@*",
     "typescript": "5.5.4"
   },

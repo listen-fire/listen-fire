@@ -33,7 +33,6 @@ const WORKSPACE = {
   'movement-engine': 'packages/movement-engine',
   'movement-lang': 'packages/movement-lang',
   'file-text': 'packages/file-text',
-  'files-s3': 'packages/files-s3',
   // models (the models slot on any vendor, and models_ocr) speaks through the
   // platform's provider translators and the shared Anthropic client.
   'model-providers': 'packages/model-providers',

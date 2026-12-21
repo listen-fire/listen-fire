@@ -933,9 +933,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: 3.649.0
         version: 3.649.0
-      '@listen-fire/files-s3':
-        specifier: workspace:^
-        version: link:../../packages/files-s3
+      '@aws-sdk/s3-request-presigner':
+        specifier: 3.649.0
+        version: 3.649.0
       '@listen-fire/module-runtime':
         specifier: workspace:^
         version: link:../../packages/module-runtime
@@ -952,9 +952,6 @@ importers:
       engine-contracts:
         specifier: workspace:@listen-fire/engine-contracts@*
         version: link:../../packages/engine-contracts
-      files-s3:
-        specifier: workspace:@listen-fire/files-s3@*
-        version: link:../../packages/files-s3
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
@@ -1533,31 +1530,6 @@ importers:
       '@types/yauzl-promise':
         specifier: 4.0.1
         version: 4.0.1
-      typescript:
-        specifier: 5.5.4
-        version: 5.5.4
-
-  packages/files-s3:
-    dependencies:
-      '@aws-sdk/client-s3':
-        specifier: 3.649.0
-        version: 3.649.0
-      '@aws-sdk/s3-request-presigner':
-        specifier: 3.649.0
-        version: 3.649.0
-      '@listen-fire/module-runtime':
-        specifier: workspace:^
-        version: link:../module-runtime
-    devDependencies:
-      '@types/jest':
-        specifier: 29.5.14
-        version: 29.5.14
-      '@types/node':
-        specifier: 20.16.5
-        version: 20.16.5
-      module-runtime:
-        specifier: workspace:@listen-fire/module-runtime@*
-        version: link:../module-runtime
       typescript:
         specifier: 5.5.4
         version: 5.5.4
