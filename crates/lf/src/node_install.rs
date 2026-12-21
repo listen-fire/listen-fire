@@ -692,6 +692,8 @@ struct PinnedTree {
     /// The shrinkwrap's own entries, written into the staging folder's lock as they are.
     entries: Map<String, Value>,
     facts: PinnedFacts,
+    /// The places whose shrinkwrap entry is marked `dev: true`: an install never places one.
+    dev: BTreeSet<String>,
 }
 
 /// The two facts a list entry states of a version, read from the package's pinned list (its shrinkwrap), so they are
@@ -793,7 +795,8 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
         written.insert(path.clone(), entry.clone());
     }
     let facts = pinned_facts(entries, &top, install.version);
-    let tree = PinnedTree { top, packages, entries: written, facts };
+    let dev = written.iter().filter(|(_, entry)| entry.get("dev") == Some(&Value::Bool(true))).map(|(path, _)| path.clone()).collect();
+    let tree = PinnedTree { top, packages, entries: written, facts, dev };
     every_dependency_from_the_registry(&tree, &tarball.package, install)?;
     every_dependency_pinned(&tree, &tarball.package, install)?;
     Ok(tree)
@@ -915,6 +918,10 @@ fn compare_placed(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -
     let whose = format!("{}'s {SHRINKWRAP}", wanted(install));
     let record = std::fs::read(folder.join(PLACED_RECORD)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     let placed = record.as_ref().and_then(|record| record.get("packages")).and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("npm left no record of what it installed ({PLACED_RECORD})")))?;
+    if let Some(at) = placed.keys().find(|at| tree.dev.contains(*at)) {
+        let package = tree.packages.get(at).map_or_else(|| shown(at), |pinned| format!("{}@{}", names_along(at).and_then(|names| names.last().copied()).unwrap_or(at), pinned.version));
+        return Err(tree_differs(install, format!("npm placed {package} at {}, whose entry in {whose} is marked dev: true, which an install never places", shown(at))));
+    }
     let mut expected = tree.packages.clone();
     expected.insert(format!("node_modules/{}", tree.top), PinnedPackage { version: install.version.to_string(), integrity: install.pin.integrity.clone(), may_be_absent: false });
     differences(placed, expected, &whose).map_err(|what| tree_differs(install, what))

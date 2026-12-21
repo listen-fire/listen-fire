@@ -168,6 +168,17 @@ test("a shrinkwrap root whose name or version is not the package's own is refuse
   }
 });
 
+test('a package npm placed whose shrinkwrap entry is marked dev is refused by name', { skip: SKIP }, async () => {
+  const at = await world();
+  // The entry is not counted, nor its script: the list says what the shrinkwrap says, and npm places it all the same.
+  const integrity = publishTop(at, '1.0.0', { optional: { [EXTRA]: '1.0.0' }, optionalEntry: { dev: true } });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), packages: 2 } }));
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra, whose entry in @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json is marked dev: true, which an install never places\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
 test("a placed package whose package.json declares an install script that its shrinkwrap does not flag is refused by name", { skip: SKIP }, async () => {
   const at = await world();
   // The shrinkwrap hides the dependency's postinstall; the list entry says what the shrinkwrap says.
