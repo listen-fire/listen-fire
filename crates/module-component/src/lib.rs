@@ -417,10 +417,11 @@ struct Withheld {
 }
 
 impl Withheld {
-    /// The line for one request withheld: its address without the query (which may carry a key), its method, and
-    /// whether it would have been lent outside the kit's project.
+    /// The line for one request withheld: its scheme, host, port and path, never its query (which may carry a key), user
+    /// info or fragment; an address with no origin is `unparsed`, with nothing copied from it. Its method, and whether it
+    /// would have been lent outside the kit's project.
     fn line(&self, method: &http::Method, uri: &http::Uri, call: Option<&Origin>) -> String {
-        let address = Origin::of_uri(uri).map_or_else(|| uri.to_string(), |origin| format!("{origin}{}", uri.path()));
+        let address = Origin::of_uri(uri).map_or_else(|| UNPARSED.to_owned(), |origin| format!("{origin}{}", uri.path()));
         let line = serde_json::json!({ "url": address, "method": method.as_str(), "declared": self.declared.allow(uri, call) });
         format!("{line}\n")
     }
@@ -433,6 +434,9 @@ impl Withheld {
         std::fs::OpenOptions::new().create(true).append(true).open(&self.log)?.write_all(line.as_bytes())
     }
 }
+
+/// What a withheld line holds for an address the host cannot read an origin from.
+const UNPARSED: &str = "unparsed";
 
 /// What the host tells a module's log when it withholds a request in the kit's project.
 fn withheld_request(uri: &http::Uri) -> String {
@@ -2050,8 +2054,20 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 mod tests {
     use super::{
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        gating_of, holds_user_info, lent_to_the_call, refused_request, refused_user_info, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
+        gating_of, holds_user_info, lent_to_the_call, refused_request, refused_user_info, with_host_part, ComponentError, FilesLending, Job, Lending, Withheld, turn_of,
     };
+
+    #[test]
+    fn a_withheld_line_holds_the_origin_and_path_only_and_an_address_with_no_origin_holds_nothing_of_it() {
+        let withheld = Withheld { log: std::path::PathBuf::from("kit-withheld.jsonl"), declared: Reaches { declared: vec!["api.x".into()], origins: Vec::new(), address_field: None, any_host: false } };
+        let line = |uri: &str| {
+            let line: serde_json::Value = serde_json::from_str(&withheld.line(&http::Method::POST, &uri.parse::<http::Uri>().unwrap(), None)).unwrap();
+            line["url"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(line("https://user:pass@api.x/v1/m?key=SECRET"), "https://api.x/v1/m");
+        assert_eq!(line("https://api.x:99999/v1?key=SECRET"), "unparsed", "a port no origin holds");
+        assert_eq!(line("ftp://api.x/v1?key=SECRET"), "unparsed", "a scheme other than http and https");
+    }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::sync::watch;
