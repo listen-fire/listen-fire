@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks one module the way a pull request does:
-#   1. installs the repository's packages from pnpm-lock.yaml, and checks that NOTICE
-#      equals what scripts/write-notice.mjs makes from them;
+#   1. installs the repository's packages from pnpm-lock.yaml, checks that every installed package an engine audit override names is inside
+#      that override (audit-overrides.json, scripts/audit-overrides.mjs), and checks that NOTICE equals what scripts/write-notice.mjs makes from them;
 #   2. type-checks the module and runs its unit tests;
 #   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it;
 #   4. checks that the newest listen-fire would publish it (--dry-run);
@@ -75,6 +75,12 @@ skip() { skipped="$skipped$1"$'\n'; }
 step "install"
 [ -f "$root/pnpm-lock.yaml" ] || { echo "Expected pnpm-lock.yaml in $root, which fixes every package's version; found none. Run corepack pnpm install there once, and commit the file it writes." >&2; exit 1; }
 (cd "$root" && corepack pnpm install --frozen-lockfile)
+
+# The engine's audit overrides hold some packages to patched versions; the move copies only some into package.json, so this is what says the install
+# did not put an unpatched one in (a package that only this install reaches, say). The list is the engine's, as data, with the commit it came from.
+step "audit overrides"
+[ -f "$root/audit-overrides.json" ] || { echo "Expected audit-overrides.json in $root, the engine's audit overrides with the commit they were taken from; found none. The move writes it." >&2; exit 1; }
+node "$root/scripts/audit-overrides.mjs" check --overrides "$root/audit-overrides.json" --lock "$root/pnpm-lock.yaml" --root "$root"
 
 if [ "$kind" = process ]; then
   step "NOTICE: skipped, a process module has no component, so it bundles no package"

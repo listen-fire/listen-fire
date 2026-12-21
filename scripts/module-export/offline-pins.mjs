@@ -4,12 +4,14 @@
 //   node scripts/offline-pins.mjs packed    --modules <folder> --engine <checkout> <name@version>...
 //       each engine package the proof packed against the range every module declares for it; a range it fails to meet stops the proof.
 //   node scripts/offline-pins.mjs pin       --log <install log> --lock <engine lock file> --package <root package.json>
-//                                           --modules <folder> --engine <checkout> --pins <record file>
+//                                           --modules <folder> --engine <checkout> --pins <record file> [--audit <engine package.json>]
 //       reads the package pnpm could not find in the offline store from its log, and pins it, or stops the proof by name.
 //       Exits 0 when it pinned (install again), 3 when the log names no missing package, 1 when it refused.
 //   node scripts/offline-pins.mjs bound     --lock <engine lock file> --modules <folder>
 //       the most installs the proof may try: one pin is made for each failed install, so it follows the number of dependency lines in the
 //       modules' closure in the lock file (the most distinct pins there could be), up to a hard cap.
+//   node scripts/offline-pins.mjs list      --pins <record file> --out <file>
+//       writes each hold and pin, one line each and named, so the proof's output folder keeps what the log scrolled past.
 //   node scripts/offline-pins.mjs installed --modules <folder> --packed <name@version>...
 //       the version each of the engine's packages resolved to in the install, against the declared range.
 //
@@ -20,30 +22,16 @@
 // Anything else is a refusal that names the range and what the lock file holds. Nothing is written but the scratch copy's root package.json.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brokenOverride, readOverrides } from './audit-overrides.mjs';
 import { closureOf, parseLock } from './closure-overrides.mjs';
+import { Refusal, loadSemver } from './load-semver.mjs';
 
-export class Refusal extends Error {}
+export { Refusal, loadSemver };
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
-
-// ---- semver, from the engine checkout's install (this repository has none of its own) ------------------------------------------
-
-export function loadSemver(engine) {
-  const from = createRequire(path.join(engine, 'package.json'));
-  try {
-    return from('semver');
-  } catch (error) {
-    if (error?.code !== 'MODULE_NOT_FOUND') throw error;
-  }
-  const store = path.join(engine, 'node_modules', '.pnpm');
-  const held = fs.existsSync(store) ? fs.readdirSync(store).filter((entry) => /^semver@7\./.test(entry)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) : [];
-  if (held.length === 0) throw new Refusal(`Expected the engine checkout ${engine} to hold an install of the semver package (node_modules/.pnpm/semver@7.x), which judges whether a version satisfies a range; found none. Run pnpm install there.`);
-  return createRequire(path.join(store, held[held.length - 1], 'node_modules', 'semver', 'package.json'))('.');
-}
 
 // A range the proof can judge. `workspace:`, `file:`, `npm:` and the like are no published range: the proof says so by name.
 function rangeOf({ semver, name, range, where }) {
@@ -229,8 +217,22 @@ export function triesBound({ lock, folders }) {
  * One missing package to one pin, or a refusal that names it.
  * `parentDependencies(name, version)` gives the dependencies a published package declares, or undefined when it cannot be read.
  * `existing` is every pin already made in this run.
+ * `audit` is the engine's audit overrides, [{ key, value }]: a version that one of them names and does not allow is never taken. Among the
+ * versions the declared range allows, the highest one every override allows is chosen (the override wins over the lock's own version, and the
+ * pin says so); where none is, the proof stops by name.
  */
-export function decide({ missing, manifests, lock, parentDependencies, semver, existing }) {
+export function decide({ missing, manifests, lock, parentDependencies, semver, existing, audit = [] }) {
+  const allowed = (candidates, parentOf, said) => {
+    const breaks = (version) => brokenOverride({ name, version, parent: parentOf, overrides: audit, semver });
+    const ok = candidates.filter((version) => breaks(version) === undefined);
+    if (candidates.length > 0 && ok.length === 0) {
+      const broken = breaks(candidates[candidates.length - 1]);
+      throw new Refusal(`Expected ${said} to give ${name} a version the engine's audit override "${broken.key}": "${broken.value}" allows; it gives ${candidates.join(', ')}, none of them inside it, so a hold or pin would put an unpatched ${name} in. The store lacks ${name} ${version}.`);
+    }
+    const best = candidates[candidates.length - 1];
+    const chosen = ok[ok.length - 1];
+    return { chosen, overrideWon: chosen === best || best === undefined ? undefined : { ...breaks(best), instead: best } };
+  };
   const { name, version, parent, because } = missing;
   const moduleNames = new Set(manifests.map(({ manifest }) => manifest.name));
   const direct = parent === undefined || moduleNames.has(parent.name);
@@ -250,7 +252,8 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
       throw new Refusal(`Expected the engine's lock file to hold a ${name} in ${declared.map(({ where, range }) => `"${range}" (${where})`).join(' and ')}, for pnpm's ${version} is not in the store; it holds ${held.length === 0 ? 'none' : held.join(', ')}.`);
     }
     // The scope is each module that declares the package: the pin was checked against those modules' ranges alone, so it reaches nothing else.
-    return { kind: 'direct', name, parent: undefined, scope: [...new Set(declared.map((each) => each.package))], range: declared.map(({ range }) => range).join(' && '), version: fits[fits.length - 1], missing: version };
+    const { chosen, overrideWon } = allowed(fits, undefined, `the engine's lock file, inside ${declared.map(({ range }) => `"${range}"`).join(' and ')},`);
+    return { kind: 'direct', name, parent: undefined, scope: [...new Set(declared.map((each) => each.package))], range: declared.map(({ range }) => range).join(' && '), version: chosen, missing: version, ...(overrideWon === undefined ? {} : { overrideWon }) };
   }
   const parentId = `${parent.name}@${parent.version}`;
   const fromParent = [...(lock.dependenciesOf.get(parentId)?.get(name) ?? [])];
@@ -267,7 +270,8 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
   if (fits.length === 0) {
     throw new Refusal(`Expected the engine's lock file to give ${parentId} a ${name} in its declared range "${range}"; it gives ${fromParent.join(', ')}, and the store lacks ${name} ${version}.`);
   }
-  return { kind: 'held', name, parent: parentId, range, version: fits[fits.length - 1], missing: version, ...(because === undefined ? {} : { because }) };
+  const { chosen, overrideWon } = allowed(fits, parent, `the engine's lock file, for ${parentId} inside its declared range "${range}",`);
+  return { kind: 'held', name, parent: parentId, range, version: chosen, missing: version, ...(because === undefined ? {} : { because }), ...(overrideWon === undefined ? {} : { overrideWon }) };
 }
 
 /**
@@ -277,7 +281,9 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
 export const overrideKeys = (pin) => (pin.kind === 'direct' ? pin.scope.map((module) => `${module}>${pin.name}`) : [`${pin.parent}>${pin.name}`]);
 
 /** What a pin says when it is made. */
-export const pinSaid = (pin) =>
+const overrideSaid = (pin) => (pin.overrideWon === undefined ? '' : `; the audit override "${pin.overrideWon.key}": "${pin.overrideWon.value}" wins over ${pin.overrideWon.instead}, which the lock would otherwise have given`);
+export const pinSaid = (pin) => `${pinSaidWithout(pin)}${overrideSaid(pin)}`;
+const pinSaidWithout = (pin) =>
   pin.kind === 'direct'
     ? `pinned: ${pin.name} declared "${pin.range}", pinned to ${pin.version} for ${pin.scope.join(', ')} only (the version the engine's lock file holds; pnpm wanted ${pin.missing})`
     : `held: ${pin.name} of ${pin.parent}, which declares "${pin.range}" for it, held to ${pin.version} (the version the engine's lock file gives that parent; pnpm wanted ${pin.missing}${pin.because === undefined ? '' : `; ${pin.because}`})`;
@@ -330,6 +336,12 @@ function run(command, args) {
     if (given[key] === undefined) throw new Refusal(`usage: node scripts/offline-pins.mjs ${command} needs --${key}`);
     return path.resolve(given[key]);
   };
+  if (command === 'list') {
+    const pins = fs.existsSync(need('pins')) ? JSON.parse(fs.readFileSync(need('pins'), 'utf8')) : [];
+    fs.writeFileSync(path.resolve(given.out ?? need('out')), `${pins.map(pinSaid).join('\n')}${pins.length === 0 ? '' : '\n'}`);
+    console.log(`${pins.length} holds and pins, each by name, in ${path.resolve(given.out)}`);
+    return 0;
+  }
   const modulesFolder = need('modules');
   if (command === 'bound') {
     console.log(triesBound({ lock: parseLock(fs.readFileSync(need('lock'), 'utf8')), folders: moduleManifests(modulesFolder).map(({ folder }) => folder) }));
@@ -353,7 +365,8 @@ function run(command, args) {
     const existing = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : [];
     const read = metadataReader(pnpmCaches());
     const pins = [];
-    for (const each of missing) pins.push(decide({ missing: each, manifests, lock, parentDependencies: read, semver, existing: [...existing, ...pins] }));
+    const audit = given.audit === undefined ? [] : readOverrides(fs.readFileSync(path.resolve(given.audit), 'utf8'), given.audit).list;
+    for (const each of missing) pins.push(decide({ missing: each, manifests, lock, parentDependencies: read, semver, existing: [...existing, ...pins], audit }));
     const packageFile = need('package');
     const root = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
     for (const pin of pins) for (const key of overrideKeys(pin)) root.pnpm.overrides[key] = pin.version;
@@ -362,7 +375,7 @@ function run(command, args) {
     for (const pin of pins) console.log(pinSaid(pin));
     return 0;
   }
-  throw new Refusal(`usage: node scripts/offline-pins.mjs <packed|pin|bound|installed> ...; found "${command}"`);
+  throw new Refusal(`usage: node scripts/offline-pins.mjs <packed|pin|bound|installed|list> ...; found "${command}"`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

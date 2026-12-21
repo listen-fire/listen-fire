@@ -59,7 +59,7 @@ export function parseLock(text) {
 }
 
 // What a dependency's lock value names: a workspace project, or a package id (name@version).
-function target(dependency, from) {
+export function target(dependency, from) {
   const { name, value } = dependency;
   if (value.startsWith('link:')) return { importer: path.posix.join(from, value.slice('link:'.length)) };
   const aliased = /^(@?[^@]+)@(.+)$/.exec(value);

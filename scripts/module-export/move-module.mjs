@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closureOf, overridesInClosure, parseLock } from './closure-overrides.mjs';
+import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 
 // ---- the rewrites, as data -------------------------------------------------
 
@@ -99,6 +99,8 @@ export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/mov
 // tsconfig.json and jest.config.cjs, which can differ (judge-model's jest reads its prompts as text), and has no tsconfig.build.json.
 export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
 export const TEMPLATE_MODULE = 'airtable';
+// The engine's full list of audit overrides, as data, with the commit it was taken from.
+export const AUDIT_DATA_FILE = 'audit-overrides.json';
 // Where a module lives in the main repository: an adapter, or a module that fills a host role.
 export const SOURCE_ROOTS = ['modules', 'role-modules'];
 // A process module has no lf block and an install entry beside its package.json: the file an operator puts in a
@@ -501,8 +503,9 @@ export function readPackageVersions(checkout, commit) {
 }
 
 /**
- * The main repository's audit overrides (the root package.json's `pnpm.overrides`) that apply to a package in the module's own dependency
- * closure, as the lock file at the commit gives it: { key, value, name, versions } each, sorted by key. A main repository with no overrides gives none.
+ * The main repository's audit overrides (the root package.json's `pnpm.overrides`) at the commit: `all` is every one, and `applied` is
+ * each that applies to a package in the module's own dependency closure, as the lock file at the commit gives it: { key, value, name, versions },
+ * sorted by key. A main repository with no overrides gives none of either.
  */
 export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) {
   const show = (file) => {
@@ -514,7 +517,7 @@ export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) 
   };
   const rootText = show('package.json');
   const overrides = rootText === undefined ? undefined : JSON.parse(rootText).pnpm?.overrides;
-  if (overrides === undefined || Object.keys(overrides).length === 0) return [];
+  if (overrides === undefined || Object.keys(overrides).length === 0) return { all: {}, applied: [] };
   const lockText = show('pnpm-lock.yaml');
   if (lockText === undefined) {
     throw new Refusal(`package.json at commit ${commit.slice(0, 12)} holds pnpm overrides, and the move reads each module's dependency closure from pnpm-lock.yaml to choose the ones that apply to it; there is no pnpm-lock.yaml at that commit.`);
@@ -524,7 +527,7 @@ export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) 
   if (!lock.importers.has(sourceDir) && declares) {
     throw new Refusal(`pnpm-lock.yaml at commit ${commit.slice(0, 12)} has no importer ${sourceDir}, which declares dependencies, so the move cannot say which of the root's pnpm overrides apply to it. Run pnpm install in main and commit the lock file.`);
   }
-  return overridesInClosure({ overrides, closure: closureOf(lock, sourceDir).names });
+  return { all: Object.fromEntries(Object.entries(overrides).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))), applied: overridesInClosure({ overrides, closure: closureOf(lock, sourceDir).names }) };
 }
 
 // Returns { pkg, aliasNames }.
@@ -797,9 +800,11 @@ export function moveModule(options, log = console.log) {
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
-    const audit = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
+    const { all: allAudit, applied: audit } = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
     if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };
     written.set('package.json', Buffer.from(`${JSON.stringify(rootPkg, null, 2)}\n`));
+    // The whole list, not only the copied ones: scripts/audit-overrides.mjs checks the install against every override, with no other repository at hand.
+    written.set(AUDIT_DATA_FILE, Buffer.from(`${JSON.stringify({ takenFrom: `the root package.json of listen-fire at ${commit}`, overrides: allAudit }, null, 2)}\n`));
     const programs = JSON.parse(fromTemplate('programs.json').toString('utf8'));
     if (options.release) {
       programs.newest = options.release;
@@ -892,6 +897,10 @@ export function moveModule(options, log = console.log) {
       log(`pnpm overrides copied into package.json, from the main repository's root, because each names a package in this module's dependency closure (sorted by override):`);
       for (const { key, value, name: overridden, versions } of audit) log(`  "${key}": "${value}" (applies to ${overridden}; the lock holds ${versions.join(', ')})`);
     }
+    const copied = new Set(audit.map((each) => each.key));
+    const left = Object.entries(allAudit).filter(([key]) => !copied.has(key));
+    for (const [key, value] of left) log(`  not copied: "${key}": "${value}" (no package named ${overriddenName(key)} is in the lock's closure of this module)`);
+    if (Object.keys(allAudit).length > 0) log(`${AUDIT_DATA_FILE} holds all ${Object.keys(allAudit).length} audit overrides of the main repository's root at ${commit.slice(0, 12)}: after every install the written repository's check, and the offline proof, check the install against all of them, so a package only a fresh install reaches is still held to its patched version, or the check fails by name.`);
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
     else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
     log('');

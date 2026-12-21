@@ -146,29 +146,16 @@ node -p 'JSON.stringify(require(process.argv[1]).pnpm.overrides, null, 2)' "$scr
 # satisfies the range the declaring package gives; otherwise the proof stops, naming the range. Every pin is printed and counted in the last line.
 pins="$scratch/pins.json"
 step "3. install, offline"
-installed=no
-# pnpm names one missing package for each try, so a module with many dependencies pins them one try at a time. A pin is never made twice, so the
-# tries are bounded by the dependency lines of the modules' closure in the engine's lock file (scripts/offline-pins.mjs bound), up to a hard cap.
-tries="$(node "$here/scripts/offline-pins.mjs" bound --lock "$engine/pnpm-lock.yaml" --modules "$scratch/repo/modules")"
-echo "the install may try $tries times (the dependency lines of the modules' closure in the engine's lock file, up to a hard cap)"
-pinned=0
-for attempt in $(seq 1 "$tries"); do
-  if (cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
-  pinned=0
-  node "$here/scripts/offline-pins.mjs" pin --log "$scratch/install.log" --lock "$engine/pnpm-lock.yaml" --package "$scratch/repo/package.json" --modules "$scratch/repo/modules" --engine "$engine" --pins "$pins" || pinned=$?
-  # 3: the log names no missing package, so the install's own failure is what is reported below.
-  [ "$pinned" -ne 3 ] || break
-  [ "$pinned" -eq 0 ] || exit 1
-done
-[ "$installed" = yes ] || {
-  echo "" >&2
-  if [ "$pinned" -eq 0 ]; then
-    echo "Expected the offline install to finish within $tries tries; it was still pinning one package for each try when they ran out ($(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).length' "$pins") pins made, listed in $pins)." >&2
-  fi
-  echo "The offline install failed. What pnpm could not find on this machine:" >&2
-  grep -oE "ERR_PNPM_[A-Z_]+.*" "$scratch/install.log" | sort -u >&2 || echo "(nothing named; see $scratch/install.log)" >&2
-  exit 1
-}
+"$here/scripts/offline-install.sh" "$scratch/repo" "$engine" "$pins" "$scratch"
+
+# Every hold and pin by name, in a file that stays beside the tarballs: the log scrolls past them, and the scratch folder is removed when the proof passes.
+pins_file="$tarballs/offline-pins.txt"
+node "$here/scripts/offline-pins.mjs" list --pins "$pins" --out "$pins_file"
+
+# After the install, not before: whatever put a version in (the lock, a hold, a pin, a fresh resolution), every installed package that any of the
+# engine's audit overrides names must be inside that override. The written repository's own check does the same from audit-overrides.json.
+step "3. the audit overrides of $engine/package.json, against what was installed"
+node "$here/scripts/audit-overrides.mjs" check --overrides "$engine/package.json" --lock "$scratch/repo/pnpm-lock.yaml" --root "$scratch/repo" --pins "$pins"
 
 step "3. the engine's packages as installed"
 node "$here/scripts/offline-pins.mjs" installed --modules "$scratch/repo/modules" --engine "$engine" "${packed[@]}"
@@ -487,5 +474,5 @@ done
 # The last line says in full what the run did not prove. This proof runs against a local engine with no network, so it always carries the offline
 # clause: the bare "every step passed" is for a proof with the network and released packages, which this script is not (scripts/proof-line.mjs).
 # An assignment, so a failure of the script stops the proof instead of printing a line without it.
-line="$(node "$here/scripts/proof-line.mjs" --skips "$skips" --stand-ins "$stand_ins" --pins "$pins" --notice "$scratch/repo/NOTICE")"
+line="$(node "$here/scripts/proof-line.mjs" --skips "$skips" --stand-ins "$stand_ins" --pins "$pins" --pins-file "$pins_file" --notice "$scratch/repo/NOTICE")"
 step "$line"

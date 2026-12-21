@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { brokenText, checkInstalled as auditCheck, readOverrides } from './audit-overrides.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
@@ -279,6 +281,7 @@ test('the move writes the recipe\'s folder, from the commit, with one commit and
     'CONTRIBUTING.md',
     'LICENSE',
     'README.md',
+    'audit-overrides.json',
     'jest.config.base.cjs',
     'modules/foo/CHANGELOG.md',
     'modules/foo/__test__/adapter.unit.test.ts',
@@ -936,6 +939,9 @@ const checkModuleRoot = (manifest) => {
   put(root, 'scripts/write-notice.mjs', "import fs from 'node:fs';\nprocess.stdout.write(fs.readFileSync(new URL('../NOTICE', import.meta.url)));\n");
   put(root, 'programs.json', JSON.stringify({ newest: '0.18.0', tooling: '0.18.0', minors: {} }));
   put(root, 'pnpm-lock.yaml', 'lockfileVersion: 9\n');
+  // The audit check is tested on its own (audit-overrides.mjs); here it is a script that says it ran, and succeeds.
+  put(root, 'scripts/audit-overrides.mjs', "import fs from 'node:fs';\nfs.appendFileSync(new URL('../audit-ran.txt', import.meta.url), `${process.argv.slice(2).join(' ')}\\n`);\nprocess.exit(process.env.AUDIT_EXIT === undefined ? 0 : Number(process.env.AUDIT_EXIT));\n");
+  put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
   put(root, 'NOTICE', 'notice\n');
   put(root, 'bin/corepack', '#!/bin/sh\nexit 0\n');
   put(root, 'bin/listen-fire', '#!/bin/sh\nexit 0\n');
@@ -966,6 +972,21 @@ test('installed: a peer dependency the module does not have installed is named a
 test('check-module: a NOTICE the writer cannot make is said so, not reported as one that differs', () => {
   const script = fs.readFileSync(path.join(here, 'check-module.sh'), 'utf8');
   assert.match(script, /to make NOTICE; it failed/);
+});
+
+test('check-module: after the install it checks the install against audit-overrides.json, and stops by name when that check fails or the file is missing', () => {
+  const root = checkModuleRoot({ scripts: SCRIPTS, private: true, lf: { name: '@lf/foo', role: 'files', component: 'dist/foo.wasm' } });
+  const ran = checkModule(root);
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.ok(ran.stdout.indexOf('== foo: install') < ran.stdout.indexOf('== foo: audit overrides') && ran.stdout.indexOf('== foo: audit overrides') < ran.stdout.indexOf('== foo: NOTICE'), 'after the install, before anything is built or tested');
+  assert.equal(fs.readFileSync(path.join(root, 'audit-ran.txt'), 'utf8'), `check --overrides ${root}/audit-overrides.json --lock ${root}/pnpm-lock.yaml --root ${root}\n`);
+  const failing = spawnSync(path.join(root, 'scripts/check-module.sh'), ['modules/foo'], { cwd: root, encoding: 'utf8', env: { ...process.env, AUDIT_EXIT: '1', PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, LF_PROGRAMS: path.join(root, 'bin/listen-fire') } });
+  assert.equal(failing.status, 1, failing.stdout + failing.stderr);
+  assert.ok(!/== foo: type-check|== foo: unit tests/.test(failing.stdout), 'nothing else runs after a failed audit check');
+  fs.rmSync(path.join(root, 'audit-overrides.json'));
+  const missing = checkModule(root);
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /Expected audit-overrides\.json in .*, the engine's audit overrides with the commit they were taken from; found none/);
 });
 
 test('check-module: an adapter with no test script or no type check script fails by name', () => {
@@ -1243,7 +1264,8 @@ test('overrides: the move copies those that apply to the module into the written
   assert.deepEqual(Object.entries(written.pnpm.overrides), [['@scope/deep@<2.0.1', '^2.0.1'], ['kitdep@<1.0.1', '^1.0.1'], ['leaf@<3', '^3'], ['parser@>=4.0.0 <4.5.5', '^4.5.5'], ['real@<1.0.1', '^1.0.1']]);
   assert.ok(fs.readFileSync(path.join(one, 'package.json')).equals(fs.readFileSync(path.join(two, 'package.json'))));
   assert.ok(said.some((line) => line.includes('"parser@>=4.0.0 <4.5.5": "^4.5.5" (applies to parser; the lock holds 4.5.7)')), said.join('\n'));
-  assert.ok(!said.some((line) => line.includes('unrelated')));
+  assert.ok(!said.some((line) => line.includes('applies to unrelated')), 'an override for a package outside the closure is not copied');
+  assert.ok(said.some((line) => line.includes('not copied: "unrelated@<1": "^1"')), said.join('\n'));
 });
 
 test('overrides: a main repository with no overrides copies none, and one with overrides but no lock file is refused by name', () => {
@@ -1276,11 +1298,51 @@ test('the bound command takes a lock file and a modules folder, and no engine ch
   assert.equal(run.stdout.trim(), String(8 + 25 + 1));
 });
 
-test('against-local-engine.sh no longer stops its install after a fixed forty tries, and fails by name when its bound runs out', () => {
-  const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
+// offline-install.sh with the install and the pins faked: a corepack that always says one package is missing, and an offline-pins.mjs that
+// answers `bound` with a number of tries and `pin` with an exit status.
+function offlineInstall({ tries, pinExit }) {
+  const root = fs.realpathSync(scratch());
+  put(root, 'scripts/offline-install.sh', fs.readFileSync(path.join(here, 'offline-install.sh'), 'utf8'));
+  fs.chmodSync(path.join(root, 'scripts/offline-install.sh'), 0o755);
+  put(root, 'scripts/offline-pins.mjs', `const [command] = process.argv.slice(2);\nif (command === 'bound') console.log(${tries});\nelse process.exit(${pinExit});\n`);
+  put(root, 'bin/corepack', '#!/bin/sh\necho "ERR_PNPM_NO_OFFLINE_TARBALL  Failed to resolve something-1.0.0 in package mirror"\nexit 1\n');
+  fs.chmodSync(path.join(root, 'bin/corepack'), 0o755);
+  put(root, 'engine/pnpm-lock.yaml', '');
+  put(root, 'repo/modules/.keep', '');
+  put(root, 'scratch/.keep', '');
+  put(root, 'pins.json', '[1, 2, 3]');
+  return spawnSync(path.join(root, 'scripts/offline-install.sh'), [path.join(root, 'repo'), path.join(root, 'engine'), path.join(root, 'pins.json'), path.join(root, 'scratch')], { encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}` } });
+}
+
+test('the offline install is not stopped after a fixed number of tries: when the tries its bound gives run out while it is still pinning, it exits 1 and names the tries and the pins made', () => {
+  const script = fs.readFileSync(path.join(here, 'offline-install.sh'), 'utf8');
   assert.doesNotMatch(script, /seq 1 40\b/);
-  assert.match(script, /offline-pins\.mjs" bound/);
-  assert.match(script, /still pinning/);
+  const ran = offlineInstall({ tries: 4, pinExit: 0 });
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /Expected the offline install to finish within 4 tries; it was still pinning one package for each try when they ran out \(3 pins made, listed in .*pins\.json\)\./);
+  assert.equal(ran.stdout.match(/ERR_PNPM_NO_OFFLINE_TARBALL/g).length, 4, 'one install for each of the four tries, and no fifth');
+});
+
+test('the offline install, when pnpm fails for a reason no pin can mend (the pin step finds no missing package), exits 1 with what pnpm could not find and no claim about the tries', () => {
+  const ran = offlineInstall({ tries: 9, pinExit: 3 });
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /The offline install failed\. What pnpm could not find on this machine:\nERR_PNPM_NO_OFFLINE_TARBALL/);
+  assert.doesNotMatch(ran.stderr, /still pinning/);
+  assert.equal(ran.stdout.match(/ERR_PNPM_NO_OFFLINE_TARBALL/g).length, 1);
+});
+
+test('the offline install stops at a refusal of the pin step, with that step\'s exit', () => {
+  const ran = offlineInstall({ tries: 9, pinExit: 1 });
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.equal(ran.stdout.match(/ERR_PNPM_NO_OFFLINE_TARBALL/g).length, 1, 'no second try after a refusal');
+});
+
+test('against-local-engine.sh runs the install through offline-install.sh, then writes the pins by name and checks the audit overrides, in that order', () => {
+  const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
+  const at = (text) => script.indexOf(text);
+  assert.ok(at('scripts/offline-install.sh') > 0 && at('offline-pins.mjs" list') > at('scripts/offline-install.sh') && at('audit-overrides.mjs" check') > at('offline-pins.mjs" list'), 'install, then the pins file, then the audit check');
+  assert.match(script, /audit-overrides\.mjs" check --overrides "\$engine\/package\.json" --lock "\$scratch\/repo\/pnpm-lock\.yaml"/);
+  assert.match(script, /proof-line\.mjs" .*--pins-file "\$pins_file"/);
 });
 
 // ---- the offline proof's last line ------------------------------------------
@@ -1292,7 +1354,25 @@ test('the last line of the offline proof always carries the offline clause, befo
   assert.notEqual(bare, 'every step passed');
   const full = lastLine({ skips: ['a: x'], standIns: ['b: y'], pins: [{ kind: 'direct' }, { kind: 'held' }, { kind: 'held' }], noLicence: [] });
   assert.ok(full.indexOf('offline against a local engine') < full.indexOf(', but skipped: a: x.'), full);
-  assert.match(full, / stood in for: b: y\. offline pins \(1 direct, 2 held\): each printed above, none written into the module\.$/);
+  assert.match(full, / stood in for: b: y\. offline pins \(1 direct, 2 held\): each named in the log above, none written into the module\.$/);
+  const named = lastLine({ skips: [], standIns: [], pins: [{ kind: 'held' }], pinsFile: '/out/offline-pins.txt', noLicence: [] });
+  assert.match(named, /offline pins \(0 direct, 1 held\): each named in \/out\/offline-pins\.txt, none written into the module\.$/, 'the last line gives the path of the file that names each hold and pin');
+});
+
+test('offline-pins list: every hold and pin is written by name to a file, one line each', () => {
+  const root = fs.realpathSync(scratch());
+  const pins = [
+    { kind: 'direct', name: 'a', scope: ['@x/m'], range: '^1', version: '1.2.0', missing: '1.9.0' },
+    { kind: 'held', name: 'b', parent: 'p@2.0.0', range: '^3', version: '3.1.0', missing: '3.9.0' },
+  ];
+  put(root, 'pins.json', JSON.stringify(pins));
+  const run = spawnSync(process.execPath, [path.join(here, 'offline-pins.mjs'), 'list', '--pins', path.join(root, 'pins.json'), '--out', path.join(root, 'offline-pins.txt')], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'offline-pins.txt'), 'utf8').split('\n').filter(Boolean), pins.map(pinSaid));
+  assert.match(run.stdout, /2 holds and pins, each by name, in .*offline-pins\.txt/);
+  fs.rmSync(path.join(root, 'pins.json'));
+  assert.equal(spawnSync(process.execPath, [path.join(here, 'offline-pins.mjs'), 'list', '--pins', path.join(root, 'pins.json'), '--out', path.join(root, 'none.txt')], { encoding: 'utf8' }).status, 0, 'no pins is an empty file, not a failure');
+  assert.equal(fs.readFileSync(path.join(root, 'none.txt'), 'utf8'), '');
 });
 
 test('a bundled package with no licence stated is counted and named in the last line; none adds nothing', async () => {
@@ -1534,4 +1614,117 @@ test('check-module: a process module skips NOTICE, the component, the publish dr
   const [line, ...rest] = fs.readFileSync(path.join(root, '.checked/foo.sha256'), 'utf8').split('\n').filter(Boolean);
   assert.match(line, /^sha256:[0-9a-f]{64} {2}\.checked\/foo\.tgz$/);
   assert.deepEqual(rest, []);
+});
+
+// ---- the audit overrides are checked against what the install put there ------
+
+const FXP = 'fast-xml-parser@>=4.0.0 <4.5.5';
+const lockWith = (...snapshots) => `lockfileVersion: '9.0'\n\nsnapshots:\n\n${snapshots.join('\n\n')}\n`;
+const heldLock = (...versions) => lockWith(...versions.map((version, at) => `  parentpkg@2.0.0(peer@${at}):\n    dependencies:\n      fast-xml-parser: ${version}`), ...versions.map((version) => `  fast-xml-parser@${version}: {}`));
+const auditHeld = (lock, audit, range = '^4.0.0') => decide({ missing: { name: 'fast-xml-parser', version: '4.5.7', parent: { name: 'parentpkg', version: '2.0.0' } }, manifests: manifestsOf({}), lock: readLock(lock), parentDependencies: () => ({ 'fast-xml-parser': range }), semver, existing: [], audit });
+
+test('audit: a hold older than an override\'s version is refused by name, with the hold, the override and what the lock holds', () => {
+  pinRefusal(() => auditHeld(heldLock('4.4.1'), [{ key: FXP, value: '^4.5.5' }]), /parentpkg@2\.0\.0.*audit override "fast-xml-parser@>=4\.0\.0 <4\.5\.5": "\^4\.5\.5".*gives 4\.4\.1/s);
+});
+
+test('audit: where a hold and an override disagree and the lock holds a version inside both, the override wins and the pin says so', () => {
+  const pin = auditHeld(heldLock('4.5.0', '4.5.9'), [{ key: 'fast-xml-parser@>=4.0.0', value: '>=4.5.0 <4.5.5' }]);
+  assert.equal(pin.version, '4.5.0', 'the highest version inside the parent\'s range that the override allows');
+  assert.deepEqual(pin.overrideWon, { key: 'fast-xml-parser@>=4.0.0', value: '>=4.5.0 <4.5.5', instead: '4.5.9' });
+  assert.match(pinSaid(pin), /held to 4\.5\.0.*the audit override "fast-xml-parser@>=4\.0\.0": ">=4\.5\.0 <4\.5\.5" wins over 4\.5\.9/);
+});
+
+test('audit: a hold that no override names is made as before, with no mention of one', () => {
+  const pin = auditHeld(heldLock('4.4.1'), [{ key: 'unrelated@<1', value: '^1' }]);
+  assert.equal(pin.version, '4.4.1');
+  assert.equal(pin.overrideWon, undefined);
+  assert.ok(!/audit override/.test(pinSaid(pin)));
+});
+
+test('audit: a direct pin that breaks an override is refused by name too', () => {
+  const lock = readLock(lockWith('  tldts-core@6.1.44: {}', '  tldts-core@7.0.1: {}'));
+  assert.throws(
+    () => decide({ missing: { name: 'tldts-core', version: '7.4.0' }, manifests: manifestsOf({ dependencies: { 'tldts-core': '^7.0.0' } }), lock, parentDependencies: () => undefined, semver, existing: [], audit: [{ key: 'tldts-core@<7.0.5', value: '^7.0.5' }] }),
+    (error) => error instanceof PinRefusal && /audit override "tldts-core@<7\.0\.5": "\^7\.0\.5" allows; it gives 7\.0\.1/.test(error.message),
+  );
+});
+
+const installedLock = (...versions) => lockWith(...versions.map(([name, version]) => `  ${name}@${version}: {}`));
+const AUDIT_LIST = [{ key: FXP, value: '^4.5.5' }, { key: 'hono@>=4.0.0 <4.12.25', value: '^4.12.25' }, { key: 'plain', value: '^2.0.0' }, { key: 'under>child@<2', value: '^2.1.0' }];
+
+test('audit check: a tree in which every package an override names is inside it passes, and each override says what it was checked against', () => {
+  const { lines, broken } = auditCheck({ lock: installedLock(['fast-xml-parser', '4.5.7'], ['fast-xml-parser', '5.0.1'], ['hono', '4.12.30']), overrides: AUDIT_LIST, semver });
+  assert.deepEqual(broken, []);
+  assert.ok(lines.includes('audit override "fast-xml-parser@>=4.0.0 <4.5.5": "^4.5.5": fast-xml-parser installed as 4.5.7, 5.0.1, all inside it'), lines.join('\n'));
+  assert.ok(lines.includes('audit override "plain": "^2.0.0": no package named plain is installed'));
+});
+
+test('audit check: a package the install holds older than the override fails by name, with the installed version and the override', () => {
+  const { broken } = auditCheck({ lock: installedLock(['fast-xml-parser', '4.4.1']), overrides: AUDIT_LIST, semver });
+  assert.equal(broken.length, 1);
+  assert.match(brokenText(broken[0]), /^fast-xml-parser 4\.4\.1 is installed, and the audit override "fast-xml-parser@>=4\.0\.0 <4\.5\.5": "\^4\.5\.5" names it; no hold or pin of the offline proof put it there/);
+});
+
+test('audit check: a hold or a pin of the offline proof that put the unpatched version there is named', () => {
+  const pins = [{ kind: 'held', name: 'fast-xml-parser', parent: 'parentpkg@2.0.0', version: '4.4.1', missing: '4.5.7', range: '^4' }];
+  const held = auditCheck({ lock: installedLock(['fast-xml-parser', '4.4.1']), overrides: AUDIT_LIST, semver, pins }).broken[0];
+  assert.match(brokenText(held), /a hold of the offline proof put it there \(held under parentpkg@2\.0\.0; pnpm wanted 4\.5\.7\)/);
+  const direct = auditCheck({ lock: installedLock(['hono', '4.1.0']), overrides: AUDIT_LIST, semver, pins: [{ kind: 'direct', name: 'hono', version: '4.1.0', missing: '4.12.30', scope: ['@listen-fire/foo'] }] }).broken[0];
+  assert.match(brokenText(direct), /a pin of the offline proof put it there \(pinned for @listen-fire\/foo; pnpm wanted 4\.12\.30\)/);
+});
+
+test('audit check: an override for a package that only the fresh install reaches, which the move did not copy, is caught', () => {
+  const fixture = withAudit(makeMainCheckout(), { overrides: { ...AUDIT_OVERRIDES, 'hono@>=4.0.0 <4.12.25': '^4.12.25' } });
+  const target = path.join(scratch(), 'out');
+  moveModule(options({ ...fixture, first: fixture.audit }, makeTemplate(), target), quiet);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).pnpm.overrides['hono@>=4.0.0 <4.12.25'], undefined, 'hono is no package in the main lock\'s closure of foo, so the move did not copy it');
+  const { list } = readOverrides(fs.readFileSync(path.join(target, 'audit-overrides.json'), 'utf8'), 'audit-overrides.json');
+  const { broken } = auditCheck({ lock: installedLock(['parser', '4.5.7'], ['hono', '4.10.0']), overrides: list, semver });
+  assert.deepEqual(broken.map((each) => `${each.name} ${each.version}`), ['hono 4.10.0']);
+});
+
+test('audit check: a key with a parent holds only that parent\'s dependency on the package', () => {
+  const lock = lockWith('  under@1.0.0:\n    dependencies:\n      child: 2.0.0', '  other@1.0.0:\n    dependencies:\n      child: 1.0.0', '  child@2.0.0: {}', '  child@1.0.0: {}');
+  const { broken } = auditCheck({ lock, overrides: [{ key: 'under>child@<2', value: '^2.1.0' }], semver });
+  assert.deepEqual(broken.map((each) => `${each.name} ${each.version} under ${each.parent}`), [], 'under@1.0.0 has child 2.0.0, which the selector <2 does not apply to; other@1.0.0 is not the named parent');
+  const bad = auditCheck({ lock: lockWith('  under@1.0.0:\n    dependencies:\n      child: 1.5.0', '  child@1.5.0: {}'), overrides: [{ key: 'under>child@<2', value: '^2.1.0' }], semver }).broken;
+  assert.deepEqual(bad.map((each) => `${each.name} ${each.version} under ${each.parent}`), ['child 1.5.0 under under@1.0.0']);
+});
+
+test('audit check: an override value the check cannot judge is refused by name, not passed', () => {
+  assert.throws(() => auditCheck({ lock: installedLock(['hono', '4.10.0']), overrides: [{ key: 'hono@<5', value: 'link:../hono' }], semver }), (error) => error instanceof PinRefusal && /value of the override "hono@<5".*"link:\.\.\/hono"/.test(error.message));
+});
+
+test('audit: the move writes the engine\'s full list, with the commit it was taken from, and says which overrides it copied and which it did not, and why', () => {
+  const fixture = withAudit(makeMainCheckout());
+  const said = [];
+  const target = path.join(scratch(), 'out');
+  moveModule(options({ ...fixture, first: fixture.audit }, makeTemplate(), target), (line) => said.push(line));
+  const data = JSON.parse(fs.readFileSync(path.join(target, 'audit-overrides.json'), 'utf8'));
+  assert.equal(data.takenFrom, `the root package.json of listen-fire at ${fixture.audit}`);
+  assert.deepEqual(data.overrides, AUDIT_OVERRIDES, 'every override, not only the ones the module\'s closure reaches');
+  assert.ok(said.some((line) => /not copied: "unrelated@<1": "\^1" \(no package named unrelated is in the lock's closure of this module\)/.test(line)), said.join('\n'));
+  assert.ok(said.some((line) => /not copied: "kitdev@<2": "\^2"/.test(line)));
+  assert.ok(said.some((line) => /audit-overrides\.json holds all 7 audit overrides/.test(line)), said.join('\n'));
+});
+
+test('audit: a written repository checks its own install against its own list, with no engine checkout and no other repository', () => {
+  const fixture = withAudit(makeMainCheckout());
+  const written = path.join(scratch(), 'out');
+  moveModule(options({ ...fixture, first: fixture.audit }, makeTemplate(), written), quiet);
+  const target = fs.realpathSync(written);
+  // The install's semver, as pnpm's hoisting leaves it in the written repository.
+  fs.mkdirSync(path.join(target, 'node_modules/.pnpm/semver@7.9.9/node_modules'), { recursive: true });
+  fs.symlinkSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json', { paths: [path.resolve(here, '../..'), path.resolve(here, '../../node_modules/.pnpm/node_modules')] })), path.join(target, 'node_modules/.pnpm/semver@7.9.9/node_modules/semver'));
+  const check = (lock) => {
+    put(target, 'pnpm-lock.yaml', lock);
+    return spawnSync(process.execPath, [path.join(target, 'scripts/audit-overrides.mjs'), 'check', '--overrides', path.join(target, 'audit-overrides.json'), '--lock', path.join(target, 'pnpm-lock.yaml'), '--root', target], { cwd: target, encoding: 'utf8' });
+  };
+  const bad = check(installedLock(['parser', '4.4.0']));
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /parser 4\.4\.0 is installed, and the audit override "parser@>=4\.0\.0 <4\.5\.5": "\^4\.5\.5" names it/);
+  assert.match(bad.stdout, new RegExp(`7 audit overrides, taken from the root package.json of listen-fire at ${fixture.audit}`));
+  const good = check(installedLock(['parser', '4.5.7']));
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.match(good.stdout, /every installed package an audit override names is inside it \(7 overrides\)/);
 });
