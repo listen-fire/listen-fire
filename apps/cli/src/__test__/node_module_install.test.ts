@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -116,6 +117,21 @@ async function startNpmRegistry(): Promise<Registry> {
       return integrity;
     },
   };
+}
+
+/** A host no list or shrinkwrap pins, on loopback over plain http: every connection and request it gets is counted. */
+async function startOtherHost(): Promise<{ url: string; host: string; seen: () => number }> {
+  let seen = 0;
+  const server = createHttpServer((_request, response) => {
+    seen += 1;
+    response.writeHead(404);
+    response.end();
+  });
+  server.on('connection', () => (seen += 1));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  closing.push(() => new Promise<void>((done) => server.close(() => done())));
+  const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { url: `http://${host}`, host, seen: () => seen };
 }
 
 /** An npm that logs each command it is given to `log`, runs this machine's npm, and after a `ci` that passed runs
@@ -608,5 +624,33 @@ test('a link npm left anywhere but node_modules/.bin, or a .bin link out of node
     assert.equal(refused.code, 1, refused.out);
     assert.match(refused.out, new RegExp(`npm placed ${escaped(link)} as a link to ${escaped(target)}, which is not a command link inside node_modules\\. Nothing from it ran\\. Nothing was added\\. \\(NODE_MODULE_TREE_DIFFERS\\)`), link);
     nothingLeft(at, undefined);
+  }
+});
+
+test('a dependency written as git, a web address, file:, link:, workspace: or an npm: alias is refused before npm fetches anything', { skip: SKIP }, async () => {
+  const seen: Record<string, unknown>[] = [];
+  const other = await startOtherHost();
+  const forms = [`git+http://${other.host}/x.git`, `http://${other.host}/x.tgz`, 'file:../..', 'link:../..', 'workspace:*', `npm:${EXTRA}@1.0.0`, `${other.url}/x.tgz`.replace('http:', 'https:')];
+  const places: { where: string; top: (form: string) => Top }[] = [
+    { where: 'dependencies', top: (form) => ({ dependencies: { [DEP]: form } }) },
+    { where: "the dependency's dependencies", top: (form) => ({ dependencies: { [DEP]: '^1.0.0', [EXTRA]: '^1.0.0' }, entry: { dependencies: { [EXTRA]: form } } }) },
+    { where: "the dependency's peerDependencies", top: (form) => ({ dependencies: { [DEP]: '^1.0.0', [EXTRA]: '^1.0.0' }, entry: { peerDependencies: { [EXTRA]: form } } }) },
+  ];
+  for (const form of forms) {
+    for (const place of places) {
+      const at = await world();
+      listed(at, { '1.0.0': publishTop(at, '1.0.0', place.top(form)) });
+      const npm = loggingNpm(at);
+      const before = other.seen();
+      const result = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+      seen.push({ form, where: place.where, code: result.code, otherHost: other.seen() - before, npm: npm.commands(), said: result.out.split('\n').filter((line) => /\(NODE_MODULE_|npm error/.test(line)).slice(0, 3) });
+    }
+  }
+  console.log(JSON.stringify(seen, null, 1));
+  for (const one of seen) {
+    assert.equal(one.otherHost, 0, `${String(one.form)} in ${String(one.where)}: the other host was asked`);
+    assert.equal((one.npm as string[]).includes('ci'), false, `${String(one.form)} in ${String(one.where)}: npm ci ran`);
+    assert.equal(one.code, 1, `${String(one.form)} in ${String(one.where)}`);
+    assert.match((one.said as string[]).join('\n'), /is not a version or a range of a package on the registry.*\(NODE_MODULE_TREE_DIFFERS\)/, `${String(one.form)} in ${String(one.where)}`);
   }
 });

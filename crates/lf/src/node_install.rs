@@ -389,6 +389,9 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
         let field = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default();
         let flag = |name: &str| entry.get(name).and_then(Value::as_bool) == Some(true);
         let package = format!("{}@{}", names.last().copied().unwrap_or_default(), shown(field("version")));
+        if Version::parse(field("version")).is_err() {
+            return Err(tree_differs(install, format!("{whose} lists {package} at {path}, and its \"version\" is not a version")));
+        }
         if flag("link") {
             return Err(tree_differs(install, format!("{whose} lists {package} at {path} as a link to {}, not a package from the registry", shown(field("resolved")))));
         }
@@ -401,13 +404,47 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
         if !from_registry {
             return Err(tree_differs(install, format!("{whose} lists {package} from {}, which is not an https address on the registry {top} came from ({registry})", shown(field("resolved")))));
         }
+        if entry.get("name").is_some_and(|name| Some(name.as_str().unwrap_or_default()) != names.last().copied()) {
+            return Err(tree_differs(install, format!("{whose} lists {package} at {path} under the name {}: an npm alias names another package than its place", shown(&entry.get("name").map(Value::to_string).unwrap_or_default()))));
+        }
         let may_be_absent = flag("dev") || flag("optional") || flag("devOptional");
         packages.insert(path.clone(), PinnedPackage { version: field("version").to_string(), integrity: field("integrity").to_string(), may_be_absent });
         written.insert(path.clone(), entry.clone());
     }
     let tree = PinnedTree { top, packages, entries: written };
+    every_dependency_from_the_registry(&tree, &tarball.package, install)?;
     every_dependency_pinned(&tree, &tarball.package, install)?;
     Ok(tree)
+}
+
+/// What npm reads as a version, a range or a tag of the package of that name on the registry. Every other form
+/// npm takes (git, a web address, `file:`, `link:`, `workspace:`, an `npm:` alias, a path or a file name) names
+/// another host, another package or a place on this machine, which npm acts on before `npm ci` compares the lock.
+fn is_registry_range(spec: &str) -> bool {
+    let lower = spec.to_ascii_lowercase();
+    spec.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '+' | '^' | '~' | '<' | '>' | '=' | '|' | '*'))
+        && !spec.starts_with('.')
+        && ![".tgz", ".tar", ".tar.gz"].iter().any(|file| lower.ends_with(file))
+}
+
+/// Each dependency, optional dependency and peer dependency of the top package and of every package the shrinkwrap
+/// pins is written as a version or a range of a registry package under its own name, checked before npm runs.
+fn every_dependency_from_the_registry(tree: &PinnedTree, package: &Map<String, Value>, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let entries = tree.entries.iter().filter_map(|(path, entry)| Some((names_along(path)?.last().copied()?.to_string(), entry.as_object()?)));
+    for (who, fields) in std::iter::once((tree.top.clone(), package)).chain(entries) {
+        for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            let Some(deps) = fields.get(field) else { continue };
+            let deps = deps.as_object().ok_or_else(|| tree_differs(install, format!("{}'s {SHRINKWRAP} gives {who} a \"{field}\" that is not an object", wanted(install))))?;
+            if let Some((name, spec)) = deps.iter().find(|(_, spec)| !spec.as_str().is_some_and(is_registry_range)) {
+                let spec = spec.as_str().map_or_else(|| spec.to_string(), str::to_string);
+                return Err(tree_differs(
+                    install,
+                    format!("{who} gives {} in its {field} as {}, which is not a version or a range of a package on the registry, so npm would fetch it from where it points before it checks the lock", shown(name), shown(&spec)),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Each dependency of the top package and of every package the shrinkwrap pins is found where Node looks for it
