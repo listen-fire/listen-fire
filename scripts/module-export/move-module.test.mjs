@@ -2489,6 +2489,29 @@ test('gate: the rules listen-fire add gained at 008ed11927 before npm runs: a bu
   assert.equal(isRegistryRange(''), false);
 });
 
+test('gate: four readings agree with Rust\'s: the engines range as Engines::parse and VersionReq::parse read it, a version number over 64 bits, a package.json that is not UTF-8 or holds an unpaired surrogate, and names upper cased in ASCII only', () => {
+  for (const range of ['>=24,<25', '>=24.20.0 <25', '^22.12.0 || >=24', '>=24.x', '>=24.0.x', '=24.0.0-rc.1', '>=18446744073709551615']) assert.ok(isEngines(range), range);
+  for (const range of ['>=v24', '>=24.0-rc', '>=24.x.1', '>=99999999999999999999', '>=18446744073709551616', '>=024', '>=24,', '>=24,, <25', '>=24.0.0-01']) assert.equal(isEngines(range), false, range);
+  const manifest = fixtureFile('module-package.json');
+  const registry = fixtureFile('pin.json').registry;
+  const shrinkwrap = fixtureFile('npm-shrinkwrap.json');
+  shrinkwrap.packages['node_modules/leaf'].version = '18446744073709551616.0.0';
+  assert.throws(() => pinnedTree({ shrinkwrap, manifest, registry }), (error) => error instanceof PinRefusal && /lists leaf@18446744073709551616\.0\.0 at node_modules\/leaf, and its "version" is not a version.*NODE_MODULE_TREE_DIFFERS/.test(error.message));
+  shrinkwrap.packages['node_modules/leaf'].version = '1.0.18446744073709551615';
+  assert.doesNotThrow(() => pinnedTree({ shrinkwrap, manifest, registry }), 'a number that fits in 64 bits is a version');
+  const dir = fs.realpathSync(scratch());
+  const gate = (body) => {
+    const at = path.join(dir, `p-${crypto.randomUUID()}.tgz`);
+    fs.writeFileSync(at, rawTarball([{ name: 'package/package.json', body }]));
+    return spawnSync(process.execPath, [path.join(here, 'install-matches-shrinkwrap.mjs'), at, '--registry', 'http://127.0.0.1:9/'], { encoding: 'utf8' });
+  };
+  assert.match(gate(Buffer.concat([Buffer.from('{"name":"x","version":"1.0.0","description":"'), Buffer.from([0xff]), Buffer.from('"}')])).stderr, /could not be read: its package\.json is not a JSON object: it is not UTF-8 text.*NODE_MODULE_PACKAGE_DIFFERS/);
+  assert.match(gate('{"name":"x","version":"1.0.0","description":"\\ud800"}').stderr, /could not be read: its package\.json is not a JSON object: it holds an unpaired surrogate.*NODE_MODULE_PACKAGE_DIFFERS/);
+  assert.match(gate('{"name":"x","version":"1.0.0","description":"\\ud83d\\ude00"}').stderr, /holds no npm-shrinkwrap\.json|NODE_MODULE_SHRINKWRAP_MISSING/, 'a paired surrogate is text');
+  for (const name of ['LF_EXıT_WITH_PARENT', 'MODULE_ſOCKET', 'noDE_x'.replace('D', 'Ꭰ')]) assert.equal(maySet(name), true, name);
+  assert.equal(maySet('node_options'), false);
+});
+
 test('gate: a packed file is read only up to the size limit before it is unpacked, as listen-fire reads the file npm fetched (read_package_file at 008ed11927); a package.json that is not a JSON object is refused by name', () => {
   const file = path.join(fs.realpathSync(scratch()), 'small.tgz');
   const bytes = rawTarball([{ name: 'package/package.json', body: '{"name":"x","version":"1.0.0"}' }]);

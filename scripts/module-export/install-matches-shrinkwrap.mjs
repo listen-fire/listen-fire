@@ -66,8 +66,12 @@ function originOf(address) {
  * depends on (a non-optional peer included) is listed where Node looks for it, so npm chooses nothing by range. Returns { packages, entries }:
  * `packages` maps each place to { version, integrity, mayBeAbsent }, and `entries` holds the list's entries as written.
  */
-// listen-fire's semver::Version::parse: a version as Semantic Versioning 2.0.0 writes it, nothing around it.
-const isVersion = (text) => typeof text === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/.test(text);
+const MOST_U64 = 2n ** 64n - 1n;
+// listen-fire's semver::Version::parse: a version as Semantic Versioning 2.0.0 writes it, nothing around it, each number one that fits in 64 bits.
+const isVersion = (text) => {
+  const parts = typeof text === 'string' ? /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/.exec(text) : null;
+  return parts !== null && parts.slice(1, 4).every((number) => BigInt(number) <= MOST_U64);
+};
 // A lock field as npm reads it, as JavaScript does: `"link": 1` is a link.
 const truthy = (value) => Boolean(value);
 const shown = (text) => JSON.stringify(text);
@@ -370,7 +374,8 @@ export function installEntryFields(text) {
 
 /** Whether an install entry may set `name` in the module's environment, as listen-fire's may_set (node_start.rs). */
 export function maySet(name) {
-  const upper = name.toUpperCase();
+  // Rust's to_ascii_uppercase: a letter outside ASCII stays as it is.
+  const upper = name.replace(/[a-z]/g, (letter) => letter.toUpperCase());
   return !(['NODE_', 'LD_', 'DYLD_'].some((prefix) => upper.startsWith(prefix)) || ['PATH', 'MODULE_TOKEN', 'PORT', 'MODULE_SOCKET', 'LF_EXIT_WITH_PARENT', 'LF_HOST_URL', 'LF_HOST_TOKEN'].includes(upper));
 }
 
@@ -471,11 +476,82 @@ export function listedCounts(shrinkwrap) {
   return { packages: entries.length, installScripts };
 }
 
-/** A Node version range listen-fire reads as a list entry's `engines` (Engines::parse in node_module.rs): `||` alternatives, each of comparators that start with an operator. */
-export const isEngines = (text) => typeof text === 'string' && text.split('||').every((alternative) => {
-  const comparators = alternative.trim().split(/\s+/).filter((part) => part !== '');
-  return comparators.length > 0 && comparators.every((comparator) => /^(?:[<>]=?|=|\^|~)\s*v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?$/.test(comparator));
-});
+// The comparators of a range as Rust's semver crate (1.0.28, parse.rs) reads them, for listen-fire's Engines::parse. Each returns the rest of the
+// text, or undefined where VersionReq::parse refuses it.
+function numberOf(text) {
+  let at = 0;
+  let value = 0n;
+  while (at < text.length && text[at] >= '0' && text[at] <= '9') {
+    if (value === 0n && at > 0) return undefined;
+    value = value * 10n + BigInt(text.charCodeAt(at) - 48);
+    if (value > MOST_U64) return undefined;
+    at += 1;
+  }
+  return at === 0 ? undefined : text.slice(at);
+}
+function identifierOf(text, pre) {
+  let done = 0;
+  for (;;) {
+    const segment = /^[A-Za-z0-9-]*/.exec(text.slice(done))[0];
+    const boundary = text[done + segment.length];
+    if (segment === '') return done === 0 && boundary !== '.' ? { empty: true, rest: text } : undefined;
+    if (pre && segment.length > 1 && /^\d+$/.test(segment) && segment.startsWith('0')) return undefined;
+    done += segment.length;
+    if (boundary !== '.') return { empty: false, rest: text.slice(done) };
+    done += 1;
+  }
+}
+const wildcardOf = (text) => (['*', 'x', 'X'].includes(text[0]) ? text.slice(1) : undefined);
+function comparatorOf(input) {
+  let text = input.replace(/^(?:>=|<=|[=><~^])/, '').replace(/^ +/, '');
+  text = numberOf(text);
+  if (text === undefined) return undefined;
+  let wildcard = false;
+  let patch = false;
+  if (text.startsWith('.')) {
+    const after = wildcardOf(text.slice(1));
+    if (after !== undefined) [wildcard, text] = [true, after];
+    else if ((text = numberOf(text.slice(1))) === undefined) return undefined;
+  }
+  if (text.startsWith('.')) {
+    const after = wildcardOf(text.slice(1));
+    if (after !== undefined) text = after;
+    else if (wildcard) return undefined;
+    else if ((text = numberOf(text.slice(1))) === undefined) return undefined;
+    else patch = true;
+  }
+  for (const [mark, pre] of [['-', true], ['+', false]]) {
+    if (!patch || !text.startsWith(mark)) continue;
+    const read = identifierOf(text.slice(1), pre);
+    if (read === undefined || read.empty) return undefined;
+    text = read.rest;
+  }
+  return text.replace(/^ +/, '');
+}
+function isVersionReq(input) {
+  let text = input.replace(/^ +/, '');
+  const star = wildcardOf(text);
+  if (star !== undefined) return star.replace(/^ +/, '') === '';
+  for (let count = 1; ; count += 1) {
+    text = comparatorOf(text);
+    if (text === undefined) return false;
+    if (text === '') return true;
+    if (!text.startsWith(',') || count === 32) return false;
+    text = text.slice(1).replace(/^ +/, '');
+  }
+}
+// Rust's split_whitespace: Unicode's White_Space characters.
+const WHITE_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+/**
+ * A Node version range listen-fire reads as a list entry's `engines` (Engines::parse in node_module.rs at 008ed11927): `||` alternatives, each
+ * of comparators split at white space that each start with an operator, joined with ", " and read by Rust's VersionReq::parse.
+ */
+export const isEngines = (text) =>
+  typeof text === 'string' &&
+  text.split('||').every((alternative) => {
+    const comparators = alternative.split(WHITE_SPACE).filter((part) => part !== '');
+    return comparators.length > 0 && comparators.every((comparator) => /^[><=^~]/.test(comparator)) && isVersionReq(comparators.join(', '));
+  });
 
 /**
  * The parts of a modules list entry this check knows for each install entry of the package, as JSON a maintainer puts in the entry: `hosts`
@@ -897,11 +973,20 @@ async function run(args) {
   const object = (file) => {
     const text = files.get(file);
     if (text === undefined) return undefined;
+    // serde_json reads UTF-8 text only, and refuses a \u escape of half a surrogate pair.
+    let decoded;
+    try {
+      decoded = new TextDecoder('utf-8', { fatal: true }).decode(text);
+    } catch {
+      throw refusedFile(`could not be read: its ${file} is not a JSON object: it is not UTF-8 text`);
+    }
     let value;
     try {
-      value = JSON.parse(text.toString('utf8'));
+      value = JSON.parse(decoded);
     } catch {}
     if (value === null || typeof value !== 'object' || Array.isArray(value)) throw refusedFile(`could not be read: its ${file} is not a JSON object`);
+    const unpaired = (each) => (typeof each === 'string' ? !each.isWellFormed() : each !== null && typeof each === 'object' && Object.entries(each).some(([key, inner]) => !key.isWellFormed() || unpaired(inner)));
+    if (unpaired(value)) throw refusedFile(`could not be read: its ${file} is not a JSON object: it holds an unpaired surrogate (a \\u escape of half a pair)`);
     return { text, value };
   };
   const manifestFile = object('package.json');
