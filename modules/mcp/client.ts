@@ -85,10 +85,21 @@ function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefin
   return failure.status === 429;
 }
 
-/** The sign-in's value, and the token inside a bearer: what a server that echoes the request's headers in a refusal would hand back. */
+/** The shortest path segment taken for a key: a word like `mcp` or `v1` is not one, and cutting it would garble the server's text. */
+const KEY_SEGMENT_CHARS = 8;
+
+/** What a server that echoes the request in a refusal would hand back that may
+ *  hold a key: the sign-in's value and the token inside a bearer; the url's
+ *  path and query, whole, and their long segments and values. Longest first,
+ *  so a whole is cut before a part of it. */
 function secretsOf(address: ServerAddress): string[] {
   const value = address.header.value;
-  return [value, value.replace(/^bearer\s+/i, '')].filter((secret) => secret.length >= 3);
+  const url = new URL(address.url);
+  const path = url.pathname === '/' ? '' : url.pathname;
+  const segments = path.split('/').filter((segment) => segment.length >= KEY_SEGMENT_CHARS);
+  const values = [...url.searchParams.values()];
+  const candidates = [value, value.replace(/^bearer\s+/i, ''), `${path}${url.search}`, path, url.search, ...segments, ...values];
+  return candidates.filter((secret) => secret.length >= 3).sort((a, b) => b.length - a.length);
 }
 
 /** What a failed exchange with the server says, the server's own words kept, and the sign-in left out of them. */
@@ -204,7 +215,8 @@ export class McpConnection {
       // Not the error under it: the kit words every POST as a write, and a read's failure must carry no write verdict for the host to find.
       if (state.reach === 'not sent') throw new McpNotSent(failed.message);
       if (state.readOnly) throw failed;
-      throw writeFailure(failed.message, writeOutcomeOf(error, { reach: state.reach }), error);
+      // Under it the words as said, not the kit's error: that one names the request's path, which may hold a key.
+      throw writeFailure(failed.message, writeOutcomeOf(error, { reach: state.reach }), failed);
     } finally {
       await client.close().catch(() => undefined);
     }

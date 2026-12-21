@@ -528,7 +528,7 @@ describe('the MCP client over fetch', () => {
       server.replies['tools/list'] = (res) => void res.writeHead(307, { location: 'http://127.0.0.2:1/mcp?x=secret' }).end();
       const connected = client();
       await connected.connect();
-      await expect(connected.listTools()).rejects.toThrow('HTTP 307 from the server (redirect to http://127.0.0.2:1/mcp not followed)');
+      await expect(connected.listTools()).rejects.toThrow('HTTP 307 from the server (redirect to http://127.0.0.2:1 not followed)');
     });
   });
 

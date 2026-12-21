@@ -372,7 +372,8 @@ export class McpHttpClient {
     const redirect = redirectTarget(response, this.options.url);
     const note =
       redirect !== undefined
-        ? ` (redirect to ${redirect.origin}${redirect.pathname} not followed)`
+        ? // The origin only: a redirect within the server's own address (a trailing slash) repeats the credential's path, which may hold a key.
+          ` (redirect to ${redirect.origin} not followed)`
         : response.status === 404 && this.sessionId !== undefined
           ? ` (the session ${this.sessionId} is unknown to it)`
           : '';

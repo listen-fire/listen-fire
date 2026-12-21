@@ -107,7 +107,7 @@ A call to a tool that changes things that fails says whether it may have been ap
 
 A tool that changes things is never sent again after a `500`, a `502`, a `503` (with `Retry-After` or without), a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
 
-Every error names the server by its origin (scheme, host and port) only, since the path or query of a `url` may hold a key.
+Every error names the server by its origin (scheme, host and port) only, and names only the origin of a redirect it did not follow, since the path or query of a `url` may hold a key. Where the server's own answer repeats the path, the query or the sign in, they are cut out of the error (a path segment shorter than 8 characters, such as `mcp`, is left).
 
 ## Not in this version
 

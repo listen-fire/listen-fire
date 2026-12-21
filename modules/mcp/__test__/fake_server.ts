@@ -42,6 +42,8 @@ export interface Fault {
   /** Answer this status (with the Retry-After, if given)... */
   status?: number;
   retryAfter?: string;
+  /** The Location a `status` fault answers with: a redirect. */
+  location?: string;
   /** ...or drop the connection without an answer. */
   drop?: true;
   /** ...or start a 200 JSON answer that promises more bytes than it sends, then cut the connection. */
@@ -247,7 +249,11 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
           res.write('{"jsonrpc":"2.0","id":3,"res');
           return void setTimeout(() => req.socket.destroy(), 20);
         }
-        res.writeHead(fault.status ?? 500, { 'content-type': 'text/plain', ...(fault.retryAfter === undefined ? {} : { 'retry-after': fault.retryAfter }) });
+        res.writeHead(fault.status ?? 500, {
+          'content-type': 'text/plain',
+          ...(fault.retryAfter === undefined ? {} : { 'retry-after': fault.retryAfter }),
+          ...(fault.location === undefined ? {} : { location: fault.location }),
+        });
         return void res.end(fault.answer ?? `fault ${fault.status ?? 500}`);
       }
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: options.stream !== true });
