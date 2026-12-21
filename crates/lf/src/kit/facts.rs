@@ -30,6 +30,33 @@ pub struct Facts {
     pub deliveries: Deliveries,
     /// `lf.kit.stateWrites`: the write programs whose write lands in the module's state, not at the vendor.
     pub state_writes: Vec<String>,
+    /// `lf.kit.kindByBody`: what a request is, told by its JSON body, for a vendor whose every request is one POST to one path.
+    pub kind_by_body: Vec<BodyMatch>,
+}
+
+/// What a request is to the kit's judges: a write, a read, or neither (a handshake, or a listing the run should not judge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RequestKind {
+    Write,
+    Read,
+    Neither,
+}
+
+/// One entry of `lf.kit.kindByBody`: members of a request's JSON body, each named by its path (`params.name`), and the value each must hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyMatch {
+    pub fields: Vec<(String, Value)>,
+    pub kind: RequestKind,
+}
+
+/// The kind the first entry that takes `body` declares. A body that is not JSON is taken by none.
+pub fn kind_by_body(matches: &[BodyMatch], body: &[u8]) -> Option<RequestKind> {
+    if matches.is_empty() {
+        return None;
+    }
+    let json: Value = serde_json::from_slice(body).ok()?;
+    let holds = |path: &str, want: &Value| path.split('.').try_fold(&json, |at, member| at.get(member)) == Some(want);
+    matches.iter().find(|entry| entry.fields.iter().all(|(path, want)| holds(path, want))).map(|entry| entry.kind)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -175,7 +202,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -240,6 +267,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         })
         .transpose()?;
     let only_reads = patterns(kit.get("onlyReads"), "lf.kit.onlyReads")?;
+    let kind_by_body = body_matches(kit.get("kindByBody"))?;
     let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
         .map(|s| -> Result<SlowDownAnswer, String> {
             let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
@@ -302,7 +330,51 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         state,
         deliveries,
         state_writes,
+        kind_by_body,
     })
+}
+
+/// `lf.kit.kindByBody`: `[{ "match": { "<member path>": <value> }, "kind": "write" | "read" | "neither" }]`, the first entry that takes a request deciding.
+fn body_matches(value: Option<&Value>) -> Result<Vec<BodyMatch>, String> {
+    let entries = match value {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err("lf.kit.kindByBody must be a list of { \"match\": { \"<member>\": <value> }, \"kind\": \"write\" | \"read\" | \"neither\" }".into()),
+    };
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let at = format!("lf.kit.kindByBody[{index}]");
+            let entry = entry.as_object().ok_or_else(|| format!("{at} is not an object: give {{ \"match\": {{ \"<member>\": <value> }}, \"kind\": \"write\" | \"read\" | \"neither\" }}"))?;
+            if let Some(unknown) = entry.keys().find(|key| !["match", "kind"].contains(&key.as_str())) {
+                return Err(format!("{at} has \"{unknown}\", which the kit does not read (it reads: match, kind)"));
+            }
+            let kind = match entry.get("kind").and_then(Value::as_str) {
+                Some("write") => RequestKind::Write,
+                Some("read") => RequestKind::Read,
+                Some("neither") => RequestKind::Neither,
+                _ => return Err(format!("{at}.kind must be \"write\", \"read\" or \"neither\"")),
+            };
+            let fields = match entry.get("match") {
+                Some(Value::Object(fields)) if !fields.is_empty() => fields,
+                _ => return Err(format!("{at}.match must be an object naming at least one member of the request's JSON body, such as {{ \"method\": \"tools/call\" }}")),
+            };
+            let fields = fields
+                .iter()
+                .map(|(path, want)| {
+                    if path.split('.').any(str::is_empty) {
+                        return Err(format!("{at}.match has \"{path}\", which is no member's path: name members joined by ., such as params.name"));
+                    }
+                    if want.is_object() || want.is_array() {
+                        return Err(format!("{at}.match.{path} must be text, a number, true, false or null: a member is matched by its value"));
+                    }
+                    Ok((path.clone(), want.clone()))
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(BodyMatch { fields, kind })
+        })
+        .collect()
 }
 
 /// `[{ "method": ..., "path": ... }]`, as `lf.kit.onlyReads` and a refused delivery's `mayReach` list requests.
@@ -714,6 +786,48 @@ mod tests {
         let manifest = std::fs::read_to_string(dir2.join("package.json")).unwrap().replace(r#""deliveries":"#, r#""stateWrites": ["grant"], "deliveries":"#);
         std::fs::write(dir2.join("package.json"), manifest).unwrap();
         assert_eq!(facts_in("@lf/x", &dir2).err().unwrap(), format!("lf.kit.stateWrites names grant, which is no program: there is no grant.mvt in {}", dir2.join("kit-writes").display()));
+    }
+
+    const RPC_KINDS: &str = r#"[
+        { "match": { "method": "initialize" }, "kind": "neither" },
+        { "match": { "method": "tools/call", "params.name": "create_issue" }, "kind": "write" },
+        { "match": { "method": "tools/call" }, "kind": "read" }
+    ]"#;
+
+    fn with_kinds(kinds: &str) -> Folder {
+        folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "kindByBody": {kinds} }} }} }}"#))
+    }
+
+    #[test]
+    fn a_request_is_told_by_the_first_entry_its_json_body_matches_and_a_body_that_is_not_json_by_none() {
+        let dir = with_kinds(RPC_KINDS);
+        let kinds = facts_in("@lf/x", &dir).unwrap().kind_by_body;
+        let told = |body: &str| kind_by_body(&kinds, body.as_bytes());
+        assert_eq!(told(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), Some(RequestKind::Neither));
+        assert_eq!(told(r#"{"id":2,"method":"tools/call","params":{"name":"create_issue","arguments":{}}}"#), Some(RequestKind::Write));
+        assert_eq!(told(r#"{"id":3,"method":"tools/call","params":{"name":"list_issues"}}"#), Some(RequestKind::Read));
+        assert_eq!(told(r#"{"id":4,"method":"tools/list"}"#), None, "no entry takes it, so its method and path tell it");
+        assert_eq!(told(r#"{"method":"tools/call","params":"create_issue"}"#), Some(RequestKind::Read), "params.name is no member of a text");
+        assert_eq!(told("method=initialize"), None);
+        assert_eq!(told(""), None);
+        let numbers = with_kinds(r#"[{ "match": { "op": 7, "dry": true }, "kind": "read" }]"#);
+        let kinds = facts_in("@lf/x", &numbers).unwrap().kind_by_body;
+        assert_eq!(kind_by_body(&kinds, br#"{"op":7,"dry":true}"#), Some(RequestKind::Read));
+        assert_eq!(kind_by_body(&kinds, br#"{"op":"7","dry":true}"#), None, "a value is matched as it is, text never as a number");
+        assert!(facts_in("@lf/x", &folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#)).unwrap().kind_by_body.is_empty());
+    }
+
+    #[test]
+    fn a_kind_by_body_entry_that_is_not_an_object_or_matches_nothing_is_refused_by_name() {
+        let refused = |kinds: &str| facts_in("@lf/x", &with_kinds(kinds)).err().unwrap();
+        assert_eq!(refused(r#"{ "method": "initialize" }"#), r#"lf.kit.kindByBody must be a list of { "match": { "<member>": <value> }, "kind": "write" | "read" | "neither" }"#);
+        assert_eq!(refused(r#"["initialize"]"#), r#"lf.kit.kindByBody[0] is not an object: give { "match": { "<member>": <value> }, "kind": "write" | "read" | "neither" }"#);
+        assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "write" }, { "match": {}, "kind": "read" }]"#), r#"lf.kit.kindByBody[1].match must be an object naming at least one member of the request's JSON body, such as { "method": "tools/call" }"#);
+        assert_eq!(refused(r#"[{ "match": "tools/call", "kind": "read" }]"#), r#"lf.kit.kindByBody[0].match must be an object naming at least one member of the request's JSON body, such as { "method": "tools/call" }"#);
+        assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "writes" }]"#), r#"lf.kit.kindByBody[0].kind must be "write", "read" or "neither""#);
+        assert_eq!(refused(r#"[{ "match": { "params": { "name": "x" } }, "kind": "write" }]"#), r#"lf.kit.kindByBody[0].match.params must be text, a number, true, false or null: a member is matched by its value"#);
+        assert_eq!(refused(r#"[{ "match": { "params..name": "x" }, "kind": "write" }]"#), r#"lf.kit.kindByBody[0].match has "params..name", which is no member's path: name members joined by ., such as params.name"#);
+        assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "write", "path": "/rpc" }]"#), r#"lf.kit.kindByBody[0] has "path", which the kit does not read (it reads: match, kind)"#);
     }
 
     #[test]

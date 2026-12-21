@@ -1,6 +1,6 @@
 // The module test kit on a module reached as an MCP server is (test-modules/kit-fixture/rpc): every request one JSON-RPC POST to the one address its
 // credential holds. Through `listen-fire modules test`, with the real binary: the kit types the address of its proxy in front of the fake for the
-// credential's address (`{baseUrl}` in `lf.kit.credential.answers`).
+// credential's address (`{baseUrl}` in `lf.kit.credential.answers`), and tells a write from a read by the request's JSON body (`lf.kit.kindByBody`).
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -41,13 +41,44 @@ function kit(folder: string): { code: number; out: string } {
 }
 
 test("the credential's address is the kit's proxy in front of the fake, said in one line, and the module reads through it", (t) => {
-  const folder = rpcCopy(t);
+  const folder = rpcCopy(t, (kit) => {
+    delete kit['kindByBody'];
+  });
   const ran = kit(folder);
   assert.match(ran.out, /\ncredential at the fake      answers\[0\] is \{baseUrl\}, typed as http:\/\/127\.0\.0\.1:\d+\/rpc: the kit's proxy in front of the fake\n/);
   // The read reached the fake only through the address the kit typed: the module has no other.
   assert.match(ran.out, /\ncovered\s+1 of 1 collections, 0 of 0 links, 1 of 1 creates\n/);
   const report = JSON.parse(readFileSync(join(folder, 'kit-report.json'), 'utf8')) as { used?: Array<{ declared: string; says: string }> };
   assert.deepEqual(report.used?.map((u) => u.declared), ['credential.answers']);
+  // Without kindByBody every POST is a write, as before: the read program's requests are judged as writes it does not name.
+  assert.match(ran.out, /FAIL  kit_reads: a write reached the vendor that the run does not name/);
+  assert.match(ran.out, /\nserver error on reads\s+not applicable: no read was sent\n/);
+});
+
+test('requests told by their JSON body: a handshake troubled in no pass, a read retried, a write judged as a write, and no failure', (t) => {
+  const folder = rpcCopy(t);
+  const ran = kit(folder);
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /\nrequests told by body       (\d+) of the clean run's \1 requests told by their JSON body: 1 write, \d+ read, \d+ neither\n/);
+  assert.match(ran.out, /\nclean run\s+pass\n/);
+  assert.match(ran.out, /\nserver error on reads\s+pass/);
+  assert.match(ran.out, /\nserver error on writes\s+pass/);
+  assert.match(ran.out, /\nlost answer on writes\s+pass/);
+  assert.match(ran.out, /\nnot signed in\s+pass/);
+  // A read the body tells pages by its body: the fake gives two things a page.
+  assert.match(ran.out, /\ncovered\s+1 of 1 collections, 0 of 0 links, 1 of 1 creates\n(?!  FAIL)/);
+  assert.match(ran.out, /\nno failures\./);
+  const report = JSON.parse(readFileSync(join(folder, 'kit-report.json'), 'utf8')) as { used?: Array<{ declared: string }> };
+  assert.deepEqual(report.used?.map((u) => u.declared), ['credential.answers', 'kindByBody']);
+});
+
+test('a kindByBody entry that is not an object fails by name before anything is started', (t) => {
+  const folder = rpcCopy(t, (kit) => {
+    kit['kindByBody'] = ['initialize'];
+  });
+  const ran = kit(folder);
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /lf\.kit\.kindByBody\[0\] is not an object: give \{ "match": \{ "<member>": <value> \}, "kind": "write" \| "read" \| "neither" \}/);
 });
 
 test('the fake\'s address in an answer of a module that declares no fake fails by name before anything is started', (t) => {

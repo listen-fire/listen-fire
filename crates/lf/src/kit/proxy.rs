@@ -15,7 +15,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 
-use super::facts::{RequestPattern, SlowDownAnswer};
+use super::facts::{kind_by_body, BodyMatch, RequestKind, RequestPattern, SlowDownAnswer};
 use crate::http_out::{send, send_as_host, Outgoing};
 
 pub struct Upstream {
@@ -31,6 +31,17 @@ pub struct Classify {
     pub only_reads: Vec<RequestPattern>,
     /// OAuth paths: never troubled.
     pub exempt: Vec<String>,
+    /// `lf.kit.kindByBody`: asked first; a request none of them takes is told by its method and path.
+    pub by_body: Vec<BodyMatch>,
+}
+
+impl Classify {
+    pub fn kind(&self, method: &str, path: &str, body: &[u8]) -> RequestKind {
+        if let Some(kind) = kind_by_body(&self.by_body, body) {
+            return kind;
+        }
+        if matches!(method, "GET" | "HEAD") || self.only_reads.iter().any(|pattern| pattern.matches(method, path)) { RequestKind::Read } else { RequestKind::Write }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -231,11 +242,13 @@ fn server_error() -> Verdict {
     Verdict::Refuse { status: 500, headers: Vec::new(), body: r#"{"error":"server error"}"#.into(), asked_wait: None }
 }
 
-fn verdict(state: &mut State, method: &str, path: &str, write: bool) -> Verdict {
+fn verdict(state: &mut State, method: &str, path: &str, kind: RequestKind) -> Verdict {
     let Some(trouble) = state.trouble.clone() else { return Verdict::Pass };
-    if super::paths::is_sign_in(path, &state.classify.exempt) {
+    // A request declared neither read nor write, such as a handshake, is passed on as a sign in is: no pass troubles it.
+    if super::paths::is_sign_in(path, &state.classify.exempt) || kind == RequestKind::Neither {
         return Verdict::Pass;
     }
+    let write = kind == RequestKind::Write;
     let on_side = |side: &Side| match side {
         Side::Reads => !write,
         Side::Writes => write,
@@ -312,10 +325,6 @@ fn without_prefix<'a>(path: &'a str, strip: &str) -> &'a str {
     super::paths::segment_prefix_removed(path, strip).unwrap_or(path)
 }
 
-fn is_write(state: &State, method: &str, path: &str) -> bool {
-    !matches!(method, "GET" | "HEAD") && !state.classify.only_reads.iter().any(|pattern| pattern.matches(method, path))
-}
-
 /// An `Err` here makes hyper close the connection without writing a response.
 async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result<Response<Full<Bytes>>, std::io::Error> {
     let (parts, incoming) = request.into_parts();
@@ -328,7 +337,7 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
         Ok(collected) => collected.to_bytes().to_vec(),
         // Answered and recorded, so the module's error and the report can say why, where a closed connection says nothing.
         Err(error) if error.is::<http_body_util::LengthLimitError>() => {
-            let write = is_write(&state.borrow(), &method, &path);
+            let write = state.borrow().classify.kind(&method, &path, &[]) == RequestKind::Write;
             state.borrow_mut().exchanges.push(Exchange { method, path, query, headers, body: Vec::new(), write, call, sent_at, answer: Answered::TooLong });
             let text = format!("the request body was longer than {} MiB, the most the module test kit takes", MOST_BODY_BYTES >> 20);
             return Ok(response(413, &[("content-type".to_string(), "text/plain".to_string())], text.into_bytes()).0);
@@ -338,12 +347,13 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
 
     let (write, verdict, target, refused, forward_host) = {
         let mut state = state.borrow_mut();
-        let write = is_write(&state, &method, &path);
+        let kind = state.classify.kind(&method, &path, &body);
+        let write = kind == RequestKind::Write;
         let refused = write && state.reads_only;
         if refused {
             state.refused.push(format!("{method} {path}"));
         }
-        let verdict = verdict(&mut state, &method, &path, write);
+        let verdict = verdict(&mut state, &method, &path, kind);
         let forwarded = without_prefix(&path, &state.upstream.strip);
         let mut target = format!("{}{}{}", state.upstream.origin.trim_end_matches('/'), if forwarded.starts_with('/') { "" } else { "/" }, forwarded);
         if !query.is_empty() {
@@ -453,7 +463,7 @@ mod tests {
     }
 
     fn plain() -> Classify {
-        Classify { only_reads: Vec::new(), exempt: Vec::new() }
+        Classify { only_reads: Vec::new(), exempt: Vec::new(), by_body: Vec::new() }
     }
 
     async fn proxy_to(origin: &str, classify: Classify) -> Proxy {
@@ -499,7 +509,7 @@ mod tests {
         locally(async {
             let (origin, _) = upstream().await;
             let only_reads = vec![RequestPattern { method: "POST".into(), path: "/search".into() }];
-            let proxy = proxy_to(&origin, Classify { only_reads, exempt: Vec::new() }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads, exempt: Vec::new(), by_body: Vec::new() }).await;
             call(&proxy, "POST", "/v1/things").await.unwrap();
             call(&proxy, "POST", "/v1/search").await.unwrap();
             let exchanges = proxy.take();
@@ -513,7 +523,7 @@ mod tests {
     async fn reads_only_answers_a_write_itself_and_never_passes_it_on() {
         locally(async {
             let (origin, count) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: Vec::new() }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: Vec::new(), by_body: Vec::new() }).await;
             proxy.reads_only(true);
             let refused = call(&proxy, "POST", "/v1/things?secret=1").await.unwrap();
             assert_eq!(refused.status, 403);
@@ -692,11 +702,53 @@ mod tests {
         .await;
     }
 
+    #[test]
+    fn a_body_match_tells_a_post_before_its_method_and_path_do_and_a_body_it_does_not_take_is_told_as_before() {
+        let kinds = |json: &str| -> Vec<BodyMatch> {
+            let dir = std::env::temp_dir().join(format!("lf-kit-classify-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "kindByBody": {json} }} }} }}"#)).unwrap();
+            let facts = super::super::facts::facts_in("@lf/x", &dir).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            facts.kind_by_body
+        };
+        let classify = Classify { only_reads: vec![RequestPattern { method: "POST".into(), path: "/search".into() }], exempt: Vec::new(), by_body: kinds(r#"[{ "match": { "method": "initialize" }, "kind": "neither" }, { "match": { "method": "tools/call" }, "kind": "read" }]"#) };
+        assert_eq!(classify.kind("POST", "/rpc", br#"{"method":"initialize"}"#), RequestKind::Neither);
+        assert_eq!(classify.kind("POST", "/rpc", br#"{"method":"tools/call"}"#), RequestKind::Read);
+        assert_eq!(classify.kind("POST", "/rpc", br#"{"method":"tools/list"}"#), RequestKind::Write);
+        assert_eq!(classify.kind("POST", "/rpc", b"not json"), RequestKind::Write);
+        assert_eq!(classify.kind("POST", "/search", b""), RequestKind::Read);
+        assert_eq!(classify.kind("GET", "/rpc", b""), RequestKind::Read);
+        let declared_none = Classify { only_reads: Vec::new(), exempt: Vec::new(), by_body: Vec::new() };
+        assert_eq!(declared_none.kind("POST", "/rpc", br#"{"method":"initialize"}"#), RequestKind::Write, "without the declaration a POST is a write, as before");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_request_declared_neither_is_never_troubled_and_never_a_write() {
+        locally(async {
+            let (origin, count) = upstream().await;
+            let by_body = vec![BodyMatch { fields: vec![("method".into(), serde_json::json!("initialize"))], kind: RequestKind::Neither }];
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: Vec::new(), by_body }).await;
+            let url = format!("{}/rpc", proxy.url);
+            let post = |body: &[u8]| send(Outgoing { method: "POST", url: &url, headers: &[], body: body.to_vec(), most_answer_bytes: MOST_BODY_BYTES });
+            proxy.trouble(Some(Trouble::NotSignedIn));
+            assert_eq!(post(br#"{"method":"initialize"}"#).await.unwrap().status, 200, "a handshake is passed on untroubled");
+            assert_eq!(post(br#"{"method":"tools/call"}"#).await.unwrap().status, 401, "the first request that is not neither is the one refused");
+            proxy.trouble(Some(Trouble::FailsEveryTime(Side::Writes)));
+            assert_eq!(post(br#"{"method":"initialize"}"#).await.unwrap().status, 200);
+            assert_eq!(post(br#"{"method":"tools/call"}"#).await.unwrap().status, 500);
+            let writes: Vec<bool> = proxy.take().iter().map(|e| e.write).collect();
+            assert_eq!(writes, vec![false, true, false, true]);
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn an_exempt_path_is_never_troubled() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["/oauth/token".into()] }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["/oauth/token".into()], by_body: Vec::new() }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
         })
@@ -707,7 +759,7 @@ mod tests {
     async fn an_exempt_path_matches_whole_segments() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["token".into()] }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec!["token".into()], by_body: Vec::new() }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "POST", "/oauth/token").await.unwrap().status, 200);
             assert_ne!(call(&proxy, "POST", "/mytoken").await.unwrap().status, 200);
@@ -843,7 +895,7 @@ mod tests {
     async fn an_empty_exempt_entry_exempts_nothing() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec![String::new(), "/".into()] }).await;
+            let proxy = proxy_to(&origin, Classify { only_reads: Vec::new(), exempt: vec![String::new(), "/".into()], by_body: Vec::new() }).await;
             proxy.trouble(Some(Trouble::NotSignedIn));
             assert_eq!(call(&proxy, "GET", "/a").await.unwrap().status, 401);
         })

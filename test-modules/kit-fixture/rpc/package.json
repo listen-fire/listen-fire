@@ -13,7 +13,12 @@
     "kit": {
       "fake": ["node", "--require", "tsx/cjs", "fake.ts"],
       "credential": { "answers": ["{baseUrl}", "kit-rpc-token"] },
-      "writes": "kit-writes"
+      "writes": "kit-writes",
+      "kindByBody": [
+        { "match": { "method": "initialize" }, "kind": "neither" },
+        { "match": { "method": "tools/call", "params.name": "create_thing" }, "kind": "write" },
+        { "match": { "method": "tools/call" }, "kind": "read" }
+      ]
     }
   }
 }

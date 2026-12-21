@@ -359,7 +359,7 @@ fn refused_without_live(options: &KitOptions) -> Result<(), String> {
 
 /// The fake's own sign in paths, which no trouble touches.
 fn classify_of(facts: &Facts) -> Classify {
-    Classify { only_reads: facts.only_reads.clone(), exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default() }
+    Classify { only_reads: facts.only_reads.clone(), exempt: facts.oauth.as_ref().map(|o| vec![o.authorize_path.clone(), o.token_path.clone()]).unwrap_or_default(), by_body: facts.kind_by_body.clone() }
 }
 
 /// A module's failure goes back as an error, which exits 1; the kit's own trouble is said here and exits 2.
@@ -447,7 +447,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
     let nested = second_read(&bench, &facts, &plan, &reads).await?;
-    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
+    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone(), by_body: facts.kind_by_body.clone() };
     let every_program: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(&clean.writes).collect();
     let with_second_read: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(clean.nested.iter().map(|nested| &nested.run)).chain(&clean.writes).collect();
     let mut clean_judged = clean_pass(&facts, &with_second_read, &plan.refusals);
@@ -467,8 +467,22 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
     let (rests_on, messages) = vouched(&vendor, &with_second_read).await;
     let delivered = facts.deliveries.programs.iter().map(|delivery| delivery.program.clone()).collect();
-    let used = credential_used(&facts, &format!("{}{fake_path}", proxy.url));
+    let mut used = credential_used(&facts, &format!("{}{fake_path}", proxy.url));
+    used.extend(told_by_body(&facts, &with_second_read));
     reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused, used }, options)
+}
+
+/// How many of the clean run's requests a `kindByBody` entry told, and as what: one line, when the module declares any.
+fn told_by_body(facts: &Facts, clean: &[&ProgramRun]) -> Option<report::Used> {
+    if facts.kind_by_body.is_empty() {
+        return None;
+    }
+    let exchanges: Vec<&proxy::Exchange> = clean.iter().flat_map(|run| &run.exchanges).collect();
+    let told: Vec<facts::RequestKind> = exchanges.iter().filter_map(|e| facts::kind_by_body(&facts.kind_by_body, &e.body)).collect();
+    let of = |kind: facts::RequestKind| told.iter().filter(|&&told| told == kind).count();
+    let (writes, reads, neither) = (of(facts::RequestKind::Write), of(facts::RequestKind::Read), of(facts::RequestKind::Neither));
+    let says = format!("{} of the clean run's {} requests told by their JSON body: {writes} write, {reads} read, {neither} neither", told.len(), exchanges.len());
+    Some(report::Used { declared: "kindByBody", label: "requests told by body", says })
 }
 
 /// One line for each credential answer the kit pointed at its own proxy in front of the fake (`{baseUrl}`).
@@ -628,7 +642,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let connect_with = connect_argument(facts.connect_with.as_deref(), options).map_err(Stop::Kit)?;
     let origin = vendor_origin(&facts, options).map_err(Stop::Kit)?;
     // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
-    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new() };
+    let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new(), by_body: facts.kind_by_body.clone() };
     let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new(), forward_host: false }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.

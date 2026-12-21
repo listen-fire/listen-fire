@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::compare::{NoRun, RunResult};
-use super::facts::RequestPattern;
+use super::facts::{kind_by_body, BodyMatch, RequestKind, RequestPattern};
 use super::programs::{NestedRead, ReadPlan, RecordRead};
 use super::proxy::Exchange;
 use crate::json::Js;
@@ -30,6 +30,8 @@ pub struct CleanRun {
     pub writes_folder: String,
     /// The module's requests that only read though they are not GET (`lf.kit.onlyReads`): such a query may carry its page in its body.
     pub only_reads: Vec<RequestPattern>,
+    /// `lf.kit.kindByBody`: a request one of them tells is a read pages by its body too.
+    pub by_body: Vec<BodyMatch>,
 }
 
 pub struct Coverage {
@@ -114,7 +116,7 @@ impl Coverage {
 
         let second_page = if plan.collections.is_empty() {
             SecondPage::NoReadableCollection
-        } else if std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads)) {
+        } else if std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads, &clean.by_body)) {
             SecondPage::Seen
         } else {
             SecondPage::NotSeen
@@ -205,10 +207,12 @@ impl Links {
 }
 
 /// Two requests to one method and path with different queries, or, for a declared query that only reads, different bodies: the module asked for a next page.
-fn paged(exchanges: &[Exchange], only_reads: &[RequestPattern]) -> bool {
+/// A query is declared to read by `onlyReads`, or by a `kindByBody` entry that tells it is a read.
+fn paged(exchanges: &[Exchange], only_reads: &[RequestPattern], by_body: &[BodyMatch]) -> bool {
     let mut seen: BTreeSet<(&str, &str, &str, &[u8])> = BTreeSet::new();
     for exchange in exchanges {
-        let body: &[u8] = if only_reads.iter().any(|pattern| pattern.matches(&exchange.method, &exchange.path)) { &exchange.body } else { &[] };
+        let declared_read = only_reads.iter().any(|pattern| pattern.matches(&exchange.method, &exchange.path)) || kind_by_body(by_body, &exchange.body) == Some(RequestKind::Read);
+        let body: &[u8] = if declared_read { &exchange.body } else { &[] };
         seen.insert((&exchange.method, &exchange.path, &exchange.query, body));
     }
     seen.iter().zip(seen.iter().skip(1)).any(|(a, b)| a.0 == b.0 && a.1 == b.1)
@@ -250,7 +254,7 @@ mod tests {
     }
 
     fn clean(returned: &str, reads: Vec<Exchange>, writes: Vec<ProgramRun>) -> CleanRun {
-        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![] }
+        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] }
     }
 
     fn failures(clean: &CleanRun) -> Vec<String> {
@@ -280,7 +284,7 @@ mod tests {
     fn a_module_with_no_readable_collection_has_no_list_to_page_and_is_not_failed_for_it() {
         let plan = read_plan_of_module(&Js::parse(ONLY_DELIVERED.as_bytes()).unwrap()).unwrap();
         let reply = RunResult { write_records: vec![Js::parse(br#"{"recordType":"Reply","action":"create","committed":true}"#).unwrap()], ..run_returning("null") };
-        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![] };
+        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] };
         let coverage = Coverage::of(&plan, &run);
         assert_eq!(coverage.failures, Vec::<String>::new());
         assert_eq!(coverage.second_page, SecondPage::NoReadableCollection);
@@ -342,9 +346,9 @@ mod tests {
     #[test]
     fn a_read_program_that_failed_is_reported_as_that_and_not_as_collections_that_read_nothing() {
         let stopped = RunResult { status: "failed".into(), error: Some("Remote adapter call ceiling reached".into()), ..run_returning("null") };
-        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] }).failures;
+        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] }).failures;
         assert_eq!(failures, vec!["the read program failed, so nothing it would have read is counted: Remote adapter call ceiling reached".to_string(), UNREACHED_TAG.to_string()]);
-        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] };
+        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![], by_body: vec![] };
         assert_eq!(Coverage::of(&plan(), &unread).failures[0], "the read program failed, so nothing it would have read is counted: listen-fire run kit_reads printed no JSON");
     }
 
@@ -368,9 +372,9 @@ mod tests {
 
     #[test]
     fn two_requests_to_one_path_with_different_queries_are_a_second_page() {
-        assert!(paged(&paging(), &[]));
-        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/people", "a=2", passed(200))], &[]));
-        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/things", "a=1", passed(200))], &[]));
+        assert!(paged(&paging(), &[], &[]));
+        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/people", "a=2", passed(200))], &[], &[]));
+        assert!(!paged(&[exchange("GET", "/v1/things", "a=1", passed(200)), exchange("GET", "/v1/things", "a=1", passed(200))], &[], &[]));
     }
 
     #[test]
@@ -384,9 +388,20 @@ mod tests {
     fn a_query_sent_as_post_pages_by_its_body_when_the_module_declares_it_only_reads() {
         let query = |offset: &str| Exchange { body: format!(r#"{{"limit":2,"offset":{offset}}}"#).into_bytes(), ..exchange("POST", "/v2/objects/people/records/query", "", passed(200)) };
         let declared = [RequestPattern { method: "POST".into(), path: "/v2/objects/{object}/records/query".into() }];
-        assert!(paged(&[query("0"), query("2")], &declared));
-        assert!(!paged(&[query("0"), query("0")], &declared));
-        assert!(!paged(&[query("0"), query("2")], &[]), "a write with two bodies is two writes, not two pages");
+        assert!(paged(&[query("0"), query("2")], &declared, &[]));
+        assert!(!paged(&[query("0"), query("0")], &declared, &[]));
+        assert!(!paged(&[query("0"), query("2")], &[], &[]), "a write with two bodies is two writes, not two pages");
+    }
+
+    #[test]
+    fn a_query_a_body_match_tells_is_a_read_pages_by_its_body_and_one_it_tells_is_neither_does_not() {
+        let call = |method: &str, cursor: &str| Exchange { body: format!(r#"{{"method":"{method}","params":{{"cursor":"{cursor}"}}}}"#).into_bytes(), ..exchange("POST", "/rpc", "", passed(200)) };
+        let told = |kind| vec![BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call"))], kind }];
+        assert!(paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Read)));
+        assert!(!paged(&[call("tools/call", "0"), call("tools/call", "0")], &[], &told(RequestKind::Read)));
+        assert!(!paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Neither)));
+        assert!(!paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Write)));
+        assert!(!paged(&[call("tools/list", "0"), call("tools/list", "2")], &[], &told(RequestKind::Read)), "a body no entry takes is told as before");
     }
 
     #[test]
