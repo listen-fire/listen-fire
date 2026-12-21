@@ -15,8 +15,10 @@
 import { toBase64 } from 'module-kit/hashing';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
+import { parseAddress, type Address } from './address';
 import { refuseOversizeBytes } from './api_client';
 import { base64LinesLength, encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
+import { holdsControlCharacter } from './control_characters';
 
 const CRLF = '\r\n';
 
@@ -139,13 +141,7 @@ function textPart(input: { mimeType: string; content: string }): Part {
   };
 }
 
-/** A character below 0x20, DEL, or one of the three non ASCII line separators
- *  (U+0085, U+2028, U+2029). In a header it ends the line, adds one, or is not
- *  text a reader can show, so a value that holds one is refused. */
-export function holdsControlCharacter(text: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  return /[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(text);
-}
+export { holdsControlCharacter };
 
 /** What the composer writes into a header from a value a program gave or an
  *  email carried. */
@@ -159,15 +155,51 @@ function refuseHeader(text: string): never {
   throw new WriteNotAppliedError(`Gmail: ${text} Nothing was sent.`);
 }
 
-/** `name <a@b>` or `a@b`, and nothing that could be read as a second address.
- *  A quoted string is set aside first, so a comma or an @ inside a quoted name passes. */
-function isOneAddress(entry: string): boolean {
-  const outside = entry.trim().replace(/"(?:[^"\\]|\\.)*"/g, '_');
-  return /^[^<>@,;"]*<[^<>\s,;@"]+@[^<>\s,;@"]+>$/.test(outside) || /^[^<>\s,;@"]+@[^<>\s,;@"]+$/.test(outside);
-}
-
 /** Message ids in angle brackets, separated by spaces. */
 const MESSAGE_IDS = /^<[^<>\s]+>(?: <[^<>\s]+>)*$/;
+
+const ACCEPTED_ADDRESS_FORMS =
+  'An entry is one address, written as a@b.example, <a@b.example>, Name <a@b.example>, "Any Name" <a@b.example> or a@b.example (Name): give each address as its own entry.';
+
+function refuseControlCharacters(field: string, values: string[]): void {
+  if (values.some(holdsControlCharacter)) refuseHeader(`"${field}" holds a line break or control character.`);
+}
+
+/** An entry read into its parts, or the message refused naming the field and
+ *  the entry's position, never its text. */
+function addressAt(field: string, entry: string, index: number): Address {
+  const reading = parseAddress(entry);
+  switch (reading.kind) {
+    case 'address':
+      return reading.address;
+    case 'refused':
+      return refuseHeader(`entry ${index + 1} of "${field}" is not one address: ${reading.reason}. ${ACCEPTED_ADDRESS_FORMS}`);
+    default: {
+      const unreachable: never = reading;
+      return unreachable;
+    }
+  }
+}
+
+function addressesOf(field: string, entries: string[]): Address[] {
+  refuseControlCharacters(field, entries);
+  return entries.map((entry, index) => addressAt(field, entry, index));
+}
+
+function refuseUnfitIds(field: string, values: string[]): void {
+  refuseControlCharacters(field, values);
+  if (!values.every((value) => MESSAGE_IDS.test(value))) {
+    refuseHeader(`"${field}" holds something other than message ids in angle brackets separated by spaces, such as <id@host>.`);
+  }
+}
+
+/** The addresses of a message, read into their parts: the header is written
+ *  from these, not from the entries. */
+export interface MessageAddresses {
+  from: Address;
+  to: Address[];
+  cc: Address[];
+}
 
 /**
  * The one check every header value goes through before any file is read or
@@ -175,36 +207,15 @@ const MESSAGE_IDS = /^<[^<>\s]+>(?: <[^<>\s]+>)*$/;
  * name (never printing the value), an address entry is one address, and a reply
  * reference is a message id.
  */
-export function refuseUnfitHeaders(message: HeaderValues): void {
-  const fields: Array<{ field: string; values: string[]; kind: 'address' | 'text' | 'ids' }> = [
-    { field: 'From', values: [message.from], kind: 'address' },
-    { field: 'To', values: message.to, kind: 'address' },
-    { field: 'Cc', values: message.cc ?? [], kind: 'address' },
-    { field: 'Subject', values: message.subject === undefined ? [] : [subjectText(message.subject)], kind: 'text' },
-    { field: 'In-Reply-To', values: message.inReplyTo === undefined ? [] : [message.inReplyTo], kind: 'ids' },
-    { field: 'References', values: message.references ?? [], kind: 'ids' },
-  ];
-  for (const { field, values, kind } of fields) {
-    if (values.some(holdsControlCharacter)) refuseHeader(`"${field}" holds a line break or control character.`);
-    switch (kind) {
-      case 'address':
-        if (!values.every(isOneAddress)) {
-          refuseHeader(`an entry of "${field}" is not one address written as name <a@b> or a@b (a comma outside quotes, or a second address, is not allowed in one entry: give each address as its own entry).`);
-        }
-        break;
-      case 'ids':
-        if (!values.every((value) => MESSAGE_IDS.test(value))) {
-          refuseHeader(`"${field}" holds something other than message ids in angle brackets separated by spaces, such as <id@host>.`);
-        }
-        break;
-      case 'text':
-        break;
-      default: {
-        const unreachable: never = kind;
-        return unreachable;
-      }
-    }
-  }
+export function refuseUnfitHeaders(message: HeaderValues): MessageAddresses {
+  refuseControlCharacters('From', [message.from]);
+  const from = addressAt('From', message.from, 0);
+  const to = addressesOf('To', message.to);
+  const cc = addressesOf('Cc', message.cc ?? []);
+  if (message.subject !== undefined) refuseControlCharacters('Subject', [subjectText(message.subject)]);
+  if (message.inReplyTo !== undefined) refuseUnfitIds('In-Reply-To', [message.inReplyTo]);
+  refuseUnfitIds('References', message.references ?? []);
+  return { from, to, cc };
 }
 
 /** RFC 2045's token: what a type and a subtype are made of. */

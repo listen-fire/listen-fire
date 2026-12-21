@@ -130,6 +130,21 @@ describe('an address list is one address per entry', () => {
     expect(result.reads).toBe(0);
   });
 
+  it('names the field and the entry by its position, says why and which forms are accepted, and never prints the entry', async () => {
+    const result = await attempt({ fields: { to: ['a@b.example', 'Rita "Smith, Bob@evil.example" Okoye <a@b.example>'] } });
+    expect(result.error?.message).toBe(
+      'Gmail: entry 2 of "To" is not one address: a name not in quotes holds one of " < > , ; : ( ) \\ or an @ (an @ only when the name is the address itself): put the name in quotes. ' +
+        'An entry is one address, written as a@b.example, <a@b.example>, Name <a@b.example>, "Any Name" <a@b.example> or a@b.example (Name): give each address as its own entry. Nothing was sent.',
+    );
+    expect(result.sent + result.reads).toBe(0);
+  });
+
+  it('refuses the mailbox the message is sent from by the name From', async () => {
+    const result = await attempt({ mailbox: 'a%b@example.com' });
+    expect(result.error?.message).toContain('entry 1 of "From" is not one address: its local part holds % or !');
+    expect(result.sent + result.reads).toBe(0);
+  });
+
   it('refuses it in Cc by the name Cc', async () => {
     const result = await attempt({ fields: { cc: ['a@b.example, c@d.example'] } });
     expect(result.error?.message).toContain('"Cc"');
