@@ -399,11 +399,13 @@ export function startProblems({ folder, name }) {
     else if (fields.command === undefined) unreadable('gives no `command` of the form [node, <a file in the package>, ...]');
     else if (fields.command.length < 2 || fields.command[0] !== 'node' || fields.command[1].startsWith('-')) unreadable(`gives the command [${fields.command.slice(0, 2).map(shown).join(', ')}, ...], not [node, <a file in the package>, ...]`);
     else {
+      // listen-fire joins the file to the module's folder with Rust's Path::join, which takes an absolute path as it is.
+      const absolute = path.isAbsolute(fields.command[1]);
       let real;
       try {
-        real = fs.realpathSync(path.join(folder, fields.command[1]));
+        real = fs.realpathSync(absolute ? fields.command[1] : path.join(folder, fields.command[1]));
       } catch {
-        unreadable(`starts ${shown(fields.command[1])}, which is not there when read from the module's folder (the folder that holds node_modules): the command names the file as node_modules/${name}/<file>`);
+        unreadable(`starts ${shown(fields.command[1])}, which is not there when ${absolute ? 'read as listen-fire reads an absolute path, from the root of this machine, not from the module\'s folder' : "read from the module's folder (the folder that holds node_modules)"}: the command names the file as node_modules/${name}/<file>`);
         continue;
       }
       if (!real.startsWith(`${fs.realpathSync(packageAt)}${path.sep}`) || !fs.statSync(real).isFile()) problems.push(asListenFire('NODE_MODULE_START_OUTSIDE', `${where} starts ${shown(fields.command[1])}, which leads to ${path.relative(folder, real)}, outside its package's folder node_modules/${name}`));

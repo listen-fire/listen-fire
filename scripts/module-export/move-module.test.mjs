@@ -2589,6 +2589,8 @@ test('gate: an install entry is held to what a start of the module checks (node_
     [entry([]).replace('command: [node, node_modules/@listen-fire/mod/dist/serve.js]', 'url: http://127.0.0.1:1/'), /gives no `command` of the form/],
     [entry(['url: http://127.0.0.1:1/']), /needs exactly one of `command`, `url`, `module` or `component`/],
     [entry([]).replace('name: mod\n', ''), /gives no `name`/],
+    // Rust's Path::join replaces the folder with an absolute path, so listen-fire reads the path from the root of the machine.
+    [entry([]).replace('[node, node_modules/', '[node, /node_modules/'), /starts "\/node_modules\/@listen-fire\/mod\/dist\/serve\.js", which is not there when read as listen-fire reads an absolute path, from the root of this machine.*NODE_MODULE_START_UNREADABLE/],
   ]) {
     const found = problems(text);
     assert.equal(found.length, 1, `${text}\n${found.join('\n')}`);
