@@ -274,7 +274,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
         return Err(refusal.into());
     }
     let outcome = "Nothing was added.";
-    let installing = NodeInstall { root: &project.root, name, version, pin: &pin, outcome, edits_gitignore: true };
+    let installing = NodeInstall { root: &project.root, name, version, pin: &pin, outcome, edits_gitignore: true, hosts: hosts_of(listing) };
     lock_refusals(project, NodeAdding { name, external_name: &external_name, locked: &locked })?;
     line(out, &format!("{name} {version}, the npm package {}@{version}", pin.package))?;
     line(out, &format!("{name} is in the modules list."))?;
@@ -363,6 +363,14 @@ fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<node_insta
     node_install::stage(&npm, &install)
 }
 
+/// The hosts a list entry says its Node module reaches: any, when it holds the any host sentence.
+fn hosts_of(listing: &Listing) -> node_install::Hosts<'_> {
+    match listing.reaches_any_host {
+        Some(_) => node_install::Hosts::Any,
+        None => node_install::Hosts::Named(&listing.hosts),
+    }
+}
+
 struct UpdateNode<'a> {
     module: &'a Installed,
     pin: &'a NodePin,
@@ -404,7 +412,7 @@ async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Upda
     // The old folder stays aside until `update` has written lf.lock.
     let swapped = match dry_run {
         true => None,
-        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true }, Consent::Flag { yes })?.swap()?),
+        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true, hosts: hosts_of(&listing) }, Consent::Flag { yes })?.swap()?),
     };
     let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(new_pin) };
     Ok(Updated::Moved { to, locked: updated, note: None, forgotten: None, reason: None, unlent: None, swapped })
@@ -529,7 +537,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
                     let kept = format!("{LOCK_FILE} is unchanged.");
                     let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose: Purpose::Installing }).await?;
                     holds_pin(&listing, HeldPin { name, version: &locked.version, pin, outcome: &kept })?;
-                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen };
+                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen, hosts: hosts_of(&listing) };
                     // lf.lock already pins what was checked: the old folder can go at once.
                     notes.extend(install_node(installing, Consent::Flag { yes })?.swap()?.keep());
                     line(out, &format!("{name} {}: installed", locked.version))?;

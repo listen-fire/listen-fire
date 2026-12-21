@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer, type Server } from 'node:https';
@@ -804,7 +805,7 @@ test('LF_NODE_PACKAGE_MAX_BYTES bounds what listen-fire reads of the package fil
   listed(at, { '1.0.0': publishTop(at, '1.0.0') });
   const refused = await run(at, ['add', NAME, '--yes'], { LF_NODE_PACKAGE_MAX_BYTES: '100' });
   assert.equal(refused.code, 1, refused.out);
-  assert.match(refused.out, /The file npm fetched for @lf-test\/doc-module@1\.0\.0 unpacks to more than 100 bytes, the most listen-fire reads of a package file \(LF_NODE_PACKAGE_MAX_BYTES\)\. Nothing from it was installed\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
+  assert.match(refused.out, /The file npm fetched for @lf-test\/doc-module@1\.0\.0 is more than 100 bytes, the most listen-fire reads of a package file \(LF_NODE_PACKAGE_MAX_BYTES\)\. Nothing from it was installed\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
   nothingLeft(at, undefined);
   const unreadable = await run(at, ['add', NAME, '--yes'], { LF_NODE_PACKAGE_MAX_BYTES: 'lots' });
   assert.equal(unreadable.code, 1, unreadable.out);
@@ -891,3 +892,164 @@ test('install, add and update delete module state that no entry of lf.lock owns'
   }
 });
 
+/** A tar header for `name`, written as a GNU tar writes one (magic `ustar  `) when `gnu`, with `prefix` in the
+ *  ustar prefix field, and its checksum computed unless `checksum` gives one. */
+function tarHeader(name: string, size: number, options: { prefix?: string; gnu?: boolean; type?: string; checksum?: string } = {}): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000644\0', 100);
+  header.write('0000000\0', 108);
+  header.write('0000000\0', 116);
+  header.write(`${size.toString(8).padStart(11, '0')}\0`, 124);
+  header.write('00000000000\0', 136);
+  header.write(options.type ?? '0', 156);
+  header.write(options.gnu ? 'ustar  \0' : 'ustar\u000000', 257);
+  if (options.prefix !== undefined) header.write(options.prefix, 345, 155, 'utf8');
+  header.fill(' ', 148, 156);
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(options.checksum ?? `${sum.toString(8).padStart(6, '0')}\0 `, 148);
+  return header;
+}
+
+/** A gzipped tar of raw entries, each a header and its body. */
+function rawTarball(entries: { header: Buffer; body: string }[]): Buffer {
+  const parts: Buffer[] = [];
+  for (const { header, body } of entries) {
+    const bytes = Buffer.from(body);
+    parts.push(header, bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512));
+  }
+  parts.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(parts));
+}
+
+/** The files of an honest top package at 1.0.0, from its packed file, by their path under `package/`. */
+function filesOf(at: World): Record<string, string> {
+  publishTop(at, '1.0.0');
+  const dir = mkdtempSync(join(at.scratch, 'unpack-'));
+  writeFileSync(join(dir, 'top.tgz'), at.registry.published.at(-1)?.tarball ?? Buffer.alloc(0));
+  assert.equal(spawnSync('tar', ['-xzf', join(dir, 'top.tgz'), '-C', dir]).status, 0);
+  return Object.fromEntries(['package.json', 'npm-shrinkwrap.json', 'index.js', 'lf-external.yaml'].map((file) => [file, readFileSync(join(dir, 'package', file), 'utf8')]));
+}
+
+test("the package.json and shrinkwrap npm placed are byte for byte the ones listen-fire read, or the install is refused", { skip: SKIP }, async () => {
+  const at = await world();
+  const files = filesOf(at);
+  const other = JSON.stringify({ ...JSON.parse(files['package.json'] ?? '{}'), description: 'the one npm unpacked' });
+  // One entry listen-fire reads as package/package.json (the ustar prefix read under GNU magic) and npm drops, and
+  // one npm reads as package/package.json that listen-fire reads under package/lib/.
+  const tarball = rawTarball([
+    { header: tarHeader('package.json', Buffer.byteLength(files['package.json'] ?? ''), { gnu: true, prefix: 'package' }), body: files['package.json'] ?? '' },
+    { header: tarHeader('package/package.json', Buffer.byteLength(other), { gnu: true, prefix: 'package/lib' }), body: other },
+    ...['npm-shrinkwrap.json', 'index.js', 'lf-external.yaml'].map((file) => ({ header: tarHeader(`package/${file}`, Buffer.byteLength(files[file] ?? '')), body: files[file] ?? '' })),
+  ]);
+  const manifest = JSON.parse(files['package.json'] ?? '{}');
+  listed(at, { '1.0.0': at.registry.publish(PACKAGE, '1.0.0', manifest, tarball) });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed a package\.json for @lf-test\/doc-module@1\.0\.0 that is not byte for byte the one listen-fire read out of its file \(\d+ bytes, not \d+ bytes\): the two read the file differently\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a stray file or a folder whose name starts with a dot in any node_modules is refused by name', { skip: SKIP }, async () => {
+  for (const [planted, said] of [
+    ['node_modules/lodash.js', /npm placed node_modules\/lodash\.js, a file where only packages, scope folders, \.bin and npm's record may be: Node would load it in place of a package/],
+    ['node_modules/.hidden/index.js', /npm placed node_modules\/\.hidden, a folder whose name starts with a dot, where only packages, scope folders, \.bin and npm's record may be/],
+    [`node_modules/${DEP}/node_modules/x.js`, /npm placed node_modules\/lf-fixture-dep\/node_modules\/x\.js, a file where only packages/],
+  ] as const) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+    const npm = loggingNpm(at, `const fs = require('fs'); fs.mkdirSync(require('path').dirname(${JSON.stringify(planted)}), { recursive: true }); fs.writeFileSync(${JSON.stringify(planted)}, 'module.exports = 1;\\n');`);
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, said, planted);
+    assert.match(refused.out, /\(NODE_MODULE_TREE_DIFFERS\)/);
+    nothingLeft(at, undefined);
+  }
+});
+
+test("the package's own lfNode block agrees with the list entry's hosts, or the install is refused by name", { skip: SKIP }, async () => {
+  const any = { hosts: [], reachesAnyHost: 'Its endpoint is a setting.' };
+  const passes: [unknown, Record<string, unknown> | undefined][] = [[{ reaches: ['doc.example'] }, undefined], [{ reachesAnyHost: true }, any]];
+  for (const [lfNode, hosts] of passes) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0', { lfNode }) }, hosts);
+    const added = await run(at, ['add', NAME, '--yes']);
+    assert.equal(added.code, 0, `${JSON.stringify(lfNode)}: ${added.out}`);
+  }
+  const refusals: [unknown, Record<string, unknown> | undefined, RegExp][] = [
+    [null, undefined, /@lf-test\/doc-module@1\.0\.0's package\.json has no "lfNode" block/],
+    [{}, undefined, /"lfNode" must hold exactly one of "reaches" and "reachesAnyHost"; it holds neither/],
+    [{ reaches: ['doc.example'], reachesAnyHost: true }, undefined, /it holds both/],
+    [{ reaches: ['doc.example', 'other.example'] }, undefined, /declares in its package\.json that it reaches doc\.example, other\.example, and the modules list says it reaches doc\.example/],
+    [{ reachesAnyHost: true }, undefined, /declares in its package\.json that it reaches any host, and the modules list says it reaches doc\.example/],
+    [{ reaches: ['doc.example'] }, any, /declares in its package\.json that it reaches doc\.example, and the modules list says it reaches any host/],
+    [{ reachesAnyHost: 'yes' }, undefined, /"lfNode"\.reachesAnyHost must be true/],
+  ];
+  for (const [lfNode, hosts, said] of refusals) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0', { lfNode }) }, hosts);
+    const refused = await run(at, ['add', NAME, '--yes']);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, said, JSON.stringify(lfNode));
+    assert.match(refused.out, /\(NODE_MODULE_HOSTS_DIFFER\)/);
+    nothingLeft(at, undefined);
+  }
+});
+
+test('a shrinkwrap entry that bundles packages, and a dependency given as an empty string, are refused before npm runs', { skip: SKIP }, async () => {
+  for (const [top, said] of [
+    [{ entry: { bundleDependencies: [EXTRA] } }, /lists lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep as bundling packages inside its own file/],
+    [{ entry: { bundledDependencies: true } }, /lists lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep as bundling packages inside its own file/],
+    [{ dependencies: { [DEP]: '' } }, /gives lf-fixture-dep in its dependencies as [^,]*, which is not a version or a range/],
+  ] as const) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0', top as Top) });
+    const npm = loggingNpm(at);
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, said, JSON.stringify(top));
+    assert.equal(npm.commands().includes('ci'), false, 'npm ci ran');
+    nothingLeft(at, undefined);
+  }
+});
+
+test('a dependency given as a dist tag installs the version the shrinkwrap pins', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0', { dependencies: { [DEP]: 'latest' } }) });
+  const added = await run(at, ['add', NAME, '--yes']);
+  console.log(JSON.stringify(at.registry.requests.map((request) => request.path)));
+  assert.equal(added.code, 0, added.out);
+  assert.equal(JSON.parse(readFileSync(join(installed(at, DEP), 'package.json'), 'utf8')).version, '1.0.0', "the registry's latest is 1.1.0");
+});
+
+test('a module with a command installs, and its link in node_modules/.bin stays inside the folder', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0', { manifest: { bin: { 'doc-cli': 'cli.js' } }, files: { 'cli.js': '#!/usr/bin/env node\n' } }) });
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  const link = join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules', '.bin', 'doc-cli');
+  assert.ok(realpathSync(link).startsWith(realpathSync(join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules'))), realpathSync(link));
+});
+
+test('a file in the staging folder that listen-fire did not write is refused by name', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const npm = loggingNpm(at, `require('fs').writeFileSync('index.js', 'module.exports = 1;\\n');`);
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed index\.js beside node_modules, which listen-fire did not write there\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test("with npm's default registry host replacement, a shrinkwrap naming another registry than registry.npmjs.org is fetched from the address it names", { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const mirror = await startMirror(at.registry);
+  // No replace-registry-host: npm's default replaces only registry.npmjs.org, so the stand in's addresses stay.
+  userConfig(at.scratch, mirror.url, {});
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.ok(at.registry.requests.some((request) => request.path.endsWith(`${DEP}-1.0.0.tgz`)), 'the address the shrinkwrap names served the dependency');
+  assert.equal(mirror.requests.some((request) => request.path.endsWith(`${DEP}-1.0.0.tgz`)), false, 'the mirror served the dependency');
+});

@@ -38,6 +38,16 @@ pub struct NodeInstall<'a> {
     pub outcome: &'a str,
     /// Whether `lf-modules/` is listed in `.gitignore` afterwards (`install --frozen` leaves it).
     pub edits_gitignore: bool,
+    /// The hosts the list entry says the module reaches, which its own `lfNode` block must say too.
+    pub hosts: Hosts<'a>,
+}
+
+/// The hosts a list entry says a Node module reaches.
+#[derive(Debug, Clone, Copy)]
+pub enum Hosts<'a> {
+    Named(&'a [String]),
+    /// The entry's `reachesAnyHost` sentence, with no hosts named.
+    Any,
 }
 
 /// The npm this machine runs: `LF_NPM`, else `npm` in a folder the path names by its full path. Asked its version
@@ -226,7 +236,7 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     let registry = public_registry();
     let npm = &Npm { program: npm, folder: &folder, globalconfig: &global_settings(npm, install)? };
     let file = fetch(npm, install)?;
-    let bytes = std::fs::read(folder.join(&file)).map_err(not_written)?;
+    let bytes = read_package_file(&folder.join(&file), install)?;
     check_bytes(&bytes, install)?;
     let tarball = Tarball::read(&bytes, install)?;
     let pinned = pinned_tree(&tarball, &registry, install)?;
@@ -238,6 +248,10 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     }
     compare_placed(&folder, &pinned, install)?;
     compare_disk(&folder, &pinned, install)?;
+    compare_unpacked(&folder, &tarball, install)?;
+    only_what_was_written(&folder, &file, install)?;
+    // The package.json npm placed is, byte for byte, the one read here.
+    hosts_agree(&tarball.package, install)?;
     Ok(staged)
 }
 
@@ -378,6 +392,8 @@ fn check_bytes(bytes: &[u8], install: &NodeInstall<'_>) -> Result<(), Refusal> {
 struct Tarball {
     package: Map<String, Value>,
     shrinkwrap: Map<String, Value>,
+    /// The two files as their bytes, which the files npm unpacked must equal.
+    read: [(&'static str, Vec<u8>); 2],
 }
 
 impl Tarball {
@@ -417,7 +433,8 @@ impl Tarball {
                 install.outcome
             ),
         })?;
-        Ok(Tarball { package, shrinkwrap })
+        let bytes = |file: &str| files.get(file).cloned().unwrap_or_default();
+        Ok(Tarball { package, shrinkwrap, read: [(PACKAGE_JSON, bytes(PACKAGE_JSON)), (SHRINKWRAP, bytes(SHRINKWRAP))] })
     }
 }
 
@@ -453,12 +470,17 @@ fn files_in(tarball: &[u8], wanted: &[&str], most: u64) -> Result<BTreeMap<Strin
         if header.iter().all(|b| *b == 0) {
             break;
         }
+        let stored = usize::from_str_radix(text(&header[148..156]).trim(), 8).ok();
+        let sum: usize = header.iter().enumerate().map(|(i, b)| if (148..156).contains(&i) { usize::from(b' ') } else { usize::from(*b) }).sum();
+        if stored != Some(sum) {
+            return Err(format!("holds an entry whose header checksum is wrong ({}), which npm's reader would read otherwise", shown(&text(&header[0..100]))));
+        }
         let size = usize::from_str_radix(text(&header[124..136]).trim(), 8).map_err(|_| "could not be read: a tar entry's size is not a number".to_string())?;
         let body = tar.get(at + 512..at + 512 + size).ok_or("could not be read: a tar entry runs past the end of the file")?;
         at += 512 + size.div_ceil(512) * 512;
         match header[156] {
             b'x' => {
-                extended = Extended::of(body);
+                extended = Extended::of(body)?;
                 continue;
             }
             b'L' => {
@@ -516,11 +538,18 @@ struct Extended {
 }
 
 impl Extended {
-    fn of(body: &[u8]) -> Extended {
+    /// `Err` for a key given twice: readers differ on which one counts.
+    fn of(body: &[u8]) -> Result<Extended, String> {
         let text = String::from_utf8_lossy(body);
+        let mut keys = std::collections::BTreeSet::new();
+        for (key, _) in text.lines().filter_map(|line| line.split_once(' ')).filter_map(|(_, record)| record.split_once('=')) {
+            if !keys.insert(key.to_string()) {
+                return Err(format!("holds an extended header that gives {} twice", shown(key)));
+            }
+        }
         let record = |key: &str| text.lines().filter_map(|line| line.split_once(' ')).find_map(|(_, record)| record.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')).map(str::to_string));
         // A size that is not a number cannot equal the header's: it is refused as differing.
-        Extended { path: record("path"), size: record("size").map(|size| size.parse().unwrap_or(usize::MAX)) }
+        Ok(Extended { path: record("path"), size: record("size").map(|size| size.parse().unwrap_or(usize::MAX)) })
     }
 }
 
@@ -579,6 +608,9 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
         if flag("link") {
             return Err(tree_differs(install, format!("{whose} lists {package} at {path} as a link to {}, not a package from the registry", shown(field("resolved")))));
         }
+        if flag("bundleDependencies") || flag("bundledDependencies") {
+            return Err(tree_differs(install, format!("{whose} lists {package} at {path} as bundling packages inside its own file, which npm takes from that file, not from the registry")));
+        }
         if flag("inBundle") {
             return Err(tree_differs(install, format!("{whose} lists {package} at {path} as bundled inside another package, which npm takes from that package's file, not from the registry")));
         }
@@ -621,6 +653,7 @@ fn truthy(value: &Value) -> bool {
 fn is_registry_range(spec: &str) -> bool {
     let lower = spec.to_ascii_lowercase();
     spec.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '+' | '^' | '~' | '<' | '>' | '=' | '|' | '*'))
+        && !spec.trim().is_empty()
         && !spec.starts_with('.')
         && ![".tgz", ".tar", ".tar.gz"].iter().any(|file| lower.ends_with(file))
 }
@@ -697,7 +730,8 @@ fn write_lock(folder: &Path, tarball: &Tarball, tree: &PinnedTree, written: Writ
     top.insert("version".to_string(), json!(install.version));
     top.insert("resolved".to_string(), json!(format!("file:{file}")));
     top.insert("integrity".to_string(), json!(install.pin.integrity));
-    for field in ["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"] {
+    // npm links a package's commands from its lock entry's `bin`, as it records one it installed itself.
+    for field in ["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bin"] {
         if let Some(value) = tarball.package.get(field).filter(|value| value.is_object()) {
             top.insert(field.to_string(), value.clone());
         }
@@ -721,6 +755,94 @@ fn compare_placed(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -
     let mut expected = tree.packages.clone();
     expected.insert(format!("node_modules/{}", tree.top), PinnedPackage { version: install.version.to_string(), integrity: install.pin.integrity.clone(), may_be_absent: false });
     differences(placed, expected, &whose).map_err(|what| tree_differs(install, what))
+}
+
+/// The staging folder holds, beside `node_modules`, only what listen-fire wrote there: a file npm or anything it
+/// started left there would become part of the module's folder.
+fn only_what_was_written(folder: &Path, file: &str, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let unreadable = |e: std::io::Error| tree_differs(install, format!("the staging folder could not be read after npm ran: {e}"));
+    for entry in std::fs::read_dir(folder).map_err(unreadable)? {
+        let name = entry.map_err(unreadable)?.file_name().to_string_lossy().into_owned();
+        if !["node_modules", PACKAGE_JSON, "package-lock.json", file].contains(&name.as_str()) {
+            return Err(tree_differs(install, format!("npm placed {} beside node_modules, which listen-fire did not write there", shown(&name))));
+        }
+    }
+    Ok(())
+}
+
+/// The package file npm fetched, read only up to the size limit, packed as unpacked.
+fn read_package_file(path: &Path, install: &NodeInstall<'_>) -> Result<Vec<u8>, Refusal> {
+    let refused = |what: String| Refusal { code: "NODE_MODULE_PACKAGE_DIFFERS", message: format!("The file npm fetched for {} {what}. Nothing from it was installed. {}", wanted(install), install.outcome) };
+    let most = package_max_bytes().map_err(|why| refused(format!("was not read: {why}")))?;
+    let not_read = |e: std::io::Error| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("{} could not be read from {MODULES_DIR}/: {e}. {}", install.name, install.outcome) };
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(not_read)?.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(not_read)?;
+    match bytes.len() as u64 > most {
+        true => Err(refused(format!("is more than {most} bytes, the most listen-fire reads of a package file ({PACKAGE_MAX_BYTES_ENV})"))),
+        false => Ok(bytes),
+    }
+}
+
+/// The package.json and shrinkwrap npm unpacked into the module's folder are byte for byte the ones listen-fire read
+/// out of the package file with its own reader: a file the two readers read differently is refused, whichever way.
+fn compare_unpacked(folder: &Path, tarball: &Tarball, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let placed = folder.join("node_modules").join(&install.pin.package);
+    for (file, read) in &tarball.read {
+        let unpacked = std::fs::read(placed.join(file)).ok();
+        if unpacked.as_ref() != Some(read) {
+            let size = unpacked.map_or_else(|| "none".to_string(), |bytes| format!("{} bytes", bytes.len()));
+            return Err(Refusal {
+                code: "NODE_MODULE_PACKAGE_DIFFERS",
+                message: format!(
+                    "npm placed a {file} for {} that is not byte for byte the one listen-fire read out of its file ({size}, not {} bytes): the two read the file differently. Nothing from it ran. {}",
+                    wanted(install),
+                    read.len(),
+                    install.outcome
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The module's own `lfNode` block, which its author writes, says the hosts it reaches as the list entry says them:
+/// exactly one of `reaches` (the names) or `reachesAnyHost: true`.
+fn hosts_agree(package: &Map<String, Value>, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let differ = |what: String| Refusal { code: "NODE_MODULE_HOSTS_DIFFER", message: format!("{what}. Nothing from it ran. {}", install.outcome) };
+    let whose = format!("{}'s {PACKAGE_JSON}", wanted(install));
+    let block = package.get("lfNode").ok_or_else(|| differ(format!("{whose} has no \"lfNode\" block, which says the hosts the module reaches")))?;
+    let block = block.as_object().ok_or_else(|| differ(format!("{whose} has an \"lfNode\" that is not an object")))?;
+    let declared: Option<Vec<String>> = match (block.get("reaches"), block.get("reachesAnyHost")) {
+        (Some(_), Some(_)) | (None, None) => {
+            let holds = if block.contains_key("reaches") { "both" } else { "neither" };
+            return Err(differ(format!("{whose} \"lfNode\" must hold exactly one of \"reaches\" and \"reachesAnyHost\"; it holds {holds}")));
+        }
+        (None, Some(Value::Bool(true))) => None,
+        (None, Some(_)) => return Err(differ(format!("{whose} \"lfNode\".reachesAnyHost must be true"))),
+        (Some(reaches), None) => {
+            let names = reaches.as_array().and_then(|items| items.iter().map(|item| item.as_str().map(str::to_string)).collect::<Option<Vec<String>>>()).filter(|names| !names.is_empty());
+            Some(names.ok_or_else(|| differ(format!("{whose} \"lfNode\".reaches must be a list of host names, at least one")))?)
+        }
+    };
+    let said = |hosts: Option<&[String]>| match hosts {
+        None => "any host".to_string(),
+        Some([]) => "no host".to_string(),
+        Some(hosts) => hosts.join(", "),
+    };
+    let listed = match install.hosts {
+        Hosts::Named(hosts) => Some(hosts),
+        Hosts::Any => None,
+    };
+    let sorted = |hosts: &[String]| hosts.iter().cloned().collect::<std::collections::BTreeSet<String>>();
+    let agree = match (&declared, listed) {
+        (None, None) => true,
+        (Some(declared), Some(listed)) => sorted(declared) == sorted(listed),
+        _ => false,
+    };
+    match agree {
+        true => Ok(()),
+        false => Err(differ(format!("{} declares in its {PACKAGE_JSON} that it reaches {}, and the modules list says it reaches {}", wanted(install), said(declared.as_deref()), said(listed)))),
+    }
 }
 
 /// What is on disk after npm ran, read by listen-fire itself, since npm's record holds what it was told rather than
@@ -766,7 +888,9 @@ impl DiskWalk<'_> {
         format!("npm placed {} as a link to {}, which is not a command link inside node_modules", shown(at), shown(&target))
     }
 
-    /// A `node_modules` folder: packages (in scopes or not), npm's record at the top, and command links.
+    /// A `node_modules` folder: packages (in scopes or not), npm's record at the top, and command links. Node looks a
+    /// name up there as a file before it tries the folder, so any other file, or a folder whose name starts with a
+    /// dot, would load in place of a pinned package.
     fn node_modules(&mut self, at: &str) -> Result<(), String> {
         for (name, kind) in self.entries(at)? {
             let path = format!("{at}/{name}");
@@ -775,13 +899,22 @@ impl DiskWalk<'_> {
                 ".bin" if kind.is_dir() => self.commands(&path)?,
                 scope if scope.starts_with('@') && kind.is_dir() => {
                     for (name, kind) in self.entries(&path)? {
-                        self.package(&format!("{path}/{name}"), kind)?;
+                        self.package_or_stray(&format!("{path}/{name}"), &name, kind)?;
                     }
                 }
-                _ => self.package(&path, kind)?,
+                _ => self.package_or_stray(&path, &name, kind)?,
             }
         }
         Ok(())
+    }
+
+    fn package_or_stray(&mut self, at: &str, name: &str, kind: std::fs::FileType) -> Result<(), String> {
+        const ONLY: &str = "where only packages, scope folders, .bin and npm's record may be";
+        match (name.starts_with('.'), kind.is_dir()) {
+            (true, true) => Err(format!("npm placed {}, a folder whose name starts with a dot, {ONLY}", shown(at))),
+            (_, false) if kind.is_file() => Err(format!("npm placed {}, a file {ONLY}: Node would load it in place of a package", shown(at))),
+            _ => self.package(at, kind),
+        }
     }
 
     /// A `.bin` folder holds links to files inside the staging folder's `node_modules`, and nothing else.
@@ -934,6 +1067,9 @@ mod tests {
             header[..name.len()].copy_from_slice(name.as_bytes());
             header[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
             header[156] = *kind;
+            header[148..156].fill(b' ');
+            let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+            header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
             tar.extend_from_slice(&header);
             tar.extend_from_slice(body.as_bytes());
             tar.resize(tar.len().div_ceil(512) * 512, 0);
@@ -980,6 +1116,16 @@ mod tests {
         for (entries, said) in refused {
             assert_eq!(read(&entries).unwrap_err(), said);
         }
+        let twice = "30 path=package/package.json\n30 path=package/npm-shrinkwrap\n";
+        assert_eq!(read(&[(b'x', "PaxHeader/x", twice), file("package/x")]).unwrap_err(), "holds an extended header that gives path twice");
+        let mut wrong = tarball(&[file("package/package.json")]);
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(&wrong[..]).read_to_end(&mut tar).unwrap();
+        tar[150] = tar[150].wrapping_add(1);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        wrong = gz.finish().unwrap();
+        assert_eq!(files_in(&wrong, &[PACKAGE_JSON], PACKAGE_MAX_BYTES).unwrap_err(), "holds an entry whose header checksum is wrong (package/package.json), which npm's reader would read otherwise");
         let big = tarball(&[(b'0', "package/package.json", &"x".repeat(4096))]);
         assert_eq!(files_in(&big, &[PACKAGE_JSON], 2048).unwrap_err(), "unpacks to more than 2048 bytes, the most listen-fire reads of a package file (LF_NODE_PACKAGE_MAX_BYTES)");
     }
