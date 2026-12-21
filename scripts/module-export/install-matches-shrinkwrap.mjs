@@ -335,7 +335,12 @@ export async function bareInstallBeside({ tarball, manifest, upstream, scratch }
     const said = `a bare npm install of ${manifest.name}@${manifest.version} (npm without listen-fire: npm ${args.slice(0, -2).join(' ')}, through a loopback registry that answers for this package and sends every other request to ${upstream})`;
     const ran = await runNpm(args, { cwd: project, env: npmEnvironment(path.join(scratch, 'bare-home')) });
     if (ran.status !== 0) return `${said}: npm refused (exit ${ran.status}), so nothing was measured; this fails nothing`;
-    const installed = JSON.parse(fs.readFileSync(path.join(project, PLACED_RECORD), 'utf8')).packages ?? {};
+    let installed;
+    try {
+      installed = JSON.parse(fs.readFileSync(path.join(project, PLACED_RECORD), 'utf8')).packages ?? {};
+    } catch {
+      return `${said}: npm wrote no record of what it installed, so nothing was measured; this fails nothing`;
+    }
     if (installed[`node_modules/${manifest.name}`]?.hasShrinkwrap !== true) return `${said}: npm did not read the list (no hasShrinkwrap in its record), so nothing was measured; this fails nothing`;
     const beside = Object.entries(installed).filter(([at]) => at !== `node_modules/${manifest.name}` && !at.startsWith(`node_modules/${manifest.name}/`)).map(([at, entry]) => `${entry.name ?? lastName(at)}@${entry.version}`);
     return `${said} puts ${beside.length} package${beside.length === 1 ? '' : 's'} beside the package that the list does not hold, at the versions npm picked today${beside.length > 0 ? `: ${beside.join(', ')}` : ''}; this fails nothing`;

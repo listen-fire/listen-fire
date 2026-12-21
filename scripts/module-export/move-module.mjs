@@ -545,7 +545,7 @@ export function npmOverrideFor(name, { processModule, pkg, table = readNpmOverri
   if (!isObject(entry) || !isObject(entry.overrides) || Object.keys(entry.overrides).length === 0 || typeof entry.reason !== 'string' || entry.reason.trim() === '') {
     throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} an entry that is not { "overrides": { ... }, "reason": "..." } with at least one override and a reason.`);
   }
-  if (!processModule) throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} npm overrides, and ${name} is not a process module: npm makes no list for it, so they would change nothing.`);
+  if (!processModule) throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} npm overrides, and ${name} is not a process module: only a process module carries a list, so they would change nothing.`);
   if (pkg.overrides !== undefined) throw new Refusal(`modules/${name}/package.json already has "overrides", and ${NPM_OVERRIDES_FILE} gives it some too; keep one of them.`);
   return entry;
 }

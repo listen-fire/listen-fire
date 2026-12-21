@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
-import { differences, outsideRangeCause, packFileName, pinnedTree, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, outsideRangeCause, packFileName, pinnedTree, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2103,9 +2103,9 @@ test('the release workflow of a process module makes the list from the lock its 
   const checkScript = fs.readFileSync(path.join(target, 'scripts/check-module.sh'), 'utf8');
   const order = [/pnpm install --frozen-lockfile/, /corepack pnpm test /, /make-shrinkwrap\.mjs" "\$folder" --lock "\$root\/pnpm-lock\.yaml"/, /pack-module\.mjs/].map((pattern) => checkScript.search(pattern));
   assert.ok(order.every((place, index) => place >= 0 && (index === 0 || place > order[index - 1])), `install, tests, list, pack in that order; found them at ${order}`);
-  assert.ok(!/make-shrinkwrap\.mjs[^\n]*--npm/.test(checkScript), 'the check never has npm make the list');
+  assert.ok(!/make-shrinkwrap\.mjs(?:[^\n]|\\\n)*--npm/.test(checkScript), 'the check never has npm make the list');
   assert.ok(!/LF_OFFLINE_PROOF/.test(checkScript.slice(checkScript.indexOf('make-shrinkwrap') - 200, checkScript.indexOf('make-shrinkwrap') + 200)), 'the list is made the same way offline and in a release');
-  assert.ok(!/make-shrinkwrap\.mjs[^\n]*--npm/.test(workflow), 'the workflow never has npm make the list');
+  assert.ok(!/make-shrinkwrap\.mjs(?:[^\n]|\\\n)*--npm/.test(workflow), 'the workflow never has npm make the list');
   assert.ok(fs.existsSync(path.join(target, 'scripts/install-matches-shrinkwrap.mjs')), 'the written repository carries the compare script the workflow calls');
 });
 
@@ -2573,6 +2573,22 @@ test('gate: the sentence about a version outside a range is judged by the range,
   assert.equal(outsideRangeCause({ output, shrinkwrap: list('5.0.0'), manifest: { ...manifest, dependencies: { x: 'not a range' } }, semver }), undefined);
 });
 
+test('gate: the bare install line fails nothing when npm exits cleanly and leaves no record (the line says nothing was measured)', async () => {
+  const root = fs.realpathSync(scratch());
+  put(root, 'bin/npm', '#!/bin/sh\nexit 0\n');
+  fs.chmodSync(path.join(root, 'bin/npm'), 0o755);
+  const tarball = path.join(root, 'any.tgz');
+  fs.writeFileSync(tarball, 'bytes');
+  const before = process.env.PATH;
+  process.env.PATH = `${path.join(root, 'bin')}:${before}`;
+  try {
+    const said = await bareInstallBeside({ tarball, manifest: { name: '@listen-fire/mod', version: '1.0.0' }, upstream: 'http://127.0.0.1:9/', scratch: root });
+    assert.match(said, /npm wrote no record of what it installed, so nothing was measured; this fails nothing$/);
+  } finally {
+    process.env.PATH = before;
+  }
+});
+
 // ---- npm overrides for one module, from data/npm-overrides.json ----
 
 test('npm overrides: the data file holds one entry per module, each with a reason; the move writes a process module\'s entry into its package.json and says why', () => {
@@ -2590,7 +2606,7 @@ test('npm overrides: the data file holds one entry per module, each with a reaso
   assert.ok(!('overrides' in JSON.parse(fs.readFileSync(path.join(moveProcess(makeProcessCheckout(), { npmOverrides: {} }, (line) => none.push(line)), 'modules/procy/package.json'), 'utf8'))));
   assert.ok(none.includes('npm overrides: scripts/module-export/data/npm-overrides.json holds none for procy.'));
   refusal(() => npmOverrideFor('procy', { processModule: true, pkg: {}, table: { procy: { overrides: { a: 'b' } } } }), /gives procy an entry that is not \{ "overrides": \{ \.\.\. \}, "reason": "\.\.\." \}/);
-  refusal(() => npmOverrideFor('foo', { processModule: false, pkg: {}, table: { foo: { overrides: { a: 'b' }, reason: 'r' } } }), /foo is not a process module: npm makes no list for it/);
+  refusal(() => npmOverrideFor('foo', { processModule: false, pkg: {}, table: { foo: { overrides: { a: 'b' }, reason: 'r' } } }), /foo is not a process module: only a process module carries a list/);
   refusal(() => npmOverrideFor('procy', { processModule: true, pkg: { overrides: {} }, table: { procy: { overrides: { a: 'b' }, reason: 'r' } } }), /already has "overrides"/);
 });
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// A process module is installed by npm on a person's machine, so each published version carries npm's own fixed list of what it installs:
-// npm-shrinkwrap.json. It lists every package npm installs for the package standing alone, its peer dependencies included (npm installs a
-// package's peers by itself), with the version npm will place, the URL it comes from and the checksum (integrity) of its file, so one published
-// version always installs the same packages, and npm refuses a file whose checksum differs.
+// A process module is installed from the list its tarball carries, so each published version carries a fixed list of what it installs:
+// npm-shrinkwrap.json. It lists every package the package needs standing alone, its peer dependencies included, with the version the module's
+// own tests ran on, the URL it comes from and the checksum (integrity) of its file, so one published version always installs the same
+// packages, and npm refuses a file whose checksum differs.
 //
 //   node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>
 //       what a release publishes: this script makes the list from the repository's own pnpm-lock.yaml, the tree the module's tests ran on, with
@@ -10,7 +10,7 @@
 //       listen-fire add does, against the registry, and fails the release if npm does not land exactly this list. The list is checked
 //       (checkShrinkwrap below, and the audit overrides) and written beside package.json. Outside the offline proof (LF_OFFLINE_PROOF=1) an entry
 //       that is not the registry's own record in the lock file (a locally packed file, a file: or link: entry, a workspace package) is refused
-//       by name, since the gate could not fetch it. It differs from npm's own list in ways the offline proof names:
+//       by name, since the gate could not fetch it. The list differs from one npm would make in these ways:
 //   node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]
 //       what npm would pick today, for a person to look at; no check and no release calls it. npm makes the list itself (npm install
 //       --package-lock-only, install scripts off), from the module's package.json with its development packages left out and the engine's audit
