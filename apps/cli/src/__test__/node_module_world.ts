@@ -299,7 +299,7 @@ export async function world(extraConfig: Record<string, string> = {}): Promise<W
 
 /** listen-fire with exactly `env`: nothing of this machine's npm settings comes through the test's own environment.
  *  Run without blocking, since the list and the registry answer from this process. `out` is both streams as they
- *  came; `input`, when given, is piped in (no terminal). */
+ *  came; `input`, when given, is piped in. The input is never a terminal. */
 export async function run(
   at: World,
   args: string[],
@@ -308,8 +308,9 @@ export async function run(
 ): Promise<{ code: number; out: string; stdout: string; stderr: string; firstErrAt: number | undefined }> {
   // A variable given as undefined is left out.
   const given = Object.fromEntries(Object.entries({ ...at.env, NODE_NO_WARNINGS: '1', ...env }).filter((entry): entry is [string, string] => entry[1] !== undefined));
-  const child = spawn(lfBinary(), args, { cwd: at.dir, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: given });
-  if (input !== undefined) child.stdin?.end(input);
+  // An input that ends at once when none is given: never a terminal.
+  const child = spawn(lfBinary(), args, { cwd: at.dir, stdio: ['pipe', 'pipe', 'pipe'], env: given });
+  child.stdin.end(input ?? '');
   let out = '';
   let stdout = '';
   let stderr = '';
