@@ -9,7 +9,7 @@ import http from 'node:http';
 
 import { BEHAVIOUR_BACKOFF, type Transport } from '../gemini_read';
 
-export type Scripted = { status: number; body: string; contentType?: string; headers?: Record<string, string>; delayMs?: number };
+export type Scripted = { status: number; body: string; contentType?: string; headers?: Record<string, string>; hold?: Promise<void> };
 
 export interface Seen {
   path: string;
@@ -94,7 +94,8 @@ export async function fakeGeminiApi(script: Scripted[]): Promise<Fake> {
         response.writeHead(answer.status, { 'content-type': answer.contentType ?? 'application/json', ...answer.headers });
         response.end(answer.body);
       };
-      if ((answer.delayMs ?? 0) > 0) setTimeout(send, answer.delayMs);
+      // The answer waits for the test to release it, so no limit is a race against a clock.
+      if (answer.hold !== undefined) void answer.hold.then(send);
       else send();
     });
   });
