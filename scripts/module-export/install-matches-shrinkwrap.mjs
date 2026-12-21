@@ -420,6 +420,30 @@ function startsOf({ folder, name }) {
   return fs.readdirSync(packageAt).filter((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file)).sort().map((file) => ({ file, slot: installEntryFields(fs.readFileSync(path.join(packageAt, file), 'utf8')).slot }));
 }
 
+/**
+ * Each package npm placed whose own files declare install scripts that its shrinkwrap entry does not flag (`hasInstallScript`), as listen-fire's
+ * as_listed and declares_install_script (node_install.rs at 008ed11927) find it: a preinstall, install or postinstall script in its package.json,
+ * or a binding.gyp at its root (npm builds one with node-gyp; listen-fire counts a binding.gyp whatever the scripts say). The module itself is
+ * held to the shrinkwrap's root entry. A package npm did not place on this machine is not fetched here: the modules list's check reads each
+ * pinned package from its own file on the registry, placed or not.
+ */
+function hiddenInstallScripts({ folder, placed, shrinkwrap, name }) {
+  const whose = `${shrinkwrap.name}@${shrinkwrap.version}'s ${SHRINKWRAP}`;
+  const problems = [];
+  for (const [at, record] of Object.entries(placed)) {
+    const pinned = shrinkwrap.packages?.[at === `node_modules/${name}` ? '' : at];
+    if (pinned === undefined || pinned.hasInstallScript === true) continue;
+    let manifest = {};
+    try {
+      manifest = JSON.parse(fs.readFileSync(path.join(folder, at, 'package.json'), 'utf8'));
+    } catch {}
+    const declared = ['preinstall', 'install', 'postinstall'].filter((script) => typeof manifest?.scripts?.[script] === 'string').map((script) => `its package.json names ${script}`);
+    if (fs.existsSync(path.join(folder, at, 'binding.gyp'))) declared.push('it holds a binding.gyp, which npm builds with node-gyp');
+    if (declared.length > 0) problems.push(asListenFire('NODE_MODULE_LISTING_DIFFERS', `${record.name ?? lastName(at)}@${record.version ?? ''} at ${at} declares an install script (${declared.join(', ')}), and ${whose} does not flag it (hasInstallScript), so the modules list entry's install script list would leave it out`));
+  }
+  return problems;
+}
+
 /** The staging folder holds, beside node_modules, only what this check wrote there, as listen-fire's only_what_was_written. */
 function besideNodeModules({ folder, file }) {
   return fs.readdirSync(folder).filter((name) => !['node_modules', 'package.json', 'package-lock.json', file].includes(name)).map((name) => asListenFire(TREE_DIFFERS, `npm placed ${shown(name)} beside node_modules, which the check did not write there`));
@@ -586,6 +610,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
   // In listen-fire's order: the tree, the two files, beside node_modules, the hosts; then what a start of the module checks.
   const treeProblems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }).map((problem) => asListenFire(TREE_DIFFERS, problem)), ...placedFilesDiffer({ folder, name: manifest.name, read }).map((problem) => asListenFire(PACKAGE_DIFFERS, problem)), ...besideNodeModules({ folder, file })];
+  if (treeProblems.length === 0) treeProblems.push(...hiddenInstallScripts({ folder, placed, shrinkwrap, name: manifest.name }));
   const lfNode = lfNodeOf(manifest);
   const engines = manifest.engines?.node;
   const enginesProblem = isEngines(engines) ? [] : [asListenFire('MODULES_LIST_ENTRY_INVALID', `${manifest.name}@${manifest.version}'s package.json gives ${engines === undefined ? 'no "engines".node' : `"engines".node as ${shown(engines)}`}, and the modules list entry gives that as its "engines": a Node version range such as >=24.20.0 <25`)];
@@ -893,7 +918,7 @@ async function run(args) {
     console.log(gate.command);
     console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
     console.log(`npm placed ${gate.packages} packages on this machine, the package included: ${gate.bytes} bytes on disk`);
-    console.log(gate.leftOut.length === 0 ? 'every optional package the list holds was installed, or the list holds none' : `npm left out ${gate.leftOut.length} optional package${gate.leftOut.length === 1 ? '' : 's'} the list holds, which fails nothing: ${gate.leftOut.join(', ')}`);
+    console.log(gate.leftOut.length === 0 ? 'every optional package the list holds was installed, or the list holds none' : `npm left out ${gate.leftOut.length} optional package${gate.leftOut.length === 1 ? '' : 's'} the list holds, which fails nothing: ${gate.leftOut.join(', ')}; this check does not fetch ${gate.leftOut.length === 1 ? 'it' : 'them'}, and the modules list's check reads each from its own file on the registry for its install scripts`);
     if (gate.problems.length > 0) {
       console.error(`${manifest.name}@${manifest.version}: the install listen-fire add does, and what a start of the module checks, refuse it, for ${gate.problems.length === 1 ? 'one reason' : `${gate.problems.length} reasons`}:`);
       for (const problem of gate.problems) console.error(`  ${problem}`);

@@ -2974,6 +2974,29 @@ test('gate: a packed file whose package.json npm unpacks differs from the one th
   }
 });
 
+test('gate: a placed package whose own package.json declares an install script, or that holds a binding.gyp, that the shrinkwrap does not flag is refused naming listen-fire\'s refusal; a package npm did not place is left to the modules list\'s check', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of FIXTURE_PACKAGES) registry.add(manifest.name === 'leaf' && manifest.version === '1.0.0' ? { ...manifest, scripts: { postinstall: 'node -e 0' } } : manifest, manifest.name === 'tidy' ? { 'binding.gyp': '{"targets":[]}\n' } : {});
+    const root = npmListRoot(WITH_PEER, {});
+    const made = await makeList(root, registry.url);
+    assert.equal(made.status, 0, made.stdout + made.stderr);
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    const { devDependencies: _dev, ...published } = WITH_PEER;
+    const flagged = structuredClone(list);
+    for (const at of ['node_modules/leaf', 'node_modules/tidy']) flagged.packages[at].hasInstallScript = true;
+    const honest = await compareTarball(root, registry.pack(published, { 'npm-shrinkwrap.json': JSON.stringify(flagged) }), registry.url);
+    assert.equal(honest.status, 0, honest.stdout + honest.stderr);
+    for (const at of ['node_modules/leaf', 'node_modules/tidy']) delete list.packages[at].hasInstallScript;
+    const ran = await compareTarball(root, registry.pack({ ...published, version: '1.0.1' }, { 'npm-shrinkwrap.json': JSON.stringify({ ...list, version: '1.0.1', packages: { ...list.packages, '': { ...list.packages[''], version: '1.0.1' } } }) }), registry.url);
+    assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    assert.match(ran.stderr, /leaf@1\.0\.0 at node_modules\/leaf declares an install script \(its package\.json names postinstall\), and @listen-fire\/mod@1\.0\.1's npm-shrinkwrap\.json does not flag it \(hasInstallScript\), so the modules list entry's install script list would leave it out \(listen-fire refuses it as NODE_MODULE_LISTING_DIFFERS\)/);
+    assert.match(ran.stderr, /tidy@1\.0\.0 at node_modules\/tidy declares an install script \(it holds a binding\.gyp, which npm builds with node-gyp\), and .* does not flag it \(hasInstallScript\).*NODE_MODULE_LISTING_DIFFERS/);
+  } finally {
+    await registry.close();
+  }
+});
+
 test('the list made by npm for a person to look at: from the package.json without development packages, with the audit overrides as npm overrides, peers included; it is checked and written, and a forbidden version is refused', { skip: NO_NPM }, async () => {
   const registry = await loopbackRegistry();
   try {
