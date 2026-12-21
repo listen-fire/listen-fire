@@ -1158,37 +1158,6 @@ importers:
         specifier: 5.5.4
         version: 5.5.4
 
-  modules/wake-cloud-tasks:
-    dependencies:
-      '@listen-fire/module-runtime':
-        specifier: workspace:^
-        version: link:../../packages/module-runtime
-      google-auth-library:
-        specifier: 10.3.0
-        version: 10.3.0
-    devDependencies:
-      '@listen-fire/engine-contracts':
-        specifier: workspace:^
-        version: link:../../packages/engine-contracts
-      '@types/jest':
-        specifier: 29.5.14
-        version: 29.5.14
-      '@types/node':
-        specifier: 20.16.5
-        version: 20.16.5
-      engine-contracts:
-        specifier: workspace:@listen-fire/engine-contracts@*
-        version: link:../../packages/engine-contracts
-      module-runtime:
-        specifier: workspace:@listen-fire/module-runtime@*
-        version: link:../../packages/module-runtime
-      tsx:
-        specifier: 4.21.0
-        version: 4.21.0
-      typescript:
-        specifier: 5.5.4
-        version: 5.5.4
-
   modules/web:
     dependencies:
       '@listen-fire/anthropic':
