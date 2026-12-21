@@ -371,6 +371,7 @@ Before every start of its process the host checks what is on disk at that moment
 
 - this machine's record names this project folder and what `lf.lock` pins; a cloned or moved project folder has none (`NODE_MODULE_NOT_INSTALLED_HERE`; the remedy is `listen-fire install`, which shows the warning and asks);
 - the folder's `.lf-install` holds the value of that record; a project deleted and cloned again at the same path ships a folder with no value or another one (`NODE_MODULE_NOT_INSTALLED_HERE`);
+  (`add`, `install` without `--frozen`, and `update` list `lf-modules/` in `.gitignore`; where it is not ignored, `.lf-install` can be committed and cloned, which is harmless to this check: the value starts nothing without this machine's own record of the same install, and a clone carries no record.)
 - npm's record of the folder, `lf-modules/<written name>/node_modules/.package-lock.json`, still names the locked version and `integrity` (`NODE_MODULE_NOT_INSTALLED_HERE`);
 - nothing named `node_modules` (a folder, a file or a link) sits directly in a folder above the module's own folder, up to and including `lf-modules/`: `lf-modules/<role>=@<scope>/node_modules` and `lf-modules/node_modules` (`NODE_MODULE_LOOKUP_ABOVE`);
 - the install entry's `env` sets, in any case, no name that begins `NODE_`, `LD_`, `DYLD_` or `npm_config_`, and none of `HOME`, `PATH`, `OPENSSL_CONF`, `MODULE_TOKEN`, `PORT`, `MODULE_SOCKET`, `LF_EXIT_WITH_PARENT`, `LF_HOST_URL` and `LF_HOST_TOKEN` (`NODE_MODULE_ENV_REFUSED`);
