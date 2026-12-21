@@ -65,6 +65,7 @@ export const LEFT_OUT_OF_THE_MODULE = ['node_modules', 'dist', 'bench', 'kit-rep
 
 // Step 5. The `package.json` rules.
 export const PACKAGE_RULES = {
+  // A name drops itself and every script of its family: `bench` drops `bench:sheets`.
   dropScripts: ['bench', 'prepack', 'postpack'],
   // Set only on a module that is TypeScript (no Cargo.toml), so a Rust module keeps its own scripts or none.
   setScripts: { 'code:type-check': 'tsc --pretty --noEmit' },
@@ -77,6 +78,8 @@ export const PACKAGE_RULES = {
   aliasDependency: /^workspace:@[^@]+\/[^@]+@\*$/,
   fromTemplate: ['publishConfig'],
 };
+
+const isDroppedScript = (name) => PACKAGE_RULES.dropScripts.some((dropped) => name === dropped || name.startsWith(`${dropped}:`));
 
 // Steps 2 and 3. Files of the template repository.
 export const ROOT_FILES = [
@@ -455,7 +458,7 @@ export function checkResult(written, { moduleDir, allow = ALLOWED_TEXT }) {
 // `repositoryFiles`, when given, is the set of files the new repository has.
 export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryFiles, replacesScripts = true }) {
   for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
-    if (PACKAGE_RULES.dropScripts.includes(name) || (replacesScripts && name in PACKAGE_RULES.setScripts)) continue;
+    if (isDroppedScript(name) || (replacesScripts && name in PACKAGE_RULES.setScripts)) continue;
     for (const match of command.matchAll(/(?<![\w./-])(\.\.(?:\/[^\s'"`;|&()<>]*)?)(?![\w.-])/g)) {
       const resolved = path.posix.normalize(path.posix.join(moduleDir, match[1]));
       if (insideModule(resolved, moduleDir)) continue;
@@ -498,7 +501,7 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
     if (key === 'scripts') {
       const scripts = {};
       for (const [name, command] of Object.entries(value)) {
-        if (PACKAGE_RULES.dropScripts.includes(name)) continue;
+        if (isDroppedScript(name)) continue;
         scripts[name] = (isTypeScript && PACKAGE_RULES.setScripts[name]) || command;
         if (npmPackage && name === PACKAGE_RULES.addScripts.after) Object.assign(scripts, PACKAGE_RULES.addScripts.scripts);
       }

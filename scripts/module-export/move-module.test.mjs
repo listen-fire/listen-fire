@@ -514,6 +514,9 @@ test('the scripts of the module\'s package.json may not name a path above the fo
   refusal(() => refuseScriptsThatLeave(pkg, where), /modules\/foo\/package\.json line 4: scripts\.lint .*'\.\.\/\.\.\/shared\/eslintrc\.cjs'.*leaves the module's folder/s);
   // A script the move drops or replaces is not carried over, so what it names does not matter.
   refuseScriptsThatLeave({ scripts: { bench: 'tsx ../../bench/run.ts', 'code:type-check': 'tsc && node ../../scripts/check-module-boundary.cjs', test: 'jest --config ../../jest.config.base.cjs' } }, { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text: '' });
+  // The family of a dropped script goes with it (`bench:sheets`), and a name that only starts with the same letters does not.
+  refuseScriptsThatLeave({ scripts: { 'bench:sheets': 'node ../../nope.cjs' } }, { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text: '' });
+  refusal(() => refuseScriptsThatLeave({ scripts: { benchmark: 'node ../../nope.cjs' } }, { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text: '' }), /scripts\.benchmark/);
   refusal(() => refuseScriptsThatLeave({ scripts: { prebuild: 'node ../../nope.cjs' } }, { moduleDir: 'modules/foo', file: 'modules/foo/package.json', text: '' }), /scripts\.prebuild/);
   // Through the whole move: nothing is written.
   const fixture = makeMainCheckout();
