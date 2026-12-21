@@ -148,8 +148,8 @@ describe('a credential url that holds a user name and password', () => {
     const adapter = new McpAdapter(
       async () => new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: withUserInfo(origin), token: 't0k' }), spying, { onRetry: (note) => notes.push(note) }),
     );
-    for (const call of [() => adapter.createRecord(write), () => adapter.listEntryPoints()]) {
-      const error = await failureOf(Promise.resolve().then(call));
+    for (const call of [async (): Promise<unknown> => adapter.createRecord(write), async (): Promise<unknown> => adapter.listEntryPoints()]) {
+      const error = await failureOf(call());
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain('the credential\'s url field');
       expect((error as Error).message).toContain(origin);

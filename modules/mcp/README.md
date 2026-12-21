@@ -111,7 +111,7 @@ A call to a tool that changes things that fails says whether it may have been ap
 | the connection was never made, or the host refused the request before sending it | not applied |
 | a `429` that never cleared, a `4xx` other than `408`, or a `307` or `308` that was not followed | not applied |
 | JSON-RPC error -32700, -32600, -32601 or -32602 (the server did not run the tool) | not applied |
-| a `5xx`, a `408`, or any other redirect that was not followed (a `301`, `302` or `303` can come after the server handled the call) | may have been applied |
+| a `5xx`, a `408`, any other redirect that was not followed (a `301`, `302` or `303` can come after the server handled the call), or redirects of a `307` or `308` followed past the `redirects` setting | may have been applied |
 | the connection was cut or dropped, the wait ran out, or the answer was too large, not JSON or for another request | may have been applied |
 | any other JSON-RPC error, such as -32603 | may have been applied |
 
@@ -119,7 +119,7 @@ Once an attempt may have reached the server, the call is not sent again, and it 
 
 A tool that changes things is never sent again after a `500`, a `502`, a `503` (with `Retry-After` or without), a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
 
-Every error names the server by its origin (scheme, host and port) only, and names only the origin of a redirect it did not follow, since the path or query of a `url` may hold a key. Where the server's own answer repeats the path, the query or the sign in, they are cut out of the error (a path segment shorter than 8 characters, such as `mcp`, is left).
+A `url` that holds a user name or password (`https://user:pass@host/…`) is refused by the connection, naming the field and the origin only; put a sign in in the token. Every error names the server by its origin (scheme, host and port) only, and names only the origin of a redirect it did not follow, since the path or query of a `url` may hold a key. Where the server's own answer repeats the path, the query or the sign in, they are cut out of the error (a path segment shorter than 8 characters, such as `mcp`, is left).
 
 ## Not in this version
 
