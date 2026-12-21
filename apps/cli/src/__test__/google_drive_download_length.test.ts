@@ -30,7 +30,8 @@ const program = (name: string, find: string, prelude = '') =>
 /** A file the fake holds with its bytes, and its size in its metadata (or none). */
 function withBytes(id: string, name: string, options: { parent: string; size: boolean }): unknown {
   const entity = driveFile(id, name, 'application/x-test', { parent: options.parent });
-  const data: unknown = typeof entity === 'object' && entity !== null ? Reflect.get(entity, 'data') : undefined;
+  if (typeof entity !== 'object' || entity === null) throw new Error('driveFile answers an entity');
+  const data: unknown = Reflect.get(entity, 'data');
   if (typeof data !== 'object' || data === null) throw new Error('driveFile answers an entity with data');
   return { ...entity, data: { ...data, contentBase64: BYTES.toString('base64'), size: options.size ? String(BYTES.length) : null } };
 }
