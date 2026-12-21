@@ -85,6 +85,7 @@ stand_ins="$scratch/stand-ins.txt"
 : >"$skips"
 : >"$stand_ins"
 skip() { echo "skipped: $1"; echo "$1" >>"$skips"; }
+stood_in() { echo "stood in for: $1"; echo "$1" >>"$stand_ins"; }
 # The lines of a file as one text, each joined to the next by "; ".
 joined() { local text="" line; while IFS= read -r line; do text="${text:+$text; }$line"; done <"$1"; printf '%s' "$text"; }
 # What the packing left in the engine checkout: nothing, or each path changed.
@@ -342,9 +343,14 @@ for module in "${modules[@]}"; do
       stand_in_folder="$engine/role-modules/$stand_in"
       [ -f "$stand_in_folder/dist/$stand_in.wasm" ] || { echo "Expected the stand in models module built at $stand_in_folder/dist/$stand_in.wasm (build it there with corepack pnpm build:component); found none." >&2; exit 1; }
       stand_in_address="$address/listen-fire/modules/$stand_in"
+      stand_in_built="$stand_in_folder/dist/$stand_in.wasm"
+      stand_in_sha="$(node "$here/scripts/sha256.mjs" "$stand_in_built")"
+      stand_in_version="$(node -p 'require(process.argv[1]).version' "$stand_in_folder/package.json")"
+      stand_in_date="$(date -r "$stand_in_built" '+%Y-%m-%d %H:%M')"
+      stood_in "$module: the models role is filled by the engine's built $stand_in, which is not part of this module ($stand_in_built, $stand_in_sha, built $stand_in_date), and no judge call was made: the kit does not run for a role module"
       "$lf" modules publish "$stand_in_folder" --to "$stand_in_address"
       (cd "$scratch/project/proj" \
-        && "$lf" add "$stand_in_address@$(node -p 'require(process.argv[1]).version' "$stand_in_folder/package.json")" --yes \
+        && "$lf" add "$stand_in_address@$stand_in_version" --yes \
         && "$lf" connect models=@lf/anthropic --yes --setting api_key=proof-api-key-not-real)
       core_lines="$core_lines"$'\n'"  models: \"@lf/anthropic\""
     fi
