@@ -112,12 +112,13 @@ test('an added Node module fills the ocr role', { skip: SKIP }, async () => {
   const started = startedWith(at);
   assert.equal(started.argv[1], join(realpathSync(at.packageFolder), 'dist/serve.js'), 'the start file in the package, by its real path');
   assert.equal(realpathSync(started.cwd), realpathSync(at.folder), 'it runs in its folder in lf-modules/');
-  // The record of this machine's install, in the folder LF_INSTALL_RECORDS_DIR names: made under the umask.
+  // The record of this machine's install, in the folder LF_INSTALL_RECORDS_DIR names: the umask's read bits, and
+  // no write bit for the group or others.
   const [record, ...more] = readdirSync(at.records);
   assert.ok(record !== undefined && more.length === 0, `one record: ${readdirSync(at.records).join(', ')}`);
   const umask = process.umask();
-  assert.equal(statSync(at.records).mode & 0o777, 0o777 & ~umask);
-  assert.equal(statSync(join(at.records, record)).mode & 0o777, 0o666 & ~umask);
+  assert.equal(statSync(at.records).mode & 0o777, 0o755 & ~umask);
+  assert.equal(statSync(join(at.records, record)).mode & 0o777, 0o644 & ~umask);
   const kept = JSON.parse(readFileSync(join(at.records, record), 'utf8'));
   assert.deepEqual(
     { ...kept, project: undefined, install: undefined },
@@ -127,7 +128,7 @@ test('an added Node module fills the ocr role', { skip: SKIP }, async () => {
   // The value the install wrote into the record and into its own file at the top of the folder it placed.
   assert.match(kept.install, /^[0-9a-f]{64}$/);
   assert.equal(readFileSync(join(at.folder, '.lf-install'), 'utf8'), kept.install);
-  assert.equal(statSync(join(at.folder, '.lf-install')).mode & 0o777, 0o666 & ~umask);
+  assert.equal(statSync(join(at.folder, '.lf-install')).mode & 0o777, 0o644 & ~umask);
   assert.ok(!connected.out.includes(kept.install), 'the value is never printed');
 });
 
@@ -361,6 +362,25 @@ test('in the folder LF_INSTALL_RECORDS_DIR names, records keep the umask; a reco
     assert.ok(out.includes(`${path} has mode 0${mode.toString(8)}, so users other than its owner may write it`), out);
     chmodSync(path, was);
   }
+});
+
+test('under a umask of 002 in the folder LF_INSTALL_RECORDS_DIR names, the install leaves no write bit for the group or others, and its start works', { skip: SKIP }, async () => {
+  const at = await world();
+  listedVersions(at, 'ocr', { '1.0.0': publishDoc(at, 'ocr', '1.0.0') });
+  const records = at.env.LF_INSTALL_RECORDS_DIR ?? '';
+  const addition = await underUmask(at, '002', ['add', 'ocr=@acme/doc', '--yes']);
+  assert.equal(addition.code, 0, addition.out);
+  writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\ncore:\n  ocr: "@acme/doc"\n`);
+  const [record = ''] = readdirSync(records);
+  const modes = {
+    folder: statSync(records).mode & 0o777,
+    record: statSync(join(records, record)).mode & 0o777,
+    value: statSync(join(at.dir, 'lf-modules', 'ocr=@acme', 'doc', '.lf-install')).mode & 0o777,
+  };
+  assert.deepEqual(modes, { folder: 0o755, record: 0o644, value: 0o644 }, `modes ${JSON.stringify(Object.fromEntries(Object.entries(modes).map(([k, v]) => [k, v.toString(8)])))}`);
+  const added: Added = { at, role: 'ocr', written: 'ocr=@acme/doc', log: join(at.scratch, 'started.json'), folder: join(at.dir, 'lf-modules', 'ocr=@acme', 'doc'), packageFolder: '', records };
+  const connected = await connect(added);
+  assert.equal(connected.code, 0, connected.out);
 });
 
 test("at the user's own place, records are the user's only", { skip: SKIP }, async () => {

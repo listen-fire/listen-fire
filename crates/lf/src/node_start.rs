@@ -47,8 +47,9 @@ struct Record {
 pub struct Records {
     dir: PathBuf,
     /// At the user's own place the records are written with the user's rights only; in a folder the operator named
-    /// they are written with the process's umask, so a build that installs as one user can leave records another
-    /// user reads. A start refuses a record that anyone but its owner (or root) may write, wherever it is.
+    /// they keep the read bits the process's umask gives, so a build that installs as one user can leave records
+    /// another user reads, and never a write bit for group or others. A start refuses a record or its folder that
+    /// has one of those write bits, wherever it is (the mode is read, not the owner).
     named: bool,
 }
 
@@ -112,7 +113,7 @@ fn remember_in(records: &Records, root: &Path, name: &str, version: &str, pin: &
     write_new(&value_file, install.as_bytes(), records.named)?;
     let record = Record { project: project.clone(), module: name.to_string(), role, package: pin.package.clone(), version: version.to_string(), integrity: pin.integrity.clone(), install };
     match records.named {
-        true => std::fs::create_dir_all(&records.dir)?,
+        true => shared_folder(&records.dir)?,
         false => private_folder(&records.dir)?,
     }
     let file = record_file(&records.dir, &project, name);
@@ -136,12 +137,31 @@ fn private_folder(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
-/// A new file: with the user's rights only, or, under the umask, as the process makes any file.
+/// The folder `LF_INSTALL_RECORDS_DIR` names: its read bits as the umask gives them, and never a write bit for its
+/// group or others, which a start refuses (`written_by_others`).
+#[cfg(unix)]
+fn shared_folder(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+    let mode = std::fs::metadata(dir)?.permissions().mode() & 0o7777;
+    match mode & 0o022 {
+        0 => Ok(()),
+        _ => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o022)),
+    }
+}
+
+#[cfg(not(unix))]
+fn shared_folder(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+/// A new file: with the user's rights only, or with the read bits the umask gives and no write bit for its group or
+/// others.
 #[cfg(unix)]
 fn write_new(file: &Path, bytes: &[u8], under_umask: bool) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mode = if under_umask { 0o666 } else { 0o600 };
+    let mode = if under_umask { 0o644 } else { 0o600 };
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(file)?;
     out.write_all(bytes)?;
     out.sync_all()
@@ -694,21 +714,22 @@ pub(crate) mod tests {
         let project = project_of(at.root.path()).unwrap();
         let file = record_file(at.records.path(), &project, "ocr=@acme/doc");
         let named = Records { dir: at.records.path().join("named"), named: true };
+        // A folder left writable by its group, as a umask of 002 makes one, loses that bit.
+        std::fs::create_dir(&named.dir).unwrap();
+        std::fs::set_permissions(&named.dir, std::fs::Permissions::from_mode(0o775)).unwrap();
         remember_in(&named, at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
         let in_named = record_file(&named.dir, &project, "ocr=@acme/doc");
-        // The process's umask decides, as for any file and folder it makes (a test cannot set the umask without
-        // changing it under every other test): the modes equal those of a file and a folder made here.
+        // The process's umask gives the read bits, as for any file it makes (a test cannot set the umask without
+        // changing it under every other test); the write bits of group and others are never left.
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         std::fs::write(at.records.path().join("plain"), "").unwrap();
-        std::fs::create_dir(at.records.path().join("plain-folder")).unwrap();
-        assert_eq!(mode(&in_named), mode(&at.records.path().join("plain")), "a record under the umask, not narrowed");
-        assert_eq!(mode(&named.dir), mode(&at.records.path().join("plain-folder")), "its folder under the umask, not narrowed");
-        assert_eq!(mode(&at.held.dir.join(INSTALL_VALUE_FILE)), mode(&at.records.path().join("plain")), "the install value too");
+        let read_bits = mode(&at.records.path().join("plain")) & 0o444;
+        assert_eq!(mode(&in_named), 0o200 | read_bits, "a record: the umask's read bits, written by its owner only");
+        assert_eq!(mode(&named.dir), 0o755, "its folder: the group's write bit cleared");
+        assert_eq!(mode(&at.held.dir.join(INSTALL_VALUE_FILE)), 0o200 | read_bits, "the install value too");
         assert_eq!((mode(&file), mode(at.records.path())), (0o600, 0o700), "at the user's own place, the user's rights only");
         let start = NodeStart { records: Ok(named.clone()), ..start_of(&at) };
-        if mode(&in_named) & 0o022 == 0 && mode(&named.dir) & 0o022 == 0 {
-            assert!(start.entry(&named.dir).is_ok(), "its records start it");
-        }
+        assert!(start.entry(&named.dir).is_ok(), "its records start it");
         // The private records again, for what follows.
         remember_in(&kept_in(at.records.path()), at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
         for (path, mode) in [(&file, 0o620), (&file, 0o602), (&at.records.path().to_path_buf(), 0o770)] {
