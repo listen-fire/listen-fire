@@ -1229,7 +1229,7 @@ pub(crate) mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        let process = crate::core::ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };
+        let process = crate::core::ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None, node: None };
         let client = crate::slot_client::SlotClient::start("models", "acme_llm", &process, &Default::default()).unwrap();
         (crate::remote_slots::ModelsModule::new(std::sync::Arc::new(client), crate::remote_slots::Counted { module: "acme_llm".into(), entry: None }), calls, seen)
     }

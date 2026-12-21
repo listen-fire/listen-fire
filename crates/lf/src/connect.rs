@@ -554,9 +554,9 @@ pub(crate) fn named_module_part(project: &Project, reference: &str, command: &st
                 };
             }
             (Some(role), false) => {
-                return match crate::installed::installed_modules(&project.root)?.iter().find(|held| held.module == name) {
-                    Some(held) if crate::role_contract::runs(role).is_some() => Ok(Some(crate::core::CoreModule::installed(held, role))),
-                    Some(_) | None => Err(not_a_part(project, &name)?),
+                return match crate::installed::installed_modules(&project.root)?.iter().find(|held| held.module == name).and_then(|held| crate::core::CoreModule::held(held, role)) {
+                    Some(part) => Ok(Some(part)),
+                    None => Err(not_a_part(project, &name)?),
                 };
             }
             (None, true) => {
@@ -1560,7 +1560,7 @@ mod tests {
     fn a_built_in_parts_entry_is_named_by_its_role_and_name_and_a_projects_own_module_by_its_bare_name() {
         use crate::core::{builtin, CoreModule, ProcessModule, Slot, POSTGRES_STORE};
         assert_eq!(core_entry_name(builtin(Slot::Store, POSTGRES_STORE).unwrap()), "store_postgres");
-        let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None };
+        let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None, node: None };
         let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), fills: crate::core::Fills::Process(process) };
         assert_eq!(core_entry_name(&vault), "acme_vault");
     }

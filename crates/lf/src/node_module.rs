@@ -4,7 +4,25 @@
 //! line or names a file inside the installed package.
 
 use base64::Engine as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
 use semver::{Version, VersionReq};
+
+/// A program in a folder the path names by its full path: an entry such as `.` or `node_modules/.bin` would let
+/// the folder the command runs in, the project, choose the program.
+pub(crate) fn on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(program)).find(|candidate| candidate.is_file())
+}
+
+/// A program's `--version`, read as a version with or without a leading `v`; `Err` when it does not start. It runs
+/// outside the project, so no project file is read for it.
+pub(crate) fn version_of(program: &Path) -> Result<Option<Version>, std::io::Error> {
+    let out = Command::new(program).arg("--version").current_dir(std::env::temp_dir()).stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(out.status.success().then(|| Version::parse(text.trim().trim_start_matches('v')).ok()).flatten())
+}
 
 /// What `lf.lock` pins for a Node module: the npm package at the entry's version, the install entry
 /// inside it, npm's checksum of the package's file, and the Node versions it runs on.

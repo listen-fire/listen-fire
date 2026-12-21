@@ -380,7 +380,7 @@ mod tests {
         while !socket.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        let process = crate::core::ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };
+        let process = crate::core::ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None, node: None };
         let client = SlotClient::start("ocr", "acme_ocr", &process, &Default::default()).unwrap();
         (OcrModule::new(Arc::new(client)), reads)
     }

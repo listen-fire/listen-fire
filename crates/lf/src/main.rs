@@ -195,6 +195,7 @@ mod module_source;
 mod models;
 mod models_role;
 mod node_module;
+mod node_start;
 #[cfg(feature = "registry")]
 mod node_install;
 mod module_hosts;

@@ -1,0 +1,497 @@
+//! Starting a Node module that `add`, `install` or `update` placed in `lf-modules/<name>/`, to fill a role. The person
+//! agrees to a Node module only when it is installed, and nothing in a project folder can show that this person
+//! agreed on this machine: a cloned project can carry a ready made folder and a matching `lf.lock`. So a checked
+//! install also writes a record outside the project, and a start requires that record to name what `lf.lock` pins.
+//! The start reads the install entry the package ships (`lf-external.yaml`) as the settings file of a process module,
+//! and runs it with the `node` on the path, as a hand written settings file's process is run. The files npm placed
+//! are not hashed again before a start: only npm's own record of the tree is read.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::core::{CoreModule, Fills, ProcessModule, Setting, Slot};
+use crate::installed::{folder_chain, refuse_links, shown, Installed, Pin, Refusal, LOCK_FILE, MODULES_DIR};
+use crate::module_name::ModuleName;
+use crate::node_module::{on_path, version_of, NodePin};
+
+/// The folder of this machine's install records, in place of the user's own state folder: a machine where the
+/// install ran as another user (an image build) points the user that runs it at the records the build wrote.
+pub const RECORDS_DIR_ENV: &str = "LF_INSTALL_RECORDS_DIR";
+
+/// npm's record of the tree it placed, inside the module's folder.
+const PLACED_RECORD: &str = "node_modules/.package-lock.json";
+
+/// What one checked install of a Node module on this machine was: where, which module in which role, and the
+/// package, version and integrity it placed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Record {
+    project: String,
+    module: String,
+    role: Option<String>,
+    package: String,
+    version: String,
+    integrity: String,
+}
+
+/// `LF_INSTALL_RECORDS_DIR`, else listen-fire's folder in the user's state folder: `$XDG_STATE_HOME/listen-fire`, else
+/// `~/Library/Application Support/listen-fire` on macOS and `~/.local/state/listen-fire` elsewhere, with the records in
+/// `node-installs/` inside it. Not the cache folder: a cache may be emptied by anything, and a record is not rebuilt.
+pub fn records_dir() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(dir) = var(RECORDS_DIR_ENV) {
+        return Some(dir);
+    }
+    // A unit test never reads or writes a record in the user's own folders.
+    if cfg!(test) {
+        return None;
+    }
+    let state = match var("XDG_STATE_HOME") {
+        Some(dir) => dir,
+        None => {
+            let home = var("HOME")?;
+            match cfg!(target_os = "macos") {
+                true => home.join("Library/Application Support"),
+                false => home.join(".local/state"),
+            }
+        }
+    };
+    Some(state.join("listen-fire").join("node-installs"))
+}
+
+/// The project's canonical path: a moved or copied project folder is another project.
+fn project_of(root: &Path) -> std::io::Result<String> {
+    Ok(std::fs::canonicalize(root)?.display().to_string())
+}
+
+fn record_file(records: &Path, project: &str, name: &str) -> PathBuf {
+    let key = Sha256::digest(format!("{project}\n{name}").as_bytes());
+    records.join(format!("{}.json", crate::http_out::hex(&key)))
+}
+
+/// After a checked install that `lf.lock` now pins: the record a start of it requires. Written with the user's own
+/// rights only. A failure is returned as the line to print: the module is installed, and its start is refused by
+/// name until a later install writes the record.
+#[cfg_attr(not(feature = "registry"), allow(dead_code))]
+pub fn remember(root: &Path, name: &str, version: &str, pin: &NodePin) -> Result<(), String> {
+    let records = records_dir().ok_or_else(|| format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)"))?;
+    remember_in(&records, root, name, version, pin).map_err(|e| format!("{}: {e}", records.display()))
+}
+
+fn remember_in(records: &Path, root: &Path, name: &str, version: &str, pin: &NodePin) -> std::io::Result<()> {
+    let project = project_of(root)?;
+    let role = ModuleName::parse(name).ok().and_then(|module| module.role).map(|role| role.name().to_string());
+    let record = Record { project: project.clone(), module: name.to_string(), role, package: pin.package.clone(), version: version.to_string(), integrity: pin.integrity.clone() };
+    private_folder(records)?;
+    let file = record_file(records, &project, name);
+    let partial = file.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
+    let text = serde_json::to_string_pretty(&record).map_err(std::io::Error::other)?;
+    write_private(&partial, text.as_bytes())?;
+    std::fs::rename(&partial, &file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })
+}
+
+#[cfg(unix)]
+fn private_folder(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn private_folder(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
+    out.write_all(bytes)?;
+    out.sync_all()
+}
+
+#[cfg(not(unix))]
+fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(file, bytes)
+}
+
+/// The module left `lf.lock`, or a component took its name: its record goes, so a folder left behind is not started.
+pub fn forget(root: &Path, name: &str) {
+    let (Some(records), Ok(project)) = (records_dir(), project_of(root)) else { return };
+    let _ = std::fs::remove_file(record_file(&records, &project, name));
+}
+
+/// A Node lock entry held under `slot`: a process module whose command is read from its package's install entry
+/// and checked only as it starts (`NodeStart::process`). Its settings, which `connect` asks for, are read from that
+/// entry when it is inside the package (reading it runs nothing), so a start refused for another reason is refused
+/// by that reason; else it declares none.
+/// None for a lock entry that is not a Node module's.
+pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
+    let Pin::Node(pin) = &held.locked.pin else { return None };
+    let start = NodeStart { root: held.root().to_path_buf(), name: held.name.clone(), module: held.module.clone(), dir: held.dir.clone(), version: held.locked.version.clone(), pin: pin.clone(), slot };
+    let settings: Vec<Setting> = start.declared().map(|(manifest, _)| manifest.settings).unwrap_or_default();
+    Some(CoreModule {
+        name: std::borrow::Cow::Owned(held.module.written()),
+        slot,
+        settings: std::borrow::Cow::Owned(settings),
+        fills: Fills::Process(ProcessModule { dir: held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start) }),
+    })
+}
+
+/// A Node module the lock holds under a role, not yet started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeStart {
+    root: PathBuf,
+    name: String,
+    module: ModuleName,
+    dir: PathBuf,
+    version: String,
+    pin: NodePin,
+    slot: Slot,
+}
+
+/// The install entry read and checked, and the file its command starts, inside the package.
+struct Entry {
+    manifest: crate::externals::ExternalManifest,
+    script: PathBuf,
+    args: Vec<String>,
+}
+
+impl NodeStart {
+    /// The process to start, once every check passed: the record of this machine's install, the folder's npm record,
+    /// no `node_modules` directly in `lf-modules/`, the install entry and the file it starts inside the package, the
+    /// entry's role, and the `node` on the path in the version's range.
+    pub fn process(&self) -> Result<ProcessModule, Refusal> {
+        let records = records_dir().ok_or_else(|| self.not_installed_here(format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)")))?;
+        let entry = self.entry(&records)?;
+        let node = self.node()?;
+        Ok(self.process_with(entry, &node))
+    }
+
+    fn process_with(&self, entry: Entry, node: &Path) -> ProcessModule {
+        let command = [node.display().to_string(), entry.script.display().to_string()].into_iter().chain(entry.args).collect();
+        ProcessModule { dir: self.dir.clone(), command, env: entry.manifest.env, url: None, auth_field: None, node: None }
+    }
+
+    fn entry(&self, records: &Path) -> Result<Entry, Refusal> {
+        self.recorded(records)?;
+        let above = self.root.join(MODULES_DIR).join("node_modules");
+        if std::fs::symlink_metadata(&above).is_ok() {
+            return Err(Refusal {
+                code: "NODE_MODULE_LOOKUP_ABOVE",
+                message: format!(
+                    "{MODULES_DIR}/node_modules is there, and nothing listen-fire does puts it there: Node would look in it for any package {}'s own tree lacks. It was not started. Remove {MODULES_DIR}/node_modules, then run the command again.",
+                    self.name
+                ),
+            });
+        }
+        self.placed_as_locked()?;
+        let (manifest, shown_entry) = self.declared()?;
+        let folder = std::fs::canonicalize(&self.dir).map_err(|e| self.not_installed_here(format!("{MODULES_DIR}/{} cannot be read ({e})", self.name)))?;
+        let package = folder.join("node_modules").join(&self.pin.package);
+        let declared = manifest.slot.as_deref().filter(|_| manifest.kind == "core");
+        if declared != Some(self.slot.name()) {
+            let says = match declared {
+                Some(slot) => format!("says it fills the {slot} role"),
+                None => format!("says it is a {}, not a module that fills a role", shown(&manifest.kind)),
+            };
+            return Err(Refusal {
+                code: "NODE_MODULE_ROLE_DIFFERS",
+                message: format!("{shown_entry} {says}, and {LOCK_FILE} holds {} in the {} role. It was not started.", self.name, self.slot.name()),
+            });
+        }
+        let Some([program, script, args @ ..]) = manifest.command.as_deref() else {
+            return Err(self.unreadable(format!("{shown_entry} gives no `command` of the form [node, <a file in the package>, ...]")));
+        };
+        if program != "node" || script.starts_with('-') {
+            return Err(self.unreadable(format!("{shown_entry} gives the command [{}, {}, ...], not [node, <a file in the package>, ...]", shown(program), shown(script))));
+        }
+        let real_script = std::fs::canonicalize(folder.join(script)).map_err(|e| self.unreadable(format!("{shown_entry} starts {}, which cannot be read ({e})", shown(script))))?;
+        if !real_script.starts_with(&package) || !real_script.is_file() {
+            return Err(self.outside(&shown(script), &real_script, "its package's folder"));
+        }
+        let args = args.to_vec();
+        Ok(Entry { manifest, script: real_script, args })
+    }
+
+    /// The install entry the package ships, read only once it and the package's folder are inside the module's folder
+    /// after links are followed; with how a refusal names it.
+    fn declared(&self) -> Result<(crate::externals::ExternalManifest, String), Refusal> {
+        refuse_links(&self.root, &folder_chain(&self.module))?;
+        let folder = std::fs::canonicalize(&self.dir).map_err(|e| self.not_installed_here(format!("{MODULES_DIR}/{} cannot be read ({e})", self.name)))?;
+        let package = folder.join("node_modules").join(&self.pin.package);
+        let shown_package = format!("{MODULES_DIR}/{}/node_modules/{}", self.name, self.pin.package);
+        match std::fs::canonicalize(&package) {
+            Ok(real) if real == package => {}
+            Ok(real) => return Err(self.outside(&shown_package, &real, "the folder of the module")),
+            Err(e) => return Err(self.not_installed_here(format!("{shown_package} cannot be read ({e})"))),
+        }
+        let shown_entry = format!("{shown_package}/{}", self.pin.start);
+        let real_entry = std::fs::canonicalize(package.join(&self.pin.start)).map_err(|e| self.unreadable(format!("{shown_entry} cannot be read ({e})")))?;
+        if !real_entry.starts_with(&package) || !real_entry.is_file() {
+            return Err(self.outside(&shown_entry, &real_entry, "its package's folder"));
+        }
+        let manifest = crate::externals::read_settings_file(&real_entry).map_err(|why| self.unreadable(shown(&why)))?;
+        Ok((manifest, shown_entry))
+    }
+
+    /// This machine's record of the checked install names what `lf.lock` pins, for this project folder.
+    fn recorded(&self, records: &Path) -> Result<(), Refusal> {
+        let project = project_of(&self.root).map_err(|e| self.not_installed_here(format!("the project folder cannot be read ({e})")))?;
+        let file = record_file(records, &project, &self.name);
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(self.not_installed_here(format!("this machine holds no record that listen-fire installed it in {} (records are kept in {})", shown(&project), records.display())));
+            }
+            Err(e) => return Err(self.not_installed_here(format!("its install record {} cannot be read ({e})", file.display()))),
+        };
+        let found: Record = serde_json::from_str(&text).map_err(|e| self.not_installed_here(format!("its install record {} cannot be read ({e})", file.display())))?;
+        let wanted = Record { project, module: self.name.clone(), role: Some(self.slot.name().to_string()), package: self.pin.package.clone(), version: self.version.clone(), integrity: self.pin.integrity.clone() };
+        if found != wanted {
+            return Err(self.not_installed_here(format!(
+                "this machine's record of its install names {}@{} with integrity {}, and {LOCK_FILE} pins {}@{} with integrity {}",
+                shown(&found.package),
+                shown(&found.version),
+                shown(&found.integrity),
+                wanted.package,
+                wanted.version,
+                wanted.integrity
+            )));
+        }
+        Ok(())
+    }
+
+    /// npm's record of the tree in the folder still names the locked version and integrity of the package.
+    fn placed_as_locked(&self) -> Result<(), Refusal> {
+        let shown_record = format!("{MODULES_DIR}/{}/{PLACED_RECORD}", self.name);
+        let text = std::fs::read_to_string(self.dir.join(PLACED_RECORD)).map_err(|e| self.not_installed_here(format!("{shown_record} cannot be read ({e})")))?;
+        let placed: serde_json::Value = serde_json::from_str(&text).map_err(|e| self.not_installed_here(format!("{shown_record} cannot be read ({e})")))?;
+        let entry = placed.get("packages").and_then(|packages| packages.get(format!("node_modules/{}", self.pin.package)));
+        let said = |field: &str| entry.and_then(|entry| entry.get(field)).and_then(serde_json::Value::as_str);
+        if said("integrity") != Some(self.pin.integrity.as_str()) || said("version") != Some(self.version.as_str()) {
+            return Err(self.not_installed_here(format!(
+                "{shown_record} names {}@{} with integrity {}, and {LOCK_FILE} pins {}@{} with integrity {}",
+                self.pin.package,
+                said("version").map_or("no version".to_string(), shown),
+                said("integrity").map_or("none".to_string(), shown),
+                self.pin.package,
+                self.version,
+                self.pin.integrity
+            )));
+        }
+        Ok(())
+    }
+
+    /// The `node` on the path, found as `add` found it, in the version's `engines`.
+    fn node(&self) -> Result<PathBuf, Refusal> {
+        let engines = self.pin.engines.text();
+        let refused = |why: String| Refusal {
+            code: "NODE_MODULE_NODE_MISSING",
+            message: format!("{} {} runs on node {engines}, and {why}. It was not started. Install a node in that range, then run the command again.", self.name, self.version),
+        };
+        let not_here = || refused("node is not on this machine's path".to_string());
+        let node = on_path("node").ok_or_else(not_here)?;
+        match version_of(&node) {
+            Err(_) => Err(not_here()),
+            Ok(Some(version)) if self.pin.engines.holds(&version) => Ok(node),
+            Ok(Some(version)) => Err(refused(format!("this machine has v{version}"))),
+            Ok(None) => Err(refused("`node --version` printed no version".to_string())),
+        }
+    }
+
+    fn not_installed_here(&self, why: String) -> Refusal {
+        Refusal {
+            code: "NODE_MODULE_NOT_INSTALLED_HERE",
+            message: format!(
+                "{} {} was not started: {why}. listen-fire starts a Node module only once listen-fire has installed it on this machine, in this project folder. Run listen-fire install, which shows what the module may do and asks.",
+                self.name, self.version
+            ),
+        }
+    }
+
+    fn outside(&self, what: &str, real: &Path, inside: &str) -> Refusal {
+        Refusal { code: "NODE_MODULE_START_OUTSIDE", message: format!("{what} leads to {}, outside {inside}. {} was not started.", real.display(), self.name) }
+    }
+
+    fn unreadable(&self, why: String) -> Refusal {
+        Refusal { code: "NODE_MODULE_START_UNREADABLE", message: format!("{why}. {} {} was not started.", self.name, self.version) }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A folder of its own under the system's temporary folder, removed when dropped.
+    pub(crate) struct Scratch(PathBuf);
+
+    impl Scratch {
+        pub(crate) fn new() -> Scratch {
+            let dir = std::env::temp_dir().join(format!("lf-node-start-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A project whose `lf.lock` pins `ocr=@acme/doc` as a Node module, with the folder npm would place for it and
+    /// this machine's record of the install in `records`.
+    pub(crate) struct Placed {
+        pub root: Scratch,
+        pub records: Scratch,
+        pub held: Installed,
+        pub pin: NodePin,
+    }
+
+    pub(crate) const PACKAGE: &str = "@lf-test/doc-module";
+
+    pub(crate) fn placed(entry: &str) -> Placed {
+        let root = Scratch::new();
+        let records = Scratch::new();
+        let pin = NodePin { package: PACKAGE.into(), start: "lf-external.yaml".into(), integrity: crate::node_module::tests::integrity(7), engines: crate::node_module::Engines::parse(">=24").unwrap() };
+        let mut lock = crate::installed::Lock::default();
+        lock.modules.insert("ocr=@acme/doc".into(), crate::installed::Locked { version: "1.0.0".into(), range: crate::module_source::Range::parse("1").unwrap(), listed: true, pin: Pin::Node(pin.clone()) });
+        lock.write(root.path()).unwrap();
+        let held = lock.installed(root.path()).remove(0);
+        let package = held.dir.join("node_modules").join(PACKAGE);
+        std::fs::create_dir_all(package.join("dist")).unwrap();
+        std::fs::write(package.join("lf-external.yaml"), entry).unwrap();
+        std::fs::write(package.join("dist/serve.js"), "").unwrap();
+        let npm_record = serde_json::json!({ "packages": { format!("node_modules/{PACKAGE}"): { "version": "1.0.0", "integrity": pin.integrity } } });
+        std::fs::write(held.dir.join(PLACED_RECORD), npm_record.to_string()).unwrap();
+        remember_in(records.path(), root.path(), "ocr=@acme/doc", "1.0.0", &pin).unwrap();
+        Placed { root, records, held, pin }
+    }
+
+    pub(crate) const ENTRY: &str = "name: doc\nkind: core\nslot: ocr\ncommand: [node, node_modules/@lf-test/doc-module/dist/serve.js, --quiet]\nenv:\n  ACME_DOC_MODE: plain\nsettings:\n  - { name: region, label: the region it reads in }\n";
+
+    pub(crate) fn start_of(at: &Placed) -> NodeStart {
+        let Fills::Process(ProcessModule { node: Some(start), .. }) = role_module(&at.held, Slot::Ocr).expect("a Node entry").fills else { panic!("a Node entry fills its role as a process") };
+        start
+    }
+
+    /// The process a start of the placed module runs, with `node` as the node found on the path.
+    pub(crate) fn started(at: &Placed, node: &Path) -> ProcessModule {
+        let start = start_of(at);
+        let entry = start.entry(at.records.path()).unwrap_or_else(|refusal| panic!("{refusal}"));
+        start.process_with(entry, node)
+    }
+
+    pub(crate) fn refused(at: &Placed) -> Refusal {
+        start_of(at).entry(at.records.path()).err().expect("the start is refused")
+    }
+
+    #[test]
+    fn a_start_is_refused_without_this_machines_record_of_the_install() {
+        let at = placed(ENTRY);
+        std::fs::remove_dir_all(at.records.path()).unwrap();
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
+        assert!(refusal.message.contains("this machine holds no record that listen-fire installed it in"), "{}", refusal.message);
+        assert!(refusal.message.ends_with("Run listen-fire install, which shows what the module may do and asks."), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_record_of_another_integrity_or_project_folder_is_refused() {
+        let at = placed(ENTRY);
+        let other = NodePin { integrity: crate::node_module::tests::integrity(8), ..at.pin.clone() };
+        remember_in(at.records.path(), at.root.path(), "ocr=@acme/doc", "1.0.0", &other).unwrap();
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
+        assert!(refusal.message.contains(&format!("this machine's record of its install names {PACKAGE}@1.0.0 with integrity {}", other.integrity)), "{}", refusal.message);
+        remember_in(at.records.path(), at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
+        assert!(start_of(&at).entry(at.records.path()).is_ok(), "the record names the lock's pin again");
+        let moved = Scratch::new();
+        let to = moved.path().join("proj");
+        std::fs::rename(at.root.path(), &to).unwrap();
+        let start = NodeStart { root: to.clone(), dir: to.join("lf-modules/ocr=@acme/doc"), ..start_of(&at) };
+        let refusal = start.entry(at.records.path()).err().expect("a moved project folder is refused");
+        assert!(refusal.message.contains("this machine holds no record"), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_folder_whose_npm_record_names_another_integrity_is_refused() {
+        let at = placed(ENTRY);
+        let npm_record = serde_json::json!({ "packages": { format!("node_modules/{PACKAGE}"): { "version": "1.0.0", "integrity": crate::node_module::tests::integrity(9) } } });
+        std::fs::write(at.held.dir.join(PLACED_RECORD), npm_record.to_string()).unwrap();
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
+        assert!(refusal.message.contains(&format!("lf-modules/ocr=@acme/doc/node_modules/.package-lock.json names {PACKAGE}@1.0.0 with integrity {}", crate::node_module::tests::integrity(9))), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_node_modules_folder_directly_in_lf_modules_is_refused() {
+        let at = placed(ENTRY);
+        std::fs::create_dir(at.root.path().join("lf-modules/node_modules")).unwrap();
+        assert_eq!(refused(&at).code, "NODE_MODULE_LOOKUP_ABOVE");
+    }
+
+    #[test]
+    fn an_entry_of_another_role_is_refused() {
+        let at = placed(&ENTRY.replace("slot: ocr", "slot: wake"));
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_ROLE_DIFFERS");
+        assert_eq!(refusal.message, format!("lf-modules/ocr=@acme/doc/node_modules/{PACKAGE}/lf-external.yaml says it fills the wake role, and lf.lock holds ocr=@acme/doc in the ocr role. It was not started."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_file_or_install_entry_that_leads_outside_the_package_is_refused() {
+        let at = placed(ENTRY);
+        let outside = Scratch::new();
+        std::fs::write(outside.path().join("serve.js"), "").unwrap();
+        let script = at.held.dir.join("node_modules").join(PACKAGE).join("dist/serve.js");
+        std::fs::remove_file(&script).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("serve.js"), &script).unwrap();
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_START_OUTSIDE");
+        assert!(refusal.message.starts_with("node_modules/@lf-test/doc-module/dist/serve.js leads to "), "{}", refusal.message);
+        let at = placed(&ENTRY.replace("node_modules/@lf-test/doc-module/dist/serve.js", "../../../elsewhere.js"));
+        std::fs::write(at.root.path().join("elsewhere.js"), "").unwrap();
+        assert_eq!(refused(&at).code, "NODE_MODULE_START_OUTSIDE");
+        let at = placed(ENTRY);
+        let entry = at.held.dir.join("node_modules").join(PACKAGE).join("lf-external.yaml");
+        std::fs::write(outside.path().join("lf-external.yaml"), ENTRY).unwrap();
+        std::fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("lf-external.yaml"), &entry).unwrap();
+        assert_eq!(refused(&at).code, "NODE_MODULE_START_OUTSIDE");
+    }
+
+    #[test]
+    fn a_command_that_is_not_node_and_a_file_is_refused() {
+        for command in ["[sh, -c, 'node x.js']", "[node, --require, /tmp/x.js, node_modules/@lf-test/doc-module/dist/serve.js]"] {
+            let at = placed(&ENTRY.replace("[node, node_modules/@lf-test/doc-module/dist/serve.js, --quiet]", command));
+            assert_eq!(refused(&at).code, "NODE_MODULE_START_UNREADABLE", "{command}");
+        }
+    }
+
+    #[test]
+    fn the_record_is_written_with_the_users_own_rights_and_forgotten() {
+        let at = placed(ENTRY);
+        let project = project_of(at.root.path()).unwrap();
+        let file = record_file(at.records.path(), &project, "ocr=@acme/doc");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(at.records.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let record: Record = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(record.role.as_deref(), Some("ocr"));
+        assert_eq!(record.integrity, at.pin.integrity);
+    }
+}

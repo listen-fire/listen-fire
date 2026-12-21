@@ -391,7 +391,7 @@ pub fn core_modules_in(dir: &Path) -> Result<Vec<crate::core::CoreModule>, Strin
         .map(|e| crate::core::CoreModule {
             slot: e.manifest.slot.as_deref().and_then(crate::core::Slot::of).expect("a core manifest's slot is validated"),
             settings: std::borrow::Cow::Owned(e.manifest.settings),
-            fills: crate::core::Fills::Process(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field) }),
+            fills: crate::core::Fills::Process(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field), node: None }),
             name: std::borrow::Cow::Owned(e.manifest.name),
         })
         .collect())
@@ -418,16 +418,23 @@ fn scan_folders(externals_dir: &Path) -> Result<Vec<External>, String> {
         if !file.exists() {
             continue;
         }
-        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let manifest: ExternalManifest = serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-        validate(&manifest).map_err(|issue| format!("{}: {issue}", file.display()))?;
-        let reaches = [manifest.command.is_some(), manifest.url.is_some(), manifest.module.is_some(), manifest.component.is_some()].iter().filter(|r| **r).count();
-        if reaches != 1 {
-            return Err(format!("{}: an external needs exactly one of `command`, `url`, `module` or `component`", file.display()));
-        }
+        let manifest = read_settings_file(&file)?;
         found.push(External { dir, manifest, installed: None });
     }
     Ok(found)
+}
+
+/// A settings file read and checked as the externals folder's are: a hand written one, or the install entry an
+/// installed Node module's package ships (crate::node_start).
+pub(crate) fn read_settings_file(file: &Path) -> Result<ExternalManifest, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let manifest: ExternalManifest = serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    validate(&manifest).map_err(|issue| format!("{}: {issue}", file.display()))?;
+    let reaches = [manifest.command.is_some(), manifest.url.is_some(), manifest.module.is_some(), manifest.component.is_some()].iter().filter(|r| **r).count();
+    if reaches != 1 {
+        return Err(format!("{}: an external needs exactly one of `command`, `url`, `module` or `component`", file.display()));
+    }
+    Ok(manifest)
 }
 
 /// `field`'s value read as a module name, refused when it does not read as one or names a part built into listen-fire.
@@ -2247,6 +2254,20 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "wasm")]
+    #[test]
+    fn an_installed_node_module_is_started_from_its_packages_install_entry() {
+        use crate::node_start::tests::{placed, started, ENTRY, PACKAGE};
+        let at = placed(ENTRY);
+        let module = crate::node_start::role_module(&at.held, crate::core::Slot::Ocr).expect("a Node entry fills its role");
+        assert_eq!(module.written(), "ocr=@acme/doc", "named as the project writes it, not by its install entry's name");
+        let process = started(&at, Path::new("/opt/node/bin/node"));
+        let package = std::fs::canonicalize(&at.held.dir).unwrap().join("node_modules").join(PACKAGE);
+        assert_eq!(process.command, ["/opt/node/bin/node".to_string(), package.join("dist/serve.js").display().to_string(), "--quiet".to_string()]);
+        assert_eq!(process.dir, at.held.dir, "it runs in its folder in lf-modules/, as the install entry's paths read");
+        assert_eq!(process.env, BTreeMap::from([("ACME_DOC_MODE".to_string(), "plain".to_string())]), "the install entry's env, as a hand written one's");
+        assert_eq!((process.url, process.auth_field, process.node), (None, None, None));
+    }
+
     #[test]
     fn a_missing_component_file_names_the_build_command() {
         let folder = std::env::temp_dir().join(format!("lf-unbuilt-component-{}", std::process::id()));

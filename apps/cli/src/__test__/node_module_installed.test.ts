@@ -1,0 +1,214 @@
+// An installed Node module started by the host to fill a role, end to end with the real binary: `add --yes` installs
+// it from the list in memory and the npm registry stand in on loopback (node_module_world.ts), lf.yaml names it under
+// `core:`, and `connect` or a run starts it. The package's start file is a small program that notes what it was given
+// (its environment, arguments, open files and folder) and then runs this repository's fake role module. Every run
+// has a scratch HOME and its install records in the test's own scratch folder. Without node 24 and npm, or openssl,
+// a test skips by name.
+
+import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+
+import { PACKAGE, SKIP, type World, closing, facts, publishTop, run, world } from './node_module_world';
+
+const FAKES = resolve(__dirname);
+const TSX = require.resolve('tsx/cjs');
+
+/** What the start file noted of its own start. */
+interface Started {
+  env: Record<string, string>;
+  argv: string[];
+  cwd: string;
+  fds: string[];
+}
+
+/** The start file: it notes what it was given, then runs `fake` with node, the condition the fakes are written for
+ *  and tsx, passing its streams on, and ends with it. */
+const startFile = (log: string, fake: string): string => `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ env: process.env, argv: process.argv, cwd: process.cwd(), fds: fs.readdirSync('/dev/fd') }));
+const watch = require('node:path').join(__dirname, 'watch.js');
+const child = spawn(process.execPath, ['--conditions=movement-engine-internals', '--require', ${JSON.stringify(TSX)}, '--require', watch, ${JSON.stringify(fake)}], { stdio: 'inherit' });
+child.on('exit', (code) => process.exit(code ?? 1));
+`;
+
+/** Loaded into the fake: it ends when the start file does, however that ends, as listen-fire stops a module it started. */
+const WATCH = `const parent = process.ppid;
+setInterval(() => { if (process.ppid !== parent) process.exit(0); }, 200).unref();
+`;
+
+const ENTRY: Record<'ocr' | 'wake', string[]> = {
+  ocr: ['  - { name: watermark, label: text appended to each page }'],
+  wake: ['  - { name: target, label: where a wake is delivered }'],
+};
+
+/** The package's install entry: the role, the start file in the package, the role's one setting. */
+const installEntry = (role: 'ocr' | 'wake'): string =>
+  ['name: doc', 'kind: core', `slot: ${role}`, `command: [node, node_modules/${PACKAGE}/dist/serve.js]`, 'settings:', ...ENTRY[role], ''].join('\n');
+
+interface Added {
+  at: World;
+  role: 'ocr' | 'wake';
+  written: string;
+  /** Where the start file notes its start. */
+  log: string;
+  folder: string;
+  packageFolder: string;
+  records: string;
+}
+
+/** A project with `<role>=@acme/doc` added from the list with `--yes` and named under lf.yaml's `core:`. */
+async function added(role: 'ocr' | 'wake'): Promise<Added> {
+  const at = await world();
+  const log = join(at.scratch, 'started.json');
+  const fake = join(FAKES, `${role}_module/serve.ts`);
+  const integrity = publishTop(at, '1.0.0', { files: { 'lf-external.yaml': installEntry(role), 'dist/serve.js': startFile(log, fake), 'dist/watch.js': WATCH } });
+  const written = `${role}=@acme/doc`;
+  at.list.put(written, JSON.stringify({ name: '@acme/doc', role, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': facts(integrity) } } }));
+  const addition = await run(at, ['add', written, '--yes']);
+  assert.equal(addition.code, 0, addition.out);
+  writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\ncore:\n  ${role}: "@acme/doc"\n`);
+  const folder = join(at.dir, 'lf-modules', `${role}=@acme`, 'doc');
+  return { at, role, written, log, folder, packageFolder: join(folder, 'node_modules', PACKAGE), records: at.env.LF_INSTALL_RECORDS_DIR ?? '' };
+}
+
+const SETTING = { ocr: 'watermark=W', wake: 'target=http://127.0.0.1:9/' };
+
+/** `connect` of the added module, which starts it and reads its manifest answer. */
+const connect = (added: Added, env: Record<string, string | undefined> = {}) => run(added.at, ['connect', added.written, '--yes', '--setting', SETTING[added.role]], env);
+
+const startedWith = (added: Added): Started => JSON.parse(readFileSync(added.log, 'utf8')) as Started;
+
+/** Refused by `code` before anything of the module started. */
+async function refusedBeforeTheStart(added: Added, code: string, env: Record<string, string | undefined> = {}): Promise<string> {
+  rmSync(added.log, { force: true });
+  const connected = await connect(added, env);
+  assert.notEqual(connected.code, 0, connected.out);
+  assert.match(connected.out, new RegExp(`\\(${code}\\)`), connected.out);
+  assert.equal(existsSync(added.log), false, 'nothing of the module started');
+  return connected.out;
+}
+
+test('an added Node module fills the ocr role', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const connected = await connect(at);
+  assert.equal(connected.code, 0, connected.out);
+  assert.match(connected.out, /ocr=@acme\/doc answered as a ocr module/);
+  const started = startedWith(at);
+  assert.equal(started.argv[1], join(realpathSync(at.packageFolder), 'dist/serve.js'), 'the start file in the package, by its real path');
+  assert.equal(realpathSync(started.cwd), realpathSync(at.folder), 'it runs in its folder in lf-modules/');
+  // The record of this machine's install, kept with the user's own rights only.
+  const [record, ...more] = readdirSync(at.records);
+  assert.ok(record !== undefined && more.length === 0, `one record: ${readdirSync(at.records).join(', ')}`);
+  assert.equal(statSync(at.records).mode & 0o777, 0o700);
+  assert.equal(statSync(join(at.records, record)).mode & 0o777, 0o600);
+  const kept = JSON.parse(readFileSync(join(at.records, record), 'utf8'));
+  assert.deepEqual({ ...kept, project: undefined }, { project: undefined, module: 'ocr=@acme/doc', role: 'ocr', package: PACKAGE, version: '1.0.0', integrity: kept.integrity });
+  assert.equal(kept.project, realpathSync(at.at.dir));
+});
+
+test('an added Node module fills the wake role and is told of queued work', { skip: SKIP }, async () => {
+  const at = await added('wake');
+  const kinds: string[] = [];
+  const endpoint = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk: Buffer) => (body += chunk.toString()));
+    request.on('end', () => {
+      kinds.push((JSON.parse(body) as { kind: string }).kind);
+      response.end();
+    });
+  });
+  await new Promise<void>((done) => endpoint.listen(0, '127.0.0.1', done));
+  closing.push(() => new Promise<void>((done) => endpoint.close(() => done())));
+  const bound = endpoint.address();
+  assert.ok(bound !== null && typeof bound !== 'string');
+  const connected = await run(at.at, ['connect', at.written, '--yes', '--setting', `target=http://127.0.0.1:${bound.port}/start`]);
+  assert.equal(connected.code, 0, connected.out);
+  assert.match(connected.out, /wake=@acme\/doc answered as a wake module/);
+  writeFileSync(join(at.at.dir, 'movements', 'later.mvt'), 'function later(run: <manual-[:Invocations]->>) {\n  await sleep(0s)\n}\n\nlisten to manual-[:Invocations]-> fire later\n');
+  const ran = await run(at.at, ['run', 'later']);
+  assert.equal(ran.code, 0, ran.out);
+  assert.ok(kinds.includes('resume_timer'), `the wake module was told of the run's timer (it was told of: ${kinds.join(', ') || 'nothing'})\n${ran.out}`);
+});
+
+test('a folder whose package-lock no longer names the locked integrity is refused before the start', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const placed = join(at.folder, 'node_modules', '.package-lock.json');
+  const record = JSON.parse(readFileSync(placed, 'utf8'));
+  record.packages[`node_modules/${PACKAGE}`].integrity = `sha512-${Buffer.alloc(64, 1).toString('base64')}`;
+  writeFileSync(placed, JSON.stringify(record));
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE');
+  assert.match(out, /lf-modules\/ocr=@acme\/doc\/node_modules\/\.package-lock\.json names @lf-test\/doc-module@1\.0\.0 with integrity sha512-AQEB/);
+  assert.match(out, /Run listen-fire install, which shows what the module may do and asks\./);
+});
+
+test('a cloned project with a ready made folder and lock and no record is refused before the start', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const clone = join(mkdtempSync(join(at.at.scratch, 'clone-')), 'proj');
+  cpSync(at.at.dir, clone, { recursive: true });
+  const cloned: Added = { ...at, at: { ...at.at, dir: clone } };
+  const out = await refusedBeforeTheStart(cloned, 'NODE_MODULE_NOT_INSTALLED_HERE');
+  assert.match(out, /this machine holds no record that listen-fire installed it in /);
+  // The project folder that installed it still starts it.
+  assert.equal((await connect(at)).code, 0);
+});
+
+test('a record for another integrity is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const [record = ''] = readdirSync(at.records);
+  const kept = JSON.parse(readFileSync(join(at.records, record), 'utf8'));
+  writeFileSync(join(at.records, record), JSON.stringify({ ...kept, integrity: `sha512-${Buffer.alloc(64, 2).toString('base64')}` }));
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE');
+  assert.match(out, /this machine's record of its install names @lf-test\/doc-module@1\.0\.0 with integrity sha512-AgIC/);
+});
+
+test('the environment override lets a second scratch HOME start it', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const second = join(at.at.scratch, 'second-home');
+  mkdirSync(second);
+  // Another user, with the records of its own home: none.
+  await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE', { HOME: second, LF_INSTALL_RECORDS_DIR: undefined });
+  // Pointed at the records the install wrote.
+  const connected = await connect(at, { HOME: second });
+  assert.equal(connected.code, 0, connected.out);
+  assert.ok(existsSync(at.log), 'it started');
+});
+
+test('a start file that is a link pointing outside is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const start = join(at.packageFolder, 'dist', 'serve.js');
+  const outside = join(at.at.scratch, 'outside-serve.js');
+  cpSync(start, outside);
+  rmSync(start);
+  symlinkSync(outside, start);
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_START_OUTSIDE');
+  assert.match(out, /node_modules\/@lf-test\/doc-module\/dist\/serve\.js leads to .*outside-serve\.js, outside its package's folder\./);
+});
+
+test('a role that differs is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  writeFileSync(join(at.packageFolder, 'lf-external.yaml'), installEntry('ocr').replace('slot: ocr', 'slot: wake'));
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_ROLE_DIFFERS');
+  assert.match(out, /lf-external\.yaml says it fills the wake role, and lf\.lock holds ocr=@acme\/doc in the ocr role\. It was not started\./);
+});
+
+test('lf-modules/node_modules is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  mkdirSync(join(at.at.dir, 'lf-modules', 'node_modules'));
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_LOOKUP_ABOVE');
+  assert.match(out, /lf-modules\/node_modules is there, and nothing listen-fire does puts it there/);
+});
+
+test('the made up secret does not arrive', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const connected = await connect(at, { LF_TEST_SECRET: 'not-for-the-module' });
+  assert.equal(connected.code, 0, connected.out);
+  const started = startedWith(at);
+  assert.equal(started.env.LF_TEST_SECRET, undefined, 'the host environment does not reach the module');
+  assert.equal(started.env.HOME, undefined, 'nor does HOME');
+  // What a started Node module is given, for the report.
+  console.log(`given: env ${Object.keys(started.env).sort().join(', ')}; argv ${started.argv.length}; fds ${started.fds.join(', ')}`);
+});

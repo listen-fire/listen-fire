@@ -191,11 +191,15 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                     }
                 }
                 let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
-                lock.modules.insert(name.clone(), locked);
+                let was_node = lock.modules.insert(name.clone(), locked).is_some_and(|was| matches!(was.pin, Pin::Node(_)));
                 if let Err(refusal) = lock.write(&project.root) {
                     // The folder is in place by now, so a person still needs to know `.gitignore` was left alone.
                     say_notes(out, note)?;
                     return Err(refusal.into());
+                }
+                // The Node module the component replaced is no longer installed here.
+                if was_node {
+                    crate::node_start::forget(&project.root, &name);
                 }
                 line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
                 match (entry.manifest.role, settings) {
@@ -754,7 +758,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     // A Node module's new folder is kept only once lf.lock pins it; otherwise its old one is put back, and said so.
     let swapped: Vec<String> = match written {
         Ok(()) => {
-            notes.extend(swaps.into_iter().filter_map(node_install::Swapped::keep));
+            notes.extend(swaps.into_iter().flat_map(node_install::Swapped::keep));
             Vec::new()
         }
         Err(_) => swaps.into_iter().map(node_install::Swapped::put_back).collect(),

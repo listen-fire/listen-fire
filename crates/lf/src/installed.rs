@@ -967,6 +967,11 @@ pub fn protocol_refusal(manifest: &ModuleManifest) -> Option<Refusal> {
 }
 
 impl Installed {
+    /// The project folder whose `lf.lock` holds it.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// A Node module is not loaded as a component: the refusal of every path that would.
     pub fn node_not_started(&self) -> Refusal {
         Refusal {
@@ -1392,6 +1397,9 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     // The lock goes first: a crash after it leaves an unlocked folder, which
     // `check` warns about and `install` removes.
     lock.write(root)?;
+    if let Pin::Node(_) = removed.pin {
+        crate::node_start::forget(root, name);
+    }
     remove_module_folder(&module_dir(root, &module)).map_err(|e| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") })?;
     Ok(removed)
 }

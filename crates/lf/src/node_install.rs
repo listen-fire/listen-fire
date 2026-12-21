@@ -18,7 +18,7 @@ use sha2::{Digest, Sha512};
 use crate::installed::{folder_chain, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
 use crate::module_name::ModuleName;
 use crate::modules_list::{Listing, NodeVersion};
-use crate::node_module::{is_integrity, is_package_name, NodePin};
+use crate::node_module::{is_integrity, is_package_name, on_path, version_of, NodePin};
 
 /// npm 10 is the oldest that reads a published shrinkwrap and `--omit=dev` as this module relies on; Node 24 ships 11.
 const OLDEST_NPM: u64 = 10;
@@ -141,7 +141,9 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
         format!("  npm will fetch and install {packages} on this machine, {user}: {} on disk.", on_disk(node.installed_bytes)),
         format!("  It runs as a program of its own, on node {} ({here}). npm {OLDEST_NPM} or later installs it.", node.engines.text()),
         "  listen-fire does not limit what it does. It can reach any address, read and write any file".to_string(),
-        "  your user can, and start other programs. listen-fire does not check its files again before it starts it.".to_string(),
+        "  your user can, and start other programs.".to_string(),
+        "  Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm's".to_string(),
+        "  record of the folder names this version and checksum. It does not check the installed files again.".to_string(),
     ];
     let hosts = listing.hosts.iter().map(|host| shown(host)).collect::<Vec<_>>().join(", ");
     lines.push(match (&listing.reaches_any_host, listing.hosts.is_empty()) {
@@ -175,26 +177,14 @@ fn on_disk(bytes: u64) -> String {
     }
 }
 
-/// A program in a folder the path names by its full path: an entry such as `.` or `node_modules/.bin` would let
-/// the folder the command runs in, the project, choose the program.
-fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(program)).find(|candidate| candidate.is_file())
-}
-
-/// A program's `--version`, read as a version with or without a leading `v`; `Err` when it does not start. It runs
-/// outside the project, so no project file is read for it.
-fn version_of(program: &Path) -> Result<Option<Version>, std::io::Error> {
-    let out = Command::new(program).arg("--version").current_dir(std::env::temp_dir()).stdin(Stdio::null()).stderr(Stdio::null()).output()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    Ok(out.status.success().then(|| Version::parse(text.trim().trim_start_matches('v')).ok()).flatten())
-}
-
 /// A checked install waiting beside the module's place. Dropped without `place`, its folder is removed.
 pub struct Staged {
     folder: PathBuf,
     root: PathBuf,
     name: String,
+    /// What this machine's install record will name once `lf.lock` pins the folder (crate::node_start).
+    version: String,
+    pin: NodePin,
     outcome: String,
     edits_gitignore: bool,
     placed: bool,
@@ -247,7 +237,16 @@ impl Staged {
             return Err(not_written(e));
         }
         self.placed = true;
-        Ok(Swapped { target, aside: had.then_some(aside), root: self.root.clone(), name: self.name.clone(), edits_gitignore: self.edits_gitignore, settled: false })
+        Ok(Swapped {
+            target,
+            aside: had.then_some(aside),
+            root: self.root.clone(),
+            name: self.name.clone(),
+            version: self.version.clone(),
+            pin: self.pin.clone(),
+            edits_gitignore: self.edits_gitignore,
+            settled: false,
+        })
     }
 }
 
@@ -259,6 +258,8 @@ pub struct Swapped {
     aside: Option<PathBuf>,
     root: PathBuf,
     name: String,
+    version: String,
+    pin: NodePin,
     edits_gitignore: bool,
     settled: bool,
 }
@@ -272,20 +273,28 @@ impl Drop for Swapped {
 }
 
 impl Swapped {
-    /// `lf.lock` pins the new folder: the old one is deleted. Returns the line saying `.gitignore` was left alone, when it was.
-    pub fn keep(mut self) -> Option<String> {
+    /// `lf.lock` pins the new folder: the old one is deleted, and this machine records the install, which a start of
+    /// the module requires. Returns the lines to print: that the record could not be written, and that `.gitignore`
+    /// was left alone, when either happened.
+    pub fn keep(mut self) -> Vec<String> {
         self.settled = true;
         if let Some(aside) = &self.aside {
             let _ = std::fs::remove_dir_all(aside);
         }
         let _ = remove_partials(&self.root);
-        if !self.edits_gitignore {
-            return None;
+        let mut notes = Vec::new();
+        if let Err(why) = crate::node_start::remember(&self.root, &self.name, &self.version, &self.pin) {
+            notes.push(format!(
+                "listen-fire could not write this machine's record of installing {} ({why}), so its start is refused until listen-fire install writes it.",
+                self.name
+            ));
         }
-        match crate::init::ensure_ignored(&self.root, &[&format!("{MODULES_DIR}/")]) {
-            crate::init::Ignoring::Added(_) => None,
-            crate::init::Ignoring::LeftAlone(note) => Some(note),
+        if self.edits_gitignore {
+            if let crate::init::Ignoring::LeftAlone(note) = crate::init::ensure_ignored(&self.root, &[&format!("{MODULES_DIR}/")]) {
+                notes.push(note);
+            }
         }
+        notes
     }
 
     /// The new folder goes and the old one takes its place again; the sentence saying so, or saying what is left.
@@ -321,7 +330,16 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     std::fs::create_dir_all(&base).map_err(not_written)?;
     let made = base.join(format!(".partial-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&made).map_err(not_written)?;
-    let staged = Staged { folder: made, root: install.root.to_path_buf(), name: install.name.to_string(), outcome: install.outcome.to_string(), edits_gitignore: install.edits_gitignore, placed: false };
+    let staged = Staged {
+        folder: made,
+        root: install.root.to_path_buf(),
+        name: install.name.to_string(),
+        version: install.version.to_string(),
+        pin: install.pin.clone(),
+        outcome: install.outcome.to_string(),
+        edits_gitignore: install.edits_gitignore,
+        placed: false,
+    };
     // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
     let folder = std::fs::canonicalize(&staged.folder).map_err(not_written)?;
     let registry = public_registry();
@@ -1128,7 +1146,9 @@ mod tests {
                 "  npm will fetch and install 63 packages on this machine, as your user (henry): 49 MB on disk.",
                 "  It runs as a program of its own, on node >=24 (this machine has v24.23.0). npm 10 or later installs it.",
                 "  listen-fire does not limit what it does. It can reach any address, read and write any file",
-                "  your user can, and start other programs. listen-fire does not check its files again before it starts it.",
+                "  your user can, and start other programs.",
+                "  Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm's",
+                "  record of the folder names this version and checksum. It does not check the installed files again.",
                 "  Its author says it may reach any host: \"It reaches the Google endpoints of the region its settings name.\"",
                 "  It takes a Google service account's private key as a setting and signs with it itself.",
                 "  Built from https://github.com/listen-fire/gcp-document-ai at 3f2a91c (npm's provenance statement).",

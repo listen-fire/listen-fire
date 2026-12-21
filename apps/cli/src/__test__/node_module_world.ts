@@ -286,6 +286,8 @@ export async function world(extraConfig: Record<string, string> = {}): Promise<W
     HOME: home,
     LF_MODULES_LIST: list.base,
     LF_CACHE_DIR: join(scratch, 'lf-cache'),
+    // This machine's records of Node installs, kept in the scratch folder: never the user's own.
+    LF_INSTALL_RECORDS_DIR: join(scratch, 'install-records'),
     npm_config_userconfig: npmrc,
     npm_config_globalconfig: join(scratch, 'globalnpmrc'),
     npm_config_cache: join(scratch, 'npm-cache'),

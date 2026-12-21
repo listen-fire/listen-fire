@@ -705,6 +705,15 @@ impl SlotClient {
     /// under its install's `fields` (its settings, its secret, its outgoing auth).
     pub fn start(kind: &str, name: &str, process: &ProcessModule, fields: &BTreeMap<String, String>) -> Result<SlotClient, String> {
         let label = format!("the {kind} module {name}");
+        // An installed Node module is checked now, before anything of it starts, and is then started as a hand written one is.
+        let checked;
+        let process = match &process.node {
+            Some(node) => {
+                checked = node.process()?;
+                &checked
+            }
+            None => process,
+        };
         // Its settings: every field but what proves listen-fire to it and to its platform.
         let declared: Obj = sent(fields).filter(|(k, _)| Some(k.as_str()) != process.auth_field.as_deref()).map(|(k, v)| (k.clone(), Js::str(v))).collect();
         let (target, auth) = match &process.url {
@@ -1220,7 +1229,7 @@ mod tests {
     /// that call is answered.
     #[test]
     fn a_call_is_answered_while_a_manifest_read_on_the_callers_thread_stands_still() {
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(limiter_answering()), auth_field: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(limiter_answering()), auth_field: None, node: None };
         let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(5));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _entered = runtime.enter();
@@ -1368,7 +1377,7 @@ mod tests {
 
     #[test]
     fn a_process_role_modules_first_call_carries_no_setting_when_the_install_holds_a_key() {
-        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: None, env: BTreeMap::new() };
+        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: None, env: BTreeMap::new(), node: None };
         let first = |fields: &[(&str, &str)]| {
             let fields: BTreeMap<String, String> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let client = SlotClient::start("limiter", "probe", &process, &fields).unwrap();
@@ -1388,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_process_role_module_is_sent_every_setting_of_its_install_after_its_first_call() {
-        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: Some("server_secret".into()), env: BTreeMap::new() };
+        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: Some("server_secret".into()), env: BTreeMap::new(), node: None };
         let fields: BTreeMap<String, String> =
             [("model", "m"), ("region", "eu"), ("project", "p"), ("server_secret", "proves-listen-fire"), ("outgoing_token", "held-back"), ("credentials", "named like a declaration")].map(|(k, v)| (k.to_string(), v.to_string())).into();
         let client = SlotClient::start("ocr", "probe", &process, &fields).unwrap();
@@ -1739,7 +1748,7 @@ mod tests {
         if let Js::Obj(members) = &mut manifest {
             members.insert("credentials".into(), Js::parse(format!("[{}]", GOOGLE_FOR_A_PROCESS).as_bytes()).unwrap());
         }
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering(manifest)), auth_field: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering(manifest)), auth_field: None, node: None };
         let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap();
         let refused = client.call("limiter.open", Obj::new()).unwrap_err();
         assert_eq!(refused.code, crate::oauth2::DECLARATION_REFUSED);

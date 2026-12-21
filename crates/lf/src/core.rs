@@ -155,6 +155,12 @@ impl CoreModule {
             fills: Fills::Installed(InstalledRole { module: held.module.clone(), installed: held.clone() }),
         }
     }
+
+    /// What fills `slot` when the lock holds `held` under it: a Node module started as a process, in any role a
+    /// process fills; else the installed component, in a role this release runs one in; else nothing.
+    pub fn held(held: &crate::installed::Installed, slot: Slot) -> Option<CoreModule> {
+        crate::node_start::role_module(held, slot).or_else(|| crate::role_contract::runs(slot).map(|_| CoreModule::installed(held, slot)))
+    }
 }
 
 /// What a command lends an installed module that fills a role of `lf:module/net`.
@@ -265,6 +271,8 @@ pub struct ProcessModule {
     pub url: Option<String>,
     /// The install field holding a remote module's secret (lf-external.yaml's `auth.field`).
     pub auth_field: Option<String>,
+    /// An installed Node module: its command is read from its package and checked as it starts, never before.
+    pub node: Option<crate::node_start::NodeStart>,
 }
 
 const fn built_in(name: &'static str, slot: Slot, settings: &'static [Setting]) -> CoreModule {
@@ -553,8 +561,10 @@ impl CoreChoice {
                     return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
                 }
                 (Some(module), _) => module.clone(),
-                (None, Some(held)) if crate::role_contract::runs(slot).is_some() => CoreModule::installed(held, slot),
-                (None, Some(held)) => return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(&held.module, Doing::Run))),
+                (None, Some(held)) => match CoreModule::held(held, slot) {
+                    Some(module) => module,
+                    None => return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(&held.module, Doing::Run))),
+                },
                 (None, None) if slot == Slot::Judge && RETIRED_BUNDLED_JUDGES.contains(&module_name.as_str()) => return Err(bundled_judge_retired(at, module_name)),
                 (None, None) => return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() }))),
             };
@@ -1150,7 +1160,7 @@ mod tests {
     }
 
     fn process_module(name: &str, slot: Slot) -> CoreModule {
-        let process = ProcessModule { dir: PathBuf::from("/p/externals/x"), command: vec!["./store".into()], env: BTreeMap::new(), url: None, auth_field: None };
+        let process = ProcessModule { dir: PathBuf::from("/p/externals/x"), command: vec!["./store".into()], env: BTreeMap::new(), url: None, auth_field: None, node: None };
         CoreModule { name: Cow::Owned(name.into()), slot, settings: Cow::Owned(Vec::new()), fills: Fills::Process(process) }
     }
 
