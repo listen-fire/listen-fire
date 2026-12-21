@@ -6,6 +6,7 @@
 // an event too deep to read.
 
 import { META_RECORD_TYPE, makeStablePosition } from 'engine-contracts';
+import { writeFailureUnder } from 'engine-contracts/protocol';
 import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
 
 import { McpAdapter } from '../adapter';
@@ -132,5 +133,25 @@ describe('a call against the fake server', () => {
     const error = await failureOf(connection({ fetch: cut }).listTools());
     expect((error as Error).message).toContain('the call is over');
     expect((error as Error).message).not.toMatch(/write/);
+  });
+
+  it.each([
+    ['initialize', 'listen-fire stopped this request: the call is over'],
+    ['initialize', 'listen-fire refused this request: the call it was made for has ended'],
+    ['tools/list', 'listen-fire stopped this request: the call is over'],
+  ])('fails a read whose %s the host ended (%s) with no write verdict anywhere under it', async (method, text) => {
+    const cut: typeof fetch = (input, init) => {
+      if (typeof init?.body === 'string' && init.body.includes(`"${method}"`)) return Promise.reject(new Error(text));
+      return fetch(input, init);
+    };
+    const adapter = new McpAdapter(async () => connection({ fetch: cut }));
+    const error = await failureOf(adapter.getRelated({
+      position: makeStablePosition({ adapterType: 'mcp', recordType: META_RECORD_TYPE, recordId: 'root', data: {} }),
+      direction: 'outgoing',
+      fieldId: 'search_issues',
+      where: { type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'query' }, right: { type: 'static', value: 'slow' } },
+    } as never));
+    expect(error).toBeInstanceOf(Error);
+    expect(writeFailureUnder(error)).toBeUndefined();
   });
 });

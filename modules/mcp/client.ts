@@ -201,7 +201,8 @@ export class McpConnection {
       if (error instanceof Refused) throw new McpNotSent(error.message, { cause: error });
       const failed = failure(this.address, error);
       if (!calling) throw failed;
-      if (state.reach === 'not sent') throw new McpNotSent(failed.message, { cause: error });
+      // Not the error under it: the kit words every POST as a write, and a read's failure must carry no write verdict for the host to find.
+      if (state.reach === 'not sent') throw new McpNotSent(failed.message);
       if (state.readOnly) throw failed;
       throw writeFailure(failed.message, writeOutcomeOf(error, { reach: state.reach }), error);
     } finally {
