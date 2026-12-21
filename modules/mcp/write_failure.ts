@@ -1,6 +1,6 @@
 // What a failed call to a tool that changes things is reported as. A person
 // deciding whether to run again needs one of two answers: it did nothing
-// (running again is safe), or it may have been done (running again may do it
+// (running again does it once), or it may have been done (running again may do it
 // twice). The call is "may have applied" unless it provably did not reach the
 // work, so a failure the module does not recognise is the cautious answer.
 
