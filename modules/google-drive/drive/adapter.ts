@@ -79,6 +79,7 @@ function grantedToDriveItem(g: GrantedDriveItem): DriveItem {
 }
 
 const GOOGLE_NATIVE_PREFIX = 'application/vnd.google-apps.';
+const DRIVE_SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
 /** What a Google native file is called, by its type; a file with bytes has
  *  none of these types. */
@@ -281,6 +282,9 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
     const named = ref.name !== undefined ? `'${ref.name}'` : 'a file';
     const id = fileHandle(ref);
     if (id === undefined || id === '') throw new Error(`Google Drive cannot download ${named}: the file value names no Drive file.`);
+    if (ref.contentType === DRIVE_SHORTCUT_MIME) {
+      throw new Error(`Google Drive cannot download ${named} (${id}): it is a shortcut, and the module does not follow a shortcut to its target. Move the target file instead.`);
+    }
     const native = nativeKind(ref.contentType);
     if (native !== undefined) {
       throw new Error(`Google Drive cannot download ${named} (${id}): it is ${native}, which has no bytes to download, and exporting it to another format is not supported yet.`);

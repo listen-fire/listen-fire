@@ -351,7 +351,7 @@ async function createUpload(input: {
     length: resolved.length,
     mimeType: resolved.contentType,
   });
-  log.info(`[GDrive] Uploaded "${name}" → ${result.id}`);
+  log.info(`[GDrive] Uploaded ${JSON.stringify(name)} → ${result.id}`);
   return {
     adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
     externalId: result.id,

@@ -36,7 +36,7 @@ async function bytesOf(body: unknown): Promise<Uint8Array | null> {
 
 const SESSION = 'https://drive.test/upload/drive/v3/files?uploadType=resumable&upload_id=s-1';
 
-function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[] }) {
+function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[]; log?: (line: string) => void }) {
   const sent: Sent[] = [];
   const opened: FileRef[] = [];
   const answers = [...input.answers];
@@ -64,7 +64,7 @@ function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uin
     readFile: async () => {
       throw new Error('nothing is fetched at a url');
     },
-    log: quiet,
+    log: input.log === undefined ? quiet : { ...quiet, info: input.log },
   });
   return { adapter, sent, opened };
 }
@@ -94,7 +94,7 @@ describe('an upload of a file listen-fire holds', () => {
     const { adapter, sent, opened } = harness({ answers: [opensSession, madeFile], chunks });
     const result = await adapter.createRecord(write(stored(6)));
     expect(result.externalId).toBe('up-1');
-    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(['POST https://drive.test/upload/drive/v3/files?fields=id%2CwebViewLink&uploadType=resumable', `PUT ${SESSION}`]);
+    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(['POST https://drive.test/upload/drive/v3/files?fields=id%2CwebViewLink%2Csize&uploadType=resumable', `PUT ${SESSION}`]);
     const [open, put] = sent;
     expect(open.headers).toMatchObject({ 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/pdf', 'x-upload-content-length': '6', authorization: 'Bearer tok' });
     expect(JSON.parse(new TextDecoder().decode(open.body ?? new Uint8Array()))).toEqual({ name: 'report.pdf', parents: ['fold-1'] });
@@ -173,7 +173,7 @@ describe('an upload interrupted after it may have reached Google', () => {
     const { adapter, sent } = harness({ answers: [opensSession, cut, madeFile], chunks });
     const result = await adapter.createRecord(write(stored(6)));
     expect(result.externalId).toBe('up-1');
-    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(['POST https://drive.test/upload/drive/v3/files?fields=id%2CwebViewLink&uploadType=resumable', `PUT ${SESSION}`, `PUT ${SESSION}`]);
+    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(['POST https://drive.test/upload/drive/v3/files?fields=id%2CwebViewLink%2Csize&uploadType=resumable', `PUT ${SESSION}`, `PUT ${SESSION}`]);
     expect(askedStatus(sent[2])).toBe(true);
   });
 
@@ -348,5 +348,53 @@ describe('where an upload goes, and what goes in its headers', () => {
   it('shows a control character in a name as ? in its texts', async () => {
     const { adapter } = harness({ answers: [opensAt('https://elsewhere.example/up')], chunks });
     await expect(adapter.createRecord(write(stored(6), 'a\r\nb.pdf'))).rejects.toThrow("Google Drive: uploading 'a??b.pdf' failed:");
+  });
+});
+
+describe('what an upload that fails is reported as', () => {
+  const chunks = [new Uint8Array([1, 2, 3, 4, 5, 6])];
+  const busy = (): Response => Response.json({ error: { code: 503, message: 'Backend Error' } }, { status: 503 });
+  const cut = (): Response => {
+    throw new TypeError('fetch failed');
+  };
+
+  it('sends the open request again after a server error, since a session alone makes no file', async () => {
+    const { adapter, sent } = harness({ answers: [busy, opensSession, madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'POST', 'PUT']);
+  });
+
+  it.each([
+    ['server errors', busy],
+    ['a connection cut off', cut],
+  ])('is not applied when every try of the open request meets %s', async (_what, failing) => {
+    const { adapter, opened } = harness({ answers: [failing, failing, failing, failing], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' failed: no upload session was opened \(.*\)\. Nothing was sent\.$/);
+    expect(opened).toEqual([]);
+  });
+
+  it.each([
+    ['the open request', [(): Response => Response.json({ error: { code: 403, message: 'quota', errors: [{ reason: 'storageQuotaExceeded' }] } }, { status: 403 })]],
+    ['the PUT', [opensSession, (): Response => Response.json({ error: { code: 400, message: 'Bad Request', errors: [{ reason: 'badContent' }] } }, { status: 400 })]],
+  ])("is not applied when Google refuses %s with a 4xx", async (_what, answers) => {
+    const { adapter } = harness({ answers, chunks });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+  });
+
+  it('may have made the file when Google holds another length than was sent, naming both', async () => {
+    const short = (): Response => Response.json({ id: 'up-1', webViewLink: 'https://drive.google.com/file/d/up-1', size: '5' });
+    const { adapter } = harness({ answers: [opensSession, short], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow("Google Drive: uploading 'report.pdf' made the file up-1, but Google holds 5 bytes of it, not the 6 sent. Look in the folder before running again.");
+  });
+
+  it('logs a name as JSON, so a line break in it starts no line', async () => {
+    const lines: string[] = [];
+    const { adapter } = harness({ answers: [opensSession, madeFile], chunks, log: (line) => lines.push(line) });
+    await adapter.createRecord(write(stored(6), 'a\nforged line'));
+    expect(lines).toEqual(['[GDrive] Uploaded "a\\nforged line" → up-1']);
   });
 });

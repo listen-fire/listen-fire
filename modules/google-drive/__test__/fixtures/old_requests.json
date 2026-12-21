@@ -61,7 +61,7 @@
    "query": [
     [
      "fields",
-     "id,webViewLink"
+     "id,webViewLink,size"
     ],
     [
      "uploadType",
@@ -97,7 +97,7 @@
    "query": [
     [
      "fields",
-     "id,webViewLink"
+     "id,webViewLink,size"
     ],
     [
      "uploadType",

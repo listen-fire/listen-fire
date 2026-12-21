@@ -113,3 +113,11 @@ describe("a Drive file's length", () => {
     );
   });
 });
+
+it('of a shortcut are refused as a shortcut whose target is not followed, and nothing is asked of Google', async () => {
+  const { adapter, asked } = adapterOver(() => new Response('never'));
+  await expect(adapter.resolveFileRef({ ref: ref({ handle: 's-1', name: 'Deck link', contentType: 'application/vnd.google-apps.shortcut' }) })).rejects.toThrow(
+    "Google Drive cannot download 'Deck link' (s-1): it is a shortcut, and the module does not follow a shortcut to its target. Move the target file instead.",
+  );
+  expect(asked).toEqual([]);
+});

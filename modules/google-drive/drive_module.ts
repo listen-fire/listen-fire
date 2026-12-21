@@ -6,7 +6,7 @@
 // `ctx.config.baseUrlOverride` (the dev loop's fake) replaces Google's root
 // URLs, Drive's and Sheets' alike. A Drive file's bytes are read out into
 // the host's file store as they arrive (`resolveFileRef`); a file listen-fire
-// holds is not uploaded yet (`files.ts`).
+// holds is streamed from that store to Drive (`drive/write.ts`).
 
 import { defineFilesModule, type CredentialFields, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 

@@ -10,6 +10,8 @@ import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
 
 /** One Drive item as the read surface projects it. */
@@ -89,12 +91,21 @@ export function holdsControlCharacter(text: string): boolean {
   return /[\x00-\x1f\x7f]/.test(text);
 }
 
-/** The made file's id and link in Google's answer, if it names an id. */
-function fileOf(answer: unknown): { id: string; webViewLink: string } | undefined {
+interface MadeFile {
+  id: string;
+  webViewLink: string;
+  /** The length Google holds, when its answer states it. */
+  size?: number;
+}
+
+/** The made file in Google's answer, if it names an id. */
+function fileOf(answer: unknown): MadeFile | undefined {
   if (typeof answer !== 'object' || answer === null) return undefined;
   const id: unknown = Reflect.get(answer, 'id');
   const link: unknown = Reflect.get(answer, 'webViewLink');
-  return typeof id === 'string' && id !== '' ? { id, webViewLink: typeof link === 'string' ? link : '' } : undefined;
+  const size = Number(Reflect.get(answer, 'size') ?? Number.NaN);
+  if (typeof id !== 'string' || id === '') return undefined;
+  return { id, webViewLink: typeof link === 'string' ? link : '', ...(Number.isSafeInteger(size) && size >= 0 ? { size } : {}) };
 }
 
 function messageOf(err: unknown): string {
@@ -162,6 +173,8 @@ export class GoogleDriveClient {
     stream?: { contentType: string; length: number; source: RequestBodySource };
     /** The failure's words, from Google's own; else what was asked and what Google said. */
     failed?: (said: string) => string;
+    /** Sent again after any passing failure: it changes nothing at Google twice. */
+    repeatable?: true;
   }): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.options.accessToken()}` };
     let body: RequestBodySource | string | undefined;
@@ -178,7 +191,7 @@ export class GoogleDriveClient {
     }
     Object.assign(headers, input.headers);
     const url = input.path instanceof URL ? input.path.href : `${this.root}${input.path}${queryString(input.query ?? {})}`;
-    const response = await this.send(url, {
+    const response = await (input.repeatable === true ? this.ask : this.send)(url, {
       method: input.method,
       headers,
       ...(body !== undefined ? { body } : {}),
@@ -186,7 +199,7 @@ export class GoogleDriveClient {
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       const message = input.failed !== undefined ? input.failed(googleSaid(response.status, text)) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
-      throw new GoogleApiError(message, response.status);
+      throw new GoogleApiError(message, response.status, { refusedWrite: input.method !== 'GET' && response.status >= 400 && response.status < 500 });
     }
     return response;
   }
@@ -276,16 +289,43 @@ export class GoogleDriveClient {
     const contentType = options.mimeType ?? 'application/octet-stream';
     const named = `uploading '${shown(options.name)}'`;
     const failed = (said: string) => `Google Drive: ${named} failed: Google answered ${said}`;
-    const opened = await this.request({
-      what: named,
-      method: 'POST',
-      path: '/upload/drive/v3/files',
-      query: { fields: 'id,webViewLink', uploadType: 'resumable' },
-      headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': contentType, 'X-Upload-Content-Length': String(length) },
-      json: { name: options.name, parents: [options.parentId] },
-      failed,
-    });
+    let opened: Response;
+    try {
+      opened = await this.request({
+        what: named,
+        method: 'POST',
+        path: '/upload/drive/v3/files',
+        query: { fields: 'id,webViewLink,size', uploadType: 'resumable' },
+        headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': contentType, 'X-Upload-Content-Length': String(length) },
+        json: { name: options.name, parents: [options.parentId] },
+        failed,
+        repeatable: true,
+      });
+    } catch (err) {
+      // Opening a session makes no file, so a failure here changed nothing
+      // that a run would make twice. A token Google refused is the host's to
+      // handle, and a refusal already says it was not applied.
+      if (err instanceof GoogleApiError || err instanceof CredentialRefusedError) throw err;
+      throw new WriteNotAppliedError(`Google Drive: ${named} failed: no upload session was opened (${messageOf(err)}). Nothing was sent.`, { cause: err });
+    }
     const session = this.uploadSession({ named, location: opened.headers.get('location') });
+    const made = await this.sendToSession({ session, named, contentType, length, body: options.body, failed });
+    if (made.size !== undefined && made.size !== length) {
+      throw new WriteMayHaveAppliedError(`Google Drive: ${named} made the file ${made.id}, but Google holds ${made.size} bytes of it, not the ${length} sent. Look in the folder before running again.`);
+    }
+    return { id: made.id, webViewLink: made.webViewLink };
+  }
+
+  /** Sends the file to its session until Google holds it all. */
+  private async sendToSession(options: {
+    session: URL;
+    named: string;
+    contentType: string;
+    length: number;
+    body: RequestBodySource;
+    failed: (said: string) => string;
+  }): Promise<MadeFile> {
+    const { session, named, contentType, length, failed } = options;
     // Each round sends what Google does not hold yet. After a send that may
     // have reached Google, the session is asked what it holds, never a second
     // session opened: a second one would make a second file. A round that
@@ -340,7 +380,7 @@ export class GoogleDriveClient {
     stream: { contentType: string; length: number; source: RequestBodySource };
     range?: string;
     failed: (said: string) => string;
-  }): Promise<{ file: { id: string; webViewLink: string } } | { happened: string; cause?: unknown }> {
+  }): Promise<{ file: MadeFile } | { happened: string; cause?: unknown }> {
     let sent: Response;
     try {
       sent = await this.request({
@@ -369,7 +409,7 @@ export class GoogleDriveClient {
    *  holds in `Range` (none when it has no `Range`). Asking changes nothing,
    *  so the question is sent again after any passing failure. When the state
    *  cannot be learned, the upload may have made the file. */
-  private async uploadState(input: { session: URL; length: number; named: string; happened: string; cause?: unknown }): Promise<{ file: { id: string; webViewLink: string } } | { held: number }> {
+  private async uploadState(input: { session: URL; length: number; named: string; happened: string; cause?: unknown }): Promise<{ file: MadeFile } | { held: number }> {
     const { named, happened } = input;
     const unknown = (why: string, cause?: unknown): WriteMayHaveAppliedError =>
       new WriteMayHaveAppliedError(
