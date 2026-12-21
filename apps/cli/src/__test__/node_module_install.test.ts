@@ -156,7 +156,8 @@ test('a shrinkwrap root that carries dev, optional, devOptional or peer is refus
 
 test("a shrinkwrap root whose name or version is not the package's own is refused by name before npm runs", { skip: SKIP }, async () => {
   const at = await world();
-  for (const [field, value] of [['name', undefined], ['version', undefined], ['name', 'left-pad'], ['version', '9.9.9']]) {
+  const cases: [string, string | undefined][] = [['name', undefined], ['version', undefined], ['name', 'left-pad'], ['version', '9.9.9']];
+  for (const [field, value] of cases) {
     const integrity = publishTop(at, '1.0.0', { root: { [field]: value } });
     at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity) } }));
     const npm = loggingNpm(at);
