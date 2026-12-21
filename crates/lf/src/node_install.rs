@@ -696,8 +696,8 @@ struct PinnedTree {
 
 /// The two facts a list entry states of a version, read from the package's pinned list (its shrinkwrap), so they are
 /// the same on every machine. The entry's package count must equal the number of entries under `packages` of the
-/// module's own shrinkwrap, the root included, leaving out only an entry marked `dev: true` (npm never places one
-/// for an install). Its install scripts are the set of those counted entries whose shrinkwrap entry declares
+/// module's own shrinkwrap: the root, which is the module itself, and every other entry not marked `dev: true`; an
+/// optional package counts, whether or not npm places it on this machine. Its install scripts are the set of those counted entries whose shrinkwrap entry declares
 /// `hasInstallScript`, each written `name@version`, sorted.
 #[derive(Debug, Clone, PartialEq)]
 struct PinnedFacts {
@@ -709,7 +709,7 @@ struct PinnedFacts {
 fn pinned_facts(entries: &Map<String, Value>, top: &str, version: &str) -> PinnedFacts {
     let mut packages = 0;
     let mut install_scripts = BTreeSet::new();
-    for (path, entry) in entries.iter().filter(|(_, entry)| entry.get("dev") != Some(&Value::Bool(true))) {
+    for (path, entry) in entries.iter().filter(|(path, entry)| path.is_empty() || entry.get("dev") != Some(&Value::Bool(true))) {
         packages += 1;
         if entry.get("hasInstallScript") == Some(&Value::Bool(true)) {
             let (name, version) = match path.as_str() {
@@ -740,8 +740,11 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
     let top = install.pin.package.clone();
     let whose = format!("{}'s {SHRINKWRAP}", wanted(install));
     let entries = tarball.shrinkwrap.get("packages").and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("{whose} has no \"packages\": it is not a lock npm 7 or later wrote")))?;
-    if !entries.contains_key("") {
+    let Some(root) = entries.get("") else {
         return Err(tree_differs(install, format!("{whose} has no entry \"\" for the package itself under \"packages\"")));
+    };
+    if let Some(mark) = ["dev", "optional", "devOptional", "peer"].into_iter().find(|mark| root.get(mark).is_some()) {
+        return Err(tree_differs(install, format!("{whose} marks the entry \"\" for the package itself as {mark}, which npm never writes on a root")));
     }
     let mut packages = BTreeMap::new();
     let mut written = Map::new();
@@ -1290,6 +1293,12 @@ mod tests {
             "node_modules/both": { "version": "1.0.0", "devOptional": true },
         }));
         assert_eq!(dev, PinnedFacts { packages: 2, install_scripts: scripts(&[]) });
+        // The root is the module itself: counted, and its install script read, whatever else the entry carries.
+        let root = facts(json!({
+            "": { "dev": true, "hasInstallScript": true },
+            "node_modules/a": { "version": "1.0.0" },
+        }));
+        assert_eq!(root, PinnedFacts { packages: 2, install_scripts: scripts(&["@acme/top@1.0.0"]) });
         // One name@version with an install script at two places is written once.
         let twice = facts(json!({
             "": { "version": "1.0.0", "hasInstallScript": true },

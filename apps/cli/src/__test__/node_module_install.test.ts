@@ -139,6 +139,21 @@ test('a shrinkwrap with no entry for the package itself is refused before npm ru
   nothingLeft(at, undefined);
 });
 
+test('a shrinkwrap root that carries dev, optional, devOptional or peer is refused by name before npm runs', { skip: SKIP }, async () => {
+  const at = await world();
+  for (const mark of ['dev', 'optional', 'devOptional', 'peer']) {
+    // The count a root left out of it would give: the dependency alone.
+    const integrity = publishTop(at, '1.0.0', { root: { [mark]: true } });
+    at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), packages: 1 } }));
+    const npm = loggingNpm(at);
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    assert.equal(refused.code, 1, `${mark}: ${refused.out}`);
+    assert.match(refused.out, new RegExp(`@lf-test/doc-module@1\\.0\\.0's npm-shrinkwrap\\.json marks the entry "" for the package itself as ${mark}, which npm never writes on a root\\. Nothing from it ran\\. Nothing was added\\. \\(NODE_MODULE_TREE_DIFFERS\\)`));
+    assert.ok(!npm.commands().includes('ci'), npm.commands().join(' '));
+    nothingLeft(at, undefined);
+  }
+});
+
 test("a placed package whose package.json declares an install script that its shrinkwrap does not flag is refused by name", { skip: SKIP }, async () => {
   const at = await world();
   // The shrinkwrap hides the dependency's postinstall; the list entry says what the shrinkwrap says.

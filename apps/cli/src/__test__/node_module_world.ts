@@ -194,6 +194,8 @@ export interface Top {
   entry?: Record<string, unknown>;
   /** A shrinkwrap with no entry "" for the package itself. */
   rootless?: boolean;
+  /** Fields laid over the shrinkwrap's entry "" for the package itself. */
+  root?: Record<string, unknown>;
   /** Fields laid over each optional dependency's shrinkwrap entry as it is written. */
   optionalEntry?: Record<string, unknown>;
   /** The package's `lfNode` block; `null` leaves it out. By default it reaches the list entry's host. */
@@ -219,7 +221,7 @@ export function publishTop(at: World, version: string, top: Top = {}): string {
     ...(name in (top.optional ?? {}) ? top.optionalEntry : {}),
   });
   const left = top.unpinned === true ? [] : (top.unpinned ?? []);
-  const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}) } };
+  const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}), ...top.root } };
   for (const name of [...Object.keys(dependencies), ...Object.keys(top.optional ?? {})]) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, false);
   for (const name of Object.keys(top.peers ?? {})) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, true);
   const files: Record<string, string> = {
