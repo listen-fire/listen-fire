@@ -215,14 +215,15 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
     let folder = std::fs::canonicalize(&staged.folder).map_err(not_written)?;
     let registry = public_registry();
-    let file = fetch(npm, &folder, install)?;
+    let npm = &Npm { program: npm, folder: &folder, globalconfig: &global_settings(npm, install)? };
+    let file = fetch(npm, install)?;
     let bytes = std::fs::read(folder.join(&file)).map_err(not_written)?;
     check_bytes(&bytes, install)?;
     let tarball = Tarball::read(&bytes, install)?;
     let pinned = pinned_tree(&tarball, &registry, install)?;
     write_lock(&folder, &tarball, &pinned, Written { file: &file, install }).map_err(not_written)?;
     let ci = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--install-strategy=hoisted", "--legacy-peer-deps=false"];
-    let (status, said) = passed_on(npm_in(npm, &folder, &ci));
+    let (status, said) = passed_on(npm_in(npm, &ci));
     if let Err(why) = finished(status) {
         return Err(refused_file(&said, &pinned, install).unwrap_or_else(|| not_fetched(install, &why)));
     }
@@ -231,12 +232,32 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     Ok(staged)
 }
 
-/// npm in `folder`, and nowhere else: `--prefix` stops its search above the folder for a project, a workspace
-/// root or a project `.npmrc`, and `--workspaces=false` keeps it from reading any folder as a workspace. The
-/// person's own user and global npm settings still apply.
-fn npm_in(npm: &Path, folder: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(npm);
-    command.args(args).arg("--prefix").arg(folder).arg("--workspaces=false").current_dir(folder).stdin(Stdio::null());
+/// The person's npm, run in the staging folder.
+struct Npm<'a> {
+    program: &'a Path,
+    folder: &'a Path,
+    /// The person's own global npm settings file, where npm finds it when run outside any project.
+    globalconfig: &'a str,
+}
+
+/// Where the person's npm reads its global settings file. Asked outside the project and without `--prefix`: npm
+/// looks for that file under the `--prefix` it is given, so the staging runs name it themselves.
+fn global_settings(npm: &Path, install: &NodeInstall<'_>) -> Result<String, Refusal> {
+    let out = Command::new(npm).args(["config", "get", "globalconfig"]).current_dir(std::env::temp_dir()).stdin(Stdio::null()).stderr(std::io::stderr()).output().map_err(|e| not_fetched(install, &format!("npm did not start: {e}")))?;
+    finished(Ok(out.status.code())).map_err(|why| not_fetched(install, &why))?;
+    let file = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    match Path::new(&file).is_absolute() {
+        true => Ok(file),
+        false => Err(not_fetched(install, &format!("`npm config get globalconfig` printed {}, not a full path", shown(&file)))),
+    }
+}
+
+/// npm in the staging folder, and nowhere else: `--prefix` stops its search above the folder for a project, a
+/// workspace root or a project `.npmrc`, and `--workspaces=false` keeps it from reading any folder as a
+/// workspace. The person's own user settings file still applies, and their global one by `--globalconfig`.
+fn npm_in(npm: &Npm<'_>, args: &[&str]) -> Command {
+    let mut command = Command::new(npm.program);
+    command.args(args).arg("--prefix").arg(npm.folder).arg("--workspaces=false").arg("--globalconfig").arg(npm.globalconfig).current_dir(npm.folder).stdin(Stdio::null());
     command
 }
 
@@ -258,8 +279,8 @@ fn finished(code: std::io::Result<Option<i32>>) -> Result<(), String> {
 }
 
 /// What npm printed on its ordinary output, its own messages on the error stream, read as JSON.
-fn npm_json(npm: &Path, folder: &Path, args: &[&str], install: &NodeInstall<'_>) -> Result<Value, Refusal> {
-    let out = npm_in(npm, folder, args).stdout(Stdio::piped()).stderr(std::io::stderr()).output().map_err(|e| not_fetched(install, &format!("npm did not start: {e}")))?;
+fn npm_json(npm: &Npm<'_>, args: &[&str], install: &NodeInstall<'_>) -> Result<Value, Refusal> {
+    let out = npm_in(npm, args).stdout(Stdio::piped()).stderr(std::io::stderr()).output().map_err(|e| not_fetched(install, &format!("npm did not start: {e}")))?;
     finished(Ok(out.status.code())).map_err(|why| not_fetched(install, &why))?;
     serde_json::from_slice(&out.stdout).map_err(|_| not_fetched(install, &format!("`npm {}` printed no JSON", args[0])))
 }
@@ -314,10 +335,10 @@ fn refused_file(said: &str, tree: &PinnedTree, install: &NodeInstall<'_>) -> Opt
 }
 
 /// `npm pack` fetches the package's file into `folder` without unpacking it; returns its file name.
-fn fetch(npm: &Path, folder: &Path, install: &NodeInstall<'_>) -> Result<String, Refusal> {
+fn fetch(npm: &Npm<'_>, install: &NodeInstall<'_>) -> Result<String, Refusal> {
     let spec = wanted(install);
-    let destination = folder.to_string_lossy();
-    let answer = npm_json(npm, folder, &["pack", &spec, "--pack-destination", &destination, "--json", "--ignore-scripts"], install)?;
+    let destination = npm.folder.to_string_lossy();
+    let answer = npm_json(npm, &["pack", &spec, "--pack-destination", &destination, "--json", "--ignore-scripts"], install)?;
     let file = answer.get(0).and_then(|packed| packed.get("filename")).and_then(Value::as_str).unwrap_or_default();
     let plain = !file.is_empty() && !file.starts_with('.') && !file.contains(['/', '\\']) && file.ends_with(".tgz");
     match plain {
@@ -541,13 +562,16 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
             return Err(tree_differs(install, format!("{whose} lists {top} itself")));
         }
         let field = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default();
-        let flag = |name: &str| entry.get(name).and_then(Value::as_bool) == Some(true);
+        let flag = |name: &str| entry.get(name).is_some_and(truthy);
         let package = format!("{}@{}", names.last().copied().unwrap_or_default(), shown(field("version")));
         if Version::parse(field("version")).is_err() {
             return Err(tree_differs(install, format!("{whose} lists {package} at {path}, and its \"version\" is not a version")));
         }
         if flag("link") {
             return Err(tree_differs(install, format!("{whose} lists {package} at {path} as a link to {}, not a package from the registry", shown(field("resolved")))));
+        }
+        if flag("inBundle") {
+            return Err(tree_differs(install, format!("{whose} lists {package} at {path} as bundled inside another package, which npm takes from that package's file, not from the registry")));
         }
         match field("integrity") {
             "" => return Err(tree_differs(install, format!("{whose} lists {package} with no integrity value"))),
@@ -569,6 +593,17 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
     every_dependency_from_the_registry(&tree, &tarball.package, install)?;
     every_dependency_pinned(&tree, &tarball.package, install)?;
     Ok(tree)
+}
+
+/// A lock field as npm reads it, as JavaScript does: `"link": 1` is a link.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
 }
 
 /// What npm reads as a version, a range or a tag of the package of that name on the registry. Every other form
@@ -857,6 +892,16 @@ mod tests {
         assert_eq!(differences(&linked, tree(), "its shrinkwrap").unwrap_err(), "npm placed @acme/top@ at node_modules/@acme/top as a link, which its shrinkwrap does not pin");
         let other_top = placed(json!({ "node_modules/@acme/top": { "version": "1.0.0", "integrity": "sha512-other" }, "node_modules/dep": dep }));
         assert!(differences(&other_top, tree(), "its shrinkwrap").unwrap_err().starts_with("npm installed @acme/top@1.0.0 with integrity sha512-other"));
+    }
+
+    #[test]
+    fn a_lock_flag_is_read_as_npm_reads_it() {
+        for value in [json!(true), json!(1), json!("yes"), json!([]), json!({})] {
+            assert!(truthy(&value), "{value}");
+        }
+        for value in [json!(false), json!(0), json!(""), json!(null)] {
+            assert!(!truthy(&value), "{value}");
+        }
     }
 
     #[test]

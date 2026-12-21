@@ -293,8 +293,10 @@ async function world(extraConfig: Record<string, string> = {}): Promise<World> {
 
 /** listen-fire with exactly `env`: nothing of this machine's npm settings comes through the test's own environment.
  *  Run without blocking, since the list and the registry answer from this process. */
-async function run(at: World, args: string[], env: Record<string, string> = {}): Promise<{ code: number; out: string }> {
-  const child = spawn(lfBinary(), args, { cwd: at.dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...at.env, NODE_NO_WARNINGS: '1', ...env } });
+async function run(at: World, args: string[], env: Record<string, string | undefined> = {}): Promise<{ code: number; out: string }> {
+  // A variable given as undefined is left out.
+  const given = Object.fromEntries(Object.entries({ ...at.env, NODE_NO_WARNINGS: '1', ...env }).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const child = spawn(lfBinary(), args, { cwd: at.dir, stdio: ['ignore', 'pipe', 'pipe'], env: given });
   let out = '';
   child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
   child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
@@ -681,6 +683,8 @@ test("a shrinkwrap entry resolved on another host, from git or file:, or marked 
     [{ resolved: `git+https://${other.host}/x.git#abc` }, /which is not an https address on the npm registry/],
     [{ resolved: 'file:../x.tgz' }, /lists lf-fixture-dep@1\.0\.0 from file:\.\.\/x\.tgz, which is not an https address on the npm registry/],
     [{ link: true, resolved: '../..' }, /lists lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep as a link to \.\.\/\.\., not a package from the registry/],
+    [{ link: 1, resolved: '../..' }, /lists lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep as a link to \.\.\/\.\., not a package from the registry/],
+    [{ inBundle: true }, /lists lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep as bundled inside another package/],
   ];
   for (const [entry, said] of cases) {
     const at = await world();
@@ -763,4 +767,18 @@ test('LF_NODE_PACKAGE_MAX_BYTES bounds what listen-fire reads of the package fil
   const unreadable = await run(at, ['add', NAME, '--yes'], { LF_NODE_PACKAGE_MAX_BYTES: 'lots' });
   assert.equal(unreadable.code, 1, unreadable.out);
   assert.match(unreadable.out, /LF_NODE_PACKAGE_MAX_BYTES="lots" is not a positive whole number\./);
+});
+
+test("the person's global npm settings file is read, though npm runs with --prefix", { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  // npm's global settings file is <its global prefix>/etc/npmrc; PREFIX names that prefix, as an install of node does.
+  // Only that file names the certificate the loopback registry needs.
+  const prefix = join(at.scratch, 'global-prefix');
+  mkdirSync(join(prefix, 'etc'), { recursive: true });
+  writeFileSync(join(prefix, 'etc', 'npmrc'), `cafile=${CERT?.file ?? ''}\n`);
+  writeFileSync(at.env.npm_config_userconfig ?? '', `registry=${at.registry.url}/\nfetch-retries=0\nupdate-notifier=false\n`);
+  const added = await run(at, ['add', NAME, '--yes'], { npm_config_globalconfig: undefined, PREFIX: prefix });
+  assert.equal(added.code, 0, added.out);
+  assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
 });
