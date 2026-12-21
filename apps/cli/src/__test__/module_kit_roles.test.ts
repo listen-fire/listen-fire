@@ -37,7 +37,14 @@ type Which =
   | 'files-vendor'
   | 'files-empty-open'
   | 'files-last-byte'
-  | 'files-lost-put';
+  | 'files-lost-put'
+  | 'judge-asker'
+  | 'judge-picks-anyway'
+  | 'judge-never-asks'
+  | 'judge-picks-past';
+
+/** The builds that fill the judge role and ask the host's models role, which declare the capability models. */
+const ASKS_MODELS: Which[] = ['judge-asker', 'judge-picks-anyway', 'judge-never-asks', 'judge-picks-past'];
 
 /** The builds that keep files in the fake's bucket, which declare the settings access_key_id and secret_access_key. */
 const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put'];
@@ -99,7 +106,7 @@ function folder(t: { after(fn: () => void): void }, { role = 'models', kit, whic
       ? { settings: { api_key: 'kit-echo-key-not-real' } }
       : {};
   const block = kit ?? { fake: ['node', 'fake.cjs'], ...(KEEPS_FILES.includes(which) ? {} : { onlyReads }), ...settings };
-  const lf = { name: '@acme/models-echo', role, component: 'models-echo.wasm', reaches: ['api.echo.example'], kit: block };
+  const lf = { name: '@acme/models-echo', role, component: 'models-echo.wasm', reaches: ['api.echo.example'], ...(ASKS_MODELS.includes(which) ? { capabilities: ['models'] } : {}), kit: block };
   writeFileSync(join(at, 'package.json'), JSON.stringify({ name: '@acme/models-echo', version: '1.0.0', lf }, null, 2));
   return at;
 }
@@ -231,6 +238,49 @@ test('a models module that breaks one of the role\'s cases fails that case by na
   }
 });
 
+/** What the kit's stand-in models role answers a judge: the second candidate. */
+const VERDICT = { models: [{ text: JSON.stringify({ match_index: 1, confidence: 0.9, reasoning: 'the same domain' }) }] };
+
+test('a judge that asks the kit\'s stand-in models role, and declines when it fails or answers what it did not ask, is a pass', (t) => {
+  const ran = kit(folder(t, { role: 'judge', which: 'judge-asker', kit: VERDICT }));
+  assert.equal(ran.code, 0, ran.out);
+  for (const line of [
+    'hosts lent                  none: a module that fills the judge role reaches no vendor',
+    'models role                 the kit\'s stand-in, 1 answer declared',
+    'manifest                    names the judge role and lists judge.arbitrate',
+    'a bad request               refused as bad_request (judge.arbitrate with candidates that are not a list)',
+    'a question is answered      picked candidate 1 of 2',
+    'it asks through the host    1 call to the models role, charged 7000 microdollars, once each',
+    'the models role fails every time picked none, judgeUnavailable: the models role failed: ',
+    'the models role answers text the judge did not ask for picked none (index null)',
+  ]) {
+    assert.ok(ran.out.includes(`\n${line}`), `${line}\n${ran.out}`);
+  }
+  assert.ok(!ran.out.includes('\nnot judged '), ran.out);
+  assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
+});
+
+test('a judge that breaks one of the role\'s cases fails that case by name', (t) => {
+  for (const [which, failure, failures] of [
+    ['judge-picks-anyway', '\nthe models role fails every time fails\n  FAIL  the judge picked candidate 1 while every model call failed: a failure of the models role is reported, never taken as a verdict\n', '1 failure'],
+    ['judge-never-asks', '\nit asks through the host    fails\n  FAIL  the judge answered without asking the models role: the kit\'s stand-in was sent no call, and a judge asks through the host\'s models role\n', '3 failures'],
+    ['judge-picks-past', '\na question is answered      fails\n  FAIL  judge.arbitrate answered index 2, which names none of the 2 candidates: index is a candidate\'s place from 0, or null\n', '1 failure'],
+  ] as const) {
+    const ran = kit(folder(t, { role: 'judge', which, kit: VERDICT }));
+    assert.equal(ran.code, 1, `${which}\n${ran.out}`);
+    assert.ok(ran.out.includes(failure), `${which}\n${ran.out}`);
+    // A judge that never asks picks while the models role fails, and from text it did not ask for, too.
+    assert.ok(ran.out.includes(`\n${failures}. Report written to `), `${which}\n${ran.out}`);
+  }
+});
+
+test('a judge whose block declares no answer for the stand-in is not judged on the cases that need one, and is no pass', (t) => {
+  const ran = kit(folder(t, { role: 'judge', which: 'judge-asker', kit: {} }));
+  assert.equal(ran.code, 2, ran.out);
+  assert.ok(ran.out.includes('\nmodels role                 the kit\'s stand-in, no answer declared in lf.kit.models\n'), ran.out);
+  assert.ok(ran.out.includes('\nnot judged                  a question is answered; it asks through the host\n'), ran.out);
+});
+
 test('a module that asks a host other than its override is failed by name, though it caught the refusal and answered', (t) => {
   const at = folder(t, { which: 'asking' });
   const ran = kit(at);
@@ -307,8 +357,8 @@ for (const { role, which, kitBlock, manifestFails, badRequest } of [
     ];
     if (manifestFails) failures.push('\nmanifest                    fails\n  FAIL  the manifest does not list ');
     for (const failure of failures) assert.ok(ran.out.includes(failure), ran.out);
-    // A files module's own cases fail too (it keeps nothing): those are not this test's.
-    if (role !== 'files') assert.ok(ran.out.includes(`\n${failures.length} failures. Report written to `), ran.out);
+    // A files module's own cases fail too (it keeps nothing), and a judge's (it answers no index): those are not this test's.
+    if (role !== 'files' && role !== 'judge') assert.ok(ran.out.includes(`\n${failures.length} failures. Report written to `), ran.out);
   });
 }
 

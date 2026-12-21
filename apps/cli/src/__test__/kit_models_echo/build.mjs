@@ -1,7 +1,7 @@
 // Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
 // build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put|judge-asker|judge-picks-anyway|judge-never-asks|judge-picks-past]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,9 +30,13 @@ export async function buildModelsEcho(which = 'good') {
     'files-empty-open': ['files_empty_open_component.ts', 'files-empty-open.wasm', 'files'],
     'files-last-byte': ['files_last_byte_component.ts', 'files-last-byte.wasm', 'files'],
     'files-lost-put': ['files_lost_put_component.ts', 'files-lost-put.wasm', 'files'],
+    'judge-asker': ['judge_asker_component.ts', 'judge-asker.wasm', 'judge', ['models']],
+    'judge-picks-anyway': ['judge_picks_anyway_component.ts', 'judge-picks-anyway.wasm', 'judge', ['models']],
+    'judge-never-asks': ['judge_never_asks_component.ts', 'judge-never-asks.wasm', 'judge', ['models']],
+    'judge-picks-past': ['judge_picks_past_component.ts', 'judge-picks-past.wasm', 'judge', ['models']],
   };
-  const [entry, out, role = 'models'] = built[which] ?? built.good;
-  await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role });
+  const [entry, out, role = 'models', capabilities] = built[which] ?? built.good;
+  await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role, capabilities });
   return path.join(here, out);
 }
 
