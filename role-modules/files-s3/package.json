@@ -18,7 +18,16 @@
     "role": "files",
     "component": "dist/files-s3.wasm",
     "reaches": [],
-    "reachesAnyHost": "An S3 bucket's address holds its bucket and region, which the operator chooses."
+    "reachesAnyHost": "An S3 bucket's address holds its bucket and region, which the operator chooses.",
+    "kit": {
+      "fake": ["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"],
+      "settings": {
+        "bucket": "lf-test-bucket",
+        "region": "eu-west-1",
+        "access_key_id": "AKIATESTFAKEFAKE0001",
+        "secret_access_key": "fake/SecretKey+ForTests/0123456789abcdefghij"
+      }
+    }
   },
   "devDependencies": {
     "@listen-fire/engine-contracts": "workspace:^",
@@ -30,6 +39,7 @@
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
     "esbuild": "0.27.4",
     "module-runtime": "workspace:@listen-fire/module-runtime@*",
+    "tsx": "4.21.0",
     "typescript": "5.5.4"
   }
 }
