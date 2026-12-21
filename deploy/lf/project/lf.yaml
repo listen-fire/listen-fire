@@ -8,15 +8,6 @@ externals: externals
 #   LF_SECRET__STORE_POSTGRES__URL=postgres://…?sslmode=verify-full
 core:
   store: "@builtin/postgres"
-# One more slot module is in the image, off by default. To keep documents in an
-# S3-interface bucket, set:
-#   core:
-#     store: "@builtin/postgres"
-#     files: s3_files
-# with its settings from the environment, never this file:
-#   LF_SECRET__S3_FILES__EXTERNAL=s3_files
-#   LF_SECRET__S3_FILES__BUCKET=… __REGION=… (and __ENDPOINT, __PATH_STYLE,
-#   __ACCESS_KEY_ID, __SECRET_ACCESS_KEY as the service needs)
 # To share rate limits across workers, use the Postgres limiter module. The image
 # build adds it (`listen-fire add limiter=@lf/postgres`, which needs network access and
 # the module on the modules list); name it, and give it its
@@ -28,32 +19,6 @@ core:
 #   LF_SECRET__LIMITER_POSTGRES__URL=postgres://…?sslmode=verify-full
 # then run `listen-fire connect limiter=@lf/postgres` once with the same environment
 # (it creates the module's tables), as for the store.
-# Models, and reading scanned PDFs and images
-# (the ocr slot, empty by default: a scanned file is refused, saying so). On
-# Gemini, through Google Cloud's own identity where the container has one:
-#   core:
-#     models: models
-#     ocr: document_ai        # Google Document AI, the platform's reader
-#     # ocr: models_ocr       # or Gemini reading the file itself
-#   LF_SECRET__MODELS__EXTERNAL=models
-#   LF_SECRET__MODELS__VENDOR=gemini
-#   LF_SECRET__MODELS__GOOGLE_PROJECT=…  (or __API_KEY=… for a Gemini API key)
-#   LF_SECRET__DOCUMENT_AI__EXTERNAL=document_ai
-#   LF_SECRET__DOCUMENT_AI__PROJECT=… __LOCATION=eu __PROCESSOR_ID=…
-#   LF_SECRET__DOCUMENT_AI__BUCKET=…  (files past 15 pages or 20 MB)
-#   LF_SECRET__MODELS_OCR__EXTERNAL=models_ocr  (the models settings again, as __VENDOR=gemini, …)
-# A wake for workers started on demand (the wake slot, empty by default: nobody
-# is told, and work waits for a scheduled `listen-fire drain`). On Cloud Run, with the drain as a job, each row's due
-# time becomes a Google Cloud Tasks task that starts the job; keep an hourly
-# scheduled drain as the safety net, and give every process the same settings:
-#   core:
-#     store: "@builtin/postgres"
-#     wake: wake_cloud_tasks
-#   LF_SECRET__WAKE_CLOUD_TASKS__EXTERNAL=wake_cloud_tasks
-#   LF_SECRET__WAKE_CLOUD_TASKS__QUEUE=projects/…/locations/…/queues/…
-#   LF_SECRET__WAKE_CLOUD_TASKS__JOB=projects/…/locations/…/jobs/…
-#   LF_SECRET__WAKE_CLOUD_TASKS__INVOKER_SERVICE_ACCOUNT=…@….iam.gserviceaccount.com
-#   LF_SECRET__WAKE_CLOUD_TASKS__COALESCE_WINDOW_MS=60000  (optional, the default)
 # Credentials shared by every worker, in a vault rather than the environment and
 # the secrets file (the secrets slot, `secrets=@builtin/file` by default). A module
 # of your own fills it; its own settings come from the environment, never
