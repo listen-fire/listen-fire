@@ -660,10 +660,9 @@ test('the entry the export check prints, with its package count one less, is ref
   assert.equal(existsSync(PLACED(at)), false, 'nothing was placed');
 });
 
-// Waits for the tool's change (brief NODE-LIST-fix-4): `listen-fire add` counts the entries of the module's own shrinkwrap, so a module with an
-// optional package for another system installs with the count the export prints; until then the tool counts what npm placed on this machine
-// and refuses it. Built now, so that the change lifts the todo and nothing else.
-test('the entry the export check prints for a module with an optional package for another system is the one listen-fire add installs', { skip: SKIP, todo: 'waits for the tool counting the shrinkwrap entries, not what npm placed (NODE-LIST-fix-4)' }, async () => {
+// A module with an optional package for another system installs with the count the export prints: the tool counts the entries of the module's own
+// shrinkwrap (5 pinned packages and the module, of which npm places 5 here), not what npm placed on this machine.
+test('the entry the export check prints for a module with an optional package for another system is the one listen-fire add installs', { skip: SKIP }, async () => {
   const at = await world();
   const { tarball, integrity } = packFixture(at, {
     manifest: (manifest) => void (manifest.optionalDependencies = { [OTHER_OS]: '1.0.0' }),
