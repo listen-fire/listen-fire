@@ -43,5 +43,7 @@ export const MCP_MANIFEST: AdapterManifest = {
   description: "Any remote MCP server. Each connection names its server; its tools become types a movement writes (a tool that changes things) or reads (a read-only tool).",
   handbookSection: { title: 'MCP servers', content: HANDBOOK },
   supportedTriggers: [],
+  // The types are the server's tools, which describing the module lists from the connected server.
+  introspectedSchema: true,
   methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'createRecord', 'updateRecord', 'deleteRecord'],
 };
