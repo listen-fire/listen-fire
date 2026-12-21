@@ -249,3 +249,18 @@ test('gdrive resumable upload: a status fault answers the status request with it
     await close();
   }
 });
+
+test('gdrive resumable upload: an answer fault answers the PUT that makes the file with text, and the status request answers the file', async () => {
+  const { baseUrl, store, close } = await bootApp();
+  try {
+    const session = await openSession(baseUrl, { metadata: { name: 'ok.bin', parents: ['fold-o'] }, length: 2 });
+    store.create('gdrive', 'upload_fault', { body: 'ok' }, 'answer');
+    const put = await fetch(session, { method: 'PUT', body: Buffer.from([1, 2]) });
+    assert.deepEqual([put.status, await put.text()], [200, 'ok']);
+    const files = await inFolder(baseUrl, 'fold-o');
+    assert.equal(files.length, 1);
+    assert.equal(((await (await askSession(session, 2)).json()) as { id: string }).id, files[0]!.id);
+  } finally {
+    await close();
+  }
+});

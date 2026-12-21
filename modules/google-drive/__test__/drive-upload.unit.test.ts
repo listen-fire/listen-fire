@@ -223,3 +223,26 @@ describe('an upload interrupted after it may have reached Google', () => {
     expect(sent).toHaveLength(5);
   });
 });
+
+// A 2xx answer to the upload is Google saying it made the file, even when
+// the answer cannot be read: the session is asked for the file's record.
+describe('an upload Google accepted with an answer that cannot be read', () => {
+  const chunks = [new Uint8Array([1, 2, 3, 4, 5, 6])];
+  const busy = (): Response => Response.json({ error: { code: 503, message: 'Backend Error' } }, { status: 503 });
+
+  it.each([
+    ['not JSON', () => new Response('ok', { status: 200 })],
+    ['no id', () => Response.json({})],
+  ])('(%s) asks the session for the file, and returns it', async (_what, accepted) => {
+    const { adapter, sent } = harness({ answers: [opensSession, accepted, madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(sent[2].headers['content-range']).toBe('bytes */6');
+  });
+
+  it('may have made the file, by name, when the session cannot be asked either', async () => {
+    const { adapter } = harness({ answers: [opensSession, () => new Response('ok', { status: 200 }), busy, busy, busy, busy], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: Google accepted the upload, but its answer could not be read/);
+  });
+});

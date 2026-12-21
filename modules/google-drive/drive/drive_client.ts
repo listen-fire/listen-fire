@@ -78,6 +78,14 @@ function mayHaveReachedGoogle(err: unknown): boolean {
   return typeof err === 'object' && err !== null && Reflect.get(err, 'writeOutcome') === 'may_have_applied';
 }
 
+/** The made file's id and link in Google's answer, if it names an id. */
+function fileOf(answer: unknown): { id: string; webViewLink: string } | undefined {
+  if (typeof answer !== 'object' || answer === null) return undefined;
+  const id: unknown = Reflect.get(answer, 'id');
+  const link: unknown = Reflect.get(answer, 'webViewLink');
+  return typeof id === 'string' && id !== '' ? { id, webViewLink: typeof link === 'string' ? link : '' } : undefined;
+}
+
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -278,34 +286,57 @@ export class GoogleDriveClient {
     let from = 0;
     let lastHeld = -1;
     for (;;) {
-      let interrupted: unknown;
-      try {
-        const sent = await this.request({
-          what: named,
-          method: 'PUT',
-          path: session,
-          stream: { contentType, length: length - from, source: from === 0 ? options.body : startingAt(options.body, from) },
-          ...(lastHeld < 0 ? {} : { headers: { 'Content-Range': `bytes ${from}-${length - 1}/${length}` } }),
-          failed,
-        });
-        const answer = (await sent.json()) as DriveFileAnswer;
-        if (!answer.id) throw new Error(`Google Drive: ${named} answered no id`);
-        return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
-      } catch (err) {
-        if (!mayHaveReachedGoogle(err)) throw err;
-        interrupted = err;
-      }
-      const state = await this.uploadState({ session, length, named, interrupted });
+      const round = await this.sendRound({
+        session,
+        named,
+        stream: { contentType, length: length - from, source: from === 0 ? options.body : startingAt(options.body, from) },
+        ...(lastHeld < 0 ? {} : { range: `bytes ${from}-${length - 1}/${length}` }),
+        failed,
+      });
+      if ('file' in round) return round.file;
+      const state = await this.uploadState({ session, length, named, ...round });
       if ('file' in state) return state.file;
       if (state.held <= lastHeld || state.held >= length) {
         throw new WriteMayHaveAppliedError(
-          `Google Drive: ${named} may have made the file: the upload was interrupted (${messageOf(interrupted)}), and Google holds ${state.held} of its ${length} bytes without finishing it. Look in the folder before running again.`,
-          { cause: interrupted },
+          `Google Drive: ${named} may have made the file: ${round.happened}, and Google holds ${state.held} of its ${length} bytes without finishing it. Look in the folder before running again.`,
+          round.cause === undefined ? undefined : { cause: round.cause },
         );
       }
       lastHeld = state.held;
       from = state.held;
     }
+  }
+
+  /** One `PUT` of the file (or its rest) to the session: the file Google made,
+   *  or what happened when Google may have taken it without saying so. Any
+   *  other failure is thrown as it is. */
+  private async sendRound(input: {
+    session: URL;
+    named: string;
+    stream: { contentType: string; length: number; source: RequestBodySource };
+    range?: string;
+    failed: (said: string) => string;
+  }): Promise<{ file: { id: string; webViewLink: string } } | { happened: string; cause?: unknown }> {
+    let sent: Response;
+    try {
+      sent = await this.request({
+        what: input.named,
+        method: 'PUT',
+        path: input.session,
+        stream: input.stream,
+        ...(input.range === undefined ? {} : { headers: { 'Content-Range': input.range } }),
+        failed: input.failed,
+      });
+    } catch (err) {
+      if (!mayHaveReachedGoogle(err)) throw err;
+      return { happened: `the upload was interrupted (${messageOf(err)})`, cause: err };
+    }
+    const answer = await sent.json().then(
+      (parsed: unknown) => fileOf(parsed) ?? 'it named no file id',
+      (err: unknown) => `it is not JSON: ${messageOf(err)}`,
+    );
+    if (typeof answer === 'string') return { happened: `Google accepted the upload, but its answer could not be read (${answer})` };
+    return { file: answer };
   }
 
   /** What an upload session holds, asked as Google's resumable upload
@@ -314,12 +345,12 @@ export class GoogleDriveClient {
    *  holds in `Range` (none when it has no `Range`). Asking changes nothing,
    *  so the question is sent again after any passing failure. When the state
    *  cannot be learned, the upload may have made the file. */
-  private async uploadState(input: { session: URL; length: number; named: string; interrupted: unknown }): Promise<{ file: { id: string; webViewLink: string } } | { held: number }> {
-    const { named, interrupted } = input;
+  private async uploadState(input: { session: URL; length: number; named: string; happened: string; cause?: unknown }): Promise<{ file: { id: string; webViewLink: string } } | { held: number }> {
+    const { named, happened } = input;
     const unknown = (why: string, cause?: unknown): WriteMayHaveAppliedError =>
       new WriteMayHaveAppliedError(
-        `Google Drive: ${named} may have made the file: the upload was interrupted (${messageOf(interrupted)}), and Google could not be asked whether it finished (${why}). Look in the folder before running again.`,
-        { cause: cause ?? interrupted },
+        `Google Drive: ${named} may have made the file: ${happened}, and Google could not be asked whether it finished (${why}). Look in the folder before running again.`,
+        { cause: cause ?? input.cause },
       );
     let answer: Response;
     try {
@@ -332,9 +363,9 @@ export class GoogleDriveClient {
       throw unknown(messageOf(err), err);
     }
     if (answer.status === 200 || answer.status === 201) {
-      const finished = (await answer.json().catch(() => ({}))) as DriveFileAnswer;
-      if (!finished.id) throw unknown('Google says the upload finished, but its answer named no file');
-      return { file: { id: finished.id, webViewLink: finished.webViewLink ?? '' } };
+      const file = fileOf(await answer.json().catch(() => undefined));
+      if (file === undefined) throw unknown('Google says the upload finished, but its answer named no file');
+      return { file };
     }
     if (answer.status === 308) {
       const range = answer.headers.get('range');
