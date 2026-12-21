@@ -42,7 +42,7 @@ export function readLicenses(folder) {
   return JSON.parse(out.toString('utf8'));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   const [given, flag] = process.argv.slice(2);
   if (given === undefined || (flag !== undefined && flag !== '--stdout')) {
     console.error('usage: node scripts/write-notice.mjs <module folder> [--stdout]');

@@ -2,7 +2,7 @@
 // Each test that needs a main checkout builds a small one in a scratch folder.
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -874,4 +874,13 @@ test('second pass: a name compared with ".." is no path, and ".." handed to a ca
   checkResult(written(`if (segment === '..') return 'holds a ".." part';\nif (segment !== '..') return 2;\n`), { moduleDir: 'modules/foo' });
   refusal(() => checkResult(written("const up = path.join(base, '..');\n"), { moduleDir: 'modules/foo' }), /line 1: '\.\.' leaves the module's folder/);
   refusal(() => checkResult(written("const up = '..';\n"), { moduleDir: 'modules/foo' }), /line 1: '\.\.' leaves the module's folder/);
+});
+
+test('write-notice runs when it is started by a path through a symlink', () => {
+  const link = path.join(scratch(), 'linked');
+  fs.symlinkSync(here, link);
+  // /var is a link to /private/var on a Mac, and check-module.sh gives the script the first spelling.
+  const result = spawnSync('node', [path.join(link, 'write-notice.mjs')], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /usage: node scripts\/write-notice\.mjs/);
 });
