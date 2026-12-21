@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
+import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
@@ -1045,6 +1045,34 @@ test('pins: pnpm\'s log names the missing package and the packages that asked fo
   const plain = ' ERR_PNPM_NO_OFFLINE_TARBALL  A package is missing ... https://registry.npmjs.org/@scope/pkg/-/pkg-1.2.3-beta.1.tgz.\n';
   assert.deepEqual(parseMissing(plain), [{ name: '@scope/pkg', version: '1.2.3-beta.1', parent: undefined }]);
   assert.deepEqual(parseMissing('Done\n'), []);
+});
+
+test('pins: pnpm\'s log of a package whose dependency has no cached metadata names the package it chose and the package that asked for it', () => {
+  const log = ' ERR_PNPM_NO_OFFLINE_META  Failed to resolve rimraf@>=5.0.1 <6.0.0-0 in package mirror /cache/metadata/registry.npmjs.org/rimraf.json\n\nThis error happened while installing the dependencies of @google-cloud/documentai@9.4.0\n at google-gax@5.0.8\n';
+  assert.deepEqual(parseMissing(log), [{ name: 'google-gax', version: '5.0.8', parent: { name: '@google-cloud/documentai', version: '9.4.0' }, because: 'its dependency rimraf@>=5.0.1 <6.0.0-0 has no metadata offline' }]);
+});
+
+test('held: a package whose dependency has no metadata offline is held to the version the lock gives its parent, inside the parent\'s range, and said so', () => {
+  const lock = `lockfileVersion: '9.0'
+
+packages:
+
+  google-gax@5.0.3:
+    resolution: {integrity: x}
+
+snapshots:
+
+  '@google-cloud/documentai@9.4.0':
+    dependencies:
+      google-gax: 5.0.3
+
+  google-gax@5.0.3: {}
+`;
+  const missing = { name: 'google-gax', version: '5.0.8', parent: { name: '@google-cloud/documentai', version: '9.4.0' }, because: 'its dependency rimraf@>=5.0.1 <6.0.0-0 has no metadata offline' };
+  const pin = decide({ missing, manifests: manifestsOf({ devDependencies: { '@google-cloud/documentai': '9.4.0' } }), lock: readLock(lock), parentDependencies: () => ({ 'google-gax': '^5.0.0' }), semver, existing: [] });
+  assert.deepEqual([pin.kind, pin.version, overrideKeys(pin)], ['held', '5.0.3', ['@google-cloud/documentai@9.4.0>google-gax']]);
+  assert.match(pinSaid(pin), /held: google-gax of @google-cloud\/documentai@9\.4\.0, which declares "\^5\.0\.0" for it, held to 5\.0\.3 .*pnpm wanted 5\.0\.8; its dependency rimraf@>=5\.0\.1 <6\.0\.0-0 has no metadata offline/);
+  pinRefusal(() => decide({ missing, manifests: manifestsOf({}), lock: readLock(lock), parentDependencies: () => ({ 'google-gax': '^6.0.0' }), semver, existing: [] }), /in its declared range "\^6\.0\.0"; it gives 5\.0\.3/);
 });
 
 test('packed: an engine package that does not satisfy a module\'s declared range stops the proof, naming both', () => {

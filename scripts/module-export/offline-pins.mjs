@@ -173,21 +173,32 @@ export function readLock(text) {
 
 // ---- what pnpm could not find ----------------------------------------------------------------------------------------------------
 
-/** From pnpm's install log: each package it could not take from the store, with the chain of packages that asked for it. */
+/**
+ * From pnpm's install log: each package it could not take from the store, with the chain of packages that asked for it.
+ * Two errors name one. A missing tarball names the package itself (`parent` is the last package of the chain, which asked for it). A dependency with
+ * no cached metadata names the package that asked for it (the last of the chain, which pnpm chose a version of that has no cached dependency), and
+ * that package is what is held: `parent` is the one before it in the chain.
+ */
 export function parseMissing(log) {
   const lines = log.split('\n');
   const missing = [];
   for (let at = 0; at < lines.length; at += 1) {
-    const found = /ERR_PNPM_NO_OFFLINE_TARBALL.*registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\/[^/\s]*?-(\d+\.\d+\.\d+[^/\s]*?)\.tgz/.exec(lines[at]);
-    if (found === null) continue;
+    const tarball = /ERR_PNPM_NO_OFFLINE_TARBALL.*registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\/[^/\s]*?-(\d+\.\d+\.\d+[^/\s]*?)\.tgz/.exec(lines[at]);
+    const metadata = /ERR_PNPM_NO_OFFLINE_META\s+Failed to resolve (\S.*?) in package mirror/.exec(lines[at]);
+    if (tarball === null && metadata === null) continue;
     // The lines after the error name the packages that asked for it: "the dependencies of A", then " at B" for each one further down.
     const chain = [];
     for (const line of lines.slice(at + 1, at + 7)) {
       const asked = /^(?:This error happened while installing the dependencies of| at) (\S+)\s*$/.exec(line);
       if (asked !== null) chain.push(asked[1]);
     }
-    const parent = chain.length === 0 ? undefined : splitKey(chain[chain.length - 1]);
-    missing.push({ name: found[1], version: found[2], parent });
+    if (tarball !== null) {
+      missing.push({ name: tarball[1], version: tarball[2], parent: chain.length === 0 ? undefined : splitKey(chain[chain.length - 1]) });
+      continue;
+    }
+    const held = chain.length === 0 ? undefined : splitKey(chain[chain.length - 1]);
+    if (held === undefined) continue;
+    missing.push({ name: held.name, version: held.version, parent: chain.length < 2 ? undefined : splitKey(chain[chain.length - 2]), because: `its dependency ${metadata[1]} has no metadata offline` });
   }
   return missing;
 }
@@ -217,7 +228,7 @@ export function triesBound({ lock, folders }) {
  * `existing` is every pin already made in this run.
  */
 export function decide({ missing, manifests, lock, parentDependencies, semver, existing }) {
-  const { name, version, parent } = missing;
+  const { name, version, parent, because } = missing;
   const moduleNames = new Set(manifests.map(({ manifest }) => manifest.name));
   const direct = parent === undefined || moduleNames.has(parent.name);
   const held = [...(lock.versions.get(name) ?? [])];
@@ -253,7 +264,7 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
   if (fits.length === 0) {
     throw new Refusal(`Expected the engine's lock file to give ${parentId} a ${name} in its declared range "${range}"; it gives ${fromParent.join(', ')}, and the store lacks ${name} ${version}.`);
   }
-  return { kind: 'held', name, parent: parentId, range, version: fits[fits.length - 1], missing: version };
+  return { kind: 'held', name, parent: parentId, range, version: fits[fits.length - 1], missing: version, ...(because === undefined ? {} : { because }) };
 }
 
 /**
@@ -266,7 +277,7 @@ export const overrideKeys = (pin) => (pin.kind === 'direct' ? pin.scope.map((mod
 export const pinSaid = (pin) =>
   pin.kind === 'direct'
     ? `pinned: ${pin.name} declared "${pin.range}", pinned to ${pin.version} for ${pin.scope.join(', ')} only (the version the engine's lock file holds; pnpm wanted ${pin.missing})`
-    : `held: ${pin.name} of ${pin.parent}, which declares "${pin.range}" for it, held to ${pin.version} (the version the engine's lock file gives that parent; pnpm wanted ${pin.missing})`;
+    : `held: ${pin.name} of ${pin.parent}, which declares "${pin.range}" for it, held to ${pin.version} (the version the engine's lock file gives that parent; pnpm wanted ${pin.missing}${pin.because === undefined ? '' : `; ${pin.because}`})`;
 
 // ---- pnpm's cached list of a package's versions ----------------------------------------------------------------------------
 
