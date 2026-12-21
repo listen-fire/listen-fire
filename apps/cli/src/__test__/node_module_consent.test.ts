@@ -117,10 +117,36 @@ test('at a terminal y adds it and anything else adds nothing', { skip: SKIP_TERM
 test('with the ordinary output sent elsewhere, the question still comes below the warning', { skip: SKIP_TERMINAL }, async () => {
   const at = await world();
   listed(at, { '1.0.0': publishTop(at, '1.0.0') });
-  const added = await onATerminal(at, ['add', NAME], /Add it\? \[y\/N\]/, ['y'], true);
+  const added = await onATerminal(at, ['add', NAME], /Add it\? \[y\/N\]/, ['y'], { outDiscarded: true });
   assert.equal(added.code, 0, added.out);
   assert.equal(added.asked, 1, added.out);
   assert.ok(added.out.search(WARNING) !== -1 && added.out.search(WARNING) < added.out.indexOf('Add it? [y/N]'), added.out);
+});
+
+test('at a terminal with the error stream sent elsewhere, nothing is asked: it is refused and npm never runs', { skip: SKIP_TERMINAL }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const npm = loggingNpm(at);
+  const errors = join(at.scratch, 'errors.txt');
+  // A y typed blind, as a person would at a question they cannot see.
+  const refused = await onATerminal(at, ['add', NAME], /Add it\? \[y\/N\]/, ['y'], { errTo: errors, env: { LF_NPM: npm.npm } });
+  const written = readFileSync(errors, 'utf8');
+  assert.equal(refused.code, 1, `${refused.out}${written}`);
+  assert.equal(refused.asked, 0, refused.out);
+  assert.deepEqual(warnings(written), ['1.0.0'], `the warning is still written to the error stream: ${written}`);
+  assert.doesNotMatch(written, /Add it\?/, written);
+  assert.match(
+    written,
+    /@acme\/doc 1\.0\.0 is a Node module: listen-fire does not limit what it does on this machine\. Nothing was added\. Its warning could not be shown: the error stream, where the warning and the question are written, is not a terminal\. Run the command with the error stream at the terminal and answer, or add --yes, which consents\. \(NODE_MODULE_NOT_CONSENTED\)/,
+  );
+  assert.deepEqual(npm.commands(), [], 'npm ran');
+  nothingLeft(at, undefined);
+  // --yes consents, and the warning still goes to the error stream wherever it goes.
+  const yes = await onATerminal(at, ['add', NAME, '--yes'], /Add it\? \[y\/N\]/, [], { errTo: errors, env: { LF_NPM: npm.npm } });
+  const withYes = readFileSync(errors, 'utf8');
+  assert.equal(yes.code, 0, `${yes.out}${withYes}`);
+  assert.deepEqual(warnings(withYes), ['1.0.0'], withYes);
+  assert.ok(npm.commands().includes('ci'), npm.commands().join(' '));
 });
 
 test('update to a new Node version asks again', { skip: SKIP_TERMINAL }, async () => {

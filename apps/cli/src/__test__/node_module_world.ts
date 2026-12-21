@@ -338,6 +338,8 @@ pid, fd = pty.fork()
 if pid == 0:
     if os.environ.get('LF_TEST_OUT_DISCARDED'):
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    if os.environ.get('LF_TEST_ERR_TO'):
+        os.dup2(os.open(os.environ['LF_TEST_ERR_TO'], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 2)
     os.execvp(sys.argv[1], sys.argv[1:])
 
 def feed():
@@ -363,10 +365,17 @@ export const NO_PYTHON = spawnSync('python3', ['-c', 'import pty'], { encoding: 
 
 /** listen-fire on a terminal: each time `question` is asked, the next of `answers` is typed. Both streams come
  *  through the terminal, in the order written. */
-/** `args` run at a pseudo terminal, each match of `question` answered in turn; `outDiscarded` sends the ordinary
- *  output to /dev/null, as `2>` aside a person may send it, leaving the error stream at the terminal. */
-export async function onATerminal(at: World, args: string[], question: RegExp, answers: string[], outDiscarded = false): Promise<{ code: number; out: string; asked: number }> {
-  const env = { ...at.env, NODE_NO_WARNINGS: '1', ...(outDiscarded ? { LF_TEST_OUT_DISCARDED: '1' } : {}) };
+/** `args` run at a pseudo terminal, each match of `question` answered in turn. `outDiscarded` sends the ordinary
+ *  output to /dev/null, leaving the error stream at the terminal; `errTo` sends the error stream to that file, as
+ *  `2>file` would, leaving the input at the terminal; `env` is added to the world's. */
+export interface AtATerminal {
+  outDiscarded?: boolean;
+  errTo?: string;
+  env?: Record<string, string>;
+}
+
+export async function onATerminal(at: World, args: string[], question: RegExp, answers: string[], how: AtATerminal = {}): Promise<{ code: number; out: string; asked: number }> {
+  const env = { ...at.env, NODE_NO_WARNINGS: '1', ...how.env, ...(how.outDiscarded ? { LF_TEST_OUT_DISCARDED: '1' } : {}), ...(how.errTo === undefined ? {} : { LF_TEST_ERR_TO: how.errTo }) };
   const child = spawn('python3', ['-c', ON_A_TERMINAL, lfBinary(), ...args], { cwd: at.dir, env });
   let out = '';
   let asked = 0;

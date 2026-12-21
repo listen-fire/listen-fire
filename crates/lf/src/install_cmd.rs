@@ -4,7 +4,7 @@
 //! and `update` share with it live here too.
 
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 use semver::Version;
 
@@ -289,7 +289,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
             line(out, outcome)?;
             return Ok(1);
         }
-        Consent::Unanswerable => return Err(not_consented(name, version, outcome).into()),
+        Consent::Unanswerable(why) => return Err(not_consented(NotConsented { name, version, outcome, why }).into()),
     }
     let _modules = installed::lock_modules(&project.root);
     // Read again under the project lock: another command may have changed lf.lock meanwhile.
@@ -345,8 +345,18 @@ enum Consent {
     Given,
     /// They answered anything but yes.
     Declined,
-    /// No terminal to ask at and no `--yes`: piped input is never taken as an answer to this question.
-    Unanswerable,
+    /// Not asked, and no `--yes`.
+    Unanswerable(Unasked),
+}
+
+/// Why the Node question was not asked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Unasked {
+    /// The input is not a terminal: piped input is never taken as an answer to this question.
+    NoTerminal,
+    /// The error stream, where the warning and the question go, is not a terminal: whoever types at the input
+    /// would answer a question they were not shown, below a warning they were not shown.
+    WarningUnseen,
 }
 
 struct Asking<'a> {
@@ -362,25 +372,45 @@ async fn warn_and_ask(prompter: &mut Prompter, asking: Asking<'_>) -> Result<Con
     for text in node_install::warning_lines(&asking.warning, &Machine::here()) {
         eprintln!("{text}");
     }
-    node_consent(prompter, asking.question, asking.yes).await
+    node_consent(prompter, Answering { question: asking.question, yes: asking.yes, warning_seen: std::io::stderr().is_terminal() }).await
 }
 
-async fn node_consent(prompter: &mut Prompter, question: &str, yes: bool) -> Result<Consent, String> {
-    match (yes, prompter.is_terminal()) {
-        (true, _) => Ok(Consent::Given),
-        (false, true) => Ok(match prompter.confirm_no_below_a_warning(question).await? {
+struct Answering<'a> {
+    question: &'a str,
+    yes: bool,
+    /// Whether the error stream, where the warning and the question are written, is a terminal.
+    warning_seen: bool,
+}
+
+/// The question is asked only when a person can both see it and answer it: the input and the error stream are
+/// terminals.
+async fn node_consent(prompter: &mut Prompter, answering: Answering<'_>) -> Result<Consent, String> {
+    let Answering { question, yes, warning_seen } = answering;
+    match (yes, prompter.is_terminal(), warning_seen) {
+        (true, _, _) => Ok(Consent::Given),
+        (false, true, true) => Ok(match prompter.confirm_no_below_a_warning(question).await? {
             true => Consent::Given,
             false => Consent::Declined,
         }),
-        (false, false) => Ok(Consent::Unanswerable),
+        (false, true, false) => Ok(Consent::Unanswerable(Unasked::WarningUnseen)),
+        (false, false, _) => Ok(Consent::Unanswerable(Unasked::NoTerminal)),
     }
 }
 
-fn not_consented(name: &str, version: &str, outcome: &str) -> Refusal {
-    Refusal {
-        code: "NODE_MODULE_NOT_CONSENTED",
-        message: format!("{name} {version} is a Node module: listen-fire does not limit what it does on this machine. {outcome} Run the command at a terminal and answer, or add --yes."),
-    }
+struct NotConsented<'a> {
+    name: &'a str,
+    version: &'a str,
+    outcome: &'a str,
+    why: Unasked,
+}
+
+fn not_consented(refused: NotConsented<'_>) -> Refusal {
+    let NotConsented { name, version, outcome, why } = refused;
+    let remedy = match why {
+        Unasked::NoTerminal => "Run the command at a terminal and answer, or add --yes.",
+        Unasked::WarningUnseen => "Its warning could not be shown: the error stream, where the warning and the question are written, is not a terminal. Run the command with the error stream at the terminal and answer, or add --yes, which consents.",
+    };
+    Refusal { code: "NODE_MODULE_NOT_CONSENTED", message: format!("{name} {version} is a Node module: listen-fire does not limit what it does on this machine. {outcome} {remedy}") }
 }
 
 /// The npm step, run only once the person agreed. The checked install is not yet in place.
@@ -600,7 +630,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
                 line(out, outcome)?;
                 return Ok(1);
             }
-            Consent::Unanswerable => return Err(not_consented(name, &locked.version, outcome).into()),
+            Consent::Unanswerable(why) => return Err(not_consented(NotConsented { name, version: &locked.version, outcome, why }).into()),
         }
         let node = node.clone();
         steps.push(Step::Node { module, pin, listing, node });
@@ -714,7 +744,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
                     line(out, outcome)?;
                     return Ok(1);
                 }
-                Consent::Unanswerable => return Err(not_consented(&module.name, &node.version.to_string(), outcome).into()),
+                Consent::Unanswerable(why) => return Err(not_consented(NotConsented { name: &module.name, version: &node.version.to_string(), outcome, why }).into()),
             }
         }
         planned.push(Planned::Node(plan));
@@ -1278,20 +1308,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_node_module_needs_a_terminal_answer_or_yes() {
-        let answered = |input: &'static str, terminal: bool, yes: bool| async move { node_consent(&mut Prompter::from_lines(input, terminal), "Add it?", yes).await.unwrap() };
+        let answered = |input: &'static str, terminal: bool, yes: bool| async move { node_consent(&mut Prompter::from_lines(input, terminal), Answering { question: "Add it?", yes, warning_seen: true }).await.unwrap() };
         assert_eq!(answered("y\n", true, false).await, Consent::Given);
         assert_eq!(answered("yes\n", true, false).await, Consent::Given);
         assert_eq!(answered("n\n", true, false).await, Consent::Declined);
         assert_eq!(answered("\n", true, false).await, Consent::Declined, "enter is no");
         assert_eq!(answered("", true, false).await, Consent::Declined, "a terminal closed before the answer is no");
-        assert_eq!(answered("y\n", false, false).await, Consent::Unanswerable, "piped input is never an answer to this question");
+        assert_eq!(answered("y\n", false, false).await, Consent::Unanswerable(Unasked::NoTerminal), "piped input is never an answer to this question");
         assert_eq!(answered("", false, true).await, Consent::Given);
         assert_eq!(answered("n\n", true, true).await, Consent::Given, "--yes is the answer, and nothing is asked");
-        let refused = not_consented("ocr=@lf/gcp-document-ai", "0.13.0", "Nothing was added.");
+        let unseen = |input: &'static str, yes: bool| async move { node_consent(&mut Prompter::from_lines(input, true), Answering { question: "Add it?", yes, warning_seen: false }).await.unwrap() };
+        assert_eq!(unseen("y\n", false).await, Consent::Unanswerable(Unasked::WarningUnseen), "a yes typed below a question nobody could see is no answer");
+        assert_eq!(unseen("", true).await, Consent::Given, "--yes consents wherever the warning goes");
+        let refused = not_consented(NotConsented { name: "ocr=@lf/gcp-document-ai", version: "0.13.0", outcome: "Nothing was added.", why: Unasked::NoTerminal });
         assert_eq!(refused.code, "NODE_MODULE_NOT_CONSENTED");
         assert_eq!(
             refused.to_string(),
             "ocr=@lf/gcp-document-ai 0.13.0 is a Node module: listen-fire does not limit what it does on this machine. Nothing was added. Run the command at a terminal and answer, or add --yes. (NODE_MODULE_NOT_CONSENTED)"
+        );
+        let unseen = not_consented(NotConsented { name: "ocr=@lf/gcp-document-ai", version: "0.13.0", outcome: "Nothing was added.", why: Unasked::WarningUnseen });
+        assert_eq!(
+            unseen.to_string(),
+            "ocr=@lf/gcp-document-ai 0.13.0 is a Node module: listen-fire does not limit what it does on this machine. Nothing was added. Its warning could not be shown: the error stream, where the warning and the question are written, is not a terminal. Run the command with the error stream at the terminal and answer, or add --yes, which consents. (NODE_MODULE_NOT_CONSENTED)"
         );
     }
 
