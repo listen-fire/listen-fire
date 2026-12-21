@@ -17,7 +17,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, npmOverrideFor, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -2392,3 +2392,47 @@ test('gate: the install listen-fire does places the list npm made exactly, the p
   }
 });
 
+
+// ---- npm overrides for one module, from data/npm-overrides.json ----
+
+test('npm overrides: the data file holds one entry per module, each with a reason; the move writes a process module\'s entry into its package.json and says why', () => {
+  const table = JSON.parse(fs.readFileSync(path.join(here, 'data/npm-overrides.json'), 'utf8'));
+  assert.deepEqual(Object.keys(table), ['models']);
+  assert.deepEqual(table.models.overrides, { openai: { zod: '$zod' } });
+  assert.ok(npmOverrideFor('models', { processModule: true, pkg: {} }).reason.length > 0);
+  assert.equal(npmOverrideFor('procy', { processModule: true, pkg: {} }), undefined);
+  const said = [];
+  const target = moveProcess(makeProcessCheckout(), { npmOverrides: { procy: { overrides: { oa: { zz: '$zz' } }, reason: 'oa asks for zz 3 as an optional peer.' } } }, (line) => said.push(line));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(target, 'modules/procy/package.json'), 'utf8')).overrides, { oa: { zz: '$zz' } });
+  assert.ok(said.includes('npm overrides written into package.json from scripts/module-export/data/npm-overrides.json: {"oa":{"zz":"$zz"}}, because oa asks for zz 3 as an optional peer.'), said.join('\n'));
+  const none = [];
+  assert.ok(!('overrides' in JSON.parse(fs.readFileSync(path.join(moveProcess(makeProcessCheckout(), { npmOverrides: {} }, (line) => none.push(line)), 'modules/procy/package.json'), 'utf8'))));
+  assert.ok(none.includes('npm overrides: scripts/module-export/data/npm-overrides.json holds none for procy.'));
+  refusal(() => npmOverrideFor('procy', { processModule: true, pkg: {}, table: { procy: { overrides: { a: 'b' } } } }), /gives procy an entry that is not \{ "overrides": \{ \.\.\. \}, "reason": "\.\.\." \}/);
+  refusal(() => npmOverrideFor('foo', { processModule: false, pkg: {}, table: { foo: { overrides: { a: 'b' }, reason: 'r' } } }), /foo is not a process module: npm makes no list for it/);
+  refusal(() => npmOverrideFor('procy', { processModule: true, pkg: { overrides: {} }, table: { procy: { overrides: { a: 'b' }, reason: 'r' } } }), /already has "overrides"/);
+});
+
+test('npm overrides: npm refuses to make the list of a module whose dependency asks for another major of a package it pins, as an optional peer; with the module\'s entry it makes the list of the tested tree, and the install listen-fire does places it', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of [{ name: 'zz', version: '3.0.0' }, { name: 'zz', version: '4.0.0' }, { name: 'oa', version: '1.0.0', peerDependencies: { zz: '^3.0.0' }, peerDependenciesMeta: { zz: { optional: true } } }]) registry.add(manifest);
+    const conflicted = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { oa: '1.0.0', zz: '4.0.0' } };
+    const refused = await makeList(npmListRoot(conflicted, {}), registry.url);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /ERESOLVE/);
+    assert.match(refused.stderr, /peerOptional zz@"\^3\.0\.0" from oa@1\.0\.0/);
+    const entry = { ...conflicted, overrides: { oa: { zz: '$zz' } } };
+    const root = npmListRoot(entry, {});
+    const made = await makeList(root, registry.url);
+    assert.equal(made.status, 0, made.stdout + made.stderr);
+    assert.match(made.stdout, /and its own \{"oa":\{"zz":"\$zz"\}\}/);
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    assert.deepEqual(Object.keys(list.packages).sort(), ['', 'node_modules/oa', 'node_modules/zz']);
+    assert.equal(list.packages['node_modules/zz'].version, '4.0.0', 'the tree this repository tested: oa with zz 4');
+    const gate = await compareTarball(root, registry.pack(entry, { 'npm-shrinkwrap.json': JSON.stringify(list) }), registry.url);
+    assert.equal(gate.status, 0, gate.stdout + gate.stderr);
+  } finally {
+    await registry.close();
+  }
+});

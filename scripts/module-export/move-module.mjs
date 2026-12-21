@@ -533,6 +533,23 @@ export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) 
 }
 
 // Returns { pkg, aliasNames }.
+// npm overrides for one module each, with the reason: data, read by the move, never a general switch.
+export const NPM_OVERRIDES_FILE = 'scripts/module-export/data/npm-overrides.json';
+const readNpmOverrides = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/npm-overrides.json'), 'utf8'));
+
+/** The npm overrides entry of the module `name` ({ overrides, reason }), or undefined; `table` stands in for the data file in a test. */
+export function npmOverrideFor(name, { processModule, pkg, table = readNpmOverrides() }) {
+  const entry = table[name];
+  if (entry === undefined) return undefined;
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(entry) || !isObject(entry.overrides) || Object.keys(entry.overrides).length === 0 || typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+    throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} an entry that is not { "overrides": { ... }, "reason": "..." } with at least one override and a reason.`);
+  }
+  if (!processModule) throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} npm overrides, and ${name} is not a process module: npm makes no list for it, so they would change nothing.`);
+  if (pkg.overrides !== undefined) throw new Refusal(`modules/${name}/package.json already has "overrides", and ${NPM_OVERRIDES_FILE} gives it some too; keep one of them.`);
+  return entry;
+}
+
 export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
   // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
   const npmPackage = pkg.private !== true;
@@ -778,6 +795,8 @@ export function moveModule(options, log = console.log) {
       isTypeScript,
       processModule,
     });
+    const npmOverride = npmOverrideFor(name, { processModule, pkg, table: options.npmOverrides });
+    if (npmOverride !== undefined) pkg.overrides = npmOverride.overrides;
     written.set(`${moduleDir}/package.json`, Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`));
 
     // Step 4, imports.
@@ -906,6 +925,8 @@ export function moveModule(options, log = console.log) {
     const left = Object.entries(allAudit).filter(([key]) => !copied.has(key));
     for (const [key, value] of left) log(`  not copied: "${key}": "${value}" (no package named ${overriddenName(key)} is in the lock's closure of this module)`);
     if (Object.keys(allAudit).length > 0) log(`${AUDIT_DATA_FILE} holds all ${Object.keys(allAudit).length} audit overrides of the main repository's root at ${commit.slice(0, 12)}: after every install the written repository's check, and the offline proof, check the install against all of them, so a package only a fresh install reaches is still held to its patched version, or the check fails by name.`);
+    if (npmOverride === undefined) log(`npm overrides: ${NPM_OVERRIDES_FILE} holds none for ${name}.`);
+    else log(`npm overrides written into package.json from ${NPM_OVERRIDES_FILE}: ${JSON.stringify(npmOverride.overrides)}, because ${npmOverride.reason}`);
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
     else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
     log('');

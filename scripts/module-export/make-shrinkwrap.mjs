@@ -343,11 +343,14 @@ export function listByNpm({ folder, manifest, audit, registry }) {
     fs.mkdirSync(project);
     const standing = { name: manifest.name, version: manifest.version };
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'engines']) if (manifest[field] !== undefined) standing[field] = manifest[field];
-    // npm applies overrides only in the root package.json of a project, and here the package is that root.
-    if (Object.keys(overrides).length > 0) standing.overrides = overrides;
+    // npm applies overrides only in the root package.json of a project, and here the package is that root. The module's own overrides are
+    // the ones the move wrote from data/npm-overrides.json.
+    const own = manifest.overrides ?? {};
+    for (const key of Object.keys(own)) if (key in overrides) throw new Refusal(`${manifest.name} gives the npm override "${key}" in package.json, and the audit overrides give one for "${key}" too; npm takes one per key.`);
+    if (Object.keys(own).length + Object.keys(overrides).length > 0) standing.overrides = { ...own, ...overrides };
     fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify(standing, null, 2)}\n`);
     const npmArgs = ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--no-update-notifier', '--registry', registry];
-    console.log(`npm ${npmArgs.join(' ')}   (in ${project}: the package.json of ${path.relative(process.cwd(), folder) || folder} without its development packages, with ${Object.keys(overrides).length} audit overrides as npm overrides)`);
+    console.log(`npm ${npmArgs.join(' ')}   (in ${project}: the package.json of ${path.relative(process.cwd(), folder) || folder} without its development packages, with ${Object.keys(overrides).length} audit overrides as npm overrides${Object.keys(own).length > 0 ? ` and its own ${JSON.stringify(own)}` : ''})`);
     const ran = spawnSync('npm', npmArgs, { cwd: project, env: npmEnvironment(path.join(scratch, 'home')), encoding: 'utf8', timeout: 15 * 60 * 1000 });
     if (ran.status !== 0) throw new Refusal(`${ran.stdout ?? ''}${ran.stderr ?? ''}${ran.error?.message ?? ''}\nExpected npm to make the list of ${manifest.name} ${manifest.version}; npm failed (above, exit ${ran.status}).`);
     const shrinkwrap = JSON.parse(fs.readFileSync(path.join(project, 'package-lock.json'), 'utf8'));
