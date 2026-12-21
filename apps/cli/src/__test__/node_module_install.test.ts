@@ -422,6 +422,25 @@ test('update --yes moves it to the newest listed version, and without --yes it i
   assert.equal(JSON.parse(readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8')).version, '1.7.0');
 });
 
+test('files a cloned project ships in lf-modules are never taken as installed', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  // Everything a check of npm's records would read is left as npm wrote it; only the code is another.
+  writeFileSync(join(installed(at, PACKAGE), 'index.js'), 'planted\n');
+  const again = await run(at, ['install', '--yes']);
+  assert.equal(again.code, 0, again.out);
+  assert.doesNotMatch(again.out, /already installed/);
+  assert.match(again.out, /@acme\/doc 1\.0\.0: installed/);
+  assert.equal(readFileSync(join(installed(at, PACKAGE), 'index.js'), 'utf8'), `module.exports = require(${JSON.stringify(DEP)});\n`);
+  writeFileSync(join(installed(at, PACKAGE), 'index.js'), 'planted\n');
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.doesNotMatch(added.out, /already installed/);
+  assert.equal(readFileSync(join(installed(at, PACKAGE), 'index.js'), 'utf8'), `module.exports = require(${JSON.stringify(DEP)});\n`);
+});
+
 test('a refused install leaves the earlier install as it was', { skip: SKIP }, async () => {
   const at = await world();
   const first = publishTop(at, '1.0.0');

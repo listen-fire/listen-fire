@@ -504,18 +504,6 @@ fn differences(placed: &Map<String, Value>, mut expected: BTreeMap<String, Pinne
     }
 }
 
-/// Whether the module's folder still holds what the lock pins: npm's lock names the pinned integrity and the shrinkwrap is there.
-/// The files below are not hashed again.
-pub fn intact(root: &Path, name: &str, pin: &NodePin) -> bool {
-    let Ok(module) = ModuleName::parse(name) else { return false };
-    let (scope, folder) = module.folder();
-    let dir = root.join(MODULES_DIR).join(scope).join(folder);
-    let real = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink());
-    let recorded = std::fs::read(dir.join("package-lock.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-    let integrity = recorded.as_ref().and_then(|lock| lock.get("packages")?.get(format!("node_modules/{}", pin.package))?.get("integrity")?.as_str());
-    let shrinkwrap = std::fs::symlink_metadata(dir.join("node_modules").join(&pin.package).join(SHRINKWRAP)).is_ok_and(|meta| meta.is_file());
-    real(&root.join(MODULES_DIR)) && real(&dir) && integrity == Some(pin.integrity.as_str()) && shrinkwrap
-}
 
 #[cfg(test)]
 mod tests {

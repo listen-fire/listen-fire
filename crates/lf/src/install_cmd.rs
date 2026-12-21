@@ -271,10 +271,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     }
     let outcome = "Nothing was added.";
     let installing = NodeInstall { root: &project.root, name, version, pin: &pin, outcome, edits_gitignore: true };
-    if node_already_added(project, NodeAdding { name, external_name: &external_name, locked: &locked })? {
-        line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
-        return Ok(0);
-    }
+    lock_refusals(project, NodeAdding { name, external_name: &external_name, locked: &locked })?;
     line(out, &format!("{name} {version}, the npm package {}@{version}", pin.package))?;
     line(out, &format!("{name} is in the modules list."))?;
     out.flush().map_err(|e| e.to_string())?;
@@ -288,10 +285,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     }
     let _modules = installed::lock_modules(&project.root);
     // Read again under the project lock: another command may have changed lf.lock meanwhile.
-    if node_already_added(project, NodeAdding { name, external_name: &external_name, locked: &locked })? {
-        line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
-        return Ok(0);
-    }
+    lock_refusals(project, NodeAdding { name, external_name: &external_name, locked: &locked })?;
     let mut lock = Lock::read(&project.root)?.unwrap_or_default();
     // What is replaced, its folder, state and lock entry, goes only once the new install has passed every check.
     let staged = install_node(installing, consent)?;
@@ -318,8 +312,9 @@ struct NodeAdding<'a> {
     locked: &'a Locked,
 }
 
-/// The refusals `lf.lock` as it stands decides for a Node module, or whether it already holds it whole.
-fn node_already_added(project: &Project, adding: NodeAdding<'_>) -> Result<bool, String> {
+/// The refusals `lf.lock` as it stands decides for a Node module. A folder already in `lf-modules/` is never
+/// taken as the module: a project can ship one, so the checked install runs every time (npm's cache keeps it quick).
+fn lock_refusals(project: &Project, adding: NodeAdding<'_>) -> Result<(), String> {
     let NodeAdding { name, external_name, locked } = adding;
     let lock = Lock::read(&project.root)?.unwrap_or_default();
     if let Some(refusal) = lock.modules.get(name).and_then(|pinned| pinned_elsewhere(name, pinned, locked)) {
@@ -328,8 +323,7 @@ fn node_already_added(project: &Project, adding: NodeAdding<'_>) -> Result<bool,
     if let Some(other) = lock.modules.keys().find(|other| other.as_str() != name && external_name_of(other) == external_name) {
         return Err(name_taken(NameClash { name, external_name, other }).into());
     }
-    let Pin::Node(pin) = &locked.pin else { return Ok(false) };
-    Ok(lock.modules.get(name) == Some(locked) && node_install::intact(&project.root, name, pin))
+    Ok(())
 }
 
 /// What stands for the person's agreement to install a Node module.
@@ -493,11 +487,8 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
             let Installed { name, locked, .. } = module;
             let registry = match &locked.pin {
                 Pin::Registry(registry) => registry,
+                // Never "already installed": a folder this run did not check may be one a project shipped.
                 Pin::Node(pin) => {
-                    if node_install::intact(&project.root, name, pin) {
-                        line(out, &format!("{name} {}: already installed", locked.version))?;
-                        continue;
-                    }
                     let kept = format!("{LOCK_FILE} is unchanged.");
                     let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen };
                     notes.extend(install_node(installing, Consent::Flag { yes })?.place()?);
