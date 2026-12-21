@@ -224,14 +224,14 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
     })
 }
 
-/// The names a Node module's install entry may not set in the process's environment, compared without regard to
+/// The names a Node module's install entry may not set in the process's environment, compared in ASCII upper
 /// case: these prefixes, and these names (listen-fire gives the process the last seven itself).
 const REFUSED_PREFIXES: &[&str] = &["NODE_", "LD_", "DYLD_", "NPM_CONFIG_"];
 const REFUSED_NAMES: &[&str] = &["HOME", "PATH", "OPENSSL_CONF", "MODULE_TOKEN", "PORT", "MODULE_SOCKET", "LF_EXIT_WITH_PARENT", "LF_HOST_URL", "LF_HOST_TOKEN"];
 
-/// Upper case as JavaScript's `toUpperCase` gives it, so a name the list's own check refuses is refused here too.
+/// Upper case in ASCII only, as the list's own check compares: a letter outside ASCII makes another name.
 fn may_set(name: &str) -> bool {
-    let upper = name.to_uppercase();
+    let upper = name.to_ascii_uppercase();
     !(REFUSED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) || REFUSED_NAMES.contains(&upper.as_str()))
 }
 
@@ -334,7 +334,7 @@ impl NodeStart {
             return Err(Refusal {
                 code: "NODE_MODULE_ENV_REFUSED",
                 message: format!(
-                    "{shown_entry} sets {} in `env`: a Node module's install entry may not set, in any case, a name that begins NODE_, LD_, DYLD_ or npm_config_, nor HOME, PATH, OPENSSL_CONF, MODULE_TOKEN, PORT, MODULE_SOCKET, LF_EXIT_WITH_PARENT, LF_HOST_URL or LF_HOST_TOKEN. {} was not started.",
+                    "{shown_entry} sets {} in `env`: a Node module's install entry may not set, comparing names in ASCII upper case (a letter outside ASCII is simply another name), a name that begins NODE_, LD_, DYLD_ or npm_config_, nor HOME, PATH, OPENSSL_CONF, MODULE_TOKEN, PORT, MODULE_SOCKET, LF_EXIT_WITH_PARENT, LF_HOST_URL or LF_HOST_TOKEN. {} was not started.",
                     shown(name),
                     self.name
                 ),
@@ -691,7 +691,7 @@ pub(crate) mod tests {
     #[test]
     fn an_install_entry_env_that_changes_what_node_loads_or_sets_listen_fires_own_variables_is_refused() {
         let refused_names = ["NODE_PATH", "NODE_OPTIONS", "node_options", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "MODULE_TOKEN", "LF_HOST_TOKEN"];
-        let added = ["HOME", "home", "OPENSSL_CONF", "openssl_conf", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "Npm_Config_Cache", "port", "LF_EX\u{131}T_WITH_PARENT"];
+        let added = ["HOME", "home", "OPENSSL_CONF", "openssl_conf", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "Npm_Config_Cache", "port", "lf_exit_with_parent"];
         for name in refused_names.into_iter().chain(added) {
             let at = placed(&ENTRY.replace("ACME_DOC_MODE: plain", &format!("{name}: x")));
             let refusal = refused(&at);
@@ -700,6 +700,9 @@ pub(crate) mod tests {
         }
         let at = placed(ENTRY);
         assert!(start_of(&at).entry(at.records.path()).is_ok(), "a variable of its own passes");
+        // Names are compared in ASCII upper case: a letter outside ASCII is another name, though JavaScript upper cases it.
+        let at = placed(&ENTRY.replace("ACME_DOC_MODE: plain", "LF_EX\u{131}T_WITH_PARENT: x"));
+        assert!(start_of(&at).entry(at.records.path()).is_ok(), "a name with a dotless i is another name");
     }
 
     #[test]
