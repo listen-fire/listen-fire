@@ -153,22 +153,43 @@ export function refuseOldReleaseWorkflow(text, templateRoot) {
     if (!isDeepStrictEqual(held, wanted)) throw new Refusal(`the template's ${file} gives the job ${job} ${held === undefined ? 'no permissions block' : `the permissions ${JSON.stringify(held)}`}; it must hold ${JSON.stringify(wanted)} and nothing more (only publish holds id-token: write, only push-component holds packages: write). ${remedy}`);
   }
 }
-/** The `uses:` lines of a workflow that name an action by anything but a 40 character commit hash (a tag moves; a hash does not): each as { line, action }. Local (./) and docker:// references are not registry actions. */
+// A reference that cannot be moved: a local action, an action or reusable workflow at a commit, or a docker image by its digest.
+const isPinnedUse = (value) => typeof value === 'string' && (value.startsWith('./') || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[0-9a-f]{40}$/.test(value) || /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/.test(value));
+
+/**
+ * Every `uses` of a workflow, read as YAML (workflow-yaml.mjs), of every job (a reusable workflow) and of every step, that names an action by
+ * anything that can be moved: each as { job, step, action }, `step` counted from 1 and absent for a job's own. A workflow in a form the reader
+ * does not read throws, so it is refused, never read past.
+ */
 export function actionsNotPinned(text) {
+  const document = parseWorkflow(text);
+  const isMapping = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const jobs = document?.jobs ?? {};
+  if (!isMapping(jobs)) throw new Error('its "jobs" is not a mapping');
   const found = [];
-  text.split('\n').forEach((line, index) => {
-    const match = /^\s*(?:-\s+)?uses:\s*(\S+)/.exec(line);
-    if (match === null || match[1].startsWith('./') || match[1].startsWith('docker://')) return;
-    if (!/@[0-9a-f]{40}$/.test(match[1])) found.push({ line: index + 1, action: match[1] });
-  });
+  for (const [job, fields] of Object.entries(jobs)) {
+    if (!isMapping(fields)) throw new Error(`its job ${job} is not a mapping`);
+    if (Object.hasOwn(fields, 'uses') && !isPinnedUse(fields.uses)) found.push({ job, action: fields.uses });
+    const steps = fields.steps ?? [];
+    if (!Array.isArray(steps)) throw new Error(`the steps of its job ${job} are not a list`);
+    steps.forEach((step, index) => {
+      if (!isMapping(step)) throw new Error(`step ${index + 1} of its job ${job} is not a mapping`);
+      if (Object.hasOwn(step, 'uses') && !isPinnedUse(step.uses)) found.push({ job, step: index + 1, action: step.uses });
+    });
+  }
   return found;
 }
 
-/** Refuses a template workflow, or one the move writes, with a `uses:` line that names an action by a tag. */
+/** Refuses a template workflow, or one the move writes, with a `uses` that names an action by anything that can be moved, by file, job and step. */
 export function refuseTaggedActions(text, file) {
-  const tagged = actionsNotPinned(text);
+  let tagged;
+  try {
+    tagged = actionsNotPinned(text);
+  } catch (error) {
+    throw new Refusal(`${file} cannot be read as a workflow by this check (${error.message}), so its actions cannot be held to commit hashes. Write it in block mappings and lists with quoted or plain values, in the template repository, before a module is moved.`);
+  }
   if (tagged.length === 0) return;
-  throw new Refusal(`${file} names ${tagged.length === 1 ? 'an action' : 'actions'} by a tag, not by a 40 character commit hash: ${tagged.map(({ line, action }) => `line ${line} ${action}`).join('; ')}. A tag can be moved to other code; pin each \`uses:\` line by commit hash, with the version in the comment after it (\`owner/name@<hash> # v4.4.0\`), in the template repository before a module is moved.`);
+  throw new Refusal(`${file} names ${tagged.length === 1 ? 'an action' : 'actions'} by a name that can move, not by a 40 character commit hash (a docker image by its sha256 digest): ${tagged.map(({ job, step, action }) => `job ${job}${step === undefined ? '' : ` step ${step}`} ${typeof action === 'string' ? action : JSON.stringify(action)}`).join('; ')}. A tag can be moved to other code; pin each \`uses\` by commit hash, with the version in the comment after it (\`owner/name@<hash> # v4.4.0\`), in the template repository before a module is moved.`);
 }
 
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
@@ -1022,6 +1043,8 @@ export function moveModule(options, log = console.log) {
     const installScripts = installScriptsFor(name, { table: options.installScriptsTable });
     rootPkg.pnpm = { ...rootPkg.pnpm, onlyBuiltDependencies: Object.keys(installScripts) };
     if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWith(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), installScripts, templateRoot)));
+    // Each workflow the move writes is held to the rule as it is written, the one it brings for a process module included.
+    for (const file of [...written.keys()].filter((each) => each.startsWith('.github/workflows/'))) refuseTaggedActions(written.get(file).toString('utf8'), `the workflow the export writes, ${file},`);
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
     const { all: allAudit, applied: audit } = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
     if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };

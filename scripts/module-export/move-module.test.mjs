@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
@@ -21,7 +21,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { actionsNotPinned, addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { actionsNotPinned, addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -130,7 +130,9 @@ const releaseWorkflowOf = (jobs, rights = {}) => `name: publish\n# The packages 
 function makeTemplate() {
   const template = scratch();
   git(template, 'init', '--quiet', '--initial-branch=main');
-  for (const file of ['.github/workflows/check.yml', '.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
+  for (const file of ['.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
+  // A workflow the move reads as YAML, for its actions.
+  put(template, '.github/workflows/check.yml', 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n');
   put(template, '.github/workflows/publish.yml', releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']));
   put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true, scripts: { check: 'scripts/check-module.sh', release: 'scripts/publish-module.sh' } }, null, 2)}\n`);
   put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
@@ -3307,7 +3309,7 @@ test('no `uses:` line in anything the export writes for a Node module names a ve
   for (const line of lines) assert.ok(Object.values(PINNED).includes(line), `${line} is one of the five pinned lines, verbatim`);
   assert.deepEqual(actionsNotPinned(written), []);
   for (const file of ['templates/CONTRIBUTING.md', 'templates/process.CONTRIBUTING.md', 'templates/README.md', 'templates/process.README.md']) assert.doesNotMatch(fs.readFileSync(path.join(here, file), 'utf8'), /\b(?:actions|pnpm)\/[a-z-]+@v\d|fetched by tag|by the tag it is pinned/, `${file} names no tag`);
-  assert.deepEqual(actionsNotPinned('jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - name: x\n        uses: actions/setup-node@main # v4\n      - uses: ./local\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b8 # v4\n'), [{ line: 4, action: 'actions/checkout@v4' }, { line: 6, action: 'actions/setup-node@main' }, { line: 9, action: 'actions/checkout@11d5960a326750d5838078e36cf38b8' }]);
+  assert.deepEqual(actionsNotPinned('jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - name: x\n        uses: actions/setup-node@main # v4\n      - uses: ./local\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b8 # v4\n'), [{ job: 'a', step: 1, action: 'actions/checkout@v4' }, { job: 'a', step: 2, action: 'actions/setup-node@main' }, { job: 'a', step: 5, action: 'actions/checkout@11d5960a326750d5838078e36cf38b8' }]);
   for (const [file, text] of [['check.yml', 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n'], ['publish.yml', null]]) {
     const template = makeTemplate();
     const at = path.join(template, '.github/workflows', file);
@@ -3317,8 +3319,57 @@ test('no `uses:` line in anything the export writes for a Node module names a ve
     git(template, 'add', '.');
     git(template, 'commit', '--quiet', '-m', 'tags');
     const fixture = makeMainCheckout();
-    refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o')), quiet), new RegExp(`the template's .*/\\.github/workflows/${file.replace('.', '\\.')} names an action by a tag, not by a 40 character commit hash: line \\d+ (actions/checkout|pnpm/action-setup)@v\\d`));
+    refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o')), quiet), new RegExp(`the template's .*/\\.github/workflows/${file.replace('.', '\\.')} names an action by a name that can move, not by a 40 character commit hash \\(a docker image by its sha256 digest\\): job \\S+ step \\d+ (actions/checkout|pnpm/action-setup)@v\\d`));
   }
+});
+
+test('the rule "no action by tag" reads a workflow as YAML: every uses of every step and of every job, in any form, is a local path, owner/name[/path]@<40 hex> or docker://...@sha256:<64 hex>, and a form the reader does not read is refused', () => {
+  const HASH = '11d5960a326750d5838078e36cf38b85af677262';
+  const DIGEST = 'a'.repeat(64);
+  const steps = (...lines) => `jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n${lines.map((line) => `      ${line}\n`).join('')}`;
+  const pinned = [
+    steps(`- uses: "actions/checkout@${HASH}" # v4.4.0`),
+    steps("- uses: './local'"),
+    steps('- uses: ./.github/actions/setup'),
+    steps(`- uses: docker://alpine@sha256:${DIGEST}`),
+    steps(`- name: x`, `  uses: actions/cache/restore@${HASH}`),
+    `jobs:\n  call:\n    uses: acme/flows/.github/workflows/release.yml@${HASH}\n`,
+  ];
+  for (const text of pinned) assert.deepEqual(actionsNotPinned(text), [], text);
+  for (const [text, found] of [
+    [steps('- uses: docker://alpine:3'), [{ job: 'build', step: 1, action: 'docker://alpine:3' }]],
+    [steps('- uses: "actions/checkout@v4"'), [{ job: 'build', step: 1, action: 'actions/checkout@v4' }]],
+    ['jobs:\n  call:\n    uses: acme/flows/.github/workflows/release.yml@v1\n', [{ job: 'call', action: 'acme/flows/.github/workflows/release.yml@v1' }]],
+    [steps('- uses: actions/checkout'), [{ job: 'build', step: 1, action: 'actions/checkout' }]],
+    [steps(`- uses: actions/checkout@${HASH.toUpperCase()}`), [{ job: 'build', step: 1, action: `actions/checkout@${HASH.toUpperCase()}` }]],
+  ]) assert.deepEqual(actionsNotPinned(text), found, text);
+  for (const text of [
+    steps('- { uses: actions/checkout@v4 }'),
+    'jobs:\n  build:\n    steps: [{uses: actions/checkout@v4}]\n',
+    steps('- "uses": actions/checkout@v4'),
+    steps('- name: x', '  "uses": actions/checkout@v4'),
+    steps(`- uses: &pin actions/checkout@${HASH}`),
+    steps('- uses: *pin'),
+    steps('- uses: !!str actions/checkout@v4'),
+    steps('- uses: actions/checkout@v4', '  uses: ./local'),
+    steps('- uses: >', '    actions/checkout@v4'),
+    `---\n${steps('- uses: ./local')}`,
+  ]) refusal(() => refuseTaggedActions(text, 'the template\'s check.yml'), /^the template's check\.yml cannot be read as a workflow by this check \(.+\), so its actions cannot be held to commit hashes/);
+  refusal(() => refuseTaggedActions(steps('- uses: actions/checkout@v4', `- uses: actions/setup-node@${HASH}`, '- uses: docker://alpine:3'), 'the template\'s check.yml'), /names actions by a name that can move, not by a 40 character commit hash \(a docker image by its sha256 digest\): job build step 1 actions\/checkout@v4; job build step 3 docker:\/\/alpine:3\./);
+});
+
+test('the workflow the export writes for a Node module is held to the rule when it is written: a publish workflow with a tag is refused by name', async () => {
+  const copy = path.join(fs.realpathSync(scratch()), 'module-export');
+  fs.cpSync(here, copy, { recursive: true });
+  const at = path.join(copy, 'templates', 'publish-npm.yml');
+  const tagged = fs.readFileSync(at, 'utf8').replace(/actions\/download-artifact@[0-9a-f]{40}/, 'actions/download-artifact@v4');
+  assert.notEqual(tagged, fs.readFileSync(at, 'utf8'));
+  fs.writeFileSync(at, tagged);
+  const { moveModule: moveCopy, Refusal: CopyRefusal } = await import(pathToFileURL(path.join(copy, 'move-module.mjs')).href);
+  const target = path.join(scratch(), 'procy');
+  const fixture = makeProcessCheckout();
+  assert.throws(() => moveCopy({ module: 'procy', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), release: '0.18.0', nodeReaches: PROCY_REACHES, listNames: PROCY_LISTED }, quiet), (error) => error instanceof CopyRefusal && /^the workflow the export writes, \.github\/workflows\/publish\.yml, names an action by a name that can move, not by a 40 character commit hash \(a docker image by its sha256 digest\): job \S+ step \d+ actions\/download-artifact@v4\./.test(error.message), 'the written workflow is refused');
+  assert.ok(!fs.existsSync(path.join(target, '.github/workflows/publish.yml')), 'nothing is written');
 });
 
 test('the release workflow: the job that can publish installs no package (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the verify job\'s gate passed for', () => {
