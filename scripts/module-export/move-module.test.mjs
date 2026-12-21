@@ -1056,6 +1056,24 @@ test('pin command: exits 3 when the log names nothing, 0 when it pinned, 1 when 
   assert.match(again.stderr, /pinned it to/);
 });
 
+// ---- the offline proof's last line ------------------------------------------
+
+test('the last line of the offline proof always carries the offline clause, before any skip, stand in or pin clause', async () => {
+  const { lastLine } = await import('./proof-line.mjs');
+  const bare = lastLine({ skips: [], standIns: [], pins: undefined });
+  assert.match(bare, /^every step passed, offline against a local engine \(not run: npm staging, the other platforms' tools; stood in: /);
+  assert.notEqual(bare, 'every step passed');
+  const full = lastLine({ skips: ['a: x'], standIns: ['b: y'], pins: [{ kind: 'direct' }, { kind: 'held' }, { kind: 'held' }] });
+  assert.ok(full.indexOf('offline against a local engine') < full.indexOf(', but skipped: a: x.'), full);
+  assert.match(full, / stood in for: b: y\. offline pins \(1 direct, 2 held\): each printed above, none written into the module\.$/);
+});
+
+test('against-local-engine.sh builds its last line with proof-line.mjs and prints no bare pass line', () => {
+  const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
+  assert.match(script, /scripts\/proof-line\.mjs/);
+  assert.doesNotMatch(script, /step "every step passed"/);
+});
+
 // ---- NOTICE lists what the bundler read, not what package.json declares ------
 
 test('NOTICE: the files a bundle names are the paths the bundler writes above each file\'s code', () => {

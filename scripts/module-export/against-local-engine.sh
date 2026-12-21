@@ -19,6 +19,9 @@
 # externals/ folder of a new project as each install entry it ships says, the project names it under core:, and
 # `listen-fire connect` starts it and reads its answer. Every step it has no part in is skipped by name.
 #
+# The last line is always qualified (offline, against a local engine): npm staging and the other platforms' tools are not run, and the registry,
+# the engine's packages and the setting values are stood in. Only a proof with the network and released packages may say a bare "every step passed".
+#
 # The tarball folder must be empty or missing. LF_PROGRAMS is required: the
 # listen-fire to run, built from the same checkout. Nothing is fetched, so this
 # machine must already hold every package that is not the engine's own: pnpm's
@@ -82,15 +85,13 @@ trap finish EXIT
 
 step() { printf '\n== %s\n' "$*"; }
 # What the proof skipped or stood in for, one line each. Each is printed where it happens, and all are named again in the last line:
-# that line says "every step passed" with nothing after it only when both files stay empty.
+# that line says "every step passed, offline against a local engine ..." and then names each of them.
 skips="$scratch/skips.txt"
 stand_ins="$scratch/stand-ins.txt"
 : >"$skips"
 : >"$stand_ins"
 skip() { echo "skipped: $1"; echo "$1" >>"$skips"; }
 stood_in() { echo "stood in for: $1"; echo "$1" >>"$stand_ins"; }
-# The lines of a file as one text, each joined to the next by "; ".
-joined() { local text="" line; while IFS= read -r line; do text="${text:+$text; }$line"; done <"$1"; printf '%s' "$text"; }
 # What the packing left in the engine checkout: nothing, or each path changed.
 # Paths already changed before the first pack (untracked build output, say) are the caller's, not the packing's.
 engine_before="$(git -C "$engine" status --short | sort)"
@@ -476,20 +477,8 @@ for module in "${modules[@]}"; do
   echo "the line for the modules list is the release lf.lock pins, $listed"
 done
 
-# The last line says in full what the run did not prove: "every step passed" alone means nothing was skipped and nothing stood in.
-said=""
-if [ -s "$skips" ]; then
-  said="$said skipped: $(joined "$skips")."
-fi
-if [ -s "$stand_ins" ]; then
-  said="$said stood in for: $(joined "$stand_ins")."
-fi
-if [ -f "$pins" ]; then
-  held="$(node -p 'const pins = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const n = (kind) => pins.filter((pin) => pin.kind === kind).length; `${n("direct")} direct, ${n("held")} held`' "$pins")"
-  said="$said offline pins ($held): each printed above, none written into the module."
-fi
-if [ -n "$said" ]; then
-  step "every step passed, but$said"
-else
-  step "every step passed"
-fi
+# The last line says in full what the run did not prove. This proof runs against a local engine with no network, so it always carries the offline
+# clause: the bare "every step passed" is for a proof with the network and released packages, which this script is not (scripts/proof-line.mjs).
+# An assignment, so a failure of the script stops the proof instead of printing a line without it.
+line="$(node "$here/scripts/proof-line.mjs" --skips "$skips" --stand-ins "$stand_ins" --pins "$pins")"
+step "$line"
