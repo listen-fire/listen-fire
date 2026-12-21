@@ -1301,7 +1301,9 @@ mod tests {
         }));
         assert_eq!(twice, PinnedFacts { packages: 6, install_scripts: scripts(&["@acme/top@1.0.0", "x@1.0.0"]) });
         // Only a flag of true counts, as the list's check reads it.
-        assert_eq!(facts(json!({ "": {}, "node_modules/s": { "version": "1.0.0", "hasInstallScript": "yes" } })).install_scripts, scripts(&[]));
+        for flag in [json!("yes"), json!("true"), json!(1), json!(null)] {
+            assert_eq!(facts(json!({ "": {}, "node_modules/s": { "version": "1.0.0", "hasInstallScript": flag } })).install_scripts, scripts(&[]), "{flag}");
+        }
     }
 
     fn tree() -> BTreeMap<String, PinnedPackage> {
