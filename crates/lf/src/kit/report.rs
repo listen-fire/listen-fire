@@ -19,6 +19,18 @@ pub struct Report {
     pub delivered: Vec<String>,
     /// The deliveries the module is expected to refuse (`lf.kit.deliveries.refused`), each sent once.
     pub refused: Vec<RefusalReport>,
+    /// The declarations that changed how the kit ran the module, each said in one line.
+    pub used: Vec<Used>,
+}
+
+/// A declaration of `lf.kit` the run used, where a person reading the run must see it changed what was read, typed or judged.
+#[derive(Debug, PartialEq)]
+pub struct Used {
+    /// Where it is declared, as the JSON report names it: `where`, `credential.answers`, `kindByBody`.
+    pub declared: &'static str,
+    /// The line's label in the text.
+    pub label: &'static str,
+    pub says: String,
 }
 
 pub struct RefusalReport {
@@ -203,6 +215,9 @@ impl Report {
             RestsOn::NoVendor => format!("nothing: {NO_VENDOR}, so it has no fake"),
         };
         out.push_str(&line("the fake rests on", &rests_on));
+        for used in &self.used {
+            out.push_str(&line(used.label, &used.says));
+        }
         let covered = match &self.coverage {
             Covered::Adapter(c) => format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of),
             Covered::Functions(c) => format!("{} of {} functions", c.functions.done, c.functions.of),
@@ -358,6 +373,10 @@ impl Report {
             let refused = self.refused.iter().map(|r| Js::Obj(obj! { "name" => Js::str(&r.name), "ok" => Js::Bool(r.failures.is_empty()), "failures" => Js::strings(&r.failures), "note" => text_or_null(r.note.as_ref()) })).collect();
             report.insert("refusedDeliveries".into(), Js::Arr(refused));
         }
+        if let (false, Js::Obj(report)) = (self.used.is_empty(), &mut report) {
+            let used = self.used.iter().map(|u| Js::Obj(obj! { "declared" => Js::str(u.declared), "says" => Js::str(&u.says) })).collect();
+            report.insert("used".into(), Js::Arr(used));
+        }
         if let (RestsOn::NoVendor, Js::Obj(report)) = (&self.rests_on, &mut report) {
             let passes = TROUBLE_PASSES.iter().map(|pass| Js::str(pass.json_name())).collect();
             report.insert("notApplicable".into(), Js::Obj(obj! { "passes" => Js::Arr(passes), "why" => Js::str(NO_VENDOR) }));
@@ -384,6 +403,7 @@ mod tests {
             coverage: Covered::Adapter(Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: SecondPage::NotSeen, failures: coverage_failures }),
             delivered: vec![],
             refused: vec![],
+            used: vec![],
             passes: vec![PassReport {
                 pass: Pass::Clean,
                 programs: vec![
@@ -415,6 +435,19 @@ mod tests {
         let clean = report(vec![], vec![]).to_text();
         assert!(clean.contains("\nclean run                   pass\n"), "{clean}");
         assert!(clean.ends_with("\nno failures. Report written to test-modules/kit-fixture/kit-report.json\n"), "{clean}");
+    }
+
+    #[test]
+    fn a_declaration_the_run_used_is_one_line_in_the_text_and_named_in_the_json() {
+        let mut used = report(vec![], vec![]);
+        assert!(used.to_json().get("used").is_none(), "a run that used no declaration names none");
+        used.used = vec![Used { declared: "credential.answers", label: "credential at the fake", says: "answers[0] is {baseUrl}/rpc, typed as http://127.0.0.1:9/v1/rpc: the kit's proxy in front of the fake".into() }];
+        let text = used.to_text();
+        assert!(text.contains("\ncredential at the fake      answers[0] is {baseUrl}/rpc, typed as http://127.0.0.1:9/v1/rpc: the kit's proxy in front of the fake\ncovered "), "{text}");
+        let json = used.to_json();
+        let named = json.get("used").and_then(Js::as_array).unwrap();
+        assert_eq!(named[0].get("declared").and_then(Js::as_str), Some("credential.answers"));
+        assert!(used.ok(), "a used declaration is no failure");
     }
 
     #[test]

@@ -234,6 +234,7 @@ This runs the module test kit and prints its report, the same document it writes
   - `runId` is the run, for `listen-fire runs show`. It is `null` for a program that did not run: one skipped, which is not judged; one whose run the kit could not read back (it printed no JSON, or ran past its limit), which is a failure; one whose fake could not start, which is a failure; or one that stopped before its run started, which is judged by the pass.
   - `failures` says what went wrong, judged by what reached the fake: for example a failed clean run, a run that says it wrote when no write reached the vendor, a result that differs from the clean run, a write sent again after a server error, or a wait shorter than the vendor asked for. `ok` is true when it is empty, false when it is not, and `null` for a program that was skipped, because it was not judged.
   - `note` says what a passing program did under the trouble (`waited 1.0 s, as asked`, `gave up after 4 tries, 2.1 s`, `1 try, error names the connection kit_test`, `gave up after 5 tries, 10.7 s, before the run started`), or why it was skipped (`skipped: its clean run failed`). It is `null` otherwise.
+- `used` is there only when a declaration of `lf.kit` changed what the kit typed, read or judged. It lists each one as `{ "declared", "says" }`, and the text report shows each `says` on a line of its own. `declared` names the declaration: `credential.answers` for an answer that held `{baseUrl}`.
 
 ## `listen-fire modules test <module folder> --live --json`
 

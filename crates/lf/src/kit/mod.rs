@@ -119,7 +119,7 @@ impl Bench<'_> {
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
         if self.facts.oauth.is_some() {
             self.proxy.trouble(None);
-            let signed_in = tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await;
+            let signed_in = tool::signed_in_again(self.tool, self.facts, &format!("{}{}", self.proxy.url, fake.path)).await;
             self.proxy.take();
             if let Err(stop) = signed_in {
                 fake.stop().await;
@@ -180,7 +180,7 @@ impl Bench<'_> {
         self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
         self.proxy.trouble(None);
         let signed_in = match self.facts.oauth {
-            Some(_) => tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await,
+            Some(_) => tool::signed_in_again(self.tool, self.facts, &format!("{}{}", self.proxy.url, fake.path)).await,
             None => Ok(()),
         };
         let checked = match signed_in {
@@ -467,7 +467,19 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
     let (rests_on, messages) = vouched(&vendor, &with_second_read).await;
     let delivered = facts.deliveries.programs.iter().map(|delivery| delivery.program.clone()).collect();
-    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused }, options)
+    let used = credential_used(&facts, &format!("{}{fake_path}", proxy.url));
+    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused, used }, options)
+}
+
+/// One line for each credential answer the kit pointed at its own proxy in front of the fake (`{baseUrl}`).
+fn credential_used(facts: &Facts, base_url: &str) -> Vec<report::Used> {
+    let Some(credential) = &facts.credential else { return Vec::new() };
+    let typed = credential.answers_at(base_url);
+    credential
+        .pointed_at_the_fake()
+        .into_iter()
+        .map(|(at, answer)| report::Used { declared: "credential.answers", label: "credential at the fake", says: format!("answers[{at}] is {answer}, typed as {}: the kit's proxy in front of the fake", typed[at]) })
+        .collect()
 }
 
 /// The second read program, written and run only when the first left a link landing nothing: the links only records one level down have.

@@ -84,6 +84,40 @@ pub struct CredentialFacts {
     pub declared: Option<String>,
 }
 
+/// Written at the start of a credential answer, it stands for the address the module is told its vendor is at: the kit's proxy, with the fake's path.
+/// The kit calls that address `baseUrl` already (the delivery a fake makes is asked for with it), so the slot takes its name.
+pub const BASE_URL_SLOT: &str = "{baseUrl}";
+
+impl CredentialFacts {
+    /// The answers as the kit types them, each `{baseUrl}` replaced with `base_url`.
+    pub fn answers_at(&self, base_url: &str) -> Vec<String> {
+        self.answers.iter().map(|answer| match answer.strip_prefix(BASE_URL_SLOT) {
+            Some(path) => format!("{}{path}", base_url.trim_end_matches('/')),
+            None => answer.clone(),
+        }).collect()
+    }
+
+    /// The answers that hold `{baseUrl}`, by their index in the list.
+    pub fn pointed_at_the_fake(&self) -> Vec<(usize, &str)> {
+        self.answers.iter().enumerate().filter(|(_, answer)| answer.starts_with(BASE_URL_SLOT)).map(|(at, answer)| (at, answer.as_str())).collect()
+    }
+}
+
+/// `{baseUrl}` begins an answer, and only a path may follow it: the slot is the whole address up to there.
+fn base_url_slot_checked(answers: &[String], fake: bool) -> Result<(), String> {
+    for (at, answer) in answers.iter().enumerate() {
+        let Some(found) = answer.find(BASE_URL_SLOT) else { continue };
+        let rest = &answer[found + BASE_URL_SLOT.len()..];
+        if found != 0 || !(rest.is_empty() || rest.starts_with('/')) {
+            return Err(format!("lf.kit.credential.answers[{at}] is \"{answer}\": {BASE_URL_SLOT} begins an answer, and only a path that starts with / may follow it"));
+        }
+        if !fake {
+            return Err(format!("lf.kit.credential.answers[{at}] is \"{answer}\": {BASE_URL_SLOT} stands for the address of the fake the kit starts, and the module declares no fake (lf.kit.fake); declare one, or type the address"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq)]
 pub struct OauthFacts {
     pub authorize_path: String,
@@ -182,6 +216,9 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         .transpose()?;
     if fake.is_some() && credential.is_none() {
         return Err("lf.kit.credential is required: { \"answers\": [...] }".into());
+    }
+    if let Some(credential) = &credential {
+        base_url_slot_checked(&credential.answers, fake.is_some())?;
     }
     let oauth = object(kit.get("oauth"), "lf.kit.oauth")?
         .map(|o| -> Result<OauthFacts, String> {
@@ -677,6 +714,27 @@ mod tests {
         let manifest = std::fs::read_to_string(dir2.join("package.json")).unwrap().replace(r#""deliveries":"#, r#""stateWrites": ["grant"], "deliveries":"#);
         std::fs::write(dir2.join("package.json"), manifest).unwrap();
         assert_eq!(facts_in("@lf/x", &dir2).err().unwrap(), format!("lf.kit.stateWrites names grant, which is no program: there is no grant.mvt in {}", dir2.join("kit-writes").display()));
+    }
+
+    #[test]
+    fn a_credential_answer_may_begin_with_the_fakes_address_and_a_path() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": ["{baseUrl}/mcp", "token", "{baseUrl}"] } } } }"#);
+        let credential = facts_in("@lf/x", &dir).unwrap().credential.unwrap();
+        assert_eq!(credential.answers_at("http://127.0.0.1:4567/v1/"), vec!["http://127.0.0.1:4567/v1/mcp", "token", "http://127.0.0.1:4567/v1"]);
+        assert_eq!(credential.pointed_at_the_fake(), vec![(0, "{baseUrl}/mcp"), (2, "{baseUrl}")]);
+        let plain = CredentialFacts { answers: vec!["token".into()], declared: None };
+        assert_eq!(plain.answers_at("http://127.0.0.1:1"), vec!["token"]);
+        assert!(plain.pointed_at_the_fake().is_empty());
+    }
+
+    #[test]
+    fn the_fakes_address_in_an_answer_with_no_fake_or_not_at_its_start_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@acme/words", "lf": { "kit": { "credential": { "answers": ["{baseUrl}/mcp"] } } } }"#);
+        assert_eq!(facts_in("@acme/words", &dir).err().unwrap(), "lf.kit.credential.answers[0] is \"{baseUrl}/mcp\": {baseUrl} stands for the address of the fake the kit starts, and the module declares no fake (lf.kit.fake); declare one, or type the address");
+        for answer in ["https://x{baseUrl}", "{baseUrl}mcp", "{baseUrl}?a=1"] {
+            let dir = folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": ["t", "{answer}"] }} }} }} }}"#));
+            assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), format!("lf.kit.credential.answers[1] is \"{answer}\": {{baseUrl}} begins an answer, and only a path that starts with / may follow it"));
+        }
     }
 
     #[test]
