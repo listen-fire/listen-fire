@@ -78,8 +78,17 @@ const shown = (text) => JSON.stringify(text);
  * package or a place on this machine, which npm acts on before `npm ci` compares the lock.
  */
 export function isRegistryRange(spec) {
-  return typeof spec === 'string' && /^[A-Za-z0-9 .\-+^~<>=|*]*$/.test(spec) && !spec.startsWith('.') && !['.tgz', '.tar', '.tar.gz'].some((file) => spec.toLowerCase().endsWith(file));
+  return typeof spec === 'string' && /^[A-Za-z0-9 .\-+^~<>=|*]*$/.test(spec) && spec.trim() !== '' && !spec.startsWith('.') && !['.tgz', '.tar', '.tar.gz'].some((file) => spec.toLowerCase().endsWith(file));
 }
+
+/**
+ * A refusal that names the refusal listen-fire gives for the same package, so that an author can look it up: listen-fire's codes are kept
+ * across its releases.
+ */
+export const asListenFire = (code, text) => `${text} (listen-fire refuses it as ${code})`;
+const refusedAs = (code, text) => new Refusal(asListenFire(code, text));
+const TREE_DIFFERS = 'NODE_MODULE_TREE_DIFFERS';
+const PACKAGE_DIFFERS = 'NODE_MODULE_PACKAGE_DIFFERS';
 
 /** Each dependency, optional dependency and peer dependency of the module and of every listed package is a range of a registry package under its own name, as listen-fire's every_dependency_from_the_registry. */
 function everyDependencyFromTheRegistry({ entries, manifest, whose }) {
@@ -88,9 +97,9 @@ function everyDependencyFromTheRegistry({ entries, manifest, whose }) {
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
       const deps = fields[field];
       if (deps === undefined) continue;
-      if (deps === null || typeof deps !== 'object' || Array.isArray(deps)) throw new Refusal(`${whose} gives ${who} a "${field}" that is not an object`);
+      if (deps === null || typeof deps !== 'object' || Array.isArray(deps)) throw refusedAs(TREE_DIFFERS, `${whose} gives ${who} a "${field}" that is not an object`);
       const found = Object.entries(deps).find(([, spec]) => !isRegistryRange(spec));
-      if (found !== undefined) throw new Refusal(`${who} gives ${shown(found[0])} in its ${field} as ${typeof found[1] === 'string' ? shown(found[1]) : JSON.stringify(found[1])}, which is not a version or a range of a package on the registry, so npm would fetch it from where it points before it checks the lock`);
+      if (found !== undefined) throw refusedAs(TREE_DIFFERS, `${who} gives ${shown(found[0])} in its ${field} as ${typeof found[1] === 'string' ? shown(found[1]) : JSON.stringify(found[1])}, which is not a version or a range of a package on the registry, so npm would fetch it from where it points before it checks the lock`);
     }
   }
 }
@@ -101,31 +110,35 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
   const origin = originOf(registry);
   if (origin === undefined) throw new Refusal(`Expected the registry to be an https address (or http on 127.0.0.1, for a test); found ${registry}.`);
   const listed = shrinkwrap.packages;
-  if (listed === null || typeof listed !== 'object' || Array.isArray(listed)) throw new Refusal(`${whose} has no "packages": it is not a lock npm 7 or later wrote`);
+  if (listed === null || typeof listed !== 'object' || Array.isArray(listed)) throw refusedAs(TREE_DIFFERS, `${whose} has no "packages": it is not a lock npm 7 or later wrote`);
   const packages = new Map();
   const entries = {};
   for (const [at, entry] of Object.entries(listed)) {
     if (at === '') continue;
     const names = namesAlong(at);
-    if (names === undefined) throw new Refusal(`${whose} places a package at ${at}, which is not a place in node_modules`);
-    if (at === `node_modules/${top}`) throw new Refusal(`${whose} lists ${top} itself`);
+    if (names === undefined) throw refusedAs(TREE_DIFFERS, `${whose} places a package at ${at}, which is not a place in node_modules`);
+    if (at === `node_modules/${top}`) throw refusedAs(TREE_DIFFERS, `${whose} lists ${top} itself`);
     const label = `${names.at(-1)}@${entry.version ?? ''}`;
-    if (!isVersion(entry.version)) throw new Refusal(`${whose} lists ${label} at ${at}, and its "version" is not a version`);
-    if (truthy(entry.link)) throw new Refusal(`${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
-    if (truthy(entry.inBundle)) throw new Refusal(`${whose} lists ${label} at ${at} as bundled inside another package, which npm takes from that package's file, not from the registry`);
-    if ((entry.integrity ?? '') === '') throw new Refusal(`${whose} lists ${label} with no integrity value`);
-    if (!isIntegrity(entry.integrity)) throw new Refusal(`${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);
-    if (originOf(entry.resolved ?? '') !== origin) throw new Refusal(`${whose} lists ${label} from ${entry.resolved ?? ''}, which is not an address on the registry ${top} is installed from (${origin})`);
-    if (entry.name !== undefined && entry.name !== names.at(-1)) throw new Refusal(`${whose} lists ${label} at ${at} under the name ${JSON.stringify(entry.name)}: an npm alias names another package than its place`);
+    if (!isVersion(entry.version)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at}, and its "version" is not a version`);
+    if (truthy(entry.link)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
+    if (truthy(entry.bundleDependencies) || truthy(entry.bundledDependencies)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} as bundling packages inside its own file, which npm takes from that file, not from the registry`);
+    if (truthy(entry.inBundle)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} as bundled inside another package, which npm takes from that package's file, not from the registry`);
+    if ((entry.integrity ?? '') === '') throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} with no integrity value`);
+    if (!isIntegrity(entry.integrity)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);
+    if (originOf(entry.resolved ?? '') !== origin) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} from ${entry.resolved ?? ''}, which is not an address on the registry ${top} is installed from (${origin})`);
+    if (entry.name !== undefined && entry.name !== names.at(-1)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} under the name ${JSON.stringify(entry.name)}: an npm alias names another package than its place`);
     packages.set(at, { version: entry.version, integrity: entry.integrity, mayBeAbsent: truthy(entry.dev) || truthy(entry.optional) || truthy(entry.devOptional) });
     entries[at] = entry;
   }
   everyDependencyFromTheRegistry({ entries, manifest, whose });
+  // As listen-fire's every_dependency_pinned: npm asks the registry about a name the lock does not place before `npm ci` refuses, for a
+  // package npm may leave out (optional, development) as well, and for an optional dependency; an optional peer is the one name it does not ask.
   const topPlace = `node_modules/${top}`;
-  const dependents = [['', manifest], ...Object.entries(entries).filter(([at]) => !packages.get(at).mayBeAbsent)];
+  const dependents = [['', manifest], ...Object.entries(entries)];
   for (const [place, fields] of dependents) {
     const optionalPeer = (name) => fields.peerDependenciesMeta?.[name]?.optional === true;
-    const needed = [...Object.keys(fields.dependencies ?? {}).map((name) => [name, '']), ...Object.keys(fields.peerDependencies ?? {}).filter((name) => !optionalPeer(name)).map((name) => [name, ' as a peer'])];
+    const names = (field) => (fields[field] !== null && typeof fields[field] === 'object' && !Array.isArray(fields[field]) ? Object.keys(fields[field]) : []);
+    const needed = [...names('dependencies').map((name) => [name, '']), ...names('optionalDependencies').map((name) => [name, ' optionally']), ...names('peerDependencies').filter((name) => !optionalPeer(name)).map((name) => [name, ' as a peer'])];
     for (const [name, how] of needed) {
       let found = false;
       for (let at = place; ; ) {
@@ -139,7 +152,7 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
         else if (at !== '') at = '';
         else break;
       }
-      if (!found) throw new Refusal(`${whose} pins no ${name}, which ${place === '' ? top : namesAlong(place).at(-1)} depends on${how}, so npm would choose its version by range`);
+      if (!found) throw refusedAs(TREE_DIFFERS, `${whose} pins no ${name}, which ${place === '' ? top : namesAlong(place).at(-1)} depends on${how}, so npm would choose its version by range`);
     }
   }
   return { packages, entries };
@@ -149,7 +162,8 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
 export function stagingFiles({ manifest, file, integrity, tree }) {
   const dependencies = { [manifest.name]: `file:${file}` };
   const top = { version: manifest.version, resolved: `file:${file}`, integrity };
-  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta']) {
+  // npm links a package's commands from its lock entry's `bin`; listen-fire copies it only when it is an object, as here.
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'bin']) {
     const value = manifest[field];
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) top[field] = value;
   }
@@ -286,6 +300,125 @@ export function optionalLeftOut({ placed, expected }) {
   return [...expected].filter(([at, pinned]) => pinned.mayBeAbsent && placed[at] === undefined).map(([at, pinned]) => `${lastName(at)}@${pinned.version}`);
 }
 
+/** A host name as listen-fire reads one (installed.rs is_host_name): dot separated labels of 1 to 63 lower case letters, digits and `-`, none starting or ending with `-`, at most 253 in all. */
+export const isHostName = (text) => typeof text === 'string' && text.length > 0 && text.length <= 253 && text.split('.').every((label) => /^[a-z0-9-]{1,63}$/.test(label) && !label.startsWith('-') && !label.endsWith('-'));
+
+/**
+ * The module's `lfNode` block, as listen-fire's hosts_agree reads it: exactly one of `reaches`, a list of host names, at least one, or
+ * `reachesAnyHost: true`. listen-fire also holds the hosts to the list entry's, which must be host names; the entry this check prints takes
+ * them from here, so a name that is not a host name is refused here. Returns { hosts } (undefined for any host), or { problem }.
+ */
+export function lfNodeOf(manifest) {
+  const whose = `${manifest.name}@${manifest.version}'s package.json`;
+  const problem = (text) => ({ problem: asListenFire('NODE_MODULE_HOSTS_DIFFER', text) });
+  const block = manifest.lfNode;
+  if (block === undefined) return problem(`${whose} has no "lfNode" block, which says the hosts the module reaches`);
+  if (block === null || typeof block !== 'object' || Array.isArray(block)) return problem(`${whose} has an "lfNode" that is not an object`);
+  const named = Object.hasOwn(block, 'reaches');
+  if (named === Object.hasOwn(block, 'reachesAnyHost')) return problem(`${whose} "lfNode" must hold exactly one of "reaches" and "reachesAnyHost"; it holds ${named ? 'both' : 'neither'}`);
+  if (!named) return block.reachesAnyHost === true ? { hosts: undefined } : problem(`${whose} "lfNode".reachesAnyHost must be true`);
+  const hosts = block.reaches;
+  if (!Array.isArray(hosts) || hosts.length === 0 || !hosts.every((host) => typeof host === 'string')) return problem(`${whose} "lfNode".reaches must be a list of host names, at least one`);
+  const odd = hosts.find((host) => !isHostName(host));
+  if (odd !== undefined) return problem(`${whose} "lfNode".reaches names ${shown(odd)}, which is not a host name (lower case letters, digits, "-", dots): the modules list entry gives the same hosts, and listen-fire refuses an entry whose hosts are not host names`);
+  return { hosts };
+}
+
+// The install entry fields this check reads. Every entry the export writes gives them as plain top-level lines, `command` as one flow list.
+const ENTRY_KEY = /^([A-Za-z_][A-Za-z0-9_]*):(?:[ \t]+(.*?))?[ \t]*$/;
+const unquoted = (text) => {
+  const plain = text.replace(/[ \t]+#.*$/, '').trim();
+  if (/^"(?:[^"\\]|\\.)*"$/.test(plain)) return JSON.parse(plain);
+  if (/^'(?:[^']|'')*'$/.test(plain)) return plain.slice(1, -1).replaceAll("''", "'");
+  return plain;
+};
+
+/**
+ * An install entry (lf-external*.yaml) read for the fields a start of the module checks: `name`, `kind`, `slot`, `command`, `url`, `module`,
+ * `component` and the names `env` sets. Returns the fields, or { problem } when the text gives one of them in a form this check does not read
+ * (a block list or a multi-line value); listen-fire's YAML reader reads more forms, so such an entry is refused here, not judged.
+ */
+export function installEntryFields(text) {
+  const fields = { env: [] };
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (/^[ \t]*(#.*)?$/.test(line) || /^[ \t]/.test(line)) continue;
+    const key = ENTRY_KEY.exec(line);
+    if (key === null) return { problem: `line ${index + 1} is not a top-level \`key: value\` line this check reads` };
+    const [, name, value = ''] = key;
+    if (name === 'env') {
+      const flow = /^\{(.*)\}$/.exec(unquoted(value));
+      if (flow !== null) fields.env.push(...flow[1].split(',').map((pair) => unquoted(pair.split(':')[0] ?? '')).filter((env) => env !== ''));
+      else if (unquoted(value) !== '') return { problem: '`env` is not a mapping' };
+      else
+        for (let inner = index + 1; inner < lines.length && /^([ \t]+|$)/.test(lines[inner]); inner++) {
+          const pair = /^[ \t]+([^:#]+):/.exec(lines[inner]);
+          if (pair !== null) fields.env.push(unquoted(pair[1]));
+        }
+      continue;
+    }
+    if (!['name', 'kind', 'slot', 'command', 'url', 'module', 'component'].includes(name)) continue;
+    if (name === 'command') {
+      const flow = /^\[(.*)\]$/.exec(unquoted(value));
+      if (flow === null) return { problem: '`command` is not one flow list such as [node, node_modules/<package>/dist/serve.js]' };
+      fields.command = flow[1].split(',').map(unquoted).filter((part, at, all) => part !== '' || at < all.length - 1);
+    } else fields[name] = unquoted(value);
+  }
+  return fields;
+}
+
+/** Whether an install entry may set `name` in the module's environment, as listen-fire's may_set (node_start.rs). */
+export function maySet(name) {
+  const upper = name.toUpperCase();
+  return !(['NODE_', 'LD_', 'DYLD_'].some((prefix) => upper.startsWith(prefix)) || ['PATH', 'MODULE_TOKEN', 'PORT', 'MODULE_SOCKET', 'LF_EXIT_WITH_PARENT', 'LF_HOST_URL', 'LF_HOST_TOKEN'].includes(upper));
+}
+
+/**
+ * What a start of the module refuses in each of its install entries (lf-external*.yaml at the top of the package), checked here on the folder
+ * npm placed, as listen-fire's NodeStart checks the folder it installed (node_start.rs): the entry is `kind: core` with a `slot`, its command
+ * is [node, <file>, ...] with the file read from the module's folder (the staging folder here) a file inside the package once links are
+ * followed, and its `env` sets nothing that changes what node or the system loads. Returns one problem per entry that breaks one.
+ */
+export function startProblems({ folder, name }) {
+  const packageAt = path.join(folder, 'node_modules', name);
+  const problems = [];
+  const entries = fs.readdirSync(packageAt).filter((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file)).sort();
+  if (entries.length === 0) problems.push(asListenFire('NODE_MODULE_START_UNREADABLE', `${name} holds no install entry (lf-external.yaml) at its top, which a modules list entry names as its "start"`));
+  for (const file of entries) {
+    const where = `${name}/${file}`;
+    const fields = installEntryFields(fs.readFileSync(path.join(packageAt, file), 'utf8'));
+    const unreadable = (text) => problems.push(asListenFire('NODE_MODULE_START_UNREADABLE', `${where} ${text}, so a start of the module is refused`));
+    if (fields.problem !== undefined) {
+      unreadable(`cannot be read by this check: ${fields.problem}`);
+      continue;
+    }
+    if ((fields.name ?? '') === '') unreadable('gives no `name`');
+    else if (['command', 'url', 'module', 'component'].filter((key) => fields[key] !== undefined).length !== 1) unreadable('needs exactly one of `command`, `url`, `module` or `component`');
+    else if (fields.kind !== 'core' || (fields.slot ?? '') === '') problems.push(asListenFire('NODE_MODULE_ROLE_DIFFERS', `${where} says it is ${fields.kind === 'core' ? 'a core module with no slot' : `a ${shown(fields.kind ?? 'adapter')}`}, not a module that fills a role (kind: core, with the role as its slot): listen-fire starts a Node module only in the role its list entry gives it`));
+    else if (fields.command === undefined) unreadable('gives no `command` of the form [node, <a file in the package>, ...]');
+    else if (fields.command.length < 2 || fields.command[0] !== 'node' || fields.command[1].startsWith('-')) unreadable(`gives the command [${fields.command.slice(0, 2).map(shown).join(', ')}, ...], not [node, <a file in the package>, ...]`);
+    else {
+      let real;
+      try {
+        real = fs.realpathSync(path.join(folder, fields.command[1]));
+      } catch {
+        unreadable(`starts ${shown(fields.command[1])}, which is not there when read from the module's folder (the folder that holds node_modules): the command names the file as node_modules/${name}/<file>`);
+        continue;
+      }
+      if (!real.startsWith(`${fs.realpathSync(packageAt)}${path.sep}`) || !fs.statSync(real).isFile()) problems.push(asListenFire('NODE_MODULE_START_OUTSIDE', `${where} starts ${shown(fields.command[1])}, which leads to ${path.relative(folder, real)}, outside its package's folder node_modules/${name}`));
+      const refused = fields.env.find((env) => !maySet(env));
+      if (refused !== undefined) problems.push(asListenFire('NODE_MODULE_ENV_REFUSED', `${where} sets ${shown(refused)} in \`env\`: a Node module's install entry may not set a variable that changes what node or the system loads (NODE_*, LD_*, DYLD_*) or one listen-fire gives the process itself`));
+    }
+  }
+  return problems;
+}
+
+/** The staging folder holds, beside node_modules, only what this check wrote there, as listen-fire's only_what_was_written. */
+function besideNodeModules({ folder, file }) {
+  return fs.readdirSync(folder).filter((name) => !['node_modules', 'package.json', 'package-lock.json', file].includes(name)).map((name) => asListenFire(TREE_DIFFERS, `npm placed ${shown(name)} beside node_modules, which the check did not write there`));
+}
+
 /** The environment npm runs in: none of this machine user's npm settings, no token; `settings` are written as its user config. */
 export function npmEnvironment(home, settings = {}) {
   const env = {};
@@ -361,9 +494,11 @@ function semverIfHeld() {
 /**
  * The install `listen-fire add` does, of a tarball not yet published, in `scratch`. Returns { problems, packages, bytes, command }.
  *
- * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit f63fae2122 (with files_in and plain_name, which read the packed
- * file, pinned_tree, every_dependency_from_the_registry, every_dependency_pinned, write_lock, the npm ci command line, compare_placed and
- * compare_disk). Where it cannot do the same, and why:
+ * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit 008ed11927 (with read_package_file, files_in and plain_name, which
+ * read the packed file, pinned_tree, every_dependency_from_the_registry, every_dependency_pinned, write_lock, the npm ci command line,
+ * compare_placed, compare_disk, compare_unpacked, only_what_was_written and hosts_agree), and what a start of the module checks of the
+ * package (NodeStart in node_start.rs: the install entry's role, command, start file and env). Each refusal names the one listen-fire gives.
+ * Where it cannot do the same, and why:
  * - The package's file is the tarball the release packed, not one `npm pack` fetched (`npm view` and `npm pack` are not run): it is not on the
  *   registry before it is published. So its pin (name, version, sha512) is read from the file itself, and listen-fire's checks of the bytes
  *   against the modules list's integrity and of the name and version inside have nothing to compare.
@@ -372,6 +507,9 @@ function semverIfHeld() {
  * - npm runs with a scratch home and a user config that names the registry and bounds npm's retries; listen-fire passes the person's own.
  * - The module's own package.json and npm-shrinkwrap.json that npm placed are compared byte for byte with what the gate read from the file.
  * - npm's record and the folders on the disk are compared, and every difference is named; listen-fire stops at the first.
+ * - The install entries are read by a reader of the plain form the export writes (`command` as one flow list), not listen-fire's YAML reader:
+ *   an entry in another form is refused here, not judged. The role an entry fills is held to the list entry by listen-fire; here, only that
+ *   it fills one. listen-fire also holds lfNode's hosts to the list entry's, which a list entry must give the same.
  */
 export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch, read }) {
   const bytes = fs.readFileSync(tarball);
@@ -400,7 +538,10 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const placed = JSON.parse(fs.readFileSync(recordAt, 'utf8')).packages ?? {};
   const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: lastName(at) }]));
   expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
-  const problems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }), ...placedFilesDiffer({ folder, name: manifest.name, read })];
+  // In listen-fire's order: the tree, the two files, beside node_modules, the hosts; then what a start of the module checks.
+  const treeProblems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }).map((problem) => asListenFire(TREE_DIFFERS, problem)), ...placedFilesDiffer({ folder, name: manifest.name, read }).map((problem) => asListenFire(PACKAGE_DIFFERS, problem)), ...besideNodeModules({ folder, file })];
+  const lfNode = lfNodeOf(manifest);
+  const problems = [...treeProblems, ...(lfNode.problem === undefined ? [] : [lfNode.problem]), ...(treeProblems.length === 0 ? startProblems({ folder, name: manifest.name }) : [])];
   return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command, leftOut: optionalLeftOut({ placed, expected }) };
 }
 
@@ -664,19 +805,34 @@ async function run(args) {
   const upstream = options['--registry'] === undefined ? NPM_REGISTRY : options['--registry'].replace(/\/?$/, '/');
   if (upstream !== NPM_REGISTRY && (process.env.GITHUB_ACTIONS ?? '') !== '') throw new Refusal(`Expected the npm registry, ${NPM_REGISTRY}, in GitHub Actions, where a release is proved; found --registry ${upstream}.`);
   if (!fs.existsSync(tarball)) throw new Refusal(`Expected the npm tarball at ${tarball}; found no such file.`);
+  const refusedFile = (text) => refusedAs(PACKAGE_DIFFERS, `The packed file ${tarball} ${text}, so listen-fire add refuses it (it reads a package file this way). Nothing was installed.`);
+  const most = packageMaxBytes();
   let files;
   try {
-    files = filesIn(fs.readFileSync(tarball), ['package.json', SHRINKWRAP]);
+    const bytes = fs.readFileSync(tarball);
+    // listen-fire reads the file npm fetched only up to the limit, before it unpacks it.
+    if (bytes.length > most) throw new Refusal(`is more than ${most} bytes, the most listen-fire reads of a package file (${PACKAGE_MAX_BYTES_ENV})`);
+    files = filesIn(bytes, ['package.json', SHRINKWRAP], most);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
-    throw new Refusal(`The packed file ${tarball} ${error.message}, so listen-fire add refuses it (it reads a package file this way). Nothing was installed.`);
+    throw refusedFile(error.message);
   }
-  const manifestText = files.get('package.json');
-  if (manifestText === undefined) throw new Refusal(`Expected ${tarball} to be an npm tarball holding package/package.json; it holds none.`);
-  const manifest = JSON.parse(manifestText.toString('utf8'));
-  const listText = files.get(SHRINKWRAP);
-  if (listText === undefined) throw new Refusal(`Expected ${tarball} to hold ${SHRINKWRAP}, the list of what it installs; it holds none.`);
-  const shrinkwrap = JSON.parse(listText.toString('utf8'));
+  const object = (file) => {
+    const text = files.get(file);
+    if (text === undefined) return undefined;
+    let value;
+    try {
+      value = JSON.parse(text.toString('utf8'));
+    } catch {}
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw refusedFile(`could not be read: its ${file} is not a JSON object`);
+    return { text, value };
+  };
+  const manifestFile = object('package.json');
+  if (manifestFile === undefined) throw refusedFile('could not be read: it holds no package.json');
+  const { text: manifestText, value: manifest } = manifestFile;
+  const listFile = object(SHRINKWRAP);
+  if (listFile === undefined) throw refusedAs('NODE_MODULE_SHRINKWRAP_MISSING', `Expected ${tarball} to hold ${SHRINKWRAP}, the list of what it installs; it holds none.`);
+  const { text: listText, value: shrinkwrap } = listFile;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-install-check-'));
   try {
     const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch, read: { 'package.json': manifestText, [SHRINKWRAP]: listText } });
@@ -685,7 +841,7 @@ async function run(args) {
     console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
     console.log(gate.leftOut.length === 0 ? 'every optional package the list holds was installed, or the list holds none' : `npm left out ${gate.leftOut.length} optional package${gate.leftOut.length === 1 ? '' : 's'} the list holds, which fails nothing: ${gate.leftOut.join(', ')}`);
     if (gate.problems.length > 0) {
-      console.error(`${manifest.name}@${manifest.version}: what the install listen-fire does placed differs from its ${SHRINKWRAP} in ${gate.problems.length} package${gate.problems.length === 1 ? '' : 's'}:`);
+      console.error(`${manifest.name}@${manifest.version}: the install listen-fire add does, and what a start of the module checks, refuse it, for ${gate.problems.length === 1 ? 'one reason' : `${gate.problems.length} reasons`}:`);
       for (const problem of gate.problems) console.error(`  ${problem}`);
       return 1;
     }

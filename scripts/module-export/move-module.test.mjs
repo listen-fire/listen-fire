@@ -16,7 +16,7 @@ import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, chec
 import { packedManifestOf, problemsWith } from './judge-packed.mjs';
 import { parseWorkflow } from './workflow-yaml.mjs';
 import { entriesOfFolder, rawTarball } from './fixtures/npm-form-tar.mjs';
-import { bareInstallBeside, differences, filesIn, isRegistryRange, optionalLeftOut, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, filesIn, isHostName, isRegistryRange, lfNodeOf, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2354,6 +2354,8 @@ async function loopbackRegistry() {
     const dir = fs.mkdtempSync(path.join(folder, 'pkg-'));
     put(dir, 'package/package.json', JSON.stringify(manifest));
     put(dir, 'package/index.js', 'module.exports = 1;\n');
+    // The process module of these tests carries the install entry a start of it checks.
+    if (manifest.name === MOD.name) put(dir, 'package/lf-external.yaml', MOD_ENTRY);
     for (const [file, content] of Object.entries(extra)) put(dir, `package/${file}`, content);
     const tarball = path.join(dir, `${manifest.name.replace('/', '-')}-${manifest.version}.tgz`);
     // The form npm and pnpm pack write: the reader refuses any other header (bsdtar's, for one).
@@ -2398,7 +2400,8 @@ const FIXTURE_PACKAGES = [
   { name: 'peer-p', version: '1.0.0', dependencies: { tidy: '^1.0.0' } },
   { name: 'opt-o', version: '1.0.0' },
 ];
-const MOD = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { 'dep-a': '^1.0.0' }, optionalDependencies: { 'opt-o': '^1.0.0' }, devDependencies: { jest: '29.7.0' } };
+const MOD = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { 'dep-a': '^1.0.0' }, optionalDependencies: { 'opt-o': '^1.0.0' }, devDependencies: { jest: '29.7.0' }, lfNode: { reaches: ['api.example.com'] } };
+const MOD_ENTRY = 'name: mod\nkind: core\nslot: ocr\ncommand: [node, node_modules/@listen-fire/mod/index.js]\n';
 const WITH_PEER = { ...MOD, peerDependencies: { 'peer-p': '^1.0.0' } };
 
 // A written repository with the module at modules/mod, the scripts that make and check its list, and its audit overrides.
@@ -2465,6 +2468,99 @@ test('gate: before npm runs, a list that leaves a need to npm\'s choice, or hold
     assert.throws(() => pinnedTree({ shrinkwrap: fixtureFile('npm-shrinkwrap.json'), manifest: { ...manifest, dependencies: { ...manifest.dependencies, 'dep-a': range } }, registry }), (error) => error instanceof PinRefusal && error.message.includes(`@listen-fire/mod gives "dep-a" in its dependencies as ${JSON.stringify(range)}, which is not a version or a range`), range);
   }
   for (const range of ['^1.0.0', '>=1.0.0 <2.0.0 || 3.x', 'latest', '*', '1.0.0-beta.1']) assert.ok(isRegistryRange(range), range);
+});
+
+test('gate: the rules listen-fire add gained at 008ed11927 before npm runs: a bundling entry, the empty range, an unpinned optional dependency or a dependency of an entry npm may leave out, each refused naming its refusal', () => {
+  const manifest = fixtureFile('module-package.json');
+  const registry = fixtureFile('pin.json').registry;
+  const refused = (change, pattern, withManifest = manifest) => {
+    const shrinkwrap = fixtureFile('npm-shrinkwrap.json');
+    change(shrinkwrap.packages);
+    assert.throws(() => pinnedTree({ shrinkwrap, manifest: withManifest, registry }), (error) => error instanceof PinRefusal && pattern.test(error.message), `expected ${pattern}`);
+  };
+  for (const field of ['bundleDependencies', 'bundledDependencies']) refused((p) => (p['node_modules/leaf'][field] = ['x']), /lists leaf@1\.0\.5 at node_modules\/leaf as bundling packages inside its own file.*\(listen-fire refuses it as NODE_MODULE_TREE_DIFFERS\)$/);
+  refused(() => {}, /@listen-fire\/mod gives "dep-a" in its dependencies as "", which is not a version or a range/, { ...manifest, dependencies: { 'dep-a': '' } });
+  refused(() => {}, /gives "dep-a" in its dependencies as " "/, { ...manifest, dependencies: { 'dep-a': ' ' } });
+  refused(() => {}, /pins no opt-x, which @listen-fire\/mod depends on optionally, so npm would choose its version by range \(listen-fire refuses it as NODE_MODULE_TREE_DIFFERS\)/, { ...manifest, optionalDependencies: { ...manifest.optionalDependencies, 'opt-x': '^1.0.0' } });
+  refused((p) => (p['node_modules/opt-o'].dependencies = { gone: '^1.0.0' }), /pins no gone, which opt-o depends on, so npm/);
+  refused((p) => (p['node_modules/opt-o'].optionalDependencies = { gone: '^1.0.0' }), /pins no gone, which opt-o depends on optionally/);
+  assert.equal(isRegistryRange(''), false);
+});
+
+test('gate: a packed file is read only up to the size limit before it is unpacked, as listen-fire reads the file npm fetched (read_package_file at 008ed11927); a package.json that is not a JSON object is refused by name', () => {
+  const file = path.join(fs.realpathSync(scratch()), 'small.tgz');
+  const bytes = rawTarball([{ name: 'package/package.json', body: '{"name":"x","version":"1.0.0"}' }]);
+  fs.writeFileSync(file, bytes);
+  const gate = (env, at = file) => spawnSync(process.execPath, [path.join(here, 'install-matches-shrinkwrap.mjs'), at, '--registry', 'http://127.0.0.1:9/'], { encoding: 'utf8', env: { ...process.env, ...env } });
+  const limited = gate({ LF_NODE_PACKAGE_MAX_BYTES: String(bytes.length - 1) });
+  assert.equal(limited.status, 1, limited.stderr);
+  assert.match(limited.stderr, new RegExp(`is more than ${bytes.length - 1} bytes, the most listen-fire reads of a package file \\(LF_NODE_PACKAGE_MAX_BYTES\\).*\\(listen-fire refuses it as NODE_MODULE_PACKAGE_DIFFERS\\)`));
+  const listed = path.join(path.dirname(file), 'array.tgz');
+  fs.writeFileSync(listed, rawTarball([{ name: 'package/package.json', body: '[1]' }]));
+  assert.match(gate({}, listed).stderr, /could not be read: its package\.json is not a JSON object.*NODE_MODULE_PACKAGE_DIFFERS/);
+});
+
+test('gate: the lfNode block is read as listen-fire reads it (hosts_agree at 008ed11927), its hosts held to the host name grammar the list entry is held to', () => {
+  const of = (lfNode) => lfNodeOf({ name: '@listen-fire/mod', version: '1.0.0', ...(lfNode === undefined ? {} : { lfNode }) });
+  assert.deepEqual(of({ reaches: ['api.example.com', 'a-1.b'] }), { hosts: ['api.example.com', 'a-1.b'] });
+  assert.deepEqual(of({ reachesAnyHost: true }), { hosts: undefined });
+  for (const [block, pattern] of [
+    [undefined, /has no "lfNode" block/],
+    [[], /has an "lfNode" that is not an object/],
+    [{}, /must hold exactly one of "reaches" and "reachesAnyHost"; it holds neither/],
+    [{ reaches: ['a.b'], reachesAnyHost: true }, /it holds both/],
+    [{ reachesAnyHost: 'yes' }, /reachesAnyHost must be true/],
+    [{ reaches: [] }, /reaches must be a list of host names, at least one/],
+    [{ reaches: 'a.b' }, /reaches must be a list of host names/],
+    [{ reaches: ['API.example.com'] }, /reaches names "API\.example\.com", which is not a host name/],
+    [{ reaches: ['-a.b'] }, /names "-a\.b"/],
+    [{ reaches: [`${'a'.repeat(64)}.b`] }, /which is not a host name/],
+  ]) {
+    const { problem } = of(block);
+    assert.match(problem ?? '', pattern, JSON.stringify(block));
+    assert.match(problem, /\(listen-fire refuses it as NODE_MODULE_HOSTS_DIFFER\)$/);
+  }
+  for (const host of ['a', 'a.b', '1.2.3.4', 'x--y.example']) assert.ok(isHostName(host), host);
+  for (const host of ['', 'a..b', 'a.', 'A', 'a_b', 'a b', `${'a'.repeat(250)}.bcd`]) assert.equal(isHostName(host), false, host);
+});
+
+test('gate: an install entry is held to what a start of the module checks (node_start.rs at 008ed11927): a role, [node, <file in the package>], an env that changes nothing node loads', () => {
+  const folder = fs.realpathSync(scratch());
+  const pkg = path.join(folder, 'node_modules/@listen-fire/mod');
+  put(pkg, 'dist/serve.js', '');
+  put(folder, 'node_modules/dep-a/index.js', '');
+  const entry = (lines) => ['name: mod', 'kind: core', 'slot: ocr', 'command: [node, node_modules/@listen-fire/mod/dist/serve.js]', ...lines, ''].join('\n');
+  const problems = (text, file = 'lf-external.yaml') => {
+    for (const old of fs.readdirSync(pkg).filter((name) => name.endsWith('.yaml'))) fs.rmSync(path.join(pkg, old));
+    put(pkg, file, text);
+    return startProblems({ folder, name: '@listen-fire/mod' });
+  };
+  assert.deepEqual(problems(entry(['# a comment', 'settings:', '  - { name: a, label: "b: c" }', 'env:', '  GOOGLE_CLOUD_QUIET: "1"'])), []);
+  assert.deepEqual(problems(entry(['env: { LANG: C }']), 'lf-external.ocr.yaml'), []);
+  for (const [text, pattern] of [
+    [entry([]).replace('kind: core', 'kind: adapter'), /says it is a "adapter", not a module that fills a role.*NODE_MODULE_ROLE_DIFFERS/],
+    [entry([]).replace('slot: ocr\n', ''), /says it is a core module with no slot.*NODE_MODULE_ROLE_DIFFERS/],
+    [entry([]).replace('command: [node, ', 'command: [bash, '), /gives the command \["bash", .*not \[node, <a file in the package>, \.\.\.\].*NODE_MODULE_START_UNREADABLE/],
+    [entry([]).replace('command: [node, ', 'command: [node, --require, '), /gives the command \["node", "--require", \.\.\.\]/],
+    [entry([]).replace('command: [node, node_modules/@listen-fire/mod/dist/serve.js]', 'command:\n  - node\n  - x.js'), /cannot be read by this check: `command` is not one flow list/],
+    [entry([]).replace('dist/serve.js', 'dist/none.js'), /starts "node_modules\/@listen-fire\/mod\/dist\/none\.js", which is not there.*NODE_MODULE_START_UNREADABLE/],
+    [entry([]).replace('node_modules/@listen-fire/mod/dist/serve.js', 'node_modules/dep-a/index.js'), /which leads to node_modules\/dep-a\/index\.js, outside its package's folder.*NODE_MODULE_START_OUTSIDE/],
+    [entry([]).replace('node_modules/@listen-fire/mod/dist/serve.js', 'node_modules/@listen-fire/mod/dist'), /outside its package's folder|NODE_MODULE_START_OUTSIDE/],
+    [entry(['env:', '  node_path: /x']), /sets "node_path" in `env`.*NODE_MODULE_ENV_REFUSED/],
+    [entry(['env: { DYLD_INSERT_LIBRARIES: /x }']), /sets "DYLD_INSERT_LIBRARIES"/],
+    [entry(['env:', '  MODULE_TOKEN: x']), /sets "MODULE_TOKEN"/],
+    [entry([]).replace('command: [node, node_modules/@listen-fire/mod/dist/serve.js]', 'url: http://127.0.0.1:1/'), /gives no `command` of the form/],
+    [entry(['url: http://127.0.0.1:1/']), /needs exactly one of `command`, `url`, `module` or `component`/],
+    [entry([]).replace('name: mod\n', ''), /gives no `name`/],
+  ]) {
+    const found = problems(text);
+    assert.equal(found.length, 1, `${text}\n${found.join('\n')}`);
+    assert.match(found[0], pattern, text);
+  }
+  fs.rmSync(path.join(pkg, 'lf-external.yaml'));
+  assert.match(startProblems({ folder, name: '@listen-fire/mod' }).join('\n'), /holds no install entry \(lf-external\.yaml\) at its top/);
+  for (const name of ['NODE_OPTIONS', 'ld_preload', 'Path', 'LF_HOST_TOKEN']) assert.equal(maySet(name), false, name);
+  for (const name of ['LANG', 'LF_OTHER', 'NODEX']) assert.equal(maySet(name), true, name);
 });
 
 test('gate: the packed file is read the way listen-fire add reads it (files_in at f63fae2122); a name twice but for case, a node_modules folder, a link, a `..` part, a pax size that differs and a file past the limit are each refused by name', () => {
@@ -2826,7 +2922,7 @@ test('gate: a packed file whose package.json npm unpacks differs from the one th
       const cleanRoot = npmListRoot(WITH_PEER, {});
       assert.equal((await makeList(cleanRoot, clean.url)).status, 0);
       const cleanList = JSON.parse(fs.readFileSync(path.join(cleanRoot, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
-      const entries = { 'package.json': JSON.stringify(published), 'npm-shrinkwrap.json': JSON.stringify(cleanList), 'index.js': 'module.exports = 1;\n' };
+      const entries = { 'package.json': JSON.stringify(published), 'npm-shrinkwrap.json': JSON.stringify(cleanList), 'index.js': 'module.exports = 1;\n', 'lf-external.yaml': MOD_ENTRY };
       const plain = await compareTarball(cleanRoot, gapTarball(entries, {}), clean.url);
       assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}: the hand made file with nothing hidden passes`);
       const hidden = await compareTarball(cleanRoot, gapTarball(entries, { 'package.json': JSON.stringify({ ...published, description: 'the one npm unpacks' }) }), clean.url);
@@ -3596,7 +3692,7 @@ test('npm overrides: npm refuses to make the list of a module whose dependency a
   const registry = await loopbackRegistry();
   try {
     for (const manifest of [{ name: 'zz', version: '3.0.0' }, { name: 'zz', version: '4.0.0' }, { name: 'oa', version: '1.0.0', peerDependencies: { zz: '^3.0.0' }, peerDependenciesMeta: { zz: { optional: true } } }]) registry.add(manifest);
-    const conflicted = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { oa: '1.0.0', zz: '4.0.0' } };
+    const conflicted = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { oa: '1.0.0', zz: '4.0.0' }, lfNode: MOD.lfNode };
     const refused = await makeList(npmListRoot(conflicted, {}), registry.url);
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);
     assert.match(refused.stderr, /ERESOLVE/);
