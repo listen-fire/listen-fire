@@ -1,0 +1,5 @@
+---
+"@listen-fire/mcp": patch
+---
+
+A call to an MCP tool that changes things is no longer sent again after a `503` that asks for a wait (`Retry-After`): a gateway may have passed the call on before it answered, so the run now fails saying the write may have been applied. Such a call is sent again only after a `429` or a connection that was never made. Once any attempt may have reached the server, the call is reported as may have been applied, whatever a later attempt met. A `301`, `302` or `303` that was not followed is now may have been applied (the server may have handled the call before it redirected); a `307` or `308` stays not applied. A read whose request the host ended before it was sent no longer fails as a write, so `listen-fire runs rerun` no longer refuses its run. An error names only the origin of a redirect it did not follow, and the credential url's path and query are cut out of a server's answer that repeats them. A write whose credential cannot be used is reported as not applied.

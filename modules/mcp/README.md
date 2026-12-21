@@ -103,7 +103,19 @@ What may be sent again depends on whether the server could already have acted:
 | a call to a read-only tool (`readOnlyHint`, not `destructiveHint`) | any of the above |
 | a call to a tool that changes things | a `429`, or a connection that was never made (refused, name not found) |
 
-A call to a tool that changes things that fails says whether it may have been applied. After a `5xx`, a connection cut or dropped, a wait that ran out, or an answer that is too large, not JSON or for another request, it may have been, and `listen-fire runs rerun` refuses the run unless you force it. A connection never made, the host's refusal, a `4xx` other than `408`, and the server's own protocol refusals (JSON-RPC errors -32700, -32600, -32601, -32602) leave it not applied. A call that the server answers with `isError` is the server's own refusal and is not typed either way.
+A call to a tool that changes things that fails says whether it may have been applied:
+
+| what happened | reported as |
+|---|---|
+| it failed before the call was sent (the credential, `initialize`, the tool list, a tool that changed) | not applied |
+| the connection was never made, or the host refused the request before sending it | not applied |
+| a `429` that never cleared, a `4xx` other than `408`, or a `307` or `308` that was not followed | not applied |
+| JSON-RPC error -32700, -32600, -32601 or -32602 (the server did not run the tool) | not applied |
+| a `5xx`, a `408`, or any other redirect that was not followed (a `301`, `302` or `303` can come after the server handled the call) | may have been applied |
+| the connection was cut or dropped, the wait ran out, or the answer was too large, not JSON or for another request | may have been applied |
+| any other JSON-RPC error, such as -32603 | may have been applied |
+
+Once an attempt may have reached the server, the call is not sent again, and it is reported as may have been applied whatever happened next. `listen-fire runs rerun` refuses a run whose write may have been applied unless you force it. A call that the server answers with `isError` is the server's own refusal and is not typed either way.
 
 A tool that changes things is never sent again after a `500`, a `502`, a `503` (with `Retry-After` or without), a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
 
