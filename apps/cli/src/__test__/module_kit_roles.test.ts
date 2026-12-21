@@ -166,6 +166,25 @@ test('a block that gives a credential, or base_url_override, is refused by name 
   assert.ok(override.out.includes('lf.kit.settings gives base_url_override: the kit gives a module that fills a role the address of its fake in base_url_override itself; take it out'), override.out);
 });
 
+test('the kit\'s variables set by hand to an ordinary project are ignored there, and the host says so once', (t) => {
+  const module = folder(t);
+  const own = mkdtempSync(join(tmpdir(), 'lf-kit-role-own-'));
+  t.after(() => rmSync(own, { recursive: true, force: true }));
+  const [initBin, initArgv] = lfCommand(['init']);
+  assert.equal(spawnSync(initBin, initArgv, { cwd: own, encoding: 'utf8' }).status, 0);
+  writeFileSync(join(own, 'lf.yaml'), `${readFileSync(join(own, 'lf.yaml'), 'utf8')}\ncore:\n  models: "@acme/models-echo"\n`);
+  const plain = (env: Record<string, string>) => {
+    const [bin, argv] = lfCommand(['check']);
+    const ran = spawnSync(bin, argv, { cwd: own, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', ...env } });
+    return { code: ran.status, out: ran.stdout, err: ran.stderr };
+  };
+  const before = plain({});
+  const byHand = plain({ LF_KIT_MODULE: `@acme/models-echo=${module}`, LF_KIT_PROJECT: own });
+  const ignored = 'listen-fire: LF_KIT_MODULE and LF_KIT_PROJECT are set, but this is not a project listen-fire modules test made for the run that set them, so they are ignored here\n';
+  assert.equal(byHand.err.split(ignored).length - 1, 1, byHand.err);
+  assert.deepEqual({ code: byHand.code, out: byHand.out, err: byHand.err.replace(ignored, '') }, before, 'the project loads its module as it did without them');
+});
+
 test('a module that fills the wake role is refused with its code, as the kit\'s own error', (t) => {
   const ran = kit(folder(t, { role: 'wake' }));
   assert.equal(ran.code, 2, ran.out);

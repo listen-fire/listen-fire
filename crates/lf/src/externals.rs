@@ -1770,6 +1770,14 @@ pub const KIT_MODULE_ENV: &str = "LF_KIT_MODULE";
 /// left in a shell names no project a person works in, and is ignored there.
 pub const KIT_PROJECT_ENV: &str = "LF_KIT_PROJECT";
 
+/// Set beside `KIT_MODULE_ENV`, to a value the kit draws for this run and writes into its project as `KIT_RUN_MARKER`. A module
+/// that fills a role is read from the kit's folder, and lent only its override, only where the two agree: a project named by
+/// hand in the other two variables holds no such file.
+pub const KIT_RUN_ENV: &str = "LF_KIT_RUN";
+
+/// In the kit's project, the value of `KIT_RUN_ENV` for the run that made it.
+pub const KIT_RUN_MARKER: &str = ".lf/kit-run";
+
 /// In the kit's project, where the host writes each request it withheld from a module that fills a role, one JSON line each
 /// (`{ "url", "method", "declared" }`); `modules test` reads it after every call.
 pub const KIT_WITHHELD_LOG: &str = ".lf/kit-withheld.jsonl";
@@ -1841,11 +1849,19 @@ pub fn in_kit_project_for_a_role(project_root: &Path) -> bool {
 struct KitTold {
     project: String,
     module: String,
+    /// `KIT_RUN_ENV`, which only the run that made the project knows; an adapter's folder is found without it.
+    run: Option<String>,
 }
 
 impl KitTold {
     fn from_env() -> Option<KitTold> {
-        Some(KitTold { project: std::env::var(KIT_PROJECT_ENV).ok()?, module: std::env::var(KIT_MODULE_ENV).ok()? })
+        Some(KitTold { project: std::env::var(KIT_PROJECT_ENV).ok()?, module: std::env::var(KIT_MODULE_ENV).ok()?, run: std::env::var(KIT_RUN_ENV).ok() })
+    }
+
+    /// Whether `project_root` holds the marker of the run that set these variables.
+    fn made_by_this_run(&self, project_root: &Path) -> bool {
+        let Some(run) = self.run.as_deref().filter(|run| !run.is_empty()) else { return false };
+        std::fs::read_to_string(project_root.join(KIT_RUN_MARKER)).is_ok_and(|marker| marker == run)
     }
 
     /// Honoured only as the kit gives it, a real folder whole, in the kit's own project; anything else is ignored as if unset.
@@ -1861,15 +1877,18 @@ impl KitTold {
 
     /// The module it names, read by `modules publish`'s rules, when it fills a role and `project_root` is the kit's project.
     fn role_module(&self, project_root: &Path) -> Result<Option<Installed>, Refusal> {
-        let Some((name, _)) = self.module.split_once('=') else { return Ok(None) };
-        let Some(folder) = self.folder_of(project_root, name) else { return Ok(None) };
+        let Some((name, given)) = self.module.split_once('=') else { return Ok(None) };
         #[cfg(feature = "kit")]
         {
             // A folder that declares no role is an adapter's, which this path must leave exactly as it was: never read it strictly here.
-            let package = crate::publish_cmd::read_package(Path::new(&folder)).ok();
+            let package = crate::publish_cmd::read_package(Path::new(given)).ok();
             if package.as_ref().and_then(|package| package.get("lf")).and_then(|lf| lf.get("role")).is_none() {
                 return Ok(None);
             }
+            let Some(folder) = self.folder_of(project_root, name).filter(|_| self.made_by_this_run(project_root)) else {
+                said_kit_variables_ignored();
+                return Ok(None);
+            };
             let module = crate::publish_cmd::read_module_folder(Path::new(&folder))?;
             if module.role.is_none() || module.name != name {
                 return Ok(None);
@@ -1878,10 +1897,18 @@ impl KitTold {
         }
         #[cfg(not(feature = "kit"))]
         {
-            let _ = folder;
+            let _ = (name, given);
             Ok(None)
         }
     }
+}
+
+/// Said once per command, on the error stream: the kit's variables name a module that fills a role, and this is not the project
+/// the kit made for the run that set them.
+#[cfg(feature = "kit")]
+fn said_kit_variables_ignored() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| eprintln!("listen-fire: {KIT_MODULE_ENV} and {KIT_PROJECT_ENV} are set, but this is not a project listen-fire modules test made for the run that set them, so they are ignored here"));
 }
 
 /// `@lf/<name>` names a built-in module of the release: its folder in the
@@ -2076,8 +2103,16 @@ pub(crate) mod tests {
             self.0.join(folder).display().to_string()
         }
 
+        /// The kit's marker for one run, written in `folder` as the kit writes it in its project; the run's value.
+        fn marked(&self, folder: &str) -> String {
+            let run = "run-1d2e";
+            std::fs::create_dir_all(self.0.join(folder).join(".lf")).unwrap();
+            std::fs::write(self.0.join(folder).join(KIT_RUN_MARKER), run).unwrap();
+            run.to_string()
+        }
+
         fn told(&self, module: &str) -> KitTold {
-            KitTold { project: self.at("kit project"), module: module.to_string() }
+            KitTold { project: self.at("kit project"), module: module.to_string(), run: Some(self.marked("kit project")) }
         }
     }
 
@@ -2106,11 +2141,11 @@ pub(crate) mod tests {
         let told = folders.told(&format!("@acme/weather={}", folders.at("my weather=1")));
         assert_eq!(told.folder_of(&folders.0.join("elsewhere"), "@acme/weather"), None, "a project that is not the kit's");
         assert_eq!(told.folder_of(&folders.0.join("nowhere"), "@acme/weather"), None, "a project folder that does not exist");
-        let no_project = KitTold { project: String::new(), module: told.module.clone() };
+        let no_project = KitTold { project: String::new(), module: told.module.clone(), run: None };
         assert_eq!(no_project.folder_of(Path::new(""), "@acme/weather"), None, "an empty project");
-        let relative = KitTold { project: "kit project".into(), module: told.module.clone() };
+        let relative = KitTold { project: "kit project".into(), module: told.module.clone(), run: None };
         assert_eq!(relative.folder_of(Path::new("kit project"), "@acme/weather"), None, "a relative project");
-        let gone = KitTold { project: folders.at("gone"), module: told.module.clone() };
+        let gone = KitTold { project: folders.at("gone"), module: told.module.clone(), run: None };
         assert_eq!(gone.folder_of(&folders.0.join("gone"), "@acme/weather"), None, "a kit project that no longer exists");
     }
 
@@ -2168,6 +2203,36 @@ pub(crate) mod tests {
         // An adapter's folder in the kit's project is never a role module, so nothing about its lending changes.
         std::fs::write(echo.join("package.json"), r#"{ "name": "@acme/echo", "version": "1.2.3", "lf": { "name": "@acme/echo", "component": "echo.wasm", "reaches": ["api.echo.example"] } }"#).unwrap();
         assert_eq!(told.role_module(&kit_project).unwrap(), None);
+    }
+
+    /// The attack's case: the two variables set by hand to a person's own project, which holds a role module the folder also
+    /// names. Without the marker of the run that set them, the module there is the lock's, lent the hosts its package declares.
+    #[cfg(feature = "kit")]
+    #[test]
+    fn the_kit_s_variables_naming_an_ordinary_project_change_nothing_there() {
+        let folders = KitFolders::new();
+        let own = folders.0.join("elsewhere");
+        let echo = folders.0.join("echo");
+        std::fs::create_dir_all(&echo).unwrap();
+        std::fs::write(echo.join("package.json"), r#"{ "name": "@acme/echo", "version": "1.2.3", "lf": { "name": "@acme/echo", "role": "models", "component": "echo.wasm", "reaches": ["api.echo.example"] } }"#).unwrap();
+        std::fs::write(echo.join("echo.wasm"), b"the folder's own file").unwrap();
+        let by_hand = KitTold { project: folders.at("elsewhere"), module: format!("@acme/echo={}", echo.display()), run: None };
+        assert_eq!(by_hand.role_module(&own).unwrap(), None, "no run value: the folder is not read");
+        let guessed = KitTold { run: Some("run-1d2e".into()), ..by_hand };
+        assert_eq!(guessed.role_module(&own).unwrap(), None, "a run value with no marker in the project");
+        std::fs::create_dir_all(own.join(".lf")).unwrap();
+        std::fs::write(own.join(KIT_RUN_MARKER), "another run").unwrap();
+        assert_eq!(guessed.role_module(&own).unwrap(), None, "a marker of another run");
+
+        // So the project's role module is its lock entry, lent what its package declares.
+        let tested = folders.told(&format!("@acme/echo={}", echo.display())).role_module(&folders.0.join("kit project")).unwrap().expect("the kit's own project");
+        let lock = crate::installed::Lock { modules: [(tested.name.clone(), tested.locked.clone())].into_iter().collect() };
+        let held = lock.installed(&own).pop().unwrap();
+        assert_eq!(held.kit_withheld_log(), None);
+        assert_eq!(held.verify().map(|ready| ready.reaches).ok(), None, "the lock's entry reads the installed file, not the folder's");
+
+        std::fs::write(own.join(KIT_RUN_MARKER), "run-1d2e").unwrap();
+        assert!(guessed.role_module(&own).unwrap().is_some(), "with the marker of the run that set them, the project is the kit's");
     }
 
     #[test]

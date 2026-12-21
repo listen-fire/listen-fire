@@ -27,6 +27,8 @@ pub struct Tool {
     withholding: bool,
     /// `KIT_MODULE_ENV` for every command: where the module under test is.
     module_under_test: String,
+    /// `KIT_RUN_ENV` for every command, and the marker `init` writes in the project: a value only this run knows.
+    run: String,
 }
 
 /// The program a tool runs, and the project folder it runs it in, which the tool then owns.
@@ -126,12 +128,12 @@ impl Tool {
 
     /// Every command it runs finds the module in its folder by the module's own name, wherever the folder is.
     fn placed(place: Place, under: UnderTest<'_>) -> Tool {
-        Tool { exe: place.exe, dir: place.dir, withholding: false, module_under_test: format!("{}={}", under.module, under.folder.display()) }
+        Tool { exe: place.exe, dir: place.dir, withholding: false, module_under_test: format!("{}={}", under.module, under.folder.display()), run: uuid::Uuid::new_v4().to_string() }
     }
 
     /// Only a command in this project finds the module there, so the values mean nothing to a person's own commands.
     fn told_where_the_module_is(&self, command: &mut Command) {
-        command.env(crate::externals::KIT_MODULE_ENV, &self.module_under_test).env(crate::externals::KIT_PROJECT_ENV, &self.dir);
+        command.env(crate::externals::KIT_MODULE_ENV, &self.module_under_test).env(crate::externals::KIT_PROJECT_ENV, &self.dir).env(crate::externals::KIT_RUN_ENV, &self.run);
     }
 
     /// For `--live`: no error text repeats what a command printed.
@@ -173,10 +175,13 @@ impl Tool {
 
     /// `init`, and the secrets file every later command is pointed at.
     pub(crate) async fn init(&self) -> Result<(), Stop> {
+        // Before the first command, so every command of the run finds it.
+        std::fs::create_dir_all(self.dir.join(".lf")).map_err(|e| Stop::Kit(format!("cannot make {}: {e}", self.dir.join(".lf").display())))?;
+        let marker = self.dir.join(crate::externals::KIT_RUN_MARKER);
+        std::fs::write(&marker, &self.run).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", marker.display())))?;
         self.must(&["init"], &[]).await?;
         let _ = std::fs::remove_file(self.dir.join("movements/hello.mvt"));
         let secrets = self.secrets_file();
-        std::fs::create_dir_all(self.dir.join(".lf")).map_err(|e| Stop::Kit(format!("cannot make {}: {e}", self.dir.join(".lf").display())))?;
         crate::secret_stores::write_staged(&secrets, "secrets", "# The module test kit's own; removed with its project.\n").map_err(Stop::Kit)
     }
 
