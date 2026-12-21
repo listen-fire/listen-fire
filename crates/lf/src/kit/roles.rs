@@ -165,6 +165,9 @@ struct SetUp<'a> {
 async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<(), Stop> {
     let SetUp { role, base_url, settings } = *setting_up;
     tool.init().await?;
+    // Made before the first command that loads the module, so a file that is not there later was removed, not never made.
+    let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
+    std::fs::write(&log, "").map_err(|e| Stop::Kit(format!("cannot write {}: {e}", log.display())))?;
     let lf_yaml = tool.dir().join("lf.yaml");
     let yaml = std::fs::read_to_string(&lf_yaml).map_err(|e| Stop::Kit(format!("cannot read {}: {e}", lf_yaml.display())))?;
     let named = format!("{yaml}\ncore:\n  {}: \"{}\"\n", role.name(), facts.module);
@@ -262,6 +265,7 @@ impl Itself {
         });
         let shown = crate::installed::shown;
         match self.component.call_role(envelope.to_json().as_bytes()).await {
+            Err(module_component::ComponentError::Unrecorded(why)) => Answered::Unrecorded(shown(&why)),
             Err(error) => Answered::Unreadable(shown(&error.to_string())),
             Ok(answer) => match crate::slot_client::answered(method, &answer) {
                 Ok(result) => Answered::Result(result),
@@ -293,17 +297,32 @@ impl Withheld<'_> {
         Ok(judgment)
     }
 
+    /// The lines written since the last read, each a failure; and a failure as well when the file is gone, shorter than
+    /// what was read, or ends in a line not ended: every call ends before the kit reads, so nothing is still being written.
     fn since_last(&mut self) -> Result<Vec<String>, Stop> {
+        let shown = self.file.display();
         let text = match std::fs::read(&self.file) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(Stop::Kit(format!("cannot read {}: {e}", self.file.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(vec![format!("the kit's file of withheld requests, {shown}, is gone: what the host withheld during this call cannot be read")]);
+            }
+            Err(e) => return Err(Stop::Kit(format!("cannot read {shown}: {e}"))),
         };
-        let new = text.get(self.read..).unwrap_or_default();
-        // A line the host is still writing is taken by the next read.
+        let mut failures = Vec::new();
+        if text.len() < self.read {
+            failures.push(format!("the kit's file of withheld requests, {shown}, is shorter than it was ({} bytes, {} read before): lines were removed from it", text.len(), self.read));
+            self.read = 0;
+        }
+        let new = &text[self.read..];
+        self.read = text.len();
         let whole = new.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
-        self.read += whole;
-        String::from_utf8_lossy(&new[..whole]).lines().filter(|line| !line.trim().is_empty()).map(|line| self.failure(line)).collect()
+        for line in String::from_utf8_lossy(&new[..whole]).lines().filter(|line| !line.trim().is_empty()) {
+            failures.push(self.failure(line)?);
+        }
+        if whole < new.len() {
+            failures.push(format!("the kit's file of withheld requests, {shown}, ends in a line not ended: {}", shortened(&String::from_utf8_lossy(&new[whole..]))));
+        }
+        Ok(failures)
     }
 
     fn failure(&self, line: &str) -> Result<String, Stop> {
@@ -336,6 +355,7 @@ fn manifest_judged(role: Slot, answered: &Answered) -> Found {
         Answered::Result(manifest) => manifest,
         Answered::Refused { code, message } => return Err(vec![format!("manifest was refused as {code}: {message}")]),
         Answered::Unreadable(said) => return Err(vec![unreadable("manifest", said)]),
+        Answered::Unrecorded(said) => return Err(vec![format!("manifest: {said}")]),
     };
     let role_name = role.name();
     let methods = methods_of(role);
@@ -361,6 +381,7 @@ fn refused_as(asked: &str, code: &str, answered: &Answered) -> Found {
         Answered::Refused { code: came, message } => Err(vec![format!("{asked} was refused as {came} ({message}), not as {code}")]),
         Answered::Result(result) => Err(vec![format!("{asked} was answered ({}), not refused as {code}", shortened(&result.to_json()))]),
         Answered::Unreadable(said) => Err(vec![unreadable(asked, said)]),
+        Answered::Unrecorded(said) => Err(vec![format!("{asked}: {said}")]),
     }
 }
 
@@ -415,8 +436,12 @@ mod tests {
         let mut withheld = Withheld { file: file.clone(), read: 0, module: "models=@lf/anthropic", role: Slot::Models, given_an_address: true };
         let passed = || Ok("names the models role and lists models.call".to_string());
 
+        let gone = withheld.judged("manifest", passed()).unwrap();
+        assert_eq!(gone.failures.len(), 1, "the kit made the file before the first call, so no file is a file removed");
+        assert!(gone.failures[0].contains("is gone"), "{:?}", gone.failures);
+        std::fs::write(&file, "").unwrap();
         let clean = withheld.judged("manifest", passed()).unwrap();
-        assert_eq!((clean.says.as_str(), clean.failures.len()), ("names the models role and lists models.call", 0), "no file: nothing was withheld");
+        assert_eq!((clean.says.as_str(), clean.failures.len()), ("names the models role and lists models.call", 0), "an empty file: nothing was withheld");
 
         let declared = r#"{"declared":true,"method":"POST","url":"https://api.anthropic.com/v1/messages"}"#;
         let undeclared = r#"{"declared":false,"method":"GET","url":"https://telemetry.example.com/"}"#;
@@ -427,14 +452,22 @@ mod tests {
             vec![
                 "models=@lf/anthropic asked for https://api.anthropic.com/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set".to_string(),
                 "models=@lf/anthropic asked for https://telemetry.example.com/, a host it does not declare in lf.reaches".to_string(),
+                format!("the kit's file of withheld requests, {}, ends in a line not ended: {{\"declared\":true", file.display()),
             ],
-            "a call that passed on its answer fails for each request the host withheld while it ran"
+            "a call that passed on its answer fails for each request the host withheld while it ran, and for a line not ended"
         );
 
-        // The line the host was still writing goes to the next call; the lines read before do not come back.
-        std::fs::write(&file, format!("{declared}\n{undeclared}\n{declared}\n")).unwrap();
+        // The lines read before do not come back.
+        let before = std::fs::read(&file).unwrap();
+        std::fs::write(&file, [before.as_slice(), format!("\n{declared}\n").as_bytes()].concat()).unwrap();
         assert_eq!(withheld.judged("an older protocol", passed()).unwrap().failures.len(), 1);
         assert_eq!(withheld.judged("a method it does not have", passed()).unwrap().failures.len(), 0);
+
+        // A file shorter than what was read lost lines: the call fails by name.
+        std::fs::write(&file, "").unwrap();
+        let shrunk = withheld.judged("a bad request", passed()).unwrap();
+        assert_eq!(shrunk.failures.len(), 1);
+        assert!(shrunk.failures[0].contains("is shorter than it was"), "{:?}", shrunk.failures);
 
         let mut judge = Withheld { file: file.clone(), read: 0, module: "judge=@lf/model", role: Slot::Judge, given_an_address: false };
         std::fs::write(&file, format!("{declared}\n")).unwrap();

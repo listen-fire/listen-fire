@@ -134,6 +134,10 @@ pub enum ComponentError {
     /// file's end. Its answer is kept whole, with the cut, so the caller decides what kind of failure
     /// this is for the method it called.
     FailedAfterReadCutShort { answer: String, cut: CutShort },
+    /// In the kit's project, the host withheld a request of this module and could not write it to the kit's file
+    /// (`Withholding::log`): the call fails, so the kit cannot pass a module whose withheld request it never read. The
+    /// text says how many and why.
+    Unrecorded(String),
 }
 
 impl ComponentError {
@@ -145,7 +149,7 @@ impl ComponentError {
 impl fmt::Display for ComponentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Load(message) | Self::Crashed(message) => f.write_str(message),
+            Self::Load(message) | Self::Crashed(message) | Self::Unrecorded(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
             Self::WaitedOut(deadline) => write!(f, "the call waited its turn at the module and the time ran out ({}s): it was not sent to the module", deadline.as_secs_f64()),
             Self::NotSent(why) => write!(f, "this call was not sent to the module: it was waiting for its turn when its copy stopped ({why})"),
@@ -414,6 +418,8 @@ pub struct Withholding {
 struct Withheld {
     log: PathBuf,
     declared: Reaches,
+    /// The lines that could not be written since a call last took them, and the first reason: the next call to end fails for them.
+    unwritten: Mutex<Option<(usize, String)>>,
 }
 
 impl Withheld {
@@ -426,12 +432,32 @@ impl Withheld {
         format!("{line}\n")
     }
 
+    /// Writes `line`; a line that cannot be written is kept as unwritten, for the call that ends next to fail on.
     fn write(&self, line: &str) -> std::io::Result<()> {
         use std::io::Write;
-        if let Some(folder) = self.log.parent() {
-            std::fs::create_dir_all(folder)?;
+        let written = (|| {
+            if let Some(folder) = self.log.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::OpenOptions::new().create(true).append(true).open(&self.log)?.write_all(line.as_bytes())
+        })();
+        if let Err(e) = &written {
+            let mut unwritten = self.unwritten.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (count, _) = unwritten.get_or_insert_with(|| (0, e.to_string()));
+            *count += 1;
         }
-        std::fs::OpenOptions::new().create(true).append(true).open(&self.log)?.write_all(line.as_bytes())
+        written
+    }
+
+    /// The failure for the lines not written since the last call took them, if any.
+    fn take_unwritten(&self) -> Option<ComponentError> {
+        let (count, why) = self.unwritten.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()?;
+        Some(ComponentError::Unrecorded(format!(
+            "listen-fire withheld {count} request{} of this module and could not write {} to {} ({why}), so listen-fire modules test cannot judge this call",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "it" } else { "them" },
+            self.log.display()
+        )))
     }
 }
 
@@ -1059,7 +1085,7 @@ impl ComponentModule {
         let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once, calls_waiting, withholding } = loading;
         let (reaches, withheld) = match withholding {
             None => (reaches, None),
-            Some(Withholding { log }) => (Reaches { declared: Vec::new(), any_host: false, ..reaches.clone() }, Some(Arc::new(Withheld { log, declared: reaches }))),
+            Some(Withholding { log }) => (Reaches { declared: Vec::new(), any_host: false, ..reaches.clone() }, Some(Arc::new(Withheld { log, declared: reaches, unwritten: Mutex::default() }))),
         };
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
@@ -1246,9 +1272,13 @@ impl ComponentModule {
         self.instance().send(Job { asked, sent: Instant::now(), answer }).unwrap_or_else(|unsent| {
             let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
         });
-        match answered.await {
+        let answer = match answered.await {
             Ok(answer) => answer.map(String::into_bytes),
             Err(_) => Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())),
+        };
+        match self.loaded.withheld.as_ref().and_then(|withheld| withheld.take_unwritten()) {
+            Some(unrecorded) => Err(unrecorded),
+            None => answer,
         }
     }
 
@@ -1509,7 +1539,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                                 let why = failed(&trap);
                                 let others = match &why {
                                     ComponentError::TimedOut(_) | ComponentError::WaitedOut(_) => another_ran_past(deadline),
-                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Busy { .. } | ComponentError::NotSent(_) | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
+                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Busy { .. } | ComponentError::NotSent(_) | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } | ComponentError::Unrecorded(_) => {
                                         ComponentError::Crashed("an earlier call crashed the instance".to_owned())
                                     }
                                 };
@@ -2059,7 +2089,7 @@ mod tests {
 
     #[test]
     fn a_withheld_line_holds_the_origin_and_path_only_and_an_address_with_no_origin_holds_nothing_of_it() {
-        let withheld = Withheld { log: std::path::PathBuf::from("kit-withheld.jsonl"), declared: Reaches { declared: vec!["api.x".into()], origins: Vec::new(), address_field: None, any_host: false } };
+        let withheld = Withheld { log: std::path::PathBuf::from("kit-withheld.jsonl"), declared: Reaches { declared: vec!["api.x".into()], origins: Vec::new(), address_field: None, any_host: false }, unwritten: std::sync::Mutex::default() };
         let line = |uri: &str| {
             let line: serde_json::Value = serde_json::from_str(&withheld.line(&http::Method::POST, &uri.parse::<http::Uri>().unwrap(), None)).unwrap();
             line["url"].as_str().unwrap().to_owned()

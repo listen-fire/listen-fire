@@ -250,6 +250,8 @@ pub enum Answered {
     Refused { code: String, message: String },
     /// Not an answer the protocol allows, said as the bridge sent it.
     Unreadable(String),
+    /// The host failed the call after the module answered: it withheld a request and could not write it to the kit's file.
+    Unrecorded(String),
 }
 
 impl Tool {

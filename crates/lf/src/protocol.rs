@@ -422,6 +422,8 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
             RpcError::Unanswered(format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call"))
         }
         ComponentError::Load(why) => RpcError::Unreachable(format!("module \"{name}\" could not be loaded: {why}")),
+        // Set only for a role module in the kit's project, which no adapter call reaches.
+        ComponentError::Unrecorded(why) => RpcError::Unanswered(format!("module \"{name}\" during \"{method}\": {why}")),
         ComponentError::ReadCutShort(cut) | ComponentError::FailedAfterReadCutShort { cut, .. } => {
             use module_wire::envelope::{ADAPTER_ERROR_CODE, WRITE_MAY_HAVE_APPLIED_CODE};
             let code = if crate::remote::WRITE_METHODS.contains(&method) { WRITE_MAY_HAVE_APPLIED_CODE } else { ADAPTER_ERROR_CODE };

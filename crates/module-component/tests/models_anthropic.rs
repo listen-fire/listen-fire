@@ -201,6 +201,25 @@ fn a_kit_run_lends_a_role_module_only_its_override_origin() {
     });
 }
 
+#[test]
+fn a_withheld_request_the_host_cannot_write_down_fails_the_call() {
+    on_listen_fires_runtime(async {
+        let folder = std::env::temp_dir().join(format!("lf-kit-unwritten-{}-{}", std::process::id(), line!()));
+        // A folder where the file should be: no line can be written there.
+        let log = folder.join(".lf").join("kit-withheld.jsonl");
+        std::fs::create_dir_all(&log).unwrap();
+        let call = r#"{"label":"extract","system":"sys","userMessage":"hi","model":"sonnet","maxTokens":100,"maxContinuations":0}"#;
+        let declared_only = Reaches { declared: declared(), origins: Vec::new(), address_field: None, any_host: false };
+        let module = ComponentModule::load_bytes(&models_anthropic(), Loading { withholding: Some(module_component::Withholding { log: log.clone() }), ..loading_of(declared_only, None) }).unwrap();
+        let failed = ask(&module, "models.call", call).await.unwrap_err();
+        let module_component::ComponentError::Unrecorded(said) = &failed else { panic!("{failed:?}") };
+        assert!(said.starts_with("listen-fire withheld 1 request of this module and could not write it to "), "{said}");
+        // The count is taken by the call that failed: the next call that withholds nothing answers as before.
+        assert!(ask(&module, "manifest", "{}").await.unwrap().starts_with(r#"{"ok":true"#));
+        let _ = std::fs::remove_dir_all(&folder);
+    });
+}
+
 fn loading_of(reaches: Reaches, base_url: Option<String>) -> Loading {
     Loading { contract: Contract::Role { export: MODELS.to_owned() }, base_url_override: base_url, ..Loading::new(reaches, declares_state_and_files()) }
 }

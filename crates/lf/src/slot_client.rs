@@ -1070,7 +1070,7 @@ pub(crate) fn component_failure(label: &str, error: module_component::ComponentE
             let message = crate::installed::shown(&cut.said_for(label));
             SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp }
         }
-        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => SlotError::transport(message),
+        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::Unrecorded(_) => SlotError::transport(message),
     }
 }
 
