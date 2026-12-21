@@ -37,6 +37,28 @@ lf="${LF_PROGRAMS:-}"
 
 # The engine's packages a module installs, packed in dependency order.
 PACKAGES=(handbook movement-lang engine-contracts module-runtime movement-engine module-kit fake-channels)
+# A module may also depend on another of the engine's packages (a role module on anthropic and model-providers, say); each one a module here
+# names, and each of theirs, is packed too, after the ones above and ahead of what depends on it. The registry has none of them offline.
+while IFS= read -r extra; do PACKAGES+=("$extra"); done < <(node -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const [engine, here, ...packed] = process.argv.slice(1);
+  const read = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+  const byName = new Map(fs.readdirSync(path.join(engine, "packages")).filter((dir) => fs.existsSync(path.join(engine, "packages", dir, "package.json"))).map((dir) => [read(path.join(engine, "packages", dir)).name, dir]));
+  const namesIn = (pkg) => Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies }).filter((name) => byName.has(name));
+  const have = new Set(packed);
+  const order = [];
+  const visit = (dir) => {
+    if (have.has(dir)) return;
+    have.add(dir);
+    for (const name of namesIn(read(path.join(engine, "packages", dir)))) visit(byName.get(name));
+    order.push(dir);
+  };
+  for (const dir of fs.readdirSync(path.join(here, "modules"))) {
+    for (const name of namesIn(read(path.join(here, "modules", dir)))) visit(byName.get(name));
+  }
+  for (const dir of order) console.log(dir);
+' "$engine" "$here" "${PACKAGES[@]}")
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-proof-XXXXXX")"
 registry_pid=""
@@ -103,15 +125,17 @@ pin_missing_to_engine_lock() {
   node -e '
     const fs = require("node:fs");
     const [log, lock, packageFile] = process.argv.slice(1);
-    const missing = [...fs.readFileSync(log, "utf8").matchAll(/registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\//g)].map((m) => m[1]);
+    const missing = [...fs.readFileSync(log, "utf8").matchAll(/registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\/[^/\s]*?-(\d+)\.[^/\s]*\.tgz/g)].map((m) => ({ name: m[1], major: m[2] }));
     const held = new Map();
     for (const m of fs.readFileSync(lock, "utf8").matchAll(/^  \x27?((?:@[^/\s]+\/)?[^@\s\x27]+)@([^\s\x27:(]+)(?:\([^\x27:]*)?\x27?:$/gm)) {
       held.set(m[1], new Set([...(held.get(m[1]) ?? []), m[2]]));
     }
     const root = JSON.parse(fs.readFileSync(packageFile, "utf8"));
     const pinned = [];
-    for (const name of new Set(missing)) {
-      const versions = [...(held.get(name) ?? [])];
+    for (const { name, major } of missing) {
+      // The one version the lock holds, or, when it holds several, the one with the major of the missing version.
+      const same = [...(held.get(name) ?? [])].filter((version) => version.split(".")[0] === major);
+      const versions = same.length === 1 ? same : [...(held.get(name) ?? [])];
       if (versions.length !== 1 || root.pnpm.overrides[name] === versions[0]) continue;
       root.pnpm.overrides[name] = versions[0];
       pinned.push(`${name}@${versions[0]}`);
@@ -124,7 +148,8 @@ pin_missing_to_engine_lock() {
 
 step "3. install, offline"
 installed=no
-for attempt in 1 2 3 4 5 6; do
+# pnpm names one missing package for each try, so a module with many dependencies pins them one try at a time.
+for attempt in $(seq 1 40); do
   if (cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
   pin_missing_to_engine_lock || break
 done
