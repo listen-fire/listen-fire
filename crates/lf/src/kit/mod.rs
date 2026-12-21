@@ -18,6 +18,7 @@ pub mod role_cases;
 pub mod roles;
 pub mod schema;
 pub mod shapes;
+pub mod stand_in;
 pub mod tool;
 
 use std::time::Duration;

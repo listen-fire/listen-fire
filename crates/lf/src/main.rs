@@ -403,6 +403,8 @@ struct Args {
     doors_only: bool,
     contract_judge: bool,
     contract_files: bool,
+    /// `--kit-models-stand-in`: the module test kit's stand-in for the models role, which a judge asks (crate::kit::stand_in).
+    kit_models_stand_in: bool,
     listen: Option<String>,
     contract_doors: bool,
     store: Option<String>,
@@ -458,6 +460,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         doors_only: false,
         contract_judge: false,
         contract_files: false,
+        kit_models_stand_in: false,
         listen: None,
         contract_doors: false,
         store: None,
@@ -522,6 +525,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--doors-only" => args.doors_only = true,
             "--contract-judge" => args.contract_judge = true,
             "--contract-files" => args.contract_files = true,
+            "--kit-models-stand-in" => args.kit_models_stand_in = true,
             "--listen" => args.listen = Some(value("--listen")?),
             "--store" => args.store = Some(value("--store")?),
             "--team" => args.team = Some(value("--team")?),
@@ -1054,6 +1058,11 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         contract_slots::serve_judge(listen()?).await?;
     } else if args.contract_files {
         contract_slots::serve_files(listen()?).await?;
+    } else if args.kit_models_stand_in {
+        #[cfg(feature = "kit")]
+        kit::stand_in::serve(&args.dir, listen()?).await?;
+        #[cfg(not(feature = "kit"))]
+        return Err(kit::NOT_BUILT.to_string());
     } else {
         return Ok(None);
     }
@@ -1075,7 +1084,8 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         || args.contract_ocr_slot
         || args.contract_files_slot
         || args.contract_judge
-        || args.contract_files;
+        || args.contract_files
+        || args.kit_models_stand_in;
     if asked { Err(listener::NOT_BUILT.to_string()) } else { Ok(None) }
 }
 
