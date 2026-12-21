@@ -117,10 +117,14 @@ function makeMainCheckout() {
   return { main, first, second: git(main, 'rev-parse', 'HEAD').trim() };
 }
 
+// A release workflow with the jobs named, each a job of one step: the shape the move reads the template's publish.yml for.
+const releaseWorkflowOf = (jobs) => `name: publish\non:\n  push:\n    tags:\n      - "*-v*"\njobs:\n${jobs.map((job) => `  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${job}\n`).join('')}`;
+
 function makeTemplate() {
   const template = scratch();
   git(template, 'init', '--quiet', '--initial-branch=main');
-  for (const file of ['.github/workflows/check.yml', '.github/workflows/publish.yml', '.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
+  for (const file of ['.github/workflows/check.yml', '.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
+  put(template, '.github/workflows/publish.yml', releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']));
   put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true, scripts: { check: 'scripts/check-module.sh', release: 'scripts/publish-module.sh' } }, null, 2)}\n`);
   put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
   put(template, 'scripts/check-module.sh', '#!/bin/sh\n');
@@ -136,6 +140,30 @@ function makeTemplate() {
 }
 
 const options = (fixture, template, target, extra = {}) => ({ module: 'foo', from: fixture.main, ref: fixture.first, target, template, ...extra });
+
+test('the move refuses a template whose release workflow lacks the jobs verify, judge, push-component and publish, read as YAML: it would give the release before the split', () => {
+  const fixture = makeMainCheckout();
+  for (const [jobs, said] of [
+    [['check', 'publish'], /has no job verify, judge, push-component \(its jobs: check, publish\)/],
+    [['test', 'verify', 'push-component', 'publish'], /has no job judge \(its jobs: test, verify, push-component, publish\)/],
+  ]) {
+    const template = makeTemplate();
+    put(template, '.github/workflows/publish.yml', releaseWorkflowOf(jobs));
+    git(template, 'commit', '--quiet', '-am', 'the old release');
+    const target = path.join(scratch(), 'out');
+    refusal(() => moveModule(options(fixture, template, target), quiet), said);
+    refusal(() => moveModule(options(fixture, template, target), quiet), /The template must carry the release workflow patch/);
+    assert.ok(!fs.existsSync(target), 'nothing was written');
+  }
+  // A text search would take a job name in a comment or a step; the workflow is read as YAML.
+  const template = makeTemplate();
+  put(template, '.github/workflows/publish.yml', `# jobs: verify, judge, push-component, publish\n${releaseWorkflowOf(['check', 'publish']).replace('echo check', 'echo judge push-component verify')}`);
+  git(template, 'commit', '--quiet', '-am', 'names in text only');
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /has no job verify, judge, push-component/);
+  put(template, '.github/workflows/publish.yml', 'jobs:\n  verify: >\n    folded\n');
+  git(template, 'commit', '--quiet', '-am', 'not the subset');
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /cannot be read as a workflow/);
+});
 const filesOf = (root) => {
   const found = [];
   const walk = (dir) => {

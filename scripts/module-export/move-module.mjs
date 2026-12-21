@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
+import { parseWorkflow } from './workflow-yaml.mjs';
 
 // ---- the rewrites, as data -------------------------------------------------
 
@@ -111,6 +112,26 @@ export const PROCESS_ENTRY = /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/;
 // What a process module's repository leaves out, as the move says it and the proof's last line names it.
 // Its release workflow, which publishes the npm package alone, is scripts/module-export/templates/publish-npm.yml.
 const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
+// The jobs of the template's release workflow that the scripts the move writes are called by (a module with a component). A template without
+// them gives the release before the split: one job that holds both rights and calls publish-module.sh in a form that no longer pushes.
+export const RELEASE_JOBS = ['verify', 'judge', 'push-component', 'publish'];
+
+/** Refuses a template whose release workflow, read as YAML, lacks a job of RELEASE_JOBS. */
+export function refuseOldReleaseWorkflow(text, templateRoot) {
+  const file = `${templateRoot}/.github/workflows/publish.yml`;
+  const remedy = 'The template must carry the release workflow patch (template-release-workflow.patch) before a module with a component is moved.';
+  let document;
+  try {
+    document = parseWorkflow(text);
+  } catch (error) {
+    throw new Refusal(`the template's ${file} cannot be read as a workflow (${error.message}). ${remedy}`);
+  }
+  const jobs = document?.jobs !== null && typeof document?.jobs === 'object' && !Array.isArray(document.jobs) ? document.jobs : {};
+  const missing = RELEASE_JOBS.filter((job) => !Object.hasOwn(jobs, job));
+  if (missing.length > 0) {
+    throw new Refusal(`the template's ${file} has no job ${missing.join(', ')} (its jobs: ${Object.keys(jobs).join(', ') || 'none'}); a module with a component is released by the jobs ${RELEASE_JOBS.join(', ')}, which the scripts the move writes are called by. ${remedy}`);
+  }
+}
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
@@ -877,6 +898,7 @@ export function moveModule(options, log = console.log) {
     if (!templateFiles.includes(file)) throw new Refusal(`the template ${templateRoot} has no tracked file ${file}.`);
     return fs.readFileSync(path.join(templateRoot, file));
   };
+  if (!processModule) refuseOldReleaseWorkflow(fromTemplate(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot);
   const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
   const copiedScripts = scriptsBesideThisOne();
   const readScript = (file) => fs.readFileSync(path.join(folderOfThisScript, path.basename(file)));
