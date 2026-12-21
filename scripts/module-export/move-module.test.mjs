@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
+import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
@@ -260,7 +261,7 @@ test('a template block is kept or dropped by its key, and a missing value is ref
 
 // A moved repository's scripts come from the folder beside the script, not from the template.
 const scriptsBesideTheScript = fs.readdirSync(here, { withFileTypes: true })
-  .filter((entry) => entry.isFile() && !/^move-module(\.test)?\.mjs$/.test(entry.name))
+  .filter((entry) => entry.isFile() && !/^(move-module(\.test)?|closure-overrides)\.mjs$/.test(entry.name))
   .map((entry) => `scripts/${entry.name}`)
   .sort();
 
@@ -1079,6 +1080,125 @@ test('pin command: exits 3 when the log names nothing, 0 when it pinned, 1 when 
   const again = run();
   assert.equal(again.status, 1);
   assert.match(again.stderr, /pinned it to/);
+});
+
+// ---- the main repository's audit overrides travel with the module ------------
+
+const AUDIT_OVERRIDES = {
+  'parser@>=4.0.0 <4.5.5': '^4.5.5',
+  '@scope/deep@<2.0.1': '^2.0.1',
+  'real@<1.0.1': '^1.0.1',
+  'kitdep@<1.0.1': '^1.0.1',
+  'kitdev@<2': '^2',
+  'leaf@<3': '^3',
+  'unrelated@<1': '^1',
+};
+const AUDIT_LOCK = `lockfileVersion: '9.0'
+
+importers:
+
+  modules/foo:
+    dependencies:
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../../packages/module-kit
+      aws:
+        specifier: 1.0.0
+        version: 1.0.0(peer@1.0.0)
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      cjs:
+        specifier: npm:real@1.0.0
+        version: real@1.0.0
+
+  packages/module-kit:
+    dependencies:
+      kitdep:
+        specifier: 1.0.0
+        version: 1.0.0
+    devDependencies:
+      kitdev:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  aws@1.0.0:
+    resolution: {integrity: x}
+
+snapshots:
+
+  aws@1.0.0(peer@1.0.0):
+    dependencies:
+      parser: 4.5.7
+      '@scope/deep': 2.0.0
+
+  parser@4.5.7: {}
+
+  '@scope/deep@2.0.0':
+    optionalDependencies:
+      leaf: 3.0.0
+
+  leaf@3.0.0: {}
+
+  kitdep@1.0.0: {}
+
+  kitdev@1.0.0: {}
+
+  real@1.0.0: {}
+
+  zod@4.6.7: {}
+
+  unrelated@0.5.0: {}
+`;
+
+function withAudit(fixture, { overrides = AUDIT_OVERRIDES, lock = AUDIT_LOCK } = {}) {
+  put(fixture.main, 'package.json', JSON.stringify({ name: 'main', private: true, pnpm: { overrides } }));
+  if (lock !== null) put(fixture.main, 'pnpm-lock.yaml', lock);
+  git(fixture.main, 'add', 'package.json', ...(lock === null ? [] : ['pnpm-lock.yaml']));
+  git(fixture.main, 'commit', '--quiet', '-m', 'audit overrides');
+  return { ...fixture, audit: git(fixture.main, 'rev-parse', 'HEAD').trim() };
+}
+
+test('overrides: the closure is the module\'s own lists, then every dependency the lock gives, through a workspace link by its runtime lists only', () => {
+  const closure = closureOf(parseLock(AUDIT_LOCK), 'modules/foo');
+  assert.deepEqual([...closure.keys()].sort(), ['@scope/deep', 'aws', 'kitdep', 'leaf', 'parser', 'real', 'zod']);
+  assert.deepEqual([...closure.get('aws')], ['1.0.0']);
+});
+
+test('overrides: a name is read from every key form, and only an override naming a package in the closure is chosen, sorted by key', () => {
+  assert.deepEqual(['fast-xml-parser@>=4.0.0 <4.5.5', '@grpc/grpc-js@>=1.0.0 <1.14.5', 'plain', 'a>b@<2', '@s/a>@s/b'].map(overriddenName), ['fast-xml-parser', '@grpc/grpc-js', 'plain', 'b', '@s/b']);
+  const chosen = overridesInClosure({ overrides: AUDIT_OVERRIDES, closure: closureOf(parseLock(AUDIT_LOCK), 'modules/foo') });
+  assert.deepEqual(chosen.map((each) => each.key), ['@scope/deep@<2.0.1', 'kitdep@<1.0.1', 'leaf@<3', 'parser@>=4.0.0 <4.5.5', 'real@<1.0.1']);
+  assert.deepEqual(chosen.find((each) => each.name === 'parser').versions, ['4.5.7']);
+});
+
+test('overrides: the move copies those that apply to the module into the written package.json, lists each, and gives the same file every run', () => {
+  const fixture = withAudit(makeMainCheckout());
+  const template = makeTemplate();
+  const said = [];
+  const one = path.join(scratch(), 'one');
+  const two = path.join(scratch(), 'two');
+  moveModule(options({ ...fixture, first: fixture.audit }, template, one), (line) => said.push(line));
+  moveModule(options({ ...fixture, first: fixture.audit }, template, two), quiet);
+  const written = JSON.parse(fs.readFileSync(path.join(one, 'package.json'), 'utf8'));
+  assert.deepEqual(Object.entries(written.pnpm.overrides), [['@scope/deep@<2.0.1', '^2.0.1'], ['kitdep@<1.0.1', '^1.0.1'], ['leaf@<3', '^3'], ['parser@>=4.0.0 <4.5.5', '^4.5.5'], ['real@<1.0.1', '^1.0.1']]);
+  assert.ok(fs.readFileSync(path.join(one, 'package.json')).equals(fs.readFileSync(path.join(two, 'package.json'))));
+  assert.ok(said.some((line) => line.includes('"parser@>=4.0.0 <4.5.5": "^4.5.5" (applies to parser; the lock holds 4.5.7)')), said.join('\n'));
+  assert.ok(!said.some((line) => line.includes('unrelated')));
+});
+
+test('overrides: a main repository with no overrides copies none, and one with overrides but no lock file is refused by name', () => {
+  const none = makeMainCheckout();
+  const target = path.join(scratch(), 'out');
+  moveModule(options(none, makeTemplate(), target), quiet);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).pnpm, undefined);
+  const fixture = withAudit(makeMainCheckout(), { lock: null });
+  refusal(() => moveModule(options({ ...fixture, first: fixture.audit }, makeTemplate(), path.join(scratch(), 'out')), quiet), /holds pnpm overrides.*no pnpm-lock\.yaml at that commit/);
+  const noImporter = withAudit(makeMainCheckout(), { lock: "lockfileVersion: '9.0'\n\nimporters:\n\n  modules/other: {}\n" });
+  refusal(() => moveModule(options({ ...noImporter, first: noImporter.audit }, makeTemplate(), path.join(scratch(), 'out')), quiet), /no importer modules\/foo/);
 });
 
 // ---- the offline proof's last line ------------------------------------------

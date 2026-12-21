@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closureOf, overridesInClosure, parseLock } from './closure-overrides.mjs';
 
 // ---- the rewrites, as data -------------------------------------------------
 
@@ -93,7 +94,7 @@ export const ROOT_FILES = [
   'LICENSE',
 ];
 // `scripts/` is copied whole, except what only the move itself uses.
-export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
+export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/closure-overrides\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
 // A module that is an npm package takes these from the template. A module that is not (a role module) keeps its own
 // tsconfig.json and jest.config.cjs, which can differ (judge-model's jest reads its prompts as text), and has no tsconfig.build.json.
 export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
@@ -499,6 +500,33 @@ export function readPackageVersions(checkout, commit) {
   return versions;
 }
 
+/**
+ * The main repository's audit overrides (the root package.json's `pnpm.overrides`) that apply to a package in the module's own dependency
+ * closure, as the lock file at the commit gives it: { key, value, name, versions } each, sorted by key. A main repository with no overrides gives none.
+ */
+export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) {
+  const show = (file) => {
+    try {
+      return git(checkout, ['show', `${commit}:${file}`]).toString('utf8');
+    } catch {
+      return undefined;
+    }
+  };
+  const rootText = show('package.json');
+  const overrides = rootText === undefined ? undefined : JSON.parse(rootText).pnpm?.overrides;
+  if (overrides === undefined || Object.keys(overrides).length === 0) return [];
+  const lockText = show('pnpm-lock.yaml');
+  if (lockText === undefined) {
+    throw new Refusal(`package.json at commit ${commit.slice(0, 12)} holds pnpm overrides, and the move reads each module's dependency closure from pnpm-lock.yaml to choose the ones that apply to it; there is no pnpm-lock.yaml at that commit.`);
+  }
+  const lock = parseLock(lockText);
+  const declares = ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => Object.keys(mainPackage[field] ?? {}).length > 0);
+  if (!lock.importers.has(sourceDir) && declares) {
+    throw new Refusal(`pnpm-lock.yaml at commit ${commit.slice(0, 12)} has no importer ${sourceDir}, which declares dependencies, so the move cannot say which of the root's pnpm overrides apply to it. Run pnpm install in main and commit the lock file.`);
+  }
+  return overridesInClosure({ overrides, closure: closureOf(lock, sourceDir) });
+}
+
 // Returns { pkg, aliasNames }.
 export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
   // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
@@ -768,6 +796,9 @@ export function moveModule(options, log = console.log) {
     }
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
+    // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
+    const audit = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
+    if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };
     written.set('package.json', Buffer.from(`${JSON.stringify(rootPkg, null, 2)}\n`));
     const programs = JSON.parse(fromTemplate('programs.json').toString('utf8'));
     if (options.release) {
@@ -856,6 +887,11 @@ export function moveModule(options, log = console.log) {
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
     if (processModule) log('NOTICE is left out: a process module has no component, so it bundles no package, and npm installs its dependencies.');
     else log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
+    if (audit.length === 0) log('pnpm overrides: none of the main repository\'s audit overrides applies to this module\'s dependencies, so none is copied into package.json.');
+    else {
+      log(`pnpm overrides copied into package.json, from the main repository's root, because each names a package in this module's dependency closure (sorted by override):`);
+      for (const { key, value, name: overridden, versions } of audit) log(`  "${key}": "${value}" (applies to ${overridden}; the lock holds ${versions.join(', ')})`);
+    }
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
     else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
     log('');
