@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
-import { differences, packFileName, pinnedTree, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { differences, outsideRangeCause, packFileName, pinnedTree, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2426,7 +2426,7 @@ test('gate: the install listen-fire does places the list npm made exactly, the p
     assert.equal(outsideRan.status, 1, outsideRan.stdout + outsideRan.stderr);
     assert.match(outsideRan.stderr, /Missing: leaf@1\.0\.0 from lock file/);
     // The cause, in one sentence: who asks for which version, what the list holds, that listen-fire add would refuse it, and the remedy.
-    assert.match(outsideRan.stderr, /dep-a@1\.0\.0 asks for leaf 1\.0\.0, and the list holds leaf 1\.0\.5, which is outside that range; listen-fire add would refuse this list, since the staging folder it writes carries no overrides; the module moves to a version of dep-a that accepts leaf 1\.0\.5\./);
+    assert.match(outsideRan.stderr, /dep-a@1\.0\.0 asks for leaf 1\.0\.0, and the list holds leaf 1\.0\.5, which is outside that range; the staging folder this install writes carries no overrides\./);
     assert.match(outsideRan.stderr, /Expected npm to install @listen-fire\/mod@1\.0\.0 from its list the way listen-fire does; npm refused/);
   } finally {
     await registry.close();
@@ -2558,6 +2558,19 @@ test('publish-module.sh: the one place a command can reach npm stage or npm publ
   assert.ok(gate > 0 && stage > gate, `the gate (${gate}) comes before npm stage (${stage})`);
   assert.equal([...code.matchAll(/npm stage publish/g)].length, 1, 'one place stages');
   assert.ok(!/npm publish/.test(code), 'nothing runs npm publish');
+});
+
+test('gate: the sentence about a version outside a range is judged by the range, and left out when a held version satisfies it or the range cannot be judged', () => {
+  const manifest = { name: 'm', version: '1.0.0', dependencies: { top: '^4.0.0' } };
+  const list = (...versions) => ({ packages: { '': {}, ...Object.fromEntries(versions.map((version, at) => [at === 0 ? 'node_modules/x' : `node_modules/y${at}/node_modules/x`, { version }])) } });
+  const output = 'npm error Missing: x@^4.0.0 from lock file';
+  const semver = realSemver();
+  const asking = { ...manifest, dependencies: { x: '^4.0.0' } };
+  assert.match(outsideRangeCause({ output, shrinkwrap: list('5.0.0'), manifest: asking, semver }), /m@1\.0\.0 asks for x \^4\.0\.0, and the list holds x 5\.0\.0, which is outside that range/);
+  assert.equal(outsideRangeCause({ output, shrinkwrap: list('4.5.7'), manifest: asking, semver }), undefined, 'a held version inside the range: npm refused for another reason');
+  assert.equal(outsideRangeCause({ output, shrinkwrap: list('5.0.0', '4.1.0'), manifest: asking, semver }), undefined, 'one of two held versions satisfies it');
+  assert.equal(outsideRangeCause({ output, shrinkwrap: list('5.0.0'), manifest: asking, semver: undefined }), undefined, 'no semver to judge with: npm\'s message stands alone');
+  assert.equal(outsideRangeCause({ output, shrinkwrap: list('5.0.0'), manifest: { ...manifest, dependencies: { x: 'not a range' } }, semver }), undefined);
 });
 
 // ---- npm overrides for one module, from data/npm-overrides.json ----

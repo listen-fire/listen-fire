@@ -14,7 +14,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Refusal } from './load-semver.mjs';
+import { Refusal, loadSemver } from './load-semver.mjs';
 
 export const NPM_REGISTRY = 'https://registry.npmjs.org/';
 const NPM_TIMEOUT_MS = 15 * 60 * 1000;
@@ -222,21 +222,33 @@ function runNpm(args, { cwd, env }) {
 }
 
 /**
- * What npm's `Missing: <name>@<range> from lock file` means for this list: a package asks for a range of <name> that the version the list holds
- * is outside of, which an audit override can cause (npm applies overrides when it makes a list; the staging folder listen-fire writes has none).
- * Returns one sentence, or undefined when npm said no such thing or the list holds no such mismatch.
+ * What npm's `Missing: <name>@<range> from lock file` means for this list, when the files say so: a package asks for <range> of <name>, and no
+ * version of <name> the list holds is in that range (`semver` judges; with none, or a range it cannot judge, nothing is said and npm's message
+ * stands). Returns one sentence per such request, or undefined.
  */
-export function outsideRangeCause({ output, shrinkwrap, manifest }) {
+export function outsideRangeCause({ output, shrinkwrap, manifest, semver }) {
+  if (semver === undefined) return undefined;
   const lines = [];
   for (const missing of output.matchAll(/Missing: (\S+)@(\S+) from lock file/g)) {
     const [, name, range] = missing;
+    if (semver.validRange(range) === null) continue;
     const held = Object.entries(shrinkwrap.packages ?? {}).filter(([at, entry]) => at !== '' && (entry.name ?? lastName(at)) === name).map(([, entry]) => entry.version);
     const askers = [{ label: `${manifest.name}@${manifest.version}`, fields: [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies] }, ...Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '').map(([at, entry]) => ({ label: `${entry.name ?? lastName(at)}@${entry.version}`, fields: [entry.dependencies, entry.optionalDependencies] }))];
     const asking = askers.filter(({ fields }) => fields.some((field) => field?.[name] === range));
-    if (asking.length === 0 || held.length === 0 || held.includes(range)) continue;
-    lines.push(`${asking[0].label} asks for ${name} ${range}, and the list holds ${name} ${held.join(' and ')}, which is outside that range; listen-fire add would refuse this list, since the staging folder it writes carries no overrides; the module moves to a version of ${asking[0].label.replace(/@[^@]*$/, '')} that accepts ${name} ${held[0]}.`);
+    if (asking.length === 0 || held.length === 0 || held.some((version) => semver.satisfies(version, range))) continue;
+    lines.push(`${asking[0].label} asks for ${name} ${range}, and the list holds ${name} ${held.join(' and ')}, which is outside that range; the staging folder this install writes carries no overrides.`);
   }
   return lines.length === 0 ? undefined : lines.join('\n');
+}
+
+/** The semver package of the repository this script sits in, or undefined: a job that installed nothing has none, and the gate does not need it. */
+function semverIfHeld() {
+  try {
+    return loadSemver(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  } catch (error) {
+    if (error instanceof Refusal) return undefined;
+    throw error;
+  }
 }
 
 /**
@@ -271,7 +283,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const ran = await runNpm(args, { cwd: folder, env: npmEnvironment(path.join(scratch, 'home'), settings) });
   if (ran.status !== 0) {
     console.error(ran.output.trimEnd());
-    const cause = outsideRangeCause({ output: ran.output, shrinkwrap, manifest });
+    const cause = outsideRangeCause({ output: ran.output, shrinkwrap, manifest, semver: semverIfHeld() });
     if (cause !== undefined) console.error(cause);
     throw new Refusal(`Expected npm to install ${manifest.name}@${manifest.version} from its list the way listen-fire does; npm refused (above, exit ${ran.status}).`);
   }
