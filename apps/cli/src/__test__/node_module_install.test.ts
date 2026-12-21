@@ -441,6 +441,22 @@ test('files a cloned project ships in lf-modules are never taken as installed', 
   assert.equal(readFileSync(join(installed(at, PACKAGE), 'index.js'), 'utf8'), `module.exports = require(${JSON.stringify(DEP)});\n`);
 });
 
+test('a Node lock entry the modules list does not hold is refused by install and update', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  // The list holds 1.0.0 with the integrity of another file: the lock's entry is not the list's.
+  listed(at, { '1.0.0': integrityOf(Buffer.from('the file the list reviewed')) });
+  const lock = cloned(at, '1.0.0', integrity);
+  const refused = await run(at, ['install', '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@acme\/doc 1\.0\.0 is pinned in lf\.lock as the npm package @lf-test\/doc-module with integrity \S+, and the modules list does not hold that version with that integrity\. lf\.lock is unchanged\. A Node module is installed only as the modules list holds it: run listen-fire add @acme\/doc to take a version it holds\. \(MODULE_NOT_LISTED\)/);
+  nothingLeft(at, lock);
+  const update = await run(at, ['update', '--yes']);
+  assert.equal(update.code, 1, update.out);
+  assert.match(update.out, /@acme\/doc 1\.0\.0 is pinned in lf\.lock as the npm package @lf-test\/doc-module with integrity \S+, and the modules list does not hold that version with that integrity\. @acme\/doc was not updated\./);
+  nothingLeft(at, lock);
+});
+
 test('a refused install leaves the earlier install as it was', { skip: SKIP }, async () => {
   const at = await world();
   const first = publishTop(at, '1.0.0');

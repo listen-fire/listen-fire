@@ -64,7 +64,7 @@ fn host_check(manifest: &ModuleManifest, check: HostCheck<'_>) -> Result<(), Ref
     let HostCheck { listing, purpose } = check;
     let after = match purpose {
         Purpose::Adding => "Nothing was added. Add a version that fits, or ask the module's author to get the entry changed.".to_string(),
-        Purpose::Updating { .. } => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
+        Purpose::Updating { .. } | Purpose::Installing => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
     };
     // The entry allows any host only with the manifest's own sentence: the entry's field alone allows nothing.
     let any_host = reaches_any_host_of(&manifest.runs);
@@ -376,6 +376,7 @@ async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Upda
             ),
         });
     }
+    holds_pin(&listing, HeldPin { name, version: &locked.version, pin, outcome: &purpose.outcome(name) })?;
     let (block, node) = match listing.newest(Some(&locked.range)) {
         Some(Newest::Node { block, node }) => (block, node),
         Some(Newest::Component { listed, .. }) => return Err(kind_changes(name, &listed.version, "a WebAssembly component")),
@@ -397,6 +398,32 @@ async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Upda
     };
     let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(new_pin) };
     Ok(Updated::Moved { to, locked: updated, note, forgotten: None, reason: None, unlent: None })
+}
+
+struct HeldPin<'a> {
+    name: &'a str,
+    version: &'a str,
+    pin: &'a NodePin,
+    outcome: &'a str,
+}
+
+/// A Node lock entry is installed only as the modules list holds it, field for field: `listed: true` in a lock
+/// written by hand buys nothing.
+fn holds_pin(listing: &Listing, held: HeldPin<'_>) -> Result<(), Refusal> {
+    let HeldPin { name, version, pin, outcome } = held;
+    let holds = listing.node.as_ref().filter(|block| block.package == pin.package && block.start == pin.start).is_some_and(|block| {
+        block.versions.iter().any(|listed| listed.version.to_string() == version && listed.integrity == pin.integrity && listed.engines == pin.engines)
+    });
+    match holds {
+        true => Ok(()),
+        false => Err(Refusal {
+            code: "MODULE_NOT_LISTED",
+            message: format!(
+                "{name} {version} is pinned in {LOCK_FILE} as the npm package {} with integrity {}, and the modules list does not hold that version with that integrity. {outcome} A Node module is installed only as the modules list holds it: run listen-fire add {name} to take a version it holds.",
+                pin.package, pin.integrity
+            ),
+        }),
+    }
 }
 
 enum Decision {
@@ -490,6 +517,8 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
                 // Never "already installed": a folder this run did not check may be one a project shipped.
                 Pin::Node(pin) => {
                     let kept = format!("{LOCK_FILE} is unchanged.");
+                    let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose: Purpose::Installing }).await?;
+                    holds_pin(&listing, HeldPin { name, version: &locked.version, pin, outcome: &kept })?;
                     let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen };
                     notes.extend(install_node(installing, Consent::Flag { yes })?.place()?);
                     line(out, &format!("{name} {}: installed", locked.version))?;
