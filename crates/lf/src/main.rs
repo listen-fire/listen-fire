@@ -23,8 +23,8 @@
 //!   listen-fire modules [show <module>]          the modules this listen-fire can install; one module's summary (src/modules.rs)
 //!   listen-fire connect [<module>]               set a module up (src/connect.rs)
 //!   listen-fire add <module>[@<version>] [--yes]  fetch a module from a registry into lf-modules/ and pin it in lf.lock (src/install_cmd.rs)
-//!   listen-fire install [--frozen]               fetch what lf.lock pins; --frozen changes neither lf.lock nor .gitignore
-//!   listen-fire update [<module>] [--dry-run]    move a module to the newest version in its range
+//!   listen-fire install [--frozen] [--yes]       fetch what lf.lock pins; --frozen changes neither lf.lock nor .gitignore
+//!   listen-fire update [<module>] [--dry-run] [--yes]  move a module to the newest version in its range
 //!   listen-fire remove <module>                  take a module out of lf-modules/ and lf.lock
 //!   listen-fire files collect [--dry-run]       delete stored files nothing can still use (src/collector.rs)
 //!   listen-fire credential add|update|delete|list   user credentials (src/credential_cmd.rs)
@@ -289,8 +289,8 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire serve [--port N] [--doors-only]
        listen-fire cancel <run-id> [--reason <text>] [--fired]
        listen-fire add <module>[@<version>] [--yes]
-       listen-fire install [--frozen]
-       listen-fire update [<module>] [--dry-run]
+       listen-fire install [--frozen] [--yes]
+       listen-fire update [<module>] [--dry-run] [--yes]
        listen-fire remove <module>
        listen-fire runs [show <run-id>]
        listen-fire runs rerun <run-id> [--force]
@@ -324,8 +324,8 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   listens   one line per listen on a traversal: how each hop's filter is honoured (on arrival, or resolved by listing), what it watches and when it last resolved, and whether it is ok, failing (LISTEN_SCOPE_LIMIT, LISTEN_RESOLVE_FAILED) or paused; `listens resume <file>:<movement>`: let a paused listen fire again; `listens replay <file>:<movement> --delivery <id>` (or `--event <id>`, an Arrival Not Judged event's Event Id): read the kept delivery's request again (its module's lookups made afresh, its signature not checked again: it is listen-fire's own capture; a polled delivery's kept page is judged again, the module asked nothing) and put the arrivals the delivery brought through that listen alone, its other listens left as they are; one that ran it before runs nothing unless --force; one that still cannot judge it is reported again, as the next attempt, and exits 1
   deliveries  the deliveries the doors kept, most recent first, at most 50 (--subscription: one subscription's; --since: received at or after an instant, or <n>h or <n>d ago); `deliveries show <id>`: one, its events and runs, and whether it keeps the request it was received as (--request prints that request, which may hold personal data; kept deliveries.retainDays days); put one through a listen again: `listens replay <file>:<movement> --delivery <id>` (a failed run: listen-fire runs rerun <run-id>)
   add       fetch a module from a registry into lf-modules/ and pin it in lf.lock; it shows what the module may reach and, on a terminal, asks first (--yes: do not ask)
-  install   fetch every module lf.lock pins into lf-modules/ and remove the others (--frozen: change nothing, and fail when lf.lock is not in the form this listen-fire writes)
-  update    move each module, or the one named, to the newest version in its range; it stops at a version that may reach a new host (--dry-run: only say what would change)
+  install   fetch every module lf.lock pins into lf-modules/ and remove the others (--frozen: change nothing, and fail when lf.lock is not in the form this listen-fire writes; --yes: install a Node module it pins)
+  update    move each module, or the one named, to the newest version in its range; it stops at a version that may reach a new host (--dry-run: only say what would change; --yes: install a Node module's new version)
   remove    take a module out of lf-modules/ and lf.lock
   --json    check, catalog, run, resume, runs, deliveries, cancel, modules, connect, credential list: one JSON document (docs/lf-json.md); a failure is {\"error\": …}
   drain     claim due work rows one at a time and run them (a polled edge's row is its next poll, due every interval its module declares; a cron listen's ticks are its poll, fired once however many workers drain); with --until-idle exit once none is due, with --max-seconds stop claiming after n seconds, with --kinds only rows of those kinds (resume_timer, wake_await, fire_event, poll_edge, resolve_listen, refresh_subscription, settle_race, judge_waiting, fired_run)
@@ -550,8 +550,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
     }
     // Each of these belongs to one command; to any other it is as unknown as it was before.
-    for (flag, given, owner) in [("--frozen", args.frozen, "install"), ("--yes", args.yes, "add")] {
-        if given && args.command.as_deref() != Some(owner) {
+    for (flag, given, owners) in [("--frozen", args.frozen, &["install"][..]), ("--yes", args.yes, &["add", "install", "update"][..])] {
+        if given && !args.command.as_deref().is_some_and(|command| owners.contains(&command)) {
             return Err(format!("unknown option \"{flag}\""));
         }
     }
@@ -852,7 +852,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, yes: args.yes, out: &mut out }).await
             }
             _ => {
-                eprintln!("usage: listen-fire update [<module>] [--dry-run]");
+                eprintln!("usage: listen-fire update [<module>] [--dry-run] [--yes]");
                 Ok(2)
             }
         },
@@ -877,7 +877,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, yes: args.yes, out: &mut out }).await
             }
             _ => {
-                eprintln!("usage: listen-fire install [--frozen]");
+                eprintln!("usage: listen-fire install [--frozen] [--yes]");
                 Ok(2)
             }
         },
@@ -1098,8 +1098,10 @@ mod arg_tests {
     fn frozen_and_yes_belong_to_one_command_each() {
         assert!(parse(&["install", "--frozen"]).is_ok());
         assert!(parse(&["--frozen", "install"]).is_ok());
-        assert!(parse(&["add", "@lf/airtable", "--yes"]).is_ok());
-        for words in [&["check", "--frozen"][..], &["add", "x", "--frozen"], &["install", "--yes"], &["run", "m", "--yes"], &["--yes"]] {
+        for words in [&["add", "@lf/airtable", "--yes"][..], &["install", "--yes"], &["install", "--frozen", "--yes"], &["update", "--yes"], &["update", "@lf/airtable", "--yes"]] {
+            assert!(parse(words).is_ok(), "{words:?}");
+        }
+        for words in [&["check", "--frozen"][..], &["add", "x", "--frozen"], &["remove", "x", "--yes"], &["run", "m", "--yes"], &["--yes"]] {
             assert_eq!(parse(words).unwrap_err().split('"').nth(1), Some(if words.contains(&"--yes") { "--yes" } else { "--frozen" }), "{words:?}");
         }
     }

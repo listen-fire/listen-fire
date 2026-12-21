@@ -385,6 +385,43 @@ test("a project's package.json, workspaces and .npmrc take no part in what npm d
   assert.equal(existsSync(at.marker), false, "the project's .npmrc turned install scripts on");
 });
 
+test('install --yes on a fresh clone installs it, and without --yes it is refused', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  const lock = cloned(at, '1.0.0', integrity);
+  const refused = await run(at, ['install']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@acme\/doc 1\.0\.0 is a Node module: listen-fire does not limit what it does on this machine\. lf\.lock is unchanged\. Run the command at a terminal and answer, or add --yes\. \(NODE_MODULE_NOT_CONSENTED\)/);
+  nothingLeft(at, lock);
+  const done = await run(at, ['install', '--yes']);
+  assert.equal(done.code, 0, done.out);
+  assert.match(done.out, /@acme\/doc 1\.0\.0: installed/);
+  assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), done.out);
+  assert.equal(lockText(at), lock);
+  const frozen = await run(at, ['install', '--frozen', '--yes']);
+  assert.equal(frozen.code, 0, frozen.out);
+});
+
+test('update --yes moves it to the newest listed version, and without --yes it is refused', { skip: SKIP }, async () => {
+  const at = await world();
+  const first = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': first });
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  const newer = publishTop(at, '1.7.0');
+  listed(at, { '1.0.0': first, '1.7.0': newer });
+  const lock = lockText(at);
+  const refused = await run(at, ['update']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@acme\/doc 1\.7\.0 is a Node module: listen-fire does not limit what it does on this machine\. @acme\/doc was not updated\. The project keeps running 1\.0\.0\. Run the command at a terminal and answer, or add --yes\. \(NODE_MODULE_NOT_CONSENTED\)/);
+  assert.equal(lockText(at), lock);
+  const moved = await run(at, ['update', '--yes']);
+  assert.equal(moved.code, 0, moved.out);
+  assert.match(moved.out, /@acme\/doc: 1\.0\.0 to 1\.7\.0/);
+  assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.7.0', newer));
+  assert.equal(JSON.parse(readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8')).version, '1.7.0');
+});
+
 test('no npm is refused by name before anything is written', { skip: SKIP }, async () => {
   const at = await world();
   listed(at, { '1.0.0': publishTop(at, '1.0.0') });
