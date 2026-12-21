@@ -8,6 +8,7 @@
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh <module folder>
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --checked <module folder>
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --npm-only <module folder>
+#   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --checked --gate-passed <sha512> <module folder>
 #   GITHUB_REF_NAME=<tag> corepack pnpm release <module folder>
 #
 # The tag is <module folder name>-v<version in its package.json>, for example
@@ -40,7 +41,16 @@
 # stage`, and just before it the tarball is run through
 # scripts/install-matches-shrinkwrap.mjs (the install listen-fire add does,
 # compared with the list the tarball carries): a tarball that fails stages
-# nothing, with or without --checked and under --npm-only. The gate reads the
+# nothing, with or without --checked and under --npm-only. One statement
+# replaces the gate here: --gate-passed <sha512> says the gate passed, in an
+# earlier job, for the file with that sha512 (as npm writes it, sha512-<base64>).
+# publish.yml's publish job gives it, so that the job that can publish fetches
+# nothing from any registry. It is accepted only with --checked, only in GitHub
+# Actions, and only when the tarball's own sha512 equals it, checked before
+# anything is published; any other case is refused, never turned into a run of
+# the gate. It is a guard against a mistake: whoever can edit the workflow or
+# set GITHUB_ACTIONS can state it falsely, and that is the publisher's own
+# right. By hand, with no --gate-passed, the gate runs here. The gate reads the
 # npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
 # on 127.0.0.1, and is refused in GitHub Actions. LF_OFFLINE_PROOF=1 marks a
 # run that is an offline proof, which cannot reach the registry: such a run
@@ -52,17 +62,25 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-usage="usage: GITHUB_REF_NAME=<tag> scripts/publish-module.sh [--checked] [--npm-only] <module folder>, for example GITHUB_REF_NAME=airtable-v0.14.0 scripts/publish-module.sh modules/airtable"
+usage="usage: GITHUB_REF_NAME=<tag> scripts/publish-module.sh [--checked] [--npm-only] [--gate-passed <sha512>] <module folder>, for example GITHUB_REF_NAME=airtable-v0.14.0 scripts/publish-module.sh modules/airtable"
 npm_only=false
 checked=false
+gate_passed=""
+gate_passed_given=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --npm-only) npm_only=true; shift ;;
     --checked) checked=true; shift ;;
+    --gate-passed) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; gate_passed_given=true; gate_passed="$2"; shift 2 ;;
     *) break ;;
   esac
 done
 [ $# -eq 1 ] || { echo "$usage" >&2; exit 2; }
+if [ "$gate_passed_given" = true ]; then
+  [ -n "${GITHUB_ACTIONS:-}" ] || { echo "Expected --gate-passed only in GitHub Actions, where an earlier job's gate passed; found GITHUB_ACTIONS unset. By hand, leave it out and the gate runs here." >&2; exit 1; }
+  [ "$checked" = true ] || { echo "Expected --gate-passed with --checked, the files an earlier job checked; found no --checked." >&2; exit 1; }
+  [[ "$gate_passed" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "Expected --gate-passed to give a sha512 as npm writes it, sha512- and 88 base64 characters; found $(node -p 'JSON.stringify(process.argv[1])' "$gate_passed")." >&2; exit 1; }
+fi
 [ -d "$1" ] || { echo "Expected a module folder; found no folder at $1." >&2; exit 1; }
 folder="$(cd "$1" && pwd)"
 name="$(basename "$folder")"
@@ -149,6 +167,11 @@ if [ "$npm_package" = true ]; then
     [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
   fi
   echo ".checked/$name.tgz: $npm_tested, the tarball the check tested"
+  if [ "$gate_passed_given" = true ]; then
+    own_sha512="$(node -p 'const c = require("node:crypto"); `sha512-${c.createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$tarball")"
+    [ "$own_sha512" = "$gate_passed" ] || { echo "Expected .checked/$name.tgz to be the file the gate passed for in the check job, $gate_passed; its sha512 is $own_sha512. Nothing was published." >&2; exit 1; }
+    echo ".checked/$name.tgz: sha512 $own_sha512, the file the gate passed for in the check job"
+  fi
 fi
 
 ways_on() {
@@ -256,9 +279,14 @@ fi
 
 # An offline proof has no registry to read, so a run that says it is one never stages: the release is the run that reads the registry.
 [ -z "${LF_OFFLINE_PROOF:-}" ] || { echo "Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found $(shown "$LF_OFFLINE_PROOF"), which marks a run that is an offline proof, not a release." >&2; exit 1; }
-step "the npm tarball installs exactly the list it carries"
-# The one gate every route to npm stage passes, on the file that is staged next.
-node "$root/scripts/install-matches-shrinkwrap.mjs" "$tarball" --registry "$gate_registry"
+if [ "$gate_passed_given" = true ]; then
+  # Held to the file's own sha512 above, before anything was published; this job fetches nothing.
+  step "the npm tarball installs exactly the list it carries: the gate passed for this file in the check job (sha512 held above)"
+else
+  step "the npm tarball installs exactly the list it carries"
+  # The gate every route without --gate-passed passes, on the file that is staged next.
+  node "$root/scripts/install-matches-shrinkwrap.mjs" "$tarball" --registry "$gate_registry"
+fi
 step "stage the npm tarball the check tested"
 npm_version="$(npm --version)"
 node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && b >= 15) ? 0 : 1)' "$npm_version" ||

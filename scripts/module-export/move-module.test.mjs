@@ -1586,7 +1586,7 @@ test('the package file of a process module\'s repository has no workspace: refer
 test('the release workflow of a process module\'s repository publishes the npm package and nothing else', () => {
   const workflow = fs.readFileSync(path.join(moveProcess(makeProcessCheckout()), '.github/workflows/publish.yml'), 'utf8');
   assert.match(workflow, /scripts\/check-module\.sh "\$FOLDER"/);
-  assert.match(workflow, /scripts\/publish-module\.sh --checked "\$FOLDER"/);
+  assert.match(workflow, /scripts\/publish-module\.sh --checked --gate-passed "\$GATE_SHA512" "\$FOLDER"/);
   assert.match(workflow, /id-token: write/);
   assert.ok(!/packages: write|LF_REGISTRY_TOKEN|component|ghcr/.test(workflow), workflow);
 });
@@ -2096,7 +2096,7 @@ test('the release workflow of a process module makes the list from the lock its 
   const steps = check.split('\n      - ').slice(1);
   const at = (pattern) => steps.findIndex((step) => pattern.test(step));
   const checkStep = at(/run: scripts\/check-module\.sh "\$FOLDER"/);
-  const compare = at(/run: node scripts\/install-matches-shrinkwrap\.mjs "\.checked\/\$\{FOLDER#modules\/\}\.tgz" --registry https:\/\/registry\.npmjs\.org\/$/m);
+  const compare = at(/run: node scripts\/install-matches-shrinkwrap\.mjs "\.checked\/\$\{FOLDER#modules\/\}\.tgz" --registry https:\/\/registry\.npmjs\.org\/ --sha512-to "\$GITHUB_OUTPUT"$/m);
   const upload = at(/uses: actions\/upload-artifact/);
   assert.ok(checkStep >= 0 && compare > checkStep && upload > compare, `the check, then the compare, then the upload: found them at ${checkStep}, ${compare}, ${upload}`);
   assert.match(steps[compare], /FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}/);
@@ -2631,6 +2631,61 @@ test('the release workflow refuses LF_OFFLINE_PROOF in both jobs before anything
   const gate = workflow.slice(workflow.indexOf('- name: The npm tarball installs exactly the list it carries'));
   assert.ok(!/^\s+(if|continue-on-error):/m.test(gate.slice(0, gate.indexOf('- name: Upload'))), 'the gate step has no condition and does not continue on error');
   assert.ok(!/\|\|\s*true/.test(workflow));
+});
+
+test('the release workflow: the job that can publish fetches nothing from any registry (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the check job\'s gate passed for', () => {
+  const target = moveProcess(makeProcessCheckout());
+  const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
+  const code = (text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  const publish = code(workflow.slice(workflow.indexOf('\n  publish:')));
+  const check = code(workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:')));
+  assert.ok(!/\bnpm\s+(install|i|ci|add|exec|update|view|pack)\b|\bpnpm\s+(install|i|add|dlx|exec)\b|\bnpx\b|install-matches-shrinkwrap/.test(publish), `a step of the publish job fetches or runs the gate:\n${publish}`);
+  assert.ok(!/pnpm\/action-setup/.test(publish), 'the publish job sets up no package manager');
+  assert.match(publish, /run: scripts\/publish-module\.sh --checked --gate-passed "\$GATE_SHA512" "\$FOLDER"/);
+  assert.match(publish, /GATE_SHA512: \$\{\{ needs\.check\.outputs\.gate_sha512 \}\}/);
+  assert.match(check, /gate_sha512: \$\{\{ steps\.gate\.outputs\.sha512 \}\}/);
+  assert.match(check, /id: gate\n[\s\S]*install-matches-shrinkwrap\.mjs/);
+  assert.ok(!/id-token|environment: release/.test(check), 'the check job holds no right to publish');
+});
+
+test('publish-module.sh --gate-passed: the gate is not run again; a file whose sha512 differs publishes nothing; it is refused outside GitHub Actions, without --checked and when malformed; by hand without it the gate runs', { skip: NO_NPM }, async () => {
+  const root = publishRoot(WITH_PEER);
+  const tarball = path.join(root, 'any.tgz');
+  fs.copyFileSync(path.join(root, 'modules/mod/package.json'), tarball);
+  const sri = (file) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64')}`;
+  const staged = () => fs.existsSync(path.join(root, 'stage-record'));
+  // The registry named does not exist: a run of the gate would fail on it, so a pass shows the gate did not run.
+  const inActions = { GITHUB_ACTIONS: 'true', LF_NPM_REGISTRY: '' };
+  const given = await publish(root, { flags: ['--checked', '--gate-passed', sri(tarball)], tarball, registry: 'http://127.0.0.1:9/', env: inActions });
+  assert.equal(given.status, 0, given.stdout + given.stderr);
+  assert.match(given.stdout, /the gate passed for this file in the check job/);
+  assert.ok(!/install listen-fire add does placed/.test(given.stdout), 'the gate did not run in this job');
+  assert.ok(staged(), 'the file the gate passed for was staged');
+
+  const other = path.join(root, 'other.tgz');
+  fs.writeFileSync(other, 'another file');
+  const different = await publish(root, { flags: ['--checked', '--gate-passed', sri(other)], tarball, registry: 'http://127.0.0.1:9/', env: inActions });
+  assert.notEqual(different.status, 0);
+  assert.match(different.stderr, /Expected \.checked\/mod\.tgz to be the file the gate passed for in the check job, sha512-\S+; its sha512 is sha512-\S+\. Nothing was published\./);
+  assert.ok(!staged(), 'a file whose sha512 differs from the one handed on is not staged');
+
+  const byHand = await publish(root, { flags: ['--checked', '--gate-passed', sri(tarball)], tarball, registry: 'http://127.0.0.1:9/' });
+  assert.notEqual(byHand.status, 0);
+  assert.match(byHand.stderr, /Expected --gate-passed only in GitHub Actions/);
+  const unchecked = await publish(root, { flags: ['--gate-passed', sri(tarball)], tarball, registry: 'http://127.0.0.1:9/', env: inActions });
+  assert.notEqual(unchecked.status, 0);
+  assert.match(unchecked.stderr, /Expected --gate-passed with --checked/);
+  for (const value of ['', 'sha256-abc', sri(tarball).slice(0, -4)]) {
+    const malformed = await publish(root, { flags: ['--checked', '--gate-passed', value], tarball, registry: 'http://127.0.0.1:9/', env: inActions });
+    assert.notEqual(malformed.status, 0);
+    assert.match(malformed.stderr, /Expected --gate-passed to give a sha512 as npm writes it/, `value ${JSON.stringify(value)}`);
+    assert.ok(!staged(), 'a malformed statement does not become a run of the gate or a stage');
+  }
+
+  const hand = await publish(root, { flags: ['--checked'], tarball, registry: 'http://127.0.0.1:9/' });
+  assert.notEqual(hand.status, 0);
+  assert.match(hand.stdout + hand.stderr, /Expected .* to be an npm tarball holding package\/package\.json|holds none/, 'by hand, without the statement, the gate ran');
+  assert.ok(!staged());
 });
 
 test('publish-module.sh: the registry the gate reads is npm\'s unless a loopback address is named, and a named address is refused in GitHub Actions', { skip: NO_NPM }, async () => {

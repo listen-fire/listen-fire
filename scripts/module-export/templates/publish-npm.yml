@@ -6,9 +6,12 @@ name: publish
 # tag on a commit of the default branch (scripts/tag-on-default-branch.sh), so
 # a tag on a commit nobody merged publishes nothing. The checks run first, in a
 # job that can write nothing, and it uploads the npm tarball it built and
-# tested, with its sha256. The publish job downloads that file, installs none
-# of the module's packages, runs none of its code, and
-# scripts/publish-module.sh --checked stages it on npm. Staged is not
+# tested, with its sha256, and hands on the sha512 the install check passed for
+# (as a job output). The publish job downloads that file and fetches nothing from
+# any registry: it installs none of the module's packages, runs none of its code,
+# runs no install check, and scripts/publish-module.sh --checked --gate-passed
+# takes its own sha512 of the file, refuses unless it equals the one handed on,
+# and stages that file on npm. Staged is not
 # published: a maintainer approves it on npmjs.com. npm authenticates by
 # trusted publishing (this job's OIDC token, in the release environment), so
 # no npm token is stored. The npm package's trusted publisher names this file
@@ -22,7 +25,9 @@ name: publish
 # checks the packed copy again). Then scripts/install-matches-shrinkwrap.mjs installs the
 # tarball the way listen-fire add does (a staging folder whose lock is written from the
 # list, then npm ci, install scripts off, development packages left out) and fails the
-# release by name on any package more, less or different from the list.
+# release by name on any package more, less or different from the list. That run is
+# in the check job, which holds no right to publish and no secret; the job that can
+# publish fetches nothing.
 # Provenance: the publish job asks npm for a provenance statement
 # (npm_config_provenance), which names this repository, this workflow and the commit, signed
 # with the job's OIDC token (id-token: write). It needs the package.json "repository" field
@@ -50,6 +55,7 @@ jobs:
       contents: read
     outputs:
       folder: ${{ steps.module.outputs.folder }}
+      gate_sha512: ${{ steps.gate.outputs.sha512 }}
 
     steps:
       - uses: actions/checkout@v4
@@ -82,9 +88,10 @@ jobs:
           FOLDER: ${{ steps.module.outputs.folder }}
         run: scripts/check-module.sh "$FOLDER"
       - name: The npm tarball installs exactly the list it carries
+        id: gate
         env:
           FOLDER: ${{ steps.module.outputs.folder }}
-        run: node scripts/install-matches-shrinkwrap.mjs ".checked/${FOLDER#modules/}.tgz" --registry https://registry.npmjs.org/
+        run: node scripts/install-matches-shrinkwrap.mjs ".checked/${FOLDER#modules/}.tgz" --registry https://registry.npmjs.org/ --sha512-to "$GITHUB_OUTPUT"
       - name: Upload the npm tarball the check tested, with its sha256
         uses: actions/upload-artifact@v4
         with:
@@ -124,8 +131,7 @@ jobs:
         with:
           node-version: 24.23.0
           registry-url: "https://registry.npmjs.org"
-      # `npm stage` needs npm 11.15.0 or later; pinned as the engine repository pins it.
-      - run: npm install -g npm@11.21.2 --ignore-scripts
+      # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job fetches nothing from a registry, so it does not install one.
       - name: Download the npm tarball the check tested
         uses: actions/download-artifact@v4
         with:
@@ -134,4 +140,5 @@ jobs:
       - name: Stage on npm
         env:
           FOLDER: ${{ needs.check.outputs.folder }}
-        run: scripts/publish-module.sh --checked "$FOLDER"
+          GATE_SHA512: ${{ needs.check.outputs.gate_sha512 }}
+        run: scripts/publish-module.sh --checked --gate-passed "$GATE_SHA512" "$FOLDER"

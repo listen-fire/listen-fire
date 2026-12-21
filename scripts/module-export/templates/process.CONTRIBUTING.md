@@ -44,6 +44,6 @@ A fix is a pull request to this repository. GitHub checks the module when the pu
 
 ## Releases
 
-A maintainer releases the module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs the check again. If it passes, the publish job stages the npm package the check tested, and a maintainer approves it on npmjs.com. Nothing else is published.
+A maintainer releases the module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs the check again. If it passes, the check job also installs the npm package the way `listen-fire add` does and compares it with its list; the publish job then fetches nothing and stages that same file, refusing any file whose checksum differs from the one the check passed, and a maintainer approves it on npmjs.com. Nothing else is published.
 
 A published version is never replaced. To change the module after its release, release a new version.

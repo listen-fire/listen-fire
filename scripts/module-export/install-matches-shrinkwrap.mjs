@@ -5,7 +5,11 @@
 // that the same install of this tarball gives exactly the list: it builds the same staging folder, runs the same npm command line, and compares
 // npm's record and the folders on the disk with the list. Any package more, less or different is named, and the run fails.
 //
-//   node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>]      (the registry is https://registry.npmjs.org/ unless named)
+//   node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>]
+//
+// The registry is https://registry.npmjs.org/ unless named. --sha512-to appends one line, sha512=<the file's sha512, as npm writes it>, to the
+// file named, once the gate has passed: a release's check job names $GITHUB_OUTPUT, so that the job that publishes can hold the file it is given
+// to the one the gate passed (scripts/publish-module.sh --gate-passed) and fetch nothing itself.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -340,7 +344,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: tree.entries[at].name ?? lastName(at) }]));
   expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
   const problems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }), ...placedFilesDiffer({ folder, name: manifest.name, read })];
-  return { problems, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
+  return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
 }
 
 /** A loopback registry: the record and the tarball of one package, and a redirect to `upstream` for every other request. */
@@ -406,8 +410,15 @@ const readFromTarball = (tarball, file) => {
 
 async function run(args) {
   const [tarball, ...rest] = args;
-  if (tarball === undefined || (rest.length > 0 && (rest[0] !== '--registry' || rest[1] === undefined))) throw new Refusal('usage: node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>]');
-  const upstream = rest[1] === undefined ? NPM_REGISTRY : rest[1].replace(/\/?$/, '/');
+  const usage = 'usage: node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>]';
+  const options = {};
+  for (let at = 0; at < rest.length; at += 2) {
+    const name = rest[at];
+    if ((name !== '--registry' && name !== '--sha512-to') || rest[at + 1] === undefined || name in options) throw new Refusal(usage);
+    options[name] = rest[at + 1];
+  }
+  if (tarball === undefined) throw new Refusal(usage);
+  const upstream = options['--registry'] === undefined ? NPM_REGISTRY : options['--registry'].replace(/\/?$/, '/');
   if (upstream !== NPM_REGISTRY && (process.env.GITHUB_ACTIONS ?? '') !== '') throw new Refusal(`Expected the npm registry, ${NPM_REGISTRY}, in GitHub Actions, where a release is proved; found --registry ${upstream}.`);
   if (!fs.existsSync(tarball)) throw new Refusal(`Expected the npm tarball at ${tarball}; found no such file.`);
   const manifestText = readFromTarball(tarball, 'package.json');
@@ -427,6 +438,7 @@ async function run(args) {
       for (const problem of gate.problems) console.error(`  ${problem}`);
       return 1;
     }
+    if (options['--sha512-to'] !== undefined) fs.appendFileSync(options['--sha512-to'], `sha512=${gate.integrity}\n`);
     console.log(`${manifest.name}@${manifest.version}: the install listen-fire add does placed exactly the ${gate.packages - 1} packages its ${SHRINKWRAP} lists and the package itself (same places, versions and checksums, in npm's record and on the disk), its own package.json and ${SHRINKWRAP} byte for byte as the gate read them from the file, and nothing else, from ${upstream}; ${gate.bytes} bytes on disk`);
     return 0;
   } finally {
