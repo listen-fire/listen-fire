@@ -5,7 +5,7 @@ You run ten workers that call the same vendor, and you want one count of calls f
 This page carries no version number of its own. It describes `listen-fire` from the release that ships it. [The module lock](module-lock.md) says how a module is stored and named, and [the lent connection](lent-connection.md) says what a module that declares `connect` is given.
 
 - **Who reads this:** the author of a module that fills a role, and an operator who installs one.
-- **This release runs three roles: the limiter, the models role and the judge.** A module that fills any other role can be added and stored, and listen-fire refuses to run it.
+- **This release runs five roles: the limiter, the models role, the judge, ocr (reading text from a scan) and files (keeping files).** A module that fills any other role can be added and stored, and listen-fire refuses to run it.
 - **A module that fills a role is written `role=@scope/name`**, such as `limiter=@lf/postgres`. Under `core:` in `lf.yaml` the key is the role and the value is the plain name: `core: { limiter: "@lf/postgres" }`.
 
 ## What a module declares
@@ -17,7 +17,7 @@ This page carries no version number of its own. It describes `listen-fire` from 
   "lf": {
     "name": "@lf/postgres",
     "role": "limiter",
-    "component": "limiter-postgres.wasm",
+    "component": "dist/limiter-postgres.wasm",
     "capabilities": ["connect"]
   }
 }
@@ -105,8 +105,10 @@ One request goes in as a JSON text and one answer comes out, as [the limiter slo
 | `limiter` | `lf:module/limiter@0.1.0` | 30 seconds |
 | `models` | `lf:module/models@0.1.0` | 600 seconds |
 | `judge` | `lf:module/judge@0.1.0` | 610 seconds |
+| `ocr` | `lf:module/ocr@0.1.0` | 600 seconds |
+| `files` | `lf:module/files@0.1.0` | 120 seconds |
 
-Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.ocr: ocr=@lf/x fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
+Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.wake: wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
 
 ## How it is loaded and kept
 
@@ -153,7 +155,7 @@ These hold for an adapter loaded as a WebAssembly component too.
 
 | Code | Text |
 |---|---|
-| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter, models and judge roles.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
+| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter, models, judge, ocr and files roles.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
 | `MODULE_CONTRACT_MISMATCH` | the five texts of check 1 |
 | `MODULE_CAPABILITIES_MISMATCH` | the text of check 2 |
 | `MODULE_CAPABILITY_NOT_LENT` | the text of check 3 |
@@ -179,7 +181,7 @@ Other refusals have no code:
 
 ## Writing one
 
-[Writing a module](../writing-a-module.md#a-module-that-fills-a-role) says how: a models or judge module in TypeScript with the module kit, or a limiter as a Rust crate built against the `limiter-component` world to `wasm32-wasip2` by a `build.mjs` such as `role-modules/limiter-postgres/build.mjs`. The limiter's methods and the cases a limiter must pass are in [the limiter slot](limiter-slot.md).
+[Writing a module](../writing-a-module.md#a-module-that-fills-a-role) says how: a models, judge, ocr or files module in TypeScript with the module kit, or a limiter as a Rust crate built against the `limiter-component` world to `wasm32-wasip2` by a `build.mjs` such as `role-modules/limiter-postgres/build.mjs`. The limiter's methods and the cases a limiter must pass are in [the limiter slot](limiter-slot.md).
 
 ## A models module
 

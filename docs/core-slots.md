@@ -68,7 +68,7 @@ listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
 - A module that fills a role and an adapter can have the same scope and name: `limiter=@acme/postgres` and `@acme/postgres` can be in one project.
 - A module of your own in the externals folder (`kind: core` in its `lf-external.yaml`) keeps its plain name, such as `acme_wake`. Its `name:` is a bare word or a module name, `@scope/name`, and is never under `@builtin/` (`MODULE_NAME_RESERVED`). A `name:` that starts with `@` and is not a module name is `MODULE_NAME_INVALID`.
 - Two modules that would read one secrets entry are refused when the project loads (`MODULE_NAME_TAKEN`). A module of your own named `postgres` and the installed adapter `@lf/postgres` are two such modules, so rename yours.
-- A module can be added under a role, and is stored under its written name. This release runs and publishes one in the limiter, models and judge roles ([A module that fills a role](contracts/role-modules.md), [Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
+- A module can be added under a role, and is stored under its written name. This release runs and publishes one in the limiter, models, judge, ocr and files roles ([A module that fills a role](contracts/role-modules.md), [Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
 
 ## Models from another vendor
 

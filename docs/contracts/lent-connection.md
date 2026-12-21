@@ -13,7 +13,7 @@ This page carries no version number of its own. It describes `listen-fire` from 
 A module says it opens connections in its `package.json`:
 
 ```json
-{ "name": "@lf/postgres-limiter-module", "lf": { "name": "@lf/postgres", "role": "limiter", "component": "limiter-postgres.wasm", "capabilities": ["connect"] } }
+{ "name": "@lf/postgres-limiter-module", "lf": { "name": "@lf/postgres", "role": "limiter", "component": "dist/limiter-postgres.wasm", "capabilities": ["connect"] } }
 ```
 
 - Absent, or without `connect`, means the module is lent no connection. The file then imports no `lf:module/net`, and a file that does is refused when it is added (`MODULE_CAPABILITIES_MISMATCH`).
