@@ -14,6 +14,7 @@ pub mod passes;
 pub mod paths;
 pub mod programs;
 pub mod proxy;
+pub mod relay;
 pub mod report;
 pub mod role_cases;
 pub mod roles;

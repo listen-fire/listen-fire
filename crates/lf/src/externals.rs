@@ -1789,6 +1789,10 @@ pub const KIT_RUN_MARKER: &str = ".lf/kit-run";
 /// (`{ "url", "method", "declared" }`); `modules test` reads it after every call.
 pub const KIT_WITHHELD_LOG: &str = ".lf/kit-withheld.jsonl";
 
+/// Beside `KIT_WITHHELD_LOG`, in the kit's project, the addresses the host lends the tested module a connection to there, one
+/// `host:port` a line: the kit's database relay for a limiter (crate::kit::relay). Read only for the module the kit tests.
+pub const KIT_LENT_CONNECTIONS_FILE: &str = "kit-lent-connections";
+
 /// The folder of the module `modules test` is testing, for a command in the
 /// kit's own project and `module` that module, else the built-in module's
 /// folder (`release_module`).

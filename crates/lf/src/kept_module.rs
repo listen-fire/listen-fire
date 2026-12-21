@@ -375,16 +375,24 @@ pub fn reach(role: &InstalledRole, installing: crate::core::Installing<'_>) -> R
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
         base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
         asking_models: models_lent(slot),
-        withholding: role.installed.kit_withheld_log().map(|log| module_component::Withholding { log, connections: kit_lent_connections() }),
+        withholding: role.installed.kit_withheld_log().map(|log| module_component::Withholding { connections: kit_lent_connections(&log), log }),
     })?;
     SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, entry, lends, hosts: Some(hosts) })
 }
 
 /// The addresses `listen-fire modules test` lends a connection to in its own project, beside the origin of the address it
-/// gives the module (`base_url_override`): none yet. The kit's cases for the limiter lend its database here; every other
-/// connection a module opens there is refused and written to the kit's file.
-pub fn kit_lent_connections() -> Vec<module_component::Address> {
-    Vec::new()
+/// gives the module (`base_url_override`): those the kit wrote to `KIT_LENT_CONNECTIONS` beside its file of withheld requests
+/// (`log`), one `host:port` a line, which for a limiter is its database relay; none when there is no such file. Every other
+/// connection a module opens there is refused and written to the kit's file. Read only where `log` is the kit's.
+pub fn kit_lent_connections(log: &std::path::Path) -> Vec<module_component::Address> {
+    let file = log.with_file_name(crate::externals::KIT_LENT_CONNECTIONS_FILE);
+    let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
+    text.lines()
+        .filter_map(|line| {
+            let (host, port) = line.trim().rsplit_once(':')?;
+            Some(module_component::Address { host: host.to_string(), port: port.parse().ok()? })
+        })
+        .collect()
 }
 
 /// What a module that fills `slot` is lent of the models role: a judge, the door this thread serves
