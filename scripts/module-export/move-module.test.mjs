@@ -927,3 +927,44 @@ test('npm-package: an adapter is one unless it fills a role, and an adapter that
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /An adapter is published as an npm package: `private` is set in modules\/foo\/package\.json/);
 });
+
+// check-module.sh with the install and the build faked: corepack and listen-fire are programs that succeed and say nothing.
+const checkModuleRoot = (manifest) => {
+  const root = fs.realpathSync(scratch());
+  for (const file of ['check-module.sh', 'read-module.mjs', 'program.sh', 'sha256.mjs', 'programs.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+  fs.chmodSync(path.join(root, 'scripts/check-module.sh'), 0o755);
+  // The NOTICE it makes is whatever is there: this test is about the scripts' steps, not the notice.
+  put(root, 'scripts/write-notice.mjs', "import fs from 'node:fs';\nprocess.stdout.write(fs.readFileSync(new URL('../NOTICE', import.meta.url)));\n");
+  put(root, 'programs.json', JSON.stringify({ newest: '0.18.0', tooling: '0.18.0', minors: {} }));
+  put(root, 'pnpm-lock.yaml', 'lockfileVersion: 9\n');
+  put(root, 'NOTICE', 'notice\n');
+  put(root, 'bin/corepack', '#!/bin/sh\nexit 0\n');
+  put(root, 'bin/listen-fire', '#!/bin/sh\nexit 0\n');
+  fs.chmodSync(path.join(root, 'bin/corepack'), 0o755);
+  fs.chmodSync(path.join(root, 'bin/listen-fire'), 0o755);
+  put(root, 'modules/foo/package.json', JSON.stringify({ name: '@listen-fire/foo', version: '1.0.0', publishTo: 'ghcr.io/x/foo', lf: { name: '@lf/foo', component: 'dist/foo.wasm' }, ...manifest }));
+  put(root, 'modules/foo/dist/foo.wasm', 'wasm');
+  return root;
+};
+const checkModule = (root) => spawnSync(path.join(root, 'scripts/check-module.sh'), ['modules/foo'], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, LF_PROGRAMS: path.join(root, 'bin/listen-fire') } });
+const SCRIPTS = { 'code:type-check': 'tsc', test: 'jest' };
+
+test('check-module: an adapter with no test script or no type check script fails by name', () => {
+  for (const [missing, said] of [['test', /to have a test script, as an adapter does/], ['code:type-check', /to have a code:type-check script, as an adapter does/]]) {
+    const { [missing]: _left, ...scripts } = SCRIPTS;
+    const result = checkModule(checkModuleRoot({ scripts }));
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, said);
+  }
+});
+
+test('check-module: what a role module skips is kept, one line each, in .checked/<name>.skipped', () => {
+  const root = checkModuleRoot({ private: true, lf: { name: '@lf/foo', role: 'files', component: 'dist/foo.wasm' } });
+  const result = checkModule(root);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(fs.readFileSync(path.join(root, '.checked/foo.skipped'), 'utf8').split('\n').filter(Boolean), [
+    'type-check (no code:type-check script; it fills the files role)',
+    'unit tests (no test script; it fills the files role)',
+    'the kit run (modules test; it does not take a module that fills the files role yet)',
+  ]);
+});

@@ -44,7 +44,8 @@ component="modules/$name/$(read_module component)"
 npm_package="$(read_module npm-package)"
 record="$root/.checked/$name.sha256"
 kept_tarball="$root/.checked/$name.tgz"
-rm -f "$record" "$kept_tarball"
+skipped_record="$root/.checked/$name.skipped"
+rm -f "$record" "$kept_tarball" "$skipped_record"
 
 newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
 newest_program="$(program_for "$newest")"
@@ -62,21 +63,29 @@ step "NOTICE"
 node "$root/scripts/write-notice.mjs" "$folder" --stdout | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
 
 cd "$folder"
-# A module without a script for a step is not given a made up one. A module that is not TypeScript may have none.
+# Only a module that fills a role may go without a script for a step (a Rust module has none); an adapter without one is refused, by name.
+# Every skip is kept in .checked/<folder name>.skipped, one line each, for the proof's last line.
 skipped=""
+skip() { skipped="$skipped$1"$'\n'; }
 if [ "$(read_module has-script:code:type-check)" = true ]; then
   step "type-check"
   corepack pnpm code:type-check
+elif [ -n "$role" ]; then
+  step "type-check: skipped, package.json has no code:type-check script (it fills the $role role)"
+  skip "type-check (no code:type-check script; it fills the $role role)"
 else
-  step "type-check: skipped, package.json has no code:type-check script"
-  skipped="$skipped type-check"
+  echo "Expected modules/$name/package.json to have a code:type-check script, as an adapter does; it has none, and an adapter's type check is never skipped." >&2
+  exit 1
 fi
 if [ "$(read_module has-script:test)" = true ]; then
   step "unit tests"
   corepack pnpm test -- --maxWorkers=2
+elif [ -n "$role" ]; then
+  step "unit tests: skipped, package.json has no test script (it fills the $role role)"
+  skip "unit tests (no test script; it fills the $role role)"
 else
-  step "unit tests: skipped, package.json has no test script"
-  skipped="$skipped unit-tests"
+  echo "Expected modules/$name/package.json to have a test script, as an adapter does; it has none, and an adapter's unit tests are never skipped." >&2
+  exit 1
 fi
 if [ "$npm_package" = true ]; then
   step "build the npm package"
@@ -105,7 +114,7 @@ while read -r release _ <&3; do
   if [ -n "$role" ]; then
     # listen-fire modules test refuses a module that fills a role (MODULE_ROLE_NOT_SUPPORTED).
     step "modules test, with listen-fire $release: skipped, it does not take a module that fills the $role role yet"
-    skipped="$skipped modules-test"
+    skip "the kit run (modules test; it does not take a module that fills the $role role yet)"
     break
   fi
   step "modules test, with listen-fire $release"
@@ -121,8 +130,10 @@ if [ "$npm_package" = true ]; then
   now="$(node scripts/sha256.mjs "$kept_tarball")"
   [ "$now" = "$npm_tested" ] || { echo "Expected the npm tarball to be the one packed before the module tests ran, $npm_tested; found $now. Something changed it while the tests ran." >&2; exit 1; }
   printf '%s  %s\n%s  %s\n' "$tested" "$component" "$npm_tested" ".checked/$name.tgz" >"$record"
-  step "every check passed${skipped:+ except those skipped ($skipped )}; $component is $tested and .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
+  printf '%s' "$skipped" >"$skipped_record"
+  step "every check passed${skipped:+, with skips (see .checked/$name.skipped)}; $component is $tested and .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
 else
   printf '%s  %s\n' "$tested" "$component" >"$record"
-  step "every check passed${skipped:+ except those skipped ($skipped )}; $component is $tested, recorded in .checked/$name.sha256"
+  printf '%s' "$skipped" >"$skipped_record"
+  step "every check passed${skipped:+, with skips (see .checked/$name.skipped)}; $component is $tested, recorded in .checked/$name.sha256"
 fi

@@ -75,6 +75,15 @@ finish() {
 trap finish EXIT
 
 step() { printf '\n== %s\n' "$*"; }
+# What the proof skipped or stood in for, one line each. Each is printed where it happens, and all are named again in the last line:
+# that line says "every step passed" with nothing after it only when both files stay empty.
+skips="$scratch/skips.txt"
+stand_ins="$scratch/stand-ins.txt"
+: >"$skips"
+: >"$stand_ins"
+skip() { echo "skipped: $1"; echo "$1" >>"$skips"; }
+# The lines of a file as one text, each joined to the next by "; ".
+joined() { local text="" line; while IFS= read -r line; do text="${text:+$text; }$line"; done <"$1"; printf '%s' "$text"; }
 # What the packing left in the engine checkout: nothing, or each path changed.
 # Paths already changed before the first pack (untracked build output, say) are the caller's, not the packing's.
 engine_before="$(git -C "$engine" status --short | sort)"
@@ -180,10 +189,13 @@ for module in "${modules[@]}"; do
   fi
   step "4. $module: scripts/check-module.sh modules/$module"
   (cd "$scratch/repo" && scripts/check-module.sh "modules/$module")
+  [ -f "$scratch/repo/.checked/$module.skipped" ] || { echo "Expected scripts/check-module.sh to leave .checked/$module.skipped, the list of what it skipped (empty when nothing); found no such file." >&2; exit 1; }
+  while IFS= read -r line; do [ -z "$line" ] || skip "$module: $line"; done <"$scratch/repo/.checked/$module.skipped"
   # An assignment, so a refusal of the module (an adapter that says private) stops the proof; in a condition it would not.
   npm_package="$(read_module "$module" npm-package)"
   if [ "$npm_package" = false ]; then
     step "5. $module: it fills a role, so it has no npm package: step skipped"
+    skip "$module: the npm build, pack, load in Node and repack (it fills a role, so it has no npm package)"
     continue
   fi
   step "5. $module: the npm tarball the check tested loads in Node"
@@ -355,9 +367,16 @@ for module in "${modules[@]}"; do
   echo "the line for the modules list is the release lf.lock pins, $listed"
 done
 
-if [ -n "$(for module in "${modules[@]}"; do read_module "$module" role; done)" ]; then
-  # Delete this check when listen-fire modules test takes a module that fills a role: check-module.sh then runs the kit for it.
-  step "every step passed, the kit run not judged (roles)"
+# The last line says in full what the run did not prove: "every step passed" alone means nothing was skipped and nothing stood in.
+said=""
+if [ -s "$skips" ]; then
+  said="$said skipped: $(joined "$skips")."
+fi
+if [ -s "$stand_ins" ]; then
+  said="$said stood in for: $(joined "$stand_ins")."
+fi
+if [ -n "$said" ]; then
+  step "every step passed, but$said"
 else
   step "every step passed"
 fi
