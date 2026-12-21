@@ -15,10 +15,10 @@ name: publish
 # and that environment.
 #
 # The tarball the check job builds holds npm-shrinkwrap.json, the list of every package
-# listen-fire add installs for it, peers included. npm makes it in the check job, against
-# the npm registry, with the engine's audit overrides (scripts/make-shrinkwrap.mjs --npm,
-# which then checks that each entry is the registry's file with a sha512 checksum, that
-# no audit override forbids one, and that it agrees with package.json; scripts/pack-module.mjs
+# listen-fire add installs for it, peers included. It is made in the check job from the repository's own lock file,
+# after the install from that lock and the module's tests, so it is the tree the tests ran on and npm chooses no version
+# on the day (scripts/make-shrinkwrap.mjs --lock, which checks that each entry is the registry's file with a sha512 checksum,
+# that no audit override forbids one, and that it agrees with package.json; scripts/pack-module.mjs
 # checks the packed copy again). Then scripts/install-matches-shrinkwrap.mjs installs the
 # tarball the way listen-fire add does (a staging folder whose lock is written from the
 # list, then npm ci, install scripts off, development packages left out) and fails the

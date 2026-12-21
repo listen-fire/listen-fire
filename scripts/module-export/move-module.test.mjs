@@ -1607,12 +1607,12 @@ test('check-module: a process module skips NOTICE, the component, the publish dr
   put(root, 'modules/foo/lf-external.yaml', 'name: foo\n');
   fs.rmSync(path.join(root, 'modules/foo/dist'), { recursive: true });
   // The pack: a tarball of a few bytes in the folder it is given, its path printed, as pack-module.mjs prints it.
-  // The list is made before the pack, by npm (--npm), and is gone from the folder when the check ends; only the offline proof makes it from the lock.
+  // The list is made before the pack, from the repository's own lock file (the tree the tests above ran on), and is gone from the folder when the check ends.
   put(root, 'scripts/make-shrinkwrap.mjs', "import fs from 'node:fs';\nfs.writeFileSync(`${process.argv[2]}/npm-shrinkwrap.json`, '{}');\nfs.writeFileSync(new URL('../shrinkwrap-ran.txt', import.meta.url), process.argv.slice(2).join(' '));\n");
   put(root, 'scripts/pack-module.mjs', "import fs from 'node:fs';\nif (!fs.existsSync(`${process.argv[2]}/npm-shrinkwrap.json`)) { console.error('no shrinkwrap in the folder when it is packed'); process.exit(1); }\nfs.mkdirSync(process.argv[3], { recursive: true });\nfs.writeFileSync(`${process.argv[3]}/foo-1.0.0.tgz`, 'tarball');\nconsole.log(`${process.argv[3]}/foo-1.0.0.tgz`);\n");
   const result = checkModule(root);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --npm`, 'npm makes the list a release publishes');
+  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --lock ${root}/pnpm-lock.yaml`, 'a release publishes the list made from the lock file its tests ran on, not one npm picks that day');
   assert.ok(!fs.existsSync(path.join(root, 'modules/foo/npm-shrinkwrap.json')), 'the folder is as it was when the check ends');
   assert.deepEqual(fs.readFileSync(path.join(root, '.checked/foo.skipped'), 'utf8').split('\n').filter(Boolean), [
     'NOTICE (a process module has no component, so it bundles no package: npm installs its dependencies)',
@@ -1625,7 +1625,8 @@ test('check-module: a process module skips NOTICE, the component, the publish dr
   assert.deepEqual(rest, []);
   const offline = checkModule(root, { LF_OFFLINE_PROOF: '1' });
   assert.equal(offline.status, 0, offline.stdout + offline.stderr);
-  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --lock ${root}/pnpm-lock.yaml`, 'the offline proof alone has the converter stand in');
+  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --lock ${root}/pnpm-lock.yaml`, 'the offline proof makes it the same way');
+  assert.ok(!/make-shrinkwrap\.mjs"[^\n]*--npm/.test(fs.readFileSync(path.join(root, 'scripts/check-module.sh'), 'utf8')), 'the check never has npm make the list');
 });
 
 // ---- the audit overrides are checked against what the install put there ------
@@ -1926,7 +1927,7 @@ test('shrinkwrap: a package from git, a folder or a web address, or with no chec
 
 test('shrinkwrap: a package that is a local tarball is refused, except in the offline proof, which writes it under the registry\'s address and names it', () => {
   const lock = SHRINK_LOCK.replace(`resolution: {integrity: ${SRI('a')}}`, `resolution: {integrity: ${SRI('a')}, tarball: file:../tarballs/module-runtime-0.12.9.tgz}`);
-  pinRefusal(() => shrinkOf(lock), /@listen-fire\/module-runtime@0\.12\.9 .*comes from file:\.\.\/tarballs\/module-runtime-0\.12\.9\.tgz, not the npm registry/);
+  pinRefusal(() => shrinkOf(lock), /@listen-fire\/module-runtime@0\.12\.9 .*comes from file:\.\.\/tarballs\/module-runtime-0\.12\.9\.tgz, a file packed on this machine, which the registry does not hold and the release's gate could not fetch/);
   const { shrinkwrap, standIns } = shrinkOf(lock, { offline: true });
   assert.equal(shrinkwrap.packages['node_modules/@listen-fire/module-runtime'].resolved, 'https://registry.npmjs.org/@listen-fire/module-runtime/-/module-runtime-0.12.9.tgz');
   assert.equal(standIns.length, 1);
@@ -2003,7 +2004,7 @@ test('shrinkwrap: npm reads the file as one consistent tree, peers included (npm
   assert.notEqual(spawnSync('npm', ['ls', '--package-lock-only', '--omit=dev', '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, npm_config_userconfig: path.join(root, 'npmrc'), npm_config_globalconfig: path.join(root, 'npmrc-global'), npm_config_cache: path.join(root, 'cache'), npm_config_offline: 'true' } }).status, 0);
 });
 
-test('make-shrinkwrap.mjs --lock: writes npm-shrinkwrap.json beside the package file from the lock file, says how many packages and peers and that it is the offline stand in, and is refused in GitHub Actions', () => {
+test('make-shrinkwrap.mjs --lock: writes npm-shrinkwrap.json beside the package file from the lock file, says how many packages and peers and that it is the lock file the tests ran on, and is not refused in GitHub Actions', () => {
   const root = fs.realpathSync(scratch());
   for (const file of ['make-shrinkwrap.mjs', 'load-semver.mjs', 'audit-overrides.mjs', 'closure-overrides.mjs', 'install-matches-shrinkwrap.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
   put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
@@ -2014,21 +2015,20 @@ test('make-shrinkwrap.mjs --lock: writes npm-shrinkwrap.json beside the package 
   const run = (env = {}) => spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/procy'), '--lock', path.join(root, 'pnpm-lock.yaml')], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
   const ran = run();
   assert.equal(ran.status, 0, ran.stderr);
-  assert.match(ran.stdout, /wrote modules\/procy\/npm-shrinkwrap\.json: 9 packages of @listen-fire\/procy 0\.12\.8 \(2 of them peers\), each with a sha512 checksum .*made by .*pnpm-lock\.yaml, by this script \(the offline stand in for the list npm makes\)/);
+  assert.match(ran.stdout, /wrote modules\/procy\/npm-shrinkwrap\.json: 9 packages of @listen-fire\/procy 0\.12\.8 \(2 of them peers\), each with a sha512 checksum .*made by .*pnpm-lock\.yaml, by this script \(the lock file the module's tests ran on\)/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8')), shrinkOf().shrinkwrap);
   // Through a link to the repository, as a shell's /var is to /private/var.
   const alias = path.join(scratch(), 'alias');
   fs.symlinkSync(root, alias);
   const linked = spawnSync(process.execPath, [path.join(alias, 'scripts/make-shrinkwrap.mjs'), path.join(alias, 'modules/procy'), '--lock', path.join(alias, 'pnpm-lock.yaml')], { cwd: alias, encoding: 'utf8' });
   assert.equal(linked.status, 0, linked.stderr);
-  for (const env of [{ GITHUB_ACTIONS: 'true' }, { LF_OFFLINE_PROOF: '1', GITHUB_ACTIONS: 'true' }]) {
-    const inActions = run(env);
-    assert.equal(inActions.status, 1);
-    assert.match(inActions.stderr, /Expected no --lock in GitHub Actions: the list this script makes from pnpm-lock\.yaml is the offline stand in, and a release publishes only the list npm makes \(--npm\)/);
-  }
+  // A release makes its list this way, in GitHub Actions: the tree its tests ran on.
+  const inActions = run({ GITHUB_ACTIONS: 'true' });
+  assert.equal(inActions.status, 0, inActions.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8')), shrinkOf().shrinkwrap);
   const noMode = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/procy')], { cwd: root, encoding: 'utf8' });
   assert.equal(noMode.status, 1);
-  assert.match(noMode.stderr, /usage: .*--npm .*\n.*--lock/, 'no list is made without saying which way');
+  assert.match(noMode.stderr, /usage: .*--lock .*\n.*--npm/, 'no list is made without saying which way');
   fs.rmSync(path.join(root, 'audit-overrides.json'));
   const noAudit = run();
   assert.equal(noAudit.status, 1);
@@ -2038,6 +2038,13 @@ test('make-shrinkwrap.mjs --lock: writes npm-shrinkwrap.json beside the package 
   const refused = run();
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /aws@1\.0\.0 .*comes from a git/);
+  // A package packed on this machine is no file the gate could fetch from the registry: outside the offline proof it is refused by name.
+  put(root, 'pnpm-lock.yaml', SHRINK_LOCK.replace(`resolution: {integrity: ${SRI('b')}}`, 'resolution: {tarball: file:../packed/aws-1.0.0.tgz}'));
+  for (const env of [{}, { GITHUB_ACTIONS: 'true' }]) {
+    const local = run(env);
+    assert.equal(local.status, 1);
+    assert.match(local.stderr, /aws@1\.0\.0 \(.*\) comes from file:\.\.\/packed\/aws-1\.0\.0\.tgz, a file packed on this machine, which the registry does not hold and the release's gate could not fetch/);
+  }
 });
 
 test('a process module\'s package file names the new repository, which the provenance statement of its release must match', () => {
@@ -2052,10 +2059,10 @@ test('the release workflow of a process module asks npm for provenance in the jo
   assert.match(publish, /id-token: write/);
   assert.match(publish, /npm_config_provenance: "true"/);
   assert.ok(!workflow.slice(workflow.indexOf('\njobs:'), workflow.indexOf('\n  publish:')).includes('npm_config_provenance'), 'the check job publishes nothing and asks for no statement');
-  assert.match(workflow, /npm makes it in the check job/);
+  assert.match(workflow, /made in the check job from the repository's own lock file/);
 });
 
-test('the release workflow of a process module has npm make the list, then installs the checked tarball and compares what npm installed with the list, before it uploads anything', () => {
+test('the release workflow of a process module makes the list from the lock its tests ran on, then installs the checked tarball and compares what npm installed with the list, before it uploads anything', () => {
   const target = moveProcess(makeProcessCheckout());
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
   const check = workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:'));
@@ -2066,9 +2073,13 @@ test('the release workflow of a process module has npm make the list, then insta
   const upload = at(/uses: actions\/upload-artifact/);
   assert.ok(checkStep >= 0 && compare > checkStep && upload > compare, `the check, then the compare, then the upload: found them at ${checkStep}, ${compare}, ${upload}`);
   assert.match(steps[compare], /FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}/);
-  // The check makes the list with npm unless it is the offline proof, which GitHub Actions refuses.
+  // The check installs from the frozen lock, runs the tests, makes the list from that same lock, packs; no step has npm make the list.
   const checkScript = fs.readFileSync(path.join(target, 'scripts/check-module.sh'), 'utf8');
-  assert.match(checkScript, /if \[ "\$\{LF_OFFLINE_PROOF:-\}" = 1 \]; then\n\s+node "\$root\/scripts\/make-shrinkwrap\.mjs" "\$folder" --lock "\$root\/pnpm-lock\.yaml"\n\s+else\n\s+node "\$root\/scripts\/make-shrinkwrap\.mjs" "\$folder" --npm\n/);
+  const order = [/pnpm install --frozen-lockfile/, /corepack pnpm test /, /make-shrinkwrap\.mjs" "\$folder" --lock "\$root\/pnpm-lock\.yaml"/, /pack-module\.mjs/].map((pattern) => checkScript.search(pattern));
+  assert.ok(order.every((place, index) => place >= 0 && (index === 0 || place > order[index - 1])), `install, tests, list, pack in that order; found them at ${order}`);
+  assert.ok(!/make-shrinkwrap\.mjs[^\n]*--npm/.test(checkScript), 'the check never has npm make the list');
+  assert.ok(!/LF_OFFLINE_PROOF/.test(checkScript.slice(checkScript.indexOf('make-shrinkwrap') - 200, checkScript.indexOf('make-shrinkwrap') + 200)), 'the list is made the same way offline and in a release');
+  assert.ok(!/make-shrinkwrap\.mjs[^\n]*--npm/.test(workflow), 'the workflow never has npm make the list');
   assert.ok(fs.existsSync(path.join(target, 'scripts/install-matches-shrinkwrap.mjs')), 'the written repository carries the compare script the workflow calls');
 });
 
@@ -2105,7 +2116,7 @@ test('pack: a process module\'s tarball holds npm-shrinkwrap.json, and a shrinkw
 test('pack: a process module\'s tarball with no npm-shrinkwrap.json is refused, naming the file and what makes it', () => {
   const packed = packModule(packRoot({}));
   assert.equal(packed.status, 1);
-  assert.match(packed.stderr, /the tarball holds no npm-shrinkwrap\.json: make it with scripts\/make-shrinkwrap\.mjs --npm before packing, and name it in "files" of package\.json/);
+  assert.match(packed.stderr, /the tarball holds no npm-shrinkwrap\.json: make it with scripts\/make-shrinkwrap\.mjs --lock <pnpm-lock\.yaml> before packing, and name it in "files" of package\.json/);
 });
 
 test('pack: a shrinkwrap that lists a package with no integrity value is refused, naming the package', () => {
@@ -2338,11 +2349,11 @@ test('npm makes the list: from the package.json without development packages, wi
   }
 });
 
-test('npm makes the list: any registry but the npm registry is refused in GitHub Actions, before npm runs', () => {
+test('npm makes the list (--npm, for a person to look at): any registry but the npm registry is refused in GitHub Actions, before npm runs', () => {
   const root = npmListRoot(WITH_PEER);
   const ran = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/mod'), '--npm', '--registry', 'http://127.0.0.1:9/'], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' } });
   assert.equal(ran.status, 1);
-  assert.match(ran.stderr, /Expected the npm registry, https:\/\/registry\.npmjs\.org\/, in GitHub Actions, where a release makes its list; found --registry http:\/\/127\.0\.0\.1:9\//);
+  assert.match(ran.stderr, /Expected the npm registry, https:\/\/registry\.npmjs\.org\/, in GitHub Actions, where a release runs; found --registry http:\/\/127\.0\.0\.1:9\//);
   const compare = spawnSync(process.execPath, [path.join(root, 'scripts/install-matches-shrinkwrap.mjs'), path.join(root, 'none.tgz'), '--registry', 'http://127.0.0.1:9/'], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' } });
   assert.equal(compare.status, 1);
   assert.match(compare.stderr, /Expected the npm registry, https:\/\/registry\.npmjs\.org\/, in GitHub Actions, where a release is proved/);
@@ -2402,6 +2413,7 @@ test('npm overrides: the data file holds one entry per module, each with a reaso
   assert.deepEqual(Object.keys(table), ['models']);
   assert.deepEqual(table.models.overrides, { openai: { zod: '$zod' } });
   assert.ok(npmOverrideFor('models', { processModule: true, pkg: {} }).reason.length > 0);
+  assert.match(table.models.reason, /not on the release path/);
   assert.equal(npmOverrideFor('procy', { processModule: true, pkg: {} }), undefined);
   const said = [];
   const target = moveProcess(makeProcessCheckout(), { npmOverrides: { procy: { overrides: { oa: { zz: '$zz' } }, reason: 'oa asks for zz 3 as an optional peer.' } } }, (line) => said.push(line));

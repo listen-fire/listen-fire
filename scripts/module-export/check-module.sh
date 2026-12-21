@@ -3,7 +3,8 @@
 #   1. installs the repository's packages from pnpm-lock.yaml, checks that every installed package an engine audit override names is inside
 #      that override (audit-overrides.json, scripts/audit-overrides.mjs), and checks that NOTICE equals what scripts/write-notice.mjs makes from them;
 #   2. type-checks the module and runs its unit tests;
-#   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it;
+#   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it
+#      (a process module's package carries the list of what listen-fire add installs, made from the lock file the install and tests ran on);
 #   4. checks that the newest listen-fire would publish it (--dry-run);
 #   5. runs listen-fire's module tests with each release scripts/programs.mjs names.
 # A process module (no lf block, an lf-external*.yaml beside its package.json: an npm package listen-fire starts as a
@@ -132,13 +133,9 @@ if [ "$npm_package" = true ]; then
   step "pack the npm package and check it"
   if [ "$kind" = process ]; then
     # The list of what listen-fire add installs, fixed by this version, packed with the package, and removed again so the folder is as it was.
-    # npm makes it, against the npm registry, with the engine's audit overrides. Only the offline proof (LF_OFFLINE_PROOF=1, refused in GitHub
-    # Actions) has no network: there scripts/make-shrinkwrap.mjs stands in, from the lock file of the offline install above.
-    if [ "${LF_OFFLINE_PROOF:-}" = 1 ]; then
-      node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
-    else
-      node "$root/scripts/make-shrinkwrap.mjs" "$folder" --npm
-    fi
+    # It is made from the repository's own lock file, the one the install and the tests above ran on, so a release publishes the tree its tests
+    # ran on and npm chooses no version on the day. The release's gate then installs the packed file the way listen-fire add does and compares.
+    node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
     trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
   fi
   tarball="$(node "$root/scripts/pack-module.mjs" "$folder" "$scratch/packed")"

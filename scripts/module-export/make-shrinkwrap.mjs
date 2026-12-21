@@ -4,13 +4,17 @@
 // package's peers by itself), with the version npm will place, the URL it comes from and the checksum (integrity) of its file, so one published
 // version always installs the same packages, and npm refuses a file whose checksum differs.
 //
-//   node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]
-//       what a release publishes: npm makes the list itself (npm install --package-lock-only, install scripts off), from the module's
-//       package.json with its development packages left out and the engine's audit overrides (audit-overrides.json) as npm overrides,
-//       against the npm registry. The list is then checked (checkShrinkwrap below, and the audit overrides) and written beside package.json.
 //   node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>
-//       the offline stand in, refused in GitHub Actions: this script makes the list from the pnpm-lock.yaml of the offline install, with no
-//       network. Its file is never what a release publishes. It differs from npm's own list in ways the offline proof names:
+//       what a release publishes: this script makes the list from the repository's own pnpm-lock.yaml, the tree the module's tests ran on, with
+//       no network and no version chosen on the day. The release's gate (install-matches-shrinkwrap.mjs) then installs the packed file the way
+//       listen-fire add does, against the registry, and fails the release if npm does not land exactly this list. The list is checked
+//       (checkShrinkwrap below, and the audit overrides) and written beside package.json. Outside the offline proof (LF_OFFLINE_PROOF=1) an entry
+//       that is not the registry's own record in the lock file (a locally packed file, a file: or link: entry, a workspace package) is refused
+//       by name, since the gate could not fetch it. It differs from npm's own list in ways the offline proof names:
+//   node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]
+//       what npm would pick today, for a person to look at; no check and no release calls it. npm makes the list itself (npm install
+//       --package-lock-only, install scripts off), from the module's package.json with its development packages left out and the engine's audit
+//       overrides (audit-overrides.json) as npm overrides, against the npm registry, and it is checked and written like the other.
 //   - the packages, their versions, their checksums and what depends on what are the install's: pnpm-lock.yaml, resolved against this
 //     machine's pnpm store with the proof's holds and pins (offline-pins.mjs); the engine's own packages are the tarballs packed from the
 //     checkout (stood in below).
@@ -137,7 +141,7 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
     let resolved = registryUrl(realName, actual);
     let integrity = info.integrity;
     if (info.tarball !== undefined) {
-      if (!offline || !info.tarball.startsWith('file:')) throw new Refusal(`${realName}@${actual} (${where}) comes from ${info.tarball}, not the npm registry: a shrinkwrap lists registry packages with a checksum only.`);
+      if (!offline || !info.tarball.startsWith('file:')) throw new Refusal(`${realName}@${actual} (${where}) comes from ${info.tarball}, ${info.tarball.startsWith('file:') ? 'a file packed on this machine, which the registry does not hold and the release\'s gate could not fetch' : 'not the npm registry'}: a shrinkwrap lists registry packages with a checksum only.`);
       integrity ??= sha512Of(path.resolve(lockFolder, info.tarball.slice('file:'.length)));
       standIns.push(`${realName}@${actual}: the checksum is that of the tarball packed from the engine checkout (${info.tarball}), under the registry's address`);
     }
@@ -329,7 +333,7 @@ export function npmOverrides({ list, manifest }) {
 
 const UNRESOLVABLE = /^(workspace|file|link|catalog|portal|git|git\+[a-z]+|https?):/;
 
-/** npm makes the list: the release's way. Returns { shrinkwrap, leftOut }. */
+/** npm makes the list: what npm would pick today, for a person to run; no release calls it. Returns { shrinkwrap, leftOut }. */
 export function listByNpm({ folder, manifest, audit, registry }) {
   for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
     for (const [name, range] of Object.entries(manifest[field] ?? {})) {
@@ -362,7 +366,7 @@ export function listByNpm({ folder, manifest, audit, registry }) {
 
 function run(args) {
   const [givenFolder, mode, ...rest] = args;
-  const usage = 'usage: node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]   (a release: npm makes the list)\n       node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>   (the offline stand in: never in a release)';
+  const usage = 'usage: node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>   (a release: the list of the tree the tests ran on)\n       node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]   (what npm would pick today, for a person to look at)';
   if (givenFolder === undefined || !['--npm', '--lock'].includes(mode) || (mode === '--lock' && rest[0] === undefined) || (mode === '--npm' && rest.length > 0 && (rest[0] !== '--registry' || rest[1] === undefined))) throw new Refusal(usage);
   // Real paths on both sides: a shell's path can pass through a link, as macOS's /var does to /private/var.
   const folder = fs.realpathSync(givenFolder);
@@ -379,19 +383,18 @@ function run(args) {
   const notes = [];
   if (mode === '--npm') {
     registry = rest[1] === undefined ? REGISTRY : rest[1].replace(/\/?$/, '/');
-    if (registry !== REGISTRY && inActions) throw new Refusal(`Expected the npm registry, ${REGISTRY}, in GitHub Actions, where a release makes its list; found --registry ${registry}.`);
+    if (registry !== REGISTRY && inActions) throw new Refusal(`Expected the npm registry, ${REGISTRY}, in GitHub Actions, where a release runs; found --registry ${registry}.`);
     const made = listByNpm({ folder, manifest, audit, registry });
     shrinkwrap = made.shrinkwrap;
     from = `npm itself, against ${registry}`;
     for (const key of made.leftOut) notes.push(`the audit override "${key}" names a package ${manifest.name} depends on itself, so it is not given to npm (npm refuses one that differs from the dependency's range); the check below judges that package against it`);
   } else {
-    if (inActions) throw new Refusal('Expected no --lock in GitHub Actions: the list this script makes from pnpm-lock.yaml is the offline stand in, and a release publishes only the list npm makes (--npm).');
     const lockAt = path.resolve(rest[0]);
     if (!fs.existsSync(lockAt)) throw new Refusal(`Expected ${lockAt}, the lock file of the install; found none.`);
     const importer = path.relative(root, folder).split(path.sep).join('/');
     const made = makeShrinkwrap({ lock: readFullLock(fs.readFileSync(lockAt, 'utf8')), importer, manifest, offline: process.env.LF_OFFLINE_PROOF === '1', lockFolder: path.dirname(lockAt) });
     shrinkwrap = made.shrinkwrap;
-    from = `${lockAt}, by this script (the offline stand in for the list npm makes)`;
+    from = `${lockAt}, by this script (the lock file the module's tests ran on)`;
     for (const standIn of made.standIns) notes.push(`stood in for: ${standIn}`);
   }
   for (const note of notes) console.log(note);

@@ -67,7 +67,7 @@ if (packed.lf === undefined) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const file = join(unpacked, 'npm-shrinkwrap.json');
   if (!existsSync(file)) {
-    problems.push('the tarball holds no npm-shrinkwrap.json: make it with scripts/make-shrinkwrap.mjs --npm before packing, and name it in "files" of package.json');
+    problems.push('the tarball holds no npm-shrinkwrap.json: make it with scripts/make-shrinkwrap.mjs --lock <pnpm-lock.yaml> before packing, and name it in "files" of package.json');
   } else {
     let shrinkwrap;
     try {
