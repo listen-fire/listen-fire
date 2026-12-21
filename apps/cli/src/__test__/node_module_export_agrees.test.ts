@@ -6,7 +6,7 @@
 // The module fills the ocr role, and a package the export accepts is also started by the host (`connect`); a package
 // whose install entry a start refuses is installed by `add` and refused by `connect`, and refused by the export.
 //
-// Proven with the tool copy target/debug/lf-joined7 (built at 008ed11927), `--yes` given so the consent question of
+// Proven with the tool copy target/debug/lf-joined8 (built at 56f9e6d6f5), `--yes` given so the consent question of
 // `add` does not stop it. npm runs with a scratch HOME, cache and user config, and a request off loopback goes to a
 // proxy nothing listens on; the tool's install records go to the test's scratch folder (LF_INSTALL_RECORDS_DIR). node_module_install.test.ts holds the helpers this file's registry and packer are
 // cut from: that file runs its tests as it is loaded, so nothing is imported from it.
@@ -218,7 +218,7 @@ interface FixtureOptions {
   /** A change to the module's package.json, made before it is packed and published. */
   manifest?: (manifest: Record<string, unknown>) => void;
   /** The module's package.json as packed, in place of the manifest's JSON (the registry still serves the manifest). */
-  manifestText?: string;
+  manifestText?: string | ((manifest: Record<string, unknown>) => string);
   /** A change to the shrinkwrap's packages. */
   entries?: (packages: Record<string, Record<string, unknown>>) => void;
   /** The install entry, lf-external.yaml, in place of the one that fills the ocr role. */
@@ -262,7 +262,7 @@ function packFixture(at: World, options: FixtureOptions = {}): { tarball: string
   for (const name of Object.keys(peers)) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, true);
   options.entries?.(packages);
   const bytes = rawPack([
-    ['package.json', options.manifestText ?? JSON.stringify(manifest)],
+    ['package.json', typeof options.manifestText === 'function' ? options.manifestText(manifest) : (options.manifestText ?? JSON.stringify(manifest))],
     ['index.js', 'module.exports = require("lf-fixture-dep");\n'],
     ['lf-external.yaml', options.installEntry ?? INSTALL_ENTRY],
     ['dist/serve.js', START_FILE],
@@ -396,7 +396,7 @@ test('a packed file the export check refuses for a dependency the list does not 
 // Packed files `listen-fire add` refuses (node_install.rs, at f63fae2122 for these first ones: files_in, pinned_tree, every_dependency_from_the_registry,
 // compare_disk), each refused by the export's check too. Not here: a .bin link that lands on node_modules itself, which npm does not make
 // (it reads a package's bin paths inside the package), so only the checks' own disk tests reach it.
-const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp; code?: string }[] = [
+const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp; code?: string; todo?: string }[] = [
   {
     what: 'two names in the packed file that differ only by case',
     fixture: { files: [['INDEX.js', 'module.exports = 2;\n']] },
@@ -489,16 +489,16 @@ const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOpt
     world: { depScripts: { postinstall: 'node -e 0' } },
     fixture: {},
     exportSays: /lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep declares an install script \(its package\.json names postinstall\), and .* does not flag it \(hasInstallScript\).*NODE_MODULE_LISTING_DIFFERS/,
-    toolSays: /that declare an install script are none, and of the packages npm placed they are .?lf-fixture-dep@1\.0\.0/,
-    code: 'NODE_MODULE_LISTING_DIFFERS',
+    toolSays: /npm placed lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep, whose package\.json declares an install script, and .* does not flag it \(hasInstallScript\)/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
   },
   {
     what: 'a placed package with a binding.gyp the shrinkwrap does not flag',
     world: { depFiles: { 'binding.gyp': '{"targets":[]}\n' } },
     fixture: {},
     exportSays: /lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep declares an install script \(it holds a binding\.gyp, which npm builds with node-gyp\).*NODE_MODULE_LISTING_DIFFERS/,
-    toolSays: /that declare an install script are none, and of the packages npm placed they are .?lf-fixture-dep@1\.0\.0/,
-    code: 'NODE_MODULE_LISTING_DIFFERS',
+    toolSays: /npm placed lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep, whose package\.json declares an install script, and .* does not flag it \(hasInstallScript\)/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
   },
   {
     what: 'a package.json that is not a JSON object',
@@ -507,10 +507,24 @@ const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOpt
     toolSays: /could not be read: its package\.json is not a JSON object/,
     code: 'NODE_MODULE_PACKAGE_DIFFERS',
   },
+  // The root of the module's own shrinkwrap is the module, always, and a leading byte order mark is not read past (serde_json refuses it).
+  {
+    what: "a shrinkwrap root marked dev: true, for a module whose package.json names a postinstall script",
+    fixture: { manifest: (manifest) => void (manifest.scripts = { postinstall: 'node -e 0' }), entries: (packages) => void (packages[''] = { ...packages[''], dev: true }) },
+    exportSays: /the root entry \(""\) of the npm-shrinkwrap\.json of @lf-test\/doc-module@1\.0\.0 carries dev: the root is the module itself, which an install always places/,
+    toolSays: /The modules list says ocr=@acme\/doc 1\.0\.0 has 5 packages, and its shrinkwrap pins 4 \(the module included\).*\(NODE_MODULE_LISTING_DIFFERS\)/,
+  },
+  {
+    what: 'a package.json that starts with a byte order mark',
+    fixture: { manifestText: (manifest) => `\ufeff${JSON.stringify(manifest)}` },
+    exportSays: /could not be read: its package\.json is not a JSON object: it starts with a byte order mark.*NODE_MODULE_PACKAGE_DIFFERS/,
+    toolSays: /could not be read: its package\.json is not a JSON object/,
+    code: 'NODE_MODULE_PACKAGE_DIFFERS',
+  },
 ];
 
-for (const { what, world: worldOptions, fixture, exportSays, toolSays, code } of REFUSED_BY_BOTH) {
-  test(`a packed file with ${what} is refused by the export check and by listen-fire add`, { skip: SKIP }, async () => {
+for (const { what, world: worldOptions, fixture, exportSays, toolSays, code, todo } of REFUSED_BY_BOTH) {
+  test(`a packed file with ${what} is refused by the export check and by listen-fire add`, { skip: SKIP, ...(todo === undefined ? {} : { todo }) }, async () => {
     const at = await world(worldOptions);
     const { tarball, integrity } = packFixture(at, fixture);
 
@@ -607,7 +621,7 @@ for (const { what, installEntry, exportSays, code, settings } of START_REFUSED) 
 // The facts the export prints for the modules list are counted by the one rule: the number of entries under `packages` of the module's own
 // shrinkwrap, the root included, leaving out only an entry marked `dev: true`, an optional package counted whether or not npm places it on this
 // machine; and the set of those entries that declare install scripts. This fixture has no optional package and no development entry, so that
-// rule and the count of what npm placed (the tool at lf-joined7) agree.
+// rule and the count of what npm placed (the tool at lf-joined8) agree.
 test('the entry the export check prints, put in the list as it is, is the one listen-fire add installs', { skip: SKIP }, async () => {
   const at = await world();
   const { tarball, integrity } = packFixture(at);
@@ -621,6 +635,18 @@ test('the entry the export check prints, put in the list as it is, is the one li
   assert.equal(added.code, 0, added.out);
 });
 
+// An entry that counts the root out (one package less) is the one a tool that leaves a root marked dev out of its count would accept; lf-joined8 still
+// refuses it, by the install script its own scan finds in the module, which the shrinkwrap's root does not flag.
+test('a shrinkwrap root marked dev: true, listed without the root, is refused by listen-fire add as it is by the export check', { skip: SKIP }, async () => {
+  const at = await world();
+  const { tarball, integrity } = packFixture(at, { manifest: (manifest) => void (manifest.scripts = { postinstall: 'node -e 0' }), entries: (packages) => void (packages[''] = { ...packages[''], dev: true }) });
+  const checked = await exportCheck(at, tarball);
+  assert.equal(checked.code, 1, checked.out);
+  const added = await listenFireAdd(at, integrity, { hosts: HOSTS, node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { integrity, ...FACTS, packages: 4 } } } });
+  assert.equal(added.code, 1, added.out);
+  assert.equal(existsSync(PLACED(at)), false, 'nothing was placed');
+});
+
 test('the entry the export check prints, with its package count one less, is refused by listen-fire add by name', { skip: SKIP }, async () => {
   const at = await world();
   const { tarball, integrity } = packFixture(at);
@@ -630,7 +656,7 @@ test('the entry the export check prints, with its package count one less, is ref
   entry.node.versions['1.0.0'].packages -= 1;
   const added = await listenFireAdd(at, integrity, entry);
   assert.equal(added.code, 1, added.out);
-  assert.match(added.out, /The modules list says ocr=@acme\/doc 1\.0\.0 has 4 packages, and npm placed 5 \(the module included\).*\(NODE_MODULE_LISTING_DIFFERS\)/);
+  assert.match(added.out, /The modules list says ocr=@acme\/doc 1\.0\.0 has 4 packages, and its shrinkwrap pins 5 \(the module included\).*\(NODE_MODULE_LISTING_DIFFERS\)/);
   assert.equal(existsSync(PLACED(at)), false, 'nothing was placed');
 });
 
