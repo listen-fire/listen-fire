@@ -357,6 +357,23 @@ A module that runs as a Node process is an npm package. The modules list names i
 
 Before the first npm command, `add`, `install` and `update` print a warning to the error stream for each Node module they are about to install: the facts of its list entry (packages, size on disk, the node it needs, the hosts it declares, whether it holds a signing key, its source and commit, the packages that declare an install script) and what listen-fire does not limit. Then, for each such module, the person answers `y` at a terminal, or `--yes` answers for every one and the warnings are still printed. With no terminal and no `--yes`, piped input included, the command is refused by name before anything is installed, components included (`NODE_MODULE_NOT_CONSENTED`); any answer but `y` or `yes` installs nothing either. `install` asks every time it runs: nothing a project ships, the lock or a folder, stands for the person's answer.
 
+### Starting it
+
+A Node module the lock holds under a role (`ocr=@scope/name`, named in `lf.yaml`'s `core:`) is started by the host as a process module, from the install entry its package ships: the file `node.start` names inside the package, read as a settings file under `externals/` is (`kind: core`, `slot`, `command`, `settings`, `env`). It runs in `lf-modules/<written name>/`, with the `node` on the path, and is given what any process module is given: the variables `PATH`, `MODULE_TOKEN`, `PORT`, `MODULE_SOCKET`, `LF_EXIT_WITH_PARENT`, `LF_HOST_URL` and `LF_HOST_TOKEN` when the host has a door, and the entry's `env`; nothing else of the host's environment.
+
+After a checked install that `lf.lock` then pins, `add`, `install` and `update` write a record of it for this user on this machine: the project folder's real path, the module's written name and role, and the package, version and `integrity` placed. It is kept in `$LF_INSTALL_RECORDS_DIR`, else `listen-fire/node-installs/` in the user's state folder (`$XDG_STATE_HOME`, else `~/Library/Application Support` on macOS and `~/.local/state` elsewhere), readable by that user only. `remove`, and a component added under the same name, delete it. Where the install ran as another user (an image build), the environment of the process that starts the module points `LF_INSTALL_RECORDS_DIR` at the records the build wrote; no flag or project file changes this.
+
+Before each start the host checks, and refuses by name before anything of the module runs:
+
+- this machine's record names this project folder and what `lf.lock` pins; a cloned or moved project folder has none (`NODE_MODULE_NOT_INSTALLED_HERE`; the remedy is `listen-fire install`, which shows the warning and asks);
+- npm's record of the folder, `lf-modules/<written name>/node_modules/.package-lock.json`, still names the locked version and `integrity` (`NODE_MODULE_NOT_INSTALLED_HERE`);
+- no `node_modules` folder sits directly in `lf-modules/` (`NODE_MODULE_LOOKUP_ABOVE`);
+- the install entry, and the file its `command: [node, <file>, ...]` starts, are inside the package's folder once links are followed (`NODE_MODULE_START_OUTSIDE`), and the command has that form (`NODE_MODULE_START_UNREADABLE`);
+- the entry's `slot` is the role the lock gives the module (`NODE_MODULE_ROLE_DIFFERS`);
+- the `node` on the path is in the version's `engines` (`NODE_MODULE_NODE_MISSING`).
+
+The host does not hash the installed files again before a start: a file changed by hand inside `node_modules` is not caught. Node looks for a package the module's own tree lacks in every `node_modules` folder above it, so the project's own `node_modules` stays reachable: the person's own packages can be loaded by a module that asks for a name its tree lacks.
+
 ## Changes
 
 - **Version 1:** first version, in the release that ships `listen-fire add`. A name is found in [the modules list](modules-list.md), and a lock entry may carry `listed`. A registry entry may carry the annotation `org.opencontainers.image.source`. A writer's config blob and JSON texts follow [What a writer writes](#what-a-writer-writes).
