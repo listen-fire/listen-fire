@@ -1085,12 +1085,22 @@ test('pin command: exits 3 when the log names nothing, 0 when it pinned, 1 when 
 
 test('the last line of the offline proof always carries the offline clause, before any skip, stand in or pin clause', async () => {
   const { lastLine } = await import('./proof-line.mjs');
-  const bare = lastLine({ skips: [], standIns: [], pins: undefined });
+  const bare = lastLine({ skips: [], standIns: [], pins: undefined, noLicence: [] });
   assert.match(bare, /^every step passed, offline against a local engine \(not run: npm staging, the other platforms' tools; stood in: /);
   assert.notEqual(bare, 'every step passed');
-  const full = lastLine({ skips: ['a: x'], standIns: ['b: y'], pins: [{ kind: 'direct' }, { kind: 'held' }, { kind: 'held' }] });
+  const full = lastLine({ skips: ['a: x'], standIns: ['b: y'], pins: [{ kind: 'direct' }, { kind: 'held' }, { kind: 'held' }], noLicence: [] });
   assert.ok(full.indexOf('offline against a local engine') < full.indexOf(', but skipped: a: x.'), full);
   assert.match(full, / stood in for: b: y\. offline pins \(1 direct, 2 held\): each printed above, none written into the module\.$/);
+});
+
+test('a bundled package with no licence stated is counted and named in the last line; none adds nothing', async () => {
+  const { lastLine, unlicensed } = await import('./proof-line.mjs');
+  const notice = noticeText({ MIT: [{ name: 'zod', versions: ['4.6.7'] }], UNKNOWN: [{ name: 'odd', versions: ['1.0.0'] }, { name: '@s/no', versions: ['2.0.0', '2.1.0'] }] });
+  assert.deepEqual(unlicensed(notice), ['@s/no@2.0.0', '@s/no@2.1.0', 'odd@1.0.0']);
+  const line = lastLine({ skips: [], standIns: [], pins: undefined, noLicence: unlicensed(notice) });
+  assert.match(line, /, but 3 bundled packages with no licence stated: @s\/no@2\.0\.0, @s\/no@2\.1\.0, odd@1\.0\.0\.$/);
+  assert.equal(lastLine({ skips: [], standIns: [], pins: undefined, noLicence: unlicensed(noticeText({ MIT: [{ name: 'zod', versions: ['4.6.7'] }] })) }), lastLine({ skips: [], standIns: [], pins: undefined, noLicence: [] }));
+  assert.doesNotMatch(lastLine({ skips: [], standIns: [], pins: undefined, noLicence: [] }), /licence/);
 });
 
 test('against-local-engine.sh builds its last line with proof-line.mjs and prints no bare pass line', () => {

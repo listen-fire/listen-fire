@@ -480,5 +480,5 @@ done
 # The last line says in full what the run did not prove. This proof runs against a local engine with no network, so it always carries the offline
 # clause: the bare "every step passed" is for a proof with the network and released packages, which this script is not (scripts/proof-line.mjs).
 # An assignment, so a failure of the script stops the proof instead of printing a line without it.
-line="$(node "$here/scripts/proof-line.mjs" --skips "$skips" --stand-ins "$stand_ins" --pins "$pins")"
+line="$(node "$here/scripts/proof-line.mjs" --skips "$skips" --stand-ins "$stand_ins" --pins "$pins" --notice "$scratch/repo/NOTICE")"
 step "$line"
