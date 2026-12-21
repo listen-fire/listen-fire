@@ -23,9 +23,12 @@ export type Reach = 'not sent' | 'not processed' | 'may have reached';
 /** JSON-RPC's own refusals of a request (parse error, invalid request, method not found, invalid params): the server did not run the tool. */
 const PROTOCOL_REFUSALS = new Set([-32700, -32600, -32601, -32602]);
 
-/** A status by which the server says it did not take the request: a 4xx other than 408 (a 408 is only a clock that ran out), or a redirect. */
+/** A status by which the server says it did not process the request: a 4xx
+ *  other than 408 (a 408 is only a clock that ran out), or a 307 or 308 (the
+ *  request is to be made again elsewhere, unchanged). Any other 3xx may come
+ *  after the server handled a post (post, then redirect). */
 export function turnedAway(status: number): boolean {
-  return status >= 300 && status < 500 && status !== 408;
+  return status === 307 || status === 308 || (status >= 400 && status < 500 && status !== 408);
 }
 
 /**

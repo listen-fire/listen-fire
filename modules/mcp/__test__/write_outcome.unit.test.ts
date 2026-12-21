@@ -99,6 +99,16 @@ describe('a failed call to a tool that changes things', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it.each([301, 302, 303, 300, 304])('a %i that was not followed may have applied: the server may have handled the post first', async (status) => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
+  });
+
+  it.each([307, 308])('a %i that was not followed was not applied: the server did not process it', async (status) => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+  });
+
   it('a 429, then a 503 on the one attempt sent again, may have applied: two requests carried the call', async () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '1' }, { rpc: 'tools/call', tool: 'create_issue', status: 503, retryAfter: '1' });
     expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
