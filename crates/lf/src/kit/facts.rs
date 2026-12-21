@@ -32,6 +32,15 @@ pub struct Facts {
     pub state_writes: Vec<String>,
     /// `lf.kit.kindByBody`: what a request is, told by its JSON body, for a vendor whose every request is one POST to one path.
     pub kind_by_body: Vec<BodyMatch>,
+    /// `lf.kit.where`: the record types the kit's read programs read only with a filter, for a read that answers only what its WHERE names.
+    pub filters: Vec<ReadFilter>,
+}
+
+/// One entry of `lf.kit.where`: a record type, and the fields and values every walk onto it is narrowed by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadFilter {
+    pub type_name: String,
+    pub fields: Vec<(String, Value)>,
 }
 
 /// What a request is to the kit's judges: a write, a read, or neither (a handshake, or a listing the run should not judge).
@@ -202,7 +211,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody", "where"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -268,6 +277,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         .transpose()?;
     let only_reads = patterns(kit.get("onlyReads"), "lf.kit.onlyReads")?;
     let kind_by_body = body_matches(kit.get("kindByBody"))?;
+    let filters = read_filters(kit.get("where"))?;
     let slow_down = object(kit.get("slowDown"), "lf.kit.slowDown")?
         .map(|s| -> Result<SlowDownAnswer, String> {
             let status = s.get("status").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("lf.kit.slowDown.status must be an HTTP status number")?;
@@ -331,7 +341,36 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         deliveries,
         state_writes,
         kind_by_body,
+        filters,
     })
+}
+
+/// `lf.kit.where`: `{ "<record type>": { "<field>": <text, number, true or false> } }`. Keyed by type, not written as WHERE text, because the
+/// kit decides which walks its read programs take and puts the filter on every one that lands on the type.
+fn read_filters(value: Option<&Value>) -> Result<Vec<ReadFilter>, String> {
+    let types = match value {
+        None => return Ok(Vec::new()),
+        Some(Value::Object(types)) => types,
+        Some(_) => return Err("lf.kit.where must be an object: { \"<record type>\": { \"<field>\": <value> } }".into()),
+    };
+    types
+        .iter()
+        .map(|(type_name, fields)| {
+            let at = format!("lf.kit.where.{type_name}");
+            let fields = match fields {
+                Value::Object(fields) if !fields.is_empty() => fields,
+                _ => return Err(format!("{at} must be an object naming at least one field and the value the read asks for, such as {{ \"Cell\": \"A1\" }}")),
+            };
+            let fields = fields
+                .iter()
+                .map(|(field, value)| match value {
+                    Value::String(_) | Value::Number(_) | Value::Bool(_) => Ok((field.clone(), value.clone())),
+                    _ => Err(format!("{at}.{field} must be text, a number, true or false: the read asks for records whose field equals it")),
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(ReadFilter { type_name: type_name.clone(), fields })
+        })
+        .collect()
 }
 
 /// `lf.kit.kindByBody`: `[{ "match": { "<member path>": <value> }, "kind": "write" | "read" | "neither" }]`, the first entry that takes a request deciding.
@@ -828,6 +867,30 @@ mod tests {
         assert_eq!(refused(r#"[{ "match": { "params": { "name": "x" } }, "kind": "write" }]"#), r#"lf.kit.kindByBody[0].match.params must be text, a number, true, false or null: a member is matched by its value"#);
         assert_eq!(refused(r#"[{ "match": { "params..name": "x" }, "kind": "write" }]"#), r#"lf.kit.kindByBody[0].match has "params..name", which is no member's path: name members joined by ., such as params.name"#);
         assert_eq!(refused(r#"[{ "match": { "method": "x" }, "kind": "write", "path": "/rpc" }]"#), r#"lf.kit.kindByBody[0] has "path", which the kit does not read (it reads: match, kind)"#);
+    }
+
+    #[test]
+    fn a_filter_is_read_by_record_type_with_its_fields_and_values() {
+        let dir = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] }, "where": { "Cell": { "Cell": "A1" }, "Label": { "Code": "red", "Rank": 2, "Open": false } } } } }"#);
+        let filters = facts_in("@lf/x", &dir).unwrap().filters;
+        assert_eq!(
+            filters,
+            vec![
+                ReadFilter { type_name: "Cell".into(), fields: vec![("Cell".into(), serde_json::json!("A1"))] },
+                ReadFilter { type_name: "Label".into(), fields: vec![("Code".into(), serde_json::json!("red")), ("Open".into(), serde_json::json!(false)), ("Rank".into(), serde_json::json!(2))] },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filter_that_is_not_an_object_of_fields_and_plain_values_is_refused_by_name() {
+        let refused = |filters: &str| facts_in("@lf/x", &folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "where": {filters} }} }} }}"#))).err().unwrap();
+        assert_eq!(refused(r#"["Cell"]"#), r#"lf.kit.where must be an object: { "<record type>": { "<field>": <value> } }"#);
+        assert_eq!(refused(r#"{ "Cell": "A1" }"#), r#"lf.kit.where.Cell must be an object naming at least one field and the value the read asks for, such as { "Cell": "A1" }"#);
+        assert_eq!(refused(r#"{ "Cell": {} }"#), r#"lf.kit.where.Cell must be an object naming at least one field and the value the read asks for, such as { "Cell": "A1" }"#);
+        for value in ["null", "[\"A1\"]", "{ \"a\": 1 }"] {
+            assert_eq!(refused(&format!(r#"{{ "Cell": {{ "Cell": {value} }} }}"#)), "lf.kit.where.Cell.Cell must be text, a number, true or false: the read asks for records whose field equals it");
+        }
     }
 
     #[test]

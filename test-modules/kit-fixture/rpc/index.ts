@@ -1,13 +1,15 @@
 // `@lf/kit-rpc`: a tiny module over a made up vendor that is reached as an MCP server is, which the module test
 // kit's own tests run against. Every request is one JSON-RPC POST to the one address the credential's `url` holds
 // (`lf.addressField`), so nothing in a request's method or path tells a read from a write: only its body does.
-// Each call starts with an `initialize`, as an MCP client's session does.
+// Each call starts with an `initialize`, as an MCP client's session does. A thing's `Labels` are read by their codes, which the hop's WHERE
+// names (`-[l:Labels WHERE l.Code == "red"]->`), as Google Sheets' cells are read by their addresses: with no code there is nothing to read.
 
 import type { Adapter, EdgesFromResult, GetFieldValueInput, GetRelatedInput, RelatedResult, WriteInput, WriteResult } from 'movement-engine/public/adapter';
 import type { AdapterManifest } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
+import type { Expression } from 'engine-contracts/expression/expression';
 
-import { ADAPTER_META_TYPE_ID, META_RECORD_TYPE, makeStablePosition } from 'movement-engine/public/catalog';
+import { ADAPTER_META_TYPE_ID, META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { CredentialRefusedError, WriteNotAppliedError, defineModule, retryingFetch, type ModuleContext } from 'module-kit';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { uniformWalk } from 'module-kit/adapter/hop';
@@ -15,7 +17,9 @@ import { uniformWalk } from 'module-kit/adapter/hop';
 const ADAPTER_TYPE = 'kit_rpc';
 const ACCOUNT_TYPE_ID = 'kit_rpc:account';
 const THING_TYPE_ID = 'kit_rpc:thing';
+const LABEL_TYPE_ID = 'kit_rpc:label';
 const THINGS = 'Things';
+const LABELS = 'Labels';
 
 const ROOT: SchemaTypeDescriptor = {
   typeId: META_RECORD_TYPE,
@@ -33,10 +37,35 @@ const THING: SchemaTypeDescriptor = {
     { fieldId: 'id', displayName: 'Id', kind: 'string', writable: false, required: true },
     { fieldId: 'name', displayName: 'Name', kind: 'string', writable: true, required: true },
   ],
+  references: [
+    {
+      fieldId: LABELS,
+      targetTypeId: LABEL_TYPE_ID,
+      cardinality: 'many',
+      direction: 'outgoing',
+      name: LABELS,
+      description: 'The thing\'s labels, read by their codes: `-[l:Labels WHERE l.Code == "red"]->`. With no code in the WHERE there is nothing to read.',
+      capability: { filter: 'native', supportsLimit: false },
+    },
+  ],
+};
+
+const LABEL: SchemaTypeDescriptor = {
+  typeId: LABEL_TYPE_ID,
+  displayName: 'Label',
+  description: 'A label on a thing, read by its code.',
+  fields: [
+    { fieldId: 'Code', displayName: 'Code', kind: 'string', writable: false, required: true },
+    { fieldId: 'Text', displayName: 'Text', kind: 'string', writable: false, required: true },
+  ],
   references: [],
 };
 
-const ENTRY_POINTS: SchemaEntryPoint[] = [{ typeId: THING_TYPE_ID, displayName: 'Thing', writable: true, readable: true, collectionName: THINGS, description: 'Every thing.' }];
+// A label is listed though it cannot be read on its own, as Google Sheets lists its Cell, so a program can name it and its fields are checked.
+const ENTRY_POINTS: SchemaEntryPoint[] = [
+  { typeId: THING_TYPE_ID, displayName: 'Thing', writable: true, readable: true, collectionName: THINGS, description: 'Every thing.' },
+  { typeId: LABEL_TYPE_ID, displayName: 'Label', writable: false, readable: false },
+];
 
 export const KIT_RPC_MANIFEST: AdapterManifest = {
   adapterType: ADAPTER_TYPE,
@@ -48,6 +77,23 @@ export const KIT_RPC_MANIFEST: AdapterManifest = {
 };
 
 type Thing = { id: string; name: string };
+type Label = { Code: string; Text: string };
+
+/** The codes a hop's WHERE asks for: each `Code == "<code>"`, under AND or OR. */
+function codesIn(where: Expression | undefined): string[] {
+  const found: string[] = [];
+  const visit = (e: Expression): void => {
+    if (e.type === 'logical' && (e.op === 'and' || e.op === 'or')) return e.operands.forEach(visit);
+    if (e.type !== 'compare' || e.op !== 'eq') return;
+    // `l.Code` inside the hop arrives as a field of the hop (edge_property).
+    const property = [e.left, e.right].find((side) => side.type === 'property' || side.type === 'edge_property');
+    const literal = [e.left, e.right].find((side) => side.type === 'static');
+    if ((property?.type !== 'property' && property?.type !== 'edge_property') || property.propertyTypeId.toLowerCase() !== 'code') return;
+    if (literal?.type === 'static' && typeof literal.value === 'string' && !found.includes(literal.value)) found.push(literal.value);
+  };
+  if (where !== undefined) visit(where);
+  return found;
+}
 
 function field(value: unknown, key: string): unknown {
   return typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
@@ -107,6 +153,18 @@ class RpcClient {
     return things;
   }
 
+  async labels(thing: string, codes: string[]): Promise<Label[]> {
+    await this.call('initialize', undefined, false);
+    const answered = field(await this.call('tools/call', { name: 'get_labels', arguments: { thing, codes } }, false), 'labels');
+    return Array.isArray(answered)
+      ? answered.flatMap((label): Label[] => {
+          const code = field(label, 'code');
+          const text = field(label, 'text');
+          return typeof code === 'string' && typeof text === 'string' ? [{ Code: code, Text: text }] : [];
+        })
+      : [];
+  }
+
   async createThing(name: string): Promise<Thing> {
     await this.call('initialize', undefined, false);
     const made = thingOf(await this.call('tools/call', { name: 'create_thing', arguments: { name } }, true));
@@ -135,7 +193,14 @@ export class KitRpcAdapter extends BaseAdapter implements Adapter {
 
   async describe(typeRef: string): Promise<SchemaTypeDescriptor | null> {
     if (typeRef === ADAPTER_META_TYPE_ID || typeRef === ACCOUNT_TYPE_ID) return { ...ROOT, typeId: ACCOUNT_TYPE_ID };
-    return (await this.resolveTypeRef(typeRef)) === THING_TYPE_ID ? THING : null;
+    switch (await this.resolveTypeRef(typeRef)) {
+      case THING_TYPE_ID:
+        return THING;
+      case LABEL_TYPE_ID:
+        return LABEL;
+      default:
+        return null;
+    }
   }
 
   async edgesFrom(position: SourcePosition): Promise<EdgesFromResult | null> {
@@ -147,8 +212,15 @@ export class KitRpcAdapter extends BaseAdapter implements Adapter {
   }
 
   async getRelated(input: GetRelatedInput): Promise<RelatedResult[]> {
-    if (input.direction !== 'outgoing' || input.position.recordType !== META_RECORD_TYPE || input.fieldId !== THINGS) return [];
-    return (await (await this.client()).listThings()).map(thingPosition);
+    if (input.direction !== 'outgoing') return [];
+    if (input.position.recordType === META_RECORD_TYPE && input.fieldId === THINGS) return (await (await this.client()).listThings()).map(thingPosition);
+    if (input.position.recordType !== 'Thing' || (await this.resolveEdgeReadId(input.position.recordType, input.fieldId)) !== LABELS) return [];
+    const codes = codesIn(input.where);
+    if (codes.length === 0) return [];
+    const thing = field(positionData(input.position), 'id');
+    if (typeof thing !== 'string') return [];
+    const labels = await (await this.client()).labels(thing, codes);
+    return labels.map((label) => ({ position: makeStablePosition({ adapterType: ADAPTER_TYPE, recordType: 'Label', recordId: `${thing}:${label.Code}`, data: { ...label } }) }));
   }
 
   async createRecord(input: WriteInput): Promise<WriteResult> {

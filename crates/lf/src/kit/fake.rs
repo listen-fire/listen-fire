@@ -321,6 +321,7 @@ mod tests {
             deliveries: Default::default(),
             state_writes: vec![],
             kind_by_body: vec![],
+            filters: vec![],
         }
     }
 

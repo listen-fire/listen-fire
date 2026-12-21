@@ -264,9 +264,9 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
     }
 }
 
-async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, Stop> {
+async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>, filters: &[facts::ReadFilter]) -> Result<ReadPlan, Stop> {
     let show = modules_show(tool, connect.module).await?;
-    Ok(read_plan_of(tool, connect, &show).await?.plan)
+    Ok(read_plan_of(tool, connect, &show, filters).await?.plan)
 }
 
 /// The read plan, and the module's connection as the catalog names it.
@@ -289,7 +289,8 @@ async fn catalog_json(tool: &Tool) -> Result<(Js, String), Stop> {
     Ok((snapshot, said))
 }
 
-async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Result<Planned, Stop> {
+/// `filters` (`lf.kit.where`) are held against the plan before any program is written, so one naming a type no walk lands on stops the kit by name.
+async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js, filters: &[facts::ReadFilter]) -> Result<Planned, Stop> {
     let module = connect.module;
     let from_account = show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) == Some("account");
     let described = if from_account { None } else { Some(programs::read_plan_of_module(show)?) };
@@ -305,7 +306,7 @@ async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Resu
         Some(plan) => ReadPlan { refusals: programs::refusals_of_catalog(&snapshot, &adapter)?, ..plan },
         None => programs::read_plan_of_catalog(&snapshot, &adapter)?,
     };
-    Ok(Planned { plan, adapter })
+    Ok(Planned { plan: programs::filtered(plan, filters)?, adapter })
 }
 
 struct InPlace<'a> {
@@ -433,7 +434,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
         let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
         return functions::tested_with_vendor(&vendor, options).await;
     }
-    let Planned { plan, adapter } = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show).await?;
+    let Planned { plan, adapter } = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show, &facts.filters).await?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -469,6 +470,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let delivered = facts.deliveries.programs.iter().map(|delivery| delivery.program.clone()).collect();
     let mut used = credential_used(&facts, &format!("{}{fake_path}", proxy.url));
     used.extend(told_by_body(&facts, &with_second_read));
+    used.extend(plan.filters.iter().map(|filter| report::Used { declared: "where", label: "read with a filter", says: format!("every walk onto {} reads WHERE {}", filter.type_name, programs::condition(filter, None)) }));
     reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered, refused, used }, options)
 }
 
@@ -625,7 +627,7 @@ async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true }, classify_of(facts)).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project(facts)?;
     tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
-    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
+    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &facts.filters).await?;
     programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -692,7 +694,7 @@ struct Account<'a> {
 async fn record_shapes(account: &Account<'_>, fake: &shapes::FakeAnswers) -> Result<shapes::Recording, Stop> {
     let Account { module, facts, options, proxy, origin, tool, connect_with } = *account;
     tool::set_up_live(tool, &LiveSetup { facts, base_url: proxy.url.clone(), settings: &options.settings }).await?;
-    let plan = read_plan(tool, &ConnectLine { module, with: connect_with }).await?;
+    let plan = read_plan(tool, &ConnectLine { module, with: connect_with }, &facts.filters).await?;
     programs_in_place(tool, &InPlace { facts, plan: &plan, connect_with, only_reads: true }).await?;
     proxy.take();
     let ran = tool::run_program(tool, programs::READ_FUNCTION).await;
@@ -1080,7 +1082,7 @@ mod tests {
         std::fs::write(&exe, "#!/bin/sh\necho 'movements/kit_reads.mvt:3: no type Pipeline Tracker' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let facts = facts::facts_in("@lf/x", &module).unwrap();
-        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new(), refusals: Default::default() };
+        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new(), refusals: Default::default(), filters: Vec::new() };
         let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
 
         let live = Tool::at(Place { exe: exe.clone(), dir: project.clone() }, &facts).withholding_output();

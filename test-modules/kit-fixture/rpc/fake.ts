@@ -5,6 +5,7 @@
 //   initialize                                -> { server }
 //   tools/call list_things  { cursor? }       -> { things, next }, two a page
 //   tools/call create_thing { name }          -> { id, name }
+//   tools/call get_labels   { thing, codes }  -> { labels }: only the labels whose code is asked for, as a vendor's lookup by key answers
 
 import { createServer, type ServerResponse } from 'node:http';
 
@@ -16,6 +17,10 @@ const things = [
   { id: 't3', name: 'Chisel' },
 ];
 let nextId = 1;
+const LABELS = [
+  { code: 'red', text: 'Urgent' },
+  { code: 'blue', text: 'Later' },
+];
 
 function answer(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -45,6 +50,11 @@ function result(call: Call): { result: unknown } | { error: { code: number; mess
     const made = { id: `made-${nextId++}`, name: thingName };
     things.push(made);
     return { result: made };
+  }
+  if (name === 'get_labels') {
+    const codes = field(args, 'codes');
+    const asked = Array.isArray(codes) ? codes : [];
+    return { result: { labels: LABELS.filter((label) => asked.includes(label.code)) } };
   }
   return { error: { code: -32602, message: `no tool ${String(name)}` } };
 }

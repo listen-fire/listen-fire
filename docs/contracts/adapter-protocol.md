@@ -2856,6 +2856,7 @@ The kit refuses a key it does not know, and says which.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
 - `deliveries`: the write programs a delivery starts, for a module whose writes answer a record only the vendor delivers, and the deliveries the module must refuse ([A program a delivery starts](#a-program-a-delivery-starts)).
 - `stateWrites`: the write programs whose write lands in the module's state, not at the vendor ([A write that lands in the module's state](#a-write-that-lands-in-the-modules-state)).
+- `where`: the record types the kit's read programs read only with a filter, for a read that answers only what its `WHERE` names ([A read that needs a filter](#a-read-that-needs-a-filter)).
 
 ### Write programs
 
@@ -2886,6 +2887,20 @@ The program must pass `listen-fire check`. Do not name a program `kit_reads` or 
 The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. A module with no collection a program can read has no list to page, so the kit skips that last check for it, and the report says so in a line of its own: `second page  not applicable: the module has no collection a program can read, so it has no list to page`. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, or one a `kindByBody` entry tells is a read, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
 
 A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not read such a record. A write program can still answer one, when a delivery starts it.
+
+### A read that needs a filter
+
+Some reads answer only what the hop's `WHERE` names. Google Sheets' `Cells` of a spreadsheet is one: a grid has no list of its cells, so the module reads the cells whose addresses the `WHERE` gives (`-[c:Cells WHERE c.Cell == "A1"]->`), and none without one. The kit's read programs read every link with no `WHERE`, so such a link lands nothing, and no seeding can change that.
+
+`where` names, for a record type, the fields and values the kit narrows every walk onto that type by. It is keyed by the type the walk lands on, not by the link: every link to that type, in the read program and in the second read, is narrowed the same way. Each value is text, a number, `true` or `false`, and the record's field must equal it. With several fields, all must hold.
+
+```json
+"where": { "Cell": { "Cell": "A1" } }
+```
+
+The kit writes the `WHERE` through the hop's own name for the record (`-[r23:Cells WHERE r23.Cell == "A1"]->`), so the module receives each field as a field of the hop (`edge_property`), as from any program. A read with a filter is judged as any other read. A type without one is read as before. The text report says so in a line of its own for each type, for example `read with a filter          every walk onto Cell reads WHERE Cell == "A1"`.
+
+The kit refuses by name, before it runs any program, a type that no walk of its read program lands on, and a value that is an object, a list or `null`. A module the kit tests by its functions has no read program, so `where` is refused for it too.
 
 ### A program a delivery starts
 

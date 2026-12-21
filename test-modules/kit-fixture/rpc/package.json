@@ -18,7 +18,8 @@
         { "match": { "method": "initialize" }, "kind": "neither" },
         { "match": { "method": "tools/call", "params.name": "create_thing" }, "kind": "write" },
         { "match": { "method": "tools/call" }, "kind": "read" }
-      ]
+      ],
+      "where": { "Label": { "Code": "red" } }
     }
   }
 }

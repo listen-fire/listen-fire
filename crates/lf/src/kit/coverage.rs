@@ -295,7 +295,7 @@ mod tests {
 
     fn second_read(returned: &str) -> NestedRun {
         let record = RecordRead { type_name: "Thing".into(), fields: vec![], links: vec![LinkRead { name: "Owner".into(), target: "Person".into(), expanded: None }] };
-        NestedRun { read: NestedRead { collections: vec![CollectionRead { name: "Things".into(), record }], reads: vec![("Thing".into(), "Owner".into())] }, run: program("kit_reads_nested", run_returning(returned), vec![]) }
+        NestedRun { read: NestedRead { collections: vec![CollectionRead { name: "Things".into(), record }], filters: vec![], reads: vec![("Thing".into(), "Owner".into())] }, run: program("kit_reads_nested", run_returning(returned), vec![]) }
     }
 
     #[test]
