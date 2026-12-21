@@ -661,7 +661,7 @@ test('the entry the export check prints, with its package count one less, is ref
 });
 
 // A module with an optional package for another system installs with the count the export prints: the tool counts the entries of the module's own
-// shrinkwrap (5 pinned packages and the module, of which npm places 5 here), not what npm placed on this machine.
+// shrinkwrap (the module, four pinned packages and the one for Windows: 6 entries, of which npm places 5 here), not what npm placed on this machine.
 test('the entry the export check prints for a module with an optional package for another system is the one listen-fire add installs', { skip: SKIP }, async () => {
   const at = await world();
   const { tarball, integrity } = packFixture(at, {
