@@ -55,7 +55,7 @@ test('with drafts enabled, a program creates a draft and a reply draft, and neit
     assert.equal(fresh?.subject, 'Your Q3 figures');
     assert.equal(fresh?.body, 'Draft for Henry to check.');
     assert.equal(reply?.threadId, 't-q3');
-    assert.equal(reply?.to, 'Rita <rita@acme.example>');
+    assert.equal(reply?.to, '"Rita" <rita@acme.example>');
     assert.equal(reply?.inReplyTo, '<m-q3@fake-gmail.local>');
   } finally {
     await fake.stop();
