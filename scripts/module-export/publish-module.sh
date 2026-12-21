@@ -26,7 +26,10 @@
 # component's. It installs none of the module's packages and runs none of its
 # code. publish.yml's publish job uses it, with the files the job before it
 # uploaded (the verify job's). For a module with a component it checks that
-# the tarball carries the tested component; it pushes nothing.
+# the tarball carries the tested component, read from the tarball by the
+# strict reader (filesIn in scripts/install-matches-shrinkwrap.mjs, the way
+# listen-fire add reads a package file), with nothing unpacked and no tar;
+# it pushes nothing.
 # --npm-only stages the npm package and pushes nothing: for a tag whose
 # component the registry already has, when staging on npm failed.
 # LF_SKIP_NPM=1 stages nothing on npm (by hand, after the push).
@@ -151,10 +154,26 @@ if [ "$npm_package" = true ]; then
   found="$(node "$root/scripts/sha256.mjs" "$tarball")"
   [ "$found" = "$npm_tested" ] || { echo "Expected .checked/$name.tgz to be the npm tarball the check tested, $npm_tested; found $found." >&2; exit 1; }
   if [ "$kind" != process ]; then
-    mkdir "$scratch/unpacked"
-    tar -xzf "$tarball" -C "$scratch/unpacked"
-    in_package="$(node "$root/scripts/sha256.mjs" "$scratch/unpacked/package/${component#modules/$name/}")"
-    [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
+    # Read by the strict reader, the way listen-fire add reads a package file, with nothing unpacked. The reader's path is the last argument
+    # because the reader runs its own command when the first one names it.
+    in_package="$(node --input-type=module -e '
+      const [tarball, inside, reader] = process.argv.slice(1);
+      const { readFileSync } = await import("node:fs");
+      const { createHash } = await import("node:crypto");
+      const { pathToFileURL } = await import("node:url");
+      const { filesIn } = await import(pathToFileURL(reader).href);
+      const { Refusal } = await import(new URL("load-semver.mjs", pathToFileURL(reader)).href);
+      let files;
+      try {
+        files = filesIn(readFileSync(tarball), [inside]);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        console.error(`Expected .checked/${tarball.split("/").pop()} to be a package file listen-fire add reads; it ${error.message}. Nothing was published.`);
+        process.exit(1);
+      }
+      console.log(files.has(inside) ? `sha256:${createHash("sha256").update(files.get(inside)).digest("hex")}` : "no file");
+    ' "$tarball" "${component#modules/$name/}" "$root/scripts/install-matches-shrinkwrap.mjs")"
+    [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested, as package/${component#modules/$name/}; it carries $in_package. Nothing was published." >&2; exit 1; }
   fi
   echo ".checked/$name.tgz: $npm_tested, the tarball the check tested"
   if [ "$gate_passed_given" = true ]; then

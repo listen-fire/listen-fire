@@ -2457,8 +2457,8 @@ test('pack check: a packed file is read strictly before anything is unpacked; a 
   }
 });
 
-test('the release path unpacks a packed file with no tar of its own: verify-module.sh and pack-module.mjs run no tar', () => {
-  for (const file of ['verify-module.sh', 'pack-module.mjs']) {
+test('the release path unpacks a packed file with no tar of its own: verify-module.sh, pack-module.mjs, publish-module.sh and push-component.sh run no tar', () => {
+  for (const file of ['verify-module.sh', 'pack-module.mjs', 'publish-module.sh', 'push-component.sh']) {
     const code = fs.readFileSync(path.join(here, file), 'utf8').split('\n').filter((line) => !/^\s*(#|\/\/)/.test(line)).join('\n');
     assert.ok(!/\btar\b/.test(code), `${file} runs tar: ${code.split('\n').filter((line) => /\btar\b/.test(line)).join(' | ')}`);
   }
@@ -3494,4 +3494,23 @@ test('publish-module.sh by hand for a module with a component: the check, then t
   assert.equal(roleRan.status, 0, roleRan.out);
   assert.deepEqual(roleRan.calls, ['check-module.sh modules/comp', 'listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], roleRan.out);
   assert.match(roleRan.stdout, /Nothing is staged on npm: modules\/comp\/package\.json gives lf\.role/);
+});
+
+test('publish-module.sh --checked, for a module with a component: the tarball is read by the strict reader before its component is compared; a symbolic link entry, a climbing path and a tarball without the component are each refused by name, nothing is unpacked, and nothing is staged', () => {
+  const manifest = JSON.stringify({ name: '@listen-fire/comp' });
+  const component = '\0asm the component the check built';
+  for (const [what, entries, said] of [
+    ['a symbolic link entry', [{ name: 'package/package.json', body: manifest }, { name: 'package/dist', type: '2' }, { name: 'package/dist/comp.wasm', body: component }], /Expected \.checked\/comp\.tgz to be a package file listen-fire add reads; it holds "package\/dist", an entry that is neither a file nor a folder \(tar type "2"\)\. Nothing was published\./],
+    ['a climbing path', [{ name: 'package/package.json', body: manifest }, { name: 'package/../dist/comp.wasm', body: component }], /holds "package\/\.\.\/dist\/comp\.wasm", a name with an empty, `\.` or `\.\.` part/],
+    ['no component', [{ name: 'package/package.json', body: manifest }], /Expected the npm tarball to carry the component the check tested, sha256:[0-9a-f]{64}, as package\/dist\/comp\.wasm; it carries no file\. Nothing was published\./],
+    ['another component', [{ name: 'package/package.json', body: manifest }, { name: 'package/dist/comp.wasm', body: 'another build' }], /it carries sha256:[0-9a-f]{64}\. Nothing was published\./],
+  ]) {
+    const { root, run, sri } = componentRoot({ tarballEntries: entries });
+    const ran = run('publish-module.sh', ['--checked', '--gate-passed', sri], { GITHUB_ACTIONS: 'true' });
+    assert.notEqual(ran.status, 0, `${what}: ${ran.out}`);
+    assert.match(ran.out, said, what);
+    assert.deepEqual(ran.calls, [], `${what}: nothing staged`);
+    assert.deepEqual(fs.readdirSync(root).filter((entry) => /^lf-modules-publish-/.test(entry)), [], `${what}: the scratch folder is gone`);
+    assert.ok(!fs.existsSync(path.join(root, 'dist')) && !fs.existsSync(path.join(root, 'package')), `${what}: nothing unpacked`);
+  }
 });
