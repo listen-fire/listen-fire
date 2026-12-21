@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkInstalled, checkPacked, decide, loadSemver, overrideKey, parseMissing, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { noticeText, parseLicenses } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
@@ -967,4 +968,93 @@ test('check-module: what a role module skips is kept, one line each, in .checked
     'unit tests (no test script; it fills the files role)',
     'the kit run (modules test; it does not take a module that fills the files role yet)',
   ]);
+});
+
+// ---- the offline pins stay inside what the modules declare ------------------
+
+const semver = loadSemver(path.resolve(here, '../..'));
+const manifestsOf = (declared) => [{ folder: 'foo', manifest: { name: '@listen-fire/foo', ...declared } }];
+const LOCK = `lockfileVersion: '9.0'
+
+packages:
+
+  tldts-core@6.1.44:
+    resolution: {integrity: sha512-x}
+
+  tldts-core@7.0.1:
+    resolution: {integrity: sha512-y}
+
+snapshots:
+
+  tldts-core@6.1.44: {}
+
+  tldts-core@7.0.1: {}
+`;
+const pinFor = (missing, declared, options = {}) => decide({ missing, manifests: manifestsOf(declared), lock: readLock(options.lock ?? LOCK), parentDependencies: () => undefined, semver, existing: options.existing ?? [] });
+const pinRefusal = (fn, pattern) => assert.throws(fn, (error) => error instanceof PinRefusal && pattern.test(error.message), `expected a refusal matching ${pattern}`);
+
+test('pins: a missing direct dependency is pinned to the lock file version inside the declared range', () => {
+  const pin = pinFor({ name: 'tldts-core', version: '7.4.0' }, { dependencies: { 'tldts-core': '^7.0.0' } });
+  assert.deepEqual([pin.kind, pin.version, pin.range, overrideKey(pin)], ['direct', '7.0.1', '^7.0.0', 'tldts-core']);
+});
+
+test('pins: a version outside the declared range is refused, naming the range and what the lock file holds', () => {
+  pinRefusal(() => pinFor({ name: 'tldts-core', version: '10.1.0' }, { dependencies: { 'tldts-core': '^10.0.0' } }), /"\^10\.0\.0" \(modules\/foo\/package\.json\).*it holds 6\.1\.44, 7\.0\.1/);
+});
+
+test('pins: every module that declares the package must be satisfied, peer dependencies included', () => {
+  const both = { dependencies: { 'tldts-core': '^7.0.0' }, peerDependencies: { 'tldts-core': '>=6 <7' } };
+  pinRefusal(() => pinFor({ name: 'tldts-core', version: '7.4.0' }, both), /"\^7\.0\.0" \(modules\/foo\/package\.json\) and ">=6 <7"/);
+});
+
+test('pins: a range the proof cannot judge is refused by name, not passed', () => {
+  pinRefusal(() => pinFor({ name: 'tldts-core', version: '7.4.0' }, { dependencies: { 'tldts-core': 'workspace:^' } }), /not.*published version range|as a published version range; found "workspace:\^"/);
+});
+
+test('pins: the same package missing after its pin is refused, not pinned again', () => {
+  const existing = [{ kind: 'direct', name: 'tldts-core', version: '7.0.1', range: '^7.0.0' }];
+  pinRefusal(() => pinFor({ name: 'tldts-core', version: '7.0.1' }, { dependencies: { 'tldts-core': '^7.0.0' } }, { existing }), /store to hold tldts-core 7\.0\.1, which the proof pinned it to/);
+});
+
+test('pins: pnpm\'s log names the missing package and the packages that asked for it', () => {
+  const log = ' ERR_PNPM_NO_OFFLINE_TARBALL  A package is missing from the store but cannot download it in offline mode. The missing package may be downloaded from https://registry.npmjs.org/qs/-/qs-6.17.2.tgz.\n\nThis error happened while installing the dependencies of @modelcontextprotocol/sdk@1.32.1\n at express@5.3.0\n';
+  assert.deepEqual(parseMissing(log), [{ name: 'qs', version: '6.17.2', parent: { name: 'express', version: '5.3.0' } }]);
+  const plain = ' ERR_PNPM_NO_OFFLINE_TARBALL  A package is missing ... https://registry.npmjs.org/@scope/pkg/-/pkg-1.2.3-beta.1.tgz.\n';
+  assert.deepEqual(parseMissing(plain), [{ name: '@scope/pkg', version: '1.2.3-beta.1', parent: undefined }]);
+  assert.deepEqual(parseMissing('Done\n'), []);
+});
+
+test('packed: an engine package that does not satisfy a module\'s declared range stops the proof, naming both', () => {
+  const manifests = manifestsOf({ devDependencies: { '@listen-fire/engine': '^0.18.0' }, peerDependencies: { '@listen-fire/engine': '>=0.12.0 <1.0.0' } });
+  const lines = checkPacked({ manifests, packed: [{ name: '@listen-fire/engine', version: '0.18.2' }, { name: '@listen-fire/handbook', version: '0.18.0' }], semver, engine: '/checkout' });
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /@listen-fire\/engine 0\.18\.2: packed from \/checkout; modules\/foo\/package\.json declares "\^0\.18\.0" in devDependencies/);
+  pinRefusal(() => checkPacked({ manifests, packed: [{ name: '@listen-fire/engine', version: '0.17.0' }], semver, engine: '/checkout' }), /\/checkout's @listen-fire\/engine 0\.17\.0 to satisfy the range modules\/foo\/package\.json declares for it in devDependencies, "\^0\.18\.0"/);
+});
+
+test('installed: an engine package that resolved outside the declared range stops the proof', () => {
+  const root = fs.realpathSync(scratch());
+  put(root, 'foo/node_modules/@listen-fire/module-kit/package.json', JSON.stringify({ version: '0.16.0' }));
+  const manifests = manifestsOf({ dependencies: { '@listen-fire/module-kit': '^0.17.0' } });
+  pinRefusal(() => checkInstalled({ modulesFolder: root, manifests, packed: [], semver }), /install to give modules\/foo\/package\.json @listen-fire\/module-kit a version in "\^0\.17\.0" \(dependencies\); it resolved to 0\.16\.0/);
+  put(root, 'foo/node_modules/@listen-fire/module-kit/package.json', JSON.stringify({ version: '0.17.0' }));
+  assert.deepEqual(checkInstalled({ modulesFolder: root, manifests, packed: [{ name: '@listen-fire/module-kit', version: '0.17.0' }], semver }), ['modules/foo/package.json dependencies @listen-fire/module-kit "^0.17.0": installed 0.17.0, from the tarball packed from the engine checkout']);
+});
+
+test('pin command: exits 3 when the log names nothing, 0 when it pinned, 1 when it refused', () => {
+  const root = fs.realpathSync(scratch());
+  put(root, 'modules/foo/package.json', JSON.stringify({ name: '@listen-fire/foo', dependencies: { 'tldts-core': '^7.0.0' } }));
+  put(root, 'repo/package.json', JSON.stringify({ pnpm: { overrides: {} } }));
+  put(root, 'lock.yaml', LOCK);
+  const run = () => spawnSync(process.execPath, [path.join(here, 'offline-pins.mjs'), 'pin', '--log', path.join(root, 'install.log'), '--lock', path.join(root, 'lock.yaml'), '--package', path.join(root, 'repo/package.json'), '--modules', path.join(root, 'modules'), '--engine', path.resolve(here, '../..'), '--pins', path.join(root, 'pins.json')], { encoding: 'utf8' });
+  put(root, 'install.log', 'Done\n');
+  assert.equal(run().status, 3);
+  put(root, 'install.log', ' ERR_PNPM_NO_OFFLINE_TARBALL  ... https://registry.npmjs.org/tldts-core/-/tldts-core-7.4.0.tgz.\n');
+  const pinned = run();
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.match(pinned.stdout, /pinned: tldts-core declared "\^7\.0\.0", pinned to 7\.0\.1/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'repo/package.json'), 'utf8')).pnpm.overrides, { 'tldts-core': '7.0.1' });
+  const again = run();
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /pinned it to/);
 });

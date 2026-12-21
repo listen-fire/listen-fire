@@ -93,6 +93,7 @@ read_module() { node "$scratch/repo/scripts/read-module.mjs" "$scratch/repo/modu
 
 step "1. pack the engine's packages from $engine"
 overrides="{}"
+packed=()
 for dir in "${PACKAGES[@]}"; do
   (cd "$engine/packages/$dir" && corepack pnpm pack --pack-destination "$tarballs" >"$scratch/pack-$dir.log" 2>&1) || {
     tail -20 "$scratch/pack-$dir.log" >&2
@@ -113,8 +114,12 @@ for dir in "${PACKAGES[@]}"; do
   tarball="$tarballs/$(echo "${name#@}" | tr / -)-$version.tgz"
   [ -f "$tarball" ] || { echo "Expected packing packages/$dir to make $tarball; found no such file." >&2; exit 1; }
   echo "$name $version  $tarball"
+  packed+=("$name@$version")
   overrides="$(node -e 'const o = JSON.parse(process.argv[1]); o[process.argv[2]] = `file:${process.argv[3]}`; console.log(JSON.stringify(o))' "$overrides" "$name" "$tarball")"
 done
+
+# Each package the checkout packs against the range every module declares for it: the file: override below would hide a mismatch.
+node "$here/scripts/offline-pins.mjs" packed --modules "$here/modules" --engine "$engine" "${packed[@]}"
 
 step "2. copy the modules to $scratch/repo, each @listen-fire package pointed at its tarball"
 mkdir "$scratch/repo"
@@ -129,38 +134,19 @@ node -e '
 node -p 'JSON.stringify(require(process.argv[1]).pnpm.overrides, null, 2)' "$scratch/repo/package.json"
 
 # Without a lock file, pnpm picks the newest version its cached metadata names, and the store may hold only the older one the engine's own lock file chose.
-# A package the install names as missing is pinned to the version the engine's lock file holds, when it holds exactly one, and the install runs again.
-pin_missing_to_engine_lock() {
-  node -e '
-    const fs = require("node:fs");
-    const [log, lock, packageFile] = process.argv.slice(1);
-    const missing = [...fs.readFileSync(log, "utf8").matchAll(/registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\/[^/\s]*?-(\d+)\.[^/\s]*\.tgz/g)].map((m) => ({ name: m[1], major: m[2] }));
-    const held = new Map();
-    for (const m of fs.readFileSync(lock, "utf8").matchAll(/^  \x27?((?:@[^/\s]+\/)?[^@\s\x27]+)@([^\s\x27:(]+)(?:\([^\x27:]*)?\x27?:$/gm)) {
-      held.set(m[1], new Set([...(held.get(m[1]) ?? []), m[2]]));
-    }
-    const root = JSON.parse(fs.readFileSync(packageFile, "utf8"));
-    const pinned = [];
-    for (const { name, major } of missing) {
-      // The one version the lock holds, or, when it holds several, the one with the major of the missing version.
-      const same = [...(held.get(name) ?? [])].filter((version) => version.split(".")[0] === major);
-      const versions = same.length === 1 ? same : [...(held.get(name) ?? [])];
-      if (versions.length !== 1 || root.pnpm.overrides[name] === versions[0]) continue;
-      root.pnpm.overrides[name] = versions[0];
-      pinned.push(`${name}@${versions[0]}`);
-    }
-    if (pinned.length === 0) process.exit(1);
-    fs.writeFileSync(packageFile, `${JSON.stringify(root, null, 2)}\n`);
-    console.log(`pinned to the engine lock file: ${pinned.join(" ")}`);
-  ' "$scratch/install.log" "$engine/pnpm-lock.yaml" "$scratch/repo/package.json"
-}
-
+# A package the install names as missing is pinned (scripts/offline-pins.mjs) to the version the engine's lock file holds, and only when that version
+# satisfies the range the declaring package gives; otherwise the proof stops, naming the range. Every pin is printed and counted in the last line.
+pins="$scratch/pins.json"
 step "3. install, offline"
 installed=no
 # pnpm names one missing package for each try, so a module with many dependencies pins them one try at a time.
 for attempt in $(seq 1 40); do
   if (cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
-  pin_missing_to_engine_lock || break
+  pinned=0
+  node "$here/scripts/offline-pins.mjs" pin --log "$scratch/install.log" --lock "$engine/pnpm-lock.yaml" --package "$scratch/repo/package.json" --modules "$scratch/repo/modules" --engine "$engine" --pins "$pins" || pinned=$?
+  # 3: the log names no missing package, so the install's own failure is what is reported below.
+  [ "$pinned" -ne 3 ] || break
+  [ "$pinned" -eq 0 ] || exit 1
 done
 [ "$installed" = yes ] || {
   echo "" >&2
@@ -168,6 +154,9 @@ done
   grep -oE "ERR_PNPM_[A-Z_]+.*" "$scratch/install.log" | sort -u >&2 || echo "(nothing named; see $scratch/install.log)" >&2
   exit 1
 }
+
+step "3. the engine's packages as installed"
+node "$here/scripts/offline-pins.mjs" installed --modules "$scratch/repo/modules" --engine "$engine" "${packed[@]}"
 
 # listen-fire finds bundled modules beside its own binary; an empty folder
 # keeps them from standing in for the module built here.
@@ -374,6 +363,10 @@ if [ -s "$skips" ]; then
 fi
 if [ -s "$stand_ins" ]; then
   said="$said stood in for: $(joined "$stand_ins")."
+fi
+if [ -f "$pins" ]; then
+  held="$(node -p 'const pins = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const n = (kind) => pins.filter((pin) => pin.kind === kind).length; `${n("direct")} direct, ${n("held")} held`' "$pins")"
+  said="$said offline pins ($held): each printed above, none written into the module."
 fi
 if [ -n "$said" ]; then
   step "every step passed, but$said"

@@ -1,0 +1,317 @@
+#!/usr/bin/env node
+// What the offline proof (scripts/against-local-engine.sh) may decide about versions, with no network. Three commands:
+//
+//   node scripts/offline-pins.mjs packed    --modules <folder> --engine <checkout> <name@version>...
+//       each engine package the proof packed against the range every module declares for it; a range it fails to meet stops the proof.
+//   node scripts/offline-pins.mjs pin       --log <install log> --lock <engine lock file> --package <root package.json>
+//                                           --modules <folder> --engine <checkout> --pins <record file>
+//       reads the package pnpm could not find in the offline store from its log, and pins it, or stops the proof by name.
+//       Exits 0 when it pinned (install again), 3 when the log names no missing package, 1 when it refused.
+//   node scripts/offline-pins.mjs installed --modules <folder> --packed <name@version>...
+//       the version each of the engine's packages resolved to in the install, against the declared range.
+//
+// A pin is taken only when the version satisfies the range the declaring package's own package.json gives:
+//   - a dependency of a module (a direct one) is pinned to a version the engine checkout's lock file holds, in the module's range;
+//   - a dependency of a dependency is held to the version the lock file holds for the same parent version, in the range the parent declares.
+// Anything else is a refusal that names the range and what the lock file holds. Nothing is written but the scratch copy's root package.json.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export class Refusal extends Error {}
+
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+
+// ---- semver, from the engine checkout's install (this repository has none of its own) ------------------------------------------
+
+export function loadSemver(engine) {
+  const from = createRequire(path.join(engine, 'package.json'));
+  try {
+    return from('semver');
+  } catch (error) {
+    if (error?.code !== 'MODULE_NOT_FOUND') throw error;
+  }
+  const store = path.join(engine, 'node_modules', '.pnpm');
+  const held = fs.existsSync(store) ? fs.readdirSync(store).filter((entry) => /^semver@7\./.test(entry)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) : [];
+  if (held.length === 0) throw new Refusal(`Expected the engine checkout ${engine} to hold an install of the semver package (node_modules/.pnpm/semver@7.x), which judges whether a version satisfies a range; found none. Run pnpm install there.`);
+  return createRequire(path.join(store, held[held.length - 1], 'node_modules', 'semver', 'package.json'))('.');
+}
+
+// A range the proof can judge. `workspace:`, `file:`, `npm:` and the like are no published range: the proof says so by name.
+function rangeOf({ semver, name, range, where }) {
+  if (semver.validRange(range) === null) throw new Refusal(`Expected ${where} to give ${name} as a published version range; found "${range}", which the proof cannot judge a version against.`);
+  return range;
+}
+
+// ---- the ranges the modules declare ------------------------------------------------------------------------------------------
+
+export function moduleManifests(modulesFolder) {
+  return fs.readdirSync(modulesFolder, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(modulesFolder, entry.name, 'package.json')))
+    .map((entry) => ({ folder: entry.name, manifest: JSON.parse(fs.readFileSync(path.join(modulesFolder, entry.name, 'package.json'), 'utf8')) }));
+}
+
+/** Each range a module declares for `name`: { where, field, range }. */
+export function declaredFor(manifests, name) {
+  const found = [];
+  for (const { folder, manifest } of manifests) {
+    for (const field of DEPENDENCY_FIELDS) {
+      const range = manifest[field]?.[name];
+      if (range !== undefined) found.push({ where: `modules/${folder}/package.json`, field, range });
+    }
+  }
+  return found;
+}
+
+// ---- the engine's packages ----------------------------------------------------------------------------------------------------
+
+/** One line per packed package: its version, and every range a module declares for it; a range it does not meet is a refusal. */
+export function checkPacked({ manifests, packed, semver, engine }) {
+  const lines = [];
+  for (const { name, version } of packed) {
+    const declared = declaredFor(manifests, name);
+    if (declared.length === 0) {
+      lines.push(`${name} ${version}: packed from ${engine}; no module declares it (an engine package a declared one needs)`);
+      continue;
+    }
+    for (const { where, field, range } of declared) {
+      rangeOf({ semver, name, range, where });
+      if (!semver.satisfies(version, range, { includePrerelease: true })) {
+        throw new Refusal(`Expected ${engine}'s ${name} ${version} to satisfy the range ${where} declares for it in ${field}, "${range}"; it does not. The proof would install the checkout's package in place of the one the module asks for.`);
+      }
+      lines.push(`${name} ${version}: packed from ${engine}; ${where} declares "${range}" in ${field}, which it satisfies`);
+    }
+  }
+  return lines;
+}
+
+/** What each of the engine's packages resolved to in the install, as `node_modules/<name>/package.json` of each module says. */
+export function checkInstalled({ modulesFolder, manifests, packed, semver }) {
+  const lines = [];
+  const packedNames = new Set(packed.map((each) => each.name));
+  for (const { folder, manifest } of manifests) {
+    for (const field of DEPENDENCY_FIELDS) {
+      for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+        if (!packedNames.has(name) && !name.startsWith('@listen-fire/')) continue;
+        const file = path.join(modulesFolder, folder, 'node_modules', name, 'package.json');
+        const where = `modules/${folder}/package.json`;
+        if (!fs.existsSync(file)) {
+          if (field === 'peerDependencies') continue;
+          throw new Refusal(`Expected ${where} ${field} ${name} to be installed in ${path.dirname(file)}; it is not.`);
+        }
+        const version = JSON.parse(fs.readFileSync(file, 'utf8')).version;
+        rangeOf({ semver, name, range, where });
+        if (!semver.satisfies(version, range, { includePrerelease: true })) {
+          throw new Refusal(`Expected the install to give ${where} ${name} a version in "${range}" (${field}); it resolved to ${version}.`);
+        }
+        lines.push(`${where} ${field} ${name} "${range}": installed ${version}, from ${packedNames.has(name) ? 'the tarball packed from the engine checkout' : 'the pnpm store'}`);
+      }
+    }
+  }
+  return lines;
+}
+
+// ---- the lock file ----------------------------------------------------------------------------------------------------------------
+
+const splitKey = (key) => {
+  const base = key.replace(/^'|'$/g, '').split('(')[0];
+  const at = base.lastIndexOf('@');
+  return at > 0 ? { name: base.slice(0, at), version: base.slice(at + 1) } : undefined;
+};
+
+/** The lock file's packages and snapshots: each `name@version` it holds, and for each snapshot the version it gives each dependency. */
+export function readLock(text) {
+  const versions = new Map();
+  const dependenciesOf = new Map();
+  let section = '';
+  let snapshot;
+  let listed = false;
+  for (const line of text.split('\n')) {
+    const top = /^([a-zA-Z]+):/.exec(line);
+    if (top !== null) {
+      section = top[1];
+      snapshot = undefined;
+      continue;
+    }
+    if (section !== 'packages' && section !== 'snapshots') continue;
+    const key = /^ {2}(\S.*):(?: \{\})?$/.exec(line);
+    if (key !== null) {
+      const parts = splitKey(key[1]);
+      snapshot = parts;
+      listed = false;
+      if (parts === undefined) continue;
+      versions.set(parts.name, new Set([...(versions.get(parts.name) ?? []), parts.version]));
+      continue;
+    }
+    if (section !== 'snapshots' || snapshot === undefined) continue;
+    const field = /^ {4}(\w+):/.exec(line);
+    if (field !== null) {
+      listed = field[1] === 'dependencies' || field[1] === 'optionalDependencies';
+      continue;
+    }
+    const dependency = /^ {6}(\S.*?): (\S+)$/.exec(line);
+    if (listed && dependency !== null) {
+      const version = dependency[2].replace(/^'|'$/g, '').split('(')[0];
+      if (!/^\d/.test(version)) continue;
+      const id = `${snapshot.name}@${snapshot.version}`;
+      const held = dependenciesOf.get(id) ?? new Map();
+      const name = dependency[1].replace(/^'|'$/g, '');
+      held.set(name, new Set([...(held.get(name) ?? []), version]));
+      dependenciesOf.set(id, held);
+    }
+  }
+  return { versions, dependenciesOf };
+}
+
+// ---- what pnpm could not find ----------------------------------------------------------------------------------------------------
+
+/** From pnpm's install log: each package it could not take from the store, with the chain of packages that asked for it. */
+export function parseMissing(log) {
+  const lines = log.split('\n');
+  const missing = [];
+  for (let at = 0; at < lines.length; at += 1) {
+    const found = /ERR_PNPM_NO_OFFLINE_TARBALL.*registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\/[^/\s]*?-(\d+\.\d+\.\d+[^/\s]*?)\.tgz/.exec(lines[at]);
+    if (found === null) continue;
+    // The lines after the error name the packages that asked for it: "the dependencies of A", then " at B" for each one further down.
+    const chain = [];
+    for (const line of lines.slice(at + 1, at + 7)) {
+      const asked = /^(?:This error happened while installing the dependencies of| at) (\S+)\s*$/.exec(line);
+      if (asked !== null) chain.push(asked[1]);
+    }
+    const parent = chain.length === 0 ? undefined : splitKey(chain[chain.length - 1]);
+    missing.push({ name: found[1], version: found[2], parent });
+  }
+  return missing;
+}
+
+// ---- the decision --------------------------------------------------------------------------------------------------------------------
+
+/**
+ * One missing package to one pin, or a refusal that names it.
+ * `parentDependencies(name, version)` gives the dependencies a published package declares, or undefined when it cannot be read.
+ * `existing` is every pin already made in this run.
+ */
+export function decide({ missing, manifests, lock, parentDependencies, semver, existing }) {
+  const { name, version, parent } = missing;
+  const moduleNames = new Set(manifests.map(({ manifest }) => manifest.name));
+  const direct = parent === undefined || moduleNames.has(parent.name);
+  const held = [...(lock.versions.get(name) ?? [])];
+  const earlier = existing.find((pin) => pin.name === name && (direct ? pin.kind === 'direct' : pin.parent === `${parent.name}@${parent.version}`));
+  if (earlier !== undefined) {
+    throw new Refusal(`Expected the store to hold ${name} ${earlier.version}, which the proof pinned it to (${earlier.kind === 'direct' ? 'declared range' : 'the parent\'s declared range'} "${earlier.range}"); pnpm still reports ${name} ${version} missing, so the pin is not in effect or the store holds neither.`);
+  }
+  if (direct) {
+    const declared = declaredFor(manifests, name);
+    if (declared.length === 0) {
+      throw new Refusal(`Expected a module to declare ${name}, which the offline install could not find (${version}); none does, and pnpm names no package that asked for it, so the proof cannot say which range a pin would have to meet.`);
+    }
+    for (const each of declared) rangeOf({ semver, name, range: each.range, where: each.where });
+    const fits = held.filter((candidate) => declared.every(({ range }) => semver.satisfies(candidate, range, { includePrerelease: true }))).sort(semver.compare);
+    if (fits.length === 0) {
+      throw new Refusal(`Expected the engine's lock file to hold a ${name} in ${declared.map(({ where, range }) => `"${range}" (${where})`).join(' and ')}, for pnpm's ${version} is not in the store; it holds ${held.length === 0 ? 'none' : held.join(', ')}.`);
+    }
+    return { kind: 'direct', name, parent: undefined, range: declared.map(({ range }) => range).join(' && '), version: fits[fits.length - 1], missing: version };
+  }
+  throw new Refusal(`Expected the store to hold ${name} ${version}, a dependency of ${parent.name}@${parent.version}, which no module declares; the proof pins only what a module declares.`);
+}
+
+/** The override pnpm takes for a pin: a direct one by name, a held one only under its parent. */
+export const overrideKey = (pin) => (pin.kind === 'direct' ? pin.name : `${pin.parent}>${pin.name}`);
+
+/** What a pin says when it is made. */
+export const pinSaid = (pin) =>
+  pin.kind === 'direct'
+    ? `pinned: ${pin.name} declared "${pin.range}", pinned to ${pin.version} (the version the engine's lock file holds; pnpm wanted ${pin.missing})`
+    : `held: ${pin.name} of ${pin.parent}, which declares "${pin.range}" for it, held to ${pin.version} (the version the engine's lock file gives that parent; pnpm wanted ${pin.missing})`;
+
+// ---- pnpm's cached list of a package's versions ----------------------------------------------------------------------------
+
+export function metadataReader(dirs) {
+  return (name, version) => {
+    for (const dir of dirs) {
+      for (const kind of ['metadata-v1.3', 'metadata']) {
+        const file = path.join(dir, kind, 'registry.npmjs.org', `${name}.json`);
+        if (!fs.existsSync(file)) continue;
+        const entry = JSON.parse(fs.readFileSync(file, 'utf8')).versions?.[version];
+        if (entry !== undefined) return { ...entry.peerDependencies, ...entry.optionalDependencies, ...entry.dependencies };
+      }
+    }
+    return undefined;
+  };
+}
+
+const pnpmCaches = () => {
+  const asked = (() => {
+    try {
+      return execFileSync('corepack', ['pnpm', 'config', 'get', 'cache-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      return '';
+    }
+  })();
+  return [asked, path.join(os.homedir(), 'Library', 'Caches', 'pnpm'), path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'pnpm')].filter((dir) => dir !== '' && dir !== 'undefined');
+};
+
+// ---- the commands ----------------------------------------------------------------------------------------------------------------
+
+function options(args) {
+  const found = { rest: [] };
+  for (let at = 0; at < args.length; at += 1) {
+    if (args[at].startsWith('--')) {
+      found[args[at].slice(2)] = args[at + 1];
+      at += 1;
+    } else found.rest.push(args[at]);
+  }
+  return found;
+}
+
+const parsePacked = (specs) => specs.map((spec) => ({ name: spec.slice(0, spec.lastIndexOf('@')), version: spec.slice(spec.lastIndexOf('@') + 1) }));
+
+function run(command, args) {
+  const given = options(args);
+  const need = (key) => {
+    if (given[key] === undefined) throw new Refusal(`usage: node scripts/offline-pins.mjs ${command} needs --${key}`);
+    return path.resolve(given[key]);
+  };
+  const semver = loadSemver(need('engine'));
+  const modulesFolder = need('modules');
+  const manifests = moduleManifests(modulesFolder);
+  if (command === 'packed') {
+    for (const line of checkPacked({ manifests, packed: parsePacked(given.rest), semver, engine: need('engine') })) console.log(line);
+    return 0;
+  }
+  if (command === 'installed') {
+    for (const line of checkInstalled({ modulesFolder, manifests, packed: parsePacked(given.rest), semver })) console.log(line);
+    return 0;
+  }
+  if (command === 'pin') {
+    const missing = parseMissing(fs.readFileSync(need('log'), 'utf8'));
+    if (missing.length === 0) return 3;
+    const lock = readLock(fs.readFileSync(need('lock'), 'utf8'));
+    const record = need('pins');
+    const existing = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : [];
+    const read = metadataReader(pnpmCaches());
+    const pins = [];
+    for (const each of missing) pins.push(decide({ missing: each, manifests, lock, parentDependencies: read, semver, existing: [...existing, ...pins] }));
+    const packageFile = need('package');
+    const root = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+    for (const pin of pins) root.pnpm.overrides[overrideKey(pin)] = pin.version;
+    fs.writeFileSync(packageFile, `${JSON.stringify(root, null, 2)}\n`);
+    fs.writeFileSync(record, `${JSON.stringify([...existing, ...pins], null, 2)}\n`);
+    for (const pin of pins) console.log(pinSaid(pin));
+    return 0;
+  }
+  throw new Refusal(`usage: node scripts/offline-pins.mjs <packed|pin|installed> ...; found "${command}"`);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  try {
+    process.exitCode = run(process.argv[2], process.argv.slice(3));
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
