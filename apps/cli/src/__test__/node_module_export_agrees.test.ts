@@ -522,6 +522,20 @@ const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOpt
     toolSays: /marks the entry "" for the package itself as dev, which npm never writes on a root.*\(NODE_MODULE_TREE_DIFFERS\)/,
   },
   {
+    what: 'a shrinkwrap whose root entry has no name',
+    fixture: { entries: (packages) => void delete packages[''].name },
+    exportSays: /the root entry \(""\) of the npm-shrinkwrap\.json of @lf-test\/doc-module@1\.0\.0 names \(no name\)@1\.0\.0: the root is the module itself/,
+    toolSays: /gives the entry "" for the package itself no name, which must be "@lf-test\/doc-module"/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+  },
+  {
+    what: 'a shrinkwrap whose root entry has no version',
+    fixture: { entries: (packages) => void delete packages[''].version },
+    exportSays: /the root entry \(""\) of the npm-shrinkwrap\.json of @lf-test\/doc-module@1\.0\.0 names @lf-test\/doc-module@undefined: the root is the module itself/,
+    toolSays: /gives the entry "" for the package itself no version, which must be "1\.0\.0"/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+  },
+  {
     what: 'a package.json that starts with a byte order mark',
     fixture: { manifestText: (manifest) => `\ufeff${JSON.stringify(manifest)}` },
     exportSays: /could not be read: its package\.json is not a JSON object: it starts with a byte order mark.*NODE_MODULE_PACKAGE_DIFFERS/,
