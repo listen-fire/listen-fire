@@ -1427,7 +1427,7 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
         .collect();
     let launch = |command_line: &[String], dir: &Path, env: Vec<(String, String)>| -> Result<Launch, String> {
         let (program, args) = command_line.split_first().ok_or_else(|| format!("external \"{name}\" has no command"))?;
-        Ok(Launch { program: program.clone(), args: args.to_vec(), dir: dir.to_path_buf(), env, start_timeout: project.start_timeout })
+        Ok(Launch { program: program.clone(), args: args.to_vec(), dir: dir.to_path_buf(), env, start_timeout: project.start_timeout, node: None })
     };
     let Some(module) = &external.manifest.module else {
         let command = external.manifest.command.as_deref().unwrap_or_default();

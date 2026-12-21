@@ -363,7 +363,7 @@ A Node module the lock holds under a role (`ocr=@scope/name`, named in `lf.yaml`
 
 After a checked install that `lf.lock` then pins, `add`, `install` and `update` write a record of it for this user on this machine: the project folder's real path, the module's written name and role, and the package, version and `integrity` placed. It is kept in `$LF_INSTALL_RECORDS_DIR`, else `listen-fire/node-installs/` in the user's state folder (`$XDG_STATE_HOME`, else `~/Library/Application Support` on macOS and `~/.local/state` elsewhere), readable by that user only. `remove`, and a component added under the same name, delete it. Where the install ran as another user (an image build), the environment of the process that starts the module points `LF_INSTALL_RECORDS_DIR` at the records the build wrote; no flag or project file changes this.
 
-Before each start the host checks, and refuses by name before anything of the module runs:
+Before every start of its process the host checks what is on disk at that moment, and refuses by name before anything of the module runs. That is its first start, and each start again after it crashed or was stopped for being idle; the file the start runs is the one just checked, and a refused start fails the call that needed it:
 
 - this machine's record names this project folder and what `lf.lock` pins; a cloned or moved project folder has none (`NODE_MODULE_NOT_INSTALLED_HERE`; the remedy is `listen-fire install`, which shows the warning and asks);
 - npm's record of the folder, `lf-modules/<written name>/node_modules/.package-lock.json`, still names the locked version and `integrity` (`NODE_MODULE_NOT_INSTALLED_HERE`);

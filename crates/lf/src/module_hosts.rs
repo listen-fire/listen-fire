@@ -80,6 +80,9 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     /// How long it has to say where it answers.
     pub start_timeout: Duration,
+    /// An installed Node module: every start of it, a restart included, runs its checks again on what is on disk
+    /// then, and runs the command just checked, with its install entry's `env` after `env` here.
+    pub node: Option<crate::node_start::NodeStart>,
 }
 
 /// A trusted module in the shared host: served under `/<path>/`, loaded
@@ -509,6 +512,15 @@ pub fn stop_all() {
 /// (`MODULE_SOCKET`; else, or when it ignores that, loopback TCP on `PORT=0`),
 /// it prints `listening unix:<socket>` or `listening <port>`.
 async fn spawn(label: &str, launch: &Launch, socket: Option<&std::path::Path>) -> Result<Running, String> {
+    let checked;
+    let launch = match &launch.node {
+        Some(node) => {
+            let (node, base) = (node.clone(), launch.clone());
+            checked = tokio::task::spawn_blocking(move || node.launch(&base)).await.map_err(|e| format!("{label}: {e}"))??;
+            &checked
+        }
+        None => launch,
+    };
     if let Some(socket) = socket {
         let _ = std::fs::remove_file(socket);
     }
@@ -844,6 +856,7 @@ mod tests {
             dir: std::env::temp_dir(),
             env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
             start_timeout: Duration::from_secs(10),
+            node: None,
         }
     }
 

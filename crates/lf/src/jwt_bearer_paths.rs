@@ -132,6 +132,7 @@ fn process_at(port: u16) -> Reach {
         dir: std::env::temp_dir(),
         env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
         start_timeout: std::time::Duration::from_secs(10),
+        node: None,
     };
     Reach::Process(crate::module_hosts::ModuleProcess::isolated(&format!("declarer-{}", uuid::Uuid::new_v4()), launch))
 }

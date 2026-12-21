@@ -132,7 +132,16 @@ pub fn forget(root: &Path, name: &str) {
 /// None for a lock entry that is not a Node module's.
 pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
     let Pin::Node(pin) = &held.locked.pin else { return None };
-    let start = NodeStart { root: held.root().to_path_buf(), name: held.name.clone(), module: held.module.clone(), dir: held.dir.clone(), version: held.locked.version.clone(), pin: pin.clone(), slot };
+    let start = NodeStart {
+        root: held.root().to_path_buf(),
+        name: held.name.clone(),
+        module: held.module.clone(),
+        dir: held.dir.clone(),
+        version: held.locked.version.clone(),
+        pin: pin.clone(),
+        slot,
+        records: records_dir(),
+    };
     let settings: Vec<Setting> = start.declared().map(|(manifest, _)| manifest.settings).unwrap_or_default();
     Some(CoreModule {
         name: std::borrow::Cow::Owned(held.module.written()),
@@ -152,6 +161,8 @@ pub struct NodeStart {
     version: String,
     pin: NodePin,
     slot: Slot,
+    /// Where this machine's install records are kept (`records_dir`, read from the process's environment).
+    records: Option<PathBuf>,
 }
 
 /// The install entry read and checked, and the file its command starts, inside the package.
@@ -166,10 +177,25 @@ impl NodeStart {
     /// no `node_modules` directly in `lf-modules/`, the install entry and the file it starts inside the package, the
     /// entry's role, and the `node` on the path in the version's range.
     pub fn process(&self) -> Result<ProcessModule, Refusal> {
-        let records = records_dir().ok_or_else(|| self.not_installed_here(format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)")))?;
-        let entry = self.entry(&records)?;
-        let node = self.node()?;
+        let (entry, node) = self.checked()?;
         Ok(self.process_with(entry, &node))
+    }
+
+    /// One spawn of its process: every check of `process` run on what is on disk now, and `base` (listen-fire's
+    /// own environment, folder and time limit) given the command and install entry `env` just checked. The spawn
+    /// runs this launch, so the start file run is the one this check resolved.
+    pub fn launch(&self, base: &crate::module_hosts::Launch) -> Result<crate::module_hosts::Launch, Refusal> {
+        let (entry, node) = self.checked()?;
+        let args = [entry.script.display().to_string()].into_iter().chain(entry.args).collect();
+        let env = base.env.iter().cloned().chain(entry.manifest.env).collect();
+        Ok(crate::module_hosts::Launch { program: node.display().to_string(), args, dir: self.dir.clone(), env, start_timeout: base.start_timeout, node: None })
+    }
+
+    fn checked(&self) -> Result<(Entry, PathBuf), Refusal> {
+        let records = self.records.as_deref().ok_or_else(|| self.not_installed_here(format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)")))?;
+        let entry = self.entry(records)?;
+        let node = self.node()?;
+        Ok((entry, node))
     }
 
     fn process_with(&self, entry: Entry, node: &Path) -> ProcessModule {
@@ -360,9 +386,14 @@ pub(crate) mod tests {
     pub(crate) const PACKAGE: &str = "@lf-test/doc-module";
 
     pub(crate) fn placed(entry: &str) -> Placed {
+        placed_on(entry, ">=24")
+    }
+
+    /// As `placed`, for a version that runs on the node `engines` names.
+    pub(crate) fn placed_on(entry: &str, engines: &str) -> Placed {
         let root = Scratch::new();
         let records = Scratch::new();
-        let pin = NodePin { package: PACKAGE.into(), start: "lf-external.yaml".into(), integrity: crate::node_module::tests::integrity(7), engines: crate::node_module::Engines::parse(">=24").unwrap() };
+        let pin = NodePin { package: PACKAGE.into(), start: "lf-external.yaml".into(), integrity: crate::node_module::tests::integrity(7), engines: crate::node_module::Engines::parse(engines).unwrap() };
         let mut lock = crate::installed::Lock::default();
         lock.modules.insert("ocr=@acme/doc".into(), crate::installed::Locked { version: "1.0.0".into(), range: crate::module_source::Range::parse("1").unwrap(), listed: true, pin: Pin::Node(pin.clone()) });
         lock.write(root.path()).unwrap();
@@ -381,7 +412,7 @@ pub(crate) mod tests {
 
     pub(crate) fn start_of(at: &Placed) -> NodeStart {
         let Fills::Process(ProcessModule { node: Some(start), .. }) = role_module(&at.held, Slot::Ocr).expect("a Node entry").fills else { panic!("a Node entry fills its role as a process") };
-        start
+        NodeStart { records: Some(at.records.path().to_path_buf()), ..start }
     }
 
     /// The process a start of the placed module runs, with `node` as the node found on the path.
@@ -493,5 +524,74 @@ pub(crate) mod tests {
         let record: Record = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(record.role.as_deref(), Some("ocr"));
         assert_eq!(record.integrity, at.pin.integrity);
+    }
+
+    /// What breaks a start after the client was built: the record deleted, or a `node_modules` put above the module.
+    #[derive(Debug, Clone, Copy)]
+    enum Broken {
+        Record,
+        LookupAbove,
+    }
+
+    impl Broken {
+        fn apply(self, at: &Placed) {
+            match self {
+                Broken::Record => std::fs::remove_dir_all(at.records.path()).unwrap(),
+                Broken::LookupAbove => std::fs::create_dir(at.root.path().join("lf-modules/node_modules")).unwrap(),
+            }
+        }
+
+        fn code(self) -> &'static str {
+            match self {
+                Broken::Record => "NODE_MODULE_NOT_INSTALLED_HERE",
+                Broken::LookupAbove => "NODE_MODULE_LOOKUP_ABOVE",
+            }
+        }
+    }
+
+    /// A placed module whose start file notes each start in `starts` and says it listens; it exits on its own
+    /// after `lives` (a crash), and its process is reached as a role's process is: checked at each spawn.
+    fn reached(lives: &str) -> (Placed, PathBuf, crate::module_hosts::ModuleProcess) {
+        let at = placed_on(&ENTRY.replace(", --quiet]", "]"), ">=18");
+        let starts = at.records.path().with_extension("starts");
+        let serve = format!("require('fs').appendFileSync({:?}, 'started\\n'); console.log('listening 1'); setTimeout(() => {{}}, {lives});", starts.display().to_string());
+        std::fs::write(at.held.dir.join("node_modules").join(PACKAGE).join("dist/serve.js"), serve).unwrap();
+        let launch = crate::module_hosts::Launch {
+            program: "node".into(),
+            args: Vec::new(),
+            dir: at.held.dir.clone(),
+            env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default())],
+            start_timeout: std::time::Duration::from_secs(20),
+            node: Some(start_of(&at)),
+        };
+        let process = crate::module_hosts::ModuleProcess::isolated(&format!("node-start-{}", uuid::Uuid::new_v4()), launch);
+        (at, starts, process)
+    }
+
+    fn starts_in(starts: &Path) -> usize {
+        std::fs::read_to_string(starts).map_or(0, |text| text.lines().count())
+    }
+
+    #[tokio::test]
+    async fn every_spawn_runs_the_checks_again_and_a_refused_one_starts_nothing() {
+        for broken in [Broken::Record, Broken::LookupAbove] {
+            // A restart after a crash.
+            let (at, starts, process) = reached("300");
+            drop(process.lease().await.unwrap_or_else(|e| panic!("{e}")));
+            assert_eq!(starts_in(&starts), 1, "the first call started it");
+            broken.apply(&at);
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            let refused = process.lease().await.err().expect("the restart is refused");
+            assert!(refused.contains(&format!("({})", broken.code())), "{broken:?}: {refused}");
+            assert_eq!(starts_in(&starts), 1, "{broken:?}: nothing was started again");
+            let _ = std::fs::remove_file(&starts);
+            // A first start delayed after the client was built.
+            let (at, starts, process) = reached("30000");
+            broken.apply(&at);
+            let refused = process.lease().await.err().expect("the delayed start is refused");
+            assert!(refused.contains(&format!("({})", broken.code())), "{broken:?}: {refused}");
+            assert_eq!(starts_in(&starts), 0, "{broken:?}: nothing was started");
+            let _ = std::fs::remove_file(&starts);
+        }
     }
 }

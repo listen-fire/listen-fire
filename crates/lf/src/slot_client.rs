@@ -705,8 +705,10 @@ impl SlotClient {
     /// under its install's `fields` (its settings, its secret, its outgoing auth).
     pub fn start(kind: &str, name: &str, process: &ProcessModule, fields: &BTreeMap<String, String>) -> Result<SlotClient, String> {
         let label = format!("the {kind} module {name}");
-        // An installed Node module is checked now, before anything of it starts, and is then started as a hand written one is.
+        // An installed Node module is checked now, so a refused one is refused before any call; every spawn of its
+        // process checks it again (`Launch::node`), as the files may have changed since.
         let checked;
+        let node = process.node.clone();
         let process = match &process.node {
             Some(node) => {
                 checked = node.process()?;
@@ -726,13 +728,16 @@ impl SlotClient {
                 let (program, args) = process.command.split_first().ok_or_else(|| format!("{label} has neither a command nor a url"))?;
                 // The host's models door too, as the externals listen-fire starts are
                 // told it: a judge module asks its model calls there.
-                let env = [("PATH".to_string(), std::env::var("PATH").unwrap_or_default()), ("MODULE_TOKEN".to_string(), token.clone())]
+                let own = [("PATH".to_string(), std::env::var("PATH").unwrap_or_default()), ("MODULE_TOKEN".to_string(), token.clone())]
                     .into_iter()
                     .chain(crate::serve::externals_host_url().map(|url| ("LF_HOST_URL".to_string(), url.to_string())))
-                    .chain(crate::serve::host_token().map(|token| ("LF_HOST_TOKEN".to_string(), token.to_string())))
-                    .chain(process.env.iter().map(|(k, v)| (k.clone(), v.clone())))
-                    .collect();
-                let launch = Launch { program: program.clone(), args: args.to_vec(), dir: process.dir.clone(), env, start_timeout: START_TIMEOUT };
+                    .chain(crate::serve::host_token().map(|token| ("LF_HOST_TOKEN".to_string(), token.to_string())));
+                // A Node module's install entry `env` is read again at each spawn, with its command.
+                let env = match &node {
+                    Some(_) => own.collect(),
+                    None => own.chain(process.env.iter().map(|(k, v)| (k.clone(), v.clone()))).collect(),
+                };
+                let launch = Launch { program: program.clone(), args: args.to_vec(), dir: process.dir.clone(), env, start_timeout: START_TIMEOUT, node: node.clone() };
                 let process = ModuleProcess::own(&format!("{kind}:{name}"), &label, launch);
                 (Target::Process { process, token }, None)
             }
