@@ -109,10 +109,13 @@ impl Drop for Staged {
 
 impl Staged {
     /// The checked folder takes the module's place, replacing whatever was there, a component included. The old
-    /// folder is moved aside first and put back if the move fails, so a failure leaves the earlier install.
-    /// Returns the line saying `.gitignore` was left alone, when it was.
-    pub fn place(mut self) -> Result<Option<String>, Refusal> {
-        let not_written = |e: std::io::Error| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("{} could not be written to {MODULES_DIR}/: {e}. {}", self.name, self.outcome) };
+    /// folder is moved aside first, and put back if the move fails, so a failure leaves the earlier install. The
+    /// old folder stays aside until the caller has written `lf.lock`: `Swapped::keep` then deletes it.
+    pub fn swap(mut self) -> Result<Swapped, Refusal> {
+        let not_written = |e: std::io::Error| Refusal {
+            code: "MODULE_NOT_WRITTEN",
+            message: format!("{} could not be written to {MODULES_DIR}/: {e}. {MODULES_DIR}/{} is as it was. {}", self.name, self.name, self.outcome),
+        };
         let module = ModuleName::parse(&self.name)?;
         refuse_links(&self.root, &folder_chain(&module))?;
         let base = self.root.join(MODULES_DIR);
@@ -134,14 +137,66 @@ impl Staged {
             return Err(not_written(e));
         }
         self.placed = true;
+        Ok(Swapped { target, aside: had.then_some(aside), root: self.root.clone(), name: self.name.clone(), edits_gitignore: self.edits_gitignore, settled: false })
+    }
+}
+
+/// The checked folder in the module's place, the old one aside until `lf.lock` is written. Dropped without `keep`
+/// or `put_back`, the old folder is put back.
+pub struct Swapped {
+    target: PathBuf,
+    /// The module's earlier folder, when it had one.
+    aside: Option<PathBuf>,
+    root: PathBuf,
+    name: String,
+    edits_gitignore: bool,
+    settled: bool,
+}
+
+impl Drop for Swapped {
+    fn drop(&mut self) {
+        if !self.settled {
+            let _ = self.restore();
+        }
+    }
+}
+
+impl Swapped {
+    /// `lf.lock` pins the new folder: the old one is deleted. Returns the line saying `.gitignore` was left alone, when it was.
+    pub fn keep(mut self) -> Option<String> {
+        self.settled = true;
+        if let Some(aside) = &self.aside {
+            let _ = std::fs::remove_dir_all(aside);
+        }
         let _ = remove_partials(&self.root);
         if !self.edits_gitignore {
-            return Ok(None);
+            return None;
         }
         match crate::init::ensure_ignored(&self.root, &[&format!("{MODULES_DIR}/")]) {
-            crate::init::Ignoring::Added(_) => Ok(None),
-            crate::init::Ignoring::LeftAlone(note) => Ok(Some(note)),
+            crate::init::Ignoring::Added(_) => None,
+            crate::init::Ignoring::LeftAlone(note) => Some(note),
         }
+    }
+
+    /// The new folder goes and the old one takes its place again; the sentence saying so, or saying what is left.
+    pub fn put_back(mut self) -> String {
+        self.settled = true;
+        let folder = format!("{MODULES_DIR}/{}", self.name);
+        match (self.restore(), &self.aside) {
+            (Ok(()), Some(_)) => format!("{folder} is as it was."),
+            (Ok(()), None) => format!("{folder} was removed again."),
+            (Err(e), _) => format!("{folder} could not be put back as it was ({e}): run listen-fire install to install what {} pins.", crate::installed::LOCK_FILE),
+        }
+    }
+
+    fn restore(&self) -> std::io::Result<()> {
+        let base = self.root.join(MODULES_DIR);
+        let new = base.join(format!(".partial-{}", uuid::Uuid::new_v4()));
+        std::fs::rename(&self.target, &new)?;
+        if let Some(aside) = &self.aside {
+            std::fs::rename(aside, &self.target)?;
+        }
+        std::fs::remove_dir_all(&new)
     }
 }
 

@@ -654,3 +654,34 @@ test('a dependency written as git, a web address, file:, link:, workspace: or an
     assert.match((one.said as string[]).join('\n'), /is not a version or a range of a package on the registry.*\(NODE_MODULE_TREE_DIFFERS\)/, `${String(one.form)} in ${String(one.where)}`);
   }
 });
+
+test('when lf.lock cannot be written, add and update put the earlier folder back and say so', { skip: SKIP }, async () => {
+  const at = await world();
+  const first = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': first });
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  listed(at, { '1.0.0': first, '1.7.0': publishTop(at, '1.7.0') });
+  const lock = lockText(at);
+  // A folder where listen-fire writes the new lf.lock before it renames it into place.
+  mkdirSync(join(at.dir, 'lf.lock.partial', 'held'), { recursive: true });
+  for (const args of [['add', `${NAME}@1.7.0`, '--yes'], ['update', '--yes']]) {
+    const refused = await run(at, args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, /lf\.lock could not be written: /, args.join(' '));
+    assert.match(refused.out, /lf-modules\/@acme\/doc is as it was\./, args.join(' '));
+    assert.equal(lockText(at), lock, args.join(' '));
+    assert.equal(JSON.parse(readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8')).version, '1.0.0', args.join(' '));
+    assert.deepEqual(readdirSync(join(at.dir, 'lf-modules')), ['@acme'], 'no partial folder is left');
+  }
+});
+
+test('when lf.lock cannot be written, a first add removes the folder it placed and says so', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  mkdirSync(join(at.dir, 'lf.lock.partial', 'held'), { recursive: true });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /lf\.lock could not be written: [^\n]*lf-modules\/@acme\/doc was removed again\./);
+  assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc')), false);
+  assert.equal(lockText(at), undefined);
+});

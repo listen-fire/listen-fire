@@ -287,23 +287,37 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     // Read again under the project lock: another command may have changed lf.lock meanwhile.
     lock_refusals(project, NodeAdding { name, external_name: &external_name, locked: &locked })?;
     let mut lock = Lock::read(&project.root)?.unwrap_or_default();
-    // What is replaced, its folder, state and lock entry, goes only once the new install has passed every check.
+    // What is replaced, its folder, state and lock entry, goes only once the new install has passed every check;
+    // the old folder stays aside until lf.lock pins the new one, and the old state goes last.
     let staged = install_node(installing, consent)?;
-    if let Some(was) = lock.modules.get(name) {
-        let forgotten = installed::forget_state_a_replacement_drops(project, Replacing { name, was, becomes: &locked }).map_err(|why| installed::state_not_deleted(name, &why, "added"))?;
-        for text in forgotten {
-            line(out, &text)?;
-        }
-    }
-    let note = staged.place()?;
+    let swapped = staged.swap()?;
+    let before = lock.clone();
     lock.modules.insert(name.to_string(), locked.clone());
     if let Err(refusal) = lock.write(&project.root) {
-        say_notes(out, note)?;
-        return Err(refusal.into());
+        return Err(put_back(refusal, swapped).into());
     }
+    if let Some(was) = before.modules.get(name) {
+        match installed::forget_state_a_replacement_drops(project, Replacing { name, was, becomes: &locked }) {
+            Ok(forgotten) => forgotten.into_iter().try_for_each(|text| line(out, &text))?,
+            Err(why) => {
+                let refusal = installed::state_not_deleted(name, &why, "added");
+                return Err(match before.write(&project.root) {
+                    Ok(()) => put_back(refusal, swapped),
+                    Err(not_written) => Refusal { code: refusal.code, message: format!("{} {} pins {name} {version}, and {MODULES_DIR}/{name} holds it.", refusal.message, not_written.message) },
+                }
+                .into());
+            }
+        }
+    }
+    let note = swapped.keep();
     line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
     say_notes(out, note)?;
     Ok(0)
+}
+
+/// A step after the swap failed: the module's old folder takes its place again, and the refusal says so.
+fn put_back(refusal: Refusal, swapped: node_install::Swapped) -> Refusal {
+    Refusal { code: refusal.code, message: format!("{} {}", refusal.message, swapped.put_back()) }
 }
 
 struct NodeAdding<'a> {
@@ -392,12 +406,13 @@ async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Upda
     let to = node.version.to_string();
     let new_pin = NodePin { package: block.package.clone(), start: block.start.clone(), integrity: node.integrity.clone(), engines: node.engines.clone() };
     let kept = purpose.outcome(name);
-    let note = match dry_run {
+    // The old folder stays aside until `update` has written lf.lock.
+    let swapped = match dry_run {
         true => None,
-        false => install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true }, Consent::Flag { yes })?.place()?,
+        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true }, Consent::Flag { yes })?.swap()?),
     };
     let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(new_pin) };
-    Ok(Updated::Moved { to, locked: updated, note, forgotten: None, reason: None, unlent: None })
+    Ok(Updated::Moved { to, locked: updated, note: None, forgotten: None, reason: None, unlent: None, swapped })
 }
 
 struct HeldPin<'a> {
@@ -520,7 +535,8 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
                     let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose: Purpose::Installing }).await?;
                     holds_pin(&listing, HeldPin { name, version: &locked.version, pin, outcome: &kept })?;
                     let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen };
-                    notes.extend(install_node(installing, Consent::Flag { yes })?.place()?);
+                    // lf.lock already pins what was checked: the old folder can go at once.
+                    notes.extend(install_node(installing, Consent::Flag { yes })?.swap()?.keep());
                     line(out, &format!("{name} {}: installed", locked.version))?;
                     continue;
                 }
@@ -588,6 +604,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     let mut notes = BTreeSet::new();
     // What the loop says is held until `lf.lock` is written, so the screen never claims a change that was not saved.
     let mut said: Vec<Said> = Vec::new();
+    let mut swaps = Vec::new();
     for module in &pinned {
         let range = module.locked.range.text();
         match update_one(project, UpdateOne { client: &mut client, module, dry_run, yes }).await {
@@ -596,8 +613,9 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
                 let holder = if module.locked.listed { "the modules list's" } else { "the registry's" };
                 said.push(Said::plain(format!("{}: {}, and {holder} newest in {range} is {newest}. Left as it is.", module.name, module.locked.version)))
             }
-            Ok(Updated::Moved { to, locked, note, forgotten, reason, unlent }) => {
+            Ok(Updated::Moved { to, locked, note, forgotten, reason, unlent, swapped }) => {
                 notes.extend(note);
+                swaps.extend(swapped);
                 said.extend(forgotten.map(Said::plain));
                 said.extend(reason.map(Said::plain));
                 said.extend(unlent.map(Said::plain));
@@ -617,8 +635,19 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
         }
     }
     let written = if moved { lock.write(&project.root) } else { Ok(()) };
+    // A Node module's new folder is kept only once lf.lock pins it; otherwise its old one is put back, and said so.
+    let swapped: Vec<String> = match written {
+        Ok(()) => {
+            notes.extend(swaps.into_iter().filter_map(node_install::Swapped::keep));
+            Vec::new()
+        }
+        Err(_) => swaps.into_iter().map(node_install::Swapped::put_back).collect(),
+    };
     for said in said.iter().filter(|said| !said.claims_change || written.is_ok()) {
         line(out, &said.text)?;
+    }
+    for text in swapped {
+        line(out, &text)?;
     }
     say_notes(out, notes)?;
     written?;
@@ -655,7 +684,8 @@ enum Updated {
     /// `forgotten` the line saying the state the old version kept was deleted, when it was;
     /// `reason` the line giving both sentences, when each version declares one and they differ;
     /// `unlent` the line saying a credential's address is no longer lent, when the new version names no address field.
-    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String>, reason: Option<String>, unlent: Option<String> },
+    /// `swapped` a Node module's new folder in place, its old one aside until `lf.lock` is written.
+    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String>, reason: Option<String>, unlent: Option<String>, swapped: Option<node_install::Swapped> },
 }
 
 struct UpdateOne<'a> {
@@ -778,7 +808,7 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         (Some(field), None) => Some(format!("{name} {version} no longer reaches the address in its credential field \"{}\"; {} did.", installed::escaped(field), locked.version)),
         _ => None,
     };
-    Ok(Updated::Moved { to: version, locked: updated, note, forgotten, reason, unlent })
+    Ok(Updated::Moved { to: version, locked: updated, note, forgotten, reason, unlent, swapped: None })
 }
 
 struct Listed<'a> {
