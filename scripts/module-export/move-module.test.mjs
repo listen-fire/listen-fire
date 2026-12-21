@@ -18,7 +18,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -1537,9 +1537,10 @@ function makeProcessCheckout() {
   return { ...fixture, head: git(fixture.main, 'rev-parse', 'HEAD').trim() };
 }
 const PROCY_REACHES = { procy: { reaches: ['api.procy.example'], reason: 'its source fixes api.procy.example.' } };
+const PROCY_LISTED = { procy: { listed: { models: '@lf/procy-models', ocr: '@lf/procy-ocr' }, holdsKey: false } };
 const moveProcess = (fixture, extra = {}, log = quiet) => {
   const target = path.join(scratch(), 'procy');
-  moveModule({ module: 'procy', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), release: '0.18.0', nodeReaches: PROCY_REACHES, ...extra }, log);
+  moveModule({ module: 'procy', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), release: '0.18.0', nodeReaches: PROCY_REACHES, listNames: PROCY_LISTED, ...extra }, log);
   return target;
 };
 
@@ -1561,12 +1562,12 @@ test('a process module (no lf block, an lf-external yaml beside its package.json
   assert.deepEqual(pkg.files, [...PROCESS_PACKAGE.files, 'npm-shrinkwrap.json'], 'npm does not publish the shrinkwrap unless it is named');
   assert.equal(pkg.scripts['build:npm'], 'node ../../scripts/build-npm-package.mjs .');
   const readme = fs.readFileSync(path.join(target, 'README.md'), 'utf8');
-  assert.match(readme, /externals\/procy\//);
-  assert.match(readme, /externals\/procy_ocr\//);
+  assert.match(readme, /^listen-fire add models=@lf\/procy-models$/m);
+  assert.match(readme, /^listen-fire add ocr=@lf\/procy-ocr$/m);
+  assert.ok(!/externals\//.test(readme), 'a module on the list is not installed by hand');
   assert.match(readme, /@listen-fire\/procy/);
   assert.match(readme, /`npm-shrinkwrap\.json`, which pins every package it needs, peers included, at the versions the module's own tests ran on\. When it is installed from the modules list, exactly that list is installed\. When you install it with `npm install` yourself, its peers come at whatever version npm picks that day\./);
-  assert.ok(!/does not install it|not in the modules list/.test(readme), 'the page says nothing about whether listen-fire add installs the package');
-  assert.ok(!/\{\{|^listen-fire add /m.test(readme), readme);
+  assert.ok(!/\{\{/.test(readme), readme);
   assert.ok(!/\{\{/.test(fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8')));
   assert.ok(said.some((line) => /process module/.test(line) && /component/.test(line) && /registry/.test(line) && /modules list/.test(line) && /modules test/.test(line)), said.join('\n'));
 });
@@ -2786,6 +2787,62 @@ test('node reaches: the data file holds the four process modules, each one of re
   assert.match(fs.readFileSync(path.join(any, 'README.md'), 'utf8'), /that it reaches any host, which is what a reviewer checks/);
   assert.ok(!/\b(secure|safe|isolated|protected)\b/i.test(nodeReachesSentence({ reachesAnyHost: true })));
   assert.throws(() => moveProcess(makeProcessCheckout(), { nodeReaches: {} }), (error) => error instanceof Refusal && /no entry for procy/.test(error.message));
+});
+
+// ---- how a Node module's README says to install it, from data/list-names.json ----
+
+const REAL_SLOTS = { 'wake-cloud-tasks': ['wake'], 'document-ai': ['ocr'], models: ['models', 'ocr'], 's3-files': ['files'] };
+const realSection = (name) => {
+  const names = listNamesFor(name, { processModule: true, slots: REAL_SLOTS[name] });
+  const entries = REAL_SLOTS[name].map((slot) => ({ file: `lf-external.${slot}.yaml`, entry: `${name}_${slot}`.replace(/-/g, '_'), slot }));
+  return installSection({ entries, names, reaches: 'REACHES' });
+};
+
+test('list names: each of the four modules has the name the owner decided, and the README says the command line for each', () => {
+  const table = JSON.parse(fs.readFileSync(path.join(here, 'data/list-names.json'), 'utf8'));
+  assert.deepEqual(Object.keys(table).sort(), ['document-ai', 'models', 's3-files', 'wake-cloud-tasks']);
+  assert.deepEqual(table['wake-cloud-tasks'].listed, { wake: '@lf/gcp-cloud-tasks' });
+  assert.deepEqual(table['document-ai'].listed, { ocr: '@lf/gcp-document-ai' });
+  assert.deepEqual(table.models.listed, { models: '@lf/gcp-vertex-ai', ocr: '@lf/gcp-vertex-ai' });
+  assert.deepEqual(table['s3-files'].listed, {});
+  const commands = (name) => realSection(name).split('\n').filter((line) => line.startsWith('listen-fire add '));
+  assert.deepEqual(commands('wake-cloud-tasks'), ['listen-fire add wake=@lf/gcp-cloud-tasks']);
+  assert.deepEqual(commands('document-ai'), ['listen-fire add ocr=@lf/gcp-document-ai']);
+  assert.deepEqual(commands('models'), ['listen-fire add models=@lf/gcp-vertex-ai', 'listen-fire add ocr=@lf/gcp-vertex-ai']);
+  assert.deepEqual(commands('s3-files'), []);
+  assert.equal(addCommand({ role: 'wake', listName: '@lf/gcp-cloud-tasks' }), 'listen-fire add wake=@lf/gcp-cloud-tasks');
+});
+
+test('list names: a listed module says the warning, the question, what --yes does, what the host does around it, and that a Google module holds its key; s3-files says it is not listed', () => {
+  for (const name of ['wake-cloud-tasks', 'document-ai', 'models']) {
+    const text = realSection(name);
+    assert.match(text, /prints a warning that it is about to install a Node module, and asks before it does\. Answer `y`\. In a script, `--yes` answers the question, and the warning is still printed\. Without `--yes` and without a terminal, `add` refuses\./, name);
+    assert.match(text, /- It starts the module as a Node process, as your user\./, name);
+    assert.match(text, /- It does not limit what that process reads, writes, starts or reaches\./, name);
+    assert.match(text, /- One copy of the module serves every tenant that connects it, so the module is trusted with all of them\./, name);
+    assert.match(text, /- The module holds the Google service account key itself: /, name);
+    assert.match(text, /^REACHES$/m, 'the hosts sentence follows');
+    assert.ok(!/externals\//.test(text), name);
+  }
+  const s3 = realSection('s3-files');
+  assert.match(s3, /This module is not on the modules list, so `listen-fire add` does not install it\./);
+  assert.match(s3, /externals\/s3_files_files\//);
+  assert.ok(!/service account key/.test(s3));
+  for (const name of Object.keys(REAL_SLOTS)) assert.ok(!/\b(secure|safe|isolated|protected)\b/i.test(realSection(name)), name);
+});
+
+test('list names: an entry that does not fit the install entries, or is missing, is refused', () => {
+  const ok = { listed: { models: '@lf/a' }, holdsKey: false };
+  const bad = (entry, slots, pattern) => refusal(() => listNamesFor('procy', { processModule: true, slots, table: { procy: entry } }), pattern);
+  assert.equal(listNamesFor('foo', { processModule: false, slots: [], table: {} }), undefined);
+  refusal(() => listNamesFor('procy', { processModule: true, slots: ['models'], table: {} }), /list-names\.json has no entry for procy, a process module/);
+  assert.deepEqual(listNamesFor('procy', { processModule: true, slots: ['models'], table: { procy: ok } }), ok);
+  bad({ listed: { wake: '@lf/a' }, holdsKey: false }, ['models'], /none of its install entries fills the wake role/);
+  bad({ listed: { models: '@lf/a' }, holdsKey: false }, ['models', 'ocr'], /leaves out its ocr install entry/);
+  bad({ listed: { models: 'lf/a' }, holdsKey: false }, ['models'], /not @scope\/name/);
+  bad({ listed: { models: '@lf/a' } }, ['models'], /not \{ "listed"/);
+  bad({ listed: [], holdsKey: false }, ['models'], /not \{ "listed"/);
+  assert.deepEqual(listNamesFor('procy', { processModule: true, slots: ['files'], table: { procy: { listed: {}, holdsKey: false } } }), { listed: {}, holdsKey: false });
 });
 
 test('pack check: a process module\'s package must declare lfNode with exactly one of reaches and reachesAnyHost', () => {

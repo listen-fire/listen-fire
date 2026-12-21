@@ -576,6 +576,68 @@ export function nodeReachesSentence(block) {
   return `The module declares in its \`package.json\` (\`lfNode\`) that ${what}, which is what a reviewer checks against its source, and listen-fire does not limit the hosts a Node module reaches.`;
 }
 
+// The names a process module has on the modules list, by the role each of its install entries fills, as data read by the move: the owner decided them.
+// They are names on the list only; the npm package keeps its own name. An empty `listed` means the module is not on the list.
+export const LIST_NAMES_FILE = 'scripts/module-export/data/list-names.json';
+const readListNames = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/list-names.json'), 'utf8'));
+
+/** What the entry of `name` says about the list ({ listed: { role: '@scope/name' }, holdsKey }); a process module with no entry is refused. `table` stands in for the data file in a test. */
+export function listNamesFor(name, { processModule, slots, table = readListNames() }) {
+  if (!processModule) return undefined;
+  const entry = table[name];
+  if (entry === undefined) throw new Refusal(`${LIST_NAMES_FILE} has no entry for ${name}, a process module: it must say its name on the modules list for each role it fills ({ "listed": { "<role>": "@scope/name" }, "holdsKey": false }), or { "listed": {} } when it is not listed.`);
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(entry) || !isObject(entry.listed) || typeof entry.holdsKey !== 'boolean') throw new Refusal(`${LIST_NAMES_FILE} gives ${name} an entry that is not { "listed": { "<role>": "@scope/name" }, "holdsKey": true or false }.`);
+  const roles = Object.keys(entry.listed);
+  for (const role of roles) {
+    if (!slots.includes(role)) throw new Refusal(`${LIST_NAMES_FILE} lists ${name} as ${role}=${entry.listed[role]}, and none of its install entries fills the ${role} role (${slots.join(', ')}).`);
+    if (typeof entry.listed[role] !== 'string' || !/^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/.test(entry.listed[role])) throw new Refusal(`${LIST_NAMES_FILE} gives ${name} the name ${JSON.stringify(entry.listed[role])} for ${role}, which is not @scope/name.`);
+  }
+  if (roles.length > 0) {
+    const unlisted = slots.filter((slot) => !roles.includes(slot));
+    if (unlisted.length > 0) throw new Refusal(`${LIST_NAMES_FILE} lists ${name} for ${roles.join(', ')} and leaves out its ${unlisted.join(', ')} install entry; list every entry, or none.`);
+  }
+  return { listed: entry.listed, holdsKey: entry.holdsKey };
+}
+
+/** The `listen-fire add` command line for one listed role. */
+export const addCommand = ({ role, listName }) => `listen-fire add ${role}=${listName}`;
+
+/** The README's install section: how to install from the list, what listen-fire does around a Node module, and, for a module not on the list, how to install it by hand. */
+export function installSection({ entries, names, reaches }) {
+  const roles = Object.keys(names.listed);
+  const around = [
+    '- It starts the module as a Node process, as your user.',
+    '- It does not limit what that process reads, writes, starts or reaches.',
+    '- One copy of the module serves every tenant that connects it, so the module is trusted with all of them.',
+    ...(names.holdsKey ? ['- The module holds the Google service account key itself: `listen-fire connect` hands the key to the module as a setting, and the module signs its own requests to Google with it. listen-fire makes no token for it.'] : []),
+  ];
+  const lines = [];
+  if (roles.length > 0) {
+    lines.push(
+      'Run this in your listen-fire project:',
+      '',
+      '```',
+      ...roles.map((role) => addCommand({ role, listName: names.listed[role] })),
+      '```',
+      '',
+      'listen-fire prints a warning that it is about to install a Node module, and asks before it does. Answer `y`. In a script, `--yes` answers the question, and the warning is still printed. Without `--yes` and without a terminal, `add` refuses.',
+      '',
+      "`add` runs your own `npm` to install the package and every package under it, at the versions `npm-shrinkwrap.json` pins, with npm's install scripts off. Then name the module in `lf.yaml` and run `connect`, which asks for its settings:",
+      '',
+      ...roles.map((role) => `- \`core: { ${role}: "${names.listed[role]}" }\`, then \`listen-fire connect ${role}=${names.listed[role]}\`.`),
+    );
+  } else {
+    lines.push(
+      'This module is not on the modules list, so `listen-fire add` does not install it. You install it by hand. The package ships an install entry for each place it can fill:',
+      '',
+      ...entries.map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`),
+    );
+  }
+  lines.push('', '## What listen-fire does with it', '', ...around, '', reaches);
+  return lines.join('\n');
+}
+
 export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
   // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
   const npmPackage = pkg.private !== true;
@@ -873,17 +935,15 @@ export function moveModule(options, log = console.log) {
     let values;
     if (processModule) {
       const entries = processEntries.map((file) => ({ file, ...installEntryOf(written.get(`${moduleDir}/${file}`).toString('utf8'), `${sourceDir}/${file}`) }));
+      const listNames = listNamesFor(name, { processModule, slots: entries.map(({ slot }) => slot), table: options.listNames });
       values = {
         name,
         npmName: mainPackage.name,
         title,
         version,
         nextVersion: nextPatch(version),
-        entries: entries
-          .map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`)
-          .join('\n'),
+        install: installSection({ entries, names: listNames, reaches: nodeReachesSentence(nodeReaches.block) }),
         leftOut: LEFT_OUT_OF_A_PROCESS_MODULE,
-        reaches: nodeReachesSentence(nodeReaches.block),
         hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/`) && file.endsWith('.unit.test.ts')),
       };
     } else {
