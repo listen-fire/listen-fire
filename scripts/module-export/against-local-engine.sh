@@ -12,6 +12,10 @@
 #
 #   LF_PROGRAMS=<listen-fire built from the engine checkout> scripts/against-local-engine.sh <engine checkout> <tarball folder>
 #
+# A module that fills a host role (package.json says "private": true, and lf.role names the role) has no npm package: the steps
+# that load or repack an npm tarball are skipped by name, and its add is followed by naming it under core: in lf.yaml for its
+# role. Whether a module is one is read from its own package.json, never from its folder's name.
+#
 # The tarball folder must be empty or missing. LF_PROGRAMS is required: the
 # listen-fire to run, built from the same checkout. Nothing is fetched, so this
 # machine must already hold every package that is not the engine's own: pnpm's
@@ -151,6 +155,10 @@ for module in "${modules[@]}"; do
   fi
   step "4. $module: scripts/check-module.sh modules/$module"
   (cd "$scratch/repo" && scripts/check-module.sh "modules/$module")
+  if [ "$(read_module "$module" private)" = true ]; then
+    step "5. $module: a role module has no npm package: step skipped"
+    continue
+  fi
   step "5. $module: the npm tarball the check tested loads in Node"
   mkdir "$scratch/npm-$module"
   tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$scratch/npm-$module"
@@ -197,6 +205,10 @@ for module in "${modules[@]}"; do
   own_address="$(unset LF_PUBLISH_TO; read_module "$module" publish-to)"
   export LF_PUBLISH_TO="$address/listen-fire/modules/$module"
   read -r tested _ <"$scratch/repo/.checked/$module.sha256"
+  private="$(read_module "$module" private)"
+  role="$(read_module "$module" role)"
+  # The name a lock and a command give a module: a module that fills a role is written role=@scope/name.
+  written="${role:+$role=}$name"
   step "6. $module: a tag for another version, or for another module, is refused"
   for case in "$module-v0.0.0-wrong|Expected the tag $module-v$version" "not-$module-v$version|Expected a tag for modules/$module"; do
     wrong="${case%%|*}"
@@ -250,13 +262,18 @@ for module in "${modules[@]}"; do
   # end is not a component, and publish refuses that before it asks the registry.
   printf '\000\006\005other' >>"$other/$component"
   rebuilt="$(node "$here/scripts/sha256.mjs" "$other/$component")"
-  # Its npm tarball carries that file, so the publish gets as far as the registry.
-  mkdir "$scratch/repack-$module"
-  tar -xzf "$other/.checked/$module.tgz" -C "$scratch/repack-$module"
-  cp "$other/$component" "$scratch/repack-$module/package/${component#modules/$module/}"
-  tar -czf "$other/.checked/$module.tgz" -C "$scratch/repack-$module" package
-  repacked="$(node "$here/scripts/sha256.mjs" "$other/.checked/$module.tgz")"
-  printf '%s  %s\n%s  %s\n' "$rebuilt" "$component" "$repacked" ".checked/$module.tgz" >"$other/.checked/$module.sha256"
+  if [ "$private" = true ]; then
+    # A role module has no npm tarball: its record holds the component alone.
+    printf '%s  %s\n' "$rebuilt" "$component" >"$other/.checked/$module.sha256"
+  else
+    # Its npm tarball carries that file, so the publish gets as far as the registry.
+    mkdir "$scratch/repack-$module"
+    tar -xzf "$other/.checked/$module.tgz" -C "$scratch/repack-$module"
+    cp "$other/$component" "$scratch/repack-$module/package/${component#modules/$module/}"
+    tar -czf "$other/.checked/$module.tgz" -C "$scratch/repack-$module" package
+    repacked="$(node "$here/scripts/sha256.mjs" "$other/.checked/$module.tgz")"
+    printf '%s  %s\n%s  %s\n' "$rebuilt" "$component" "$repacked" ".checked/$module.tgz" >"$other/.checked/$module.sha256"
+  fi
   if (cd "$other" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/other.out" 2>&1; then
     echo "Expected a publish of another build of $name $version to stop; it went through." >&2
     exit 1
@@ -267,13 +284,23 @@ for module in "${modules[@]}"; do
   rm -rf "$scratch/project"
   mkdir "$scratch/project"
   (cd "$scratch/project" && "$lf" init proj)
-  (cd "$scratch/project/proj" && "$lf" add "$LF_PUBLISH_TO@$version" --yes && "$lf" check)
-  pinned="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.checksum' "$scratch/project/proj/lf.lock" "$name")"
+  (cd "$scratch/project/proj" && "$lf" add "$LF_PUBLISH_TO@$version" --yes)
+  if [ -n "$role" ]; then
+    # The project names the module for its role under core:, as docs/contracts/role-modules.md says; check then loads it and asks its manifest.
+    printf 'core:\n  %s: "%s"\n' "$role" "$name" >>"$scratch/project/proj/lf.yaml"
+  fi
+  (cd "$scratch/project/proj" && "$lf" check)
+  pinned="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.checksum' "$scratch/project/proj/lf.lock" "$written")"
   [ "$pinned" = "$tested" ] || { echo "Expected lf.lock to pin the file the check tested, $tested; it pins $pinned." >&2; exit 1; }
-  echo "lf.lock pins $name at $pinned, the file the check tested"
-  digest="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.digest' "$scratch/project/proj/lf.lock" "$name")"
+  echo "lf.lock pins $written at $pinned, the file the check tested"
+  digest="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.digest' "$scratch/project/proj/lf.lock" "$written")"
   [ "$digest" = "$listed" ] || { echo "Expected the line the publish printed for the modules list to be the release lf.lock pins, $digest; it printed $listed." >&2; exit 1; }
   echo "the line for the modules list is the release lf.lock pins, $listed"
 done
 
-step "every step passed"
+if [ -n "$(for module in "${modules[@]}"; do read_module "$module" role; done)" ]; then
+  # Delete this check when listen-fire modules test takes a module that fills a role: check-module.sh then runs the kit for it.
+  step "every step passed, the kit run not judged (roles)"
+else
+  step "every step passed"
+fi
