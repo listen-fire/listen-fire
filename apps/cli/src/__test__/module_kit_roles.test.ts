@@ -19,7 +19,28 @@ import { lfCommand } from './example';
 
 const FIXTURE = resolve(__dirname, 'kit_models_echo');
 
-type Which = 'good' | 'broken' | 'asking' | 'lax-methods' | 'lax-protocol' | 'lax-request' | 'refuses-then-asks' | 'ocr-lax' | 'files-lax' | 'judge-lax' | 'empty-text' | 'over-ceiling' | 'answers-failures' | 'ocr-vendor';
+type Which =
+  | 'good'
+  | 'broken'
+  | 'asking'
+  | 'lax-methods'
+  | 'lax-protocol'
+  | 'lax-request'
+  | 'refuses-then-asks'
+  | 'ocr-lax'
+  | 'files-lax'
+  | 'judge-lax'
+  | 'empty-text'
+  | 'over-ceiling'
+  | 'answers-failures'
+  | 'ocr-vendor'
+  | 'files-vendor'
+  | 'files-empty-open'
+  | 'files-last-byte'
+  | 'files-lost-put';
+
+/** The builds that keep files in the fake's bucket, which declare the settings access_key_id and secret_access_key. */
+const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put'];
 
 /** The builds that declare the setting api_key, which connect asks for. */
 const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'ocr-vendor'];
@@ -30,13 +51,24 @@ function wasm(which: Which): string {
   return built[which];
 }
 
-/** A fake vendor: `POST …/read` answers a scan's text; any other request a models reply that keeps maxTokens as its ceiling
+/** A fake vendor: a bucket at `…/o/<key>` (`PUT` keeps the body, `GET` gives it back, `DELETE` forgets it, 404 for a key it
+ *  does not hold); `POST …/read` answers a scan's text; any other request a models reply that keeps maxTokens as its ceiling
  *  and answers a schema with data. */
 const FAKE = `const http = require('node:http');
+const bucket = new Map();
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => { body += chunk; });
   req.on('end', () => {
+    const at = req.url.indexOf('/o/');
+    if (at >= 0) {
+      const key = req.url.slice(at + 3);
+      if (req.method === 'PUT') { bucket.set(key, body); res.writeHead(200); return res.end(); }
+      if (req.method === 'DELETE') { res.writeHead(bucket.delete(key) ? 204 : 404); return res.end(); }
+      if (!bucket.has(key)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      return res.end(bucket.get(key));
+    }
     const asked = body === '' ? {} : JSON.parse(body);
     const reply = req.url.endsWith('/read')
       ? { text: 'ACME ROBOTICS' }
@@ -61,7 +93,12 @@ function folder(t: { after(fn: () => void): void }, { role = 'models', kit, whic
   copyFileSync(wasm(which), join(at, 'models-echo.wasm'));
   writeFileSync(join(at, 'fake.cjs'), FAKE);
   const onlyReads = [{ method: 'POST', path: role === 'ocr' ? '/v1/read' : '/v1/messages' }];
-  const block = kit ?? { fake: ['node', 'fake.cjs'], onlyReads, ...(TAKES_A_KEY.includes(which) ? { settings: { api_key: 'kit-echo-key-not-real' } } : {}) };
+  const settings = KEEPS_FILES.includes(which)
+    ? { settings: { access_key_id: 'KITECHOKEYID', secret_access_key: 'kit-echo-secret-not-real' } }
+    : TAKES_A_KEY.includes(which)
+      ? { settings: { api_key: 'kit-echo-key-not-real' } }
+      : {};
+  const block = kit ?? { fake: ['node', 'fake.cjs'], ...(KEEPS_FILES.includes(which) ? {} : { onlyReads }), ...settings };
   const lf = { name: '@acme/models-echo', role, component: 'models-echo.wasm', reaches: ['api.echo.example'], kit: block };
   writeFileSync(join(at, 'package.json'), JSON.stringify({ name: '@acme/models-echo', version: '1.0.0', lf }, null, 2));
   return at;
@@ -134,6 +171,51 @@ test('an ocr module that reads the built in scans as the ocr contract says, and 
     assert.ok(ran.out.includes(`\n${line}`), `${line}\n${ran.out}`);
   }
   assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
+});
+
+const FILES_LINES = [
+  'manifest                    names the files role and lists files.put, files.owns, files.open, files.delete',
+  'a method it does not have   refused as method_not_implemented (files.noSuchMethod)',
+  'an older protocol           refused as protocol_version (manifest under protocol 1)',
+  'a bad request               refused as bad_request (files.put with no bytes)',
+  'a round trip of bytes       26 bytes stored as kit-round-trip.txt, owned by its tenant alone, opened as sent',
+  'a round trip at the cap     16777216 bytes stored as kit-at-the-cap.bin, owned by its tenant alone, opened as sent',
+  'a file never stored         owned by no one, its open refused as not_found',
+  'two files of one name       two addresses, each opened with its own bytes',
+  'a delete                    deleted, its open then refused as not_found',
+  'slow down                   stored and opened as the clean round trip was, after 2 tries',
+  'server error on reads or writes on reads: stored and opened as the clean round trip was, after 2 tries; on writes: stored and opened as the clean round trip was, after 2 tries',
+  'lost answer on writes       stored and opened as sent, after 2 tries',
+  'fails every time on reads or writes on reads: files.open refused as not_found after 4 tries, in ',
+  'not signed in               files.put refused as module_error, the host\'s log naming secret_access_key',
+];
+
+test('a files module that keeps each file at its vendor as the files contract says, and survives each trouble pass, is a pass', (t) => {
+  const at = folder(t, { role: 'files', which: 'files-vendor' });
+  const ran = kit(at);
+  assert.equal(ran.code, 0, ran.out);
+  for (const line of FILES_LINES) assert.ok(ran.out.includes(`\n${line}`), `${line}\n${ran.out}`);
+  assert.match(ran.out, /; on writes: files\.put refused as module_error after 4 tries, in [\d.]+ s\n/);
+  assert.ok(!ran.out.includes('kit-echo-secret-not-real'), 'the secret is never printed');
+  assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
+  const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean; coverage: { notJudged: string[]; judgments: unknown[] } };
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.coverage.notJudged, []);
+  assert.equal(report.coverage.judgments.length, FILES_LINES.length);
+});
+
+test('a files module that breaks one of the role\'s cases fails that case by name', (t) => {
+  const broken: Array<[Which, string, string]> = [
+    ['files-empty-open', 'a file never stored', 'files.open of a file never stored answered 0 bytes: a file that is not stored is refused as not_found, never answered'],
+    ['files-last-byte', 'a round trip at the cap', 'files.open of kit-at-the-cap.bin gave back 16777215 bytes of the 16777216 stored'],
+    ['files-lost-put', 'lost answer on writes', 'a put whose answer was lost answered a stored file: files.open of the file it stored gave back 0 bytes of the 26 stored'],
+  ];
+  for (const [which, judgment, failure] of broken) {
+    const ran = kit(folder(t, { role: 'files', which }));
+    assert.equal(ran.code, 1, ran.out);
+    assert.ok(ran.out.includes(`\n${judgment.padEnd(27)} fails\n  FAIL  ${failure}\n`), ran.out);
+    assert.ok(ran.out.includes('\n1 failure. Report written to '), ran.out);
+  }
 });
 
 test('a models module that breaks one of the role\'s cases fails that case by name', (t) => {
@@ -225,7 +307,8 @@ for (const { role, which, kitBlock, manifestFails, badRequest } of [
     ];
     if (manifestFails) failures.push('\nmanifest                    fails\n  FAIL  the manifest does not list ');
     for (const failure of failures) assert.ok(ran.out.includes(failure), ran.out);
-    assert.ok(ran.out.includes(`\n${failures.length} failures. Report written to `), ran.out);
+    // A files module's own cases fail too (it keeps nothing): those are not this test's.
+    if (role !== 'files') assert.ok(ran.out.includes(`\n${failures.length} failures. Report written to `), ran.out);
   });
 }
 

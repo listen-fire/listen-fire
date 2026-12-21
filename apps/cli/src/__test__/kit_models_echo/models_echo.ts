@@ -13,12 +13,16 @@
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
 // `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
 // whose manifest does not, before the kit judges it) and breaks the other three.
+// `filesVendor` fills the files role: it keeps each file under the key the host hands it in its vendor, a bucket at
+// base_url_override (`PUT`, `GET`, `DELETE <base>/o/<key>`, the body the file as base64), and tries again as `models` does.
+// `filesEmptyOpen`, `filesLastByte` and `filesLostPut` break one files case each: an open of a file never stored (not one
+// deleted) answered with no bytes, a large file opened without its last byte, and a put sent again with no body after its answer was lost.
 
 import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 
 import { componentRole } from '../../../../../packages/module-kit/component/role_entry';
-import { fromBase64 } from '../../../../../packages/module-kit/hashing';
+import { fromBase64, toBase64 } from '../../../../../packages/module-kit/hashing';
 import { SlotRefusal, type SlotAnswer } from '../../../../../packages/module-runtime/module_wire/slot_answer';
 
 /** The most times one call asks its vendor. */
@@ -167,3 +171,66 @@ function lax(slot: string, result: unknown, methods: string[] = []): { handle(en
 
 export const filesLax = lax('files', { fileRef: 'kit/a.txt' }, ['files.put', 'files.owns', 'files.open', 'files.delete']);
 export const judgeLax = lax('judge', { verdict: 'none' });
+
+type FilesBreaks = 'emptyOpen' | 'lastByte' | 'lostPut' | undefined;
+
+/** What the bucket answered `method` of `key`: a status under 300 or a 404; any other it tries again, as `asked` does. */
+async function bucket(method: string, key: string, settings: Record<string, unknown>, body?: string, breaks?: FilesBreaks): Promise<{ status: number; text: string }> {
+  const base = (baseUrlOverride() ?? 'https://api.echo.example/v1').replace(/\/+$/, '');
+  let last = 'no answer';
+  let sending = body;
+  for (let tries = 1; tries <= MOST_TRIES; tries += 1) {
+    let answer: Response | undefined;
+    try {
+      answer = await fetch(`${base}/o/${encodeURIComponent(key)}`, { method, headers: { 'x-access-key-id': String(settings.access_key_id ?? ''), 'x-secret-access-key': String(settings.secret_access_key ?? '') }, body: sending });
+    } catch {
+      last = 'no answer';
+      if (breaks === 'lostPut') sending = '';
+    }
+    if (answer !== undefined && (answer.status < 300 || answer.status === 404)) return { status: answer.status, text: await answer.text() };
+    if (answer?.status === 401 || answer?.status === 403) throw new SlotRefusal('not_signed_in', `the echo bucket refused the key in the secret_access_key setting (${answer.status})`);
+    if (answer?.status === 429) {
+      await sleep(Number(answer.headers.get('retry-after') ?? '1') * 1000);
+      continue;
+    }
+    if (answer !== undefined) last = String(answer.status);
+    await sleep(50);
+  }
+  throw new VendorFailed(`the echo bucket failed ${MOST_TRIES} tries (the last: ${last})`);
+}
+
+const FILES_METHODS = ['files.put', 'files.owns', 'files.open', 'files.delete'];
+
+function filesAnswer(breaks?: FilesBreaks): SlotAnswer {
+  return async (method, params, settings) => {
+    if (!FILES_METHODS.includes(method)) throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
+    if (typeof params.key !== 'string' || params.key === '') throw new SlotRefusal('bad_request', `${method}: key: expected the key the host built`);
+    const key = params.key;
+    if (method === 'files.put') {
+      if (typeof params.bytes !== 'string') throw new SlotRefusal('bad_request', 'files.put: bytes: expected the file, base64');
+      await bucket('PUT', key, settings, params.bytes, breaks);
+      return { key };
+    }
+    if (method === 'files.owns') return { owns: (await bucket('GET', key, settings)).status === 200 };
+    if (method === 'files.open') {
+      const got = await bucket('GET', key, settings);
+      if (got.status === 404) {
+        if (breaks === 'emptyOpen' && !key.endsWith('/kit-deleted.txt')) return { key, bytes: '' };
+        throw new SlotRefusal('not_found', 'no such file');
+      }
+      const bytes = fromBase64(got.text) ?? new Uint8Array();
+      return { key, bytes: breaks === 'lastByte' && bytes.length >= 1 << 20 ? toBase64(bytes.subarray(0, bytes.length - 1)) : got.text };
+    }
+    const gone = await bucket('DELETE', key, settings);
+    if (gone.status === 404) throw new SlotRefusal('not_found', 'no such file');
+    return null;
+  };
+}
+
+const FILES_SETTINGS = [{ name: 'access_key_id', label: 'Echo access key id' }, { name: 'secret_access_key', label: 'Echo secret access key', secret: true }];
+const filesManifest = { protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot: 'files', methods: FILES_METHODS, settings: FILES_SETTINGS } as WireSlotManifestShape;
+
+export const filesVendor = componentRole({ manifest: filesManifest, answer: filesAnswer() });
+export const filesEmptyOpen = componentRole({ manifest: filesManifest, answer: filesAnswer('emptyOpen') });
+export const filesLastByte = componentRole({ manifest: filesManifest, answer: filesAnswer('lastByte') });
+export const filesLostPut = componentRole({ manifest: filesManifest, answer: filesAnswer('lostPut') });

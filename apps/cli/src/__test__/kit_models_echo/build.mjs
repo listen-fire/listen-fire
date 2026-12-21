@@ -1,7 +1,7 @@
 // Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
 // build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|ocr-vendor]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,10 @@ export async function buildModelsEcho(which = 'good') {
     'over-ceiling': ['over_ceiling_component.ts', 'over-ceiling.wasm'],
     'answers-failures': ['answers_failures_component.ts', 'answers-failures.wasm'],
     'ocr-vendor': ['ocr_vendor_component.ts', 'ocr-vendor.wasm', 'ocr'],
+    'files-vendor': ['files_vendor_component.ts', 'files-vendor.wasm', 'files'],
+    'files-empty-open': ['files_empty_open_component.ts', 'files-empty-open.wasm', 'files'],
+    'files-last-byte': ['files_last_byte_component.ts', 'files-last-byte.wasm', 'files'],
+    'files-lost-put': ['files_lost_put_component.ts', 'files-lost-put.wasm', 'files'],
   };
   const [entry, out, role = 'models'] = built[which] ?? built.good;
   await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role });
