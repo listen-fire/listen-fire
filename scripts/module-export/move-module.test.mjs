@@ -118,7 +118,7 @@ function makeTemplate() {
   const template = scratch();
   git(template, 'init', '--quiet', '--initial-branch=main');
   for (const file of ['.github/workflows/check.yml', '.github/workflows/publish.yml', '.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
-  put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true }, null, 2)}\n`);
+  put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true, scripts: { check: 'scripts/check-module.sh', release: 'scripts/publish-module.sh' } }, null, 2)}\n`);
   put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
   put(template, 'scripts/check-module.sh', '#!/bin/sh\n');
   fs.chmodSync(path.join(template, 'scripts/check-module.sh'), 0o755);
@@ -2761,6 +2761,35 @@ test('publish-module.sh: the registry the gate reads is npm\'s unless a loopback
   assert.match(actions.stderr, /Expected LF_NPM_REGISTRY to be unset in GitHub Actions/);
 });
 
+const PUBLISHES = /\bnpm\s+(publish|stage)\b|\bpnpm\s+publish\b|\byarn\s+publish\b/;
+const codeLines = (text) => text.split('\n').filter((line) => !/^\s*(#|\/\/)/.test(line)).join('\n');
+// Every `scripts` entry of every package.json in a written repository, and every file such an entry names, that can publish or stage; the
+// root's release entry runs publish-module.sh, the one place that stages, which the test reads on its own.
+function scriptsThatPublish(target) {
+  const found = [];
+  const walk = (folder) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const at = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(at);
+      else if (entry.name === 'package.json') {
+        for (const [name, command] of Object.entries(JSON.parse(fs.readFileSync(at, 'utf8')).scripts ?? {})) {
+          const where = `${path.relative(target, at)} scripts.${name}`;
+          if (PUBLISHES.test(command)) found.push(`${where}: ${command}`);
+          for (const word of command.split(/[\s;&|()'"]+/)) {
+            const file = path.resolve(folder, word);
+            if (word === '' || !fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+            if (file === path.join(target, 'scripts/publish-module.sh')) continue;
+            if (PUBLISHES.test(codeLines(fs.readFileSync(file, 'utf8')))) found.push(`${where} runs ${path.relative(target, file)}, which publishes`);
+          }
+        }
+      }
+    }
+  };
+  walk(target);
+  return found;
+}
+
 test('publish-module.sh: the one place a command can reach npm stage or npm publish in a written repository is publish-module.sh, after the gate', () => {
   const target = moveProcess(makeProcessCheckout());
   const stagers = [];
@@ -2769,11 +2798,34 @@ test('publish-module.sh: the one place a command can reach npm stage or npm publ
       if (entry.name === 'node_modules' || entry.name === '.git') continue;
       const at = path.join(folder, entry.name);
       if (entry.isDirectory()) walk(at);
-      else if (/\bnpm\s+(stage|publish)\b|\bpnpm\s+(publish|release)\b/.test(fs.readFileSync(at, 'utf8').split('\n').filter((line) => !/^\s*#/.test(line)).join('\n'))) stagers.push(path.relative(target, at));
+      else if (/\bnpm\s+(stage|publish)\b|\bpnpm\s+(publish|release)\b|\byarn\s+publish\b/.test(codeLines(fs.readFileSync(at, 'utf8')))) stagers.push(path.relative(target, at));
     }
   };
   walk(target);
-  assert.deepEqual(stagers.sort(), ['package.json', 'scripts/publish-module.sh'].filter((file) => stagers.includes(file)), `files that can reach a publish: ${stagers}`);
+  assert.deepEqual(stagers, ['scripts/publish-module.sh'], `files that can reach a publish: ${stagers}`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).scripts.release, 'scripts/publish-module.sh');
+  assert.deepEqual(scriptsThatPublish(target), []);
+
+  // Each way a package.json could publish beside the script is found: in an entry, and in a file an entry runs.
+  const planted = moveProcess(makeProcessCheckout());
+  const manifestAt = path.join(planted, 'modules/procy/package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestAt, 'utf8'));
+  Object.assign(manifest.scripts, { a: 'npm publish', b: 'npm run build && npm stage publish x.tgz', c: 'pnpm publish --no-git-checks', d: 'yarn publish', e: 'node ./after.mjs' });
+  fs.writeFileSync(manifestAt, JSON.stringify(manifest));
+  put(planted, 'modules/procy/after.mjs', "import { execSync } from 'node:child_process';\nexecSync('npm publish');\n");
+  const rootAt = path.join(planted, 'package.json');
+  const rootManifest = JSON.parse(fs.readFileSync(rootAt, 'utf8'));
+  rootManifest.scripts.f = 'bash scripts/ship.sh';
+  fs.writeFileSync(rootAt, JSON.stringify(rootManifest));
+  put(planted, 'scripts/ship.sh', '#!/bin/sh\n# npm publish is named in a comment only\nnpm stage publish "$1"\n');
+  assert.deepEqual(scriptsThatPublish(planted).sort(), [
+    'modules/procy/package.json scripts.a: npm publish',
+    'modules/procy/package.json scripts.b: npm run build && npm stage publish x.tgz',
+    'modules/procy/package.json scripts.c: pnpm publish --no-git-checks',
+    'modules/procy/package.json scripts.d: yarn publish',
+    'modules/procy/package.json scripts.e runs modules/procy/after.mjs, which publishes',
+    'package.json scripts.f runs scripts/ship.sh, which publishes',
+  ]);
   const script = fs.readFileSync(path.join(target, 'scripts/publish-module.sh'), 'utf8');
   const code = script.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
   const gate = code.search(/install-matches-shrinkwrap\.mjs/);
