@@ -79,7 +79,8 @@ test('the catalog has the unit, as @lf/system describes its events', async () =>
   const [asUnit, asModule] = [adapter(unit), adapter(module)];
   assert.ok(asUnit.schemas[''].collections.Events.listenable, JSON.stringify(asUnit));
   assert.deepEqual(asUnit.schemas, asModule.schemas);
-  assert.equal(asUnit.description, asModule.description);
+  // The unit is in scope with no connect, so its description no longer says to connect it.
+  assert.match(asUnit.description, /in scope in every file with no import and no connect/);
   assert.deepEqual(asUnit.listenSettingsBecome, asModule.listenSettingsBecome);
   assert.equal(asUnit.package, undefined, 'a unit is installed from no package');
 });

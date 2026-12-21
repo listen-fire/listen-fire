@@ -123,6 +123,7 @@ import {
 } from 'movement-engine/public/secrets';
 
 import { MANUAL, MANUAL_MANIFEST, invocationOf, manualAdapter } from './manual';
+import { SYSTEM_ADAPTER_TYPE, SYSTEM_MANIFEST, systemAdapter } from './system';
 import { shown } from './installed_lock';
 import { addressIn, lentAddress } from 'module-kit/lent_address';
 
@@ -130,6 +131,24 @@ type CatalogSnapshot = RunInput['catalog'];
 
 /** What a module reports arrived on a listenable edge (adapter protocol 2.6). */
 export type { Arrival } from 'engine-contracts';
+
+/** The unit `system`, and what a host that keeps the facts feeds it with: `systemEvents` over its `SystemRecords`, then `dispatch` (see system.ts). */
+export {
+  DEFAULT_POLL_SETTINGS,
+  SYSTEM_ADAPTER_TYPE,
+  SYSTEM_EVENT_KINDS,
+  SYSTEM_POLL_EVERY_SECONDS,
+  systemEvents,
+  type Automation,
+  type Release,
+  type SettledRun,
+  type StrandedWait,
+  type SystemCursor,
+  type SystemEventKind,
+  type SystemPollSettings,
+  type SystemRecords,
+  type UnjudgedArrival,
+} from './system';
 
 /** The modules `listen-fire install` placed, checked against `lf.lock` (docs/contracts/module-lock.md). */
 export { InstalledModuleRefused, loadInstalledModules, type InstalledRefusalCode } from './installed';
@@ -442,6 +461,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const limits = options.limits ?? {};
   // The run host's `manual` unit, unless a module of that type replaces it.
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
+  // The same for `system`: the host's own events, which the embedder hands in (`systemEvents`).
+  const systemUnit = modules.has(SYSTEM_ADAPTER_TYPE) ? undefined : systemAdapter();
+  /** The in process unit an adapter type names, unless a module of that type replaces it. */
+  const unitOf = (adapterType: string): Adapter | undefined => (adapterType === MANUAL ? manualUnit : adapterType === SYSTEM_ADAPTER_TYPE ? systemUnit : undefined);
   type Loaded = { module: AdapterModuleDefinition<LentFiles>; instance: InProcessAdapterModule };
   /** A load, and the version of the vault record it was built from: a record another process stored again no longer matches it. */
   type Built = { entry: Loaded; hasStateId: boolean; record: { version: string | undefined } };
@@ -630,8 +653,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       entry.schemas[connection.name] = schema;
       adapters.set(connection.adapterType, entry);
     }
-    const units: CatalogAdapterInput[] =
-      manualUnit !== undefined ? [{ manifest: MANUAL_MANIFEST, schemas: { '': (await introspectAdapter(manualUnit, MANUAL_MANIFEST)).schema } }] : [];
+    const units: CatalogAdapterInput[] = [];
+    if (manualUnit !== undefined) units.push({ manifest: MANUAL_MANIFEST, schemas: { '': (await introspectAdapter(manualUnit, MANUAL_MANIFEST)).schema } });
+    if (systemUnit !== undefined) units.push({ manifest: SYSTEM_MANIFEST, schemas: { '': (await introspectAdapter(systemUnit, SYSTEM_MANIFEST)).schema } });
     return buildCatalogSnapshot({
       adapters: [...units, ...adapters.values()],
       credentials: Object.fromEntries(
@@ -663,7 +687,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   /** The instance a run resolves: the tenant's connection holding that
    *  credential, or, for a module that declares none, its one connection. */
   const resolve = async (tenant: string, adapterType: string, credentialsId: string | undefined) => {
-    if (adapterType === MANUAL && manualUnit !== undefined) return manualUnit;
+    const unit = unitOf(adapterType);
+    if (unit !== undefined) return unit;
     const ofType = (await store.connections.list(tenant)).filter((c) => c.adapterType === adapterType);
     const connection =
       credentialsId !== undefined ? ofType.find((c) => c.credentialRef === credentialsId) : ofType.length === 1 && ofType[0].credentialRef === undefined ? ofType[0] : undefined;
@@ -753,7 +778,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  under: the connection `name`, else any of the module's. `awaitKeys`
    *  reads only the heads it is handed, so any of them answers alike. */
   const keyingInstance = async (tenant: string, adapterType: string, name: string | undefined): Promise<Adapter | undefined> => {
-    if (adapterType === MANUAL && manualUnit !== undefined) return manualUnit;
+    const unit = unitOf(adapterType);
+    if (unit !== undefined) return unit;
     const ofType = (await store.connections.list(tenant)).filter((c) => c.adapterType === adapterType);
     const connection = ofType.find((c) => c.name === name) ?? ofType[0];
     return connection === undefined ? undefined : (await load(tenant, connection)).instance.adapter;
@@ -1100,12 +1126,18 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    */
   const refuseMisaddressed = async (tenant: string, delivery: Delivery): Promise<void> => {
     const { adapterType } = delivery;
-    moduleOf(adapterType);
-    const held = (await store.connections.list(tenant)).filter((connection) => connection.adapterType === adapterType);
-    if (delivery.connection !== undefined && !held.some((connection) => connection.name === delivery.connection)) {
-      throw new Error(`tenant ${tenant} has no "${adapterType}" connection named "${delivery.connection}": its delivery runs nothing`);
+    // A unit is in every tenant's scope with no connection: its delivery needs none, and names none.
+    const unit = unitOf(adapterType);
+    if (unit === undefined) {
+      moduleOf(adapterType);
+      const held = (await store.connections.list(tenant)).filter((connection) => connection.adapterType === adapterType);
+      if (delivery.connection !== undefined && !held.some((connection) => connection.name === delivery.connection)) {
+        throw new Error(`tenant ${tenant} has no "${adapterType}" connection named "${delivery.connection}": its delivery runs nothing`);
+      }
+      if (held.length === 0) throw new Error(`tenant ${tenant} has no "${adapterType}" connection: its delivery runs nothing`);
+    } else if (delivery.connection !== undefined) {
+      throw new Error(`"${adapterType}" is a unit every tenant has, with no connection: its delivery names "${delivery.connection}" and runs nothing`);
     }
-    if (held.length === 0) throw new Error(`tenant ${tenant} has no "${adapterType}" connection: its delivery runs nothing`);
     const schemas = (await catalog(tenant)).adapters[adapterType]?.schemas ?? {};
     const reached = delivery.connection !== undefined ? [schemas[delivery.connection]] : Object.values(schemas);
     const roots = new Set(reached.flatMap((schema) => Object.keys(schema?.collections ?? {})));
