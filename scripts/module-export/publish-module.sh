@@ -138,6 +138,10 @@ EOF
 
 # The checksum of the file the registry holds for this version and the digest of its release, read the way a project reads them: listen-fire add in a scratch project, then its lf.lock.
 registry_checksum() {
+  # The lock's key is the written name: a module that fills a role is role=@scope/name.
+  local role written
+  role="$(read_module role)"
+  written="${role:+$role=}$module"
   mkdir "$scratch/read-back"
   (cd "$scratch/read-back" && "$program" init project && cd project && "$program" add "$publish_to@$version" --yes) >"$scratch/read-back.log" 2>&1 || return 1
   node -e '
@@ -148,7 +152,7 @@ registry_checksum() {
       process.exit(1);
     }
     console.log(`${entry.checksum} ${entry.digest}`);
-  ' "$scratch/read-back/project/lf.lock" "$module" "$version" 2>>"$scratch/read-back.log"
+  ' "$scratch/read-back/project/lf.lock" "$written" "$version" 2>>"$scratch/read-back.log"
 }
 
 cd "$root"
