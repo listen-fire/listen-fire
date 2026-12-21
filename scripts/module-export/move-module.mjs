@@ -153,6 +153,24 @@ export function refuseOldReleaseWorkflow(text, templateRoot) {
     if (!isDeepStrictEqual(held, wanted)) throw new Refusal(`the template's ${file} gives the job ${job} ${held === undefined ? 'no permissions block' : `the permissions ${JSON.stringify(held)}`}; it must hold ${JSON.stringify(wanted)} and nothing more (only publish holds id-token: write, only push-component holds packages: write). ${remedy}`);
   }
 }
+/** The `uses:` lines of a workflow that name an action by anything but a 40 character commit hash (a tag moves; a hash does not): each as { line, action }. Local (./) and docker:// references are not registry actions. */
+export function actionsNotPinned(text) {
+  const found = [];
+  text.split('\n').forEach((line, index) => {
+    const match = /^\s*(?:-\s+)?uses:\s*(\S+)/.exec(line);
+    if (match === null || match[1].startsWith('./') || match[1].startsWith('docker://')) return;
+    if (!/@[0-9a-f]{40}$/.test(match[1])) found.push({ line: index + 1, action: match[1] });
+  });
+  return found;
+}
+
+/** Refuses a template workflow, or one the move writes, with a `uses:` line that names an action by a tag. */
+export function refuseTaggedActions(text, file) {
+  const tagged = actionsNotPinned(text);
+  if (tagged.length === 0) return;
+  throw new Refusal(`${file} names ${tagged.length === 1 ? 'an action' : 'actions'} by a tag, not by a 40 character commit hash: ${tagged.map(({ line, action }) => `line ${line} ${action}`).join('; ')}. A tag can be moved to other code; pin each \`uses:\` line by commit hash, with the version in the comment after it (\`owner/name@<hash> # v4.4.0\`), in the template repository before a module is moved.`);
+}
+
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
@@ -922,6 +940,7 @@ export function moveModule(options, log = console.log) {
     return fs.readFileSync(path.join(templateRoot, file));
   };
   if (!processModule) refuseOldReleaseWorkflow(fromTemplate(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot);
+  for (const file of processModule ? ['.github/workflows/check.yml'] : ['.github/workflows/check.yml', PROCESS_PUBLISH_WORKFLOW]) refuseTaggedActions(fromTemplate(file).toString('utf8'), `the template's ${templateRoot}/${file}`);
   const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
   const copiedScripts = scriptsBesideThisOne();
   const readScript = (file) => fs.readFileSync(path.join(folderOfThisScript, path.basename(file)));

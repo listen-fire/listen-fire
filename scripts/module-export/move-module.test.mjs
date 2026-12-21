@@ -21,7 +21,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { actionsNotPinned, addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -2186,7 +2186,7 @@ test('the release workflow of a process module: the test job tests and packs; th
   const stepsOf = (job) => job.split('\n      - ').slice(1);
   const testSteps = stepsOf(testJob);
   const tested = testSteps.findIndex((step) => /run: scripts\/check-module\.sh "\$FOLDER"/.test(step));
-  const uploadTested = testSteps.findIndex((step) => /uses: actions\/upload-artifact@v4[\s\S]*name: tested[\s\S]*path: \.checked\/\*\.tgz/.test(step));
+  const uploadTested = testSteps.findIndex((step) => /uses: actions\/upload-artifact@[0-9a-f]{40} # v4\.6\.2[\s\S]*name: tested[\s\S]*path: \.checked\/\*\.tgz/.test(step));
   assert.ok(tested >= 0 && uploadTested > tested, `the test job tests, then uploads the packed file: ${tested}, ${uploadTested}`);
   assert.ok(!/install-matches-shrinkwrap|GITHUB_OUTPUT[\s\S]*sha512|gate_sha512|id-token/.test(testJob), 'the test job hands on no verdict and no checksum');
 
@@ -2195,10 +2195,10 @@ test('the release workflow of a process module: the test job tests and packs; th
   assert.ok(!/id-token|environment:|secrets\.|cache:|pnpm|corepack|npx|\bnpm\s+(install|i|ci|add|exec)\b|check-module\.sh/.test(verify), `the verify job installs nothing of the repository's, sets up no package manager and no cache:\n${verify}`);
   const verifySteps = stepsOf(verify);
   const at = (pattern) => verifySteps.findIndex((step) => pattern.test(step));
-  const checkout = at(/uses: actions\/checkout@v4/);
-  const download = at(/uses: actions\/download-artifact@v4[\s\S]*name: tested[\s\S]*path: \$\{\{ runner\.temp \}\}\/tested$/m);
+  const checkout = at(/uses: actions\/checkout@[0-9a-f]{40} # v4\.4\.0/);
+  const download = at(/uses: actions\/download-artifact@[0-9a-f]{40} # v4\.3\.0[\s\S]*name: tested[\s\S]*path: \$\{\{ runner\.temp \}\}\/tested$/m);
   const judge = at(/run: scripts\/verify-module\.sh "\$FOLDER" "tested\/\$\{FOLDER#modules\/\}\.tgz" --sha512-to "\$GITHUB_OUTPUT"$/m);
-  const upload = at(/uses: actions\/upload-artifact@v4[\s\S]*name: checked/);
+  const upload = at(/uses: actions\/upload-artifact@[0-9a-f]{40} # v4\.6\.2[\s\S]*name: checked/);
   assert.ok(checkout === 0 && download > checkout && judge > download && upload > judge, `checkout, download, verify, upload: ${checkout}, ${download}, ${judge}, ${upload}`);
   assert.match(verifySteps[judge], /id: verify/);
   // Verify takes no value from the test job but the file: it works out the module itself, and no job reads another job's outputs but verify's.
@@ -3239,21 +3239,51 @@ test('the release workflow refuses LF_OFFLINE_PROOF in every job before anything
   assert.ok(!/\|\|\s*true/.test(workflow));
 });
 
-test('the texts name everything that runs in the publish job: each action by name and tag, git, Node, npm and the repository\'s scripts; and each `uses:` line of the job carries the comment that marks its pin for the owner', () => {
+const PINNED = {
+  'actions/checkout': 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
+  'actions/setup-node': 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0',
+  'pnpm/action-setup': 'pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v3.0.0',
+  'actions/upload-artifact': 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2',
+  'actions/download-artifact': 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0',
+};
+
+test('the texts name everything that runs in the publish job: each action by name, git, Node, npm and the repository\'s scripts; and each `uses:` line of the job is pinned by commit hash with its version after it', () => {
   const target = moveProcess(makeProcessCheckout());
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
   const publish = jobOf(workflow, 'publish');
-  const actions = [...publish.matchAll(/^\s*(?:- )?uses: (\S+)(.*)$/gm)];
-  assert.deepEqual(actions.map((match) => match[1]), ['actions/checkout@v4', 'actions/setup-node@v4', 'actions/download-artifact@v4'], 'a new action in the publish job fails here until the texts name it');
-  for (const [line, action, rest] of actions) assert.match(rest, /^ # pin by commit hash \(owner's step on the first push\)$/, `${line.trim()} carries the mark`);
+  const actions = [...publish.matchAll(/^\s*(?:- )?uses: (\S+?)@(\S+)(.*)$/gm)];
+  assert.deepEqual(actions.map((match) => match[1]), ['actions/checkout', 'actions/setup-node', 'actions/download-artifact'], 'a new action in the publish job fails here until the texts name it');
+  for (const [line, action, hash, rest] of actions) assert.equal(`${action}@${hash}${rest}`, PINNED[action], `${line.trim()} is the pinned line`);
   const header = workflow.slice(0, workflow.indexOf('\non:')).replace(/\n# ?/g, ' ');
   const contributing = fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8');
   for (const [, action] of actions) {
     assert.ok(header.includes(action), `the workflow header names ${action}`);
     assert.ok(contributing.includes(`\`${action}\``), `CONTRIBUTING names ${action}`);
   }
-  assert.match(header, /then git, Node, npm, and this repository's scripts\. It installs no package and runs no installer\. Pinning each action by commit hash, not by tag, is the repository owner's step on the first push/);
-  assert.match(contributing, /runs three actions fetched by tag \(.*\), git, Node, npm and this repository's scripts, and installs no package and runs no installer/);
+  assert.match(header, /then git, Node, npm, and this repository's scripts\. It installs no package and runs no installer\. Each action in this file is pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it; a newer version is taken by changing the hash by hand\./);
+  assert.match(contributing, /runs three actions \(.*\), git, Node, npm and this repository's scripts, and installs no package and runs no installer\. Each action in the workflow is pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it; a newer version is taken by changing the hash by hand\./);
+  assert.match(publish, /# Pinned by commit hash; the comment after the hash names the version it is\.\n    steps:/);
+});
+
+test('no `uses:` line in anything the export writes for a Node module names a version tag: every action is a 40 character commit hash with its version in the comment after it, and a template whose workflows name tags is refused by name', () => {
+  const written = fs.readFileSync(path.join(here, 'templates', 'publish-npm.yml'), 'utf8');
+  const lines = [...written.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map((match) => match[1]);
+  assert.equal(lines.length, 11, 'the workflow the export writes uses 11 actions');
+  for (const line of lines) assert.ok(Object.values(PINNED).includes(line), `${line} is one of the five pinned lines, verbatim`);
+  assert.deepEqual(actionsNotPinned(written), []);
+  for (const file of ['templates/CONTRIBUTING.md', 'templates/process.CONTRIBUTING.md', 'templates/README.md', 'templates/process.README.md']) assert.doesNotMatch(fs.readFileSync(path.join(here, file), 'utf8'), /\b(?:actions|pnpm)\/[a-z-]+@v\d|fetched by tag|by the tag it is pinned/, `${file} names no tag`);
+  assert.deepEqual(actionsNotPinned('jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - name: x\n        uses: actions/setup-node@main # v4\n      - uses: ./local\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b8 # v4\n'), [{ line: 4, action: 'actions/checkout@v4' }, { line: 6, action: 'actions/setup-node@main' }, { line: 9, action: 'actions/checkout@11d5960a326750d5838078e36cf38b8' }]);
+  for (const [file, text] of [['check.yml', 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n'], ['publish.yml', null]]) {
+    const template = makeTemplate();
+    const at = path.join(template, '.github/workflows', file);
+    const content = text ?? fs.readFileSync(at, 'utf8').replace('      - run: echo test', '      - uses: pnpm/action-setup@v3\n      - run: echo test');
+    assert.notEqual(content, fs.readFileSync(at, 'utf8'));
+    fs.writeFileSync(at, content);
+    git(template, 'add', '.');
+    git(template, 'commit', '--quiet', '-m', 'tags');
+    const fixture = makeMainCheckout();
+    refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'o')), quiet), new RegExp(`the template's .*/\\.github/workflows/${file.replace('.', '\\.')} names an action by a tag, not by a 40 character commit hash: line \\d+ (actions/checkout|pnpm/action-setup)@v\\d`));
+  }
 });
 
 test('the release workflow: the job that can publish installs no package (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the verify job\'s gate passed for', () => {
@@ -3971,12 +4001,12 @@ test('the CONTRIBUTING of a module with a component describes the release in fiv
   assert.doesNotMatch(text, /Pushing the tag runs the check again/);
   for (const said of [
     'Pushing the tag runs five jobs',
-    "The judge job runs three actions fetched by tag (`actions/checkout@v4`, `actions/setup-node@v4`, which downloads Node itself, and `actions/download-artifact@v4`), then git, Node and this repository's scripts; it installs no package, runs no installer, installs no listen-fire and restores no cache.",
+    "The judge job runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it (a newer version is taken by changing the hash by hand), then git, Node and this repository's scripts; it installs no package, runs no installer, installs no listen-fire and restores no cache.",
     'The judge does not cover the built files: the WebAssembly file and anything under `dist/` are the word of the verify job that built them.',
     'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.',
     'The publish job starts once the WebAssembly file is in the registry.',
-    'It downloads the files the verify job uploaded with `actions/download-artifact@v4`',
-    'It runs three actions fetched by tag (`actions/checkout@v4`, `actions/setup-node@v4`, which downloads Node itself with the npm it bundles, and `actions/download-artifact@v4`), then git, Node, npm and this repository\'s scripts; it installs no package and runs no installer.',
+    'It downloads the files the verify job uploaded with `actions/download-artifact`',
+    'It runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself with the npm it bundles, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line as above, then git, Node, npm and this repository\'s scripts; it installs no package and runs no installer.',
     'when the owner has given the `release` environment required reviewers (a setting of the repository on GitHub, which the export does not make)',
     '`scripts/judge-packed.mjs --component`',
     'this repository holds no checksum of its installer',
