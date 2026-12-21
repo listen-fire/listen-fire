@@ -38,8 +38,8 @@ export const IMPORT_MAP = [
 export const LEAVING_REWRITES = [
   {
     call: /(?:\bpath\.)?\b(?:join|resolve)\(\s*__dirname\s*,\s*$/,
-    path: /^(?:\.\.\/)+packages\/module-kit\/(.+)$/,
-    replacement: (match) => `require.resolve('@listen-fire/module-kit/${match[1]}')`,
+    path: /^(?:\.\.\/)+packages\/(module-kit|fake-channels)\/(.+)$/,
+    replacement: (match) => `require.resolve('@listen-fire/${match[1]}/${match[2]}')`,
   },
 ];
 

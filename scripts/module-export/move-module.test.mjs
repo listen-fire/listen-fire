@@ -182,6 +182,13 @@ test('a path that leaves the folder is replaced by a package resolution', () => 
   );
 });
 
+test('the fake channels binary a test starts is a package resolution too', () => {
+  assert.equal(
+    rewriteSource("const FAKE = join(__dirname, '../../../packages/fake-channels/bin/fake-channels.cjs');\n", { file: 'modules/foo/__test__/a.unit.test.ts', moduleDir: 'modules/foo' }),
+    "const FAKE = require.resolve('@listen-fire/fake-channels/bin/fake-channels.cjs');\n",
+  );
+});
+
 test('an import that leaves the folder with no rewrite rule is refused, naming the file and line', () => {
   refusal(() => rewriteSource("\n\nimport { x } from '../../other/thing';\n", { file: 'modules/foo/a.ts', moduleDir: 'modules/foo' }), /modules\/foo\/a\.ts line 3 .*'\.\.\/\.\.\/other\/thing'.*no rewrite/);
   refusal(() => rewriteSource("const p = join(__dirname, '../../../docs/x.md');\n", { file: 'modules/foo/__test__/a.ts', moduleDir: 'modules/foo' }), /line 1 .*docs\/x\.md/);
