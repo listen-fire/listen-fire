@@ -960,7 +960,11 @@ fn as_listed(tree: &PinnedTree, install: &NodeInstall<'_>) -> Result<(), Refusal
 fn placed_scripts_flagged(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -> Result<(), Refusal> {
     let record = std::fs::read(folder.join(PLACED_RECORD)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     let placed = record.as_ref().and_then(|record| record.get("packages")).and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("npm left no record of what it installed ({PLACED_RECORD})")))?;
-    for (at, entry) in placed.iter().filter(|(at, entry)| declares_install_script(&folder.join(at), entry)) {
+    for (at, entry) in placed {
+        let declares = declares_install_script(&folder.join(at), entry).map_err(|why| tree_differs(install, format!("npm placed {}, and its {PACKAGE_JSON} {why}, so listen-fire cannot tell whether it declares an install script", shown(at))))?;
+        if !declares {
+            continue;
+        }
         let name = entry.get("name").and_then(Value::as_str).unwrap_or_else(|| at.rsplit("node_modules/").next().unwrap_or(at));
         let package = format!("{name}@{}", entry.get("version").and_then(Value::as_str).unwrap_or_default());
         if !tree.facts.install_scripts.contains(&package) {
@@ -973,12 +977,22 @@ fn placed_scripts_flagged(folder: &Path, tree: &PinnedTree, install: &NodeInstal
     Ok(())
 }
 
-fn declares_install_script(package: &Path, recorded: &Value) -> bool {
+/// A `package.json` as npm reads it: a leading byte order mark is dropped, and what is left must be a JSON object.
+fn read_manifest(text: &[u8]) -> Option<Value> {
+    let text = text.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(text);
+    serde_json::from_slice::<Value>(text).ok().filter(Value::is_object)
+}
+
+/// Whether a placed package declares an install script; a `package.json` that cannot be read the way npm reads it is
+/// an error, never "no scripts".
+fn declares_install_script(package: &Path, recorded: &Value) -> Result<bool, String> {
     if recorded.get("hasInstallScript").and_then(Value::as_bool) == Some(true) {
-        return true;
+        return Ok(true);
     }
-    let scripts = std::fs::read(package.join(PACKAGE_JSON)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()).and_then(|manifest| manifest.get("scripts").cloned());
-    ["preinstall", "install", "postinstall"].iter().any(|name| scripts.as_ref().and_then(|scripts| scripts.get(name)).is_some_and(Value::is_string)) || package.join("binding.gyp").exists()
+    let text = std::fs::read(package.join(PACKAGE_JSON)).map_err(|e| format!("could not be read: {e}"))?;
+    let manifest = read_manifest(&text).ok_or("is not a JSON object")?;
+    let scripts = manifest.get("scripts");
+    Ok(["preinstall", "install", "postinstall"].iter().any(|name| scripts.and_then(|scripts| scripts.get(name)).is_some_and(Value::is_string)) || package.join("binding.gyp").exists())
 }
 
 /// The staging folder holds, beside `node_modules`, only what listen-fire wrote there: a file npm or anything it
@@ -1164,7 +1178,7 @@ impl DiskWalk<'_> {
             return Err(format!("npm placed {}, and {} lists no package there", shown(at), self.whose));
         };
         let name = at.rsplit("node_modules/").next().unwrap_or(at);
-        let said = std::fs::read(self.folder.join(at).join(PACKAGE_JSON)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+        let said = std::fs::read(self.folder.join(at).join(PACKAGE_JSON)).ok().and_then(|text| read_manifest(&text));
         let field = |field: &str| said.as_ref().and_then(|said| said.get(field)).and_then(Value::as_str).unwrap_or_default().to_string();
         if field("name") != name || field("version") != pinned.version {
             return Err(format!("npm placed {}@{} at {}, and {} pins {name}@{} there", shown(&field("name")), shown(&field("version")), shown(at), self.whose, pinned.version));
@@ -1286,6 +1300,16 @@ mod tests {
         let lines = warning_lines(&Warning { name: &posing.name, listing: &posing, node: &node }, &machine);
         assert!(lines.contains(&"  Its author says it holds a key: \"x.\\\" Before each start listen-fire hashes every file \\\\ again.\"".to_string()), "{lines:?}");
         assert_eq!([on_disk(999), on_disk(4096), on_disk(91_000_000)], ["999 bytes", "4 kB", "91 MB"]);
+    }
+
+    #[test]
+    fn a_package_json_is_read_as_npm_reads_it() {
+        let object = || Some(json!({ "scripts": { "postinstall": "x" } }));
+        assert_eq!(read_manifest(b"{\"scripts\":{\"postinstall\":\"x\"}}"), object());
+        assert_eq!(read_manifest(b"\xEF\xBB\xBF{\"scripts\":{\"postinstall\":\"x\"}}"), object());
+        for unread in [&b""[..], b"\xEF\xBB\xBF", b"[]", b"1", b"\xEF\xBB\xBF\xEF\xBB\xBF{}", b"{"] {
+            assert_eq!(read_manifest(unread), None, "{unread:?}");
+        }
     }
 
     #[test]

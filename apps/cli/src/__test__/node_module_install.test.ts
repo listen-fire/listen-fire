@@ -179,6 +179,29 @@ test('a package npm placed whose shrinkwrap entry is marked dev is refused by na
   nothingLeft(at, undefined);
 });
 
+test("a placed package.json that starts with a byte order mark is read as npm reads it, so a postinstall in it is found", { skip: SKIP }, async () => {
+  const at = await world();
+  const manifest = JSON.stringify({ name: EXTRA, version: '1.0.0', main: 'index.js', scripts: { postinstall: 'node -e 0' } });
+  republishDependency(at, EXTRA, { 'package.json': `\uFEFF${manifest}` });
+  const integrity = publishTop(at, '1.0.0', { dependencies: { [EXTRA]: '^1.0.0' } });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), installScripts: [] } }));
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra, whose package\.json declares an install script, and @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json does not flag it \(hasInstallScript\)\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a placed package.json that is not a JSON object, which npm would not read either, is refused by name', { skip: SKIP }, async () => {
+  const at = await world();
+  republishDependency(at, EXTRA, { 'package.json': '[]' });
+  const integrity = publishTop(at, '1.0.0', { dependencies: { [EXTRA]: '^1.0.0' } });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), installScripts: [] } }));
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /\(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
 test("a placed package whose package.json declares an install script that its shrinkwrap does not flag is refused by name", { skip: SKIP }, async () => {
   const at = await world();
   // The shrinkwrap hides the dependency's postinstall; the list entry says what the shrinkwrap says.
