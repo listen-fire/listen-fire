@@ -15,13 +15,14 @@ name: publish
 # and that environment.
 #
 # The tarball the check job builds holds npm-shrinkwrap.json, the list of every package
-# a person's npm installs for it, peers included. npm makes it in the check job, against
+# listen-fire add installs for it, peers included. npm makes it in the check job, against
 # the npm registry, with the engine's audit overrides (scripts/make-shrinkwrap.mjs --npm,
 # which then checks that each entry is the registry's file with a sha512 checksum, that
 # no audit override forbids one, and that it agrees with package.json; scripts/pack-module.mjs
 # checks the packed copy again). Then scripts/install-matches-shrinkwrap.mjs installs the
-# tarball with npm in an empty folder, install scripts off, development packages left out,
-# and fails the release by name on any package more, less or different from the list.
+# tarball the way listen-fire add does (a staging folder whose lock is written from the
+# list, then npm ci, install scripts off, development packages left out) and fails the
+# release by name on any package more, less or different from the list.
 # Provenance: the publish job asks npm for a provenance statement
 # (npm_config_provenance), which names this repository, this workflow and the commit, signed
 # with the job's OIDC token (id-token: write). It needs the package.json "repository" field

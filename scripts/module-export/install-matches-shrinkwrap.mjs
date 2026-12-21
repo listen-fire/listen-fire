@@ -1,24 +1,15 @@
 #!/usr/bin/env node
-// A process module's npm tarball carries npm-shrinkwrap.json, the list of every package a person's npm installs for it, each with its checksum.
-// This proves the list is what an install gives: in an empty folder npm installs the package the way a person's npm does (install scripts off,
-// development packages left out), and every package npm installed is compared with the list by path, name, version and checksum. Any package
-// more, less or different is named, and the run fails.
+// A process module's npm tarball carries npm-shrinkwrap.json, the list of every package it needs, each with its checksum. `listen-fire add`
+// installs a Node module from that list and nothing else: it writes the lock of a staging folder from the list (the list's tree laid beside the
+// module), runs `npm ci` with install scripts off, and compares what npm placed with the list. This proves, before a release uploads anything,
+// that the same install of this tarball gives exactly the list: it builds the same staging folder, runs the same npm command line, and compares
+// npm's record and the folders on the disk with the list. Any package more, less or different is named, and the run fails.
 //
 //   node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>]      (the registry is https://registry.npmjs.org/ unless named)
-//
-// npm reads a dependency's npm-shrinkwrap.json only when the registry's record of that version says it holds one (`_hasShrinkwrap`, which the
-// npm registry writes when a version is published). Installed from the tarball file itself, npm ignores the list and resolves every range again.
-// The tarball is not on the registry before it is published, so a registry on this machine's loopback answers for this one package (its record,
-// with `_hasShrinkwrap`, and the tarball) and sends every other request on to the given registry with a redirect; npm fetches each package the
-// list names from the address the list gives.
-//
-// npm installs the list inside the package (node_modules/<package>/node_modules/...), and a peer dependency of the package beside it, resolved
-// when the person installs: a list inside the package cannot fix that copy, so it is named as a package more.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,139 +17,176 @@ import { Refusal } from './load-semver.mjs';
 
 export const NPM_REGISTRY = 'https://registry.npmjs.org/';
 const NPM_TIMEOUT_MS = 15 * 60 * 1000;
+const SHRINKWRAP = 'npm-shrinkwrap.json';
+// listen-fire's own names, as node_install.rs gives them.
+const STAGING_NAME = 'lf-node-module';
+const PLACED_RECORD = 'node_modules/.package-lock.json';
+// What listen-fire runs, as node_install.rs gives it; npm_in adds the last two to every npm command.
+export const LISTEN_FIRE_CI = ['ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund', '--install-strategy=hoisted', '--legacy-peer-deps=false'];
+const inFolder = (folder) => ['--prefix', folder, '--workspaces=false'];
 
-const nameAt = (at, entry) => entry.name ?? at.replace(/^(?:.*\/)?node_modules\//, '');
+const isPart = (part) => /^[a-z0-9][a-z0-9\-._~]*$/.test(part);
+export const isPackageName = (text) => text.length <= 214 && (text.startsWith('@') ? /^@([^/]+)\/([^/]+)$/.test(text) && text.slice(1).split('/').every(isPart) : isPart(text));
+export function isIntegrity(text) {
+  if (typeof text !== 'string' || !text.startsWith('sha512-')) return false;
+  const encoded = text.slice('sha512-'.length);
+  const bytes = Buffer.from(encoded, 'base64');
+  return bytes.length === 64 && bytes.toString('base64') === encoded;
+}
 
-/** Whether npm installs an entry with `os` and `cpu` (lists that may say `!name`) on this machine. */
-export function onThisSystem(entry, { platform = process.platform, arch = process.arch } = {}) {
-  const fits = (list, value) => {
-    if (!Array.isArray(list) || list.length === 0) return true;
-    if (list.includes(`!${value}`)) return false;
-    const allowed = list.filter((each) => !each.startsWith('!'));
-    return allowed.length === 0 || allowed.includes(value);
-  };
-  return fits(entry.os, platform) && fits(entry.cpu, arch);
+/** The place of a package in a node_modules tree read as the package names along it; undefined for any other path. */
+export function namesAlong(at) {
+  if (!at.startsWith('node_modules/')) return undefined;
+  const names = at.slice('node_modules/'.length).split('/node_modules/');
+  return names.every(isPackageName) ? names : undefined;
+}
+
+const lastName = (at) => at.split('node_modules/').at(-1);
+
+/** The file name `npm pack` gives a package: listen-fire names the staging folder's dependency after it. */
+export const packFileName = ({ name, version }) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+
+/** An origin a list's addresses must all be on: https, or http on this machine's loopback for a test's registry. */
+function originOf(address) {
+  try {
+    const url = new URL(address);
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1')) return url.origin;
+  } catch {}
+  return undefined;
 }
 
 /**
- * Every difference between the list (`shrinkwrap`, the package's npm-shrinkwrap.json) and what npm installed (`installed`, the `packages` of
- * node_modules/.package-lock.json in the folder npm installed the package `name` into). `peers` names the package's own peer dependencies.
- * Returns { problems, notes, compared }: a problem names one package more, less or different; a note names a listed package npm leaves out
- * on this system because the list gives it for another (os, cpu).
+ * The list read and checked before npm installs anything, as listen-fire's pinned_tree and every_dependency_pinned do: every entry is a
+ * package from the registry, at an address on it, with one sha512 checksum, never a link; and every package the module or a listed package
+ * depends on (a non-optional peer included) is listed where Node looks for it, so npm chooses nothing by range. Returns { packages, entries }:
+ * `packages` maps each place to { version, integrity, mayBeAbsent }, and `entries` holds the list's entries as written.
  */
-export function compareInstall({ name, shrinkwrap, installed, peers = [] }) {
-  const inside = `node_modules/${name}/`;
-  const got = new Map();
-  const beside = [];
-  for (const [at, entry] of Object.entries(installed)) {
-    if (at === '' || at === `node_modules/${name}`) continue;
-    if (at.startsWith(inside)) got.set(at.slice(inside.length), entry);
-    else beside.push([at, entry]);
-  }
-  const problems = [];
-  const notes = [];
-  let compared = 0;
-  for (const [at, entry] of Object.entries(shrinkwrap.packages ?? {})) {
+export function pinnedTree({ shrinkwrap, manifest, registry }) {
+  const top = manifest.name;
+  const whose = `${top}@${manifest.version}'s ${SHRINKWRAP}`;
+  const origin = originOf(registry);
+  if (origin === undefined) throw new Refusal(`Expected the registry to be an https address (or http on 127.0.0.1, for a test); found ${registry}.`);
+  const listed = shrinkwrap.packages;
+  if (listed === null || typeof listed !== 'object' || Array.isArray(listed)) throw new Refusal(`${whose} has no "packages": it is not a lock npm 7 or later wrote`);
+  const packages = new Map();
+  const entries = {};
+  for (const [at, entry] of Object.entries(listed)) {
     if (at === '') continue;
-    const label = `${nameAt(at, entry)}@${entry.version}`;
-    const found = got.get(at);
-    if (found === undefined) {
-      if (entry.optional === true && !onThisSystem(entry)) notes.push(`${label} (${at}) is listed for another system (os ${JSON.stringify(entry.os ?? [])}, cpu ${JSON.stringify(entry.cpu ?? [])}), and npm left it out here`);
-      else problems.push(`one package less: the list holds ${label} at ${at}, and npm did not install it there`);
+    const names = namesAlong(at);
+    if (names === undefined) throw new Refusal(`${whose} places a package at ${at}, which is not a place in node_modules`);
+    if (at === `node_modules/${top}`) throw new Refusal(`${whose} lists ${top} itself`);
+    const label = `${names.at(-1)}@${entry.version ?? ''}`;
+    if (entry.link === true) throw new Refusal(`${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
+    if ((entry.integrity ?? '') === '') throw new Refusal(`${whose} lists ${label} with no integrity value`);
+    if (!isIntegrity(entry.integrity)) throw new Refusal(`${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);
+    if (originOf(entry.resolved ?? '') !== origin) throw new Refusal(`${whose} lists ${label} from ${entry.resolved ?? ''}, which is not an address on the registry ${top} is installed from (${origin})`);
+    packages.set(at, { version: entry.version ?? '', integrity: entry.integrity, mayBeAbsent: entry.dev === true || entry.optional === true || entry.devOptional === true });
+    entries[at] = entry;
+  }
+  const topPlace = `node_modules/${top}`;
+  const dependents = [['', manifest], ...Object.entries(entries).filter(([at]) => !packages.get(at).mayBeAbsent)];
+  for (const [place, fields] of dependents) {
+    const optionalPeer = (name) => fields.peerDependenciesMeta?.[name]?.optional === true;
+    const needed = [...Object.keys(fields.dependencies ?? {}).map((name) => [name, '']), ...Object.keys(fields.peerDependencies ?? {}).filter((name) => !optionalPeer(name)).map((name) => [name, ' as a peer'])];
+    for (const [name, how] of needed) {
+      let found = false;
+      for (let at = place; ; ) {
+        const candidate = at === '' ? `node_modules/${name}` : `${at}/node_modules/${name}`;
+        if (packages.has(candidate) || candidate === topPlace) {
+          found = true;
+          break;
+        }
+        const cut = at.lastIndexOf('/node_modules/');
+        if (cut >= 0) at = at.slice(0, cut);
+        else if (at !== '') at = '';
+        else break;
+      }
+      if (!found) throw new Refusal(`${whose} pins no ${name}, which ${place === '' ? top : namesAlong(place).at(-1)} depends on${how}, so npm would choose its version by range`);
+    }
+  }
+  return { packages, entries };
+}
+
+/** The staging folder's package.json and package-lock.json, as listen-fire's write_lock writes them. */
+export function stagingFiles({ manifest, file, integrity, tree }) {
+  const dependencies = { [manifest.name]: `file:${file}` };
+  const top = { version: manifest.version, resolved: `file:${file}`, integrity };
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta']) {
+    const value = manifest[field];
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) top[field] = value;
+  }
+  const packages = { '': { name: STAGING_NAME, dependencies }, [`node_modules/${manifest.name}`]: top, ...tree.entries };
+  return { packageJson: { name: STAGING_NAME, private: true, dependencies }, lock: { name: STAGING_NAME, lockfileVersion: 3, requires: true, packages } };
+}
+
+/** The packages under a node_modules folder, by place, as their own package.json gives them: { name, version }. Links are named as links. */
+export function packagesOnDisk(folder, under = 'node_modules') {
+  const found = new Map();
+  const at = path.join(folder, under);
+  if (!fs.existsSync(at)) return found;
+  for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const scoped = entry.name.startsWith('@') && entry.isDirectory();
+    const names = scoped ? fs.readdirSync(path.join(at, entry.name), { withFileTypes: true }).map((inner) => ({ entry: inner, name: `${entry.name}/${inner.name}` })) : [{ entry, name: entry.name }];
+    for (const { entry: each, name } of names) {
+      const place = `${under}/${name}`;
+      if (each.isSymbolicLink()) {
+        found.set(place, { link: true });
+        continue;
+      }
+      if (!each.isDirectory()) continue;
+      const manifestAt = path.join(folder, place, 'package.json');
+      const own = fs.existsSync(manifestAt) ? JSON.parse(fs.readFileSync(manifestAt, 'utf8')) : {};
+      found.set(place, { name: own.name, version: own.version });
+      for (const [inner, value] of packagesOnDisk(folder, `${place}/node_modules`)) found.set(inner, value);
+    }
+  }
+  return found;
+}
+
+/**
+ * Every difference between what is expected (`expected`, a map of place to { version, integrity, mayBeAbsent, name }) and npm's record of what
+ * it placed (`placed`, the packages of node_modules/.package-lock.json) and the folders on the disk (`onDisk`, from packagesOnDisk). As
+ * listen-fire's differences, with the disk compared as well; every difference is named, not only the first.
+ */
+export function differences({ placed, onDisk, expected, whose }) {
+  const problems = [];
+  const left = new Map(expected);
+  for (const [at, entry] of Object.entries(placed)) {
+    const label = `${lastName(at)}@${entry.version ?? ''}`;
+    if (entry.link === true) {
+      problems.push(`one package different: npm placed ${label} at ${at} as a link, which ${whose} does not pin`);
+      left.delete(at);
       continue;
     }
-    compared += 1;
-    const differences = [];
-    if (nameAt(at, found) !== nameAt(at, entry)) differences.push(`the package ${nameAt(at, found)}, not ${nameAt(at, entry)}`);
-    if (found.version !== entry.version) differences.push(`version ${found.version}, not ${entry.version}`);
-    if (found.integrity !== entry.integrity) differences.push(`checksum ${found.integrity ?? 'none'}, not ${entry.integrity ?? 'none'}`);
-    if (differences.length > 0) problems.push(`one package different: the list holds ${label} at ${at}, and npm installed ${differences.join(', ')}`);
-  }
-  for (const [at, entry] of got) {
-    if (shrinkwrap.packages?.[at] === undefined) problems.push(`one package more: npm installed ${nameAt(at, entry)}@${entry.version} at ${inside}${at}, and the list does not hold it`);
-  }
-  // npm installs a dependency's list as written: an entry the list lacks is not fetched, and an entry nothing needs is installed all the same.
-  // So the tree npm made is walked from the package: each dependency must reach a copy, and each copy must be reached.
-  const reached = new Set();
-  const nearest = (from, wanted) => {
-    for (let at = from; ; at = at.replace(/\/?node_modules\/(?:@[^/]+\/)?[^/]+$/, '')) {
-      const candidate = `${at === '' ? '' : `${at}/`}node_modules/${wanted}`;
-      if (installed[candidate] !== undefined) return candidate;
-      if (at === '') return undefined;
+    const pinned = left.get(at);
+    if (pinned === undefined) {
+      problems.push(`one package more: npm installed ${label} at ${at}, which ${whose} does not list`);
+      continue;
     }
-  };
-  const queue = [`node_modules/${name}`];
-  for (let head = 0; head < queue.length; head += 1) {
-    const at = queue[head];
-    const entry = installed[at] ?? {};
-    const optionalPeers = new Set(Object.entries(entry.peerDependenciesMeta ?? {}).filter(([, meta]) => meta?.optional === true).map(([peer]) => peer));
-    const needs = [...Object.keys(entry.dependencies ?? {}).map((each) => [each, true]), ...Object.keys(entry.optionalDependencies ?? {}).map((each) => [each, false]), ...Object.keys(entry.peerDependencies ?? {}).map((each) => [each, !optionalPeers.has(each)])];
-    for (const [wanted, required] of needs) {
-      const copy = nearest(at, wanted);
-      if (copy === undefined) {
-        if (required) problems.push(`one package less: ${nameAt(at, entry)}@${entry.version} (${at}) needs ${wanted}, and npm installed no ${wanted} it can reach`);
-      } else if (!reached.has(copy)) {
-        reached.add(copy);
-        queue.push(copy);
-      }
-    }
+    left.delete(at);
+    if (entry.version !== pinned.version || entry.integrity !== pinned.integrity) problems.push(`one package different: npm installed ${label} with integrity ${entry.integrity ?? ''} at ${at}, and ${whose} pins ${lastName(at)}@${pinned.version} with integrity ${pinned.integrity}`);
   }
-  for (const [at, entry] of Object.entries(installed)) {
-    if (at === '' || at === `node_modules/${name}` || reached.has(at)) continue;
-    const listed = at.startsWith(inside) && shrinkwrap.packages?.[at.slice(inside.length)] !== undefined;
-    if (listed) problems.push(`one package more: npm installed ${nameAt(at, entry)}@${entry.version} at ${at}, and nothing the package needs depends on it`);
+  for (const [at, pinned] of left) if (!pinned.mayBeAbsent) problems.push(`one package less: ${whose} pins ${lastName(at)}@${pinned.version} at ${at}, and npm did not install it`);
+  for (const [at, found] of onDisk) {
+    const pinned = expected.get(at);
+    if (found.link === true) problems.push(`one package different: the disk holds a link at ${at}, which ${whose} does not pin`);
+    else if (pinned === undefined) problems.push(`one package more: the disk holds ${found.name ?? '?'}@${found.version ?? '?'} at ${at}, which ${whose} does not list`);
+    else if (found.version !== pinned.version || found.name !== pinned.name) problems.push(`one package different: the disk holds ${found.name ?? '?'}@${found.version ?? '?'} at ${at}, and ${whose} pins ${pinned.name}@${pinned.version}`);
   }
-  for (const [at, entry] of beside) {
-    const label = `${nameAt(at, entry)}@${entry.version}`;
-    problems.push(
-      peers.includes(nameAt(at, entry)) && at === `node_modules/${nameAt(at, entry)}`
-        ? `one package more: npm installed ${label} beside the package, at ${at}, because ${name} declares it as a peer dependency; npm resolves a peer beside the package when the person installs, so the list inside the package cannot fix it`
-        : `one package more: npm installed ${label} beside the package, at ${at}, and the list does not hold it`,
-    );
-  }
-  return { problems, notes, compared };
+  for (const [at, pinned] of expected) if (!pinned.mayBeAbsent && !onDisk.has(at) && placed[at] !== undefined) problems.push(`one package less: npm's record holds ${lastName(at)}@${pinned.version} at ${at}, and the disk holds no folder there`);
+  return problems;
 }
 
-const readFromTarball = (tarball, file) => {
-  try {
-    return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    return undefined;
-  }
-};
-
-/** A loopback registry: the record and the tarball of one package, and a redirect to `upstream` for every other request. */
-function frontRegistry({ tarball, manifest, upstream }) {
-  const bytes = fs.readFileSync(tarball);
-  const file = `-/front/${manifest.name.split('/').pop()}-${manifest.version}.tgz`;
-  const server = http.createServer((request, response) => {
-    const asked = decodeURIComponent(request.url.split('?')[0]).replace(/^\//, '');
-    const here = `http://127.0.0.1:${server.address().port}/`;
-    if (asked === manifest.name) {
-      const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
-      const record = { name: manifest.name, 'dist-tags': { latest: manifest.version }, versions: { [manifest.version]: { ...manifest, _hasShrinkwrap: true, dist: { tarball: `${here}${file}`, integrity } } } };
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify(record));
-    } else if (asked === file) {
-      response.writeHead(200, { 'content-type': 'application/octet-stream' });
-      response.end(bytes);
-    } else {
-      response.writeHead(302, { location: `${upstream}${request.url.replace(/^\//, '')}` });
-      response.end();
-    }
-  });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
-}
-
-/** The environment npm runs in: none of this machine user's npm settings, no token, nothing inherited that configures npm. */
-export function npmEnvironment(home) {
+/** The environment npm runs in: none of this machine user's npm settings, no token; `settings` are written as its user config. */
+export function npmEnvironment(home, settings = {}) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (/^npm_config_/i.test(key) || /token|auth|password/i.test(key)) continue;
     env[key] = value;
   }
   fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
-  fs.writeFileSync(path.join(home, 'npmrc'), '');
+  fs.writeFileSync(path.join(home, 'npmrc'), Object.entries(settings).map(([key, value]) => `${key}=${value}\n`).join(''));
   fs.writeFileSync(path.join(home, 'npmrc-global'), '');
   return { ...env, HOME: home, npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'npmrc-global'), npm_config_cache: path.join(home, 'cache') };
 }
@@ -192,6 +220,57 @@ function runNpm(args, { cwd, env }) {
   });
 }
 
+/**
+ * The install `listen-fire add` does, of a tarball not yet published, in `scratch`. Returns { problems, packages, bytes, command }.
+ *
+ * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit ee90d97961 (with pinned_tree, every_dependency_pinned, write_lock,
+ * the npm ci command line and compare_placed). Where it cannot do the same, and why:
+ * - The package's file is the tarball the release packed, not one `npm pack` fetched (`npm view` and `npm pack` are not run): it is not on the
+ *   registry before it is published. So its pin (name, version, sha512) is read from the file itself, and listen-fire's checks of the bytes
+ *   against the modules list's integrity and of the name and version inside have nothing to compare.
+ * - Every list entry must come from the registry given (the npm registry in a release), where listen-fire takes the origin of the address the
+ *   registry gives for the package's file. http is accepted on 127.0.0.1 only, for the tests' loopback registry; listen-fire accepts https only.
+ * - npm runs with a scratch home and a user config that names the registry and bounds npm's retries; listen-fire passes the person's own.
+ * - After npm's record the folders on the disk are compared too, and every difference is named; listen-fire reads npm's record only, and
+ *   stops at the first difference.
+ */
+export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch }) {
+  const bytes = fs.readFileSync(tarball);
+  const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
+  const tree = pinnedTree({ shrinkwrap, manifest, registry });
+  fs.mkdirSync(path.join(scratch, 'staging'), { recursive: true });
+  // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
+  const folder = fs.realpathSync(path.join(scratch, 'staging'));
+  const file = packFileName(manifest);
+  fs.copyFileSync(tarball, path.join(folder, file));
+  const { packageJson, lock } = stagingFiles({ manifest, file, integrity, tree });
+  fs.writeFileSync(path.join(folder, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`);
+  fs.writeFileSync(path.join(folder, 'package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`);
+  const args = [...LISTEN_FIRE_CI, ...inFolder(folder)];
+  const settings = { registry, 'fetch-retries': 2, 'fetch-retry-mintimeout': 2000, 'fetch-retry-maxtimeout': 10000, 'update-notifier': false };
+  const command = `npm ${args.join(' ')}   (in ${folder}, the staging folder listen-fire writes: its package.json and package-lock.json, and ${file}; npm's user config names only ${Object.entries(settings).map(([key, value]) => `${key}=${value}`).join(', ')})`;
+  const ran = await runNpm(args, { cwd: folder, env: npmEnvironment(path.join(scratch, 'home'), settings) });
+  if (ran.status !== 0) {
+    console.error(ran.output.trimEnd());
+    throw new Refusal(`Expected npm to install ${manifest.name}@${manifest.version} from its list the way listen-fire does; npm refused (above, exit ${ran.status}).`);
+  }
+  const recordAt = path.join(folder, PLACED_RECORD);
+  if (!fs.existsSync(recordAt)) throw new Refusal(`Expected npm to write its record of what it installed, ${recordAt}; found none.`);
+  const placed = JSON.parse(fs.readFileSync(recordAt, 'utf8')).packages ?? {};
+  const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: tree.entries[at].name ?? lastName(at) }]));
+  expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
+  const problems = differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` });
+  return { problems, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
+}
+
+const readFromTarball = (tarball, file) => {
+  try {
+    return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return undefined;
+  }
+};
+
 async function run(args) {
   const [tarball, ...rest] = args;
   if (tarball === undefined || (rest.length > 0 && (rest[0] !== '--registry' || rest[1] === undefined))) throw new Refusal('usage: node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>]');
@@ -201,39 +280,22 @@ async function run(args) {
   const manifestText = readFromTarball(tarball, 'package.json');
   if (manifestText === undefined) throw new Refusal(`Expected ${tarball} to be an npm tarball holding package/package.json; it holds none.`);
   const manifest = JSON.parse(manifestText);
-  const listText = readFromTarball(tarball, 'npm-shrinkwrap.json');
-  if (listText === undefined) throw new Refusal(`Expected ${tarball} to hold npm-shrinkwrap.json, the list of what it installs; it holds none.`);
+  const listText = readFromTarball(tarball, SHRINKWRAP);
+  if (listText === undefined) throw new Refusal(`Expected ${tarball} to hold ${SHRINKWRAP}, the list of what it installs; it holds none.`);
   const shrinkwrap = JSON.parse(listText);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-install-check-'));
-  const server = await frontRegistry({ tarball, manifest, upstream });
   try {
-    const project = path.join(scratch, 'project');
-    fs.mkdirSync(project);
-    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify({ name: 'install-check', version: '0.0.0', private: true }, null, 2)}\n`);
-    const front = `http://127.0.0.1:${server.address().port}/`;
-    const npmArgs = ['install', `${manifest.name}@${manifest.version}`, '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund', '--no-update-notifier', '--replace-registry-host=never', '--fetch-retries=2', '--fetch-retry-mintimeout=2000', '--fetch-retry-maxtimeout=10000', '--registry', front];
-    console.log(`npm ${npmArgs.join(' ')}   (in ${project}; ${front} answers for ${manifest.name}@${manifest.version} from ${tarball} and sends every other request to ${upstream})`);
-    const ran = await runNpm(npmArgs, { cwd: project, env: npmEnvironment(path.join(scratch, 'home')) });
-    if (ran.status !== 0) {
-      console.error(ran.output.trimEnd());
-      throw new Refusal(`Expected npm to install ${manifest.name}@${manifest.version} from its list; npm refused (above, exit ${ran.status}), so the list is not what an install gives.`);
-    }
-    const record = path.join(project, 'node_modules', '.package-lock.json');
-    if (!fs.existsSync(record)) throw new Refusal(`Expected npm to write its record of what it installed, ${record}; found none.`);
-    const installed = JSON.parse(fs.readFileSync(record, 'utf8')).packages ?? {};
-    if (installed[`node_modules/${manifest.name}`]?.hasShrinkwrap !== true) throw new Refusal(`Expected npm to read the npm-shrinkwrap.json of ${manifest.name}@${manifest.version}; its record does not say it did (no hasShrinkwrap), so nothing was compared.`);
-    const { problems, notes, compared } = compareInstall({ name: manifest.name, shrinkwrap, installed, peers: Object.keys(manifest.peerDependencies ?? {}).filter((peer) => manifest.peerDependenciesMeta?.[peer]?.optional !== true) });
-    for (const note of notes) console.log(`left out on this system: ${note}`);
-    console.log(`npm installed ${Object.keys(installed).length} packages, the package included: ${bytesUnder(path.join(project, 'node_modules'))} bytes on disk`);
-    if (problems.length > 0) {
-      console.error(`${manifest.name}@${manifest.version}: what npm installed differs from its npm-shrinkwrap.json in ${problems.length} package${problems.length === 1 ? '' : 's'}:`);
-      for (const problem of problems) console.error(`  ${problem}`);
+    const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch });
+    console.log(gate.command);
+    console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
+    if (gate.problems.length > 0) {
+      console.error(`${manifest.name}@${manifest.version}: what the install listen-fire does placed differs from its ${SHRINKWRAP} in ${gate.problems.length} package${gate.problems.length === 1 ? '' : 's'}:`);
+      for (const problem of gate.problems) console.error(`  ${problem}`);
       return 1;
     }
-    console.log(`${manifest.name}@${manifest.version}: npm installed exactly the ${compared} packages its npm-shrinkwrap.json lists (same paths, versions and checksums), and nothing else, from ${upstream}; ${bytesUnder(path.join(project, 'node_modules'))} bytes on disk, the package included`);
+    console.log(`${manifest.name}@${manifest.version}: the install listen-fire add does placed exactly the ${gate.packages - 1} packages its ${SHRINKWRAP} lists and the package itself (same places, versions and checksums, in npm's record and on the disk), and nothing else, from ${upstream}; ${gate.bytes} bytes on disk`);
     return 0;
   } finally {
-    server.close();
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
