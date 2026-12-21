@@ -1,0 +1,18 @@
+{
+  "wake-cloud-tasks": {
+    "reachesAnyHost": true,
+    "reason": "its `base_url` setting (\"another endpoint speaking Cloud Tasks' REST API (a fake or a proxy)\") lets a person choose the address every Cloud Tasks call goes to, and its key and token handling is google-auth-library's, so no host list can be fixed from the source; the source names cloudtasks.googleapis.com and run.googleapis.com as defaults, which `base_url` replaces."
+  },
+  "models": {
+    "reachesAnyHost": true,
+    "reason": "its `base_url` setting (\"another endpoint speaking the vendor's API (a proxy)\") lets a person choose the address of the vendor's API, and its `google_region` setting is spliced into the Google host name from no fixed list."
+  },
+  "document-ai": {
+    "reachesAnyHost": true,
+    "reason": "its `base_url` and `storage_url` settings let a person choose the Document AI and Cloud Storage addresses, and its `location` setting is spliced into the host name (`<location>-documentai.googleapis.com`) from no fixed list."
+  },
+  "s3-files": {
+    "reachesAnyHost": true,
+    "reason": "not listed; not examined."
+  }
+}

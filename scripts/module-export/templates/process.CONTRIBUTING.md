@@ -1,0 +1,49 @@
+# Contributing
+
+You want to fix the {{title}} module, which lives in this repository.
+
+You need Node 24.23.0, the version `.nvmrc` names. It comes with corepack, which runs the pnpm version this repository names.
+
+## The module's folder
+
+The module is the folder `modules/{{name}}`. It is a process module: its `package.json` has no `lf` block, and an install entry, `lf-external.yaml`, sits beside it. listen-fire starts the module from the command in that file. So this repository publishes the npm package `{{npmName}}` and nothing else. Left out, because a process module has none of them: {{leftOut}}.
+
+The folder holds:
+
+- `package.json`, the npm package. `files` must list every install entry, so that the package carries them.
+- The install entries, `lf-external*.yaml`. Each names the place it fills (its `slot`), the command listen-fire runs, and the settings `listen-fire connect` asks for.
+{{#if hasUnitTests}}
+- The unit tests, `*.unit.test.ts`. The jest setup is `jest.config.base.cjs`, in the root folder.
+{{/if}}
+- `tsconfig.build.json`, the settings for building the npm package into `dist/`. The command in each install entry runs a file in `dist/`.
+- `CHANGELOG.md`, what each version changed.
+
+You install listen-fire's packages from npm, as any module author does, and import them by their published names.
+
+## Check the module
+
+From the root folder:
+
+```
+corepack pnpm check modules/{{name}}
+```
+
+The check installs the packages `pnpm-lock.yaml` lists, type-checks the module and runs its unit tests. It builds the npm package, packs it, and checks it as npm would receive it. It says, by name, each step it leaves out for a process module: the NOTICE of bundled packages, the component build, the publish dry run and `listen-fire modules test`.
+
+To try the module against listen-fire packages that are not released yet, build listen-fire in your checkout of its repository, then run this from the root folder of this repository:
+
+```
+LF_PROGRAMS=<checkout>/target/debug/listen-fire scripts/against-local-engine.sh <checkout> <empty folder>
+```
+
+It packs listen-fire's packages from your checkout and installs them in a copy of this repository, with no network. It runs the check, then puts the npm package in the `externals/` folder of a new project, as an operator would, and shows that listen-fire starts the module and gets an answer from it. Its last line names every step it left out.
+
+## Send a change
+
+A fix is a pull request to this repository. GitHub checks the module when the pull request changes it.
+
+## Releases
+
+A maintainer releases the module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs the check again. If it passes, the check job also installs the npm package the way `listen-fire add` does and compares it with its list; the publish job then fetches nothing and stages that same file, refusing any file whose checksum differs from the one the check passed, and a maintainer approves it on npmjs.com. Nothing else is published.
+
+A published version is never replaced. To change the module after its release, release a new version.

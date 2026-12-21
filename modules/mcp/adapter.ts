@@ -19,7 +19,7 @@ import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpNotSent, type McpConnection } from './client';
 import { MCP_ADAPTER_TYPE } from './manifest';
-import { argumentsOf, descriptorOf, entryPointOf, isReadOnly, missingArguments, resultFieldsOf } from './tools';
+import { argumentsOf, createdRecordId, descriptorOf, entryPointOf, isReadOnly, missingArguments, resultFieldsOf, ToolFailed } from './tools';
 
 /** Where the adapter gets its connection: the module's from the context's
  *  credential, a test's a fake. */
@@ -87,15 +87,30 @@ export class McpAdapter extends BaseAdapter {
       throw new WriteNotAppliedError(error instanceof Error ? error.message : String(error));
     });
     const args = Object.fromEntries(Object.entries(input.fields ?? {}).filter(([, value]) => value !== undefined && value !== null));
-    const { tool, result } = await connection
-      .call(input.recordType, args, (tool) => {
-        if (isReadOnly(tool)) throw new Error(`${tool.name} is read only now, so it is read, not written: its tools changed since the program was checked; run listen-fire check again.`);
-      })
+    const { made } = await connection
+      .call(
+        input.recordType,
+        args,
+        (tool) => {
+          if (isReadOnly(tool)) throw new Error(`${tool.name} is read only now, so it is read, not written: its tools changed since the program was checked; run listen-fire check again.`);
+        },
+        // The server has answered and may have acted: whatever fails from here is worded as a write that may have been applied.
+        (tool, result): WriteResult | ToolFailed => {
+          try {
+            const data = resultFieldsOf(tool, result);
+            return { adapterType: MCP_ADAPTER_TYPE, externalId: createdRecordId(tool.name, data), recordType: tool.name, data };
+          } catch (error) {
+            // The server's own refusal stays its own plain error.
+            if (error instanceof ToolFailed) return error;
+            throw new Error(`${tool.name}: the server answered, and the answer could not be made into the written record (${error instanceof Error ? error.message : String(error)})`, { cause: error });
+          }
+        },
+      )
       .catch((error: unknown) => {
         if (error instanceof McpNotSent) throw new WriteNotAppliedError(error.message, { cause: error });
         throw error;
       });
-    const data = resultFieldsOf(tool, result);
-    return { adapterType: MCP_ADAPTER_TYPE, externalId: `${tool.name}:${crypto.randomUUID()}`, recordType: tool.name, data };
+    if (made instanceof ToolFailed) throw made;
+    return made;
   }
 }

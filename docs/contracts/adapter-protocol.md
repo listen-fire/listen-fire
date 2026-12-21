@@ -1663,8 +1663,9 @@ two fields of one credential:
 - A role module that declares no `jwtBearer` credential is sent its settings
   as before, a value shaped like a private key included (for a WebAssembly
   one, from its second call on). The role modules served as their own
-  processes (`@listen-fire/document-ai`, `@listen-fire/models` and
-  `@listen-fire/wake-cloud-tasks`) still receive a Google key as a setting on
+  processes (the npm packages `@listen-fire/document-ai`,
+  `@listen-fire/models` and `@listen-fire/wake-cloud-tasks`, each in a
+  repository of its own) still receive a Google key as a setting on
   every call after the first, which asks what they declare, and sign with it
   themselves. A WebAssembly module that declares a `jwtBearer` credential is
   never sent its key. One served as its own process or at a URL that declares

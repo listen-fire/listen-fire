@@ -14,6 +14,13 @@
 //
 //   billing: find_customer_by_email { email } -> { found, name?, company?, plan?, account_manager? }
 //
+// A fourth kind, `kit`, is what the module test kit runs against: the issues'
+// `create_issue` and a read that takes no argument, since the kit's read
+// program cannot pin one:
+//
+//   kit:     list_issues {} -> { count, titles[] }
+//            create_issue  { title, team, priority? } -> text; title "fail" refused
+//
 // The bearer is checked against a fixed token, or (`introspect`) by asking an
 // OAuth provider's protected endpoint whether it accepts it.
 
@@ -23,7 +30,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 
-export type FakeKind = 'issues' | 'crm' | 'billing';
+export type FakeKind = 'issues' | 'crm' | 'billing' | 'kit';
 
 /** The `billing` kind's customers, by email. */
 export const BILLING_CUSTOMERS: Record<string, { name: string; company: string; plan: 'monthly' | 'yearly'; account_manager: string }> = {
@@ -92,6 +99,24 @@ export interface FakeMcpOptions {
 }
 
 const TOOLS: Record<FakeKind, Tool[]> = {
+  kit: [
+    {
+      name: 'list_issues',
+      description: 'Every issue.',
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { type: 'object', properties: { count: { type: 'integer' }, titles: { type: 'array', items: { type: 'string' } } }, required: ['count', 'titles'] },
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: 'create_issue',
+      description: 'Files an issue.',
+      inputSchema: {
+        type: 'object',
+        properties: { title: { type: 'string' }, team: { type: 'string', enum: ['ENG', 'OPS'] }, priority: { type: 'integer' } },
+        required: ['title', 'team'],
+      },
+    },
+  ],
   issues: [
     {
       name: 'search_issues',
@@ -146,7 +171,11 @@ function text(value: string, isError = false): CallToolResult {
 
 function answer(fake: FakeMcpServer, kind: FakeKind, tool: string, args: Record<string, unknown>): CallToolResult {
   const s = (key: string): string => String(args[key] ?? '');
-  switch (`${kind}.${tool}`) {
+  switch (`${kind === 'kit' && tool === 'create_issue' ? 'issues' : kind}.${tool}`) {
+    case 'kit.list_issues': {
+      const structured = { count: fake.issues.length, titles: fake.issues };
+      return { content: [{ type: 'text', text: `${fake.issues.length} issue(s)` }], structuredContent: structured };
+    }
     case 'issues.search_issues': {
       const titles = fake.issues.filter((t) => t.includes(s('query'))).slice(0, typeof args.limit === 'number' ? args.limit : undefined);
       const structured = { count: titles.length, titles };

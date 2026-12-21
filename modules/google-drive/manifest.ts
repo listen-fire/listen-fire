@@ -28,8 +28,26 @@ function archive_report(run: <manual-[:Invocations]->>) {
 - A Google Doc, Sheet or Slides presentation has no bytes to download, so moving one fails and says which kind it is. Exporting it to another format is not supported yet.
 - A file Google will not let the connection download fails with Google's reason.
 - If an upload times out or is cut off, the module checks with Google how much of the file arrived and finishes the same upload, so the folder gets one file. If that check fails too, the run fails as a write that may have been applied, and \`listen-fire runs rerun\` will not repeat it.
+- Any other write that times out, is cut off or gets an answer the module cannot read fails the same way, naming what it may have made. A write Google refuses did nothing, and a rerun sends it once more. A new spreadsheet that could not be shared with the team fails the run, naming the spreadsheet.
 - Text written as \`Content\` is imported as a Google Doc.
-- \`Copies\` of a file is only for making a copy: \`write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }\`.`;
+- \`Copies\` of a file is only for making a copy: \`write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }\`.
+
+### Reading a cell
+
+A cell is read by its address, which the walk's \`WHERE\` names. Each cell comes back with its \`Cell\` and its \`Value\`.
+
+\`\`\`
+function read_rate(run: <manual-[:Invocations]->>) {
+  sheet = only(drive-[s:Spreadsheet WHERE s.Title == "Pipeline Sheet"]->)
+  if (sheet == null) { fail("no Pipeline Sheet") }
+  rate = only(sheet-[c:Cells WHERE c.Cell == "Dashboard!B2"]->)
+  if (rate == null) { fail("no rate") }
+  return rate.Value
+}
+\`\`\`
+
+- Several cells are \`c.Cell IN ["Dashboard!B2", "Dashboard!C3"]\`, or an \`OR\` of \`==\`.
+- A spreadsheet has no list of its cells, so a walk whose \`WHERE\` names no address fails the run and says which forms it reads.`;
 
 /**
  * Static manifest. No inbound triggers. Two halves over one Google sign in:
@@ -58,16 +76,18 @@ export const GOOGLE_DRIVE_MANIFEST: AdapterManifest = {
     'spreadsheet holds its own tables, tabs and named cells, so ' +
     'this connection publishes ONE `Spreadsheet` collection, not the leaves. ' +
     'Reach a spreadsheet by narrowing it — ' +
-    '`-[s:Spreadsheet WHERE `Title` == "Pipeline Sheet"]->` — or describe it ' +
+    '`-[s:Spreadsheet WHERE s.Title == "Pipeline Sheet"]->` — or describe it ' +
     'by name (`types: ["Pipeline Sheet"]`); its leaves come back as that ' +
     'spreadsheet\'s edges (`Companies (table)`, `Sheet1 (sheet)`, ' +
     '`FX_Rate (cell)`). To name a leaf as a top-level type, start the ' +
     'instance at its spreadsheet — ' +
     '`google_drive(credentials: acme, spreadsheet: "Pipeline Sheet")`; such an instance ' +
     'offers only that spreadsheet. ' +
-    'Writing `Spreadsheet` creates a new spreadsheet (`unique by (`Title`)` ' +
+    'Writing `Spreadsheet` creates a new spreadsheet (`unique by (Title)` ' +
     'reuses an existing one), and cell writes hang off the spreadsheet ' +
-    'handle: `write ss-[:Cells]->` / `write ss-[:`Named Cells`]->`. One ' +
+    'handle: `write ss-[:Cells]->` / `write ss-[:`Named Cells`]->`. A cell is ' +
+    'read by its address in the WHERE: `ss-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`, ' +
+    'or `c.Cell IN [...]` for several. One ' +
     'spreadsheet per instance: to reach a second one, narrow to it or ' +
     'construct a second instance.',
   handbookSection: {

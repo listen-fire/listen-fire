@@ -237,6 +237,24 @@ test('gdrive resumable upload: a PUT answered with a server error after the file
   }
 });
 
+test('gdrive resumable upload: a resume fault answers the next PUT that sends the rest with its status, and the session keeps what it held', async () => {
+  const { baseUrl, store, close } = await bootApp();
+  try {
+    const bytes = Buffer.from([0, 1, 2, 3, 4, 5]);
+    const session = await openSession(baseUrl, { metadata: { name: 'r.bin', parents: ['fold-r'] }, length: 6 });
+    store.create('gdrive', 'upload_fault', { keep: 4, then: 'cut' }, 'put');
+    store.create('gdrive', 'upload_fault', { status: 403 }, 'resume');
+    await assert.rejects(fetch(session, { method: 'PUT', body: bytes }));
+    const rest = await fetch(session, { method: 'PUT', headers: { 'content-range': 'bytes 4-5/6' }, body: bytes.subarray(4) });
+    assert.equal(rest.status, 403);
+    const held = await askSession(session, 6);
+    assert.deepEqual([held.status, held.headers.get('range')], [308, 'bytes=0-3']);
+    assert.deepEqual(await inFolder(baseUrl, 'fold-r'), []);
+  } finally {
+    await close();
+  }
+});
+
 test('gdrive resumable upload: a status fault answers the status request with its status as many times as it names', async () => {
   const { baseUrl, store, close } = await bootApp();
   try {

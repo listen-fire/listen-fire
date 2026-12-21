@@ -51,6 +51,7 @@ import {
   describeSheetTab,
   describeNamedRange,
   spreadsheetMetaEntryPoint,
+  cellTypeEntryPoints,
   describeSpreadsheetMeta,
   SPREADSHEET_META_TYPE,
   NAMED_CELL_META_TYPE,
@@ -59,7 +60,8 @@ import {
   CELL_META_TYPE,
   CELLS_EDGE,
   CELLS_EDGE_NAME,
-  cellAddressesInWhere,
+  cellAddressesOf,
+  CELLS_NEED_ADDRESSES,
   describeNamedCellMeta,
   describeCellMeta,
   tableDescriptorFromColumns,
@@ -76,6 +78,7 @@ import {
 } from './schema_catalog';
 import { parseA1Cell } from './cells';
 import { spreadsheetGrants, type SpreadsheetGrants } from '../grants';
+import { WriteCall, writing } from '../write_call';
 import {
   createRecord as rowCreateRecord,
   createSheetRow as rowCreateSheetRow,
@@ -282,14 +285,14 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     // not a bare proper noun. `listEntryPoints` IS `edgesFrom(meta)`, so the
     // walk publishes the same single edge; the grants survive as the root
     // hop's MEMBERS (`targetPositions`), which is what a WHERE narrows over.
-    return [spreadsheetMetaEntryPoint()];
+    return [spreadsheetMetaEntryPoint(), ...cellTypeEntryPoints()];
   }
 
   async describe(typeRef: string): Promise<SchemaTypeDescriptor | null> {
     if (typeRef === SPREADSHEET_META_TYPE) {
       // Unnarrowed: Title + the universal cell edges, no leaves, NO upstream
       // calls. Which tabs/tables exist depends on WHICH spreadsheet — say
-      // that by narrowing (`WHERE `Title` == "Foo"`) or by `spreadsheet:`,
+      // that by narrowing (`WHERE s.Title == "Foo"`) or by `spreadsheet:`,
       // and the walk answers with that sheet's real surface for one fetch.
       // This used to build the union across every grant: a fetch per grant,
       // and an edge set no single spreadsheet actually had.
@@ -338,7 +341,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    * The root hop costs NO upstream call — the grants are a read of kept state — and each
    * grant's path carries its spreadsheetId, so describing one costs a single
    * fetch for that sheet. `Spreadsheet` stays POLYMORPHIC at the language
-   * surface (`-[s:Spreadsheet WHERE `Title` == "Foo"]->` reads better than a
+   * surface (`-[s:Spreadsheet WHERE s.Title == "Foo"]->` reads better than a
    * bare proper noun, and survives a rename); the walk is what makes that
    * presentation free.
    *
@@ -447,7 +450,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       // The polymorphic edge's MEMBERS — paths without presentation rows.
       // Each member's `recordType` names the edge it belongs to (the same
       // gate `stepTo`/`membersOf` apply), its `Title` label names the member
-      // — what `WHERE \`Title\` == …` evaluates, and what the `spreadsheet:`
+      // — what `WHERE s.Title == …` evaluates, and what the `spreadsheet:`
       // arg enum shows.
       targetPositions: Object.fromEntries(
         grants.map((g) => [
@@ -606,7 +609,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    * The `Named Cells` edge READ — the spreadsheet's named cells enumerate, each
    * carrying its `Name` and current `Value` (`listNamedRanges` names them, one
    * `values.get` per range reads the value — a named range resolves as a range
-   * verbatim). `WHERE `Name` == …` narrows engine-side, like every other read
+   * verbatim). `WHERE n.Name == …` narrows engine-side, like every other read
    * here. Its sibling `Cells` reads the same way but ADDRESSED — see
    * `cellReads`.
    */
@@ -633,9 +636,9 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    * The `Cells` edge READ — ADDRESSED, not enumerated. A grid has no
    * meaningful set of "the cells", but a cell the author NAMES is one
    * `values.get` (the same call a named cell's Value read makes), so the hop's
-   * WHERE supplies the address(es) and each becomes one fetch. No address in
-   * the WHERE ⇒ nothing to read: an empty set, the same shape the checker's
-   * `capability.filter: 'native'` gate teaches the author to avoid.
+   * WHERE supplies the address(es) and each becomes one fetch. A WHERE that
+   * bounds no address fails the read by name: answering no cells would be a
+   * wrong answer, not a smaller one.
    *
    * Each address resolves through the SAME `resolveA1` the write uses, so a
    * read and a write of one address hit the same cell — an unqualified "B2"
@@ -646,13 +649,14 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     spreadsheetId: string,
     where: Expression | undefined,
   ): Promise<RelatedResult[]> {
-    const addresses = cellAddressesInWhere(where);
+    const addresses = cellAddressesOf(where);
+    if (addresses === undefined) throw new Error(CELLS_NEED_ADDRESSES);
     if (addresses.length === 0) return [];
     const client = await this.getApiClient();
     return Promise.all(
       addresses.map(async (address) => {
         const pos = await this.resolveA1(client, spreadsheetId, address, 'getRelated(cells)');
-        const grid = await client.getRangeValues({ spreadsheetId, range: address });
+        const grid = await client.getRangeValues({ spreadsheetId, range: address.trim() });
         const value = grid[0]?.[0] ?? null;
         return {
           position: makeStablePosition({
@@ -741,6 +745,11 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   // ── 5. Writes ───────────────────────────────────────────────────────────
 
   async createRecord(input: WriteInput): Promise<WriteResult> {
+    const call = new WriteCall();
+    return writing(call, () => this.create(input, call));
+  }
+
+  private async create(input: WriteInput, call: WriteCall): Promise<WriteResult> {
     const client = await this.getApiClient();
     // Create-a-new-spreadsheet: drive.file auto-owns app-created files, so the
     // create IS the grant — record it and the new sheet's tables surface on
@@ -751,12 +760,16 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       if (title === '') {
         throw new Error('GoogleSheetsAdapter.createRecord(Spreadsheet): "Title" is required.');
       }
-      const created = await client.createSpreadsheet({ title });
+      // An app-created sheet is owned by the CONNECTED Google account, so it
+      // is shared with the rest of the team. The addresses are checked before
+      // the sheet is made: a bad one fails a write that has changed nothing.
+      const team = await this.teamToShareWith();
+      const created = await client.createSpreadsheet({ title, call });
+      call.exists(`the spreadsheet ${created.spreadsheetId}`);
       await this.grants.grant({ spreadsheetId: created.spreadsheetId, name: title });
-      // Best-effort: an app-created sheet is owned by the CONNECTED Google
-      // account — share it with the rest of the team so it isn't invisible
-      // to everyone else. A share failure never fails the write.
-      await this.shareWithTeam(client, created.spreadsheetId);
+      for (const email of team) {
+        await client.addWriterPermission({ spreadsheetId: created.spreadsheetId, email, call });
+      }
       return {
         adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
         externalId: created.spreadsheetId,
@@ -767,10 +780,10 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       };
     }
     if (input.recordType === NAMED_CELL_META_TYPE) {
-      return this.createNamedCell(client, input);
+      return this.createNamedCell({ client, input, call });
     }
     if (input.recordType === CELL_META_TYPE) {
-      return this.writeCellDirect(client, input);
+      return this.writeCellDirect({ client, input, call });
     }
     // Every leaf below is reached by traversing a resolved Spreadsheet node,
     // so the parent link names which spreadsheet it lives in — that SCOPES
@@ -795,6 +808,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
         spreadsheetId: named.spreadsheetId,
         namedRangeId: named.namedRangeId,
         value,
+        call,
       });
       return {
         adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -809,14 +823,19 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     // schema; `addRow` maps fields by header name. Append-only.
     const tabIds = resolveTab(scope.catalog, { name: input.recordType, spreadsheetId: scope.spreadsheetId });
     if (tabIds) {
-      return rowCreateSheetRow({ client, ids: tabIds, fields: input.fields, log: this.log });
+      return rowCreateSheetRow({ client, ids: tabIds, fields: input.fields, log: this.log, call });
     }
     // A native table row append.
     const ids = this.requireStructuredId(scope, input.recordType, 'createRecord');
-    return rowCreateRecord({ client, ids, fields: input.fields, log: this.log });
+    return rowCreateRecord({ client, ids, fields: input.fields, log: this.log, call });
   }
 
   async updateRecord(input: UpdateInput): Promise<UpdateResult> {
+    const call = new WriteCall();
+    return writing(call, () => this.update(input, call));
+  }
+
+  private async update(input: UpdateInput, call: WriteCall): Promise<UpdateResult> {
     // A resolved-existing Spreadsheet node (unique by Title matched a grant):
     // nothing to change — Title equality is what matched it — so the "update"
     // no-ops and returns the node so child cell writes hang off the handle.
@@ -839,7 +858,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       }
     }
     const client = await this.getApiClient();
-    return rowUpdateRecord({ client, update: input });
+    return rowUpdateRecord({ client, update: input, call });
   }
 
   /** Read a record back (no-op detection): a granted spreadsheet by id, or a
@@ -855,7 +874,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   }
 
   async deleteRecord(input: DeleteInput): Promise<DeleteResult> {
-    return rowDeleteRecord({ del: input });
+    return writing(new WriteCall(), () => rowDeleteRecord({ del: input }));
   }
 
   /** Resolve which spreadsheet a cell-addressed write targets: GRAPH-first —
@@ -863,32 +882,16 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    *  (`ss-[:Cells]->`, existing-or-created via unique by Title) — else the
    *  team's single grant, else guidance to compose through the node. The
    *  spreadsheet is never named by a string field on the leaf write. */
-  /** Writer access for every team member's primary email (skipping the
-   *  connected account's own address is unnecessary — Drive treats sharing
-   *  with the owner as a no-op). Best-effort per address. */
-  private async shareWithTeam(client: GoogleSheetsApiClient, spreadsheetId: string): Promise<void> {
-    let emails: string[] = [];
-    try {
-      emails = (await this.grants.teamEmails()).filter((e) => e.includes('@'));
-    } catch (err) {
-      this.log.warn('[GoogleSheetsAdapter] team-email lookup for sharing failed', {
-        teamId: this.tenant,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
+  /** The team's addresses a new spreadsheet is shared with, each one checked: the
+   *  connected account's own is no exception (Drive treats sharing with the
+   *  owner as a no-op). */
+  private async teamToShareWith(): Promise<string[]> {
+    const emails = await this.grants.teamEmails();
+    const bad = emails.find((email) => !email.includes('@'));
+    if (bad !== undefined) {
+      throw new Error(`Google Sheets: the team email ${JSON.stringify(bad)} is not an email address, so the spreadsheet was not made. Fix the team's emails and run again.`);
     }
-    for (const email of emails) {
-      try {
-        await client.addWriterPermission({ spreadsheetId, email });
-      } catch (err) {
-        this.log.warn('[GoogleSheetsAdapter] sharing created spreadsheet failed', {
-          teamId: this.tenant,
-          spreadsheetId,
-          email,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    return emails;
   }
 
   private async resolveTargetSpreadsheet(
@@ -949,10 +952,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
 
   /** `write sheet-[:\`Named cell\`]-> { Name, Cell }` — the agent-performed naming
    *  step: promotes a positional cell to a stable '<Name> (cell)' target. */
-  private async createNamedCell(
-    client: GoogleSheetsApiClient,
-    input: WriteInput,
-  ): Promise<WriteResult> {
+  private async createNamedCell({ client, input, call }: { client: GoogleSheetsApiClient; input: WriteInput; call: WriteCall }): Promise<WriteResult> {
     const name = typeof input.fields['Name'] === 'string' ? (input.fields['Name'] as string).trim() : '';
     const cellRef = typeof input.fields['Cell'] === 'string' ? (input.fields['Cell'] as string).trim() : '';
     if (name === '' || cellRef === '') {
@@ -964,6 +964,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       spreadsheetId: target.spreadsheetId,
       name,
       range,
+      call,
     });
     return {
       adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -977,10 +978,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   }
 
   /** `write sheet-[:Cell]-> { Cell, Value }` — the EXPLICIT A1 escape hatch. */
-  private async writeCellDirect(
-    client: GoogleSheetsApiClient,
-    input: WriteInput,
-  ): Promise<WriteResult> {
+  private async writeCellDirect({ client, input, call }: { client: GoogleSheetsApiClient; input: WriteInput; call: WriteCall }): Promise<WriteResult> {
     const cellRef = typeof input.fields['Cell'] === 'string' ? (input.fields['Cell'] as string).trim() : '';
     const value = input.fields['Value'];
     if (cellRef === '' || value === undefined || value === null || value === '') {
@@ -994,6 +992,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       rowIndex: pos.rowIndex,
       columnIndex: pos.columnIndex,
       value,
+      call,
     });
     return {
       adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,

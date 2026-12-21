@@ -24,7 +24,7 @@ import type {
 import { refusingKv } from 'module-kit';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
-import { GoogleApiError } from '../google_fetch';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 import {
   DISPLAY_NAME_BY_KIND,
   structuredIdFor,
@@ -84,11 +84,11 @@ function makeAdapter(options?: { existingFolderId?: string; copyError?: Error })
       calls.findFolder.push(args);
       return options?.existingFolderId ?? null;
     },
-    createFolder: async (args: { name: string; parentId: string }) => {
+    createFolder: async ({ call: _call, ...args }: { name: string; parentId: string; call?: unknown }) => {
       calls.createFolder.push(args);
       return { id: 'fldrNEW01', webViewLink: 'https://drive.google.com/drive/folders/fldrNEW01' };
     },
-    createDocument: async (args: { name: string; content: string; parentId: string }) => {
+    createDocument: async ({ call: _call, ...args }: { name: string; content: string; parentId: string; call?: unknown }) => {
       calls.createDocument.push(args);
       return { id: 'docNEW01', webViewLink: 'https://docs.google.com/document/d/docNEW01' };
     },
@@ -97,7 +97,7 @@ function makeAdapter(options?: { existingFolderId?: string; copyError?: Error })
       calls.uploadFile.push({ name: args.name, parentId: args.parentId, mimeType: args.mimeType, body });
       return { id: 'fileNEW01', webViewLink: 'https://drive.google.com/file/d/fileNEW01' };
     },
-    copyFile: async (args: { fileId: string; name?: string; parentId: string }) => {
+    copyFile: async ({ call: _call, ...args }: { fileId: string; name?: string; parentId: string; call?: unknown }) => {
       calls.copyFile.push(args);
       if (options?.copyError) throw options.copyError;
       return {
@@ -430,7 +430,7 @@ describe('GoogleDriveFilesAdapter.createRecord — copy (a file written along tw
   });
 
   it('says plainly when Drive refuses the source because the app was not granted it', async () => {
-    const { adapter } = makeAdapter({ copyError: new GoogleApiError('Google Drive: copying docTEMPLATE failed: HTTP 404: File not found: docTEMPLATE.', 404) });
+    const { adapter } = makeAdapter({ copyError: new WriteNotAppliedError('Google Drive: copying docTEMPLATE failed: HTTP 404: File not found: docTEMPLATE.', { status: 404 }) });
     await expect(
       adapter.createRecord({
         recordType: FILE_TYPE,

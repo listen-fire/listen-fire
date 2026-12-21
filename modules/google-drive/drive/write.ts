@@ -43,7 +43,7 @@ import type {
 import { DOCUMENT_STORE_OWNER } from 'engine-contracts';
 import { singleParentLink, writeParentLinks } from 'engine-contracts/adapter';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
-import { GoogleApiError } from '../google_fetch';
+import { WriteCall, writing } from '../write_call';
 import { DRIVE_FILE_COPIES_EDGE, DRIVE_FOLDER_EDGE_NAMES } from './schema_catalog';
 import {
   GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -82,18 +82,21 @@ export async function createRecord(input: {
   log: ModuleLog;
   write: WriteInput;
 }): Promise<WriteResult> {
-  // `recordType` is the pretty type name; recover the write kind from the static
-  // name → kind map (an unknown name is drift — a hard throw).
-  const kind = requireStructuredId(input.write.recordType, 'createRecord');
+  const call = new WriteCall();
+  return writing(call, async () => {
+    // `recordType` is the pretty type name; recover the write kind from the static
+    // name → kind map (an unknown name is drift — a hard throw).
+    const kind = requireStructuredId(input.write.recordType, 'createRecord');
 
-  switch (kind) {
-    case 'folder':
-      return createFolder(input);
-    case 'file':
-      return createFile(input);
-    case 'grant':
-      return createGrant(input);
-  }
+    switch (kind) {
+      case 'folder':
+        return createFolder({ ...input, call });
+      case 'file':
+        return createFile({ ...input, call });
+      case 'grant':
+        return createGrant({ ...input, call });
+    }
+  });
 }
 
 /** Drive's ids are letters, digits, `-` and `_`. Anything else is refused
@@ -119,9 +122,11 @@ async function createGrant(input: {
   grants: DriveGrants;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
 }): Promise<WriteResult> {
-  const { client, grants, log, write } = input;
+  const { client, grants, log, write, call } = input;
   const id = grantIdOf(write.fields.id);
+  call.named({ subject: `Google Drive: granting ${id}`, change: 'kept the grant', look: 'Read the Grants before running again.' });
   const item = await client.getFile({ fileId: id });
   if (item === null) {
     throw new Error(`Google Drive cannot grant ${id}: Drive does not show this connection that file or folder, or it is on a shared drive (shared drives are not read in this release). Nothing was granted. A run can grant only an item this app created or one a person picked with Google's picker: create it in a run, or pick it where your host offers the picker.`);
@@ -129,7 +134,7 @@ async function createGrant(input: {
   if (item.trashed === true) {
     throw new Error(`Google Drive cannot grant ${id}: it is in Google's trash. Nothing was granted.`);
   }
-  await grants.grant({ itemId: id, mimeType: item.mimeType, name: item.name });
+  await call.changing(() => grants.grant({ itemId: id, mimeType: item.mimeType, name: item.name }));
   log.info(`[GDrive] Granted ${id} (${item.mimeType})`);
   return {
     adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -157,8 +162,9 @@ async function createFolder(input: {
   client: GoogleDriveClient;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
 }): Promise<WriteResult> {
-  const { client, log, write } = input;
+  const { client, log, write, call } = input;
   const folderName = String(write.fields.name ?? write.fields.title ?? 'Untitled');
   const parentId = resolveParentId(write);
   if (!parentId) {
@@ -179,7 +185,7 @@ async function createFolder(input: {
     };
   }
 
-  const folder = await client.createFolder({ name: folderName, parentId });
+  const folder = await client.createFolder({ name: folderName, parentId, call });
   log.info(`[GDrive] Created folder "${folderName}" → ${folder.id}`);
   return {
     adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -200,10 +206,11 @@ async function createFile(input: {
   files: HandedFileStreams;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
 }): Promise<WriteResult> {
-  const { client, readFile, files, log, write } = input;
+  const { client, readFile, files, log, write, call } = input;
   const copySource = writeParentLinks(write).find((l) => l.edgeName === DRIVE_FILE_COPIES_EDGE.name);
-  if (copySource) return copyFile({ client, log, write, sourceId: copySource.externalId });
+  if (copySource) return copyFile({ client, log, write, call, sourceId: copySource.externalId });
   const parentId = resolveParentId(write);
   if (!parentId) {
     throw new Error(
@@ -230,20 +237,22 @@ async function createFile(input: {
   }
 
   return hasContent
-    ? createDocument({ client, log, write, parentId })
-    : createUpload({ client, readFile, files, log, write, parentId });
+    ? createDocument({ client, log, write, call, parentId })
+    : createUpload({ client, readFile, files, log, write, call, parentId });
 }
 
 /** Copy a file the app was granted into a folder (`files.copy`). The copy is
  *  created by the app, so it is granted too and reads like any other file.
- *  Drive answers 404 for a source outside the grant; that is said plainly. */
+ *  Drive answers 404 for a source outside the grant; that is said plainly,
+ *  still as the refusal it is. */
 async function copyFile(input: {
   client: GoogleDriveClient;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
   sourceId: string;
 }): Promise<WriteResult> {
-  const { client, log, write, sourceId } = input;
+  const { client, log, write, call, sourceId } = input;
   const folderLink = writeParentLinks(write).find((l) => l.edgeName === DRIVE_FOLDER_EDGE_NAMES.files);
   const parentId = folderLink?.externalId;
   if (!parentId) {
@@ -261,13 +270,13 @@ async function copyFile(input: {
   const name = typeof write.fields.name === 'string' && write.fields.name !== '' ? write.fields.name : undefined;
   let copy;
   try {
-    copy = await client.copyFile({ fileId: sourceId, name, parentId });
+    copy = await client.copyFile({ fileId: sourceId, name, parentId, call });
   } catch (err) {
-    if (err instanceof GoogleApiError && err.status === 404) {
-      throw new Error(
+    if (err instanceof WriteNotAppliedError && err.status === 404) {
+      throw new WriteNotAppliedError(
         `Google Drive cannot copy ${sourceId}: it was not found, or this connection was not granted it ` +
           '(or the destination folder). Pick the file with the Drive picker, or copy a file this connection created.',
-        { cause: err },
+        { cause: err, status: 404 },
       );
     }
     throw err;
@@ -287,13 +296,14 @@ async function createDocument(input: {
   client: GoogleDriveClient;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
   parentId: string;
 }): Promise<WriteResult> {
-  const { client, log, write, parentId } = input;
+  const { client, log, write, call, parentId } = input;
   const title = String(write.fields.name ?? write.fields.title ?? 'Document');
   const content = String(write.fields.content);
 
-  const doc = await client.createDocument({ name: title, content, parentId });
+  const doc = await client.createDocument({ name: title, content, parentId, call });
   log.info(`[GDrive] Created document "${title}" → ${doc.id}`);
   return {
     adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -327,9 +337,10 @@ async function createUpload(input: {
   files: HandedFileStreams;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
   parentId: string;
 }): Promise<WriteResult> {
-  const { client, log, write, parentId } = input;
+  const { client, log, write, call, parentId } = input;
   const fileValue = asFileValue(write.fields.file);
   if (fileValue == null) {
     throw new Error(
@@ -350,6 +361,7 @@ async function createUpload(input: {
     body: resolved.body,
     length: resolved.length,
     mimeType: resolved.contentType,
+    call,
   });
   log.info(`[GDrive] Uploaded ${JSON.stringify(name)} → ${result.id}`);
   return {
@@ -428,7 +440,7 @@ async function uploadBody(input: {
 // ── updateRecord / deleteRecord — create-only, so loud throws ──────────────────
 
 export async function updateRecord(_input: { update: UpdateInput }): Promise<UpdateResult> {
-  throw new Error(
+  throw new WriteNotAppliedError(
     'Google Drive is create-only — updateRecord is not supported. Folder and ' +
       'File creates have no in-place edit; model a change as a new write instead.',
   );
@@ -439,16 +451,20 @@ export async function updateRecord(_input: { update: UpdateInput }): Promise<Upd
  *  there. Folders and files cannot be deleted. */
 export async function deleteRecord(input: { del: DeleteInput; grants: DriveGrants; log: ModuleLog }): Promise<DeleteResult> {
   const { del, grants, log } = input;
-  if (requireStructuredId(del.recordType, 'deleteRecord') !== 'grant') {
-    throw new Error(
-      'Google Drive does not delete folders or files: this adapter creates them only. ' +
-        'To stop reading a granted folder or file, delete its Grant (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`).',
-    );
-  }
-  const id = grantIdOf(del.externalId);
-  await grants.revoke(id);
-  log.info(`[GDrive] Revoked ${id}`);
-  return {};
+  const call = new WriteCall();
+  return writing(call, async () => {
+    if (requireStructuredId(del.recordType, 'deleteRecord') !== 'grant') {
+      throw new Error(
+        'Google Drive does not delete folders or files: this adapter creates them only. ' +
+          'To stop reading a granted folder or file, delete its Grant (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`).',
+      );
+    }
+    const id = grantIdOf(del.externalId);
+    call.named({ subject: `Google Drive: removing the grant of ${id}`, change: 'removed it', look: 'Read the Grants before running again.' });
+    await call.changing(() => grants.revoke(id));
+    log.info(`[GDrive] Revoked ${id}`);
+    return {};
+  });
 }
 
 // ── resolveEntity — always empty (Drive is create-only) ────────────────────────

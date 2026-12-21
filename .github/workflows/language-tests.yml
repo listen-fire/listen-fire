@@ -123,5 +123,3 @@ jobs:
         run: corepack pnpm --filter './modules/system' test
       - name: affinity tests
         run: corepack pnpm --filter './modules/affinity' test
-      - name: wake-cloud-tasks tests
-        run: corepack pnpm --filter './modules/wake-cloud-tasks' test

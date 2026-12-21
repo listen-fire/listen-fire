@@ -2,7 +2,7 @@
 // `models.prices`, priced from the table the shared client bills from
 // (packages/anthropic/prices.json). Which OpenAI model answers each name a call
 // may write is the install's: its `model_map` line, else its `model`, else
-// `gpt-5-mini` (modules/models/models.ts's own default for this vendor).
+// `gpt-5-mini` (the default of the old Node form, `@listen-fire/models`).
 
 import { chatModelNames } from 'engine-contracts/model_names';
 import type { WireDeclaredLimitShape, WireModuleSettingShape } from 'engine-contracts/protocol';

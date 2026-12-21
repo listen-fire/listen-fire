@@ -1,0 +1,457 @@
+#!/usr/bin/env node
+// A process module's npm tarball carries npm-shrinkwrap.json, the list of every package it needs, each with its checksum. `listen-fire add`
+// installs a Node module from that list and nothing else: it writes the lock of a staging folder from the list (the list's tree laid beside the
+// module), runs `npm ci` with install scripts off, and compares what npm placed with the list. This proves, before a release uploads anything,
+// that the same install of this tarball gives exactly the list: it builds the same staging folder, runs the same npm command line, and compares
+// npm's record and the folders on the disk with the list. Any package more, less or different is named, and the run fails.
+//
+//   node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>]
+//
+// The registry is https://registry.npmjs.org/ unless named. --sha512-to appends one line, sha512=<the file's sha512, as npm writes it>, to the
+// file named, once the gate has passed: a release's check job names $GITHUB_OUTPUT, so that the job that publishes can hold the file it is given
+// to the one the gate passed (scripts/publish-module.sh --gate-passed) and fetch nothing itself.
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Refusal, loadSemver } from './load-semver.mjs';
+
+export const NPM_REGISTRY = 'https://registry.npmjs.org/';
+const NPM_TIMEOUT_MS = 15 * 60 * 1000;
+const SHRINKWRAP = 'npm-shrinkwrap.json';
+// listen-fire's own names, as node_install.rs gives them.
+const STAGING_NAME = 'lf-node-module';
+const PLACED_RECORD = 'node_modules/.package-lock.json';
+// What listen-fire runs, as node_install.rs gives it; npm_in adds the last two to every npm command.
+export const LISTEN_FIRE_CI = ['ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund', '--install-strategy=hoisted', '--legacy-peer-deps=false'];
+const inFolder = (folder) => ['--prefix', folder, '--workspaces=false'];
+
+const isPart = (part) => /^[a-z0-9][a-z0-9\-._~]*$/.test(part);
+export const isPackageName = (text) => text.length <= 214 && (text.startsWith('@') ? /^@([^/]+)\/([^/]+)$/.test(text) && text.slice(1).split('/').every(isPart) : isPart(text));
+export function isIntegrity(text) {
+  if (typeof text !== 'string' || !text.startsWith('sha512-')) return false;
+  const encoded = text.slice('sha512-'.length);
+  const bytes = Buffer.from(encoded, 'base64');
+  return bytes.length === 64 && bytes.toString('base64') === encoded;
+}
+
+/** The place of a package in a node_modules tree read as the package names along it; undefined for any other path. */
+export function namesAlong(at) {
+  if (!at.startsWith('node_modules/')) return undefined;
+  const names = at.slice('node_modules/'.length).split('/node_modules/');
+  return names.every(isPackageName) ? names : undefined;
+}
+
+const lastName = (at) => at.split('node_modules/').at(-1);
+
+/** The file name `npm pack` gives a package: listen-fire names the staging folder's dependency after it. */
+export const packFileName = ({ name, version }) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+
+/** An origin a list's addresses must all be on: https, or http on this machine's loopback for a test's registry. */
+function originOf(address) {
+  try {
+    const url = new URL(address);
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1')) return url.origin;
+  } catch {}
+  return undefined;
+}
+
+/**
+ * The list read and checked before npm installs anything, as listen-fire's pinned_tree and every_dependency_pinned do: every entry is a
+ * package from the registry, at an address on it, with one sha512 checksum, never a link; and every package the module or a listed package
+ * depends on (a non-optional peer included) is listed where Node looks for it, so npm chooses nothing by range. Returns { packages, entries }:
+ * `packages` maps each place to { version, integrity, mayBeAbsent }, and `entries` holds the list's entries as written.
+ */
+export function pinnedTree({ shrinkwrap, manifest, registry }) {
+  const top = manifest.name;
+  const whose = `${top}@${manifest.version}'s ${SHRINKWRAP}`;
+  const origin = originOf(registry);
+  if (origin === undefined) throw new Refusal(`Expected the registry to be an https address (or http on 127.0.0.1, for a test); found ${registry}.`);
+  const listed = shrinkwrap.packages;
+  if (listed === null || typeof listed !== 'object' || Array.isArray(listed)) throw new Refusal(`${whose} has no "packages": it is not a lock npm 7 or later wrote`);
+  const packages = new Map();
+  const entries = {};
+  for (const [at, entry] of Object.entries(listed)) {
+    if (at === '') continue;
+    const names = namesAlong(at);
+    if (names === undefined) throw new Refusal(`${whose} places a package at ${at}, which is not a place in node_modules`);
+    if (at === `node_modules/${top}`) throw new Refusal(`${whose} lists ${top} itself`);
+    const label = `${names.at(-1)}@${entry.version ?? ''}`;
+    if (entry.link === true) throw new Refusal(`${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
+    if ((entry.integrity ?? '') === '') throw new Refusal(`${whose} lists ${label} with no integrity value`);
+    if (!isIntegrity(entry.integrity)) throw new Refusal(`${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);
+    if (originOf(entry.resolved ?? '') !== origin) throw new Refusal(`${whose} lists ${label} from ${entry.resolved ?? ''}, which is not an address on the registry ${top} is installed from (${origin})`);
+    packages.set(at, { version: entry.version ?? '', integrity: entry.integrity, mayBeAbsent: entry.dev === true || entry.optional === true || entry.devOptional === true });
+    entries[at] = entry;
+  }
+  const topPlace = `node_modules/${top}`;
+  const dependents = [['', manifest], ...Object.entries(entries).filter(([at]) => !packages.get(at).mayBeAbsent)];
+  for (const [place, fields] of dependents) {
+    const optionalPeer = (name) => fields.peerDependenciesMeta?.[name]?.optional === true;
+    const needed = [...Object.keys(fields.dependencies ?? {}).map((name) => [name, '']), ...Object.keys(fields.peerDependencies ?? {}).filter((name) => !optionalPeer(name)).map((name) => [name, ' as a peer'])];
+    for (const [name, how] of needed) {
+      let found = false;
+      for (let at = place; ; ) {
+        const candidate = at === '' ? `node_modules/${name}` : `${at}/node_modules/${name}`;
+        if (packages.has(candidate) || candidate === topPlace) {
+          found = true;
+          break;
+        }
+        const cut = at.lastIndexOf('/node_modules/');
+        if (cut >= 0) at = at.slice(0, cut);
+        else if (at !== '') at = '';
+        else break;
+      }
+      if (!found) throw new Refusal(`${whose} pins no ${name}, which ${place === '' ? top : namesAlong(place).at(-1)} depends on${how}, so npm would choose its version by range`);
+    }
+  }
+  return { packages, entries };
+}
+
+/** The staging folder's package.json and package-lock.json, as listen-fire's write_lock writes them. */
+export function stagingFiles({ manifest, file, integrity, tree }) {
+  const dependencies = { [manifest.name]: `file:${file}` };
+  const top = { version: manifest.version, resolved: `file:${file}`, integrity };
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta']) {
+    const value = manifest[field];
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) top[field] = value;
+  }
+  const packages = { '': { name: STAGING_NAME, dependencies }, [`node_modules/${manifest.name}`]: top, ...tree.entries };
+  return { packageJson: { name: STAGING_NAME, private: true, dependencies }, lock: { name: STAGING_NAME, lockfileVersion: 3, requires: true, packages } };
+}
+
+/**
+ * What is under a node_modules folder, by place. A package's folder is named by its own package.json: { name, version }; a link is { link: true };
+ * anything else a node_modules folder may not hold is { stray: <what it is> }. Node looks a name up in a node_modules folder as a file before it
+ * tries the folder, so a stray file such as node_modules/lodash.js, or a folder whose name starts with a dot, would run in place of a pinned
+ * package. Only these may sit directly in a node_modules folder: a package's folder, a scope folder (@name) of packages, `.bin` (links that
+ * point inside the top node_modules folder), and, at the top, npm's own record file.
+ */
+export function packagesOnDisk(folder, under = 'node_modules', top = path.join(folder, 'node_modules')) {
+  const found = new Map();
+  const at = path.join(folder, under);
+  if (!fs.existsSync(at)) return found;
+  const stray = (place, what) => found.set(place, { stray: what });
+  for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+    const here = `${under}/${entry.name}`;
+    if (entry.name === '.bin') {
+      if (!entry.isDirectory()) stray(here, 'a .bin that is not a folder');
+      else
+        for (const bin of fs.readdirSync(path.join(at, '.bin'), { withFileTypes: true })) {
+          const inside = bin.isSymbolicLink() && `${path.resolve(path.join(at, '.bin'), fs.readlinkSync(path.join(at, '.bin', bin.name)))}${path.sep}`.startsWith(`${top}${path.sep}`);
+          if (!inside) stray(`${here}/${bin.name}`, 'a .bin entry that is not a link pointing inside node_modules');
+        }
+      continue;
+    }
+    if (entry.name === '.package-lock.json' && under === 'node_modules' && entry.isFile()) continue;
+    if (entry.name.startsWith('.')) {
+      stray(here, entry.isDirectory() ? 'a folder whose name starts with a dot' : 'a file whose name starts with a dot');
+      continue;
+    }
+    const scoped = entry.name.startsWith('@') && entry.isDirectory();
+    const names = scoped ? fs.readdirSync(path.join(at, entry.name), { withFileTypes: true }).map((inner) => ({ entry: inner, name: `${entry.name}/${inner.name}` })) : [{ entry, name: entry.name }];
+    for (const { entry: each, name } of names) {
+      const place = `${under}/${name}`;
+      if (each.isSymbolicLink()) {
+        found.set(place, { link: true });
+        continue;
+      }
+      if (each.name.startsWith('.')) {
+        stray(place, each.isDirectory() ? 'a folder whose name starts with a dot' : 'a file whose name starts with a dot');
+        continue;
+      }
+      if (!each.isDirectory()) {
+        stray(place, 'a file');
+        continue;
+      }
+      const manifestAt = path.join(folder, place, 'package.json');
+      const own = fs.existsSync(manifestAt) ? JSON.parse(fs.readFileSync(manifestAt, 'utf8')) : {};
+      found.set(place, { name: own.name, version: own.version });
+      for (const [inner, value] of packagesOnDisk(folder, `${place}/node_modules`, top)) found.set(inner, value);
+    }
+  }
+  return found;
+}
+
+/**
+ * The module's own package.json and npm-shrinkwrap.json as npm placed them in the staging folder, held to the bytes the gate read out of the
+ * packed file (`read`: { 'package.json': Buffer, 'npm-shrinkwrap.json': Buffer }). The gate judges the list from what it read; this is what
+ * makes that the list npm unpacked. Returns the differences, each by file name.
+ */
+export function placedFilesDiffer({ folder, name, read }) {
+  const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+  const problems = [];
+  for (const [file, expected] of Object.entries(read)) {
+    const at = path.join(folder, 'node_modules', name, file);
+    const placed = fs.existsSync(at) ? fs.readFileSync(at) : undefined;
+    if (placed === undefined) problems.push(`one file different: npm placed no ${file} in node_modules/${name}, and the gate read one out of the packed file`);
+    else if (!placed.equals(expected)) problems.push(`one file different: the ${file} npm placed in node_modules/${name} (${placed.length} bytes, sha256 ${sum(placed)}) is not byte for byte the ${file} the gate read out of the packed file (${expected.length} bytes, sha256 ${sum(expected)})`);
+  }
+  return problems;
+}
+
+/**
+ * Every difference between what is expected (`expected`, a map of place to { version, integrity, mayBeAbsent, name }) and npm's record of what
+ * it placed (`placed`, the packages of node_modules/.package-lock.json) and the folders on the disk (`onDisk`, from packagesOnDisk). As
+ * listen-fire's differences, with the disk compared as well; every difference is named, not only the first.
+ */
+export function differences({ placed, onDisk, expected, whose }) {
+  const problems = [];
+  const left = new Map(expected);
+  for (const [at, entry] of Object.entries(placed)) {
+    const label = `${lastName(at)}@${entry.version ?? ''}`;
+    if (entry.link === true) {
+      problems.push(`one package different: npm placed ${label} at ${at} as a link, which ${whose} does not pin`);
+      left.delete(at);
+      continue;
+    }
+    const pinned = left.get(at);
+    if (pinned === undefined) {
+      problems.push(`one package more: npm installed ${label} at ${at}, which ${whose} does not list`);
+      continue;
+    }
+    left.delete(at);
+    if (entry.version !== pinned.version || entry.integrity !== pinned.integrity) problems.push(`one package different: npm installed ${label} with integrity ${entry.integrity ?? ''} at ${at}, and ${whose} pins ${lastName(at)}@${pinned.version} with integrity ${pinned.integrity}`);
+  }
+  for (const [at, pinned] of left) if (!pinned.mayBeAbsent) problems.push(`one package less: ${whose} pins ${lastName(at)}@${pinned.version} at ${at}, and npm did not install it`);
+  for (const [at, found] of onDisk) {
+    const pinned = expected.get(at);
+    if (found.stray !== undefined) problems.push(`one entry more: the disk holds ${found.stray} at ${at}, which ${whose} does not account for (a node_modules folder holds only the folders of pinned packages, scope folders of them, .bin links that point inside, and npm's own record file)`);
+    else if (found.link === true) problems.push(`one package different: the disk holds a link at ${at}, which ${whose} does not pin`);
+    else if (pinned === undefined) problems.push(`one package more: the disk holds ${found.name ?? '?'}@${found.version ?? '?'} at ${at}, which ${whose} does not list`);
+    else if (found.version !== pinned.version || found.name !== pinned.name) problems.push(`one package different: the disk holds ${found.name ?? '?'}@${found.version ?? '?'} at ${at}, and ${whose} pins ${pinned.name}@${pinned.version}`);
+  }
+  for (const [at, pinned] of expected) if (!pinned.mayBeAbsent && !onDisk.has(at) && placed[at] !== undefined) problems.push(`one package less: npm's record holds ${lastName(at)}@${pinned.version} at ${at}, and the disk holds no folder there`);
+  return problems;
+}
+
+/** The environment npm runs in: none of this machine user's npm settings, no token; `settings` are written as its user config. */
+export function npmEnvironment(home, settings = {}) {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^npm_config_/i.test(key) || /token|auth|password/i.test(key)) continue;
+    env[key] = value;
+  }
+  fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'npmrc'), Object.entries(settings).map(([key, value]) => `${key}=${value}\n`).join(''));
+  fs.writeFileSync(path.join(home, 'npmrc-global'), '');
+  return { ...env, HOME: home, npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'npmrc-global'), npm_config_cache: path.join(home, 'cache') };
+}
+
+/** The bytes of every file under a folder, links not followed: what an install puts on the disk. */
+export function bytesUnder(folder) {
+  let total = 0;
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const at = path.join(folder, entry.name);
+    if (entry.isDirectory()) total += bytesUnder(at);
+    else total += fs.lstatSync(at).size;
+  }
+  return total;
+}
+
+function runNpm(args, { cwd, env }) {
+  return new Promise((resolve) => {
+    const child = spawn('npm', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const timer = setTimeout(() => child.kill('SIGTERM'), NPM_TIMEOUT_MS);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ status: null, output: `${output}${error.message}` });
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, output });
+    });
+  });
+}
+
+/**
+ * What npm's `Missing: <name>@<range> from lock file` means for this list, when the files say so: a package asks for <range> of <name>, and no
+ * version of <name> the list holds is in that range (`semver` judges; with none, or a range it cannot judge, nothing is said and npm's message
+ * stands). Returns one sentence per such request, or undefined.
+ */
+export function outsideRangeCause({ output, shrinkwrap, manifest, semver }) {
+  if (semver === undefined) return undefined;
+  const lines = [];
+  for (const missing of output.matchAll(/Missing: (\S+)@(\S+) from lock file/g)) {
+    const [, name, range] = missing;
+    if (semver.validRange(range) === null) continue;
+    const held = Object.entries(shrinkwrap.packages ?? {}).filter(([at, entry]) => at !== '' && (entry.name ?? lastName(at)) === name).map(([, entry]) => entry.version);
+    const askers = [{ label: `${manifest.name}@${manifest.version}`, fields: [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies] }, ...Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '').map(([at, entry]) => ({ label: `${entry.name ?? lastName(at)}@${entry.version}`, fields: [entry.dependencies, entry.optionalDependencies] }))];
+    const asking = askers.filter(({ fields }) => fields.some((field) => field?.[name] === range));
+    if (asking.length === 0 || held.length === 0 || held.some((version) => semver.satisfies(version, range))) continue;
+    lines.push(`${asking[0].label} asks for ${name} ${range}, and the list holds ${name} ${held.join(' and ')}, which is outside that range; the staging folder this install writes carries no overrides.`);
+  }
+  return lines.length === 0 ? undefined : lines.join('\n');
+}
+
+/** The semver package of the repository this script sits in, or undefined: a job that installed nothing has none, and the gate does not need it. */
+function semverIfHeld() {
+  try {
+    return loadSemver(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  } catch (error) {
+    if (error instanceof Refusal) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The install `listen-fire add` does, of a tarball not yet published, in `scratch`. Returns { problems, packages, bytes, command }.
+ *
+ * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit ee90d97961 (with pinned_tree, every_dependency_pinned, write_lock,
+ * the npm ci command line and compare_placed). Where it cannot do the same, and why:
+ * - The package's file is the tarball the release packed, not one `npm pack` fetched (`npm view` and `npm pack` are not run): it is not on the
+ *   registry before it is published. So its pin (name, version, sha512) is read from the file itself, and listen-fire's checks of the bytes
+ *   against the modules list's integrity and of the name and version inside have nothing to compare.
+ * - Every list entry must come from the registry given (the npm registry in a release), where listen-fire takes the origin of the address the
+ *   registry gives for the package's file. http is accepted on 127.0.0.1 only, for the tests' loopback registry; listen-fire accepts https only.
+ * - npm runs with a scratch home and a user config that names the registry and bounds npm's retries; listen-fire passes the person's own.
+ * - The module's own package.json and npm-shrinkwrap.json that npm placed are compared byte for byte with what the gate read from the file.
+ * - After npm's record the folders on the disk are compared too, and every difference is named; listen-fire reads npm's record only, and
+ *   stops at the first difference.
+ */
+export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch, read }) {
+  const bytes = fs.readFileSync(tarball);
+  const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
+  const tree = pinnedTree({ shrinkwrap, manifest, registry });
+  fs.mkdirSync(path.join(scratch, 'staging'), { recursive: true });
+  // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
+  const folder = fs.realpathSync(path.join(scratch, 'staging'));
+  const file = packFileName(manifest);
+  fs.copyFileSync(tarball, path.join(folder, file));
+  const { packageJson, lock } = stagingFiles({ manifest, file, integrity, tree });
+  fs.writeFileSync(path.join(folder, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`);
+  fs.writeFileSync(path.join(folder, 'package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`);
+  const args = [...LISTEN_FIRE_CI, ...inFolder(folder)];
+  const settings = { registry, 'fetch-retries': 2, 'fetch-retry-mintimeout': 2000, 'fetch-retry-maxtimeout': 10000, 'update-notifier': false };
+  const command = `npm ${args.join(' ')}   (in ${folder}, the staging folder listen-fire writes: its package.json and package-lock.json, and ${file}; npm's user config names only ${Object.entries(settings).map(([key, value]) => `${key}=${value}`).join(', ')})`;
+  const ran = await runNpm(args, { cwd: folder, env: npmEnvironment(path.join(scratch, 'home'), settings) });
+  if (ran.status !== 0) {
+    console.error(ran.output.trimEnd());
+    const cause = outsideRangeCause({ output: ran.output, shrinkwrap, manifest, semver: semverIfHeld() });
+    if (cause !== undefined) console.error(cause);
+    throw new Refusal(`Expected npm to install ${manifest.name}@${manifest.version} from its list the way listen-fire does; npm refused (above, exit ${ran.status}).`);
+  }
+  const recordAt = path.join(folder, PLACED_RECORD);
+  if (!fs.existsSync(recordAt)) throw new Refusal(`Expected npm to write its record of what it installed, ${recordAt}; found none.`);
+  const placed = JSON.parse(fs.readFileSync(recordAt, 'utf8')).packages ?? {};
+  const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: tree.entries[at].name ?? lastName(at) }]));
+  expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
+  const problems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }), ...placedFilesDiffer({ folder, name: manifest.name, read })];
+  return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
+}
+
+/** A loopback registry: the record and the tarball of one package, and a redirect to `upstream` for every other request. */
+function frontRegistry({ tarball, manifest, upstream }) {
+  const bytes = fs.readFileSync(tarball);
+  const file = `-/front/${manifest.name.split('/').pop()}-${manifest.version}.tgz`;
+  const server = http.createServer((request, response) => {
+    const asked = decodeURIComponent(request.url.split('?')[0]).replace(/^\//, '');
+    const here = `http://127.0.0.1:${server.address().port}/`;
+    if (asked === manifest.name) {
+      const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
+      // The npm registry writes _hasShrinkwrap when a version is published; npm reads a dependency's list only when the record says so.
+      const record = { name: manifest.name, 'dist-tags': { latest: manifest.version }, versions: { [manifest.version]: { ...manifest, _hasShrinkwrap: true, dist: { tarball: `${here}${file}`, integrity } } } };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(record));
+    } else if (asked === file) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(bytes);
+    } else {
+      response.writeHead(302, { location: `${upstream}${request.url.replace(/^\//, '')}` });
+      response.end();
+    }
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+/**
+ * What a person who installs the package with npm directly, without listen-fire, gets beside it: npm installs the list inside the package and
+ * the package's peers a second time beside it, by range. Measured, never judged: returns one line for the release log.
+ */
+export async function bareInstallBeside({ tarball, manifest, upstream, scratch }) {
+  const server = await frontRegistry({ tarball, manifest, upstream });
+  try {
+    const project = path.join(scratch, 'bare');
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify({ name: 'bare-install', version: '0.0.0', private: true }, null, 2)}\n`);
+    const front = `http://127.0.0.1:${server.address().port}/`;
+    const args = ['install', `${manifest.name}@${manifest.version}`, '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund', '--no-update-notifier', '--replace-registry-host=never', '--fetch-retries=2', '--fetch-retry-mintimeout=2000', '--fetch-retry-maxtimeout=10000', '--registry', front];
+    const said = `a bare npm install of ${manifest.name}@${manifest.version} (npm without listen-fire: npm ${args.slice(0, -2).join(' ')}, through a loopback registry that answers for this package and sends every other request to ${upstream})`;
+    const ran = await runNpm(args, { cwd: project, env: npmEnvironment(path.join(scratch, 'bare-home')) });
+    if (ran.status !== 0) return `${said}: npm refused (exit ${ran.status}), so nothing was measured; this fails nothing`;
+    let installed;
+    try {
+      installed = JSON.parse(fs.readFileSync(path.join(project, PLACED_RECORD), 'utf8')).packages ?? {};
+    } catch {
+      return `${said}: npm wrote no record of what it installed, so nothing was measured; this fails nothing`;
+    }
+    if (installed[`node_modules/${manifest.name}`]?.hasShrinkwrap !== true) return `${said}: npm did not read the list (no hasShrinkwrap in its record), so nothing was measured; this fails nothing`;
+    const beside = Object.entries(installed).filter(([at]) => at !== `node_modules/${manifest.name}` && !at.startsWith(`node_modules/${manifest.name}/`)).map(([at, entry]) => `${entry.name ?? lastName(at)}@${entry.version}`);
+    return `${said} puts ${beside.length} package${beside.length === 1 ? '' : 's'} beside the package that the list does not hold, at the versions npm picked today${beside.length > 0 ? `: ${beside.join(', ')}` : ''}; this fails nothing`;
+  } finally {
+    server.close();
+  }
+}
+
+const readFromTarball = (tarball, file) => {
+  try {
+    return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
+  } catch {
+    return undefined;
+  }
+};
+
+async function run(args) {
+  const [tarball, ...rest] = args;
+  const usage = 'usage: node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>]';
+  const options = {};
+  for (let at = 0; at < rest.length; at += 2) {
+    const name = rest[at];
+    if ((name !== '--registry' && name !== '--sha512-to') || rest[at + 1] === undefined || name in options) throw new Refusal(usage);
+    options[name] = rest[at + 1];
+  }
+  if (tarball === undefined) throw new Refusal(usage);
+  const upstream = options['--registry'] === undefined ? NPM_REGISTRY : options['--registry'].replace(/\/?$/, '/');
+  if (upstream !== NPM_REGISTRY && (process.env.GITHUB_ACTIONS ?? '') !== '') throw new Refusal(`Expected the npm registry, ${NPM_REGISTRY}, in GitHub Actions, where a release is proved; found --registry ${upstream}.`);
+  if (!fs.existsSync(tarball)) throw new Refusal(`Expected the npm tarball at ${tarball}; found no such file.`);
+  const manifestText = readFromTarball(tarball, 'package.json');
+  if (manifestText === undefined) throw new Refusal(`Expected ${tarball} to be an npm tarball holding package/package.json; it holds none.`);
+  const manifest = JSON.parse(manifestText.toString('utf8'));
+  const listText = readFromTarball(tarball, SHRINKWRAP);
+  if (listText === undefined) throw new Refusal(`Expected ${tarball} to hold ${SHRINKWRAP}, the list of what it installs; it holds none.`);
+  const shrinkwrap = JSON.parse(listText.toString('utf8'));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-install-check-'));
+  try {
+    const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch, read: { 'package.json': manifestText, [SHRINKWRAP]: listText } });
+    console.log(gate.command);
+    console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
+    console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
+    if (gate.problems.length > 0) {
+      console.error(`${manifest.name}@${manifest.version}: what the install listen-fire does placed differs from its ${SHRINKWRAP} in ${gate.problems.length} package${gate.problems.length === 1 ? '' : 's'}:`);
+      for (const problem of gate.problems) console.error(`  ${problem}`);
+      return 1;
+    }
+    if (options['--sha512-to'] !== undefined) fs.appendFileSync(options['--sha512-to'], `sha512=${gate.integrity}\n`);
+    console.log(`${manifest.name}@${manifest.version}: the install listen-fire add does placed exactly the ${gate.packages - 1} packages its ${SHRINKWRAP} lists and the package itself (same places, versions and checksums, in npm's record and on the disk), its own package.json and ${SHRINKWRAP} byte for byte as the gate read them from the file, and nothing else, from ${upstream}; ${gate.bytes} bytes on disk`);
+    return 0;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  try {
+    process.exitCode = await run(process.argv.slice(2));
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

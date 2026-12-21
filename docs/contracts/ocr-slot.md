@@ -47,14 +47,14 @@ One request, one answer.
 
 | module | backend | price |
 |---|---|---|
-| `@listen-fire/document-ai` ([README](../../modules/document-ai/README.md)) | Google Document AI, the platform's own reader: online up to 15 pages and 20 MB, batched through a Cloud Storage bucket past that | per page, `price_per_page` (default $0.0015) |
-| `@listen-fire/models` as `models_ocr` ([README](../../modules/models/README.md#reading-scanned-files-the-ocr-slot)) | Gemini reading the file itself | its tokens, from the shared price table; publishes Gemini's 258 tokens a page at the input price |
+| `@listen-fire/document-ai` (an npm package in a repository of its own) | Google Document AI, the platform's own reader: online up to 15 pages and 20 MB, batched through a Cloud Storage bucket past that | per page, `price_per_page` (default $0.0015) |
+| `@listen-fire/models` as `models_ocr` (an npm package in a repository of its own) | Gemini reading the file itself | its tokens, from the shared price table; publishes Gemini's 258 tokens a page at the input price |
 
 The platform keeps its own Document AI reader (`GOOGLE_*` environment) for its own runs, under the same rules: an image always goes to it (`packages/file-text`, its `ocrImage` dependency), and a PDF only when it has no usable text layer.
 
 ## Conformance
 
-`ocrSlotCases` and `commonSlotCases('ocr', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: a two-page scanned PDF and an image (drawn from a bitmap font, `scannedPdfOf`, `pngOf`) are read, a read that read pages reports a cost unless the module is published free, `ocr.prices` prices a page when listed, and the two refusals. `modules/document-ai` runs them against itself before a fake Document AI and Cloud Storage; `modules/models` against its OCR install before a fake Gemini; `apps/cli/src/__test__/ocr.test.ts` against listen-fire's own client of both (`listen-fire --contract-ocr-slot --dir <project>`, the project's ocr slot served through listen-fire).
+`ocrSlotCases` and `commonSlotCases('ocr', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: a two-page scanned PDF and an image (drawn from a bitmap font, `scannedPdfOf`, `pngOf`) are read, a read that read pages reports a cost unless the module is published free, `ocr.prices` prices a page when listed, and the two refusals. `apps/cli/src/__test__/ocr.test.ts` runs them against listen-fire's own client of a test ocr module (`apps/cli/src/__test__/ocr_module`, a process module; `listen-fire --contract-ocr-slot --dir <project>`, the project's ocr slot served through listen-fire).
 
 ## Changes
 

@@ -1,6 +1,6 @@
 # files=@lf/s3
 
-The files role (the store behind stored and fired files) filled by an S3 compatible store, as a TypeScript module that the module kit builds into a WebAssembly component. It replaces the Node form `modules/s3-files`; it uses no AWS SDK and reads no AWS role, environment variable or file of the machine.
+The files role (the store behind stored and fired files) filled by an S3 compatible store, as a TypeScript module that the module kit builds into a WebAssembly component. It replaces the Node form, the npm package `@listen-fire/s3-files` (a repository of its own); it uses no AWS SDK and reads no AWS role, environment variable or file of the machine.
 
 - It exports `lf:module/files@0.1.0` and answers `files.put`, `files.owns`, `files.open` and `files.delete` ([the files slot's contract for an installed module](../../docs/contracts/files-slot.md#an-installed-module)).
 - Every call carries one `key` that the host built (`<tenant>/<uuid>/<name>`). The module stores an object under exactly that key, behind the connection's `key_prefix` when it has one, and reads, checks and deletes exactly that key. It never builds a key from anything else, never lists the bucket, and never follows a redirect: a redirect answer is a refusal that names the settings to check.

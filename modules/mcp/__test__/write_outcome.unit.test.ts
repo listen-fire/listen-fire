@@ -7,6 +7,7 @@
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpAdapter } from '../adapter';
+import * as tools from '../tools';
 import { McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
 import { writeOutcomeOf } from '../write_failure';
 import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
@@ -236,6 +237,22 @@ describe('a failed call to a tool that changes things', () => {
     const error = await failureOf(adapter().createRecord({ recordType: 'create_issue', fields: { title: 'fail', team: 'ENG' } } as never));
     expect(error).not.toBeInstanceOf(WriteMayHaveAppliedError);
     expect(error).not.toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it('a failure after the server answered, while the answer is made into the record, may have applied, and the write is not sent again', async () => {
+    const made = jest.spyOn(tools, 'createdRecordId').mockImplementation(() => {
+      throw new RangeError('hand made failure');
+    });
+    try {
+      const error = await failureOf(adapter().createRecord(WRITE));
+      expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+      expect((error as Error).message).toContain('create_issue');
+      expect((error as Error).message).toContain('hand made failure');
+      expect((error as Error).message).toContain('the write may have been applied');
+      expect(fake.calls.filter((call) => call.tool === 'create_issue')).toHaveLength(1);
+    } finally {
+      made.mockRestore();
+    }
   });
 
   it('a read tool that fails keeps a plain error, whatever failed', async () => {

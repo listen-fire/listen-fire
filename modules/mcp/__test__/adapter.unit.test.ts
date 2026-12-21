@@ -6,6 +6,8 @@
 import { META_RECORD_TYPE, makeStablePosition } from 'engine-contracts';
 import type { Expression } from 'engine-contracts/expression/expression';
 
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
+
 import { McpAdapter } from '../adapter';
 import { McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
 import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
@@ -41,6 +43,19 @@ describe('the MCP adapter against a fake server', () => {
     expect(fake.calls.at(-1)).toEqual({ tool: 'create_issue', args: { title: 'Export breaks', team: 'ENG' } });
   });
 
+  it('gives a created record the same id whenever the server answers the same', async () => {
+    // Fresh servers, since the fake numbers its issues and an earlier test has made some on the shared one.
+    const [one, two] = await Promise.all([startFakeMcpServer({ kind: 'issues', token: 't0k' }), startFakeMcpServer({ kind: 'issues', token: 't0k' })]);
+    try {
+      const fields = { title: 'Same issue', team: 'ENG' };
+      const first = await adapterFor({ url: one.url, token: 't0k' }).createRecord({ recordType: 'create_issue', fields } as never);
+      const second = await adapterFor({ url: two.url, token: 't0k' }).createRecord({ recordType: 'create_issue', fields } as never);
+      expect(second.externalId).toBe(first.externalId);
+    } finally {
+      await Promise.all([one.close(), two.close()]);
+    }
+  });
+
   it('reads: the WHERE pins are the arguments, copied onto the one record answered', async () => {
     const where: Expression = { type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'query' }, right: { type: 'static', value: 'slow' } };
     const [record, ...rest] = await adapter().getRelated({ position: ROOT, fieldId: 'search_issues', direction: 'outgoing', where } as never);
@@ -60,8 +75,16 @@ describe('the MCP adapter against a fake server', () => {
     );
   });
 
+  it('names the module in a write the server refused the credential for, as in a read', async () => {
+    const error = await adapterFor({ url: fake.url, token: 'wrong' })
+      .createRecord({ recordType: 'create_issue', fields: { title: 'x', team: 'ENG' } } as never)
+      .then(() => undefined, (failed: unknown) => failed);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect((error as Error).message).toContain('Reconnect the @lf/mcp credential.');
+  });
+
   it('says the server refused the credential', async () => {
-    await expect(adapterFor({ url: fake.url, token: 'wrong' }).listEntryPoints()).rejects.toThrow(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
+    await expect(adapterFor({ url: fake.url, token: 'wrong' }).listEntryPoints()).rejects.toThrow(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401). Reconnect the @lf/mcp credential.`);
   });
 
   it('sends the token under the header the credential names', async () => {

@@ -33,10 +33,10 @@ export interface FakeS3 {
   dropNextPutAnswer(): void;
   /** The next request, whatever it is, is answered with this status and body (nothing is stored or read). */
   failNext(status: number, body: string): void;
-  /** Every request waits this long before it is answered. */
-  delayAnswers(ms: number): void;
-  /** A GET's headers are sent at once and its body this long after. */
-  delayBodies(ms: number): void;
+  /** Every request is left unanswered until the fake is closed: no limit is a race against a clock. */
+  holdAnswers(): void;
+  /** A GET's headers are sent at once and its body is left unsent until the fake is closed. */
+  holdBodies(): void;
   close(): Promise<void>;
 }
 
@@ -77,8 +77,10 @@ export async function fakeS3(): Promise<FakeS3> {
   const objects = new Map<string, { body: Buffer; contentType: string | undefined }>();
   let dropPut = false;
   let failing: { status: number; body: string } | undefined;
-  let delay = 0;
-  let bodyDelay = 0;
+  let release: () => void = () => undefined;
+  const closing = new Promise<void>((resolve) => void (release = resolve));
+  let holdingAnswers = false;
+  let holdingBodies = false;
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -88,7 +90,7 @@ export async function fakeS3(): Promise<FakeS3> {
         const path = request.url ?? '/';
         const signed = signatureHolds(request, path, body);
         seen.push({ method: request.method ?? '', path, headers: request.headers, body, signed });
-        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (holdingAnswers) await closing;
         const answer = (status: number, text: string, headers: Record<string, string> = {}) => {
           response.writeHead(status, { 'content-type': 'application/xml', ...headers });
           response.end(request.method === 'HEAD' ? undefined : text);
@@ -120,9 +122,9 @@ export async function fakeS3(): Promise<FakeS3> {
             const held = objects.get(key);
             if (held === undefined) return answer(404, XML('NoSuchKey', 'The specified key does not exist.'));
             response.writeHead(200, { 'content-type': held.contentType ?? 'application/octet-stream', 'content-length': String(held.body.length) });
-            if (request.method === 'GET' && bodyDelay > 0) {
+            if (request.method === 'GET' && holdingBodies) {
               response.flushHeaders();
-              await new Promise((resolve) => setTimeout(resolve, bodyDelay));
+              await closing;
             }
             return response.end(request.method === 'HEAD' ? undefined : held.body);
           }
@@ -144,9 +146,10 @@ export async function fakeS3(): Promise<FakeS3> {
     objects,
     dropNextPutAnswer: () => void (dropPut = true),
     failNext: (status, body) => void (failing = { status, body }),
-    delayAnswers: (ms) => void (delay = ms),
-    delayBodies: (ms) => void (bodyDelay = ms),
+    holdAnswers: () => void (holdingAnswers = true),
+    holdBodies: () => void (holdingBodies = true),
     close: () => new Promise<void>((resolve) => {
+      release();
       server.closeAllConnections();
       server.close(() => resolve());
     }),

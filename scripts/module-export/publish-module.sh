@@ -3,12 +3,12 @@
 # address, then the npm tarball. Both are the files scripts/check-module.sh
 # tested. Two builds of one source do not give the same file, so nothing here
 # builds: without --checked, it runs the check first and publishes what the
-# check built. A module whose package.json says "private": true has no npm
-# package.
+# check built. A module that fills a role (lf.role) has no npm package.
 #
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh <module folder>
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --checked <module folder>
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --npm-only <module folder>
+#   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --checked --gate-passed <sha512> <module folder>
 #   GITHUB_REF_NAME=<tag> corepack pnpm release <module folder>
 #
 # The tag is <module folder name>-v<version in its package.json>, for example
@@ -37,20 +37,50 @@
 # LF_PUBLISH_TO is refused in GitHub Actions; elsewhere the script says, before
 # it sends anything, where it publishes and what publishTo says (not under
 # --npm-only, which sends nothing to the registry).
+# Every route that stages the npm tarball goes through this script's one `npm
+# stage`, and just before it the tarball is run through
+# scripts/install-matches-shrinkwrap.mjs (the install listen-fire add does,
+# compared with the list the tarball carries): a tarball that fails stages
+# nothing, with or without --checked and under --npm-only. One statement
+# replaces the gate here: --gate-passed <sha512> says the gate passed, in an
+# earlier job, for the file with that sha512 (as npm writes it, sha512-<base64>).
+# publish.yml's publish job gives it, so that the job that can publish fetches
+# nothing from any registry. It is accepted only with --checked, only in GitHub
+# Actions, and only when the tarball's own sha512 equals it, checked before
+# anything is published; any other case is refused, never turned into a run of
+# the gate. It is a guard against a mistake: whoever can edit the workflow or
+# set GITHUB_ACTIONS can state it falsely, and that is the publisher's own
+# right. By hand, with no --gate-passed, the gate runs here. The gate reads the
+# npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
+# on 127.0.0.1, and is refused in GitHub Actions. LF_OFFLINE_PROOF=1 marks a
+# run that is an offline proof, which cannot reach the registry: such a run
+# stages nothing (the proof sets LF_SKIP_NPM), and staging with it set is
+# refused.
+# A process module (no lf block, an lf-external*.yaml beside its package.json)
+# has no component: nothing goes to a registry and no line is printed for the
+# modules list. Its record holds the npm tarball alone, which is staged.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-usage="usage: GITHUB_REF_NAME=<tag> scripts/publish-module.sh [--checked] [--npm-only] <module folder>, for example GITHUB_REF_NAME=airtable-v0.14.0 scripts/publish-module.sh modules/airtable"
+usage="usage: GITHUB_REF_NAME=<tag> scripts/publish-module.sh [--checked] [--npm-only] [--gate-passed <sha512>] <module folder>, for example GITHUB_REF_NAME=airtable-v0.14.0 scripts/publish-module.sh modules/airtable"
 npm_only=false
 checked=false
+gate_passed=""
+gate_passed_given=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --npm-only) npm_only=true; shift ;;
     --checked) checked=true; shift ;;
+    --gate-passed) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; gate_passed_given=true; gate_passed="$2"; shift 2 ;;
     *) break ;;
   esac
 done
 [ $# -eq 1 ] || { echo "$usage" >&2; exit 2; }
+if [ "$gate_passed_given" = true ]; then
+  [ -n "${GITHUB_ACTIONS:-}" ] || { echo "Expected --gate-passed only in GitHub Actions, where an earlier job's gate passed; found GITHUB_ACTIONS unset. By hand, leave it out and the gate runs here." >&2; exit 1; }
+  [ "$checked" = true ] || { echo "Expected --gate-passed with --checked, the files an earlier job checked; found no --checked." >&2; exit 1; }
+  [[ "$gate_passed" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || { echo "Expected --gate-passed to give a sha512 as npm writes it, sha512- and 88 base64 characters; found $(node -p 'JSON.stringify(process.argv[1])' "$gate_passed")." >&2; exit 1; }
+fi
 [ -d "$1" ] || { echo "Expected a module folder; found no folder at $1." >&2; exit 1; }
 folder="$(cd "$1" && pwd)"
 name="$(basename "$folder")"
@@ -58,22 +88,36 @@ name="$(basename "$folder")"
 source "$root/scripts/program.sh"
 read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
 
+kind="$(read_module kind)"
 version="$(read_module version)"
-module="$(read_module name)"
 package="$(read_module package)"
-publish_to="$(read_module publish-to)"
+if [ "$kind" = process ]; then
+  module="$package"
+  publish_to=""
+else
+  module="$(read_module name)"
+  publish_to="$(read_module publish-to)"
+fi
 # Text from outside (an address from the environment or a package.json) is shown as a JSON string, so a control character in it cannot drive the terminal.
 shown() { node -p 'JSON.stringify(process.argv[1])' "$1"; }
 # Under --npm-only nothing goes to the registry, so there is no address to announce.
-if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ]; then
+if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ] && [ "$kind" != process ]; then
   # Its own statement, so that a failed read stops the script with the reader's message.
   declared="$(env -u LF_PUBLISH_TO node "$root/scripts/read-module.mjs" "$folder" publish-to)"
   echo "Publishing to $(shown "$publish_to") (LF_PUBLISH_TO), not to $(shown "$declared"), which is publishTo in modules/$name/package.json." >&2
 fi
-component="modules/$name/$(read_module component)"
-# A module marked private in its package.json is not an npm package.
-private="$(read_module private)"
-[ "$npm_only" = false ] || [ "$private" = false ] || { echo "Expected an npm package for --npm-only; modules/$name/package.json says \"private\": true, so it has none." >&2; exit 1; }
+# The registry the gate installs from: npm's, or, for a test, an http address on this machine's loopback.
+gate_registry="https://registry.npmjs.org/"
+if [ -n "${LF_NPM_REGISTRY:-}" ]; then
+  [ -z "${GITHUB_ACTIONS:-}" ] || { echo "Expected LF_NPM_REGISTRY to be unset in GitHub Actions, where the gate reads the npm registry; found $(shown "$LF_NPM_REGISTRY")." >&2; exit 1; }
+  [[ "$LF_NPM_REGISTRY" =~ ^http://127\.0\.0\.1:[0-9]+/$ ]] || { echo "Expected LF_NPM_REGISTRY to be an http address on 127.0.0.1, as http://127.0.0.1:<port>/; found $(shown "$LF_NPM_REGISTRY")." >&2; exit 1; }
+  gate_registry="$LF_NPM_REGISTRY"
+fi
+component=""
+[ "$kind" = process ] || component="modules/$name/$(read_module component)"
+# A module that fills a role is not an npm package; an adapter that says "private": true is refused by read-module.mjs, by name.
+npm_package="$(read_module npm-package)"
+[ "$npm_only" = false ] || [ "$npm_package" = true ] || { echo "Expected an npm package for --npm-only; modules/$name/package.json gives lf.role, so it has none." >&2; exit 1; }
 tag="${GITHUB_REF_NAME:-}"
 [ -n "$tag" ] || { echo "Expected GITHUB_REF_NAME to give the tag to publish, $name-v$version; found it unset. $usage" >&2; exit 1; }
 [ "${tag%-v*}" = "$name" ] || { echo "Expected a tag for modules/$name, $name-v$version; found $tag, which names ${tag%-v*}." >&2; exit 1; }
@@ -100,26 +144,40 @@ fi
 step "the files the check tested"
 [ -f "$record" ] || { echo "Expected .checked/$name.sha256, which a passing check of modules/$name writes; found none. Run scripts/check-module.sh modules/$name, or leave out --checked." >&2; exit 1; }
 tested="" recorded="" npm_tested="" npm_recorded=""
-{ read -r tested recorded || true; read -r npm_tested npm_recorded || true; } <"$record"
-[ "$recorded" = "$component" ] || { echo "Expected .checked/$name.sha256 to name $component on its first line; it names \"$recorded\"." >&2; exit 1; }
-found="$(node "$root/scripts/sha256.mjs" "$root/$component")"
-[ "$found" = "$tested" ] || { echo "Expected $component to be the file the check tested, $tested; found $found." >&2; exit 1; }
-echo "$component: $tested, the file the check tested"
-if [ "$private" = false ]; then
-  [ "$npm_recorded" = ".checked/$name.tgz" ] || { echo "Expected .checked/$name.sha256 to name .checked/$name.tgz on its second line; it names \"$npm_recorded\"." >&2; exit 1; }
+if [ "$kind" = process ]; then
+  # A process module's record names its npm tarball alone.
+  { read -r npm_tested npm_recorded || true; } <"$record"
+else
+  { read -r tested recorded || true; read -r npm_tested npm_recorded || true; } <"$record"
+fi
+if [ "$kind" != process ]; then
+  [ "$recorded" = "$component" ] || { echo "Expected .checked/$name.sha256 to name $component on its first line; it names \"$recorded\"." >&2; exit 1; }
+  found="$(node "$root/scripts/sha256.mjs" "$root/$component")"
+  [ "$found" = "$tested" ] || { echo "Expected $component to be the file the check tested, $tested; found $found." >&2; exit 1; }
+  echo "$component: $tested, the file the check tested"
+fi
+if [ "$npm_package" = true ]; then
+  [ "$npm_recorded" = ".checked/$name.tgz" ] || { echo "Expected .checked/$name.sha256 to name .checked/$name.tgz on its $([ "$kind" = process ] && echo first || echo second) line; it names \"$npm_recorded\"." >&2; exit 1; }
   found="$(node "$root/scripts/sha256.mjs" "$tarball")"
   [ "$found" = "$npm_tested" ] || { echo "Expected .checked/$name.tgz to be the npm tarball the check tested, $npm_tested; found $found." >&2; exit 1; }
-  mkdir "$scratch/unpacked"
-  tar -xzf "$tarball" -C "$scratch/unpacked"
-  in_package="$(node "$root/scripts/sha256.mjs" "$scratch/unpacked/package/${component#modules/$name/}")"
-  [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
+  if [ "$kind" != process ]; then
+    mkdir "$scratch/unpacked"
+    tar -xzf "$tarball" -C "$scratch/unpacked"
+    in_package="$(node "$root/scripts/sha256.mjs" "$scratch/unpacked/package/${component#modules/$name/}")"
+    [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
+  fi
   echo ".checked/$name.tgz: $npm_tested, the tarball the check tested"
+  if [ "$gate_passed_given" = true ]; then
+    own_sha512="$(node -p 'const c = require("node:crypto"); `sha512-${c.createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$tarball")"
+    [ "$own_sha512" = "$gate_passed" ] || { echo "Expected .checked/$name.tgz to be the file the gate passed for in the check job, $gate_passed; its sha512 is $own_sha512. Nothing was published." >&2; exit 1; }
+    echo ".checked/$name.tgz: sha512 $own_sha512, the file the gate passed for in the check job"
+  fi
 fi
 
 ways_on() {
   cat >&2 <<EOF
 - If an earlier run for $tag published the component and then failed on npm, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's check tested, finds them in the registry, and goes on to npm.
-- If that run's files have expired, run publish.yml by hand from the tag $tag with npm_only checked, or GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name. npm then gets a second build of the same source, a different file from the registry's.
+- If that run's files have expired, run GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name. npm then gets a second build of the same source, a different file from the registry's.
 - Otherwise, raise version in modules/$name/package.json and push a new tag.
 EOF
 }
@@ -138,6 +196,10 @@ EOF
 
 # The checksum of the file the registry holds for this version and the digest of its release, read the way a project reads them: listen-fire add in a scratch project, then its lf.lock.
 registry_checksum() {
+  # The lock's key is the written name: a module that fills a role is role=@scope/name.
+  local role written
+  role="$(read_module role)"
+  written="${role:+$role=}$module"
   mkdir "$scratch/read-back"
   (cd "$scratch/read-back" && "$program" init project && cd project && "$program" add "$publish_to@$version" --yes) >"$scratch/read-back.log" 2>&1 || return 1
   node -e '
@@ -148,11 +210,13 @@ registry_checksum() {
       process.exit(1);
     }
     console.log(`${entry.checksum} ${entry.digest}`);
-  ' "$scratch/read-back/project/lf.lock" "$module" "$version" 2>>"$scratch/read-back.log"
+  ' "$scratch/read-back/project/lf.lock" "$written" "$version" 2>>"$scratch/read-back.log"
 }
 
 cd "$root"
-if [ "$npm_only" = true ]; then
+if [ "$kind" = process ]; then
+  echo "Nothing is published to a registry, and no line is printed for the modules list: modules/$name is a process module, which has no component (listen-fire starts it from its lf-external.yaml)."
+elif [ "$npm_only" = true ]; then
   echo "Nothing is published to the registry (--npm-only). The registry's component came from an earlier build of this source; two builds of one source do not give the same file, so npm's file and the registry's differ."
 else
   step "publish to the registry, with listen-fire $newest"
@@ -202,8 +266,8 @@ else
   fi
 fi
 
-if [ "$private" = true ]; then
-  echo "Nothing is staged on npm: modules/$name/package.json says \"private\": true."
+if [ "$npm_package" = false ]; then
+  echo "Nothing is staged on npm: modules/$name/package.json gives lf.role, so the module has no npm package."
   say_listing
   exit 0
 fi
@@ -213,6 +277,16 @@ if [ "${LF_SKIP_NPM:-}" = "1" ]; then
   exit 0
 fi
 
+# An offline proof has no registry to read, so a run that says it is one never stages: the release is the run that reads the registry.
+[ -z "${LF_OFFLINE_PROOF:-}" ] || { echo "Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found $(shown "$LF_OFFLINE_PROOF"), which marks a run that is an offline proof, not a release." >&2; exit 1; }
+if [ "$gate_passed_given" = true ]; then
+  # Held to the file's own sha512 above, before anything was published; this job fetches nothing.
+  step "the npm tarball installs exactly the list it carries: the gate passed for this file in the check job (sha512 held above)"
+else
+  step "the npm tarball installs exactly the list it carries"
+  # The gate every route without --gate-passed passes, on the file that is staged next.
+  node "$root/scripts/install-matches-shrinkwrap.mjs" "$tarball" --registry "$gate_registry"
+fi
 step "stage the npm tarball the check tested"
 npm_version="$(npm --version)"
 node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && b >= 15) ? 0 : 1)' "$npm_version" ||

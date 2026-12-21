@@ -165,9 +165,12 @@ describe('the numbers the module fixes, each with a default and an override', ()
   });
 
   test('the request wait: a reply later than request_timeout_ms is a timeout, after the retries', async () => {
-    const api = await fake([{ ...reading(), delayMs: 400 }]);
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => void (release = resolve));
+    const api = await fake([{ ...reading(), hold: released }]);
     const sleeps: number[] = [];
     const refused = refusalOf(await ask(reachingTo(api.url, sleeps), 'ocr.read', pdfParams, { api_key: 'test-key', request_timeout_ms: '50' }));
+    release();
     expect(refused).toEqual({ code: 'module_error', message: 'the request to the Gemini API timed out' });
     expect(api.seen).toHaveLength(BEHAVIOUR_BACKOFF.attempts);
   });

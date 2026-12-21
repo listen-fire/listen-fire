@@ -171,8 +171,11 @@ export function gdriveRoutes(store: EntityStore): Router {
   // by the next request it names: `put` { keep: <bytes> | 'all', then: 'cut' |
   // <status> } keeps that much of the next data PUT (all of it makes the file)
   // and then cuts the connection or answers the status; `status` { status,
-  // times } answers that many status requests with the status; `answer`
-  // { body } answers the next PUT that makes a file with that text, not JSON.
+  // times } answers that many status requests with the status; `resume`
+  // { status } answers the next PUT that sends the rest (it carries a
+  // `Content-Range`) with the status, the session keeping what it held;
+  // `answer` { body } answers the next PUT that makes a file with that text,
+  // not JSON.
   // (A download's fault is a `download_fault` row, at `alt=media` below.)
   interface Session {
     metadata: Record<string, unknown>;
@@ -229,6 +232,8 @@ export function gdriveRoutes(store: EntityStore): Router {
     if (session.fileId !== undefined) return notFound(res);
     const sent = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     const part = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+    const refused = part === null ? undefined : fault('resume');
+    if (refused !== undefined) return res.status(Number(refused.status)).json({ error: { code: Number(refused.status), message: 'Refused' } });
     const first = part === null ? 0 : Number(part[1]);
     if (first !== (part === null ? 0 : session.held.length)) {
       return res.status(400).json({ error: { code: 400, message: `The session holds ${session.held.length} bytes; the PUT starts at ${first}.`, errors: [{ reason: 'badContent' }] } });

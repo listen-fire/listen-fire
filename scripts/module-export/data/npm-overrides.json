@@ -1,0 +1,6 @@
+{
+  "models": {
+    "overrides": { "openai": { "zod": "$zod" } },
+    "reason": "openai 5.22.0 asks for zod ^3.23.8 as an optional peer, and the module depends on zod 4.6.7. pnpm accepts that, and the tree this repository has tested is openai with zod 4; npm refuses to make a list with it (ERESOLVE). The override gives openai the module's own zod, so `make-shrinkwrap.mjs --npm` (what npm would pick today, run by a person) can make a list at all. It is not on the release path: a release publishes the list made from the repository's lock file."
+  }
+}

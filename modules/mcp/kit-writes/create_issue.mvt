@@ -1,0 +1,7 @@
+tracker = connect `@lf/mcp` using kit_test
+
+function create_issue(run: <manual-[:Invocations]->>) {
+  write tracker-[:create_issue]-> { title: "Made by the kit", team: "ENG" }
+}
+
+listen to manual-[:Invocations]-> fire create_issue

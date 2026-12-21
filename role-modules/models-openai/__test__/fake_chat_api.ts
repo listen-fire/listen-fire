@@ -1,7 +1,7 @@
 // A fake Chat Completions API on this machine, scripted like the Anthropic
 // module's fake (fake_messages_api.ts): it answers a script in order, then
 // repeats its last answer, and keeps every request it saw. Its streams are the
-// chunks the repository's own fake OpenAI (modules/models/__test__/fake_vendors.ts)
+// chunks the repository's own fake OpenAI (apps/cli/src/__test__/fake_vendors.ts)
 // writes, so a reply here is one that fake could have sent.
 
 import http from 'node:http';
@@ -9,7 +9,7 @@ import http from 'node:http';
 import { BEHAVIOUR_BACKOFF, type Backoff, type Transport } from '../openai';
 
 export type Scripted =
-  | { stream: string; headers?: Record<string, string>; delayMs?: number }
+  | { stream: string; headers?: Record<string, string>; hold?: Promise<void> }
   | { status: number; body: string; contentType?: string; headers?: Record<string, string> };
 
 export interface Seen {
@@ -83,8 +83,8 @@ export async function fakeChatApi(script: Scripted[]): Promise<Fake> {
           response.end(answer.body);
         }
       };
-      const delay = 'stream' in answer ? (answer.delayMs ?? 0) : 0;
-      if (delay > 0) setTimeout(send, delay);
+      // The answer waits for the test to release it, so no limit is a race against a clock.
+      if ('hold' in answer && answer.hold !== undefined) void answer.hold.then(send);
       else send();
     });
   });

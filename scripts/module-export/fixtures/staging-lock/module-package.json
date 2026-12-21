@@ -1,0 +1,14 @@
+{
+  "name": "@listen-fire/mod",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "dep-a": "^1.0.0"
+  },
+  "optionalDependencies": {
+    "opt-o": "^1.0.0"
+  },
+  "peerDependencies": {
+    "peer-p": "^1.0.0"
+  }
+}

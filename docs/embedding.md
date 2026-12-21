@@ -29,8 +29,6 @@ The packages run on Node 24, from 24.20.0. With TypeScript, set `moduleResolutio
 | `@listen-fire/authoring-mcp` | The tools an AI agent uses to write, check, save and run a customer's programs, over MCP (section 7). Optional. |
 | `@listen-fire/model-providers` | OpenAI, Gemini and Claude on Vertex, for a program's `extract(…)` calls. For Claude itself, see section 4. Optional. |
 | `@listen-fire/file-text` | Reads the text of a PDF, a deck, a spreadsheet or an audio file. Without it, a program that extracts from a file fails, naming the file. Optional. |
-| `@listen-fire/ocr-google` | Reads scanned PDFs through Google Document AI, for `file-text`'s `ocrPdf`. Optional. |
-| `@listen-fire/files-s3` | Keeps files in S3, or in any service compatible with it. Optional. |
 | `@listen-fire/slack`, `@listen-fire/attio`, `@listen-fire/google-drive`, … | Ready-made modules. A program connects each by its `@lf/` name, such as `@lf/slack` (section 2). |
 
 The engine, `engine-contracts` and `movement-lang` share one version number. Every other package has its own, and its peer dependencies say which engine versions it works with.

@@ -9,10 +9,11 @@ import type { RequestBodySource, StreamingFetch } from 'module-kit/request_body'
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
+import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT, DRIVE_UPLOAD_SENDS_DEFAULT } from '../settings';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
+import { WriteCall, turnedAway, writing, type WriteNaming } from '../write_call';
 
 /** One Drive item as the read surface projects it. */
 export interface DriveItem {
@@ -43,6 +44,8 @@ export interface GoogleDriveClientOptions {
   folderPages?: number;
   /** The children one page of a folder asks for (`folder_page_size`). */
   folderPageSize?: number;
+  /** The most PUTs one upload sends its session (`upload_sends`). */
+  uploadSends?: number;
 }
 
 /** A text inside a quoted term of a Drive query (`name = '…'`): Drive reads
@@ -73,11 +76,12 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
 }
 
 /** Whether a failed upload `PUT` may have reached Google: the kit says so of
- *  a write cut off or answered with a server error, and a 308 is Google
- *  saying the session holds part of the file. */
+ *  a write cut off or answered with a server error, and Google of any status
+ *  that does not turn the request away: a 308 is the session holding part of
+ *  the file, a 408 a clock that ran out while the bytes were arriving. */
 function mayHaveReachedGoogle(err: unknown): boolean {
-  if (err instanceof GoogleApiError) return err.status === 308;
-  return typeof err === 'object' && err !== null && Reflect.get(err, 'writeOutcome') === 'may_have_applied';
+  if (err instanceof GoogleApiError) return !turnedAway(err.status);
+  return err instanceof WriteMayHaveAppliedError;
 }
 
 /** A name as a failure's text shows it: each control character as `?`, so a
@@ -106,6 +110,13 @@ function fileOf(answer: unknown): MadeFile | undefined {
   const size = Number(Reflect.get(answer, 'size') ?? Number.NaN);
   if (typeof id !== 'string' || id === '') return undefined;
   return { id, webViewLink: typeof link === 'string' ? link : '', ...(Number.isSafeInteger(size) && size >= 0 ? { size } : {}) };
+}
+
+/** The write a request of this client is part of, named: the one handed in, or one of its own. */
+function callFor(call: WriteCall | undefined, naming: Omit<WriteNaming, 'look'>): WriteCall {
+  const write = call ?? new WriteCall();
+  write.named({ ...naming, look: 'Look in the folder before running again.' });
+  return write;
 }
 
 function messageOf(err: unknown): string {
@@ -149,7 +160,8 @@ async function* chunksOf(bytes: AsyncIterable<Uint8Array> | ReadableStream<Uint8
 export class GoogleDriveClient {
   private readonly root: string;
   private readonly send: StreamingFetch;
-  /** For a request that changes nothing at Google however often it is sent. */
+  /** For a request that makes no file however often it is sent: only an
+   *  upload's open request and its status question. */
   private readonly ask: StreamingFetch;
 
   constructor(private readonly options: GoogleDriveClientOptions) {
@@ -173,8 +185,11 @@ export class GoogleDriveClient {
     stream?: { contentType: string; length: number; source: RequestBodySource };
     /** The failure's words, from Google's own; else what was asked and what Google said. */
     failed?: (said: string) => string;
-    /** Sent again after any passing failure: it changes nothing at Google twice. */
+    /** Sent again after any passing failure: only for a request that makes no
+     *  file however often it is sent (an upload's open request). */
     repeatable?: true;
+    /** The write this request is part of: told what its answer showed. */
+    call?: WriteCall;
   }): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.options.accessToken()}` };
     let body: RequestBodySource | string | undefined;
@@ -191,15 +206,17 @@ export class GoogleDriveClient {
     }
     Object.assign(headers, input.headers);
     const url = input.path instanceof URL ? input.path.href : `${this.root}${input.path}${queryString(input.query ?? {})}`;
-    const response = await (input.repeatable === true ? this.ask : this.send)(url, {
+    const send = input.repeatable === true ? this.ask : input.call === undefined ? this.send : input.call.watching(this.send);
+    const response = await send(url, {
       method: input.method,
       headers,
       ...(body !== undefined ? { body } : {}),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      const message = input.failed !== undefined ? input.failed(googleSaid(response.status, text)) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
-      throw new GoogleApiError(message, response.status, { refusedWrite: input.method !== 'GET' && response.status >= 400 && response.status < 500 });
+      const said = googleSaid(response.status, text);
+      const message = input.failed !== undefined ? input.failed(said) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
+      throw new GoogleApiError(message, response.status, { said });
     }
     return response;
   }
@@ -214,6 +231,7 @@ export class GoogleDriveClient {
     what: string;
     metadata: Record<string, unknown>;
     media: { contentType: string; body: Uint8Array | string };
+    call: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
     const answer = await this.json<DriveFileAnswer>({
       what: input.what,
@@ -224,8 +242,9 @@ export class GoogleDriveClient {
         { contentType: 'application/json', body: JSON.stringify(input.metadata) },
         input.media,
       ]),
+      call: input.call,
     });
-    if (!answer.id) throw new Error(`Google Drive: ${input.what} answered no id`);
+    if (!answer.id) throw new Error('Google answered no id for the Doc');
     return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
@@ -245,16 +264,20 @@ export class GoogleDriveClient {
     return answer.files?.[0]?.id ?? null;
   }
 
-  async createFolder(options: { name: string; parentId: string }): Promise<{ id: string; webViewLink: string }> {
-    const answer = await this.json<DriveFileAnswer>({
-      what: 'creating a folder',
-      method: 'POST',
-      path: '/drive/v3/files',
-      query: { fields: 'id,webViewLink' },
-      json: { name: options.name, mimeType: DRIVE_FOLDER_MIME, parents: [options.parentId] },
+  async createFolder(options: { name: string; parentId: string; call?: WriteCall }): Promise<{ id: string; webViewLink: string }> {
+    const call = callFor(options.call, { subject: `Google Drive: creating the folder '${shown(options.name)}'`, change: 'made the folder' });
+    return writing(call, async () => {
+      const answer = await this.json<DriveFileAnswer>({
+        what: 'creating a folder',
+        method: 'POST',
+        path: '/drive/v3/files',
+        query: { fields: 'id,webViewLink' },
+        json: { name: options.name, mimeType: DRIVE_FOLDER_MIME, parents: [options.parentId] },
+        call,
+      });
+      if (!answer.id) throw new Error('Google answered no folder id');
+      return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
     });
-    if (!answer.id) throw new Error('Google Drive: failed to create folder');
-    return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
   /** Text imported as a Google Doc (or the type given). */
@@ -263,12 +286,17 @@ export class GoogleDriveClient {
     content: string;
     parentId: string;
     mimeType?: string;
+    call?: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
-    return this.createWithMedia({
-      what: 'creating a document',
-      metadata: { name: options.name, mimeType: options.mimeType ?? DRIVE_DOC_MIME, parents: [options.parentId] },
-      media: { contentType: 'text/plain', body: options.content },
-    });
+    const call = callFor(options.call, { subject: `Google Drive: creating the Doc '${shown(options.name)}'`, change: 'made the Doc' });
+    return writing(call, () =>
+      this.createWithMedia({
+        what: 'creating a document',
+        metadata: { name: options.name, mimeType: options.mimeType ?? DRIVE_DOC_MIME, parents: [options.parentId] },
+        media: { contentType: 'text/plain', body: options.content },
+        call,
+      }),
+    );
   }
 
   /** A file's bytes, uploaded as they are, in Google's resumable upload: one
@@ -284,10 +312,25 @@ export class GoogleDriveClient {
     body: RequestBodySource;
     length: number;
     mimeType?: string;
+    /** The write this upload is part of; else the upload is a write of its own. */
+    call?: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
-    const { length } = options;
-    const contentType = options.mimeType ?? 'application/octet-stream';
     const named = `uploading '${shown(options.name)}'`;
+    const call = callFor(options.call, { subject: `Google Drive: ${named}`, change: 'made the file' });
+    return writing(call, () => this.upload({ ...options, named, call }));
+  }
+
+  private async upload(options: {
+    name: string;
+    parentId: string;
+    body: RequestBodySource;
+    length: number;
+    mimeType?: string;
+    named: string;
+    call: WriteCall;
+  }): Promise<{ id: string; webViewLink: string }> {
+    const { length, named, call } = options;
+    const contentType = options.mimeType ?? 'application/octet-stream';
     const failed = (said: string) => `Google Drive: ${named} failed: Google answered ${said}`;
     let opened: Response;
     try {
@@ -309,9 +352,10 @@ export class GoogleDriveClient {
       throw new WriteNotAppliedError(`Google Drive: ${named} failed: no upload session was opened (${messageOf(err)}). Nothing was sent.`, { cause: err });
     }
     const session = this.uploadSession({ named, location: opened.headers.get('location') });
-    const made = await this.sendToSession({ session, named, contentType, length, body: options.body, failed });
+    const made = await this.sendToSession({ session, named, contentType, length, body: options.body, failed, call });
     if (made.size !== undefined && made.size !== length) {
-      throw new WriteMayHaveAppliedError(`Google Drive: ${named} made the file ${made.id}, but Google holds ${made.size} bytes of it, not the ${length} sent. Look in the folder before running again.`);
+      call.exists(`the file ${made.id}`);
+      throw call.mayHaveApplied(`Google holds ${made.size} bytes of it, not the ${length} sent`);
     }
     return { id: made.id, webViewLink: made.webViewLink };
   }
@@ -324,30 +368,34 @@ export class GoogleDriveClient {
     length: number;
     body: RequestBodySource;
     failed: (said: string) => string;
+    call: WriteCall;
   }): Promise<MadeFile> {
-    const { session, named, contentType, length, failed } = options;
+    const { session, named, contentType, length, failed, call } = options;
     // Each round sends what Google does not hold yet. After a send that may
     // have reached Google, the session is asked what it holds, never a second
     // session opened: a second one would make a second file. A round that
-    // moves Google no further ends the upload, so it cannot go round forever.
+    // moves Google no further ends the upload, and so does the last send the
+    // setting allows: a Google that takes a byte a round would otherwise be
+    // sent a large file a byte at a time.
     let from = 0;
     let lastHeld = -1;
-    for (;;) {
+    for (let sends = 1; ; sends++) {
       const round = await this.sendRound({
         session,
         named,
         stream: { contentType, length: length - from, source: from === 0 ? options.body : startingAt(options.body, from) },
         ...(lastHeld < 0 ? {} : { range: `bytes ${from}-${length - 1}/${length}` }),
         failed,
+        call,
       });
       if ('file' in round) return round.file;
-      const state = await this.uploadState({ session, length, named, ...round });
+      const state = await this.uploadState({ session, length, call, ...round });
       if ('file' in state) return state.file;
       if (state.held <= lastHeld || state.held >= length) {
-        throw new WriteMayHaveAppliedError(
-          `Google Drive: ${named} may have made the file: ${round.happened}, and Google holds ${state.held} of its ${length} bytes without finishing it. Look in the folder before running again.`,
-          round.cause === undefined ? undefined : { cause: round.cause },
-        );
+        throw call.mayHaveApplied(`${round.happened}, and Google holds ${state.held} of its ${length} bytes without finishing it`, round.cause);
+      }
+      if (sends >= (this.options.uploadSends ?? DRIVE_UPLOAD_SENDS_DEFAULT)) {
+        throw call.mayHaveApplied(`${round.happened}, and Google holds ${state.held} of its ${length} bytes after ${sends} sends`, round.cause);
       }
       lastHeld = state.held;
       from = state.held;
@@ -380,6 +428,7 @@ export class GoogleDriveClient {
     stream: { contentType: string; length: number; source: RequestBodySource };
     range?: string;
     failed: (said: string) => string;
+    call: WriteCall;
   }): Promise<{ file: MadeFile } | { happened: string; cause?: unknown }> {
     let sent: Response;
     try {
@@ -390,6 +439,7 @@ export class GoogleDriveClient {
         stream: input.stream,
         ...(input.range === undefined ? {} : { headers: { 'Content-Range': input.range } }),
         failed: input.failed,
+        call: input.call,
       });
     } catch (err) {
       if (!mayHaveReachedGoogle(err)) throw err;
@@ -409,13 +459,10 @@ export class GoogleDriveClient {
    *  holds in `Range` (none when it has no `Range`). Asking changes nothing,
    *  so the question is sent again after any passing failure. When the state
    *  cannot be learned, the upload may have made the file. */
-  private async uploadState(input: { session: URL; length: number; named: string; happened: string; cause?: unknown }): Promise<{ file: MadeFile } | { held: number }> {
-    const { named, happened } = input;
+  private async uploadState(input: { session: URL; length: number; call: WriteCall; happened: string; cause?: unknown }): Promise<{ file: MadeFile } | { held: number }> {
+    const { happened } = input;
     const unknown = (why: string, cause?: unknown): WriteMayHaveAppliedError =>
-      new WriteMayHaveAppliedError(
-        `Google Drive: ${named} may have made the file: ${happened}, and Google could not be asked whether it finished (${why}). Look in the folder before running again.`,
-        { cause: cause ?? input.cause },
-      );
+      input.call.mayHaveApplied(`${happened}, and Google could not be asked whether it finished (${why})`, cause ?? input.cause);
     let answer: Response;
     try {
       answer = await this.ask(input.session.href, {
@@ -445,16 +492,20 @@ export class GoogleDriveClient {
 
   /** `files.copy`: a copy of a file the app may read, placed in `parentId`.
    *  Under drive.file the copy is created by the app, so it is granted. */
-  async copyFile(options: { fileId: string; name?: string; parentId: string }): Promise<DriveItem> {
-    const answer = await this.json<DriveFileAnswer>({
-      what: `copying ${options.fileId}`,
-      method: 'POST',
-      path: `/drive/v3/files/${encodeURIComponent(options.fileId)}/copy`,
-      query: { fields: ITEM_FIELDS },
-      json: { ...(options.name !== undefined ? { name: options.name } : {}), parents: [options.parentId] },
+  async copyFile(options: { fileId: string; name?: string; parentId: string; call?: WriteCall }): Promise<DriveItem> {
+    const call = callFor(options.call, { subject: `Google Drive: copying ${options.fileId}`, change: 'made the copy' });
+    return writing(call, async () => {
+      const answer = await this.json<DriveFileAnswer>({
+        what: `copying ${options.fileId}`,
+        method: 'POST',
+        path: `/drive/v3/files/${encodeURIComponent(options.fileId)}/copy`,
+        query: { fields: ITEM_FIELDS },
+        json: { ...(options.name !== undefined ? { name: options.name } : {}), parents: [options.parentId] },
+        call,
+      });
+      if (!answer.id) throw new Error('Google answered no id for the copy');
+      return toDriveItem(answer);
     });
-    if (!answer.id) throw new Error('Google Drive: failed to copy file');
-    return toDriveItem(answer);
   }
 
   // ── Read surface ──────────────────────────────────────────────────────────

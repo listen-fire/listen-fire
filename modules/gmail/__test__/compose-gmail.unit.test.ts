@@ -7,7 +7,6 @@
 
 import {
   buildRfc2822,
-  encodeAddress,
   toGmailRaw,
 } from '../compose';
 
@@ -76,22 +75,21 @@ describe('a plain message', () => {
 });
 
 describe('addresses', () => {
+  const toOf = (entry: string): string | undefined =>
+    headerValue(buildRfc2822({ from: 'deals@example.com', to: [entry], bodyText: 'x' }, { boundary: boundaries() }), 'To');
+
   it('leaves a bare address alone', () => {
-    expect(encodeAddress('rita@northwind.example')).toBe('rita@northwind.example');
+    expect(toOf('rita@northwind.example')).toBe('rita@northwind.example');
   });
 
-  it('keeps an ASCII display name readable', () => {
-    expect(encodeAddress('"Rita Okoye" <rita@northwind.example>')).toBe(
-      'Rita Okoye <rita@northwind.example>',
-    );
+  it('writes an ASCII display name in quotes', () => {
+    expect(toOf('"Rita Okoye" <rita@northwind.example>')).toBe('"Rita Okoye" <rita@northwind.example>');
   });
 
   it('encodes only the display name when it is not ASCII', () => {
     // Encoding the whole value would swallow the angle brackets and leave Gmail
     // a header it cannot route.
-    expect(encodeAddress('Ana Ruíz <ana@example.com>')).toBe(
-      '=?UTF-8?B?QW5hIFJ1w616?= <ana@example.com>',
-    );
+    expect(toOf('Ana Ruíz <ana@example.com>')).toBe('=?UTF-8?B?QW5hIFJ1w616?= <ana@example.com>');
   });
 
   it('folds a long To list between addresses', () => {

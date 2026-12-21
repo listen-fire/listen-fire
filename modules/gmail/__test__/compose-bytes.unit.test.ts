@@ -12,7 +12,8 @@ const bytes = (length: number): Uint8Array => Uint8Array.from({ length }, (_, i)
 const messages: Record<string, GmailOutboundMessage> = {
   'plain text': { from: 'me@example.com', to: ['a@example.com'], subject: 'Hi', bodyText: 'Hello', date: new Date(Date.UTC(2026, 11, 13, 9, 30)) },
   'non ASCII everywhere': {
-    from: '"Rita Okoye" <rita@acme.com>',
+    // A bare From: an ASCII name is now written in quotes, which the builder as it was did not do.
+    from: 'rita@acme.com',
     to: ['"Zoë Ünal" <zoe@example.com>', 'b@example.com'],
     cc: ['"日本語" <c@example.com>'],
     subject: 'Résumé — 日本語 ✓',

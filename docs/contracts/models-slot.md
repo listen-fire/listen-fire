@@ -15,7 +15,7 @@ Start with an installed module: `listen-fire add models=@lf/anthropic`, then `li
 - `base_url_override` lends the module one origin: its scheme, host and port, on any path.
 - What the module may reach is decided from the name written in its request, before the name is looked up. A host name the module is lent is connected to even when it resolves to an internal address.
 
-Claude on Vertex and Gemini on Google Cloud are answered by `@listen-fire/models` (modules/models), which runs under Node. A module of your own is one listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
+Claude on Vertex and Gemini on Google Cloud are answered by `@listen-fire/models`, an npm package in a repository of its own that runs under Node. A module of your own is one listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
 
 ## Methods
 
@@ -42,7 +42,7 @@ One request, one answer: no streaming.
 
 ## Conformance
 
-`modelsSlotCases` and `commonSlotCases('models', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: among them, a call that spent tokens reports a cost unless its model is published free, and `models.prices`, when listed, prices `sonnet`. `apps/cli/src/__test__/slot_conformance.test.ts` runs them against `listen-fire --contract-models-slot` (models=@lf/anthropic before a fake Messages API); `modules/models` runs them against itself before fake Gemini and OpenAI APIs.
+`modelsSlotCases` and `commonSlotCases('models', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: among them, a call that spent tokens reports a cost unless its model is published free, and `models.prices`, when listed, prices `sonnet`. `apps/cli/src/__test__/slot_conformance.test.ts` runs them against `listen-fire --contract-models-slot` (models=@lf/anthropic before a fake Messages API); the `models-gemini` and `models-openai` role modules run them against fake Gemini and OpenAI APIs in the same file.
 
 ## Changes
 

@@ -19,7 +19,7 @@ Google Drive now moves a file's bytes. Write a Drive file's `File` into a folder
 Fixed in the same release:
 
 - A spreadsheet's `Named Cells`, and its `Cells` read by address, answered nothing to a program. They now read.
-- A folder, a copy or a Google Doc that Google refuses with a 4xx now says the write was not applied, so a rerun is allowed.
+- A folder, a copy or a Google Doc that Google refuses with a 4xx now says the write was not applied, so a rerun is allowed. A copy whose file or folder Google does not find (404) says so in its own words, still as a write that was not applied.
 
 The fake Drive in `@listen-fire/fake-channels` takes Google's resumable upload: a request opens it and answers its address in `Location`, and one PUT of the whole file makes the file. A PUT of another length than the one declared is refused. It answers a request for an upload's state, takes the rest of a file from the byte it holds, and can be told (through its control door) to cut an upload or a download short, fail a request for an upload's state, or answer an upload with text that is not JSON.
 

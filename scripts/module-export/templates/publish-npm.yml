@@ -1,0 +1,144 @@
+name: publish
+# Publishes the module's npm package when a maintainer pushes its version tag,
+# <module folder>-v<version>. The module is a process module: listen-fire
+# starts it from the install entry the package ships, so the npm package is
+# the only thing published. Each job first stops unless the run comes from a
+# tag on a commit of the default branch (scripts/tag-on-default-branch.sh), so
+# a tag on a commit nobody merged publishes nothing. The checks run first, in a
+# job that can write nothing, and it uploads the npm tarball it built and
+# tested, with its sha256, and hands on the sha512 the install check passed for
+# (as a job output). The publish job downloads that file and fetches nothing from
+# any registry: it installs none of the module's packages, runs none of its code,
+# runs no install check, and scripts/publish-module.sh --checked --gate-passed
+# takes its own sha512 of the file, refuses unless it equals the one handed on,
+# and stages that file on npm. Staged is not
+# published: a maintainer approves it on npmjs.com. npm authenticates by
+# trusted publishing (this job's OIDC token, in the release environment), so
+# no npm token is stored. The npm package's trusted publisher names this file
+# and that environment.
+#
+# The tarball the check job builds holds npm-shrinkwrap.json, the list of every package
+# listen-fire add installs for it, peers included. It is made in the check job from the repository's own lock file,
+# after the install from that lock and the module's tests, so it is the tree the tests ran on and npm chooses no version
+# on the day (scripts/make-shrinkwrap.mjs --lock, which checks that each entry is the registry's file with a sha512 checksum,
+# that no audit override forbids one, and that it agrees with package.json; scripts/pack-module.mjs
+# checks the packed copy again). Then scripts/install-matches-shrinkwrap.mjs installs the
+# tarball the way listen-fire add does (a staging folder whose lock is written from the
+# list, then npm ci, install scripts off, development packages left out) and fails the
+# release by name on any package more, less or different from the list. That run is
+# in the check job, which holds no right to publish and no secret; the job that can
+# publish fetches nothing.
+# Provenance: the publish job asks npm for a provenance statement
+# (npm_config_provenance), which names this repository, this workflow and the commit, signed
+# with the job's OIDC token (id-token: write). It needs the package.json "repository" field
+# to name this repository, which the move writes.
+on:
+  push:
+    tags:
+      - "*-v*"
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  check:
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      folder: ${{ steps.module.outputs.folder }}
+      gate_sha512: ${{ steps.gate.outputs.sha512 }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A release is not an offline proof
+        env:
+          REPOSITORY_VARIABLE: ${{ vars.LF_OFFLINE_PROOF }}
+        run: |
+          [ -z "${LF_OFFLINE_PROOF:-}" ] && [ -z "$REPOSITORY_VARIABLE" ] || { echo "Expected LF_OFFLINE_PROOF to be unset in a release; it marks a run that is an offline proof."; exit 1; }
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+          cache: "pnpm"
+      - name: Which module the tag names
+        id: module
+        run: |
+          folder="modules/${GITHUB_REF_NAME%-v*}"
+          kind="$(node scripts/read-module.mjs "$folder" kind)"
+          [ "$kind" = process ] || { echo "Expected $folder to be a process module, which this workflow publishes; it is $kind."; exit 1; }
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+      - name: Check
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: scripts/check-module.sh "$FOLDER"
+      - name: The npm tarball installs exactly the list it carries
+        id: gate
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: node scripts/install-matches-shrinkwrap.mjs ".checked/${FOLDER#modules/}.tgz" --registry https://registry.npmjs.org/ --sha512-to "$GITHUB_OUTPUT"
+      - name: Upload the npm tarball the check tested, with its sha256
+        uses: actions/upload-artifact@v4
+        with:
+          name: checked
+          path: .checked/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    needs: check
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # No install script runs in the job that can write.
+      npm_config_ignore_scripts: "true"
+      # A provenance statement for the published version (needs id-token: write above and npm 9.5 or later).
+      npm_config_provenance: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A release is not an offline proof
+        env:
+          REPOSITORY_VARIABLE: ${{ vars.LF_OFFLINE_PROOF }}
+        run: |
+          [ -z "${LF_OFFLINE_PROOF:-}" ] && [ -z "$REPOSITORY_VARIABLE" ] || { echo "Expected LF_OFFLINE_PROOF to be unset in a release; it marks a run that is an offline proof."; exit 1; }
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+          registry-url: "https://registry.npmjs.org"
+      # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job fetches nothing from a registry, so it does not install one.
+      - name: Download the npm tarball the check tested
+        uses: actions/download-artifact@v4
+        with:
+          name: checked
+          path: .checked/
+      - name: Stage on npm
+        env:
+          FOLDER: ${{ needs.check.outputs.folder }}
+          GATE_SHA512: ${{ needs.check.outputs.gate_sha512 }}
+        run: scripts/publish-module.sh --checked --gate-passed "$GATE_SHA512" "$FOLDER"

@@ -32,7 +32,7 @@ import {
 } from 'movement-engine/public/module-wire';
 import { browserContractCases, type ContractSite } from 'movement-engine/services/browser/contract';
 import { fakeBrowser, type FakeSite } from 'movement-engine/services/browser/fake_browser';
-import { fakeGemini, fakeOpenAi } from '../../../../modules/models/__test__/fake_vendors';
+import { fakeGemini, fakeOpenAi } from './fake_vendors';
 import { fakeGeminiApi, replyOf } from '../../../../role-modules/ocr-gemini/__test__/fake_gemini_api';
 import { lfBinary } from './lf_bin';
 import { RELEASE } from './release';

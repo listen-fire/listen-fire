@@ -7,6 +7,7 @@ import type { ModuleLog } from 'module-kit';
 import type { FileRef, WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
@@ -36,7 +37,7 @@ async function bytesOf(body: unknown): Promise<Uint8Array | null> {
 
 const SESSION = 'https://drive.test/upload/drive/v3/files?uploadType=resumable&upload_id=s-1';
 
-function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[]; log?: (line: string) => void }) {
+function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[]; log?: (line: string) => void; uploadSends?: number }) {
   const sent: Sent[] = [];
   const opened: FileRef[] = [];
   const answers = [...input.answers];
@@ -49,7 +50,7 @@ function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uin
     return answer(request);
   };
   const chunks = input.chunks ?? [];
-  const client = new GoogleDriveClient({ accessToken: async () => 'tok', fetch: fetcher, baseUrl: 'https://drive.test', retry: { sleep: async () => {} } });
+  const client = new GoogleDriveClient({ accessToken: async () => 'tok', fetch: fetcher, baseUrl: 'https://drive.test', retry: { sleep: async () => {} }, ...(input.uploadSends === undefined ? {} : { uploadSends: input.uploadSends }) });
   const adapter = new GoogleDriveFilesAdapter({
     client: async () => client,
     kv: refusingKv('no grants in these tests'),
@@ -183,6 +184,13 @@ describe('an upload interrupted after it may have reached Google', () => {
     expect(askedStatus(sent[2])).toBe(true);
   });
 
+  it('asks the same session after Google answers the PUT 408, as after a timeout, and returns the file it finished', async () => {
+    const timedOut = (): Response => Response.json({ error: { code: 408, message: 'Request Timeout' } }, { status: 408 });
+    const { adapter, sent } = harness({ answers: [opensSession, timedOut, madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(askedStatus(sent[2])).toBe(true);
+  });
+
   it('sends the rest of the file to the same session from the byte Google names, and returns the file', async () => {
     const { adapter, sent, opened } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), madeFile], chunks });
     expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
@@ -210,11 +218,60 @@ describe('an upload interrupted after it may have reached Google', () => {
     expect(sent.slice(2).every(askedStatus)).toBe(true);
   });
 
+  it('is not worded as a token refused when the status question meets a 401: the cut PUT may have made the file', async () => {
+    const refused = (): Response => Response.json({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }, { status: 401 });
+    const { adapter, sent } = harness({ answers: [opensSession, cut, refused], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.not.toBeInstanceOf(CredentialRefusedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: .+\. Look in the folder before running again\.$/);
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT', 'PUT']);
+    expect(askedStatus(sent[2])).toBe(true);
+  });
+
   it('may have made the file when Google says the session is gone', async () => {
     const { adapter } = harness({ answers: [opensSession, cut, gone], chunks });
     const upload = adapter.createRecord(write(stored(6)));
     await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     await expect(upload).rejects.toThrow(/the upload session is gone/);
+  });
+
+  // The cut PUT may still finish on Google's side after the status answer, so
+  // whatever the resumed PUT meets, the file may exist.
+  it.each([
+    ['answered 401', (): Response => Response.json({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }, { status: 401 })],
+    ['answered 403', (): Response => Response.json({ error: { code: 403, message: 'Forbidden', errors: [{ reason: 'forbidden' }] } }, { status: 403 })],
+    ['answered 404', gone],
+    [
+      'refused by the host',
+      (): Response => {
+        throw new Error('listen-fire refused this request: the call is past its deadline');
+      },
+    ],
+  ])('may have made the file when the resumed PUT is %s after a cut one', async (_what, resumed) => {
+    const { adapter, sent } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), resumed], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: .+\. Look in the folder before running again\.$/);
+    expect(sent).toHaveLength(4);
+  });
+
+  it('stops after 20 sends, as may have made the file, when each moves Google on by a byte', async () => {
+    const long = [new Uint8Array(40)];
+    const rounds = Array.from({ length: 20 }, (_, round) => [cut, holds(`bytes=0-${round}`)]).flat();
+    const { adapter, sent } = harness({ answers: [opensSession, ...rounds, madeFile], chunks: long });
+    const upload = adapter.createRecord(write(stored(40)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/Google holds 20 of its 40 bytes after 20 sends/);
+    expect(sent).toHaveLength(41);
+  });
+
+  it('stops after the sends the upload_sends setting allows', async () => {
+    const long = [new Uint8Array(40)];
+    const rounds = Array.from({ length: 3 }, (_, round) => [cut, holds(`bytes=0-${round}`)]).flat();
+    const { adapter, sent } = harness({ answers: [opensSession, ...rounds], chunks: long, uploadSends: 3 });
+    await expect(adapter.createRecord(write(stored(40)))).rejects.toThrow(/Google holds 3 of its 40 bytes after 3 sends/);
+    expect(sent).toHaveLength(7);
   });
 
   it('stops, as may have made the file, when a resumed PUT moves Google no further', async () => {
@@ -373,6 +430,13 @@ describe('what an upload that fails is reported as', () => {
     await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
     await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' failed: no upload session was opened \(.*\)\. Nothing was sent\.$/);
     expect(opened).toEqual([]);
+  });
+
+  it('passes on a token Google refuses on the first PUT (401), for the host to sign in again, and sends it once', async () => {
+    const refused = (): Response => Response.json({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }, { status: 401 });
+    const { adapter, sent } = harness({ answers: [opensSession, refused], chunks });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toBeInstanceOf(CredentialRefusedError);
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT']);
   });
 
   it.each([

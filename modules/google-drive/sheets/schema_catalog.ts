@@ -154,8 +154,18 @@ export function entryPointsForSpreadsheet(
       leaves.push({ typeId: r.name, displayName: r.name, externalId: r.namedRangeId, writable: true, readable: false });
     }
   }
-  leaves.push({ typeId: NAMED_CELL_META_TYPE, displayName: NAMED_CELL_META_TYPE, writable: true, readable: false });
-  leaves.push({ typeId: CELL_META_TYPE, displayName: CELL_META_TYPE, writable: true, readable: false });
+  // Named as the spreadsheet's own edges are (`Cells`, `Named Cells`), so a
+  // program reads and writes a cell the same way whether the spreadsheet was
+  // chosen in the connection or narrowed to in the walk.
+  leaves.push({ typeId: NAMED_CELL_META_TYPE, displayName: NAMED_CELL_META_TYPE, collectionName: NAMED_CELLS_EDGE_NAME, writable: true, readable: true });
+  leaves.push({
+    typeId: CELL_META_TYPE,
+    displayName: CELL_META_TYPE,
+    collectionName: CELLS_EDGE_NAME,
+    writable: true,
+    readable: true,
+    capability: { filter: 'native', supportsLimit: false },
+  });
   return leaves;
 }
 
@@ -226,6 +236,15 @@ export function spreadsheetMetaEntryPoint(): SchemaEntryPoint {
   };
 }
 
+/** The types a spreadsheet's `Cells` and `Named Cells` edges land on, listed
+ *  with no root promise of their own. The checker describes only the types a
+ *  connection lists, and an unchosen spreadsheet's walk never lists its
+ *  leaves, so without these a cell read checks only once a spreadsheet is
+ *  chosen. */
+export function cellTypeEntryPoints(): SchemaEntryPoint[] {
+  return [CELL_META_TYPE, NAMED_CELL_META_TYPE].map((typeId) => ({ typeId, displayName: typeId, writable: false, readable: false }));
+}
+
 /**
  * The `Spreadsheet` node.
  *
@@ -235,7 +254,7 @@ export function spreadsheetMetaEntryPoint(): SchemaEntryPoint {
  * said yet. It used to answer with the union across every grant, which was
  * both a fanout (a fetch per grant just to list names) and a lie (it typed
  * ``s-[:`X (table)`]->`` against sheets holding no `X`). Naming a leaf needs a
- * spreadsheet — narrow one (`WHERE `Title` == "Foo"`) or position the instance
+ * spreadsheet — narrow one (`WHERE s.Title == "Foo"`) or position the instance
  * at one (`spreadsheet:`) — exactly as naming an Airtable table needs a base.
  *
  * Called WITH leaf names (the narrowed / positioned callers, which know the
@@ -263,9 +282,9 @@ export function describeSpreadsheetMeta(input?: {
     description:
       'One of this connection\'s granted spreadsheets. Which tabs, tables and ' +
       'named cells it holds depends on WHICH spreadsheet — narrow to one ' +
-      '(`-[s:Spreadsheet WHERE `Title` == "…"]->`, or the `spreadsheet:` ' +
+      '(`-[s:Spreadsheet WHERE s.Title == "…"]->`, or the `spreadsheet:` ' +
       'construction arg) and its leaves become the edges. Writing one creates ' +
-      'a new spreadsheet; `unique by (`Title`)` reuses an existing grant.',
+      'a new spreadsheet; `unique by (Title)` reuses an existing grant.',
     fields: [
       { fieldId: 'Title', displayName: 'Title', kind: 'string', writable: true, required: true },
     ],
@@ -285,22 +304,22 @@ export function describeSpreadsheetMeta(input?: {
         // enumerable set — a grid has no meaningful membership — but a cell
         // NAMED BY ITS ADDRESS is one `values.get`, the same call a named
         // cell's Value read makes. So the read is ADDRESSED: the hop WHERE
-        // supplies `Cell` (`-[c:Cells WHERE `Cell` == "Dashboard!B2"]->`) and
-        // the adapter fetches exactly those cells; no address, no cells.
+        // supplies `Cell` (`-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`) and
+        // the adapter fetches exactly those cells; no address fails the read.
         fieldId: CELLS_EDGE,
         name: CELLS_EDGE_NAME,
         targetTypeId: CELL_META_TYPE,
         cardinality: 'many' as const,
         writable: true,
         description:
-          'A cell of the spreadsheet, by A1 address. Reading needs the address in the hop WHERE (`WHERE `Cell` == "Dashboard!B2"`); writing overwrites that cell.',
+          'A cell of the spreadsheet, by its A1 address. A read names its cells in the WHERE: `-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`, or `c.Cell IN ["Dashboard!B2", "Dashboard!C3"]`. A write overwrites the cell.',
         capability: { filter: 'native' as const, supportsLimit: false },
       },
       {
         // Read + create (rule 3/6): the spreadsheet's named cells enumerate
         // (`listNamedRanges` + a `values.get` per range — the read counterpart
         // the sheets rule-3 pass recorded as missing), and creating one names a
-        // cell. `WHERE `Name` == …` narrows the read engine-side.
+        // cell. `WHERE n.Name == …` narrows the read engine-side.
         fieldId: NAMED_CELLS_EDGE,
         name: NAMED_CELLS_EDGE_NAME,
         targetTypeId: NAMED_CELL_META_TYPE,
@@ -362,31 +381,73 @@ export const CELL_META_TYPE = 'Cell';
 export const CELLS_EDGE = 'cells';
 export const CELLS_EDGE_NAME = 'Cells';
 
+/** What a `Cells` read that names no address fails with: the forms it reads. */
+export const CELLS_NEED_ADDRESSES =
+  'Google Sheets reads the Cells of a spreadsheet only by their addresses, and this walk\'s WHERE names none it can read. ' +
+  'Name them in the WHERE as `c.Cell == "Sheet1!B2"`, `c.Cell IN ["Sheet1!B2", "Sheet1!C3"]`, or an OR of those. ' +
+  'Any other test of Cell names no address.';
+
 /**
- * The A1 addresses a `Cells` hop's WHERE names — every `` `Cell` == "…" ``
- * literal in it, walking `and`/`or` (both narrow to a set of addresses; the
- * engine re-checks the predicate over what comes back, so over-fetching an
- * `or` branch stays correct). Anything else contributes no address: a `Cells`
- * read is ADDRESSED, and an unaddressed one has nothing to fetch.
+ * The A1 addresses a `Cells` hop's WHERE bounds `Cell` to, each as written, or
+ * undefined when it does not bound it. The forms the language sends for a
+ * field of the hop's record: `== "…"` (either side), `IN` a list (also how
+ * `List.includes([…], c.Cell)` arrives), and `AND`/`OR` of those. An `AND` is
+ * bounded by any one bounded operand, the others left to the engine, which
+ * applies the whole WHERE again to what comes back; an `OR` only when every
+ * operand is. Anything else bounds nothing: reading every cell is not
+ * possible, so the read refuses rather than answer none.
  */
-export function cellAddressesInWhere(where: Expression | undefined): string[] {
-  if (!where) return [];
-  const found: string[] = [];
-  const visit = (e: Expression): void => {
-    if (e.type === 'logical' && (e.op === 'and' || e.op === 'or')) {
-      e.operands.forEach(visit);
-      return;
+export function cellAddressesOf(where: Expression | undefined): string[] | undefined {
+  if (where === undefined) return undefined;
+  const addresses = bound(where);
+  return addresses === undefined ? undefined : [...addresses];
+}
+
+function bound(e: Expression): Set<string> | undefined {
+  if (e.type === 'logical') {
+    const sets = e.operands.map(bound);
+    if (e.op === 'or') {
+      if (sets.some((s) => s === undefined)) return undefined;
+      return new Set(sets.flatMap((s) => [...(s ?? [])]));
     }
-    if (e.type !== 'compare' || e.op !== 'eq') return;
-    const property = [e.left, e.right].find((s) => s.type === 'property');
-    const literal = [e.left, e.right].find((s) => s.type === 'static');
-    if (property?.type !== 'property' || property.propertyTypeId !== 'Cell') return;
-    if (literal?.type !== 'static' || typeof literal.value !== 'string') return;
-    const address = literal.value.trim();
-    if (address !== '' && !found.includes(address)) found.push(address);
-  };
-  visit(where);
-  return found;
+    const bounded = sets.filter((s): s is Set<string> => s !== undefined);
+    if (bounded.length === 0) return undefined;
+    return new Set([...bounded[0]].filter((address) => bounded.every((s) => s.has(address))));
+  }
+  if (e.type !== 'compare') return undefined;
+  if (e.op === 'eq') {
+    const value = isCellField(e.left) ? literalOf(e.right) : isCellField(e.right) ? literalOf(e.left) : undefined;
+    if (value === undefined || Array.isArray(value)) return undefined;
+    return addressesAmong([value]);
+  }
+  if (e.op === 'in' && isCellField(e.left)) {
+    const values = literalOf(e.right);
+    return Array.isArray(values) ? addressesAmong(values) : undefined;
+  }
+  return undefined;
+}
+
+function isCellField(e: Expression): boolean {
+  return (e.type === 'edge_property' || e.type === 'property') && e.propertyTypeId === CELL_META_TYPE;
+}
+
+/** A literal comparand: a scalar, or the list an `IN` names (written out, or a
+ *  list the program held, which arrives as one value). */
+function literalOf(e: Expression): unknown {
+  if (e.type === 'static') return e.value;
+  if (e.type !== 'list') return undefined;
+  const values: unknown[] = [];
+  for (const element of e.elements) {
+    if (element.type !== 'static') return undefined;
+    values.push(element.value);
+  }
+  return values;
+}
+
+/** A read returns a cell's `Cell` as the text it was asked by, so a value
+ *  that is no text matches no cell. */
+function addressesAmong(values: readonly unknown[]): Set<string> {
+  return new Set(values.filter((v): v is string => typeof v === 'string'));
 }
 
 
@@ -397,7 +458,7 @@ export function describeNamedCellMeta(): SchemaTypeDescriptor {
     description:
       'A named cell — a stable "<Name>" handle for a single cell that survives ' +
       'inserted rows and columns. Read the spreadsheet\'s `Named Cells` for the ' +
-      'current names and values (narrow with `WHERE `Name` == …`); create one ' +
+      'current names and values (narrow with `WHERE n.Name == "FX_Rate"`); create one ' +
       'along the `Named Cells` edge to name a cell.',
     fields: [
       {
@@ -428,21 +489,22 @@ export function describeCellMeta(): SchemaTypeDescriptor {
     typeId: CELL_META_TYPE,
     displayName: CELL_META_TYPE,
     description:
-      'The explicit A1 escape hatch: read or overwrite any cell of the ' +
-      'spreadsheet by address, along the spreadsheet\'s `Cells` edge. ' +
-      'POSITIONAL — an inserted row or column shifts what the address points ' +
-      'at; prefer creating a Named cell for anything recurring. A read is ' +
-      'ADDRESSED, never enumerated: name the cell in the hop WHERE ' +
-      '(`-[c:Cells WHERE `Cell` == "Dashboard!B2"]->`), because a grid has no ' +
-      'enumerable set of "the cells".',
+      'One cell of the spreadsheet, read or overwritten by its A1 address ' +
+      'along the spreadsheet\'s `Cells` edge. A read names the cells it wants ' +
+      'in the WHERE: `-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`, ' +
+      '`c.Cell IN ["Dashboard!B2", "Dashboard!C3"]`, or an OR of those. A WHERE ' +
+      'that names no address fails the read, since a spreadsheet has no list ' +
+      'of its cells. The address is a position: an inserted row or column ' +
+      'changes which cell it points at, so for a cell you use again and again, ' +
+      'create a Named cell.',
     fields: [
       {
         fieldId: 'Cell', displayName: 'Cell', kind: 'string', writable: true, required: true,
         description:
-          'The A1 address — e.g. Dashboard!B2. Names WHICH cell to read (in the hop WHERE) or overwrite. POSITIONAL: inserting rows/columns shifts what this points at. Prefer creating a Named cell for anything recurring.',
-        // `eq` only: the read turns each `Cell` == "…" in the WHERE into one
-        // `values.get`. Anything else has no address to fetch.
-        capability: { filterOperators: ['eq'] },
+          'The A1 address, for example Dashboard!B2: the cell a read gets or a write overwrites. An inserted row or column changes which cell it points at.',
+        // The read turns each address an `==` or `IN` names into one
+        // `values.get`; any other test names no address to fetch.
+        capability: { filterOperators: ['eq', 'in'] },
       },
       // Absent on a read of a blank cell; a write gives it a value.
       { fieldId: 'Value', displayName: 'Value', kind: 'string', writable: true, required: true, mayBeAbsent: true },

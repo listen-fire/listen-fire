@@ -8,6 +8,8 @@
 import type { Expression } from 'engine-contracts/expression/expression';
 import type { SchemaEntryPoint, SchemaFieldDescriptor, SchemaTypeDescriptor } from 'engine-contracts';
 
+import { sha256, toHex, utf8 } from 'module-kit/hashing';
+
 import { propertiesOf } from './schema';
 
 /** The part of an MCP tool this module reads (the SDK's `Tool`). */
@@ -120,6 +122,69 @@ export function resultFieldsOf(tool: McpTool, answer: McpCallResult): Record<str
     }
   }
   return fields;
+}
+
+/** `value` as JSON text with every object's keys in order, so two answers that say the same thing spell the same.
+ *  Walked with a stack of its own, not by recursion: an answer can nest deeper than the call stack allows. */
+function canonicalJson(value: unknown): string {
+  type Frame = { items: unknown[]; index: number } | { object: Record<string, unknown>; keys: string[]; index: number; wrote: boolean };
+  const text: string[] = [];
+  const stack: Frame[] = [];
+  const isContainer = (item: unknown): item is object => typeof item === 'object' && item !== null;
+  const open = (item: object): void => {
+    if (Array.isArray(item)) {
+      text.push('[');
+      stack.push({ items: item, index: 0 });
+    } else {
+      text.push('{');
+      const object = item as Record<string, unknown>;
+      stack.push({ object, keys: Object.keys(object).sort(), index: 0, wrote: false });
+    }
+  };
+  if (!isContainer(value)) return JSON.stringify(value);
+  open(value);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if ('items' in frame) {
+      if (frame.index >= frame.items.length) {
+        text.push(']');
+        stack.pop();
+        continue;
+      }
+      if (frame.index > 0) text.push(',');
+      const item = frame.items[frame.index++];
+      if (isContainer(item)) open(item);
+      else text.push(JSON.stringify(item) ?? 'null');
+      continue;
+    }
+    let nested: object | undefined;
+    let closed = true;
+    while (frame.index < frame.keys.length) {
+      const key = frame.keys[frame.index++]!;
+      const member = frame.object[key];
+      const leaf = isContainer(member) ? undefined : JSON.stringify(member);
+      if (!isContainer(member) && leaf === undefined) continue;
+      if (frame.wrote) text.push(',');
+      frame.wrote = true;
+      text.push(`${JSON.stringify(key)}:`);
+      closed = false;
+      if (isContainer(member)) nested = member;
+      else text.push(leaf!);
+      break;
+    }
+    if (nested !== undefined) open(nested);
+    else if (closed) {
+      text.push('}');
+      stack.pop();
+    }
+  }
+  return text.join('');
+}
+
+/** The id of the record a tool call created. An MCP server names no created thing, so the id is the tool and a digest of
+ *  what the server answered: no clock and no random number, so a call made again reads as the record it made before. */
+export function createdRecordId(toolName: string, answer: Record<string, unknown>): string {
+  return `${toolName}:${toHex(sha256(utf8(canonicalJson(answer)))).slice(0, 16)}`;
 }
 
 /** The value a WHERE operand pins, when it is a literal (or a value the engine

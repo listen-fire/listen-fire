@@ -2,7 +2,7 @@
 // `models.prices`, priced from the table the shared client bills from
 // (packages/anthropic/prices.json). Which Gemini model answers each name a call
 // may write is the install's: its `model_map` line, else its `model`, else
-// `gemini-3.8-flash` (modules/models/models.ts's own default for this vendor).
+// `gemini-3.8-flash` (the default of the old Node form, `@listen-fire/models`).
 
 import { chatModelNames } from 'engine-contracts/model_names';
 import type { WireDeclaredLimitShape, WireModuleSettingShape } from 'engine-contracts/protocol';

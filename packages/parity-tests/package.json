@@ -1,0 +1,30 @@
+{
+  "name": "@lf/parity-tests",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "description": "Tests that hold a module's answers equal to those of the older module it replaces, by reading the older one from this repository. They live here, not in the module's folder, because that folder must stand alone once it moves to a repository of its own.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
+  "scripts": {
+    "code:type-check": "tsc --pretty --noEmit",
+    "test": "jest --config jest.config.cjs"
+  },
+  "type": "commonjs",
+  "devDependencies": {
+    "@listen-fire/engine": "workspace:^",
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/google-drive": "workspace:^",
+    "@listen-fire/module-kit": "workspace:^",
+    "@listen-fire/module-runtime": "workspace:^",
+    "@types/jest": "29.5.14",
+    "@types/node": "20.16.5",
+    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "module-kit": "workspace:@listen-fire/module-kit@*",
+    "module-runtime": "workspace:@listen-fire/module-runtime@*",
+    "movement-engine": "workspace:@listen-fire/engine@*",
+    "typescript": "5.5.4",
+    "zod": "4.6.7"
+  }
+}

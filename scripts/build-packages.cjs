@@ -48,8 +48,6 @@ const PACKAGES = [
   { dir: 'packages/file-text' },
   { dir: 'packages/anthropic' },
   { dir: 'packages/model-providers' },
-  { dir: 'packages/files-s3' },
-  { dir: 'packages/ocr-google' },
   { dir: 'packages/module-kit', assets: [/^native_import\.cjs$/, /^wit\/.+\.wit$/] },
   // The embedded host: the engine's public entries and the module kit.
   { dir: 'packages/embed' },
@@ -74,8 +72,6 @@ const SPELLINGS = {
   'module-runtime': '@listen-fire/module-runtime',
   'file-text': '@listen-fire/file-text',
   'model-providers': '@listen-fire/model-providers',
-  'files-s3': '@listen-fire/files-s3',
-  'ocr-google': '@listen-fire/ocr-google',
   'movement-lang': '@listen-fire/movement-lang',
 };
 
@@ -181,7 +177,7 @@ function build({ dir, assets = [], copies = [] }) {
     if (!/\.(js|d\.ts)$/.test(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
     const renamed = text.replace(
-      /(require\(|require\.resolve\(|from |import\()(["'])(movement-engine|engine-contracts|module-kit|module-runtime|file-text|model-providers|files-s3|ocr-google|movement-lang)(\/[^"']*)?\2/g,
+      /(require\(|require\.resolve\(|from |import\()(["'])(movement-engine|engine-contracts|module-kit|module-runtime|file-text|model-providers|movement-lang)(\/[^"']*)?\2/g,
       (_match, call, quote, spelling, rest = '') => `${call}${quote}${SPELLINGS[spelling]}${rest}${quote}`,
     );
     if (renamed !== text) fs.writeFileSync(file, renamed);

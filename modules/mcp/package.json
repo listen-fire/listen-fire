@@ -19,7 +19,58 @@
   "lf": {
     "name": "@lf/mcp",
     "component": "dist/mcp.wasm",
-    "addressField": "url"
+    "addressField": "url",
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "{baseUrl}",
+          "kit-mcp-token",
+          ""
+        ],
+        "declared": "mcp_token"
+      },
+      "writes": "kit-writes",
+      "kindByBody": [
+        {
+          "match": {
+            "method": "initialize"
+          },
+          "kind": "neither"
+        },
+        {
+          "match": {
+            "method": "notifications/initialized"
+          },
+          "kind": "neither"
+        },
+        {
+          "match": {
+            "method": "tools/list"
+          },
+          "kind": "neither"
+        },
+        {
+          "match": {
+            "method": "tools/call",
+            "params.name": "create_issue"
+          },
+          "kind": "write"
+        },
+        {
+          "match": {
+            "method": "tools/call"
+          },
+          "kind": "read"
+        }
+      ],
+      "neverPages": [
+        "list_issues"
+      ]
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^"

@@ -22,7 +22,7 @@ import type {
 } from 'movement-engine/public/adapter';
 
 import { GoogleSheetsAdapter } from '../sheets/adapter';
-import { SPREADSHEET_META_TYPE, cellAddressesInWhere } from '../sheets/schema_catalog';
+import { SPREADSHEET_META_TYPE, cellAddressesOf } from '../sheets/schema_catalog';
 import {
   makeMetaPosition,
   makeStablePosition,
@@ -30,6 +30,12 @@ import {
   positionRecordId,
 } from 'movement-engine/public/catalog';
 import { sheetCellValue } from '../sheets/cells';
+
+/** The entries that publish a root edge: one listed with no promise (a type
+ *  only a spreadsheet's edges land on) is there to be described, not walked. */
+function rootEdgesOf(entries: readonly { typeId: string; readable: boolean; writable: boolean }[]): string[] {
+  return entries.filter((e) => e.readable || e.writable).map((e) => e.typeId);
+}
 
 // The install's grants, as the host's kv holds them: the fixture spreadsheets
 // the tests grant, each named `Sheet <id>`. The adapter feeds them into the
@@ -150,7 +156,7 @@ describe('Google Sheets name → structured-id cache', () => {
     // replaces naming a grant as a type. `listEntryPoints` IS
     // `edgesFrom(meta)`, so it publishes exactly what the walk does.
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
     // A grant still describes BY NAME — the call narrowing resolves to.
     const named = await adapter.describe(`Sheet ${SPREADSHEET_ID}`);
     expect(named?.references?.map((r) => r.fieldId)).toContain(TABLE_TYPE);
@@ -231,8 +237,14 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
     const entries = await adapter.listEntryPoints();
     // ONE root edge: the narrowable `Spreadsheet`. No flat leaf roots, no
     // named per-grant entries.
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
     expect(entries[0]).toMatchObject({ typeId: 'Spreadsheet', writable: true, readable: true });
+    // The types a spreadsheet's cell edges land on are listed with no promise,
+    // so the checker describes them with no spreadsheet chosen.
+    expect(entries.slice(1)).toEqual([
+      { typeId: 'Cell', displayName: 'Cell', writable: false, readable: false },
+      { typeId: 'Named cell', displayName: 'Named cell', writable: false, readable: false },
+    ]);
     // Cells hang off any spreadsheet; TABLES depend on WHICH one, so the
     // unnarrowed node doesn't claim them (4_polymorphic_edges.md). The Title
     // field is what a narrowing predicate reads; the node says so.
@@ -258,11 +270,13 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
     // with the retired default-true, this assertion passed while the root edge
     // declared nothing — which is exactly how the missing flag hid.
     const { adapter } = makeAdapter();
-    const entries = (await adapter.listEntryPoints()).map((e) => ({
-      name: e.displayName,
-      readable: e.readable === true,
-      writable: e.writable === true,
-    }));
+    const entries = (await adapter.listEntryPoints())
+      .filter((e) => e.readable || e.writable)
+      .map((e) => ({
+        name: e.displayName,
+        readable: e.readable === true,
+        writable: e.writable === true,
+      }));
     const hop = await adapter.edgesFrom(makeMetaPosition('google_drive'));
     const walk = (hop?.descriptor.references ?? []).map((r) => ({
       name: r.name ?? r.fieldId,
@@ -277,7 +291,7 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
     grantedSpreadsheetIds.length = 0;
     const { adapter } = makeAdapter();
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
   });
 
   // The walk replaces describeSelected: narrowing a polymorphic edge is
@@ -585,7 +599,7 @@ describe('GoogleSheetsAdapter — plain-tab (bare sheet) append', () => {
     const { adapter } = makeTabAdapter();
     // Not a flat root — reached only by traversing a resolved Spreadsheet.
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
     const spreadsheet = await adapter.describe(`Sheet ${PLAIN_SPREADSHEET_ID}`);
     expect(spreadsheet?.references?.map((r) => r.fieldId)).toContain(PLAIN_TAB_TYPE);
   });
@@ -681,6 +695,16 @@ describe('GoogleSheetsAdapter — entry position (spreadsheet: arg)', () => {
     expect(ids).toContain(TABLE_TYPE);
     expect(ids).toContain('Cell');
     expect(ids).not.toContain('Spreadsheet');
+    // The cells are read and written by the names a spreadsheet's own edges
+    // have, so the root and its walk publish one edge set.
+    const cells = entries.filter((e) => e.typeId === 'Cell' || e.typeId === 'Named cell');
+    expect(cells.map((e) => [e.collectionName, e.readable, e.writable])).toEqual([
+      ['Named Cells', true, true],
+      ['Cells', true, true],
+    ]);
+    const hop = await adapter.edgesFrom(makeMetaPosition('google_drive'));
+    const walked = (hop?.descriptor.references ?? []).map((r) => r.name ?? r.fieldId);
+    expect(walked).toEqual(expect.arrayContaining(['Cells', 'Named Cells']));
   });
 
   it('positioned: a leaf write needs no parent link — the entry sheet scopes it', async () => {
@@ -698,7 +722,7 @@ describe('GoogleSheetsAdapter — entry position (spreadsheet: arg)', () => {
   it('unpositioned (default): the root is the one narrowable Spreadsheet edge', async () => {
     const { adapter } = makeAdapter();
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
   });
 
   it('an unknown spreadsheet name fails by name: it never falls back to the meta root', async () => {
@@ -878,11 +902,22 @@ describe('GoogleSheetsAdapter.getRelated — table rows from a container', () =>
 // cells, so the address comes from the hop WHERE.
 // ---------------------------------------------------------------------------
 
+// `c.Cell` in a walk's WHERE reaches the module as a field of the hop.
+const CELL_FIELD: Expression = { type: 'edge_property', propertyTypeId: 'Cell' };
+
 const eqCell = (address: string): Expression => ({
   type: 'compare',
   op: 'eq',
-  left: { type: 'property', propertyTypeId: 'Cell' },
+  left: CELL_FIELD,
   right: { type: 'static', value: address },
+});
+
+/** `c.Cell IN [...]`, and `List.includes([...], c.Cell)`, which arrives the same. */
+const inCells = (addresses: string[]): Expression => ({
+  type: 'compare',
+  op: 'in',
+  left: CELL_FIELD,
+  right: { type: 'list', elements: addresses.map((value) => ({ type: 'static', value })) },
 });
 
 describe('GoogleSheetsAdapter `cells` read', () => {
@@ -911,9 +946,9 @@ describe('GoogleSheetsAdapter `cells` read', () => {
     expect(cells?.readable).toBeUndefined();
     expect(cells?.writable).toBe(true);
     expect(cells?.capability).toEqual({ filter: 'native', supportsLimit: false });
-    // …and the Cell field advertises the ONE operator the read translates.
+    // …and the Cell field advertises the operators the read turns into addresses.
     const cell = (await adapter.describe('Cell'))?.fields?.find((f) => f.fieldId === 'Cell');
-    expect(cell?.capability?.filterOperators).toEqual(['eq']);
+    expect(cell?.capability?.filterOperators).toEqual(['eq', 'in']);
   });
 
   it.each(['cells', 'Cells'])('reads the addressed cell (asked as %s) — one values.get per `Cell` == … in the WHERE', async (fieldId) => {
@@ -951,23 +986,68 @@ describe('GoogleSheetsAdapter `cells` read', () => {
     expect(rows.map((r) => positionData(r.position))).toEqual([{ Cell: 'Dashboard!B2', Value: null }]);
   });
 
-  it('no address in the WHERE ⇒ empty, and no API call (a grid has no enumerable cells)', async () => {
+  it('a WHERE that names no address fails the read by name, and asks Google nothing', async () => {
     const { adapter } = makeAdapter();
     let calls = 0;
     (adapter as unknown as { getApiClient: () => Promise<unknown> }).getApiClient = async () => {
       calls += 1;
       return cellClient({});
     };
-    for (const where of [undefined, eqCell('   ')]) {
-      const rows = await adapter.getRelated({
-        position: spreadsheetNode(),
-        fieldId: 'cells',
-        direction: 'outgoing',
-        ...(where ? { where } : {}),
-      });
-      expect(rows).toEqual([]);
+    const valueOnly: Expression = { type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'Value' }, right: { type: 'static', value: 'ok' } };
+    const notEqual: Expression = { type: 'compare', op: 'neq', left: CELL_FIELD, right: { type: 'static', value: 'Dashboard!B2' } };
+    const halfAnOr: Expression = { type: 'logical', op: 'or', operands: [eqCell('Dashboard!B2'), valueOnly] };
+    for (const where of [undefined, valueOnly, notEqual, halfAnOr]) {
+      await expect(
+        adapter.getRelated({
+          position: spreadsheetNode(),
+          fieldId: 'cells',
+          direction: 'outgoing',
+          ...(where ? { where } : {}),
+        }),
+      ).rejects.toThrow(
+        'Google Sheets reads the Cells of a spreadsheet only by their addresses, and this walk\'s WHERE names none it can read. ' +
+          'Name them in the WHERE as `c.Cell == "Sheet1!B2"`, `c.Cell IN ["Sheet1!B2", "Sheet1!C3"]`, or an OR of those. ' +
+          'Any other test of Cell names no address.',
+      );
     }
     expect(calls).toBe(0);
+  });
+
+  it('reads exactly the cells an IN names, each once, and returns each as { Cell, Value }', async () => {
+    const { adapter } = makeAdapter();
+    const ranges: string[] = [];
+    const client = cellClient({ 'Dashboard!B2': 1.27, 'Dashboard!C3': 'ok' });
+    (adapter as unknown as { getApiClient: () => Promise<unknown> }).getApiClient = async () => ({
+      ...client,
+      getRangeValues: async (input: { spreadsheetId: string; range: string }) => {
+        ranges.push(input.range);
+        return client.getRangeValues(input);
+      },
+    });
+    const rows = await adapter.getRelated({
+      position: spreadsheetNode(),
+      fieldId: 'Cells',
+      direction: 'outgoing',
+      where: inCells(['Dashboard!B2', 'Dashboard!C3', 'Dashboard!B2']),
+    });
+    expect(ranges).toEqual(['Dashboard!B2', 'Dashboard!C3']);
+    expect(rows).toEqual([
+      { position: makeStablePosition({ adapterType: 'google_drive', recordType: 'Cell', recordId: `${SPREADSHEET_ID}:cell:${SHEET_ID}:1:1`, data: { Cell: 'Dashboard!B2', Value: 1.27 } }) },
+      { position: makeStablePosition({ adapterType: 'google_drive', recordType: 'Cell', recordId: `${SPREADSHEET_ID}:cell:${SHEET_ID}:2:2`, data: { Cell: 'Dashboard!C3', Value: 'ok' } }) },
+    ]);
+  });
+
+  it('an IN against a list the program held arrives as one value, and reads the same', async () => {
+    const { adapter } = makeAdapter();
+    const client = cellClient({ 'Dashboard!B2': 1.27 });
+    (adapter as unknown as { getApiClient: () => Promise<typeof client> }).getApiClient = async () => client;
+    const rows = await adapter.getRelated({
+      position: spreadsheetNode(),
+      fieldId: 'cells',
+      direction: 'outgoing',
+      where: { type: 'compare', op: 'in', left: CELL_FIELD, right: { type: 'static', value: ['Dashboard!B2'] as unknown as string } },
+    });
+    expect(rows.map((r) => positionData(r.position))).toEqual([{ Cell: 'Dashboard!B2', Value: 1.27 }]);
   });
 
   it('a bad address errors instead of reading blank', async () => {
@@ -996,27 +1076,37 @@ describe('GoogleSheetsAdapter `cells` read', () => {
   });
 });
 
-describe('cellAddressesInWhere', () => {
-  it('collects every `Cell` == literal, either operand order, through and/or', () => {
-    expect(cellAddressesInWhere(eqCell('Dashboard!B2'))).toEqual(['Dashboard!B2']);
-    expect(
-      cellAddressesInWhere({
-        type: 'logical',
-        op: 'or',
-        operands: [
-          eqCell('A1'),
-          { type: 'compare', op: 'eq', left: { type: 'static', value: 'B2' }, right: { type: 'property', propertyTypeId: 'Cell' } },
-          { type: 'logical', op: 'and', operands: [eqCell('A1'), eqCell('C3')] },
-        ],
-      }),
-    ).toEqual(['A1', 'B2', 'C3']); // deduped
+describe('cellAddressesOf', () => {
+  const valueIs = (value: string): Expression => ({ type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'Value' }, right: { type: 'static', value } });
+
+  it('reads == on either side, IN, and OR of those, each address once', () => {
+    expect(cellAddressesOf(eqCell('Dashboard!B2'))).toEqual(['Dashboard!B2']);
+    expect(cellAddressesOf({ type: 'compare', op: 'eq', left: { type: 'static', value: 'B2' }, right: CELL_FIELD })).toEqual(['B2']);
+    expect(cellAddressesOf(inCells(['A1', 'B2']))).toEqual(['A1', 'B2']);
+    expect(cellAddressesOf({ type: 'logical', op: 'or', operands: [eqCell('A1'), inCells(['B2', 'A1']), eqCell('C3')] })).toEqual(['A1', 'B2', 'C3']);
   });
 
-  it('ignores a WHERE that names no address', () => {
-    expect(cellAddressesInWhere(undefined)).toEqual([]);
-    // another property, a non-eq operator, a non-literal comparand
-    expect(cellAddressesInWhere({ type: 'compare', op: 'eq', left: { type: 'property', propertyTypeId: 'Value' }, right: { type: 'static', value: 'A1' } })).toEqual([]);
-    expect(cellAddressesInWhere({ type: 'compare', op: 'contains', left: { type: 'property', propertyTypeId: 'Cell' }, right: { type: 'static', value: 'A1' } })).toEqual([]);
-    expect(cellAddressesInWhere({ type: 'compare', op: 'eq', left: { type: 'property', propertyTypeId: 'Cell' }, right: { type: 'property', propertyTypeId: 'Cell' } })).toEqual([]);
+  it('the language as it was before alias reads (a bare property) reads the same', () => {
+    expect(cellAddressesOf({ type: 'compare', op: 'eq', left: { type: 'property', propertyTypeId: 'Cell' }, right: { type: 'static', value: 'A1' } })).toEqual(['A1']);
+  });
+
+  it('an AND is bounded by its narrowest bounded operand; the rest is the engine\'s', () => {
+    expect(cellAddressesOf({ type: 'logical', op: 'and', operands: [eqCell('A1'), valueIs('ok')] })).toEqual(['A1']);
+    expect(cellAddressesOf({ type: 'logical', op: 'and', operands: [inCells(['A1', 'B2']), eqCell('B2')] })).toEqual(['B2']);
+    expect(cellAddressesOf({ type: 'logical', op: 'and', operands: [eqCell('A1'), eqCell('B2')] })).toEqual([]);
+  });
+
+  it('an address no text is matches no cell', () => {
+    expect(cellAddressesOf({ type: 'compare', op: 'eq', left: CELL_FIELD, right: { type: 'static', value: 5 } })).toEqual([]);
+    expect(cellAddressesOf(inCells([]))).toEqual([]);
+  });
+
+  it('bounds nothing for no WHERE, another field, another operator, a field on both sides, or an OR with an unbounded branch', () => {
+    expect(cellAddressesOf(undefined)).toBeUndefined();
+    expect(cellAddressesOf(valueIs('A1'))).toBeUndefined();
+    expect(cellAddressesOf({ type: 'compare', op: 'neq', left: CELL_FIELD, right: { type: 'static', value: 'A1' } })).toBeUndefined();
+    expect(cellAddressesOf({ type: 'compare', op: 'eq', left: CELL_FIELD, right: CELL_FIELD })).toBeUndefined();
+    expect(cellAddressesOf({ type: 'logical', op: 'or', operands: [eqCell('A1'), valueIs('ok')] })).toBeUndefined();
+    expect(cellAddressesOf({ type: 'not', expression: eqCell('A1') })).toBeUndefined();
   });
 });

@@ -13,13 +13,17 @@
 //   component   lf.component, a .wasm file directly in dist/
 //   private     true when package.json says "private": true, else false
 //   role        lf.role, the host role the module fills, or nothing printed but a line break
+//   kind        adapter (an lf block without lf.role), role (an lf block with lf.role), or process (no lf block and an
+//               lf-external*.yaml beside package.json: an npm package listen-fire starts as a process); a folder that is none is refused
+//   npm-package true for a module that is an npm package, false for one that fills a role (it has none); refused
+//               for an adapter or a process module whose package.json says "private": true, since each is published as an npm package
 //   has-script:<name>   true when package.json has a script of that name, else false
 //   npm-tag     publishConfig.tag, else latest
 //   publish-to  publishTo, the registry address the component is published to;
 //               LF_PUBLISH_TO, when set, is given instead, so that a proof can
 //               publish to a registry on this machine without editing package.json.
 //               Refused in GitHub Actions, where a real publish must go to publishTo.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,7 +35,7 @@ const fail = (message) => {
 
 const [given, field] = process.argv.slice(2);
 if (given === undefined || field === undefined) {
-  console.error('usage: node scripts/read-module.mjs <module folder> <name|version|package|component|private|role|has-script:<name>|npm-tag|publish-to>');
+  console.error('usage: node scripts/read-module.mjs <module folder> <name|version|package|component|private|role|kind|npm-package|has-script:<name>|npm-tag|publish-to>');
   process.exit(2);
 }
 // Both sides as real paths: a shell's path can pass through a link, as macOS's /var does to /private/var.
@@ -45,6 +49,17 @@ if (dirname(folder) !== join(root, 'modules') || !existsSync(join(folder, 'packa
 }
 const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
 const where = `modules/${name}/package.json`;
+// Read from the module's own files, never from its folder's name.
+// `"private": "true"` is no true: a text there would read as an adapter that is not private.
+const isPrivate = () => {
+  if (manifest.private !== undefined && typeof manifest.private !== 'boolean') fail(`Expected ${where} to give private as true or false; found ${JSON.stringify(manifest.private)}.`);
+  return manifest.private === true;
+};
+const kindOf = () => {
+  if (manifest.lf !== null && typeof manifest.lf === 'object') return manifest.lf.role === undefined ? 'adapter' : 'role';
+  if (readdirSync(folder).some((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file))) return 'process';
+  fail(`Expected modules/${name} to be a module (package.json with an "lf" block) or a process module (an lf-external.yaml beside package.json); it has no "lf" block and no lf-external.yaml beside it.`);
+};
 const text = (value, path) => {
   if (typeof value !== 'string' || value === '' || /[\r\n]/.test(value)) {
     fail(`Expected ${where} to give ${path} as one line of text; found ${JSON.stringify(value)}.`);
@@ -71,11 +86,27 @@ switch (field) {
     break;
   }
   case 'private':
-    console.log(manifest.private === true ? 'true' : 'false');
+    console.log(isPrivate() ? 'true' : 'false');
     break;
   case 'role':
     console.log(manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role'));
     break;
+  case 'kind':
+    console.log(kindOf());
+    break;
+  case 'npm-package': {
+    if (kindOf() === 'process') {
+      if (isPrivate()) fail(`A process module is published as an npm package and nothing else: \`private\` is set in ${where}. Remove "private" from it.`);
+      console.log('true');
+      break;
+    }
+    const role = manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role');
+    if (role === '' && isPrivate()) {
+      fail(`An adapter is published as an npm package: \`private\` is set in ${where}, and the module fills no role (it has no lf.role), so no npm build, pack or load would run for it. Remove "private" from it, or give it the lf.role it fills.`);
+    }
+    console.log(role === '' ? 'true' : 'false');
+    break;
+  }
   case 'npm-tag':
     console.log(text(manifest.publishConfig?.tag ?? 'latest', 'publishConfig.tag'));
     break;
@@ -98,6 +129,6 @@ switch (field) {
       console.log(Object.hasOwn(manifest.scripts ?? {}, script) ? 'true' : 'false');
       break;
     }
-    fail(`Expected a field: name, version, package, component, private, role, has-script:<name>, npm-tag or publish-to; found ${JSON.stringify(field)}.`);
+    fail(`Expected a field: name, version, package, component, private, role, kind, npm-package, has-script:<name>, npm-tag or publish-to; found ${JSON.stringify(field)}.`);
   }
 }

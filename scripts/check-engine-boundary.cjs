@@ -25,7 +25,6 @@ const modulesDir = path.join(repoRoot, 'modules');
 const CONSUMER_ROOTS = [
   'apps/cli/src',
   'packages/model-providers',
-  'packages/ocr-google',
   'packages/module-kit',
   'packages/embed',
   'packages/authoring-mcp',

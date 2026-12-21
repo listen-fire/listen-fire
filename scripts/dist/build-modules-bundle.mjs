@@ -33,13 +33,8 @@ const WORKSPACE = {
   'movement-engine': 'packages/movement-engine',
   'movement-lang': 'packages/movement-lang',
   'file-text': 'packages/file-text',
-  'files-s3': 'packages/files-s3',
-  // models (the models slot on any vendor, and models_ocr) speaks through the
-  // platform's provider translators and the shared Anthropic client.
-  'model-providers': 'packages/model-providers',
+  // web asks a model through the shared Anthropic client.
   '@listen-fire/anthropic': 'packages/anthropic',
-  // document-ai (the ocr slot) is the platform's Document AI reader, served.
-  '@listen-fire/ocr-google': 'packages/ocr-google',
   // gmail reuses google-drive's OAuth code by its package name.
   '@listen-fire/google-drive': 'modules/google-drive',
 };

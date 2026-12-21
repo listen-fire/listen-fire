@@ -140,7 +140,7 @@ describe('an MCP connection to a flaky server', () => {
 
   it('does not retry a refused credential: it fails at once, naming the credential', async () => {
     const error = await connection('wrong').listTools().catch((e: unknown) => e);
-    expect((error as Error).message).toBe(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
+    expect((error as Error).message).toBe(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401). Reconnect the @lf/mcp credential.`);
     expect(waits).toEqual([]);
   });
 

@@ -1,0 +1,7 @@
+{
+  "name": "lf-node-module",
+  "private": true,
+  "dependencies": {
+    "@listen-fire/mod": "file:listen-fire-mod-1.0.0.tgz"
+  }
+}

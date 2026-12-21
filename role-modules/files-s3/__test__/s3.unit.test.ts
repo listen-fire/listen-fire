@@ -296,7 +296,7 @@ describe('the settings', () => {
   test('request_timeout_ms ends the wait for an answer\'s body too', async () => {
     const fake = await store();
     await put(reaching(fake.url));
-    fake.delayBodies(400);
+    fake.holdBodies();
     const refused = refusalOf(await ask(reaching(fake.url), 'files.open', { key: KEY }, settings({ request_timeout_ms: '60' })));
     expect(refused.code).toBe('store_unreachable');
     expect(refused.message).toContain('no answer within the request_timeout_ms setting, 60 ms');
@@ -304,7 +304,7 @@ describe('the settings', () => {
 
   test('request_timeout_ms ends the wait for a store that does not answer', async () => {
     const fake = await store();
-    fake.delayAnswers(400);
+    fake.holdAnswers();
     const refused = refusalOf(await ask(reaching(fake.url), 'files.open', { key: KEY }, settings({ request_timeout_ms: '60' })));
     expect(refused.code).toBe('store_unreachable');
     expect(refused.message).toContain('no answer within the request_timeout_ms setting, 60 ms');
@@ -323,7 +323,7 @@ describe('a put the store may have kept', () => {
 
   test('a put the store never answers in time is answered the same', async () => {
     const fake = await store();
-    fake.delayAnswers(400);
+    fake.holdAnswers();
     expect(refusalOf(await put(reaching(fake.url), settings({ request_timeout_ms: '60' }))).code).toBe(MAY_HAVE_STORED_CODE);
   });
 
@@ -362,7 +362,7 @@ describe('a put the store may have kept', () => {
 
   test('a read, an owns and a delete that get no answer are ordinary refusals the host may retry', async () => {
     const fake = await store();
-    fake.delayAnswers(300);
+    fake.holdAnswers();
     for (const method of ['files.owns', 'files.open', 'files.delete']) {
       expect(refusalOf(await ask(reaching(fake.url), method, { key: KEY }, settings({ request_timeout_ms: '50' }))).code).toBe('store_unreachable');
     }

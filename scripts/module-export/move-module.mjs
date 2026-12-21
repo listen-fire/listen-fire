@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 
 // ---- the rewrites, as data -------------------------------------------------
 
@@ -31,6 +32,7 @@ export const IMPORT_MAP = [
   { alias: 'module-runtime', to: '@listen-fire/module-runtime' },
   { alias: 'movement-lang', to: '@listen-fire/movement-lang' },
   { alias: 'handbook', to: '@listen-fire/handbook' },
+  { alias: 'model-providers', to: '@listen-fire/model-providers' },
 ];
 
 // Step 4. A string that leaves the module's folder is replaced by a package
@@ -38,8 +40,8 @@ export const IMPORT_MAP = [
 export const LEAVING_REWRITES = [
   {
     call: /(?:\bpath\.)?\b(?:join|resolve)\(\s*__dirname\s*,\s*$/,
-    path: /^(?:\.\.\/)+packages\/module-kit\/(.+)$/,
-    replacement: (match) => `require.resolve('@listen-fire/module-kit/${match[1]}')`,
+    path: /^(?:\.\.\/)+packages\/(module-kit|fake-channels)\/(.+)$/,
+    replacement: (match) => `require.resolve('@listen-fire/${match[1]}/${match[2]}')`,
   },
 ];
 
@@ -65,6 +67,7 @@ export const LEFT_OUT_OF_THE_MODULE = ['node_modules', 'dist', 'bench', 'kit-rep
 
 // Step 5. The `package.json` rules.
 export const PACKAGE_RULES = {
+  // A name drops itself and every script of its family: `bench` drops `bench:sheets`.
   dropScripts: ['bench', 'prepack', 'postpack'],
   // Set only on a module that is TypeScript (no Cargo.toml), so a Rust module keeps its own scripts or none.
   setScripts: { 'code:type-check': 'tsc --pretty --noEmit' },
@@ -77,6 +80,8 @@ export const PACKAGE_RULES = {
   aliasDependency: /^workspace:@[^@]+\/[^@]+@\*$/,
   fromTemplate: ['publishConfig'],
 };
+
+const isDroppedScript = (name) => PACKAGE_RULES.dropScripts.some((dropped) => name === dropped || name.startsWith(`${dropped}:`));
 
 // Steps 2 and 3. Files of the template repository.
 export const ROOT_FILES = [
@@ -94,8 +99,19 @@ export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/mov
 // tsconfig.json and jest.config.cjs, which can differ (judge-model's jest reads its prompts as text), and has no tsconfig.build.json.
 export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
 export const TEMPLATE_MODULE = 'airtable';
+// The engine's full list of audit overrides, as data, with the commit it was taken from.
+export const AUDIT_DATA_FILE = 'audit-overrides.json';
+// What a process module's check makes (scripts/make-shrinkwrap.mjs) and its tarball must hold.
+export const SHRINKWRAP_FILE = 'npm-shrinkwrap.json';
 // Where a module lives in the main repository: an adapter, or a module that fills a host role.
 export const SOURCE_ROOTS = ['modules', 'role-modules'];
+// A process module has no lf block and an install entry beside its package.json: the file an operator puts in a
+// project's externals/<name>/, from which listen-fire starts it. Its repository publishes an npm package and nothing else.
+export const PROCESS_ENTRY = /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/;
+// What a process module's repository leaves out, as the move says it and the proof's last line names it.
+// Its release workflow, which publishes the npm package alone, is scripts/module-export/templates/publish-npm.yml.
+const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
+export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
 // that only looks like an import. `{ file, line }` entries here are let through;
@@ -455,7 +471,7 @@ export function checkResult(written, { moduleDir, allow = ALLOWED_TEXT }) {
 // `repositoryFiles`, when given, is the set of files the new repository has.
 export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryFiles, replacesScripts = true }) {
   for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
-    if (PACKAGE_RULES.dropScripts.includes(name) || (replacesScripts && name in PACKAGE_RULES.setScripts)) continue;
+    if (isDroppedScript(name) || (replacesScripts && name in PACKAGE_RULES.setScripts)) continue;
     for (const match of command.matchAll(/(?<![\w./-])(\.\.(?:\/[^\s'"`;|&()<>]*)?)(?![\w.-])/g)) {
       const resolved = path.posix.normalize(path.posix.join(moduleDir, match[1]));
       if (insideModule(resolved, moduleDir)) continue;
@@ -488,17 +504,90 @@ export function readPackageVersions(checkout, commit) {
   return versions;
 }
 
+/**
+ * The main repository's audit overrides (the root package.json's `pnpm.overrides`) at the commit: `all` is every one, and `applied` is
+ * each that applies to a package in the module's own dependency closure, as the lock file at the commit gives it: { key, value, name, versions },
+ * sorted by key. A main repository with no overrides gives none of either.
+ */
+export function auditOverridesFor({ checkout, commit, sourceDir, mainPackage }) {
+  const show = (file) => {
+    try {
+      return git(checkout, ['show', `${commit}:${file}`]).toString('utf8');
+    } catch {
+      return undefined;
+    }
+  };
+  const rootText = show('package.json');
+  const overrides = rootText === undefined ? undefined : JSON.parse(rootText).pnpm?.overrides;
+  if (overrides === undefined || Object.keys(overrides).length === 0) return { all: {}, applied: [] };
+  const lockText = show('pnpm-lock.yaml');
+  if (lockText === undefined) {
+    throw new Refusal(`package.json at commit ${commit.slice(0, 12)} holds pnpm overrides, and the move reads each module's dependency closure from pnpm-lock.yaml to choose the ones that apply to it; there is no pnpm-lock.yaml at that commit.`);
+  }
+  const lock = parseLock(lockText);
+  const declares = ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => Object.keys(mainPackage[field] ?? {}).length > 0);
+  if (!lock.importers.has(sourceDir) && declares) {
+    throw new Refusal(`pnpm-lock.yaml at commit ${commit.slice(0, 12)} has no importer ${sourceDir}, which declares dependencies, so the move cannot say which of the root's pnpm overrides apply to it. Run pnpm install in main and commit the lock file.`);
+  }
+  return { all: Object.fromEntries(Object.entries(overrides).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))), applied: overridesInClosure({ overrides, closure: closureOf(lock, sourceDir).names }) };
+}
+
 // Returns { pkg, aliasNames }.
-export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true }) {
+// npm overrides for one module each, with the reason: data, read by the move, never a general switch.
+export const NPM_OVERRIDES_FILE = 'scripts/module-export/data/npm-overrides.json';
+const readNpmOverrides = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/npm-overrides.json'), 'utf8'));
+
+/** The npm overrides entry of the module `name` ({ overrides, reason }), or undefined; `table` stands in for the data file in a test. */
+export function npmOverrideFor(name, { processModule, pkg, table = readNpmOverrides() }) {
+  const entry = table[name];
+  if (entry === undefined) return undefined;
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(entry) || !isObject(entry.overrides) || Object.keys(entry.overrides).length === 0 || typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+    throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} an entry that is not { "overrides": { ... }, "reason": "..." } with at least one override and a reason.`);
+  }
+  if (!processModule) throw new Refusal(`${NPM_OVERRIDES_FILE} gives ${name} npm overrides, and ${name} is not a process module: only a process module carries a list, so they would change nothing.`);
+  if (pkg.overrides !== undefined) throw new Refusal(`modules/${name}/package.json already has "overrides", and ${NPM_OVERRIDES_FILE} gives it some too; keep one of them.`);
+  return entry;
+}
+
+// Hosts a Node module reaches, declared in its own package.json as `lfNode`, for one module each, with the reason: data, read by the move.
+export const NODE_REACHES_FILE = 'scripts/module-export/data/node-reaches.json';
+const readNodeReaches = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/node-reaches.json'), 'utf8'));
+
+/** The `lfNode` block that the entry of `name` gives ({ block, reason }); a process module with no entry is refused. `table` stands in for the data file in a test. */
+export function nodeReachesFor(name, { processModule, pkg, table = readNodeReaches() }) {
+  if (!processModule) return undefined;
+  const entry = table[name];
+  if (entry === undefined) throw new Refusal(`${NODE_REACHES_FILE} has no entry for ${name}, a process module: it must say which hosts the module reaches ({ "reaches": [...], "reason": "..." }) or that it reaches any host ({ "reachesAnyHost": true, "reason": "..." }). Read its source for every address it can reach.`);
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const hosts = entry?.reaches;
+  const named = Array.isArray(hosts) && hosts.length > 0 && hosts.every((host) => typeof host === 'string' && host.trim() !== '');
+  const anyHost = entry?.reachesAnyHost === true;
+  if (!isObject(entry) || named === anyHost || (hosts !== undefined && !named) || (entry.reachesAnyHost !== undefined && !anyHost) || typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+    throw new Refusal(`${NODE_REACHES_FILE} gives ${name} an entry that is not exactly one of "reaches" (a list of host names) or "reachesAnyHost": true, with a "reason".`);
+  }
+  if (pkg.lfNode !== undefined) throw new Refusal(`modules/${name}/package.json already has "lfNode", and ${NODE_REACHES_FILE} gives it one too; keep one of them.`);
+  return { block: anyHost ? { reachesAnyHost: true } : { reaches: hosts }, reason: entry.reason };
+}
+
+/** The one sentence a process module's README says about the hosts it declares. */
+export function nodeReachesSentence(block) {
+  const what = block.reachesAnyHost === true ? 'it reaches any host' : `it reaches these hosts: ${block.reaches.map((host) => `\`${host}\``).join(', ')}`;
+  return `The module declares in its \`package.json\` (\`lfNode\`) that ${what}, which is what a reviewer checks against its source, and listen-fire does not limit the hosts a Node module reaches.`;
+}
+
+export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
   // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
   const npmPackage = pkg.private !== true;
+  // A process module's own publishConfig names its bin, the file its lf-external.yaml starts: the template's names none.
+  const fromTemplate = processModule ? [] : PACKAGE_RULES.fromTemplate;
   const aliasNames = new Set();
   const out = {};
   for (const [key, value] of Object.entries(pkg)) {
     if (key === 'scripts') {
       const scripts = {};
       for (const [name, command] of Object.entries(value)) {
-        if (PACKAGE_RULES.dropScripts.includes(name)) continue;
+        if (isDroppedScript(name)) continue;
         scripts[name] = (isTypeScript && PACKAGE_RULES.setScripts[name]) || command;
         if (npmPackage && name === PACKAGE_RULES.addScripts.after) Object.assign(scripts, PACKAGE_RULES.addScripts.scripts);
       }
@@ -529,9 +618,12 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
         }
       }
       out[key] = section;
+    } else if (key === 'files' && processModule && Array.isArray(value)) {
+      // npm does not publish the shrinkwrap on its own: it must be named. The check job makes it from the lock file just before it packs.
+      out[key] = value.includes(SHRINKWRAP_FILE) ? value : [...value, SHRINKWRAP_FILE];
     } else if (key === 'repository') {
       out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-    } else if (PACKAGE_RULES.fromTemplate.includes(key)) {
+    } else if (fromTemplate.includes(key)) {
       if (npmPackage) out[key] = templatePkg[key];
     } else {
       out[key] = value;
@@ -539,11 +631,22 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
     if (key === 'version' && publishTo) out.publishTo = publishTo;
   }
   if (!('repository' in out)) out.repository = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-  if (npmPackage) for (const key of PACKAGE_RULES.fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
+  if (npmPackage) for (const key of fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
   return { pkg: out, aliasNames };
 }
 
 // ---- templates --------------------------------------------------------------
+
+// The `name:` and `slot:` of a process module's install entry, read as the plain top-level lines every entry writes them as.
+export function installEntryOf(text, where) {
+  const field = (key) => new RegExp(`^${key}:[ \\t]*([a-z0-9_]+)[ \\t]*$`, 'm').exec(text)?.[1];
+  const entry = field('name');
+  const slot = field('slot');
+  if (entry === undefined || slot === undefined) {
+    throw new Refusal(`${where} gives no top-level \`name:\` and \`slot:\`, each one word, so the pages cannot say where an operator puts it. Write them as the other install entries do.`);
+  }
+  return { entry, slot };
+}
 
 // `{{key}}`, and whole lines `{{#if key}}` ... `{{/if}}` and `{{#unless key}}` ... `{{/unless}}`.
 export function render(template, values) {
@@ -653,8 +756,20 @@ export function moveModule(options, log = console.log) {
   } catch (error) {
     throw new Refusal(`${sourceDir}/package.json at commit ${commit.slice(0, 12)} cannot be read as JSON (${error.message}).`);
   }
-  if (!mainPackage.lf || typeof mainPackage.lf !== 'object') {
-    throw new Refusal(`${sourceDir}/package.json has no "lf" block, so it is not a module. Check the name, or add the block in main first.`);
+  const processEntries = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/`])
+    .split('\n')
+    .map((file) => path.posix.basename(file))
+    .filter((file) => PROCESS_ENTRY.test(file))
+    .sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+  const processModule = !(mainPackage.lf && typeof mainPackage.lf === 'object');
+  if (processModule && processEntries.length === 0) {
+    throw new Refusal(`${sourceDir}/package.json has no "lf" block and no lf-external.yaml beside it, so it is neither a module nor a process module. Check the name, or add the block in main first.`);
+  }
+  if (processModule && mainPackage.private === true) {
+    throw new Refusal(`${name} is a process module (no "lf" block, ${processEntries.join(' and ')} beside its package.json), and its repository publishes its npm package and nothing else, so it cannot say "private": true. Remove "private" in main first.`);
+  }
+  if (processModule && options['publish-to'] !== undefined) {
+    throw new Refusal(`${name} is a process module (no "lf" block, ${processEntries.join(' and ')} beside its package.json), and its repository publishes its npm package and nothing else: ${LEFT_OUT_OF_A_PROCESS_MODULE} are left out, so --publish-to has no place. Leave it out.`);
   }
 
   // The template repository: tracked files only.
@@ -704,7 +819,15 @@ export function moveModule(options, log = console.log) {
       repository,
       moduleName: name,
       isTypeScript,
+      processModule,
     });
+    const npmOverride = npmOverrideFor(name, { processModule, pkg, table: options.npmOverrides });
+    if (npmOverride !== undefined) pkg.overrides = npmOverride.overrides;
+    const nodeReaches = nodeReachesFor(name, { processModule, pkg, table: options.nodeReaches });
+    if (nodeReaches !== undefined) {
+      pkg.lfNode = nodeReaches.block;
+      log(`lfNode written into package.json from ${NODE_REACHES_FILE}: ${JSON.stringify(nodeReaches.block)}, because ${nodeReaches.reason}`);
+    }
     written.set(`${moduleDir}/package.json`, Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`));
 
     // Step 4, imports.
@@ -724,12 +847,19 @@ export function moveModule(options, log = console.log) {
     // Step 2, root files.
     const rootFiles = [...ROOT_FILES, ...copiedScripts];
     for (const file of rootFiles) {
-      written.set(file, file.startsWith('scripts/') ? readScript(file) : fromTemplate(file));
+      // A process module's release publishes the npm package alone: the template's publish.yml publishes a component too.
+      if (processModule && file === PROCESS_PUBLISH_WORKFLOW) written.set(file, fs.readFileSync(path.join(folderOfThisScript, 'templates', 'publish-npm.yml')));
+      else written.set(file, file.startsWith('scripts/') ? readScript(file) : fromTemplate(file));
       if (file.startsWith('scripts/')) modes.set(file, fs.statSync(path.join(folderOfThisScript, path.basename(file))).mode & 0o777);
     }
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
+    // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
+    const { all: allAudit, applied: audit } = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
+    if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };
     written.set('package.json', Buffer.from(`${JSON.stringify(rootPkg, null, 2)}\n`));
+    // The whole list, not only the copied ones: scripts/audit-overrides.mjs checks the install against every override, with no other repository at hand.
+    written.set(AUDIT_DATA_FILE, Buffer.from(`${JSON.stringify({ takenFrom: `the root package.json of listen-fire at ${commit}`, overrides: allAudit }, null, 2)}\n`));
     const programs = JSON.parse(fromTemplate('programs.json').toString('utf8'));
     if (options.release) {
       programs.newest = options.release;
@@ -737,35 +867,54 @@ export function moveModule(options, log = console.log) {
     }
     written.set('programs.json', Buffer.from(`${JSON.stringify(programs, null, 2)}\n`));
 
-    // Step 8, README and CONTRIBUTING from the templates.
-    const reaches = Array.isArray(mainPackage.lf.reaches) ? mainPackage.lf.reaches : [];
-    const fakeCommand = mainPackage.lf.kit?.fake;
-    const fakeFile = Array.isArray(fakeCommand) ? fakeCommand.find((part) => /\.(cjs|mjs|js)$/.test(part)) : undefined;
-    const has = (rel) => written.has(`${moduleDir}/${rel}`);
-    const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
+    // Step 8, README and CONTRIBUTING from the templates: a process module's pages say how an operator installs it.
+    const title = options.title ?? name.charAt(0).toUpperCase() + name.slice(1);
     const version = mainPackage.version;
-    const values = {
-      name,
-      lfName: mainPackage.lf.name,
-      npmName: mainPackage.name,
-      title: options.title ?? name.charAt(0).toUpperCase() + name.slice(1),
-      version,
-      nextVersion: nextPatch(version),
-      hosts: reaches.map((host) => `\`${host}\``).join(', '),
-      hasHosts: reaches.length > 0,
-      publishTo: options['publish-to'] ?? '',
-      componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
-      npmPackage,
-      hasRole: typeof mainPackage.lf.role === 'string',
-      role: mainPackage.lf.role ?? '',
-      hasFake: Boolean(fakeFile) && has(fakeFile),
-      fakeFile: fakeFile ?? '',
-      hasKitWrites: hasDir('kit-writes'),
-      hasKitCalls: hasDir('kit-calls'),
-      hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/__test__/`) && file.endsWith('.unit.test.ts')),
-    };
+    let values;
+    if (processModule) {
+      const entries = processEntries.map((file) => ({ file, ...installEntryOf(written.get(`${moduleDir}/${file}`).toString('utf8'), `${sourceDir}/${file}`) }));
+      values = {
+        name,
+        npmName: mainPackage.name,
+        title,
+        version,
+        nextVersion: nextPatch(version),
+        entries: entries
+          .map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`)
+          .join('\n'),
+        leftOut: LEFT_OUT_OF_A_PROCESS_MODULE,
+        reaches: nodeReachesSentence(nodeReaches.block),
+        hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/`) && file.endsWith('.unit.test.ts')),
+      };
+    } else {
+      const reaches = Array.isArray(mainPackage.lf.reaches) ? mainPackage.lf.reaches : [];
+      const fakeCommand = mainPackage.lf.kit?.fake;
+      const fakeFile = Array.isArray(fakeCommand) ? fakeCommand.find((part) => /\.(cjs|mjs|js)$/.test(part)) : undefined;
+      const has = (rel) => written.has(`${moduleDir}/${rel}`);
+      const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
+      values = {
+        name,
+        lfName: mainPackage.lf.name,
+        npmName: mainPackage.name,
+        title,
+        version,
+        nextVersion: nextPatch(version),
+        hosts: reaches.map((host) => `\`${host}\``).join(', '),
+        hasHosts: reaches.length > 0,
+        publishTo: options['publish-to'] ?? '',
+        componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
+        npmPackage,
+        hasRole: typeof mainPackage.lf.role === 'string',
+        role: mainPackage.lf.role ?? '',
+        hasFake: Boolean(fakeFile) && has(fakeFile),
+        fakeFile: fakeFile ?? '',
+        hasKitWrites: hasDir('kit-writes'),
+        hasKitCalls: hasDir('kit-calls'),
+        hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/__test__/`) && file.endsWith('.unit.test.ts')),
+      };
+    }
     for (const page of ['README.md', 'CONTRIBUTING.md']) {
-      const template = fs.readFileSync(path.join(folderOfThisScript, 'templates', page), 'utf8');
+      const template = fs.readFileSync(path.join(folderOfThisScript, 'templates', processModule ? `process.${page}` : page), 'utf8');
       written.set(page, Buffer.from(render(template, values)));
     }
 
@@ -790,10 +939,26 @@ export function moveModule(options, log = console.log) {
     const [author, committer] = gitText(target, ['log', '-1', '--format=%an <%ae>%n%cn <%ce>']).trim().split('\n');
 
     log(`Wrote ${target}: ${written.size} files, one commit, no remote.`);
+    if (processModule) {
+      log(`${name} is a process module (no "lf" block; ${processEntries.join(' and ')} beside its package.json, which listen-fire starts it from). Its repository publishes its npm package and nothing else. Left out: ${LEFT_OUT_OF_A_PROCESS_MODULE}.`);
+    }
     log(`The module is ${sourceDir} at ${commit} (version ${version})${sourceDir === moduleDir ? '' : `, written as ${moduleDir}`}.`);
-    if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
+    if (processModule) log('publishTo is not set: a process module publishes to no registry.');
+    else if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
-    log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
+    if (processModule) log('NOTICE is left out: a process module has no component, so it bundles no package, and npm installs its dependencies.');
+    else log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
+    if (audit.length === 0) log('pnpm overrides: none of the main repository\'s audit overrides applies to this module\'s dependencies, so none is copied into package.json.');
+    else {
+      log(`pnpm overrides copied into package.json, from the main repository's root, because each names a package in this module's dependency closure (sorted by override):`);
+      for (const { key, value, name: overridden, versions } of audit) log(`  "${key}": "${value}" (applies to ${overridden}; the lock holds ${versions.join(', ')})`);
+    }
+    const copied = new Set(audit.map((each) => each.key));
+    const left = Object.entries(allAudit).filter(([key]) => !copied.has(key));
+    for (const [key, value] of left) log(`  not copied: "${key}": "${value}" (no package named ${overriddenName(key)} is in the lock's closure of this module)`);
+    if (Object.keys(allAudit).length > 0) log(`${AUDIT_DATA_FILE} holds all ${Object.keys(allAudit).length} audit overrides of the main repository's root at ${commit.slice(0, 12)}: after every install the written repository's check, and the offline proof, check the install against all of them, so a package only a fresh install reaches is still held to its patched version, or the check fails by name.`);
+    if (npmOverride === undefined) log(`npm overrides: ${NPM_OVERRIDES_FILE} holds none for ${name}.`);
+    else log(`npm overrides written into package.json from ${NPM_OVERRIDES_FILE}: ${JSON.stringify(npmOverride.overrides)}, because ${npmOverride.reason}`);
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
     else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
     log('');

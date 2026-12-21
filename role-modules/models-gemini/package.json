@@ -23,6 +23,7 @@
     "@anthropic-ai/sdk": "^0.126.0",
     "@google/genai": "^2.24.0",
     "@listen-fire/anthropic": "workspace:^",
+    "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
     "@listen-fire/model-providers": "workspace:^",
     "@listen-fire/module-kit": "workspace:^",

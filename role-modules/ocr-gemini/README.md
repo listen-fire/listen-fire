@@ -1,6 +1,6 @@
 # ocr=@lf/gemini
 
-The ocr role (text from scans) answered by Google's Gemini API with an API key, as a TypeScript module that the module kit builds into a WebAssembly component. It ports `modules/models/ocr.ts`, with the Google SDK replaced by the component's `fetch`.
+The ocr role (text from scans) answered by Google's Gemini API with an API key, as a TypeScript module that the module kit builds into a WebAssembly component. It ports the OCR of the old Node form, `@listen-fire/models`, with the Google SDK replaced by the component's `fetch`.
 
 - It exports `lf:module/ocr@0.1.0` and answers `ocr.read` and `ocr.prices` ([the ocr slot's methods](../../docs/contracts/ocr-slot.md)).
 - A read is one request to `POST /v1beta/models/<model>:generateContent`. The file goes inline (base64) beside an instruction to transcribe it; the reply is read whole. The key goes in the `x-goog-api-key` header, so no address holds it.
@@ -45,11 +45,11 @@ listen-fire ends an ocr call at 600 seconds (`LF_ROLE_OCR_DEADLINE_MS`), and sen
 
 ## What it does not do yet
 
-- It has no Google Cloud mode (a service account, a project and a region); `ocr=@lf/document-ai` is the module for that.
+- It has no Google Cloud mode (a service account, a project and a region); the npm package `@listen-fire/document-ai` is the module for that.
 - A request that has timed out is abandoned, not ended: the component's `fetch` takes no abort signal, so the module stops waiting and asks again while the first request may still be running.
 - It reads a file inline only. It does not use the API's file upload, so a file past `max_file_bytes` is refused, not uploaded.
 - It does not refuse a priced model that is not a chat model (`gemini-embedding-001` is in the price table); such a line is accepted and fails at the vendor.
-- It reads no image of type `image/gif`, which the old Node form (`modules/models/ocr.ts`) passed to the vendor.
+- It reads no image of type `image/gif`, which the old Node form (`@listen-fire/models`) passed to the vendor.
 
 ## Building and testing
 
