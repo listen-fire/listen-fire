@@ -8,6 +8,6 @@ You install it in a listen-fire project by hand. The package ships an install en
 
 {{entries}}
 
-The command in an install entry runs `node` from that folder, so the machine that runs listen-fire needs Node 24, as the package's `engines` says. Install the package in the folder with `npm install {{npmName}}`. The module's own README, `modules/{{name}}/README.md`, says what it does and what each setting means.
+The command in an install entry runs `node` from that folder, so the machine that runs listen-fire needs Node 24, as the package's `engines` says. Install the package in the folder with `npm install {{npmName}}`. The package carries `npm-shrinkwrap.json`, which pins every package `listen-fire add` installs for it, peers included; a person who installs the package with npm directly gets its peers at whatever version npm picks that day. The module's own README, `modules/{{name}}/README.md`, says what it does and what each setting means.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to check the module, fix it and release it.

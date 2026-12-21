@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -263,6 +264,54 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   return { problems, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
 }
 
+/** A loopback registry: the record and the tarball of one package, and a redirect to `upstream` for every other request. */
+function frontRegistry({ tarball, manifest, upstream }) {
+  const bytes = fs.readFileSync(tarball);
+  const file = `-/front/${manifest.name.split('/').pop()}-${manifest.version}.tgz`;
+  const server = http.createServer((request, response) => {
+    const asked = decodeURIComponent(request.url.split('?')[0]).replace(/^\//, '');
+    const here = `http://127.0.0.1:${server.address().port}/`;
+    if (asked === manifest.name) {
+      const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
+      // The npm registry writes _hasShrinkwrap when a version is published; npm reads a dependency's list only when the record says so.
+      const record = { name: manifest.name, 'dist-tags': { latest: manifest.version }, versions: { [manifest.version]: { ...manifest, _hasShrinkwrap: true, dist: { tarball: `${here}${file}`, integrity } } } };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(record));
+    } else if (asked === file) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(bytes);
+    } else {
+      response.writeHead(302, { location: `${upstream}${request.url.replace(/^\//, '')}` });
+      response.end();
+    }
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+/**
+ * What a person who installs the package with npm directly, without listen-fire, gets beside it: npm installs the list inside the package and
+ * the package's peers a second time beside it, by range. Measured, never judged: returns one line for the release log.
+ */
+export async function bareInstallBeside({ tarball, manifest, upstream, scratch }) {
+  const server = await frontRegistry({ tarball, manifest, upstream });
+  try {
+    const project = path.join(scratch, 'bare');
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify({ name: 'bare-install', version: '0.0.0', private: true }, null, 2)}\n`);
+    const front = `http://127.0.0.1:${server.address().port}/`;
+    const args = ['install', `${manifest.name}@${manifest.version}`, '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund', '--no-update-notifier', '--replace-registry-host=never', '--fetch-retries=2', '--fetch-retry-mintimeout=2000', '--fetch-retry-maxtimeout=10000', '--registry', front];
+    const said = `a bare npm install of ${manifest.name}@${manifest.version} (npm without listen-fire: npm ${args.slice(0, -2).join(' ')}, through a loopback registry that answers for this package and sends every other request to ${upstream})`;
+    const ran = await runNpm(args, { cwd: project, env: npmEnvironment(path.join(scratch, 'bare-home')) });
+    if (ran.status !== 0) return `${said}: npm refused (exit ${ran.status}), so nothing was measured; this fails nothing`;
+    const installed = JSON.parse(fs.readFileSync(path.join(project, PLACED_RECORD), 'utf8')).packages ?? {};
+    if (installed[`node_modules/${manifest.name}`]?.hasShrinkwrap !== true) return `${said}: npm did not read the list (no hasShrinkwrap in its record), so nothing was measured; this fails nothing`;
+    const beside = Object.entries(installed).filter(([at]) => at !== `node_modules/${manifest.name}` && !at.startsWith(`node_modules/${manifest.name}/`)).map(([at, entry]) => `${entry.name ?? lastName(at)}@${entry.version}`);
+    return `${said} puts ${beside.length} package${beside.length === 1 ? '' : 's'} beside the package that the list does not hold, at the versions npm picked today${beside.length > 0 ? `: ${beside.join(', ')}` : ''}; this fails nothing`;
+  } finally {
+    server.close();
+  }
+}
+
 const readFromTarball = (tarball, file) => {
   try {
     return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -287,6 +336,7 @@ async function run(args) {
   try {
     const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch });
     console.log(gate.command);
+    console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
     console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
     if (gate.problems.length > 0) {
       console.error(`${manifest.name}@${manifest.version}: what the install listen-fire does placed differs from its ${SHRINKWRAP} in ${gate.problems.length} package${gate.problems.length === 1 ? '' : 's'}:`);
