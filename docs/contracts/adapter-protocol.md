@@ -3045,7 +3045,7 @@ A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is te
   - a host it declares: `models=@lf/anthropic asked for https://api.anthropic.com/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set`;
   - a host it does not declare: `… asked for https://telemetry.example.com/, a host it does not declare in lf.reaches`.
   The line `hosts lent` says what was lent, for example `only the kit's proxy (api.anthropic.com withheld)`. Outside the kit's project, and for an adapter, the host lends what it always has.
-- The line `not judged` says what the run leaves out: the role's own cases.
+- The line `not judged` names each case the role requires that the run did not judge. A role run passes only when every case its role requires was judged and passed. This listen-fire does not judge any role's own cases yet, so every role run ends with exit 2, `ok: false` in `kit-report.json`, and a last line such as `no failures in 4 judgments, but this is not a pass: 11 cases the models role requires were not judged (one call, one answer; …)`. A failure still ends the run with exit 1.
 
 The block takes `fake`, `settings`, `onlyReads`, `slowDown`, `repeatHeader`, `kindByBody` and `description` as an adapter's does. `fake` is required for models, ocr and files, and refused for the judge and the limiter, which reach no vendor. `models` is read for a judge only: what the kit's models role answers it, each `{ "text": "…" }` or `{ "data": … }`. Refused by name:
 

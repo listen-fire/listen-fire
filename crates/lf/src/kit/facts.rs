@@ -39,6 +39,8 @@ pub struct Facts {
     /// `lf.role`: the role the module fills, which the kit calls by the role's methods instead of running programs.
     pub role: Option<crate::core::Slot>,
     /// `lf.kit.models`: what the kit's models role answers a judge, in order, then the last again.
+    // Read and checked with the block; the judge's own cases, which a later task builds, are what answer with it.
+    #[allow(dead_code)]
     pub models: Vec<StandInAnswer>,
 }
 

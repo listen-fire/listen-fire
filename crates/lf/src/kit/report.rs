@@ -72,8 +72,9 @@ impl Covered {
 pub struct RoleJudged {
     pub role: String,
     pub judgments: Vec<RoleJudgment>,
-    /// One sentence: what this run does not judge, and why.
-    pub not_judged: String,
+    /// The cases the role requires that this run made no judgment of, by name. While one is left the run is no
+    /// verdict on the module: it fails if a judgment failed, and otherwise it is not a pass (exit 2).
+    pub not_judged: Vec<&'static str>,
 }
 
 pub struct RoleJudgment {
@@ -222,8 +223,25 @@ impl Report {
         self.coverage.failures().len() + messages + none_ran + refused + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
     }
 
+    /// A pass: nothing failed, and every case the module's role requires was judged.
     pub fn ok(&self) -> bool {
-        self.failure_count() == 0
+        self.failure_count() == 0 && self.required_not_judged().is_empty()
+    }
+
+    /// 0 a pass; 1 a failure; 2 nothing failed but a required case was not judged, which is no verdict on the module.
+    pub fn exit_code(&self) -> i32 {
+        match (self.failure_count(), self.required_not_judged().is_empty()) {
+            (0, true) => 0,
+            (0, false) => super::KIT_TROUBLE,
+            _ => 1,
+        }
+    }
+
+    fn required_not_judged(&self) -> &[&'static str] {
+        match &self.coverage {
+            Covered::Role(judged) => &judged.not_judged,
+            Covered::Adapter(_) | Covered::Functions(_) => &[],
+        }
     }
 
     pub fn to_text(&self) -> String {
@@ -264,7 +282,9 @@ impl Report {
                         out.push_str(&format!("  FAIL  {failure}\n"));
                     }
                 }
-                out.push_str(&line("not judged", &judged.not_judged));
+                if !judged.not_judged.is_empty() {
+                    out.push_str(&line("not judged", &judged.not_judged.join("; ")));
+                }
             }
             Covered::Adapter(_) | Covered::Functions(_) => {
                 for failure in self.coverage.failures() {
@@ -339,7 +359,22 @@ impl Report {
             1 => "1 failure".to_string(),
             n => format!("{n} failures"),
         };
-        out.push_str(&format!("\n{failures}. Report written to {}\n", self.written_to));
+        let verdict = match (&self.coverage, self.failure_count()) {
+            (Covered::Role(judged), 0) if !judged.not_judged.is_empty() => {
+                let made = judged.judgments.len();
+                let left = judged.not_judged.len();
+                format!(
+                    "no failures in {made} {}, but this is not a pass: {left} {} the {} role requires {} not judged ({})",
+                    if made == 1 { "judgment" } else { "judgments" },
+                    if left == 1 { "case" } else { "cases" },
+                    judged.role,
+                    if left == 1 { "was" } else { "were" },
+                    judged.not_judged.join("; ")
+                )
+            }
+            _ => failures,
+        };
+        out.push_str(&format!("\n{verdict}. Report written to {}\n", self.written_to));
         out
     }
 
@@ -410,7 +445,7 @@ impl Report {
                 Covered::Role(judged) => Js::Obj(obj! {
                     "role" => Js::str(&judged.role),
                     "judgments" => Js::Arr(judged.judgments.iter().map(|j| Js::Obj(obj! { "name" => Js::str(j.name), "ok" => Js::Bool(j.failures.is_empty()), "says" => if j.failures.is_empty() { Js::str(&j.says) } else { Js::Null }, "failures" => Js::strings(&j.failures) })).collect()),
-                    "notJudged" => Js::str(&judged.not_judged),
+                    "notJudged" => Js::Arr(judged.not_judged.iter().map(|name| Js::str(*name)).collect()),
                 }),
             },
             "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
@@ -489,6 +524,45 @@ mod tests {
         let clean = report(vec![], vec![]).to_text();
         assert!(clean.contains("\nclean run                   pass\n"), "{clean}");
         assert!(clean.ends_with("\nno failures. Report written to test-modules/kit-fixture/kit-report.json\n"), "{clean}");
+    }
+
+    fn role_run(judgments: Vec<RoleJudgment>, not_judged: Vec<&'static str>) -> Report {
+        Report {
+            module: "models=@acme/models-echo".into(),
+            written_to: "kit-report.json".into(),
+            rests_on: RestsOn::NoVendor,
+            coverage: Covered::Role(RoleJudged { role: "models".into(), judgments, not_judged }),
+            messages: None,
+            passes: vec![],
+            delivered: vec![],
+            refused: vec![],
+            used: vec![],
+        }
+    }
+
+    #[test]
+    fn a_role_run_that_left_a_required_case_unjudged_is_no_pass_and_exits_2() {
+        let passed = || RoleJudgment::of("manifest", Ok("names the models role and lists models.call".into()));
+        let unjudged = role_run(vec![passed()], vec!["one call, one answer", "slow down"]);
+        assert!(!unjudged.ok());
+        assert_eq!(unjudged.exit_code(), 2);
+        let text = unjudged.to_text();
+        assert!(text.contains("\nnot judged                  one call, one answer; slow down\n"), "{text}");
+        assert!(
+            text.ends_with("\nno failures in 1 judgment, but this is not a pass: 2 cases the models role requires were not judged (one call, one answer; slow down). Report written to kit-report.json\n"),
+            "{text}"
+        );
+        let json = unjudged.to_json();
+        assert_eq!(json.get("ok"), Some(&Js::Bool(false)));
+        assert_eq!(json.get("coverage").and_then(|c| c.get("notJudged")), Some(&Js::Arr(vec![Js::str("one call, one answer"), Js::str("slow down")])));
+
+        let failed = role_run(vec![RoleJudgment::of("manifest", Err(vec!["the manifest does not list models.call".into()]))], vec!["slow down"]);
+        assert_eq!((failed.ok(), failed.exit_code()), (false, 1), "a failure is a verdict, whatever was left unjudged");
+        assert!(failed.to_text().ends_with("\n1 failure. Report written to kit-report.json\n"));
+
+        let whole = role_run(vec![passed()], vec![]);
+        assert_eq!((whole.ok(), whole.exit_code()), (true, 0), "every required case judged and passed");
+        assert!(whole.to_text().ends_with("\nno failures. Report written to kit-report.json\n"));
     }
 
     #[test]

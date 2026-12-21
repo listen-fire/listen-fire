@@ -1,7 +1,8 @@
 // The module test kit on a module that fills a role (kit_models_echo/, a models module): through `listen-fire modules test`, with
 // the real binary, the kit makes its project with the module named under `core:` and connected to its fake through
 // `base_url_override`, starts the tool's own bridge for the role, and judges what every module that fills a role must do: its
-// manifest, a method it does not have, an older protocol and a bad request. What it leaves to the role's own cases is said in a line.
+// manifest, a method it does not have, an older protocol and a bad request. Until the role's own cases are judged too, the run is
+// no pass: it exits 2 and its last line names each case the role requires that was not judged.
 // In the kit's project the module is lent only its override's origin: a request to any other host is withheld, written down, and
 // fails the call it was made in, even when the module caught the refusal and answered.
 
@@ -57,10 +58,13 @@ function kit(at: string): { code: number; out: string } {
   return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
 }
 
-test('a module that fills the models role is reached through its bridge, judged on what every role module must do, and ends with no failures', (t) => {
+/** The cases a models module must pass to be listed, none of which this listen-fire judges yet. */
+const MODELS_NOT_JUDGED = 'one call, one answer; a call that spent tokens costs something; the output ceiling; blocks and a continuation ceiling; no continuations when none are allowed; a schema asks for data; slow down; server error on reads; lost answer on reads; fails every time on reads; not signed in';
+
+test('a module that fills the models role is judged on what every role module must do, and is no pass while its role\'s own cases are not judged', (t) => {
   const at = folder(t);
   const ran = kit(at);
-  assert.equal(ran.code, 0, ran.out);
+  assert.equal(ran.code, 2, ran.out);
   assert.ok(ran.out.startsWith('models=@acme/models-echo tested by listen-fire '), ran.out);
   assert.match(ran.out, /\nbase_url_override           the kit's proxy, http:\/\/127\.0\.0\.1:\d+\/v1\n/);
   assert.ok(ran.out.includes('\nmanifest                    names the models role and lists models.call\n'), ran.out);
@@ -68,10 +72,12 @@ test('a module that fills the models role is reached through its bridge, judged 
   assert.ok(ran.out.includes('\nan older protocol           refused as protocol_version (manifest under protocol 1)\n'), ran.out);
   assert.ok(ran.out.includes('\na bad request               refused as bad_request (models.call with no system prompt)\n'), ran.out);
   assert.ok(ran.out.includes("\nhosts lent                  only the kit's proxy (api.echo.example withheld)\n"), ran.out);
-  assert.ok(ran.out.includes("\nnot judged                  the role's own cases and the trouble passes: this listen-fire judges a module that fills the models role only on what every module that fills a role must do\n"), ran.out);
-  assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
-  const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean; module: string; coverage: { role: string; judgments: Array<{ name: string; ok: boolean }> } };
-  assert.equal(report.ok, true);
+  assert.ok(ran.out.includes(`\nnot judged                  ${MODELS_NOT_JUDGED}\n`), ran.out);
+  assert.ok(ran.out.includes(`\nno failures in 4 judgments, but this is not a pass: 11 cases the models role requires were not judged (${MODELS_NOT_JUDGED}). Report written to `), ran.out);
+  assert.ok(!ran.out.includes('\nno failures. '), ran.out);
+  const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean; module: string; coverage: { role: string; judgments: Array<{ name: string; ok: boolean }>; notJudged: string[] } };
+  assert.equal(report.ok, false);
+  assert.equal(report.coverage.notJudged.join('; '), MODELS_NOT_JUDGED);
   assert.equal(report.module, 'models=@acme/models-echo');
   assert.equal(report.coverage.role, 'models');
   assert.deepEqual(report.coverage.judgments.map((j) => [j.name, j.ok]), [['manifest', true], ['a method it does not have', true], ['an older protocol', true], ['a bad request', true]]);

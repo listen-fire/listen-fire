@@ -65,8 +65,8 @@ impl From<&str> for Stop {
     }
 }
 
-/// The exit codes: 0 no failure; 1 the module, its fake or its facts failed; 2 the kit's own trouble or a wrong use.
-const KIT_TROUBLE: i32 = 2;
+/// The exit codes: 0 a pass; 1 the module, its fake or its facts failed; 2 no verdict: the kit's own trouble, a wrong use, or a case the role requires that was not judged.
+pub(super) const KIT_TROUBLE: i32 = 2;
 
 /// What every run of a program needs: the module's facts, the proxy it reaches its vendor through, and the project it runs in.
 struct Bench<'a> {
@@ -590,7 +590,7 @@ fn report_path(facts: &Facts) -> String {
     facts.folder.join("kit-report.json").display().to_string()
 }
 
-/// `report` written beside the module and printed; 0 when nothing failed.
+/// `report` written beside the module and printed; its exit code (`Report::exit_code`).
 fn reported(report: Report, options: &KitOptions) -> Result<i32, Stop> {
     let written_to = &report.written_to;
     std::fs::write(written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| Stop::Kit(format!("cannot write {written_to}: {e}")))?;
@@ -599,7 +599,7 @@ fn reported(report: Report, options: &KitOptions) -> Result<i32, Stop> {
     } else {
         print!("{}", report.to_text());
     }
-    Ok(if report.ok() { 0 } else { 1 })
+    Ok(report.exit_code())
 }
 
 /// Where the real system is: `--vendor-url` (it may carry a path the vendor's root lives under), else the first host the module says it reaches.

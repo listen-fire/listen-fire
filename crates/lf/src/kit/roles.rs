@@ -48,14 +48,63 @@ fn bad_request(role: Slot) -> Option<(&'static str, Js, &'static str)> {
 /// The question the judge slot's conformance cases ask (module-runtime `conformance.ts`).
 const JUDGE_QUESTION: &str = r#"{ "asserted": { "name": "Acme" }, "candidates": [{ "recordType": "Company", "externalId": "c1", "data": { "name": "ACME Inc" } }, { "recordType": "Company", "externalId": "c2", "data": { "name": "Acme Ltd" } }], "recordType": "Company", "constraints": { "any": [{ "all": [{ "field": "name", "fuzzy": true }] }] }, "languageVersion": "0.12.0" }"#;
 
-/// What this run leaves to the role's own cases, said in one line so a reader sees the run is not the whole of what a role is held to.
-fn not_judged(role: Slot, facts: &Facts) -> String {
-    let own = match role {
-        Slot::Limiter => "the limiter's own cases, among them its 35 refused requests (limiter-buckets.json)".to_string(),
-        Slot::Judge => format!("the judge's own cases, for which lf.kit.models declares {} {}", facts.models.len(), if facts.models.len() == 1 { "answer" } else { "answers" }),
-        _ => "the role's own cases and the trouble passes".to_string(),
-    };
-    format!("{own}: this listen-fire judges a module that fills the {} role only on what every module that fills a role must do", role.name())
+/// The cases a module that fills `role` must pass to be listed (the design's sections 2.1 to 2.5), by the name its
+/// judgment carries. A case counts as judged only when the run made a judgment of that name; while one is not, the
+/// run is no pass (`Report::exit_code`). A task that builds a role's cases judges them under these names.
+pub fn required_cases(role: Slot) -> &'static [&'static str] {
+    const VENDOR_PASSES: [&str; 5] = ["slow down", "server error on reads", "lost answer on reads", "fails every time on reads", "not signed in"];
+    const MODELS: &[&str] = &[
+        "one call, one answer",
+        "a call that spent tokens costs something",
+        "the output ceiling",
+        "blocks and a continuation ceiling",
+        "no continuations when none are allowed",
+        "a schema asks for data",
+        VENDOR_PASSES[0],
+        VENDOR_PASSES[1],
+        VENDOR_PASSES[2],
+        VENDOR_PASSES[3],
+        VENDOR_PASSES[4],
+    ];
+    const OCR: &[&str] = &[
+        "a scanned PDF is read",
+        "an image is read as one page",
+        "a read that read pages costs something",
+        "bytes of a type the module does not read",
+        "a file of exactly the host's file cap",
+        VENDOR_PASSES[0],
+        VENDOR_PASSES[1],
+        VENDOR_PASSES[2],
+        VENDOR_PASSES[3],
+        VENDOR_PASSES[4],
+    ];
+    const FILES: &[&str] = &[
+        "a round trip of bytes",
+        "a round trip at the cap",
+        "a file never stored",
+        "two files of one name",
+        "a delete",
+        "slow down",
+        "server error on reads or writes",
+        "lost answer on writes",
+        "fails every time on reads or writes",
+        "not signed in",
+    ];
+    const JUDGE: &[&str] = &["a question is answered", "it asks through the host", "the models role fails every time", "the models role answers text the judge did not ask for"];
+    const LIMITER: &[&str] = &["the limiter contract", "the 35 refused requests", "the bucket sizes", "two callers at once", "the database goes away", "the database never answers"];
+    match role {
+        Slot::Models => MODELS,
+        Slot::Ocr => OCR,
+        Slot::Files => FILES,
+        Slot::Judge => JUDGE,
+        Slot::Limiter => LIMITER,
+        Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => &[],
+    }
+}
+
+/// The cases of `required` that no judgment of the run is named after.
+fn not_judged(required: &[&'static str], judgments: &[RoleJudgment]) -> Vec<&'static str> {
+    required.iter().copied().filter(|case| !judgments.iter().any(|judgment| judgment.name == *case)).collect()
 }
 
 /// The run: the kit's project with the module named under `core:` and connected, its bridge, and the judgments every role module meets.
@@ -95,7 +144,8 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         }
         None => (RestsOn::NoVendor, None, vec![lent]),
     };
-    let coverage = Covered::Role(RoleJudged { role: role.name().to_string(), judgments, not_judged: not_judged(role, facts) });
+    let not_judged = not_judged(required_cases(role), &judgments);
+    let coverage = Covered::Role(RoleJudged { role: role.name().to_string(), judgments, not_judged });
     reported(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
 }
 
@@ -321,6 +371,20 @@ mod tests {
         assert_eq!(hosts_lent(Slot::Models, true, &["api.anthropic.com".to_string()]), "only the kit's proxy (api.anthropic.com withheld)");
         assert_eq!(hosts_lent(Slot::Files, true, &[]), "only the kit's proxy");
         assert_eq!(hosts_lent(Slot::Judge, false, &[]), "none: a module that fills the judge role reaches no vendor");
+    }
+
+    #[test]
+    fn a_required_case_counts_as_judged_only_when_a_judgment_is_named_after_it() {
+        let judged = |name: &'static str| RoleJudgment::of(name, Ok("said".into()));
+        assert_eq!(not_judged(&["one call, one answer", "slow down"], &[judged("manifest"), judged("slow down")]), vec!["one call, one answer"]);
+        assert_eq!(not_judged(&["slow down"], &[judged("slow down")]), Vec::<&str>::new());
+        // Until the tasks that build each role's cases land, the judgments every role module meets leave each role's
+        // required cases unjudged, so no role run passes yet.
+        let generic = [judged("manifest"), judged("a method it does not have"), judged("an older protocol"), judged("a bad request")];
+        for role in [Slot::Models, Slot::Ocr, Slot::Files, Slot::Judge, Slot::Limiter] {
+            assert!(!required_cases(role).is_empty(), "{}", role.name());
+            assert_eq!(not_judged(required_cases(role), &generic), required_cases(role).to_vec(), "{}", role.name());
+        }
     }
 
     #[test]
