@@ -56,6 +56,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: A release is not an offline proof
+        env:
+          REPOSITORY_VARIABLE: ${{ vars.LF_OFFLINE_PROOF }}
+        run: |
+          [ -z "${LF_OFFLINE_PROOF:-}" ] && [ -z "$REPOSITORY_VARIABLE" ] || { echo "Expected LF_OFFLINE_PROOF to be unset in a release; it marks a run that is an offline proof."; exit 1; }
       - name: The tag is on a commit of the default branch
         run: scripts/tag-on-default-branch.sh
       - uses: pnpm/action-setup@v3
@@ -108,6 +113,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: A release is not an offline proof
+        env:
+          REPOSITORY_VARIABLE: ${{ vars.LF_OFFLINE_PROOF }}
+        run: |
+          [ -z "${LF_OFFLINE_PROOF:-}" ] && [ -z "$REPOSITORY_VARIABLE" ] || { echo "Expected LF_OFFLINE_PROOF to be unset in a release; it marks a run that is an offline proof."; exit 1; }
       - name: The tag is on a commit of the default branch
         run: scripts/tag-on-default-branch.sh
       - uses: actions/setup-node@v4

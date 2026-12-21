@@ -2418,6 +2418,132 @@ test('gate: the install listen-fire does places the list npm made exactly, the p
 });
 
 
+// ---- publish-module.sh: no route stages a package the gate has not passed ----
+
+// A written repository holding publish-module.sh and the gate, with the process module at modules/mod. `npm stage` is a stub that writes its
+// command line to stage-record and exits 0; every other npm command is the real npm, so the gate runs for real against the loopback registry.
+function publishRoot(manifest) {
+  const root = npmListRoot(manifest, {});
+  for (const file of ['publish-module.sh', 'program.sh', 'read-module.mjs', 'sha256.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+  put(root, 'programs.json', JSON.stringify({ newest: '0.0.0' }));
+  put(root, 'modules/mod/lf-external.yaml', 'name: mod\n');
+  const realNpm = execFileSync('which', ['npm'], { encoding: 'utf8' }).trim();
+  put(root, 'bin/npm', `#!/bin/sh\ncase "$1" in\n  --version) echo 11.21.3 ;;\n  stage) echo "$*" >> "${root}/stage-record" ;;\n  *) exec "${realNpm}" "$@" ;;\nesac\n`);
+  put(root, 'bin/listen-fire', '#!/bin/sh\nexit 1\n');
+  put(root, 'scripts/tag-on-default-branch.sh', '#!/bin/sh\nexit 0\n');
+  // Stands in for check-module.sh: puts the tarball a test names where the real one puts what it packed, and writes its record.
+  put(root, 'scripts/check-module.sh', `#!/bin/sh\nset -e\nmkdir -p "${root}/.checked"\ncp "$TEST_TARBALL" "${root}/.checked/mod.tgz"\necho "$(node "${root}/scripts/sha256.mjs" "${root}/.checked/mod.tgz") .checked/mod.tgz" > "${root}/.checked/mod.sha256"\n`);
+  for (const file of ['bin/npm', 'bin/listen-fire', 'scripts/check-module.sh', 'scripts/publish-module.sh', 'scripts/tag-on-default-branch.sh']) fs.chmodSync(path.join(root, file), 0o755);
+  return root;
+}
+function publish(root, { flags = [], tarball, registry, env = {} }) {
+  fs.mkdirSync(path.join(root, '.checked'), { recursive: true });
+  fs.copyFileSync(tarball, path.join(root, '.checked/mod.tgz'));
+  fs.writeFileSync(path.join(root, '.checked/mod.sha256'), `${execFileSync(process.execPath, [path.join(root, 'scripts/sha256.mjs'), tarball], { encoding: 'utf8' }).trim()} .checked/mod.tgz\n`);
+  fs.rmSync(path.join(root, 'stage-record'), { force: true });
+  loopbackOnly(registry);
+  return runAsync('bash', [path.join(root, 'scripts/publish-module.sh'), ...flags, 'modules/mod'], {
+    cwd: root,
+    env: { ...process.env, GITHUB_ACTIONS: '', GITHUB_REF_NAME: 'mod-v1.0.0', LF_PROGRAMS: path.join(root, 'bin/listen-fire'), LF_NPM_REGISTRY: registry, LF_OFFLINE_PROOF: '', TEST_TARBALL: tarball, PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, ...env },
+  });
+}
+
+test('publish-module.sh: a list that fails the gate stages nothing, with or without --checked; a list that passes is staged; under LF_OFFLINE_PROOF=1 it refuses to stage', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of FIXTURE_PACKAGES) registry.add(manifest);
+    const made = npmListRoot(WITH_PEER, {});
+    assert.equal((await makeList(made, registry.url)).status, 0);
+    const list = JSON.parse(fs.readFileSync(path.join(made, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    const { devDependencies: _dev, ...published } = WITH_PEER;
+    const good = registry.pack(published, { 'npm-shrinkwrap.json': JSON.stringify(list) });
+    const different = structuredClone(list);
+    different.packages['node_modules/leaf'].integrity = realSri('another file');
+    const bad = registry.pack(published, { 'npm-shrinkwrap.json': JSON.stringify(different) });
+    const root = publishRoot(WITH_PEER);
+    const staged = () => fs.existsSync(path.join(root, 'stage-record'));
+
+    for (const flags of [[], ['--checked']]) {
+      const refused = await publish(root, { flags, tarball: bad, registry: registry.url });
+      assert.notEqual(refused.status, 0, `${flags}: ${refused.stdout}${refused.stderr}`);
+      assert.match(refused.stdout + refused.stderr, /EINTEGRITY|one package different: npm installed leaf/);
+      assert.ok(!staged(), `${flags}: npm stage was reached with a list that fails the gate`);
+
+      const passed = await publish(root, { flags, tarball: good, registry: registry.url });
+      assert.equal(passed.status, 0, `${flags}: ${passed.stdout}${passed.stderr}`);
+      assert.match(passed.stdout, /the install listen-fire add does placed exactly/);
+      assert.ok(staged(), `${flags}: the passing list was not staged`);
+      assert.match(fs.readFileSync(path.join(root, 'stage-record'), 'utf8'), /^stage publish \S+\/\.checked\/mod\.tgz /);
+    }
+
+    // The gate also runs under --npm-only, the third way to reach the stage.
+    const npmOnly = await publish(root, { flags: ['--npm-only', '--checked'], tarball: bad, registry: registry.url });
+    assert.notEqual(npmOnly.status, 0, npmOnly.stdout + npmOnly.stderr);
+    assert.ok(!staged(), '--npm-only staged a list that fails the gate');
+
+    for (const flags of [[], ['--checked']]) {
+      const offline = await publish(root, { flags, tarball: good, registry: registry.url, env: { LF_OFFLINE_PROOF: '1' } });
+      assert.notEqual(offline.status, 0, offline.stdout + offline.stderr);
+      assert.match(offline.stderr, /Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found "1", which marks a run that is an offline proof, not a release/);
+      assert.ok(!staged(), `${flags}: LF_OFFLINE_PROOF=1 staged`);
+    }
+    // The offline proof itself never reaches the stage: LF_SKIP_NPM ends the run before it.
+    const proof = await publish(root, { flags: ['--checked'], tarball: bad, registry: registry.url, env: { LF_OFFLINE_PROOF: '1', LF_SKIP_NPM: '1' } });
+    assert.equal(proof.status, 0, proof.stdout + proof.stderr);
+    assert.ok(!staged());
+  } finally {
+    await registry.close();
+  }
+});
+
+test('the release workflow refuses LF_OFFLINE_PROOF in both jobs before anything else runs, and its gate step is unconditional', () => {
+  const workflow = fs.readFileSync(path.join(moveProcess(makeProcessCheckout()), '.github/workflows/publish.yml'), 'utf8');
+  for (const job of [workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:')), workflow.slice(workflow.indexOf('\n  publish:'))]) {
+    const steps = job.split('\n      - ').slice(1);
+    const refusing = steps.findIndex((step) => /LF_OFFLINE_PROOF[^\n]*\n[^\n]*exit 1|exit 1[^\n]*/.test(step) && /A release is not an offline proof/.test(step));
+    const tagCheck = steps.findIndex((step) => /tag-on-default-branch/.test(step));
+    assert.ok(refusing >= 0 && refusing < tagCheck, `the refusal comes before the tag check: ${refusing}, ${tagCheck}`);
+    assert.match(steps[refusing], /vars\.LF_OFFLINE_PROOF/);
+  }
+  const gate = workflow.slice(workflow.indexOf('- name: The npm tarball installs exactly the list it carries'));
+  assert.ok(!/^\s+(if|continue-on-error):/m.test(gate.slice(0, gate.indexOf('- name: Upload'))), 'the gate step has no condition and does not continue on error');
+  assert.ok(!/\|\|\s*true/.test(workflow));
+});
+
+test('publish-module.sh: the registry the gate reads is npm\'s unless a loopback address is named, and a named address is refused in GitHub Actions', { skip: NO_NPM }, async () => {
+  const root = publishRoot(WITH_PEER);
+  const tarball = path.join(root, 'any.tgz');
+  fs.copyFileSync(path.join(root, 'modules/mod/package.json'), tarball);
+  const elsewhere = await publish(root, { tarball, registry: 'http://127.0.0.1:9/', env: { LF_NPM_REGISTRY: 'https://example.com/' } });
+  assert.notEqual(elsewhere.status, 0);
+  assert.match(elsewhere.stderr, /Expected LF_NPM_REGISTRY to be an http address on 127\.0\.0\.1, as http:\/\/127\.0\.0\.1:<port>\/; found "https:\/\/example\.com\/"/);
+  const actions = await publish(root, { tarball, registry: 'http://127.0.0.1:9/', env: { GITHUB_ACTIONS: 'true' } });
+  assert.notEqual(actions.status, 0);
+  assert.match(actions.stderr, /Expected LF_NPM_REGISTRY to be unset in GitHub Actions/);
+});
+
+test('publish-module.sh: the one place a command can reach npm stage or npm publish in a written repository is publish-module.sh, after the gate', () => {
+  const target = moveProcess(makeProcessCheckout());
+  const stagers = [];
+  const walk = (folder) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const at = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(at);
+      else if (/\bnpm\s+(stage|publish)\b|\bpnpm\s+(publish|release)\b/.test(fs.readFileSync(at, 'utf8').split('\n').filter((line) => !/^\s*#/.test(line)).join('\n'))) stagers.push(path.relative(target, at));
+    }
+  };
+  walk(target);
+  assert.deepEqual(stagers.sort(), ['package.json', 'scripts/publish-module.sh'].filter((file) => stagers.includes(file)), `files that can reach a publish: ${stagers}`);
+  const script = fs.readFileSync(path.join(target, 'scripts/publish-module.sh'), 'utf8');
+  const code = script.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  const gate = code.search(/install-matches-shrinkwrap\.mjs/);
+  const stage = code.search(/npm stage publish/);
+  assert.ok(gate > 0 && stage > gate, `the gate (${gate}) comes before npm stage (${stage})`);
+  assert.equal([...code.matchAll(/npm stage publish/g)].length, 1, 'one place stages');
+  assert.ok(!/npm publish/.test(code), 'nothing runs npm publish');
+});
+
 // ---- npm overrides for one module, from data/npm-overrides.json ----
 
 test('npm overrides: the data file holds one entry per module, each with a reason; the move writes a process module\'s entry into its package.json and says why', () => {

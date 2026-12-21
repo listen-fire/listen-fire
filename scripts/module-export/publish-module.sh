@@ -36,6 +36,16 @@
 # LF_PUBLISH_TO is refused in GitHub Actions; elsewhere the script says, before
 # it sends anything, where it publishes and what publishTo says (not under
 # --npm-only, which sends nothing to the registry).
+# Every route that stages the npm tarball goes through this script's one `npm
+# stage`, and just before it the tarball is run through
+# scripts/install-matches-shrinkwrap.mjs (the install listen-fire add does,
+# compared with the list the tarball carries): a tarball that fails stages
+# nothing, with or without --checked and under --npm-only. The gate reads the
+# npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
+# on 127.0.0.1, and is refused in GitHub Actions. LF_OFFLINE_PROOF=1 marks a
+# run that is an offline proof, which cannot reach the registry: such a run
+# stages nothing (the proof sets LF_SKIP_NPM), and staging with it set is
+# refused.
 # A process module (no lf block, an lf-external*.yaml beside its package.json)
 # has no component: nothing goes to a registry and no line is printed for the
 # modules list. Its record holds the npm tarball alone, which is staged.
@@ -77,6 +87,13 @@ if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ] && [ "$kind" != proces
   # Its own statement, so that a failed read stops the script with the reader's message.
   declared="$(env -u LF_PUBLISH_TO node "$root/scripts/read-module.mjs" "$folder" publish-to)"
   echo "Publishing to $(shown "$publish_to") (LF_PUBLISH_TO), not to $(shown "$declared"), which is publishTo in modules/$name/package.json." >&2
+fi
+# The registry the gate installs from: npm's, or, for a test, an http address on this machine's loopback.
+gate_registry="https://registry.npmjs.org/"
+if [ -n "${LF_NPM_REGISTRY:-}" ]; then
+  [ -z "${GITHUB_ACTIONS:-}" ] || { echo "Expected LF_NPM_REGISTRY to be unset in GitHub Actions, where the gate reads the npm registry; found $(shown "$LF_NPM_REGISTRY")." >&2; exit 1; }
+  [[ "$LF_NPM_REGISTRY" =~ ^http://127\.0\.0\.1:[0-9]+/$ ]] || { echo "Expected LF_NPM_REGISTRY to be an http address on 127.0.0.1, as http://127.0.0.1:<port>/; found $(shown "$LF_NPM_REGISTRY")." >&2; exit 1; }
+  gate_registry="$LF_NPM_REGISTRY"
 fi
 component=""
 [ "$kind" = process ] || component="modules/$name/$(read_module component)"
@@ -137,7 +154,7 @@ fi
 ways_on() {
   cat >&2 <<EOF
 - If an earlier run for $tag published the component and then failed on npm, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's check tested, finds them in the registry, and goes on to npm.
-- If that run's files have expired, run publish.yml by hand from the tag $tag with npm_only checked, or GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name. npm then gets a second build of the same source, a different file from the registry's.
+- If that run's files have expired, run GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name. npm then gets a second build of the same source, a different file from the registry's.
 - Otherwise, raise version in modules/$name/package.json and push a new tag.
 EOF
 }
@@ -237,6 +254,11 @@ if [ "${LF_SKIP_NPM:-}" = "1" ]; then
   exit 0
 fi
 
+# An offline proof has no registry to read, so a run that says it is one never stages: the release is the run that reads the registry.
+[ -z "${LF_OFFLINE_PROOF:-}" ] || { echo "Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found $(shown "$LF_OFFLINE_PROOF"), which marks a run that is an offline proof, not a release." >&2; exit 1; }
+step "the npm tarball installs exactly the list it carries"
+# The one gate every route to npm stage passes, on the file that is staged next.
+node "$root/scripts/install-matches-shrinkwrap.mjs" "$tarball" --registry "$gate_registry"
 step "stage the npm tarball the check tested"
 npm_version="$(npm --version)"
 node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && b >= 15) ? 0 : 1)' "$npm_version" ||
