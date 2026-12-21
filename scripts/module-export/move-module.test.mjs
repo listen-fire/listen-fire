@@ -2421,6 +2421,38 @@ test('gate: the packed file is read the way listen-fire add reads it (files_in a
   refused(plain, /unpacks to more than 1000 bytes, the most listen-fire reads of a package file \(LF_NODE_PACKAGE_MAX_BYTES\)/, 1000);
 });
 
+test('pack check: a packed file is read strictly before anything is unpacked; a symbolic link entry, a hard link entry and a path that climbs out are each refused by name, and nothing is written outside the scratch folder', () => {
+  const root = packRoot({ shrinkwrap: goodShrinkwrap() });
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  const good = [{ name: 'package/', type: '5' }, { name: 'package/package.json', body: '{"name":"x"}' }];
+  const cases = [
+    ['a symbolic link entry', [...good, { name: 'package/link', type: '2' }, { name: 'package/link/escape.txt', body: 'written through the link' }], /holds "package\/link", an entry that is neither a file nor a folder \(tar type "2"\)/],
+    ['a hard link entry', [...good, { name: 'package/hard', type: '1' }, { name: 'package/hard', body: 'written through the link' }], /holds "package\/hard", an entry that is neither a file nor a folder \(tar type "1"\)/],
+    ['a path that climbs out', [...good, { name: 'package/../../outside/escape.txt', body: 'written outside' }], /holds "package\/\.\.\/\.\.\/outside\/escape\.txt", a name with an empty, `\.` or `\.\.` part/],
+    ['an absolute path', [...good, { name: `${outside}/escape.txt`, body: 'written outside' }], /which is not inside its top folder package\//],
+  ];
+  for (const [what, entries, said] of cases) {
+    const file = path.join(root, 'given.tgz');
+    fs.writeFileSync(file, rawTarball(entries));
+    const out = path.join(root, 'work', 'out');
+    fs.rmSync(path.join(root, 'work'), { recursive: true, force: true });
+    const ran = spawnSync(process.execPath, [path.join(root, 'scripts/pack-module.mjs'), path.join(root, 'modules/procy'), out, '--packed', file], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(ran.status, 0, `${what}: ${ran.stdout}`);
+    assert.match(ran.stderr, said, what);
+    assert.deepEqual(fs.readdirSync(out), ['packed.tgz'], `${what}: nothing is unpacked once a file is refused`);
+    assert.deepEqual(fs.readdirSync(outside), [], `${what}: nothing written outside the scratch folder`);
+    assert.ok(!fs.existsSync(path.join(root, 'work', 'escape.txt')) && !fs.existsSync(path.join(root, 'escape.txt')), `${what}: nothing written above it`);
+  }
+});
+
+test('the release path unpacks a packed file with no tar of its own: verify-module.sh and pack-module.mjs run no tar', () => {
+  for (const file of ['verify-module.sh', 'pack-module.mjs']) {
+    const code = fs.readFileSync(path.join(here, file), 'utf8').split('\n').filter((line) => !/^\s*(#|\/\/)/.test(line)).join('\n');
+    assert.ok(!/\btar\b/.test(code), `${file} runs tar: ${code.split('\n').filter((line) => /\btar\b/.test(line)).join(' | ')}`);
+  }
+});
+
 test('gate: what npm recorded and what the disk holds are each compared with the list: one more, one less and one different are each named', () => {
   const pinned = (version, extra = {}) => ({ version, integrity: realSri(version), mayBeAbsent: false, name: 'x', ...extra });
   const expected = new Map([['node_modules/a', pinned('1.0.0', { name: 'a' })], ['node_modules/b', pinned('1.0.0', { name: 'b' })], ['node_modules/c', pinned('1.0.0', { name: 'c' })], ['node_modules/o', pinned('1.0.0', { name: 'o', mayBeAbsent: true })]]);
@@ -2743,13 +2775,14 @@ function verifyRoot({ registryUrl, integrity }) {
   assert.equal(made.status, 0, made.stdout + made.stderr);
   const list = fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8');
   fs.rmSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'));
-  const pack = ({ packed = manifest, shrinkwrap = list, entry = 'name: procy\n' } = {}) => {
+  const pack = ({ packed = manifest, shrinkwrap = list, entry = 'name: procy\n', link = false } = {}) => {
     const dir = fs.mkdtempSync(path.join(root, 'pack-'));
     put(dir, 'package/package.json', JSON.stringify(packed));
     put(dir, 'package/npm-shrinkwrap.json', shrinkwrap);
     put(dir, 'package/lf-external.yaml', entry);
     put(dir, 'package/dist/index.js', 'module.exports = 1;\n');
     put(dir, 'package/dist/index.d.ts', 'export {};\n');
+    if (link) fs.symlinkSync('..', path.join(dir, 'package/escape'));
     const file = path.join(dir, 'procy.tgz');
     execFileSync('tar', ['-czf', file, '-C', dir, 'package']);
     return file;
@@ -2785,6 +2818,7 @@ test('verify-module.sh, run as the verify job runs it in a checkout with no node
       [pack({ entry: 'name: procy\ncommand: other\n' }), /package\/lf-external\.yaml inside the tarball the test job packed to be byte for byte modules\/procy\/lf-external\.yaml/],
       [pack({ packed: { ...manifest, lfNode: { reachesAnyHost: true } } }), /Expected lfNode inside the tarball the test job packed to be the committed one/],
       [pack({ packed: { ...manifest, types: undefined } }), /types is not set/],
+      [pack({ link: true }), /holds "package\/escape", an entry that is neither a file nor a folder \(tar type "2"\)/],
     ];
     for (const [tarball, said] of refusals) {
       fs.rmSync(path.join(root, 'output'), { force: true });

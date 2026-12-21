@@ -2,7 +2,7 @@
 # The release's verify job, for a process module: judges the npm tarball the
 # test job packed, in a fresh checkout where none of the repository's packages
 # is installed, so no package's code has run here before the verdict. It runs
-# only git's checkout, Node, npm and tar, and these scripts.
+# only git's checkout, Node, npm and these scripts; it unpacks the file with no tar.
 #   1. makes npm-shrinkwrap.json from the committed pnpm-lock.yaml
 #      (scripts/make-shrinkwrap.mjs --lock) and holds the list inside the file
 #      to it byte for byte;
@@ -58,20 +58,21 @@ fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-verify-XXXXXX")"
 trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
 step() { printf '\n== %s: %s\n' "$name" "$*"; }
-from_file() { tar -xzOf "$tested" "package/$1" 2>/dev/null; }
+# Reads one file of the packed file after the strict reader has judged every entry of it; nothing is unpacked, so no tool follows a link or a name the file chose.
+from_file() { node "$root/scripts/read-packed.mjs" "$tested" "$1"; }
 
 step "the list, made from the committed pnpm-lock.yaml, is the one the file carries"
 node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml" "${lock_registry[@]+"${lock_registry[@]}"}"
-from_file npm-shrinkwrap.json >"$scratch/carried.json" || { echo "Expected the tarball the test job packed to hold package/npm-shrinkwrap.json; it holds none. Nothing is kept." >&2; exit 1; }
+from_file npm-shrinkwrap.json >"$scratch/carried.json" || exit 1
 cmp -s "$scratch/carried.json" "$folder/npm-shrinkwrap.json" || { echo "Expected the npm-shrinkwrap.json inside the tarball the test job packed to be byte for byte the one made here from the committed pnpm-lock.yaml; it differs. Nothing is kept." >&2; exit 1; }
 
 step "the install entries and the hosts it declares are the committed ones"
 for entry in "$folder"/lf-external*.yaml; do
   file="$(basename "$entry")"
-  from_file "$file" >"$scratch/entry" || { echo "Expected the tarball the test job packed to hold package/$file; it holds none. Nothing is kept." >&2; exit 1; }
+  from_file "$file" >"$scratch/entry" || exit 1
   cmp -s "$scratch/entry" "$entry" || { echo "Expected package/$file inside the tarball the test job packed to be byte for byte modules/$name/$file; it differs. Nothing is kept." >&2; exit 1; }
 done
-from_file package.json >"$scratch/package.json" || { echo "Expected the tarball the test job packed to hold package/package.json; it holds none. Nothing is kept." >&2; exit 1; }
+from_file package.json >"$scratch/package.json" || exit 1
 node -e '
   const fs = require("node:fs");
   const [packed, committed] = process.argv.slice(1).map((file) => JSON.parse(fs.readFileSync(file, "utf8")).lfNode);

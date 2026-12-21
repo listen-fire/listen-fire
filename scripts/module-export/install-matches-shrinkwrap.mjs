@@ -492,7 +492,7 @@ function extendedOf(body) {
 }
 
 /**
- * The files `wanted` names inside an npm package file, read strictly as listen-fire's files_in reads it, so that the check never reads one
+ * The files `wanted` names (every file when `wanted` is null) inside an npm package file, read strictly as listen-fire's files_in reads it, so that the check never reads one
  * file where npm unpacks another: only files and folders, under `package/`, each name plain (no `..`, `.` or empty part) and outside any
  * `node_modules`, no two names the same when case is ignored, and an extended header's size the header's own. A Refusal says what it holds.
  */
@@ -551,7 +551,7 @@ export function filesIn(bytes, wanted, most = packageMaxBytes()) {
     const key = name.replace(/\/+$/, '').toLowerCase();
     if (names.has(key)) throw new Refusal(`holds ${shown(name)} twice, or with another of the same name but for case`);
     names.add(key);
-    if (!folder && wanted.includes(inside)) found.set(inside, Buffer.from(body));
+    if (!folder && (wanted === null || wanted.includes(inside))) found.set(inside, Buffer.from(body));
   }
   return found;
 }

@@ -18,11 +18,12 @@
 //       so it runs neither pnpm nor npm.
 import { execFileSync } from 'node:child_process';
 import { builtinModules } from 'node:module';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brokenText, checkShrinkwrapPackages, readOverrides } from './audit-overrides.mjs';
 import { Refusal, loadSemver } from './load-semver.mjs';
+import { filesIn } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap } from './make-shrinkwrap.mjs';
 
 const [givenFolder, givenOut, ...rest] = process.argv.slice(2);
@@ -66,8 +67,24 @@ if (tarballs.length !== 1) {
   process.exit(1);
 }
 const tarball = join(out, tarballs[0]);
-execFileSync('tar', ['-xzf', tarball, '-C', out]);
+// The file is read by the strict reader and nothing else: it refuses every entry that is not a plain file or a folder, and every name that is
+// absolute, climbs out with `..` or lies outside package/, before one byte is written; then each file is written under `out` by this script, so
+// no tool follows a link or a name the file chose.
 const unpacked = join(out, 'package');
+try {
+  for (const [inside, bytes] of filesIn(readFileSync(tarball), null)) {
+    mkdirSync(dirname(join(unpacked, inside)), { recursive: true });
+    writeFileSync(join(unpacked, inside), bytes);
+  }
+} catch (error) {
+  if (!(error instanceof Refusal)) throw error;
+  console.error(`The packed file ${tarball} ${error.message}, so listen-fire add refuses it (it reads a package file this way). Nothing was unpacked.`);
+  process.exit(1);
+}
+if (!existsSync(join(unpacked, 'package.json'))) {
+  console.error(`Expected ${tarball} to hold package/package.json; it holds none.`);
+  process.exit(1);
+}
 const packed = JSON.parse(readFileSync(join(unpacked, 'package.json'), 'utf8'));
 
 const problems = [];
