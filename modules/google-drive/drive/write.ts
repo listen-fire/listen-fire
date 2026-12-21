@@ -27,7 +27,7 @@ import type { ModuleLog } from 'module-kit';
 import type { ModuleFileStreams } from 'module-kit/define';
 import type { RequestBodySource } from 'module-kit/request_body';
 import type { DriveGrants } from '../grants';
-import type { GoogleDriveClient } from './drive_client';
+import { holdsControlCharacter, shown, type GoogleDriveClient } from './drive_client';
 import type {
   DeleteInput,
   DeleteResult,
@@ -383,6 +383,19 @@ async function resolveUploadBody(input: {
   readFile: ReadHandedFile;
   files: HandedFileStreams;
 }): Promise<{ body: RequestBodySource; length: number; contentType: string | undefined }> {
+  const contentType = typeof input.fileValue === 'string' ? undefined : (input.fileValue.contentType ?? undefined);
+  if (contentType !== undefined && holdsControlCharacter(contentType)) {
+    throw new WriteNotAppliedError(`Google Drive cannot upload '${shown(input.name)}': its content type holds a control character, and the type is sent in a header. Nothing was sent.`);
+  }
+  return uploadBody(input);
+}
+
+async function uploadBody(input: {
+  fileValue: FileValue | string;
+  name: string;
+  readFile: ReadHandedFile;
+  files: HandedFileStreams;
+}): Promise<{ body: RequestBodySource; length: number; contentType: string | undefined }> {
   const { fileValue, files } = input;
   if (typeof fileValue === 'string') {
     return { ...textBody(fileValue), contentType: 'text/plain' };
@@ -391,7 +404,7 @@ async function resolveUploadBody(input: {
   if (heldByStore(fileValue)) {
     const { size } = fileValue;
     if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
-      throw new WriteNotAppliedError(`Google Drive cannot upload '${input.name}': the file value carries no length, and the upload declares the file's length before it sends it. Nothing was sent.`);
+      throw new WriteNotAppliedError(`Google Drive cannot upload '${shown(input.name)}': the file value carries no length, and the upload declares the file's length before it sends it. Nothing was sent.`);
     }
     return { body: () => files.read(fileValue), length: size, contentType: fileValue.contentType ?? undefined };
   }

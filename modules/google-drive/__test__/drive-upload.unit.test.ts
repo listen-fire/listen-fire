@@ -246,3 +246,107 @@ describe('an upload Google accepted with an answer that cannot be read', () => {
     await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: Google accepted the upload, but its answer could not be read/);
   });
 });
+
+describe('where an upload goes, and what goes in its headers', () => {
+  const chunks = [new Uint8Array([1, 2, 3, 4, 5, 6])];
+  const opensAt = (location: string) => (): Response => new Response(null, { status: 200, headers: { Location: location } });
+
+  it('sends the open request and every PUT only to the root it was given, and the status request to the same session', async () => {
+    const cut = (): Response => {
+      throw new TypeError('fetch failed');
+    };
+    const { adapter, sent } = harness({ answers: [opensSession, cut, madeFile], chunks });
+    await adapter.createRecord(write(stored(6)));
+    expect(sent.every((r) => r.url.startsWith('https://drive.test/upload/drive/v3/files?'))).toBe(true);
+    expect(sent.slice(1).every((r) => r.url === SESSION)).toBe(true);
+  });
+
+  it('takes a session named by a path on the same host', async () => {
+    const { adapter, sent } = harness({ answers: [opensAt('/upload/drive/v3/files?uploadType=resumable&upload_id=s-2'), madeFile], chunks });
+    await adapter.createRecord(write(stored(6)));
+    expect(sent[1].url).toBe('https://drive.test/upload/drive/v3/files?uploadType=resumable&upload_id=s-2');
+  });
+
+  it('refuses a session on another host by name, as not applied, and sends it nothing', async () => {
+    const { adapter, sent, opened } = harness({ answers: [opensAt('https://elsewhere.example/up?upload_id=1')], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(upload).rejects.toThrow("Google Drive: uploading 'report.pdf' failed: Google named its upload session on elsewhere.example, not drive.test. Nothing was sent.");
+    expect([sent.length, opened.length]).toEqual([1, 0]);
+  });
+
+  it('refuses a session address that is not one, by name, as not applied', async () => {
+    const { adapter, sent } = harness({ answers: [opensAt('http://[')], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(upload).rejects.toThrow("Google Drive: uploading 'report.pdf' failed: Google named its upload session at an address that cannot be read. Nothing was sent.");
+    expect(sent).toHaveLength(1);
+  });
+
+  it('puts no session address in the text of a failure', async () => {
+    const cut = (): Response => {
+      throw new TypeError('fetch failed');
+    };
+    const gone = (): Response => Response.json({ error: { code: 404, message: 'Not Found', errors: [{ reason: 'notFound' }] } }, { status: 404 });
+    const { adapter } = harness({ answers: [opensSession, cut, gone], chunks });
+    const failure: unknown = await adapter.createRecord(write(stored(6))).catch((err: unknown) => err);
+    expect(String(failure)).toMatch(/the upload session is gone/);
+    expect(String(failure)).not.toContain('upload_id');
+  });
+
+  it('uploads a file of no bytes with a length of 0', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, madeFile], chunks: [] });
+    expect((await adapter.createRecord(write(stored(0)))).externalId).toBe('up-1');
+    expect(sent[0].headers['x-upload-content-length']).toBe('0');
+    expect(sent[1].headers['content-length']).toBe('0');
+    expect(sent[1].body?.byteLength ?? 0).toBe(0);
+  });
+
+  it.each([
+    ['a slash', 'Q3/Q4 report.pdf'],
+    ['a quote', `Acme's "final" report.pdf`],
+    ['a line break', 'report\r\nX-Injected: yes.pdf'],
+    ['1,000 characters', 'r'.repeat(996) + '.pdf'],
+  ])('sends a name holding %s only inside the JSON metadata, never in a header', async (_what, name) => {
+    const { adapter, sent } = harness({ answers: [opensSession, madeFile], chunks });
+    await adapter.createRecord(write(stored(6), name));
+    expect(JSON.parse(new TextDecoder().decode(sent[0].body ?? new Uint8Array())).name).toBe(name);
+    for (const request of sent) expect(Object.values(request.headers).some((value) => value.includes(name))).toBe(false);
+  });
+
+  it.each([
+    ['a slash', 'Q3/Q4 brief'],
+    ['a quote', `Acme's "final" brief`],
+    ['a line break', 'brief\r\ncontent-type: text/html'],
+    ['1,000 characters', 'b'.repeat(1000)],
+  ])('writes a Doc whose name holds %s only inside the JSON part, under fixed part headers', async (_what, name) => {
+    const { adapter, sent } = harness({ answers: [madeFile] });
+    const doc = write(undefined, name);
+    doc.fields = { name, content: 'Dear Acme' };
+    await adapter.createRecord(doc);
+    const body = new TextDecoder().decode(sent[0].body ?? new Uint8Array());
+    const boundary = /boundary=(.+)$/.exec(sent[0].headers['content-type'] ?? '')?.[1] ?? '';
+    const parts = body.split(`--${boundary}`).slice(1, -1);
+    expect(parts.map((part) => part.slice(0, part.indexOf('\r\n\r\n')))).toEqual(['\r\ncontent-type: application/json', '\r\ncontent-type: text/plain']);
+    expect(JSON.parse(parts[0]!.slice(parts[0]!.indexOf('\r\n\r\n') + 4, -2)).name).toBe(name);
+  });
+
+  it('sends a content type with parameters as it is', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, madeFile], chunks });
+    await adapter.createRecord(write({ ...stored(6), contentType: 'text/csv; charset="utf-8"' }));
+    expect([sent[0].headers['x-upload-content-type'], sent[1].headers['content-type']]).toEqual(['text/csv; charset="utf-8"', 'text/csv; charset="utf-8"']);
+  });
+
+  it('refuses a content type holding a control character by name, as not applied, and sends nothing', async () => {
+    const { adapter, sent } = harness({ answers: [], chunks });
+    const upload = adapter.createRecord(write({ ...stored(6), contentType: 'text/plain\r\nX-A: b' }));
+    await expect(upload).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(upload).rejects.toThrow("Google Drive cannot upload 'report.pdf': its content type holds a control character, and the type is sent in a header. Nothing was sent.");
+    expect(sent).toEqual([]);
+  });
+
+  it('shows a control character in a name as ? in its texts', async () => {
+    const { adapter } = harness({ answers: [opensAt('https://elsewhere.example/up')], chunks });
+    await expect(adapter.createRecord(write(stored(6), 'a\r\nb.pdf'))).rejects.toThrow("Google Drive: uploading 'a??b.pdf' failed:");
+  });
+});

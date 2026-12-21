@@ -7,7 +7,7 @@
 import type { FileBytes } from 'module-kit/define';
 import type { RequestBodySource, StreamingFetch } from 'module-kit/request_body';
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
-import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
@@ -76,6 +76,17 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
 function mayHaveReachedGoogle(err: unknown): boolean {
   if (err instanceof GoogleApiError) return err.status === 308;
   return typeof err === 'object' && err !== null && Reflect.get(err, 'writeOutcome') === 'may_have_applied';
+}
+
+/** A name as a failure's text shows it: each control character as `?`, so a
+ *  name cannot start a line of its own in a log or a run's output. */
+export function shown(name: string): string {
+  return name.replace(/[\x00-\x1f\x7f]/g, '?');
+}
+
+/** Whether a text holds a character no header may carry. */
+export function holdsControlCharacter(text: string): boolean {
+  return /[\x00-\x1f\x7f]/.test(text);
 }
 
 /** The made file's id and link in Google's answer, if it names an id. */
@@ -263,7 +274,7 @@ export class GoogleDriveClient {
   }): Promise<{ id: string; webViewLink: string }> {
     const { length } = options;
     const contentType = options.mimeType ?? 'application/octet-stream';
-    const named = `uploading '${options.name}'`;
+    const named = `uploading '${shown(options.name)}'`;
     const failed = (said: string) => `Google Drive: ${named} failed: Google answered ${said}`;
     const opened = await this.request({
       what: named,
@@ -274,11 +285,7 @@ export class GoogleDriveClient {
       json: { name: options.name, parents: [options.parentId] },
       failed,
     });
-    const location = opened.headers.get('location');
-    if (location === null || location === '') {
-      throw new Error(`Google Drive: ${named} failed: Google opened no upload session (its answer named no Location). Nothing was sent.`);
-    }
-    const session = new URL(location, `${this.root}/`);
+    const session = this.uploadSession({ named, location: opened.headers.get('location') });
     // Each round sends what Google does not hold yet. After a send that may
     // have reached Google, the session is asked what it holds, never a second
     // session opened: a second one would make a second file. A round that
@@ -305,6 +312,23 @@ export class GoogleDriveClient {
       lastHeld = state.held;
       from = state.held;
     }
+  }
+
+  /** The upload session Google named. The token goes with every request to
+   *  it, so a session anywhere but the root Google was reached at is refused,
+   *  and so is one with no address: nothing is sent, and no file is made. */
+  private uploadSession(input: { named: string; location: string | null }): URL {
+    const refused = (why: string) => new WriteNotAppliedError(`Google Drive: ${input.named} failed: Google ${why}. Nothing was sent.`);
+    if (input.location === null || input.location === '') throw refused('opened no upload session (its answer named no Location)');
+    let session: URL;
+    try {
+      session = new URL(input.location, `${this.root}/`);
+    } catch {
+      throw refused('named its upload session at an address that cannot be read');
+    }
+    const root = new URL(this.root);
+    if (session.origin !== root.origin) throw refused(`named its upload session on ${session.host}, not ${root.host}`);
+    return session;
   }
 
   /** One `PUT` of the file (or its rest) to the session: the file Google made,
