@@ -745,13 +745,20 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
     let Some(root) = entries.get("") else {
         return Err(tree_differs(install, format!("{whose} has no entry \"\" for the package itself under \"packages\"")));
     };
+    if let Some((path, mark)) = entries.iter().find_map(|(path, entry)| ["hasShrinkwrap", "_hasShrinkwrap"].into_iter().find(|mark| entry.get(mark).is_some_and(|value| value != &Value::Bool(false))).map(|mark| (path, mark))) {
+        return Err(tree_differs(install, format!("{whose} marks the entry {} as {mark}, which makes npm read that package's own shrinkwrap, whose packages this list does not pin", shown(path))));
+    }
     if let Some(mark) = ["dev", "optional", "devOptional", "peer"].into_iter().find(|mark| root.get(mark).is_some()) {
         return Err(tree_differs(install, format!("{whose} marks the entry \"\" for the package itself as {mark}, which npm never writes on a root")));
     }
     for (field, own) in [("name", top.as_str()), ("version", install.version)] {
-        if let Some(said) = root.get(field).filter(|said| said.as_str() != Some(own)) {
-            let said = said.as_str().map_or_else(|| said.to_string(), str::to_string);
-            return Err(tree_differs(install, format!("{whose} names the entry \"\" for the package itself {field} \"{}\", not \"{own}\"", shown(&said))));
+        match root.get(field) {
+            Some(said) if said.as_str() == Some(own) => {}
+            Some(said) => {
+                let said = said.as_str().map_or_else(|| said.to_string(), str::to_string);
+                return Err(tree_differs(install, format!("{whose} names the entry \"\" for the package itself {field} \"{}\", not \"{own}\"", shown(&said))));
+            }
+            None => return Err(tree_differs(install, format!("{whose} gives the entry \"\" for the package itself no {field}, which must be \"{own}\""))),
         }
     }
     let mut packages = BTreeMap::new();
