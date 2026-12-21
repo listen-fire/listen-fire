@@ -304,7 +304,8 @@ fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleM
     let Ok(name) = crate::module_name::ModuleName::parse(reference) else { return Ok(None) };
     let Some(role) = name.role else { return Ok(None) };
     let Some(held) = crate::installed::installed_modules(&project.root)?.into_iter().find(|held| held.module == name) else { return Ok(None) };
-    let (reaches, reaches_any_host, capabilities) = match crate::installed::ModuleManifest::parse(&held.locked.manifest)?.runs {
+    let Some(registry) = held.locked.registry() else { return Err(held.node_not_started().into()) };
+    let (reaches, reaches_any_host, capabilities) = match crate::installed::ModuleManifest::parse(&registry.manifest)?.runs {
         crate::installed::Runs::Component { reaches, reaches_any_host, capabilities, .. } => (reaches, reaches_any_host, capabilities),
         crate::installed::Runs::Remote { reaches, .. } => (reaches, None, Vec::new()),
         crate::installed::Runs::Mcp { .. } => (Vec::new(), None, Vec::new()),
@@ -313,7 +314,7 @@ fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleM
         None => RoleStanding::NotRun(crate::module_name::role_not_supported(&name, crate::module_name::Doing::Run).message),
         Some(_) => RoleStanding::Runs(declared_by(project, &held, role, capabilities.contains(&crate::capabilities::Capability::Connect))?),
     };
-    Ok(Some(RoleModule { written: name.written(), role: role.name().to_string(), version: held.locked.version.clone(), source: held.locked.source.to_string(), reaches, reaches_any_host, standing }))
+    Ok(Some(RoleModule { written: name.written(), role: role.name().to_string(), version: held.locked.version.clone(), source: registry.source.to_string(), reaches, reaches_any_host, standing }))
 }
 
 /// Started under the settings its entry holds, as connect starts it, and asked only its manifest.

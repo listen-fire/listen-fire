@@ -952,8 +952,8 @@ pub fn may_ask_a_model(external: &External) -> bool {
     if process && external.manifest.kind == "plugin" {
         return true;
     }
-    let Some(installed) = &external.installed else { return false };
-    match crate::installed::ModuleManifest::parse(&installed.locked.manifest).map(|manifest| manifest.runs) {
+    let Some(registry) = external.installed.as_ref().and_then(|installed| installed.locked.registry()) else { return false };
+    match crate::installed::ModuleManifest::parse(&registry.manifest).map(|manifest| manifest.runs) {
         Ok(crate::installed::Runs::Component { capabilities, .. }) => capabilities.contains(&crate::capabilities::Capability::Models),
         Ok(crate::installed::Runs::Remote { .. } | crate::installed::Runs::Mcp { .. }) | Err(_) => false,
     }
@@ -2539,13 +2539,15 @@ pub(crate) mod tests {
             let locked = Locked {
                 version: "0.14.0".into(),
                 range: crate::module_source::Range::parse("0.14").unwrap(),
-                source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
-                digest: format!("sha256:{}", "a".repeat(64)),
-                checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(pinned)))),
                 listed: false,
-                manifest: serde_json::json!({
+                pin: crate::installed::Pin::Registry(crate::installed::RegistryPin {
+                    source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(pinned)))),
+                    manifest: serde_json::json!({
                     "name": AIRTABLE, "version": "0.14.0", "protocol": 2,
                     "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]
+                }),
                 }),
             };
             let mut lock = Lock::default();
@@ -2561,7 +2563,7 @@ pub(crate) mod tests {
 
         fn place_airtable(root: &Path, placed: Placed<'_>) {
             let Placed { locked, wasm } = placed;
-            let manifest_text = serde_json::to_vec(&locked.manifest).unwrap();
+            let manifest_text = serde_json::to_vec(&locked.registry_pin().manifest).unwrap();
             place_module(root, Placing { name: AIRTABLE, manifest_text: &manifest_text, wasm: Some(wasm), edits_gitignore: true }).unwrap();
         }
 
@@ -2602,13 +2604,15 @@ pub(crate) mod tests {
                 let locked = Locked {
                     version: "1.0.0".into(),
                     range: crate::module_source::Range::parse("1").unwrap(),
-                    source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/postgres").unwrap(),
-                    digest: format!("sha256:{}", "a".repeat(64)),
-                    checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(b"wasm")))),
                     listed: false,
-                    manifest,
+                    pin: crate::installed::Pin::Registry(crate::installed::RegistryPin {
+                        source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/postgres").unwrap(),
+                        digest: format!("sha256:{}", "a".repeat(64)),
+                        checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(b"wasm")))),
+                        manifest,
+                    }),
                 };
-                texts.push((key, serde_json::to_vec(&locked.manifest).unwrap()));
+                texts.push((key, serde_json::to_vec(&locked.registry_pin().manifest).unwrap()));
                 lock.modules.insert(key.into(), locked);
             }
             lock.write(&root).unwrap();
@@ -2773,7 +2777,7 @@ pub(crate) mod tests {
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
             let named = ready_now();
             assert_eq!(named.reaches_any_host, None);
-            locked.manifest["reachesAnyHost"] = serde_json::json!("Airtable names no host for this.");
+            locked.registry_pin_mut().manifest["reachesAnyHost"] = serde_json::json!("Airtable names no host for this.");
             let mut lock = Lock::default();
             lock.modules.insert(AIRTABLE.into(), locked.clone());
             lock.write(&root).unwrap();
@@ -2798,7 +2802,7 @@ pub(crate) mod tests {
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
             let before = key_now();
-            locked.manifest["reaches"] = serde_json::json!(["api.airtable.com", "other.example"]);
+            locked.registry_pin_mut().manifest["reaches"] = serde_json::json!(["api.airtable.com", "other.example"]);
             let mut lock = Lock::default();
             lock.modules.insert(AIRTABLE.into(), locked.clone());
             lock.write(&root).unwrap();
@@ -2841,7 +2845,7 @@ pub(crate) mod tests {
             let root = temp_root();
             let project = test_project(&root);
             let mut locked = lock_airtable(&root, EMPTY_COMPONENT);
-            locked.manifest["capabilities"] = serde_json::json!(["models"]);
+            locked.registry_pin_mut().manifest["capabilities"] = serde_json::json!(["models"]);
             let mut lock = Lock::default();
             lock.modules.insert(AIRTABLE.into(), locked.clone());
             lock.write(&root).unwrap();
@@ -2901,7 +2905,7 @@ pub(crate) mod tests {
         fn installed_and_asked_state(wasm: &[u8], declared: serde_json::Value, store: &std::sync::Arc<Held>) -> (String, String, bool) {
             let root = temp_root();
             let mut locked = lock_airtable(&root, wasm);
-            locked.manifest["capabilities"] = declared;
+            locked.registry_pin_mut().manifest["capabilities"] = declared;
             let mut lock = Lock::default();
             lock.modules.insert(AIRTABLE.into(), locked.clone());
             lock.write(&root).unwrap();

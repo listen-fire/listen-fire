@@ -13,6 +13,7 @@ use crate::core::Slot;
 use crate::module_name::{is_scope_folder, ModuleName};
 use crate::http_out::hex;
 use crate::module_source::{is_digest, Address, Range};
+use crate::node_module::{is_install_entry, is_integrity, is_package_name, Engines, NodePin};
 use crate::protocol::SPEAKS_MINOR;
 
 pub const LOCK_FILE: &str = "lf.lock";
@@ -368,13 +369,60 @@ pub use crate::module_name::is_name_part;
 pub struct Locked {
     pub version: String,
     pub range: Range,
+    /// Added by name through the modules list, so `update` reads the list for it. Written only when true.
+    pub listed: bool,
+    pub pin: Pin,
+}
+
+/// What pins the module's files, by the kind it was published as.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pin {
+    /// An entry in a container registry: a component, or the settings of a remote or MCP server.
+    Registry(RegistryPin),
+    /// An npm package that runs as a Node process.
+    Node(NodePin),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryPin {
     pub source: Address,
     pub digest: String,
     pub checksum: Option<String>,
-    /// Added by name through the modules list, so `update` reads the list for it. Written only when true.
-    pub listed: bool,
     /// Kept as the registry held it, so a field a later release adds survives a rewrite.
     pub manifest: Value,
+}
+
+#[cfg(test)]
+impl Locked {
+    /// The registry entry of a test's own component.
+    pub fn registry_pin(&self) -> &RegistryPin {
+        self.registry().expect("the test's entry is a registry entry")
+    }
+
+    pub fn registry_pin_mut(&mut self) -> &mut RegistryPin {
+        match &mut self.pin {
+            Pin::Registry(registry) => registry,
+            Pin::Node(_) => panic!("the test's entry is a registry entry"),
+        }
+    }
+
+    /// The same entry pinning another file and manifest.
+    pub fn with_file(mut self, checksum: Option<String>, manifest: Value) -> Locked {
+        let registry = self.registry_pin_mut();
+        registry.checksum = checksum;
+        registry.manifest = manifest;
+        self
+    }
+}
+
+impl Locked {
+    /// The registry entry the module was fetched from; `None` for a Node module.
+    pub fn registry(&self) -> Option<&RegistryPin> {
+        match &self.pin {
+            Pin::Registry(registry) => Some(registry),
+            Pin::Node(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -398,7 +446,10 @@ pub fn unreadable(what: impl fmt::Display) -> Refusal {
 /// A field this release does not know is refused rather than ignored: the next write would drop it.
 /// When a new field needs a new `lockVersion`: docs/contracts/module-lock.md. Fields inside `manifest` are kept whole instead.
 const LOCK_FIELDS: &[&str] = &["lockVersion", "modules"];
-const ENTRY_FIELDS: &[&str] = &["checksum", "digest", "listed", "manifest", "range", "source", "version"];
+const ENTRY_FIELDS: &[&str] = &["checksum", "digest", "listed", "manifest", "node", "range", "source", "version"];
+/// The fields of a registry entry, none of which a Node module's entry holds: npm's `integrity` pins its files.
+const REGISTRY_FIELDS: &[&str] = &["checksum", "digest", "manifest", "source"];
+const NODE_FIELDS: &[&str] = &["engines", "integrity", "package", "start"];
 
 fn unknown_field(field: &str) -> Refusal {
     Refusal {
@@ -440,6 +491,18 @@ impl Locked {
         let fields = EntryFields { name, fields: entry };
         let version = fields.text("version")?;
         let held = semver::Version::parse(&version).map_err(|_| unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&version))))?;
+        if let Some(node) = entry.get("node") {
+            if let Some(registry) = REGISTRY_FIELDS.iter().find(|field| entry.contains_key(**field)) {
+                return Err(unreadable(format!("{name} has both \"node\" and \"{registry}\": a Node module is pinned by its npm integrity, never by a registry entry")));
+            }
+            let pin = node_pin(name, node)?;
+            let (listed, range) = listed_and_range(&fields, &held)?;
+            // A Node module comes only through the list: nothing else names its package and checksum.
+            if !listed {
+                return Err(unreadable(format!("{name} runs as a Node module but is not \"listed\": a Node module is added only through the modules list")));
+            }
+            return Ok(Locked { version, range, listed, pin: Pin::Node(pin) });
+        }
         let source = fields.text("source")?;
         let source = Address::parse(&source).map_err(|_| unreadable(format!("{name} has a \"source\" that is not a registry address ({})", shown(&source))))?;
         let digest = fields.text("digest")?;
@@ -452,16 +515,7 @@ impl Locked {
             Some(Value::String(s)) => return Err(unreadable(format!("{name} has a \"checksum\" that is not a sha256 digest ({})", shown(s)))),
             Some(_) => return Err(unreadable(format!("{name} has a \"checksum\" that is not text"))),
         };
-        let listed = match entry.get("listed") {
-            None => false,
-            Some(Value::Bool(listed)) => *listed,
-            Some(_) => return Err(unreadable(format!("{name} has a \"listed\" that is not true or false"))),
-        };
-        let range = fields.text("range")?;
-        let range = Range::parse(&range).map_err(|_| unreadable(format!("{name} has a \"range\" that is not a version range ({})", shown(&range))))?;
-        if !range.holds(&held) {
-            return Err(unreadable(format!("{name} has the \"range\" {}, which does not hold its \"version\" {version}", range.text())));
-        }
+        let (listed, range) = listed_and_range(&fields, &held)?;
         let manifest = match entry.get("manifest") {
             Some(m) if m.is_object() => m.clone(),
             Some(_) => return Err(unreadable(format!("{name} has a \"manifest\" that is not an object"))),
@@ -481,24 +535,81 @@ impl Locked {
         if has_file && checksum.is_none() {
             return Err(no_checksum(name));
         }
-        Ok(Locked { version, range, source, digest, checksum, listed, manifest })
+        Ok(Locked { version, range, listed, pin: Pin::Registry(RegistryPin { source, digest, checksum, manifest }) })
     }
 
     fn to_value(&self) -> Value {
         let mut entry = Map::new();
-        if let Some(checksum) = &self.checksum {
-            entry.insert("checksum".into(), Value::String(checksum.clone()));
+        match &self.pin {
+            Pin::Registry(RegistryPin { source, digest, checksum, manifest }) => {
+                if let Some(checksum) = checksum {
+                    entry.insert("checksum".into(), Value::String(checksum.clone()));
+                }
+                entry.insert("digest".into(), Value::String(digest.clone()));
+                entry.insert("manifest".into(), manifest.clone());
+                entry.insert("source".into(), Value::String(source.to_string()));
+            }
+            Pin::Node(NodePin { package, start, integrity, engines }) => {
+                let node: Map<String, Value> = [("engines", engines.text()), ("integrity", integrity.as_str()), ("package", package.as_str()), ("start", start.as_str())]
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), Value::String(value.to_string())))
+                    .collect();
+                entry.insert("node".into(), Value::Object(node));
+            }
         }
-        entry.insert("digest".into(), Value::String(self.digest.clone()));
         if self.listed {
             entry.insert("listed".into(), Value::Bool(true));
         }
-        entry.insert("manifest".into(), self.manifest.clone());
         entry.insert("range".into(), Value::String(self.range.text().to_string()));
-        entry.insert("source".into(), Value::String(self.source.to_string()));
         entry.insert("version".into(), Value::String(self.version.clone()));
         Value::Object(entry)
     }
+}
+
+/// `listed` and `range`, read alike for every kind.
+fn listed_and_range(fields: &EntryFields<'_>, held: &semver::Version) -> Result<(bool, Range), Refusal> {
+    let name = fields.name;
+    let listed = match fields.fields.get("listed") {
+        None => false,
+        Some(Value::Bool(listed)) => *listed,
+        Some(_) => return Err(unreadable(format!("{name} has a \"listed\" that is not true or false"))),
+    };
+    let range = fields.text("range")?;
+    let range = Range::parse(&range).map_err(|_| unreadable(format!("{name} has a \"range\" that is not a version range ({})", shown(&range))))?;
+    if !range.holds(held) {
+        return Err(unreadable(format!("{name} has the \"range\" {}, which does not hold its \"version\" {held}", range.text())));
+    }
+    Ok((listed, range))
+}
+
+/// A lock entry's `node` block: each field is checked as the list's entry was, since a lock arrives in pull requests too.
+fn node_pin(name: &str, node: &Value) -> Result<NodePin, Refusal> {
+    let Value::Object(node) = node else {
+        return Err(unreadable(format!("{name} has a \"node\" that is not an object")));
+    };
+    if let Some(key) = node.keys().find(|key| !NODE_FIELDS.contains(&key.as_str())) {
+        return Err(unknown_field(&format!("modules.{name}.node.{key}")));
+    }
+    let text = |key: &str| match node.get(key) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(unreadable(format!("{name} has a \"node.{key}\" that is not text"))),
+        None => Err(unreadable(format!("{name} has no \"node.{key}\""))),
+    };
+    let package = text("package")?;
+    if !is_package_name(&package) {
+        return Err(unreadable(format!("{name} has a \"node.package\" that is not an npm package name ({})", shown(&package))));
+    }
+    let start = text("start")?;
+    if !is_install_entry(&start) {
+        return Err(unreadable(format!("{name} has a \"node.start\" that is not the name of a file in the package ({})", shown(&start))));
+    }
+    let integrity = text("integrity")?;
+    if !is_integrity(&integrity) {
+        return Err(unreadable(format!("{name} has a \"node.integrity\" that is not npm's sha512 integrity ({})", shown(&integrity))));
+    }
+    let engines = text("engines")?;
+    let engines = Engines::parse(&engines).ok_or_else(|| unreadable(format!("{name} has a \"node.engines\" that is not a Node version range ({})", shown(&engines))))?;
+    Ok(NodePin { package, start, integrity, engines })
 }
 
 /// A lock as read, with the text it was read from, so a check of its form needs no second read.
@@ -714,11 +825,13 @@ impl Installed {
         let locked = Locked {
             range: Range::parse(&version).map_err(unreadable)?,
             version,
-            source: Address { registry: "the folder modules test was given".into(), repository: module.folder.display().to_string() },
-            digest: String::new(),
-            checksum: None,
             listed: false,
-            manifest,
+            pin: Pin::Registry(RegistryPin {
+                source: Address { registry: "the folder modules test was given".into(), repository: module.folder.display().to_string() },
+                digest: String::new(),
+                checksum: None,
+                manifest,
+            }),
         };
         Ok(Installed { name: parsed.written(), external_name: parsed.entry_name(), dir: module.folder.clone(), module: parsed, locked, root: root.to_path_buf(), kit_file: Some(module.wasm.clone()) })
     }
@@ -733,7 +846,10 @@ impl Installed {
     /// The file the folder holds now, with what the manifest made from the folder declares.
     fn kit_ready(&self, wasm: &Path) -> Result<Ready, Refusal> {
         let bytes = std::fs::read(wasm).map_err(|e| not_readable(&wasm.display().to_string(), e))?;
-        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
+        let Some(registry) = self.locked.registry() else {
+            return Err(unreadable(format!("the folder of {} does not hold a component", self.name)));
+        };
+        let manifest = ModuleManifest::parse(&registry.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
         let Runs::Component { reaches, reaches_any_host, address_field, capabilities } = manifest.runs else {
             return Err(unreadable(format!("the manifest for {} does not run a component", self.name)));
         };
@@ -851,9 +967,19 @@ pub fn protocol_refusal(manifest: &ModuleManifest) -> Option<Refusal> {
 }
 
 impl Installed {
+    /// A Node module is not loaded as a component: the refusal of every path that would.
+    pub fn node_not_started(&self) -> Refusal {
+        Refusal {
+            code: "MODULE_KIND_NOT_INSTALLABLE",
+            message: format!("{} {} runs as a Node process (runs: node). This release of listen-fire cannot start that kind of module yet.", self.name, self.locked.version),
+        }
+    }
+
     /// Whether this host speaks the protocol the lock's manifest needs. Reads the lock only, so it holds whether or not the folder is there.
     pub fn check_protocol(&self) -> Result<(), Refusal> {
-        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
+        // A Node module speaks the protocol of the process it starts, which is asked when it starts.
+        let Some(registry) = self.locked.registry() else { return Ok(()) };
+        let manifest = ModuleManifest::parse(&registry.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
         protocol_refusal(&manifest).map_or(Ok(()), Err)
     }
 
@@ -862,6 +988,7 @@ impl Installed {
         if let Some(wasm) = &self.kit_file {
             return self.kit_ready(wasm);
         }
+        let Some(registry) = self.locked.registry() else { return Err(self.node_not_started()) };
         let not_installed = || Refusal {
             code: "MODULE_NOT_INSTALLED",
             message: format!(
@@ -887,11 +1014,11 @@ impl Installed {
             ),
         };
         let parsed: Value = serde_json::from_slice(&on_disk).map_err(|_| manifest_mismatch())?;
-        if parsed != self.locked.manifest {
+        if parsed != registry.manifest {
             return Err(manifest_mismatch());
         }
         // `Lock::read` proved the entry agrees with itself; what is left is a kind this release does not install.
-        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
+        let manifest = ModuleManifest::parse(&registry.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
         let not_installable = |kind: &str| Refusal {
             code: "MODULE_KIND_NOT_INSTALLABLE",
             message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", self.name, self.locked.version),
@@ -901,7 +1028,7 @@ impl Installed {
             Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
             Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
         };
-        let pinned = self.locked.checksum.as_deref().ok_or_else(|| no_checksum(&self.name))?;
+        let pinned = registry.checksum.as_deref().ok_or_else(|| no_checksum(&self.name))?;
         let wasm_shown = format!("{MODULES_DIR}/{}/{COMPONENT_FILE}", self.name);
         refuse_links_and_kinds(&self.root, &[(wasm_shown.clone(), MustBe::File)])?;
         let wasm = self.dir.join(COMPONENT_FILE);
@@ -1286,7 +1413,9 @@ fn declares_state(name: &str, locked: &Locked) -> Result<bool, Refusal> {
     if ModuleName::parse(name)?.role.is_some() {
         return Ok(false);
     }
-    let manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    // A Node process keeps what it keeps itself: the host lends it no state.
+    let Some(registry) = locked.registry() else { return Ok(false) };
+    let manifest = ModuleManifest::parse(&registry.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
     Ok(match manifest.runs {
         Runs::Component { capabilities, .. } => capabilities.contains(&Capability::State),
         Runs::Remote { .. } | Runs::Mcp { .. } => false,
@@ -1393,13 +1522,15 @@ mod tests {
         Locked {
             version: "0.14.0".into(),
             range: Range::parse("0.14").unwrap(),
-            source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
-            digest: digest_of('a'),
-            checksum: Some(digest_of('b')),
             listed: false,
-            manifest: json!({
+            pin: Pin::Registry(RegistryPin {
+                source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+                digest: digest_of('a'),
+                checksum: Some(digest_of('b')),
+                manifest: json!({
                 "name": "@lf/airtable", "version": "0.14.0", "protocol": 2,
                 "protocolMinor": 0, "runs": "component", "reaches": ["api.airtable.com"]
+            }),
             }),
         }
     }
@@ -1408,11 +1539,13 @@ mod tests {
         Locked {
             version: "1.0.0".into(),
             range: Range::parse("1").unwrap(),
-            source: Address::parse("ghcr.io/listen-fire/modules/slack").unwrap(),
-            digest: digest_of('c'),
-            checksum: None,
             listed: false,
-            manifest: json!({"name": "@lf/slack", "version": "1.0.0", "runs": "mcp", "url": "https://x.example/mcp"}),
+            pin: Pin::Registry(RegistryPin {
+                source: Address::parse("ghcr.io/listen-fire/modules/slack").unwrap(),
+                digest: digest_of('c'),
+                checksum: None,
+                manifest: json!({"name": "@lf/slack", "version": "1.0.0", "runs": "mcp", "url": "https://x.example/mcp"}),
+            }),
         }
     }
 
@@ -1607,7 +1740,7 @@ mod tests {
         let airtable = lock.modules.get_mut("@lf/airtable").unwrap();
         airtable.version = "0.15.0-rc.1".into();
         airtable.range = Range::parse("0.15.0-rc.1").unwrap();
-        airtable.manifest["version"] = json!("0.15.0-rc.1");
+        airtable.registry_pin_mut().manifest["version"] = json!("0.15.0-rc.1");
         lock.write(&root).unwrap();
         assert_eq!(Lock::read(&root).unwrap(), Some(lock));
     }
@@ -1637,11 +1770,11 @@ mod tests {
     fn an_unknown_field_inside_a_manifest_survives_a_read_and_a_write() {
         let root = temp_project();
         let mut lock = two_modules();
-        lock.modules.get_mut("@lf/airtable").unwrap().manifest["tested"] = json!(true);
+        lock.modules.get_mut("@lf/airtable").unwrap().registry_pin_mut().manifest["tested"] = json!(true);
         lock.write(&root).unwrap();
         let read = Lock::read(&root).unwrap().unwrap();
         assert_eq!(read, lock);
-        assert_eq!(read.modules["@lf/airtable"].manifest["tested"], json!(true));
+        assert_eq!(read.modules["@lf/airtable"].registry_pin().manifest["tested"], json!(true));
         assert_eq!(read.to_text(), std::fs::read_to_string(root.join(LOCK_FILE)).unwrap());
     }
 
@@ -1751,7 +1884,7 @@ mod tests {
         let read = Lock::read_with_text(&root).unwrap().unwrap();
         assert_eq!(read.lock, lock);
         assert!(read.is_canonical());
-        assert_eq!(read.lock.modules["limiter=@lf/postgres"].manifest["role"], "limiter");
+        assert_eq!(read.lock.modules["limiter=@lf/postgres"].registry_pin().manifest["role"], "limiter");
     }
 
     #[test]
@@ -1761,7 +1894,7 @@ mod tests {
         assert_eq!(not_in_lock("postgres", &lock).message, "postgres is not in lf.lock.");
         assert_eq!(not_in_lock("store=@lf/postgres", &lock).message, "store=@lf/postgres is not in lf.lock (limiter=@lf/postgres is).");
         let mut plain = lock.modules["limiter=@lf/postgres"].clone();
-        plain.manifest.as_object_mut().unwrap().remove("role");
+        plain.registry_pin_mut().manifest.as_object_mut().unwrap().remove("role");
         lock.modules.insert("@lf/postgres".into(), plain);
         assert_eq!(not_in_lock("store=@lf/postgres", &lock).message, "store=@lf/postgres is not in lf.lock (@lf/postgres, limiter=@lf/postgres are).");
         assert_eq!(not_in_lock("@lf/other", &lock).message, "@lf/other is not in lf.lock.");
@@ -2011,7 +2144,7 @@ mod tests {
     }
 
     fn locked_airtable() -> Locked {
-        Locked { checksum: Some(checksum_of(WASM)), manifest: manifest_json(), ..airtable() }
+        airtable().with_file(Some(checksum_of(WASM)), manifest_json())
     }
 
     fn place_airtable(root: &Path) {
@@ -2044,7 +2177,7 @@ mod tests {
         let root = temp_project();
         let mut manifest = manifest_json();
         manifest["protocolMinor"] = json!(SPEAKS_MINOR + 1);
-        let locked = Locked { checksum: Some(checksum_of(WASM)), manifest: manifest.clone(), ..airtable() };
+        let locked = airtable().with_file(Some(checksum_of(WASM)), manifest.clone());
         place_module(&root, Placing { name: "@lf/airtable", manifest_text: &serde_json::to_vec_pretty(&manifest).unwrap(), wasm: Some(WASM), edits_gitignore: true }).unwrap();
         let mut lock = Lock::default();
         lock.modules.insert("@lf/airtable".into(), locked);
@@ -2071,7 +2204,7 @@ mod tests {
         let manifest = manifest_json();
         place_module(&root, Placing { name: "@lf/airtable", manifest_text: &serde_json::to_vec_pretty(&manifest).unwrap(), wasm: Some(&probe), edits_gitignore: true }).unwrap();
         let mut lock = Lock::default();
-        lock.modules.insert("@lf/airtable".into(), Locked { checksum: Some(checksum_of(&probe)), manifest, ..airtable() });
+        lock.modules.insert("@lf/airtable".into(), airtable().with_file(Some(checksum_of(&probe)), manifest));
         lock.write(&root).unwrap();
         installed_airtable(&root).verify().unwrap();
         let findings = check_installed(&root);
@@ -2268,7 +2401,7 @@ mod tests {
         crate::init::run(&root, &mut Vec::new()).unwrap();
         place_airtable(&root);
         let mut keeper = locked_airtable();
-        keeper.manifest.as_object_mut().unwrap().insert("capabilities".into(), json!(["state"]));
+        keeper.registry_pin_mut().manifest.as_object_mut().unwrap().insert("capabilities".into(), json!(["state"]));
         let mut lock = Lock::default();
         lock.modules.insert("@lf/airtable".into(), keeper);
         lock.write(&root).unwrap();
@@ -2498,7 +2631,7 @@ mod tests {
         let root = project_with_airtable();
         let mut lock = Lock::read(&root).unwrap().unwrap();
         let mut other = locked_airtable();
-        other.manifest["name"] = json!("@other/airtable");
+        other.registry_pin_mut().manifest["name"] = json!("@other/airtable");
         lock.modules.insert("@other/airtable".into(), other);
         lock.write(&root).unwrap();
         let taken: Vec<Finding> = check_installed(&root).into_iter().filter(|f| f.refusal.code == "MODULE_NAME_TAKEN").collect();
@@ -2703,7 +2836,7 @@ mod tests {
         let mut lock = Lock::default();
         lock.modules.insert("@lf/slack".into(), slack());
         lock.write(&root).unwrap();
-        place_module(&root, Placing { name: "@lf/slack", manifest_text: slack().manifest.to_string().as_bytes(), wasm: None, edits_gitignore: false }).unwrap();
+        place_module(&root, Placing { name: "@lf/slack", manifest_text: slack().registry_pin().manifest.to_string().as_bytes(), wasm: None, edits_gitignore: false }).unwrap();
         let refused = installed_modules(&root).unwrap().remove(0).verify().unwrap_err();
         assert_eq!(refused.code, "MODULE_KIND_NOT_INSTALLABLE");
         assert_eq!(refused.message, "@lf/slack 1.0.0 is settings for an MCP server (runs: mcp). This release of listen-fire cannot install that kind of module yet.");
@@ -2950,5 +3083,101 @@ mod tests {
         let r = within_limit(move || Lock::read(&root).unwrap_err());
         assert_eq!(r.code, "LOCK_UNREADABLE");
         assert!(r.message.contains("it is not a regular file"), "{}", r.message);
+    }
+
+    const DOCUMENT_AI: &str = "ocr=@lf/gcp-document-ai";
+
+    fn node_entry() -> Value {
+        json!({
+            "listed": true,
+            "node": {"engines": ">=24.20.0 <25", "integrity": crate::node_module::tests::integrity(3), "package": "@listen-fire/document-ai", "start": "lf-external.yaml"},
+            "range": "0.13",
+            "version": "0.13.0"
+        })
+    }
+
+    fn lock_holding(entry: &Value) -> String {
+        json!({"lockVersion": 2, "modules": {DOCUMENT_AI: entry}}).to_string()
+    }
+
+    #[test]
+    fn a_node_entry_is_read_with_its_integrity() {
+        let lock = Lock::parse(&lock_holding(&node_entry())).unwrap();
+        let locked = &lock.modules[DOCUMENT_AI];
+        assert_eq!(
+            locked,
+            &Locked {
+                version: "0.13.0".into(),
+                range: Range::parse("0.13").unwrap(),
+                listed: true,
+                pin: Pin::Node(NodePin {
+                    package: "@listen-fire/document-ai".into(),
+                    start: "lf-external.yaml".into(),
+                    integrity: crate::node_module::tests::integrity(3),
+                    engines: crate::node_module::Engines::parse(">=24.20.0 <25").unwrap(),
+                }),
+            }
+        );
+        assert_eq!(locked.registry(), None);
+        // Written as the design's entry, keys sorted, and read back the same.
+        let written = lock.to_text();
+        assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), json!({"lockVersion": 2, "modules": {DOCUMENT_AI: node_entry()}}));
+        assert_eq!(Lock::parse(&written).unwrap(), lock);
+        let root = temp_project();
+        std::fs::write(root.join(LOCK_FILE), &written).unwrap();
+        assert!(Lock::read_with_text(&root).unwrap().unwrap().is_canonical(), "{written}");
+        // Nothing loads it as a component; the protocol is the process's to say when it starts.
+        let [held] = lock.installed(&root).try_into().unwrap();
+        assert_eq!(held.check_protocol(), Ok(()));
+        let refused = held.verify().unwrap_err();
+        assert_eq!(refused.code, "MODULE_KIND_NOT_INSTALLABLE");
+        assert_eq!(refused.message, "ocr=@lf/gcp-document-ai 0.13.0 runs as a Node process (runs: node). This release of listen-fire cannot start that kind of module yet.");
+    }
+
+    #[test]
+    fn a_node_entry_with_a_digest_is_refused() {
+        let with = |field: &str, value: Value| {
+            let mut entry = node_entry();
+            entry[field] = value;
+            entry
+        };
+        let in_node = |field: &str, value: Value| {
+            let mut entry = node_entry();
+            entry["node"][field] = value;
+            entry
+        };
+        let unreadable_because = |why: &str| format!("lf.lock cannot be read: {why}. Restore it from version control, or remove it and add the modules again.");
+        let both = |field: &str| unreadable_because(&format!("ocr=@lf/gcp-document-ai has both \"node\" and \"{field}\": a Node module is pinned by its npm integrity, never by a registry entry"));
+        let sha256 = digest_of('a');
+        let cases: Vec<(Value, &str, String)> = vec![
+            (with("digest", json!(sha256)), "LOCK_UNREADABLE", both("digest")),
+            (with("checksum", json!(sha256)), "LOCK_UNREADABLE", both("checksum")),
+            (with("source", json!("ghcr.io/acme/doc")), "LOCK_UNREADABLE", both("source")),
+            (with("manifest", json!({"name": "@lf/gcp-document-ai", "role": "ocr", "version": "0.13.0", "runs": "component", "protocol": 2})), "LOCK_UNREADABLE", both("manifest")),
+            (in_node("integrity", json!(sha256)), "LOCK_UNREADABLE", unreadable_because(&format!("ocr=@lf/gcp-document-ai has a \"node.integrity\" that is not npm's sha512 integrity ({sha256})"))),
+            (in_node("integrity", json!(7)), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.integrity\" that is not text")),
+            (in_node("package", json!("-g")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.package\" that is not an npm package name (-g)")),
+            (in_node("start", json!("../lf-external.yaml")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.start\" that is not the name of a file in the package (../lf-external.yaml)")),
+            (in_node("engines", json!("24")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.engines\" that is not a Node version range (24)")),
+            (with("node", json!("@listen-fire/document-ai")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node\" that is not an object")),
+            (with("listed", json!(false)), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai runs as a Node module but is not \"listed\": a Node module is added only through the modules list")),
+            (in_node("signedBy", json!("x")), "LOCK_FIELD_UNKNOWN", "lf.lock has a field this listen-fire does not know: modules.ocr=@lf/gcp-document-ai.node.signedBy. A newer listen-fire wrote it. Upgrade listen-fire, then run the command again.".into()),
+        ];
+        let mut no_package = node_entry();
+        no_package["node"].as_object_mut().unwrap().remove("package");
+        let cases = cases.into_iter().chain([(no_package, "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has no \"node.package\""))]);
+        for (entry, code, message) in cases {
+            let refused = Lock::parse(&lock_holding(&entry)).unwrap_err();
+            assert_eq!((refused.code, refused.message.as_str()), (code, message.as_str()), "{entry}");
+        }
+    }
+
+    /// The Node kind's lock cases, in the shared cases' form. They join `conformance/module-lock.json` once
+    /// `@listen-fire/embed` reads the kind too: until then it refuses `node` as a field it does not know.
+    #[test]
+    fn the_node_lock_cases_hold() {
+        let table: Value = serde_json::from_str(include_str!("../testdata/node_lock_cases.json")).unwrap();
+        let differs: Vec<String> = table["cases"].as_array().unwrap().iter().filter_map(|case| run_lock_case(case).err().map(|why| format!("{}: {why}", case["case"].as_str().unwrap()))).collect();
+        assert!(differs.is_empty(), "{} of the node lock cases differ:\n{}", differs.len(), differs.join("\n"));
     }
 }

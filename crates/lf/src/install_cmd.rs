@@ -11,10 +11,10 @@ use semver::Version;
 use crate::capabilities::Capability;
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Pin, RegistryPin, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::module_name::{role_not_supported, Doing, ModuleName};
 use crate::module_source::{pick, range_of, Address, Range};
-use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Purpose, Reading, ReleaseCheck};
+use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Newest, Purpose, Reading, ReleaseCheck};
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
@@ -43,13 +43,6 @@ enum Found {
 }
 
 impl Found {
-    fn address(&self) -> &Address {
-        match self {
-            Found::Listed(listing) => &listing.address,
-            Found::Given(address) => address,
-        }
-    }
-
     fn listed(&self) -> Option<&Listing> {
         match self {
             Found::Listed(listing) => Some(listing),
@@ -111,21 +104,21 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
             Found::Given(address)
         }
     };
-    let at = found.address().clone();
     let asked_name = found.listed().map(|listing| listing.name.clone());
     let mut client = Client::new();
     // A listed module offers only the versions its list records; the registry is never asked which exist.
-    let (picked, listed_version) = match &found {
+    let (picked, listed_version, at) = match &found {
         Found::Listed(listing) => match listing.newest(asked.range.as_ref()) {
-            Some(listed) => (listed.version.clone(), Some(listed)),
+            Some(Newest::Component { at, listed }) => (listed.version.clone(), Some(listed), at.clone()),
+            Some(Newest::Node(node)) => return Err(node_not_installable(&listing.name, &node.version).into()),
             None => return Err(listing.no_version_fits(asked.range.as_ref(), Purpose::Adding).into()),
         },
-        Found::Given(_) => {
-            let tags = client.tags(&at).await?;
+        Found::Given(at) => {
+            let tags = client.tags(at).await?;
             let Some(picked) = pick(&tags, asked.range.as_ref()) else {
-                return Err(no_such_version(Searched { at: &at, range: asked.range.as_ref().map(Range::text), tags: &tags }).into());
+                return Err(no_such_version(Searched { at, range: asked.range.as_ref().map(Range::text), tags: &tags }).into());
             };
-            (picked, None)
+            (picked, None, at.clone())
         }
     };
     let version = picked.to_string();
@@ -167,7 +160,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                 return Ok(0);
             }
             (Decision::Add { .. }, None) => {
-                for text in reach_lines(&entry, &found) {
+                for text in reach_lines(&entry, &found, &at) {
                     line(out, &text)?;
                 }
                 out.flush().map_err(|e| e.to_string())?;
@@ -239,12 +232,19 @@ fn decide(project: &Project, deciding: Deciding<'_>) -> Result<Decision, String>
     let Deciding { name, external_name, at, locked } = deciding;
     let lock = Lock::read(&project.root)?.unwrap_or_default();
     // Taking another source's module under a pinned name would swap what a settings file naming it runs.
-    if let Some(pinned) = lock.modules.get(name).filter(|pinned| &pinned.source != at) {
-        return Err(Refusal {
-            code: "MODULE_SOURCE_DIFFERS",
-            message: format!("{name} is already pinned from {}, and {at} holds a module of the same name. To replace it, run listen-fire remove {name} first.", pinned.source),
+    if let Some(pinned) = lock.modules.get(name) {
+        let from = match &pinned.pin {
+            Pin::Registry(registry) if &registry.source == at => None,
+            Pin::Registry(registry) => Some(format!("from {}", registry.source)),
+            Pin::Node(node) => Some(format!("as the npm package {}", node.package)),
+        };
+        if let Some(from) = from {
+            return Err(Refusal {
+                code: "MODULE_SOURCE_DIFFERS",
+                message: format!("{name} is already pinned {from}, and {at} holds a module of the same name. To replace it, run listen-fire remove {name} first."),
+            }
+            .into());
         }
-        .into());
     }
     // Read again under the project lock: another command may have added the module by name meanwhile.
     if let Some(refusal) = added_by_name(&lock, at).filter(|_| !locked.listed) {
@@ -263,7 +263,7 @@ fn decide(project: &Project, deciding: Deciding<'_>) -> Result<Decision, String>
 /// A module added by name stays under the list's checks: taking it by its address would rewrite its lock
 /// entry without them, and could take a version the list does not hold.
 fn added_by_name(lock: &Lock, at: &Address) -> Option<Refusal> {
-    let (name, _) = lock.modules.iter().find(|(_, pinned)| pinned.listed && &pinned.source == at)?;
+    let (name, _) = lock.modules.iter().find(|(_, pinned)| pinned.listed && pinned.registry().is_some_and(|registry| &registry.source == at))?;
     let name = shown(name);
     Some(Refusal {
         code: "MODULE_ADDED_BY_NAME",
@@ -308,16 +308,17 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     let installed = async {
         for module in &pinned {
             let Installed { name, locked, .. } = module;
-            let at = &locked.source;
+            let Some(registry) = locked.registry() else { return Err(node_not_installable(name, &locked.version).into()) };
+            let at = &registry.source;
             if module.verify().is_ok() {
                 line(out, &format!("{name} {}: already installed", locked.version))?;
                 continue;
             }
-            let entry = client.entry(Reference { at, reference: &locked.digest }).await.map_err(|failure| match failure {
+            let entry = client.entry(Reference { at, reference: &registry.digest }).await.map_err(|failure| match failure {
                 FetchFailure::Refused(refusal) => refusal,
                 FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name, version: &locked.version, named_by: NamedBy::LockFile }),
             })?;
-            entry_matches_lock(module, &entry)?;
+            entry_matches_lock(module, registry, &entry)?;
             notes.extend(fetch_and_place(project, Fetching { client: &mut client, at, entry: &entry, named_by: NamedBy::LockFile, edits_gitignore: !frozen }).await?);
             line(out, &format!("{name} {}: installed", locked.version))?;
         }
@@ -448,7 +449,8 @@ struct UpdateOne<'a> {
 async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
     let UpdateOne { client, module, dry_run } = one;
     let Installed { name, locked, .. } = module;
-    let at = &locked.source;
+    let Some(registry) = locked.registry() else { return Err(node_not_installable(name, &locked.version)) };
+    let at = &registry.source;
     let range = &locked.range;
     let purpose = Purpose::Updating { held: &locked.version };
     // A module added by name moves only to versions its list records, from the address the lock holds.
@@ -485,7 +487,7 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         release_is_listed(name, ReleaseCheck { listed, found: &entry.digest, purpose })?;
         host_check(&entry.manifest, HostCheck { listing, purpose })?;
     }
-    let held_manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    let held_manifest = ModuleManifest::parse(&registry.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
     // `add` of a name goes through the list, so a module added by its address is taken again by its address.
     let asked = match locked.listed {
         true => name.to_string(),
@@ -568,16 +570,20 @@ async fn listed_in_range(module: &ModuleName, wanted: Listed<'_>) -> Result<(Lis
     let Listed { at, range, purpose } = wanted;
     let name = module.written();
     let listing = listing(Reading { name: module, base: &list_base()?, purpose }).await?;
-    if &listing.address != at {
+    if let Some(published) = listing.component.as_ref().filter(|published| &published.address != at) {
         return Err(Refusal {
             code: "MODULE_SOURCE_DIFFERS",
             message: format!(
                 "The modules list now names {} for {name}, but {LOCK_FILE} pins it from {at}. It was not updated. To move to the new address, run listen-fire remove {name}, then listen-fire add {name}.",
-                listing.address
+                published.address
             ),
         });
     }
-    let newest = listing.newest(Some(range)).cloned().ok_or_else(|| listing.no_version_fits(Some(range), purpose))?;
+    let newest = match listing.newest(Some(range)) {
+        Some(Newest::Component { listed, .. }) => listed.clone(),
+        Some(Newest::Node(node)) => return Err(node_not_installable(&name, &node.version)),
+        None => return Err(listing.no_version_fits(Some(range), purpose)),
+    };
     Ok((listing, newest))
 }
 
@@ -597,20 +603,20 @@ fn locked_from(entry: &Entry, pinning: Pinning<'_>) -> Result<Locked, Refusal> {
         code: "MODULE_ENTRY_UNREADABLE",
         message: format!("{at} {version} is not a listen-fire module: its module manifest is not JSON."),
     })?;
-    Ok(Locked { version: version.clone(), range, source: at.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), listed, manifest })
+    Ok(Locked { version: version.clone(), range, listed, pin: Pin::Registry(RegistryPin { source: at.clone(), digest: entry.digest.clone(), checksum: entry.component.clone(), manifest }) })
 }
 
 /// The entry the lock's digest names must be the module the lock records, down to its file.
-fn entry_matches_lock(module: &Installed, entry: &Entry) -> Result<(), Refusal> {
+fn entry_matches_lock(module: &Installed, registry: &RegistryPin, entry: &Entry) -> Result<(), Refusal> {
     let Installed { name, locked, .. } = module;
-    let at = &locked.source;
+    let at = &registry.source;
     let held: serde_json::Value = serde_json::from_str(&entry.manifest_text).map_err(|_| unreadable(format!("{at} holds a manifest for {name} that is not JSON")))?;
-    if held != locked.manifest {
-        return Err(unreadable(format!("{LOCK_FILE}'s manifest for {name} is not the one {at} holds at {}", locked.digest)));
+    if held != registry.manifest {
+        return Err(unreadable(format!("{LOCK_FILE}'s manifest for {name} is not the one {at} holds at {}", registry.digest)));
     }
     check_entry(entry, EntryCheck { at, name: Some(name), version: &locked.version })?;
     // `check_entry` lets only a component through: `Lock::read` gave it a checksum, and an entry that runs as one names its file.
-    let Some(pinned) = locked.checksum.as_deref() else {
+    let Some(pinned) = registry.checksum.as_deref() else {
         return Err(no_checksum(name));
     };
     let Some(received) = entry.component.as_deref() else {
@@ -652,10 +658,9 @@ fn reaches_any_host_of(runs: &Runs) -> Option<&str> {
 }
 
 /// What a person reads before anything is fetched: the module, where from, how it was found, and every host it may reach.
-fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
+fn reach_lines(entry: &Entry, found: &Found, at: &Address) -> Vec<String> {
     let manifest = &entry.manifest;
     let hosts = installed::request_lines(installed::Reaching { hosts: reaches_of(&manifest.runs), any_host: reaches_any_host_of(&manifest.runs) });
-    let at = found.address();
     let how = match found {
         Found::Listed(listing) => format!("{} is in the modules list, published at {at}.", listing.name),
         Found::Given(_) => "You gave its address, so it is not from the modules list.".to_string(),
@@ -677,6 +682,14 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
         lines.push("It may open connections, only to addresses you give it in its settings.".to_string());
     }
     lines
+}
+
+/// Installing a Node module is the next step of this work; until then each command refuses it by name.
+fn node_not_installable(name: &str, version: &impl std::fmt::Display) -> Refusal {
+    Refusal {
+        code: "MODULE_KIND_NOT_INSTALLABLE",
+        message: format!("{name} {version} is a Node module (runs: node). This release of listen-fire cannot install that kind of module yet."),
+    }
 }
 
 struct Searched<'a> {
@@ -956,11 +969,13 @@ mod tests {
         let locked = Locked {
             version: "0.14.1".into(),
             range: crate::module_source::Range::parse("0.14").unwrap(),
-            source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
-            digest: format!("sha256:{}", "a".repeat(64)),
-            checksum: Some(format!("sha256:{}", "b".repeat(64))),
             listed: false,
-            manifest: airtable_manifest(),
+            pin: crate::installed::Pin::Registry(crate::installed::RegistryPin {
+                source: Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+                digest: format!("sha256:{}", "a".repeat(64)),
+                checksum: Some(format!("sha256:{}", "b".repeat(64))),
+                manifest: airtable_manifest(),
+            }),
         };
         let mut lock = Lock::default();
         lock.modules.insert("@lf/airtable".into(), locked);
@@ -974,12 +989,12 @@ mod tests {
         let mut held = airtable_manifest();
         held["tested"] = true.into();
         let entry = Entry {
-            digest: module.locked.digest.clone(),
+            digest: module.locked.registry_pin().digest.clone(),
             manifest: ModuleManifest::parse(&held).unwrap(),
             manifest_text: held.to_string(),
-            component: module.locked.checksum.clone(),
+            component: module.locked.registry_pin().checksum.clone(),
         };
-        let refused = entry_matches_lock(&module, &entry).unwrap_err();
+        let refused = entry_matches_lock(&module, module.locked.registry_pin(), &entry).unwrap_err();
         assert_eq!(
             refused.to_string(),
             format!(
@@ -988,7 +1003,7 @@ mod tests {
             )
         );
         let same = Entry { manifest: ModuleManifest::parse(&airtable_manifest()).unwrap(), manifest_text: airtable_manifest().to_string(), ..entry };
-        assert!(entry_matches_lock(&module, &same).is_ok());
+        assert!(entry_matches_lock(&module, module.locked.registry_pin(), &same).is_ok());
     }
 
     #[test]
@@ -996,11 +1011,13 @@ mod tests {
         let entry = |source: &str, listed: bool| Locked {
             version: "1.0.0".into(),
             range: crate::module_source::Range::parse("1").unwrap(),
-            source: Address::parse(source).unwrap(),
-            digest: format!("sha256:{}", "a".repeat(64)),
-            checksum: Some(format!("sha256:{}", "b".repeat(64))),
-            listed,
-            manifest: serde_json::json!({}),
+            listed: listed,
+            pin: crate::installed::Pin::Registry(crate::installed::RegistryPin {
+                source: Address::parse(source).unwrap(),
+                digest: format!("sha256:{}", "a".repeat(64)),
+                checksum: Some(format!("sha256:{}", "b".repeat(64))),
+                manifest: serde_json::json!({}),
+            }),
         };
         let lock = |source: &str, listed: bool| {
             let mut lock = Lock::default();
@@ -1052,18 +1069,18 @@ mod tests {
     #[test]
     fn a_role_module_is_told_to_be_unrunnable_and_has_the_role_in_what_a_person_reads() {
         let pg = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component"})));
-        let lines = reach_lines(&pg, &Found::Given(address()));
+        let lines = reach_lines(&pg, &Found::Given(address()), &address());
         assert_eq!(lines[0], "limiter=@lf/postgres 1.0.0, from ghcr.io/acme/crm");
         assert_eq!(lines[1], "It fills the limiter role.");
         let plain = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "version": "1.0.0", "protocol": 2, "runs": "component"})));
-        assert_eq!(reach_lines(&plain, &Found::Given(address()))[0], "@lf/postgres 1.0.0, from ghcr.io/acme/crm");
-        assert!(!reach_lines(&plain, &Found::Given(address())).iter().any(|text| text.contains("fills the")));
+        assert_eq!(reach_lines(&plain, &Found::Given(address()), &address())[0], "@lf/postgres 1.0.0, from ghcr.io/acme/crm");
+        assert!(!reach_lines(&plain, &Found::Given(address()), &address()).iter().any(|text| text.contains("fills the")));
     }
 
     #[test]
     fn add_shows_the_credential_field_whose_address_a_module_may_reach() {
         let named = entry_of(manifest_of(serde_json::json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component", "addressField": "url"})));
-        let lines = reach_lines(&named, &Found::Given(address()));
+        let lines = reach_lines(&named, &Found::Given(address()), &address());
         assert_eq!(
             lines[3..],
             [
@@ -1072,7 +1089,7 @@ mod tests {
             ]
         );
         let none = entry_of(manifest_of(serde_json::json!({"name": "@acme/mcp", "version": "1.0.0", "protocol": 2, "runs": "component"})));
-        assert_eq!(reach_lines(&none, &Found::Given(address())).last().unwrap(), "It may also send requests to an address you give at listen-fire connect --base-url.");
+        assert_eq!(reach_lines(&none, &Found::Given(address()), &address()).last().unwrap(), "It may also send requests to an address you give at listen-fire connect --base-url.");
     }
 
     #[test]
@@ -1085,10 +1102,11 @@ mod tests {
         };
         let listing = |reaches_any_host: Option<&str>| Listing {
             name: "@acme/crm".into(),
-            address: address(),
             hosts: vec!["api.crm.example".into()],
             reaches_any_host: reaches_any_host.map(str::to_string),
-            versions: vec![],
+            holds_key: None,
+            component: Some(crate::modules_list::Published { address: address(), versions: vec![] }),
+            node: None,
         };
         let check = |manifest: &ModuleManifest, listing: &Listing| host_check(manifest, HostCheck { listing, purpose: Purpose::Adding });
         let any = manifest(serde_json::json!({"reachesAnyHost": why}));
@@ -1104,7 +1122,7 @@ mod tests {
         assert_eq!(check(&manifest(serde_json::json!({})), &listing(Some(why))), Ok(()), "the entry's field alone allows nothing more");
         let named_elsewhere = manifest(serde_json::json!({"reachesAnyHost": why, "reaches": ["api.crm.example", "other.example"]}));
         assert_eq!(check(&named_elsewhere, &listing(Some(why))).unwrap_err().code, "MODULE_HOST_NOT_LISTED", "a host it names is still held to the entry's hosts");
-        let lines = reach_lines(&entry_of(any), &Found::Given(address()));
+        let lines = reach_lines(&entry_of(any), &Found::Given(address()), &address());
         assert_eq!(lines[3..6], [format!("It may send requests to any host. The module says why: {why}"), "It names: api.crm.example".to_string(), "It may also send requests to an address you give at listen-fire connect --base-url.".to_string()]);
     }
 
@@ -1114,11 +1132,11 @@ mod tests {
         let connects = entry_of(manifest_of(
             serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["connect"]}),
         ));
-        let lines = reach_lines(&connects, &Found::Given(address()));
+        let lines = reach_lines(&connects, &Found::Given(address()), &address());
         assert_eq!(lines[1], "It fills the limiter role.");
         assert_eq!(lines.iter().filter(|text| text.as_str() == CONNECTIONS).count(), 1, "{lines:#?}");
         let quiet = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component"})));
-        assert!(!reach_lines(&quiet, &Found::Given(address())).iter().any(|text| text == CONNECTIONS));
+        assert!(!reach_lines(&quiet, &Found::Given(address()), &address()).iter().any(|text| text == CONNECTIONS));
     }
 
     #[test]

@@ -1574,11 +1574,13 @@ mod tests {
         let locked = crate::installed::Locked {
             version: "0.14.0".into(),
             range: crate::module_source::Range::parse("0.14").unwrap(),
-            source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
-            digest: format!("sha256:{}", "a".repeat(64)),
-            checksum: Some(format!("sha256:{}", "b".repeat(64))),
             listed: false,
-            manifest,
+            pin: crate::installed::Pin::Registry(crate::installed::RegistryPin {
+                source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/airtable").unwrap(),
+                digest: format!("sha256:{}", "a".repeat(64)),
+                checksum: Some(format!("sha256:{}", "b".repeat(64))),
+                manifest,
+            }),
         };
         lock.modules.insert("@lf/airtable".into(), locked);
         lock.write(&root).unwrap();

@@ -868,11 +868,13 @@ mod tests {
             let entry = crate::installed::Locked {
                 version: "1.0.0".into(),
                 range: crate::module_source::Range::parse("1").unwrap(),
-                source: crate::module_source::Address::parse("ghcr.io/acme/m").unwrap(),
-                digest: format!("sha256:{}", "a".repeat(64)),
-                checksum: Some(format!("sha256:{}", "b".repeat(64))),
                 listed: false,
-                manifest,
+                pin: crate::installed::Pin::Registry(crate::installed::RegistryPin {
+                    source: crate::module_source::Address::parse("ghcr.io/acme/m").unwrap(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    checksum: Some(format!("sha256:{}", "b".repeat(64))),
+                    manifest,
+                }),
             };
             lock.modules.insert(name.written(), entry);
         }

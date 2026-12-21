@@ -1,0 +1,228 @@
+{
+  "about": "The Node kind's lock cases, in the form of @listen-fire/engine-contracts conformance/module-lock.json. listen-fire runs them (installed::tests::the_node_lock_cases_hold). They move into the shared file when @listen-fire/embed reads the kind.",
+  "cases": [
+    {
+      "case": "a node entry is read, and a host that loads only components refuses it by its kind",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": true,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha512-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+                  "package": "@listen-fire/document-ai",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "modules": {
+          "ocr=@lf/gcp-document-ai": "MODULE_KIND_NOT_INSTALLABLE"
+        }
+      }
+    },
+    {
+      "case": "a node entry beside a component: the component is ready, the node entry refused by its kind",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": true,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha512-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+                  "package": "@listen-fire/document-ai",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0"
+              },
+              "@acme/crm": {
+                "checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "manifest": {
+                  "name": "@acme/crm",
+                  "protocol": 2,
+                  "reaches": [
+                    "api.example.com"
+                  ],
+                  "runs": "component",
+                  "version": "0.14.1"
+                },
+                "range": "0.14",
+                "source": "ghcr.io/acme/crm",
+                "version": "0.14.1"
+              }
+            }
+          }
+        },
+        "lf-modules/@acme/crm/lf-module.json": {
+          "json": {
+            "name": "@acme/crm",
+            "protocol": 2,
+            "reaches": [
+              "api.example.com"
+            ],
+            "runs": "component",
+            "version": "0.14.1"
+          }
+        },
+        "lf-modules/@acme/crm/module.wasm": {
+          "text": "the bytes of @acme/crm's component"
+        }
+      },
+      "expect": {
+        "modules": {
+          "@acme/crm": "ready",
+          "ocr=@lf/gcp-document-ai": "MODULE_KIND_NOT_INSTALLABLE"
+        }
+      }
+    },
+    {
+      "case": "a node entry with a digest is unreadable",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": true,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha512-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+                  "package": "@listen-fire/document-ai",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "lock": "LOCK_UNREADABLE",
+        "naming": "\"digest\""
+      }
+    },
+    {
+      "case": "a node entry with a checksum is unreadable",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": true,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha512-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+                  "package": "@listen-fire/document-ai",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0",
+                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "lock": "LOCK_UNREADABLE",
+        "naming": "\"checksum\""
+      }
+    },
+    {
+      "case": "a node entry whose integrity is a sha256 digest is unreadable",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": true,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "package": "@listen-fire/document-ai",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "lock": "LOCK_UNREADABLE",
+        "naming": "node.integrity"
+      }
+    },
+    {
+      "case": "a node entry with no package is unreadable",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": true,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha512-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "lock": "LOCK_UNREADABLE",
+        "naming": "node.package"
+      }
+    },
+    {
+      "case": "a node entry not added through the list is unreadable",
+      "files": {
+        "lf.lock": {
+          "json": {
+            "lockVersion": 2,
+            "modules": {
+              "ocr=@lf/gcp-document-ai": {
+                "listed": false,
+                "node": {
+                  "engines": ">=24.20.0 <25",
+                  "integrity": "sha512-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+                  "package": "@listen-fire/document-ai",
+                  "start": "lf-external.yaml"
+                },
+                "range": "0.13",
+                "version": "0.13.0"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "lock": "LOCK_UNREADABLE",
+        "naming": "listed"
+      }
+    }
+  ]
+}

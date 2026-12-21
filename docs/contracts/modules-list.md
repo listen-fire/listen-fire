@@ -46,7 +46,13 @@ interface ListEntry {
   - A key is a semantic version. The value is `sha256:` and 64 lower case hex digits. An empty object is valid, and offers nothing.
   - The checksum is the SHA-256 of the registry's entry for that version. The entry holds the module's manifest, with its hosts and its protocol, and the checksum of its file. So the checksum covers everything a project gets. It is the entry's `digest` in `lf.lock`.
   - `listen-fire modules publish` prints the line to add, and `--json` holds the value as `digest`.
-- **`source`**, and any field this page does not name, is ignored by a reader. It does not make an entry invalid.
+- **`node`** is optional. It lists the versions published as an npm package that runs as a Node process ([A Node module](module-lock.md#a-node-module)).
+  - It holds `package` (the npm package name), `start` (the install entry in the package the host starts, a file name ending `.yaml` with no `/`) and `versions`.
+  - Each key of `versions` is a semantic version. Each value holds the facts the list's check found when it installed that version: `integrity` (npm's checksum of the package's file, `sha512-` and the base64 of 64 bytes), `engines` (the Node versions it runs on, as the package's `engines.node`), `packages` and `installedBytes` (whole numbers), `installScripts` (each package in its tree that declares an install script, written `name@version`), `source` (an https address) and `revision` (7 to 64 lower case hex digits). Every fact is required.
+  - An entry with `node` may leave out `address` and `versions`. When it has either it has both.
+  - A version listed both in `versions` and in `node.versions` makes the entry unusable. `add` picks the newest version either block lists.
+- **`holdsKey`** is optional: a sentence of 1 to 300 characters saying what signing key the module holds itself. It is shown before a Node module is installed.
+- **`source`**, and any field this page does not name, is ignored by a reader. It does not make an entry invalid. A listen-fire before 0.18 ignores `node` and `holdsKey`, so it reads an entry with only `node` as one with no `address` (`MODULES_LIST_ENTRY_INVALID`).
 
 ## Where the list is read
 
@@ -138,4 +144,5 @@ Other codes can stop the same commands, and the list does not own them. The modu
 ## Changes
 
 - **The release that ships the modules list:** first version. `add` of a name reads an entry. `modules publish` always takes `--to`, because the program no longer maps any name to an address.
+- **listen-fire 0.18:** an entry may hold `node`, the versions published as an npm package, and `holdsKey`.
 - **listen-fire 0.18:** an entry may hold `role`, and a module that fills a role has its entry at `list/<role>=@<scope>/<name>.json`. `name` and `role` joined must be the written name asked for. `add` refuses a name under `@builtin/` before it reads the list.

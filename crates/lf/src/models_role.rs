@@ -34,7 +34,7 @@ pub fn first_asker(files: &[Rc<Parsed>], core: &CoreChoice) -> Option<Asker> {
 
 fn judge_asks(core: &CoreChoice) -> Option<Asker> {
     let Fills::Installed(role) = &core.judge.fills else { return None };
-    let manifest = crate::installed::ModuleManifest::parse(&role.installed.locked.manifest).ok()?;
+    let manifest = crate::installed::ModuleManifest::parse(&role.installed.locked.registry()?.manifest).ok()?;
     match manifest.runs {
         crate::installed::Runs::Component { capabilities, .. } if capabilities.contains(&crate::capabilities::Capability::Models) => {
             Some(Asker::Judge { written: role.module.written() })

@@ -13,6 +13,7 @@ use crate::http_out::{sent, Failure, Outgoing};
 use crate::installed::{shown, Refusal};
 use crate::module_name::ModuleName;
 use crate::module_source::{fits, is_digest, is_this_machine, Address, Range};
+use crate::node_module::{is_install_entry, is_integrity, is_package_name, Engines};
 
 /// Where the list is read unless `LF_MODULES_LIST` says otherwise.
 pub const MODULES_LIST_DEFAULT: &str = "https://raw.githubusercontent.com/listen-fire/modules/main/list";
@@ -77,11 +78,22 @@ fn checked_base(text: &str) -> Result<String, Refusal> {
 pub struct Listing {
     /// The written form the entry was read for.
     pub name: String,
-    pub address: Address,
     pub hosts: Vec<String>,
     /// The module's sentence of why it cannot name its hosts, as the list's review saw it: `add`
     /// allows any host only when the manifest holds the same text.
     pub reaches_any_host: Option<String>,
+    /// The list's sentence saying the module holds a signing key itself, shown before a Node module is added.
+    pub holds_key: Option<String>,
+    /// The versions published as WebAssembly components; `None` when the entry lists Node versions only.
+    pub component: Option<Published>,
+    /// The versions published as an npm package that runs as a Node process.
+    pub node: Option<NodeListing>,
+}
+
+/// Where a module's components are published, and every released version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Published {
+    pub address: Address,
     /// Oldest first.
     pub versions: Vec<ListedVersion>,
 }
@@ -92,6 +104,47 @@ pub struct Listing {
 pub struct ListedVersion {
     pub version: Version,
     pub checksum: String,
+}
+
+/// The npm package a Node module is, the install entry in it the host starts, and every listed version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeListing {
+    pub package: String,
+    pub start: String,
+    /// Oldest first.
+    pub versions: Vec<NodeVersion>,
+}
+
+/// A version of a Node module as the list's check installed it: npm's checksum of its file, the Node it
+/// needs, and the facts a person reads before agreeing to install it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeVersion {
+    pub version: Version,
+    pub integrity: String,
+    pub engines: Engines,
+    pub packages: u64,
+    pub installed_bytes: u64,
+    /// Packages in its tree that declare an install script, which npm does not run.
+    pub install_scripts: Vec<String>,
+    pub source: String,
+    pub revision: String,
+}
+
+/// The newest version a range holds, of whichever kind it was published as.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Newest<'a> {
+    /// A component version, and the address its block publishes it at.
+    Component { at: &'a Address, listed: &'a ListedVersion },
+    Node(&'a NodeVersion),
+}
+
+impl Newest<'_> {
+    pub fn version(&self) -> &Version {
+        match self {
+            Newest::Component { listed, .. } => &listed.version,
+            Newest::Node(node) => &node.version,
+        }
+    }
 }
 
 /// Why the list is read, so that each refusal says what did not happen.
@@ -158,8 +211,14 @@ impl Listing {
                 _ => format!("its \"name\" and \"role\" are {}, not {asked}", shown(&written)),
             }));
         }
-        let address = text("address")?;
-        let address = Address::parse(&address).map_err(|_| invalid(format!("its \"address\" is \"{}\", which is not a registry address", shown(&address))))?;
+        // An entry that lists only Node versions publishes no component, so it has no address.
+        let address = match (fields.get("address"), fields.get("node")) {
+            (None, Some(_)) => None,
+            _ => {
+                let address = text("address")?;
+                Some(Address::parse(&address).map_err(|_| invalid(format!("its \"address\" is \"{}\", which is not a registry address", shown(&address))))?)
+            }
+        };
         let hosts = match fields.get("hosts") {
             None => return Err(invalid("it has no \"hosts\"".to_string())),
             Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_string)).collect::<Option<Vec<String>>>(),
@@ -171,29 +230,58 @@ impl Listing {
             .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
             .transpose()
             .map_err(|_| invalid("its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts".to_string()))?;
-        let listed = match fields.get("versions") {
-            None => return Err(invalid("it has no \"versions\"".to_string())),
-            Some(Value::Object(listed)) => listed,
-            Some(_) => return Err(invalid("its \"versions\" is not an object".to_string())),
+        let holds_key = fields
+            .get("holdsKey")
+            .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
+            .transpose()
+            .map_err(|_| invalid("its \"holdsKey\" is not a sentence that says what key the module holds".to_string()))?;
+        let component = match (address, fields.get("versions")) {
+            (Some(address), listed) => {
+                let listed = match listed {
+                    None => return Err(invalid("it has no \"versions\"".to_string())),
+                    Some(Value::Object(listed)) => listed,
+                    Some(_) => return Err(invalid("its \"versions\" is not an object".to_string())),
+                };
+                let mut versions = listed
+                    .iter()
+                    .map(|(key, checksum)| {
+                        let version = Version::parse(key).map_err(|_| invalid(format!("its \"versions\" names \"{}\", which is not a version", shown(key))))?;
+                        match checksum {
+                            Value::String(checksum) if is_digest(checksum) => Ok(ListedVersion { version, checksum: checksum.clone() }),
+                            Value::String(checksum) => Err(invalid(format!("its checksum for {key} is \"{}\", which is not sha256: and 64 lower case hex digits", shown(checksum)))),
+                            _ => Err(invalid(format!("its checksum for {key} is not text"))),
+                        }
+                    })
+                    .collect::<Result<Vec<ListedVersion>, Refusal>>()?;
+                versions.sort_by(|a, b| a.version.cmp(&b.version));
+                Some(Published { address, versions })
+            }
+            (None, None) => None,
+            (None, Some(_)) => return Err(invalid("it has no \"address\"".to_string())),
         };
-        let mut versions = listed
-            .iter()
-            .map(|(key, checksum)| {
-                let version = Version::parse(key).map_err(|_| invalid(format!("its \"versions\" names \"{}\", which is not a version", shown(key))))?;
-                match checksum {
-                    Value::String(checksum) if is_digest(checksum) => Ok(ListedVersion { version, checksum: checksum.clone() }),
-                    Value::String(checksum) => Err(invalid(format!("its checksum for {key} is \"{}\", which is not sha256: and 64 lower case hex digits", shown(checksum)))),
-                    _ => Err(invalid(format!("its checksum for {key} is not text"))),
-                }
-            })
-            .collect::<Result<Vec<ListedVersion>, Refusal>>()?;
-        versions.sort_by(|a, b| a.version.cmp(&b.version));
-        Ok(Listing { name: written, address, hosts, reaches_any_host, versions })
+        let node = fields.get("node").map(|block| node_listing(block, &invalid)).transpose()?;
+        if let (Some(component), Some(node)) = (&component, &node) {
+            if let Some(both) = component.versions.iter().find(|listed| node.versions.iter().any(|node| node.version == listed.version)) {
+                return Err(invalid(format!("it lists {} both as a WebAssembly component and as a Node module", both.version)));
+            }
+        }
+        Ok(Listing { name: written, hosts, reaches_any_host, holds_key, component, node })
+    }
+
+    /// Every listed version, of both kinds, oldest first.
+    fn all_versions(&self) -> Vec<&Version> {
+        let components = self.component.iter().flat_map(|published| published.versions.iter().map(|listed| &listed.version));
+        let nodes = self.node.iter().flat_map(|node| node.versions.iter().map(|listed| &listed.version));
+        let mut all: Vec<&Version> = components.chain(nodes).collect();
+        all.sort();
+        all
     }
 
     /// The newest listed version `range` holds, as `pick` chooses among a registry's tags.
-    pub fn newest(&self, range: Option<&Range>) -> Option<&ListedVersion> {
-        self.versions.iter().filter(|listed| fits(&listed.version, range)).max_by(|a, b| a.version.cmp(&b.version))
+    pub fn newest(&self, range: Option<&Range>) -> Option<Newest<'_>> {
+        let components = self.component.iter().flat_map(|published| published.versions.iter().map(|listed| Newest::Component { at: &published.address, listed }));
+        let nodes = self.node.iter().flat_map(|node| node.versions.iter().map(Newest::Node));
+        components.chain(nodes).filter(|newest| fits(newest.version(), range)).max_by(|a, b| a.version().cmp(b.version()))
     }
 
     /// No listed version fits what was asked: `range`, or the newest release when `None`.
@@ -203,12 +291,13 @@ impl Listing {
             Some(range) => format!("{name} has no version matching {} in the modules list.", range.text()),
             None => format!("{name} has no released version in the modules list."),
         };
-        let holds = match self.versions.as_slice() {
+        let versions = self.all_versions();
+        let holds = match versions.as_slice() {
             [] => "The list holds no version of it yet.".to_string(),
-            [only] => format!("The list holds {}.", only.version),
-            [earlier @ .., last] => format!("The list holds {} and {}.", earlier.iter().map(|listed| listed.version.to_string()).collect::<Vec<_>>().join(", "), last.version),
+            [only] => format!("The list holds {only}."),
+            [earlier @ .., last] => format!("The list holds {} and {last}.", earlier.iter().map(|version| version.to_string()).collect::<Vec<_>>().join(", ")),
         };
-        let prerelease = match (range, self.versions.is_empty()) {
+        let prerelease = match (range, versions.is_empty()) {
             (None, false) => " Name a version to add a prerelease.",
             _ => "",
         };
@@ -252,6 +341,81 @@ pub fn release_is_listed(name: &str, check: ReleaseCheck<'_>) -> Result<(), Refu
             purpose.outcome(name)
         ),
     })
+}
+
+/// An entry's `node` block: the npm package, its install entry, and each version with its facts.
+fn node_listing(block: &Value, invalid: &dyn Fn(String) -> Refusal) -> Result<NodeListing, Refusal> {
+    let Value::Object(block) = block else {
+        return Err(invalid("its \"node\" is not an object".to_string()));
+    };
+    let text = |field: &str| match block.get(field) {
+        None => Err(invalid(format!("its \"node\" has no \"{field}\""))),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(invalid(format!("its \"node.{field}\" is not text"))),
+    };
+    let package = text("package")?;
+    if !is_package_name(&package) {
+        return Err(invalid(format!("its \"node.package\" is \"{}\", which is not an npm package name", shown(&package))));
+    }
+    let start = text("start")?;
+    if !is_install_entry(&start) {
+        return Err(invalid(format!("its \"node.start\" is \"{}\", which is not the name of a file in the package, such as lf-external.yaml", shown(&start))));
+    }
+    let listed = match block.get("versions") {
+        None => return Err(invalid("its \"node\" has no \"versions\"".to_string())),
+        Some(Value::Object(listed)) => listed,
+        Some(_) => return Err(invalid("its \"node.versions\" is not an object".to_string())),
+    };
+    let mut versions = listed.iter().map(|(key, facts)| node_version(key, facts, invalid)).collect::<Result<Vec<NodeVersion>, Refusal>>()?;
+    versions.sort_by(|a, b| a.version.cmp(&b.version));
+    Ok(NodeListing { package, start, versions })
+}
+
+/// One version in a `node` block. Every fact is required: a person reads them before agreeing to the install.
+fn node_version(key: &str, facts: &Value, invalid: &dyn Fn(String) -> Refusal) -> Result<NodeVersion, Refusal> {
+    let version = Version::parse(key).map_err(|_| invalid(format!("its \"node.versions\" names \"{}\", which is not a version", shown(key))))?;
+    let Value::Object(facts) = facts else {
+        return Err(invalid(format!("its \"node.versions\" entry for {key} is not an object")));
+    };
+    let fact = |field: &str| facts.get(field).ok_or_else(|| invalid(format!("its \"node.versions\" entry for {key} has no \"{field}\"")));
+    let text = |field: &str| match fact(field)? {
+        Value::String(text) => Ok(text.clone()),
+        _ => Err(invalid(format!("its \"{field}\" for {key} is not text"))),
+    };
+    let count = |field: &str| fact(field)?.as_u64().ok_or_else(|| invalid(format!("its \"{field}\" for {key} is not a whole number")));
+    let integrity = text("integrity")?;
+    if !is_integrity(&integrity) {
+        return Err(invalid(format!("its integrity for {key} is \"{}\", which is not sha512- and the base64 of a 64 byte checksum, as npm writes it", shown(&integrity))));
+    }
+    let engines = text("engines")?;
+    let engines = Engines::parse(&engines).ok_or_else(|| invalid(format!("its engines for {key} is \"{}\", which is not a Node version range such as >=24.20.0 <25", shown(&engines))))?;
+    let packages = count("packages")?;
+    let installed_bytes = count("installedBytes")?;
+    let install_scripts = match fact("installScripts")? {
+        Value::Array(items) => items.iter().map(|item| item.as_str().filter(|script| is_package_at_version(script)).map(str::to_string)).collect::<Option<Vec<String>>>(),
+        _ => None,
+    }
+    .ok_or_else(|| invalid(format!("its \"installScripts\" for {key} is not a list of npm packages, each written name@version")))?;
+    let source = text("source")?;
+    if !is_source(&source) {
+        return Err(invalid(format!("its \"source\" for {key} is \"{}\", which is not an https address", shown(&source))));
+    }
+    let revision = text("revision")?;
+    if !(7..=64).contains(&revision.len()) || !revision.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(invalid(format!("its \"revision\" for {key} is \"{}\", which is not a commit: 7 to 64 lower case hex digits", shown(&revision))));
+    }
+    Ok(NodeVersion { version, integrity, engines, packages, installed_bytes, install_scripts, source, revision })
+}
+
+fn is_package_at_version(text: &str) -> bool {
+    // The last `@` splits them: a scoped name starts with one.
+    text.rsplit_once('@').is_some_and(|(name, version)| is_package_name(name) && Version::parse(version).is_ok())
+}
+
+/// The repository a version was built from: an https address a person can open, with nothing in it that could hide where it leads.
+fn is_source(text: &str) -> bool {
+    !text.chars().any(|c| c.is_control() || c.is_whitespace())
+        && url::Url::parse(text).is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some_and(|host| !host.is_empty()) && url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none())
 }
 
 fn entry_invalid(at: &EntryAt<'_>, why: String) -> Refusal {
@@ -418,18 +582,22 @@ mod tests {
             parsed(&body).unwrap(),
             Listing {
                 name: "@acme/weather".into(),
-                address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
                 hosts: vec!["api.weather.example".into()],
                 reaches_any_host: None,
-                versions: vec![
-                    ListedVersion { version: Version::new(1, 2, 0), checksum: digest('a') },
-                    ListedVersion { version: Version::new(1, 10, 0), checksum: digest('b') },
-                ],
+                holds_key: None,
+                component: Some(Published {
+                    address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
+                    versions: vec![
+                        ListedVersion { version: Version::new(1, 2, 0), checksum: digest('a') },
+                        ListedVersion { version: Version::new(1, 10, 0), checksum: digest('b') },
+                    ],
+                }),
+                node: None,
             }
         );
         let none = parsed(r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": [], "versions": {}}"#).unwrap();
-        assert_eq!(none.versions, vec![]);
         assert_eq!(none.newest(None), None);
+        assert_eq!(none.component.unwrap().versions, vec![]);
     }
 
     #[test]
@@ -457,17 +625,21 @@ mod tests {
     fn weather(versions: &[&str]) -> Listing {
         Listing {
             name: "@acme/weather".into(),
-            address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
             hosts: vec![],
             reaches_any_host: None,
-            versions: versions.iter().map(|v| ListedVersion { version: Version::parse(v).unwrap(), checksum: digest('a') }).collect(),
+            holds_key: None,
+            component: Some(Published {
+                address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
+                versions: versions.iter().map(|v| ListedVersion { version: Version::parse(v).unwrap(), checksum: digest('a') }).collect(),
+            }),
+            node: None,
         }
     }
 
     #[test]
     fn the_newest_listed_version_in_a_range_is_taken() {
         let listing = weather(&["1.0.0", "1.1.0", "2.0.0-rc.1"]);
-        let newest = |range: Option<&str>| listing.newest(range.map(|r| Range::parse(r).unwrap()).as_ref()).map(|listed| listed.version.to_string());
+        let newest = |range: Option<&str>| listing.newest(range.map(|r| Range::parse(r).unwrap()).as_ref()).map(|listed| listed.version().to_string());
         assert_eq!(newest(None).as_deref(), Some("1.1.0"));
         assert_eq!(newest(Some("1.0")).as_deref(), Some("1.0.0"));
         assert_eq!(newest(Some("2.0.0-rc.1")).as_deref(), Some("2.0.0-rc.1"));
@@ -559,10 +731,11 @@ mod tests {
     fn hosts_are_compared_as_text() {
         let listing = |hosts: &[&str]| Listing {
             name: "@acme/weather".into(),
-            address: Address { registry: "ghcr.io".into(), repository: "acme/weather".into() },
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
             reaches_any_host: None,
-            versions: vec![],
+            holds_key: None,
+            component: None,
+            node: None,
         };
         let reaches = |hosts: &[&str]| hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>();
         assert_eq!(unlisted(&reaches(&["api.x.example"]), &listing(&["API.x.example"])), vec!["api.x.example"]);
@@ -616,5 +789,100 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    fn node_entry(block: &str) -> String {
+        format!(r#"{{"name": "@lf/gcp-document-ai", "role": "ocr", "hosts": ["documentai.googleapis.com"], "holdsKey": "It takes a Google service account's private key as a setting and signs with it itself.", "node": {block}}}"#)
+    }
+
+    fn node_version_json(integrity: &str) -> String {
+        format!(r#"{{"integrity": "{integrity}", "engines": ">=24.20.0 <25", "packages": 63, "installedBytes": 41200000, "installScripts": ["protobufjs@7.6.1"], "source": "https://github.com/listen-fire/document-ai", "revision": "3f2a91c"}}"#)
+    }
+
+    fn node_parsed(body: &str) -> Result<Listing, Refusal> {
+        parsed_as("ocr=@lf/gcp-document-ai", body)
+    }
+
+    #[test]
+    fn a_node_version_is_read_with_its_integrity_and_engines() {
+        let integrity = crate::node_module::tests::integrity(3);
+        let body = node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0": {}}}}}"#, node_version_json(&integrity)));
+        let listing = node_parsed(&body).unwrap();
+        assert_eq!(listing.component, None, "an entry with only a node block publishes no component");
+        assert_eq!(listing.holds_key.as_deref(), Some("It takes a Google service account's private key as a setting and signs with it itself."));
+        let node = listing.node.as_ref().unwrap();
+        assert_eq!((node.package.as_str(), node.start.as_str()), ("@listen-fire/document-ai", "lf-external.yaml"));
+        let Some(Newest::Node(newest)) = listing.newest(None) else { panic!("the newest is the node version") };
+        assert_eq!(
+            newest,
+            &NodeVersion {
+                version: Version::new(0, 13, 0),
+                integrity: integrity.clone(),
+                engines: Engines::parse(">=24.20.0 <25").unwrap(),
+                packages: 63,
+                installed_bytes: 41_200_000,
+                install_scripts: vec!["protobufjs@7.6.1".into()],
+                source: "https://github.com/listen-fire/document-ai".into(),
+                revision: "3f2a91c".into(),
+            }
+        );
+        // An entry may list both kinds: the newest in the range is taken, whichever block holds it.
+        let both = format!(
+            r#"{{"name": "@lf/gcp-document-ai", "role": "ocr", "address": "ghcr.io/acme/doc", "hosts": [], "versions": {{"1.0.0": "{}"}}, "node": {{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0": {}}}}}}}"#,
+            digest('a'),
+            node_version_json(&integrity)
+        );
+        let listing = node_parsed(&both).unwrap();
+        assert!(matches!(listing.newest(None), Some(Newest::Component { listed, .. }) if listed.version == Version::new(1, 0, 0)));
+        assert!(matches!(listing.newest(Some(&Range::parse("0.13").unwrap())), Some(Newest::Node(_))));
+        assert_eq!(listing.no_version_fits(Some(&Range::parse("2").unwrap()), Purpose::Adding).message, "ocr=@lf/gcp-document-ai has no version matching 2 in the modules list. The list holds 0.13.0 and 1.0.0. A version is listed once its author's pull request to the list is merged. Nothing was added.");
+    }
+
+    #[test]
+    fn a_version_in_both_blocks_is_refused() {
+        let body = format!(
+            r#"{{"name": "@lf/gcp-document-ai", "role": "ocr", "address": "ghcr.io/acme/doc", "hosts": [], "versions": {{"0.13.0": "{}"}}, "node": {{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0": {}}}}}}}"#,
+            digest('a'),
+            node_version_json(&crate::node_module::tests::integrity(3))
+        );
+        let refused = node_parsed(&body).unwrap_err();
+        assert_eq!(refused.code, "MODULES_LIST_ENTRY_INVALID");
+        assert_eq!(refused.message, format!("The modules list's entry for ocr=@lf/gcp-document-ai at {URL} cannot be used: it lists 0.13.0 both as a WebAssembly component and as a Node module. Nothing was added."));
+    }
+
+    #[test]
+    fn an_entry_whose_node_block_has_no_package_is_refused() {
+        let integrity = crate::node_module::tests::integrity(3);
+        let version = |integrity: &str| format!(r#"{{"0.13.0": {}}}"#, node_version_json(integrity));
+        let good = version(&integrity);
+        let sha256 = format!("sha256:{}", "a".repeat(64));
+        let cases: Vec<(String, String)> = vec![
+            (node_entry(&format!(r#"{{"start": "lf-external.yaml", "versions": {good}}}"#)), "its \"node\" has no \"package\"".into()),
+            (node_entry(&format!(r#"{{"package": 7, "start": "lf-external.yaml", "versions": {good}}}"#)), "its \"node.package\" is not text".into()),
+            (node_entry(&format!(r#"{{"package": "--prefix=/", "start": "lf-external.yaml", "versions": {good}}}"#)), "its \"node.package\" is \"--prefix=/\", which is not an npm package name".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "versions": {good}}}"#)), "its \"node\" has no \"start\"".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "../../x.yaml", "versions": {good}}}"#)), "its \"node.start\" is \"../../x.yaml\", which is not the name of a file in the package, such as lf-external.yaml".into()),
+            (node_entry(r#"{"package": "@listen-fire/document-ai", "start": "lf-external.yaml"}"#), "its \"node\" has no \"versions\"".into()),
+            (node_entry("[]"), "its \"node\" is not an object".into()),
+            // An entry that says component and names an npm package: a component's checksum is never npm's.
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&sha256))), format!("its integrity for 0.13.0 is \"{sha256}\", which is not sha512- and the base64 of a 64 byte checksum, as npm writes it")),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0": {{"integrity": "{integrity}"}}}}}}"#)), "its \"node.versions\" entry for 0.13.0 has no \"engines\"".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace(">=24.20.0 <25", "24")).as_str().to_string()), "its engines for 0.13.0 is \"24\", which is not a Node version range such as >=24.20.0 <25".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("\"packages\": 63", "\"packages\": -1"))), "its \"packages\" for 0.13.0 is not a whole number".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("protobufjs@7.6.1", "protobufjs"))), "its \"installScripts\" for 0.13.0 is not a list of npm packages, each written name@version".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("https://github.com", "http://github.com"))), "its \"source\" for 0.13.0 is \"http://github.com/listen-fire/document-ai\", which is not an https address".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("3f2a91c", "main"))), "its \"revision\" for 0.13.0 is \"main\", which is not a commit: 7 to 64 lower case hex digits".into()),
+            // A component block needs its address even beside a node block.
+            (
+                format!(r#"{{"name": "@lf/gcp-document-ai", "role": "ocr", "hosts": [], "versions": {{}}, "node": {{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {good}}}}}"#),
+                "it has no \"address\"".into(),
+            ),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {good}}}"#)).replace("It takes", "").replace("\"holdsKey\": \" a Google service account's private key as a setting and signs with it itself.\"", "\"holdsKey\": true"), "its \"holdsKey\" is not a sentence that says what key the module holds".into()),
+        ];
+        for (body, why) in cases {
+            let refused = node_parsed(&body).unwrap_err();
+            assert_eq!(refused.code, "MODULES_LIST_ENTRY_INVALID", "{body}");
+            assert_eq!(refused.message, format!("The modules list's entry for ocr=@lf/gcp-document-ai at {URL} cannot be used: {why}. Nothing was added."), "{body}");
+        }
     }
 }

@@ -135,7 +135,9 @@ interface ModuleLock {
   modules: { [written: string]: LockedModule };  // keyed by the written name (see Names)
 }
 
-interface LockedModule {
+type LockedModule = RegistryEntry | NodeEntry;
+
+interface RegistryEntry {
   checksum?: string;       // "sha256:<hex of module.wasm>"; absent for a kind with no file
   digest: string;          // "sha256:<hex of the image manifest>"
   listed?: boolean;        // true: added by name through the modules list; written only when true
@@ -143,6 +145,19 @@ interface LockedModule {
   range: string;           // never empty; what an update stays within
   source: string;          // the registry address the module was fetched from
   version: string;         // the exact version
+}
+
+// A module that runs as a Node process, installed with npm (see A Node module, below).
+interface NodeEntry {
+  listed: true;            // a Node module is added only through the modules list
+  node: {
+    engines: string;       // the Node versions it runs on, as its package's engines.node: ">=24.20.0 <25"
+    integrity: string;     // npm's checksum of the package's file: "sha512-<base64 of 64 bytes>"
+    package: string;       // the npm package name: "@listen-fire/document-ai"
+    start: string;         // the install entry in the package the host starts: "lf-external.yaml"
+  };
+  range: string;
+  version: string;         // the exact version of the npm package
 }
 ```
 
@@ -180,6 +195,7 @@ interface LockedModule {
   - its `range` is a range (below) that contains `version`;
   - its `manifest` is a module manifest whose `name` and `role`, joined as the written form, are the entry's key, and whose `version` is the entry's `version`;
   - it has a `checksum` when its manifest says `runs: component`.
+- **A Node entry is valid only when** its key and its `version` and `range` are as above, `listed` is `true`, and `node` is an object of exactly the four fields: `package` an npm package name (lower case, an optional scope, starting with a letter or a digit), `start` a file name ending `.yaml` with no `/`, `integrity` `sha512-` and the base64 of 64 bytes as npm writes it, and `engines` a range of comparators that each carry an operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`), joined by spaces, alternatives by `||`. An entry that holds `node` and any of `source`, `digest`, `checksum` or `manifest` is refused (`LOCK_UNREADABLE`). A field inside `node` the reader does not know is `LOCK_FIELD_UNKNOWN`, naming `modules.<name>.node.<field>`.
 - **A reader refuses a lock file that is not valid,** by naming the entry and the field (`LOCK_UNREADABLE`). That covers a file that cannot be read, is not JSON, or is not an object. Every command that reads the lock checks every entry, so `check` and `install` agree on what a valid lock is. A lock entry for a module that `runs: remote` or `runs: mcp` is valid. A command that would use it refuses it with `MODULE_KIND_NOT_INSTALLABLE`.
 - **The order of the reader's checks** is: the bytes are text that is JSON this contract reads (below), and an object (`LOCK_UNREADABLE`); `lockVersion` is a whole number (`LOCK_UNREADABLE`; one above 18446744073709551615 is not whole); `lockVersion` is 1 or 2 (`LOCK_FORMAT_UNKNOWN`); only then every other rule. A later format may allow what these refuse, so nothing but `lockVersion` is judged before the format is known. A lock with `lockVersion` 3 and a number that is not whole elsewhere is `LOCK_FORMAT_UNKNOWN`.
   - After the format is known: no top level field is unknown (`LOCK_FIELD_UNKNOWN`); `modules` is an object; then each entry in turn. The first refusal is the answer, and it refuses the whole lock.
@@ -188,7 +204,7 @@ interface LockedModule {
     1. Its key is a written module name. In format 1, a key that holds a role is refused: `"{key}" fills a role, which lock format 1 cannot hold`. A key under `@builtin/` is refused.
     2. It is an object.
     3. None of its fields is unknown (`LOCK_FIELD_UNKNOWN`, naming `modules.<name>.<field>`).
-    4. `version`, then `source`, then `digest`, then `checksum`, then `listed`.
+    4. `version`, then, for an entry that holds `node`: none of the registry fields, then `node` (its unknown fields, `package`, `start`, `integrity`, `engines`), then `listed` and `range`, then that `listed` is `true`; the steps below do not apply to it. For any other entry: `source`, then `digest`, then `checksum`, then `listed`.
     5. `range`, including that it holds `version`.
     6. `manifest`, in the order below.
     7. A component has a `checksum`.
@@ -229,7 +245,7 @@ interface LockedModule {
   - The text ends with one `\n` after the closing `}`.
   - A file that differs only by `\r\n` line endings counts as the same text. `install --frozen` refuses a lock file whose text differs in any other way (`LOCK_WOULD_CHANGE`). `install` without `--frozen` rewrites it.
   - One difference is accepted. A lock of format 1 whose text is what would be written except for its format number is installed from by `install --frozen`, and left as it is. Any command that writes the lock writes format 2.
-- **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So a new field there ships with a new `lockVersion`.
+- **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. A new field there ships with a new `lockVersion`, unless every older reader refusing it by name is the outcome wanted: `node` was added within version 2 for that reason, since a reader that does not know it cannot run the module.
 - **Fields inside `manifest` are kept whole.** A reader ignores those it does not know, except that their numbers must be whole numbers, and a rewrite keeps them.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
 - **`listed`** is `true` when `add` found the module by name in the modules list. `update` then reads the module's entry in the list again, and takes only a version the list records, whose registry entry has the checksum the list records for it. That checksum is the `digest` above, so it covers the module's file and its manifest ([modules-list.md](modules-list.md)). A writer writes the field only when it is `true`. A reader reads `false` as it reads an absent field. `install`, `check` and `run` never read the list.
@@ -313,7 +329,7 @@ For each module the lock names, a host checks, in this order:
 1. Nothing on the way is a link: `lf-modules`, the scope folder, the module's folder, `lf-module.json` (`MODULE_FOLDER_LINKED`), looked at in that order. The same look refuses one that is not what it must be, a folder or a regular file (`MODULE_NOT_READABLE`). A path that is not there, or cannot be looked at, ends this step with nothing refused, because nothing below it can be reached. The read in step 2 says why. Step 5 looks at `module.wasm` on its own.
 2. The folder exists and holds `lf-module.json` (`MODULE_NOT_INSTALLED`). A path that does not exist is `MODULE_NOT_INSTALLED`. Any other failure to read is `MODULE_NOT_READABLE`. An `lf-module.json` that is not JSON this contract reads is `MODULE_MANIFEST_MISMATCH`.
 3. `lf-module.json` parses to the lock's `manifest`: the same JSON value, whatever its key order (`MODULE_MANIFEST_MISMATCH`). The same JSON value means: objects have the same keys with the same values, in any order; arrays have the same items in the same order; strings are the same sequence of Unicode characters once escapes are read, with no normalisation; `true`, `false` and `null` are themselves; numbers have the same digits.
-4. The module's kind is one this release installs. Only `component` is (`MODULE_KIND_NOT_INSTALLABLE`).
+4. The module's kind is one this release installs. Only `component` is (`MODULE_KIND_NOT_INSTALLABLE`). A Node entry has no `lf-module.json`: a host that loads only components refuses it here, before step 1.
 5. For a component, `module.wasm` is not a link (`MODULE_FOLDER_LINKED`), it exists (`MODULE_NOT_INSTALLED`), it is a regular file and can be read (`MODULE_NOT_READABLE`) and its SHA-256 is the lock's `checksum` (`MODULE_CHECKSUM_MISMATCH`).
 6. The module's `protocol` is one the host speaks, and its `protocolMinor` is at most the minor the host speaks (`MODULE_PROTOCOL_UNSPOKEN`). A host speaks one major and the minors from 0 up to its highest ([Versioning](adapter-protocol.md#versioning), and the list of minors under [Minors of version 2](adapter-protocol.md#minors-of-version-2)). An `mcp` entry has no protocol, so this step passes it.
 
@@ -335,6 +351,10 @@ Two lock entries that would be connected under one name are an error `check` rep
 
 A module's allowed hosts are its manifest's `reaches`, plus the scheme, host and port of the install's `--base-url`, as for a bundled component. A manifest that holds `reachesAnyHost` allows any host over https on port 443. The address in the credential field its manifest names as `addressField` is lent per call: a request may reach that address's scheme, host and port only when it belongs to a call made with that credential. A request that names no call (one not sent through the call's `ctx.fetch`) reaches the manifest's hosts and the `--base-url` only. The origin is read from the credential as the call reads it, so a changed address is lent at the next call, and a host's own fetch of a URL a call answered (a file's) is held to what that call may reach. The cases both readers decide alike are `conformance/module-reach.json` (a request's URL, the declared hosts, the flag, the origins lent to every call, the origin lent to the call the request names, and the verdict) and the `reachesAnyHost` cases of `conformance/module-lock.json`.
 
+## A Node module
+
+A module that runs as a Node process is an npm package. The modules list names it in the entry's `node` block ([modules-list.md](modules-list.md)), and `listen-fire add` installs it with npm into `lf-modules/<written name>/`. Its lock entry pins the package by npm's `integrity` for the package's file. The package's `npm-shrinkwrap.json` pins every package below it, each with its own `integrity`, and npm checks them as it installs. The host does not limit what the process does.
+
 ## Changes
 
 - **Version 1:** first version, in the release that ships `listen-fire add`. A name is found in [the modules list](modules-list.md), and a lock entry may carry `listed`. A registry entry may carry the annotation `org.opencontainers.image.source`. A writer's config blob and JSON texts follow [What a writer writes](#what-a-writer-writes).
@@ -346,4 +366,5 @@ A module's allowed hosts are its manifest's `reaches`, plus the scheme, host and
   - `MODULE_ROLE_NOT_SUPPORTED`: this release is asked to run or publish a module that fills a role it does not run (it runs the limiter), or a command that does not take a module that fills a role is given one (see `role` under The module manifest).
   - `MODULE_CONTRACT_MISMATCH`: a manifest names a role while its file offers the adapter contract.
   - `LOCK_UNREADABLE` now also covers a role key in a format 1 lock, and a key and a manifest that disagree on the role.
+- **Unreleased** (listen-fire 0.18; within version 2): a lock entry may be a Node entry, `node` in place of `source`, `digest`, `checksum` and `manifest`. A release before it refuses such a lock by name (`LOCK_FIELD_UNKNOWN`, naming `modules.<name>.node`), so the format number did not change.
 - **Unreleased** (listen-fire 0.18; within version 2): a module that fills the limiter role is run and may be published. `capabilities` may name `connect`. New refusals: `MODULE_CAPABILITY_NOT_LENT`, `ADDRESS_SETTING_INVALID`, `TLS_ROOTS_INVALID`, `LIMITER_NODE_RETIRED`. `MODULE_ROLE_NOT_SUPPORTED` names the roles that run, and `MODULE_CONTRACT_MISMATCH` also covers a file that offers another role's contract, no role's, or more than one ([a module that fills a role](role-modules.md)).
