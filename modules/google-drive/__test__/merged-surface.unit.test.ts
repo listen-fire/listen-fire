@@ -137,6 +137,25 @@ function oldSources(into: string): void {
   }
 }
 
+// Two departures from the old Sheets surface, both so a cell read checks
+// wherever a program reaches it: unpositioned, the types a spreadsheet's cell
+// edges land on are listed with no promise, so they are described; positioned,
+// the cell entries are named as the spreadsheet's own edges (`Cells`,
+// `Named Cells`) and readable, as the positioned walk already published them.
+const CELL_TYPES_LISTED = ['Cell', 'Named cell'].map((typeId) => JSON.stringify({ typeId, displayName: typeId, writable: false, readable: false }));
+
+function parsed(json: string): unknown {
+  return JSON.parse(json);
+}
+
+function cellsNamedAsEdges(entry: unknown): unknown {
+  if (typeof entry !== 'object' || entry === null) return entry;
+  const typeId: unknown = Reflect.get(entry, 'typeId');
+  if (typeId === 'Cell') return { ...entry, collectionName: 'Cells', readable: true, capability: { filter: 'native', supportsLimit: false } };
+  if (typeId === 'Named cell') return { ...entry, collectionName: 'Named Cells', readable: true };
+  return entry;
+}
+
 describe('the merged module against the two old ones', () => {
   let old: string;
   beforeAll(() => {
@@ -182,7 +201,7 @@ describe('the merged module against the two old ones', () => {
     const after = await surfaceOf(merged(), 'google_drive');
 
     const isGrant = (json: string) => JSON.parse(json).typeId === 'Grant' || JSON.parse(json).targetTypeId === 'Grant';
-    expect(after.entries.filter((e) => !isGrant(e))).toEqual([...before[0].entries, ...before[1].entries]);
+    expect(after.entries.filter((e) => !isGrant(e)).map(parsed)).toEqual([...before[0].entries, ...before[1].entries, ...CELL_TYPES_LISTED].map(parsed));
     expect(after.entries.filter(isGrant).map((e) => JSON.parse(e).collectionName)).toEqual(['Grants']);
     expect(after.rootEdges.filter((e) => !isGrant(e))).toEqual([...before[0].rootEdges, ...before[1].rootEdges]);
     expect(after.rootEdges.filter(isGrant).map((e) => JSON.parse(e).name)).toEqual(['Grants']);
@@ -201,7 +220,7 @@ describe('the merged module against the two old ones', () => {
     const before = await surfaceOf(sheets, 'google_sheets');
     const after = await surfaceOf(merged('Pipeline Sheet'), 'google_drive');
 
-    expect(after.entries).toEqual(before.entries);
+    expect(after.entries.map(parsed)).toEqual(before.entries.map(parsed).map(cellsNamedAsEdges));
     expect(after.rootEdges).toEqual(before.rootEdges);
     expect(withoutTabText([...after.types.entries()].sort())).toEqual([...before.types.entries()].sort());
   });

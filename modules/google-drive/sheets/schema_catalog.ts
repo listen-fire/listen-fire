@@ -154,8 +154,18 @@ export function entryPointsForSpreadsheet(
       leaves.push({ typeId: r.name, displayName: r.name, externalId: r.namedRangeId, writable: true, readable: false });
     }
   }
-  leaves.push({ typeId: NAMED_CELL_META_TYPE, displayName: NAMED_CELL_META_TYPE, writable: true, readable: false });
-  leaves.push({ typeId: CELL_META_TYPE, displayName: CELL_META_TYPE, writable: true, readable: false });
+  // Named as the spreadsheet's own edges are (`Cells`, `Named Cells`), so a
+  // program reads and writes a cell the same way whether the spreadsheet was
+  // chosen in the connection or narrowed to in the walk.
+  leaves.push({ typeId: NAMED_CELL_META_TYPE, displayName: NAMED_CELL_META_TYPE, collectionName: NAMED_CELLS_EDGE_NAME, writable: true, readable: true });
+  leaves.push({
+    typeId: CELL_META_TYPE,
+    displayName: CELL_META_TYPE,
+    collectionName: CELLS_EDGE_NAME,
+    writable: true,
+    readable: true,
+    capability: { filter: 'native', supportsLimit: false },
+  });
   return leaves;
 }
 
@@ -224,6 +234,15 @@ export function spreadsheetMetaEntryPoint(): SchemaEntryPoint {
     //   sheets-[s:Spreadsheet WHERE Title == "Foo"]-> { write s-[:Cells]-> … }
     readable: true,
   };
+}
+
+/** The types a spreadsheet's `Cells` and `Named Cells` edges land on, listed
+ *  with no root promise of their own. The checker describes only the types a
+ *  connection lists, and an unchosen spreadsheet's walk never lists its
+ *  leaves, so without these a cell read checks only once a spreadsheet is
+ *  chosen. */
+export function cellTypeEntryPoints(): SchemaEntryPoint[] {
+  return [CELL_META_TYPE, NAMED_CELL_META_TYPE].map((typeId) => ({ typeId, displayName: typeId, writable: false, readable: false }));
 }
 
 /**

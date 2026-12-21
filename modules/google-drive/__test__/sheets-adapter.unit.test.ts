@@ -31,6 +31,12 @@ import {
 } from 'movement-engine/public/catalog';
 import { sheetCellValue } from '../sheets/cells';
 
+/** The entries that publish a root edge: one listed with no promise (a type
+ *  only a spreadsheet's edges land on) is there to be described, not walked. */
+function rootEdgesOf(entries: readonly { typeId: string; readable: boolean; writable: boolean }[]): string[] {
+  return entries.filter((e) => e.readable || e.writable).map((e) => e.typeId);
+}
+
 // The install's grants, as the host's kv holds them: the fixture spreadsheets
 // the tests grant, each named `Sheet <id>`. The adapter feeds them into the
 // name → structured-id cache (listEntryPoints + describe).
@@ -150,7 +156,7 @@ describe('Google Sheets name → structured-id cache', () => {
     // replaces naming a grant as a type. `listEntryPoints` IS
     // `edgesFrom(meta)`, so it publishes exactly what the walk does.
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
     // A grant still describes BY NAME — the call narrowing resolves to.
     const named = await adapter.describe(`Sheet ${SPREADSHEET_ID}`);
     expect(named?.references?.map((r) => r.fieldId)).toContain(TABLE_TYPE);
@@ -231,8 +237,14 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
     const entries = await adapter.listEntryPoints();
     // ONE root edge: the narrowable `Spreadsheet`. No flat leaf roots, no
     // named per-grant entries.
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
     expect(entries[0]).toMatchObject({ typeId: 'Spreadsheet', writable: true, readable: true });
+    // The types a spreadsheet's cell edges land on are listed with no promise,
+    // so the checker describes them with no spreadsheet chosen.
+    expect(entries.slice(1)).toEqual([
+      { typeId: 'Cell', displayName: 'Cell', writable: false, readable: false },
+      { typeId: 'Named cell', displayName: 'Named cell', writable: false, readable: false },
+    ]);
     // Cells hang off any spreadsheet; TABLES depend on WHICH one, so the
     // unnarrowed node doesn't claim them (4_polymorphic_edges.md). The Title
     // field is what a narrowing predicate reads; the node says so.
@@ -258,11 +270,13 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
     // with the retired default-true, this assertion passed while the root edge
     // declared nothing — which is exactly how the missing flag hid.
     const { adapter } = makeAdapter();
-    const entries = (await adapter.listEntryPoints()).map((e) => ({
-      name: e.displayName,
-      readable: e.readable === true,
-      writable: e.writable === true,
-    }));
+    const entries = (await adapter.listEntryPoints())
+      .filter((e) => e.readable || e.writable)
+      .map((e) => ({
+        name: e.displayName,
+        readable: e.readable === true,
+        writable: e.writable === true,
+      }));
     const hop = await adapter.edgesFrom(makeMetaPosition('google_drive'));
     const walk = (hop?.descriptor.references ?? []).map((r) => ({
       name: r.name ?? r.fieldId,
@@ -277,7 +291,7 @@ describe('GoogleSheetsAdapter.listEntryPoints', () => {
     grantedSpreadsheetIds.length = 0;
     const { adapter } = makeAdapter();
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
   });
 
   // The walk replaces describeSelected: narrowing a polymorphic edge is
@@ -585,7 +599,7 @@ describe('GoogleSheetsAdapter — plain-tab (bare sheet) append', () => {
     const { adapter } = makeTabAdapter();
     // Not a flat root — reached only by traversing a resolved Spreadsheet.
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
     const spreadsheet = await adapter.describe(`Sheet ${PLAIN_SPREADSHEET_ID}`);
     expect(spreadsheet?.references?.map((r) => r.fieldId)).toContain(PLAIN_TAB_TYPE);
   });
@@ -681,6 +695,16 @@ describe('GoogleSheetsAdapter — entry position (spreadsheet: arg)', () => {
     expect(ids).toContain(TABLE_TYPE);
     expect(ids).toContain('Cell');
     expect(ids).not.toContain('Spreadsheet');
+    // The cells are read and written by the names a spreadsheet's own edges
+    // have, so the root and its walk publish one edge set.
+    const cells = entries.filter((e) => e.typeId === 'Cell' || e.typeId === 'Named cell');
+    expect(cells.map((e) => [e.collectionName, e.readable, e.writable])).toEqual([
+      ['Named Cells', true, true],
+      ['Cells', true, true],
+    ]);
+    const hop = await adapter.edgesFrom(makeMetaPosition('google_drive'));
+    const walked = (hop?.descriptor.references ?? []).map((r) => r.name ?? r.fieldId);
+    expect(walked).toEqual(expect.arrayContaining(['Cells', 'Named Cells']));
   });
 
   it('positioned: a leaf write needs no parent link — the entry sheet scopes it', async () => {
@@ -698,7 +722,7 @@ describe('GoogleSheetsAdapter — entry position (spreadsheet: arg)', () => {
   it('unpositioned (default): the root is the one narrowable Spreadsheet edge', async () => {
     const { adapter } = makeAdapter();
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['Spreadsheet']);
+    expect(rootEdgesOf(entries)).toEqual(['Spreadsheet']);
   });
 
   it('an unknown spreadsheet name fails by name: it never falls back to the meta root', async () => {

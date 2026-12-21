@@ -51,6 +51,7 @@ import {
   describeSheetTab,
   describeNamedRange,
   spreadsheetMetaEntryPoint,
+  cellTypeEntryPoints,
   describeSpreadsheetMeta,
   SPREADSHEET_META_TYPE,
   NAMED_CELL_META_TYPE,
@@ -283,7 +284,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     // not a bare proper noun. `listEntryPoints` IS `edgesFrom(meta)`, so the
     // walk publishes the same single edge; the grants survive as the root
     // hop's MEMBERS (`targetPositions`), which is what a WHERE narrows over.
-    return [spreadsheetMetaEntryPoint()];
+    return [spreadsheetMetaEntryPoint(), ...cellTypeEntryPoints()];
   }
 
   async describe(typeRef: string): Promise<SchemaTypeDescriptor | null> {
