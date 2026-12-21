@@ -3016,6 +3016,18 @@ test('the publish job\'s step, run as the job runs it with LF_PROGRAMS unset: it
   assert.ok(!fs.existsSync(path.join(target, '.programs')), 'no listen-fire was installed');
 });
 
+// The stand ins above catch a call by name through PATH only. A call by absolute path, a PATH the script resets and `env -i` or `command -p` would go
+// round them, so the text of every script the job runs is held to none of these.
+test('the publish job\'s scripts name no program by absolute path, set no PATH and use neither command -p nor env -i, so the stand ins in the step test see every call', () => {
+  const { target } = runPublishStep();
+  const around = /(?:^|[\s"'=(;&|])\/(?:usr\/)?(?:local\/)?s?bin\/(?:curl|wget|sh|bash|dash|env|pnpm|npx|corepack|yarn|node|npm|git|python3?|tar)\b|(?:^|[\s;&|])(?:export\s+|declare\s+-x\s+)?PATH=|\bcommand\s+-p\b|\benv\s+(?:-\S*i\S*|--ignore-environment)\b/;
+  for (const file of ['publish-module.sh', 'program.sh', 'tag-on-default-branch.sh', 'read-module.mjs', 'sha256.mjs']) {
+    const lines = fs.readFileSync(path.join(target, 'scripts', file), 'utf8').split('\n').filter((line, index) => !(index === 0 && line.startsWith('#!')) && !/^\s*(#|\/\/)/.test(line));
+    assert.deepEqual(lines.filter((line) => around.test(line)), [], `${file} goes round the stand ins`);
+  }
+  assert.ok(around.test('curl_out=$(/usr/bin/curl -fsSL https://x)') && around.test('PATH=/usr/bin:$PATH sh x') && around.test('  export PATH=/bin') && around.test('command -p curl x') && around.test('env -i sh x'), 'the pattern finds each way round');
+});
+
 test('publish-module.sh --gate-passed: the gate is not run again; a file whose sha512 differs publishes nothing; it is refused outside GitHub Actions, without --checked and when malformed; by hand without it the gate runs', { skip: NO_NPM }, async () => {
   const root = publishRoot(WITH_PEER);
   const tarball = path.join(root, 'any.tgz');

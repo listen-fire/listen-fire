@@ -13,7 +13,8 @@
 # module's fake, and again after it. When every check passes, it records the
 # sha256 of each in .checked/<folder name>.sha256 and keeps the tarball as
 # .checked/<folder name>.tgz. scripts/publish-module.sh publishes those files
-# and no other build.
+# and no other build; for a process module's release the verify job judges the
+# packed file again (scripts/verify-module.sh) and publishes its own copy.
 #
 #   scripts/check-module.sh <module folder>       for example: scripts/check-module.sh modules/airtable
 #   corepack pnpm check <module folder>

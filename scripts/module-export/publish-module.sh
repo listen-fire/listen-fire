@@ -19,8 +19,8 @@
 # --checked publishes the files a check already made in this run: the
 # component and the npm tarball, whose sha256s the check wrote to
 # .checked/<folder name>.sha256. It installs none of the module's packages and
-# runs none of its code. publish.yml's publish job uses it, with the files its
-# check job uploaded. If the registry already has the version, it compares the
+# runs none of its code. publish.yml's publish job uses it, with the files the
+# job before it uploaded (the verify job's, for a process module). If the registry already has the version, it compares the
 # registry's file with the tested one: the same file means an earlier attempt
 # published it, so it goes on to npm; any other file stops it.
 # --npm-only stages the npm package and publishes nothing to the registry: for
@@ -181,7 +181,7 @@ fi
 
 ways_on() {
   cat >&2 <<EOF
-- If an earlier run for $tag published the component and then failed on npm, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's check tested, finds them in the registry, and goes on to npm.
+- If an earlier run for $tag published the component and then failed on npm, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's earlier job judged, finds them in the registry, and goes on to npm.
 - If that run's files have expired, run GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name. npm then gets a second build of the same source, a different file from the registry's.
 - Otherwise, raise version in modules/$name/package.json and push a new tag.
 EOF
@@ -301,7 +301,8 @@ node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a >
   { echo "Expected npm 11.15.0 or later, which has npm stage; found npm $npm_version." >&2; exit 1; }
 npm_tag="$(read_module npm-tag)"
 # Staged as the engine's own release stages it: no --provenance flag, because the release workflow sets npm_config_provenance and trusted publishing adds provenance itself; --ignore-scripts, because nothing in the tarball runs again.
-# From the scratch folder, so that npm reads no .npmrc or package.json of this repository.
+# From the scratch folder, so that the stage reads no .npmrc or package.json of this repository (the npm --version above runs in the checkout and so
+# reads the repository's own .npmrc: that is the publisher's right).
 if ! (cd "$scratch" && npm stage publish "$tarball" --access public --tag "$npm_tag" --ignore-scripts) 2>&1 | tee "$scratch/stage.log"; then
   if grep -qE 'E409|409 Conflict|already staged|already exists' "$scratch/stage.log"; then
     echo "" >&2
