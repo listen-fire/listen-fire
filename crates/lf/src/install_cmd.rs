@@ -278,7 +278,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
         return Err(refusal.into());
     }
     let outcome = "Nothing was added.";
-    let installing = NodeInstall { root: &project.root, name, version, pin: &pin, outcome, edits_gitignore: true, hosts: hosts_of(listing) };
+    let installing = NodeInstall { root: &project.root, name, version, pin: &pin, outcome, edits_gitignore: true, hosts: hosts_of(listing), listed: node };
     lock_refusals(project, NodeAdding { name, external_name: &external_name, locked: &locked })?;
     line(out, &format!("{name} {version}, the npm package {}@{version}", pin.package))?;
     line(out, &format!("{name} is in the modules list."))?;
@@ -460,7 +460,7 @@ fn move_node(project: &Project, moving: MovingNode<'_>) -> Result<Updated, Refus
     let kept = Purpose::Updating { held: &locked.version }.outcome(name);
     let swapped = match dry_run {
         true => None,
-        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &pin, outcome: &kept, edits_gitignore: true, hosts: hosts_of(listing) })?.swap()?),
+        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &pin, outcome: &kept, edits_gitignore: true, hosts: hosts_of(listing), listed: node })?.swap()?),
     };
     let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(pin) };
     Ok(Updated::Moved { to, locked: updated, note: None, forgotten: None, reason: None, unlent: None, swapped })
@@ -553,7 +553,7 @@ pub struct Installing<'a> {
 enum Step<'a> {
     Component { module: &'a Installed, registry: &'a RegistryPin },
     /// A Node module the person agreed to, with the list entry that holds its pin.
-    Node { module: &'a Installed, pin: &'a NodePin, listing: Listing },
+    Node { module: &'a Installed, pin: &'a NodePin, listing: Listing, node: NodeVersion },
 }
 
 /// Makes `lf-modules/` match `lf.lock`: what verifies is left, the rest is fetched by the pinned digest,
@@ -602,7 +602,8 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
             }
             Consent::Unanswerable => return Err(not_consented(name, &locked.version, outcome).into()),
         }
-        steps.push(Step::Node { module, pin, listing });
+        let node = node.clone();
+        steps.push(Step::Node { module, pin, listing, node });
     }
     let mut client = Client::new();
     let mut notes = BTreeSet::new();
@@ -612,10 +613,10 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
             let (module, registry) = match step {
                 Step::Component { module, registry } => (*module, *registry),
                 // Never "already installed": a folder this run did not check may be one a project shipped.
-                Step::Node { module, pin, listing } => {
+                Step::Node { module, pin, listing, node } => {
                     let Installed { name, locked, .. } = module;
                     let kept = format!("{LOCK_FILE} is unchanged.");
-                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen, hosts: hosts_of(listing) };
+                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen, hosts: hosts_of(listing), listed: node };
                     // lf.lock already pins what was checked: the old folder can go at once.
                     notes.extend(install_node(installing)?.swap()?.keep());
                     line(out, &format!("{name} {}: installed", locked.version))?;

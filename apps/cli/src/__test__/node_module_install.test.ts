@@ -43,6 +43,8 @@ import {
   installed,
   lockEntry,
   cloned,
+  LIST_ENTRY,
+  facts,
 } from './node_module_world';
 
 
@@ -53,7 +55,7 @@ test('add installs the package into lf-modules and pins its integrity', { skip: 
   writeFileSync(join(at.dir, 'package.json'), '{"name": "the-persons-own"}\n');
   const added = await run(at, ['add', NAME, '--yes']);
   assert.equal(added.code, 0, added.out);
-  assert.match(added.out, /@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\.\n {2}npm will fetch and install 2 packages on this machine, as your user/);
+  assert.match(added.out, /@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\.\n {2}The modules list says: npm will fetch and install 2 packages on this machine, as your user/);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'npm-shrinkwrap.json')), 'npm keeps the shrinkwrap in the installed package');
   assert.equal(JSON.parse(readFileSync(join(installed(at, DEP), 'package.json'), 'utf8')).version, '1.0.0', 'the dependency is the version the shrinkwrap pins, though 1.1.0 is in its range');
@@ -81,6 +83,30 @@ test("a file whose package.json names another version than the entry's is refuse
   assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /npm fetched @lf-test\/doc-module@1\.6\.0, and the package\.json inside its file names @lf-test\/doc-module@9\.9\.9\. Nothing from it was installed\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
   nothingLeft(at, undefined);
+});
+
+test("a list entry whose count of packages or install scripts differs from what npm placed is refused by name", { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ packages: 3 }, /The modules list says @acme\/doc 1\.0\.0 has 3 packages, and npm placed 2 \(the module included\)\. Nothing from it ran\./],
+    [
+      { installScripts: [] },
+      /The modules list says the packages of @acme\/doc 1\.0\.0 that declare an install script are none, and of the packages npm placed they are lf-fixture-dep@1\.0\.0\. Nothing from it ran\./,
+    ],
+  ];
+  for (const [change, says] of cases) {
+    at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), ...change } }));
+    const refused = await run(at, ['add', NAME, '--yes']);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, says);
+    assert.match(refused.out, /\(NODE_MODULE_LISTING_DIFFERS\)/);
+    assert.equal(lockText(at), undefined);
+    assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc')), false, 'nothing is placed');
+  }
+  // The size on disk is the list's word only.
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), installedBytes: 1 } }));
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
 });
 
 test('a version without npm-shrinkwrap.json is refused', { skip: SKIP }, async () => {
@@ -114,7 +140,8 @@ test('a shrinkwrap entry with no integrity value is refused by name', { skip: SK
 test('a peer dependency the shrinkwrap pins lands at the version it pins', { skip: SKIP }, async () => {
   const at = await world();
   const integrity = publishTop(at, '1.4.0', { peers: { [PEER]: '^1.0.0' } });
-  listed(at, { '1.4.0': integrity });
+  // The module, its dependency and the peer.
+  at.list.put(NAME, LIST_ENTRY({ '1.4.0': { ...facts(integrity), packages: 3 } }));
   const added = await run(at, ['add', NAME, '--yes']);
   assert.equal(added.code, 0, added.out);
   assert.equal(JSON.parse(readFileSync(join(installed(at, PEER), 'package.json'), 'utf8')).version, '1.0.0', 'the peer is the version the shrinkwrap pins, though 1.1.0 is in its range');
