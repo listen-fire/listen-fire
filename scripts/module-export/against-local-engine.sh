@@ -195,7 +195,7 @@ prove_process() {
   mkdir "$unpacked"
   tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$unpacked"
   [ -f "$unpacked/package/npm-shrinkwrap.json" ] || { echo "Expected the npm tarball of $module to carry npm-shrinkwrap.json; it carries none." >&2; exit 1; }
-  stood_in "$module: npm did not make npm-shrinkwrap.json: scripts/make-shrinkwrap.mjs --lock made it from the offline install's pnpm-lock.yaml (with this proof's holds and pins, peers included), the checksum of each engine package is that of the tarball packed from the checkout, and the tree is laid out by that script; a release has npm make it against the npm registry (--npm), and the release's install and compare step (scripts/install-matches-shrinkwrap.mjs) did not run against the real registry"
+  stood_in "$module: npm did not make npm-shrinkwrap.json: scripts/make-shrinkwrap.mjs --lock made it from the offline install's pnpm-lock.yaml (with this proof's holds and pins, peers included), the checksum of each engine package is that of the tarball packed from the checkout, and the tree is laid out by that script; a release has npm make it against the npm registry (--npm), and the release's gate (scripts/install-matches-shrinkwrap.mjs, which installs the tarball the way listen-fire add does and compares it with the list) did not run"
   # npm reads the file as one tree, peers included: no network, and none of this machine user's npm settings (a scratch home, cache and config).
   # It shows only that the file is consistent with itself: nothing is installed, so it proves nothing about what an install gives.
   mkdir -p "$scratch/npm-home"
