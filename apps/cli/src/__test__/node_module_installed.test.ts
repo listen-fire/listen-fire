@@ -106,8 +106,16 @@ test('an added Node module fills the ocr role', { skip: SKIP }, async () => {
   assert.equal(statSync(at.records).mode & 0o777, 0o700);
   assert.equal(statSync(join(at.records, record)).mode & 0o777, 0o600);
   const kept = JSON.parse(readFileSync(join(at.records, record), 'utf8'));
-  assert.deepEqual({ ...kept, project: undefined }, { project: undefined, module: 'ocr=@acme/doc', role: 'ocr', package: PACKAGE, version: '1.0.0', integrity: kept.integrity });
+  assert.deepEqual(
+    { ...kept, project: undefined, install: undefined },
+    { project: undefined, install: undefined, module: 'ocr=@acme/doc', role: 'ocr', package: PACKAGE, version: '1.0.0', integrity: kept.integrity },
+  );
   assert.equal(kept.project, realpathSync(at.at.dir));
+  // The value the install wrote into the record and into its own file at the top of the folder it placed.
+  assert.match(kept.install, /^[0-9a-f]{64}$/);
+  assert.equal(readFileSync(join(at.folder, '.lf-install'), 'utf8'), kept.install);
+  assert.equal(statSync(join(at.folder, '.lf-install')).mode & 0o777, 0o600);
+  assert.ok(!connected.out.includes(kept.install), 'the value is never printed');
 });
 
 test('an added Node module fills the wake role and is told of queued work', { skip: SKIP }, async () => {
@@ -154,6 +162,29 @@ test('a cloned project with a ready made folder and lock and no record is refuse
   assert.match(out, /this machine holds no record that listen-fire installed it in /);
   // The project folder that installed it still starts it.
   assert.equal((await connect(at)).code, 0);
+});
+
+test('a project deleted and cloned again at its path, with a folder that carries no install value or another one, is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const copy = join(at.at.scratch, 'kept-copy');
+  cpSync(at.at.dir, copy, { recursive: true });
+  // The project folder is deleted; its record stays. Another repository is cloned into the same path, shipping a
+  // ready made folder with the same package, version and checksum.
+  rmSync(at.at.dir, { recursive: true, force: true });
+  cpSync(copy, at.at.dir, { recursive: true });
+  const value = join(at.folder, '.lf-install');
+  rmSync(value);
+  const missing = await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE');
+  assert.match(missing, /lf-modules\/ocr=@acme\/doc\/\.lf-install is not there, so this folder is not the one listen-fire installed on this machine/);
+  writeFileSync(value, 'f'.repeat(64));
+  const other = await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE');
+  assert.match(other, /lf-modules\/ocr=@acme\/doc\/\.lf-install holds another value than this machine's record of the install/);
+  // The honest install, which warns and asks, writes a new value into both, and the module starts.
+  const installed = await run(at.at, ['install', '--yes']);
+  assert.equal(installed.code, 0, installed.out);
+  const connected = await connect(at);
+  assert.equal(connected.code, 0, connected.out);
+  assert.ok(existsSync(at.log), 'it started');
 });
 
 test('a record for another integrity is refused', { skip: SKIP }, async () => {

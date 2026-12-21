@@ -296,7 +296,7 @@ fn base64_lenient(text: &str) -> Vec<u8> {
 }
 
 /// Equal lengths and equal bytes, in time independent of where they differ.
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

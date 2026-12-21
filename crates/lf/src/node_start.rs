@@ -23,6 +23,11 @@ pub const RECORDS_DIR_ENV: &str = "LF_INSTALL_RECORDS_DIR";
 /// npm's record of the tree it placed, inside the module's folder.
 const PLACED_RECORD: &str = "node_modules/.package-lock.json";
 
+/// listen-fire's own file at the top of the module's folder: the value this machine's install wrote there and into its
+/// record. It is written after every check of the install passed, so npm never runs where it is and the install's
+/// check that nothing stray sits beside `node_modules` never sees it.
+pub const INSTALL_VALUE_FILE: &str = ".lf-install";
+
 /// What one checked install of a Node module on this machine was: where, which module in which role, and the
 /// package, version and integrity it placed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +38,8 @@ struct Record {
     package: String,
     version: String,
     integrity: String,
+    /// The value written into `INSTALL_VALUE_FILE` of the folder this install placed; never printed.
+    install: String,
 }
 
 /// `LF_INSTALL_RECORDS_DIR`, else listen-fire's folder in the user's state folder: `$XDG_STATE_HOME/listen-fire`, else
@@ -81,8 +88,13 @@ pub fn remember(root: &Path, name: &str, version: &str, pin: &NodePin) -> Result
 
 fn remember_in(records: &Path, root: &Path, name: &str, version: &str, pin: &NodePin) -> std::io::Result<()> {
     let project = project_of(root)?;
-    let role = ModuleName::parse(name).ok().and_then(|module| module.role).map(|role| role.name().to_string());
-    let record = Record { project: project.clone(), module: name.to_string(), role, package: pin.package.clone(), version: version.to_string(), integrity: pin.integrity.clone() };
+    let module = ModuleName::parse(name).map_err(|refusal| std::io::Error::other(refusal.message))?;
+    let role = module.role.map(|role| role.name().to_string());
+    let install = crate::http_out::hex(&crate::http_out::random_bytes(32).map_err(std::io::Error::other)?);
+    let value_file = crate::installed::module_dir(root, &module).join(INSTALL_VALUE_FILE);
+    let _ = std::fs::remove_file(&value_file);
+    write_private(&value_file, install.as_bytes())?;
+    let record = Record { project: project.clone(), module: name.to_string(), role, package: pin.package.clone(), version: version.to_string(), integrity: pin.integrity.clone(), install };
     private_folder(records)?;
     let file = record_file(records, &project, name);
     let partial = file.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
@@ -277,7 +289,15 @@ impl NodeStart {
             Err(e) => return Err(self.not_installed_here(format!("its install record {} cannot be read ({e})", file.display()))),
         };
         let found: Record = serde_json::from_str(&text).map_err(|e| self.not_installed_here(format!("its install record {} cannot be read ({e})", file.display())))?;
-        let wanted = Record { project, module: self.name.clone(), role: Some(self.slot.name().to_string()), package: self.pin.package.clone(), version: self.version.clone(), integrity: self.pin.integrity.clone() };
+        let wanted = Record {
+            project,
+            module: self.name.clone(),
+            role: Some(self.slot.name().to_string()),
+            package: self.pin.package.clone(),
+            version: self.version.clone(),
+            integrity: self.pin.integrity.clone(),
+            install: found.install.clone(),
+        };
         if found != wanted {
             return Err(self.not_installed_here(format!(
                 "this machine's record of its install names {}@{} with integrity {}, and {LOCK_FILE} pins {}@{} with integrity {}",
@@ -289,7 +309,23 @@ impl NodeStart {
                 wanted.integrity
             )));
         }
-        Ok(())
+        self.placed_here(&found.install)
+    }
+
+    /// The folder is the one this machine's install placed: it carries the value that install wrote into the record.
+    fn placed_here(&self, recorded: &str) -> Result<(), Refusal> {
+        use std::io::Read;
+        let shown_file = format!("{MODULES_DIR}/{}/{INSTALL_VALUE_FILE}", self.name);
+        let mut carried = Vec::new();
+        let read = std::fs::File::open(self.dir.join(INSTALL_VALUE_FILE)).and_then(|file| file.take(recorded.len() as u64 + 1).read_to_end(&mut carried));
+        let why = match read {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!("{shown_file} is not there, so this folder is not the one listen-fire installed on this machine"),
+            Err(e) => format!("{shown_file} cannot be read ({e})"),
+            // A record too short to hold a value of this machine's is no record of one.
+            Ok(_) if recorded.len() >= 32 && crate::inbound::same_bytes(&carried, recorded.as_bytes()) => return Ok(()),
+            Ok(_) => format!("{shown_file} holds another value than this machine's record of the install, so this folder is not the one listen-fire installed on this machine"),
+        };
+        Err(self.not_installed_here(why))
     }
 
     /// npm's record of the tree in the folder still names the locked version and integrity of the package.
@@ -462,6 +498,26 @@ pub(crate) mod tests {
         let refusal = refused(&at);
         assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
         assert!(refusal.message.contains(&format!("lf-modules/ocr=@acme/doc/node_modules/.package-lock.json names {PACKAGE}@1.0.0 with integrity {}", crate::node_module::tests::integrity(9))), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_folder_without_the_value_of_this_machines_install_is_refused() {
+        let at = placed(ENTRY);
+        let value = at.held.dir.join(INSTALL_VALUE_FILE);
+        let written = std::fs::read_to_string(&value).unwrap();
+        assert_eq!(written.len(), 64, "256 bits, in hex");
+        assert!(start_of(&at).entry(at.records.path()).is_ok());
+        std::fs::remove_file(&value).unwrap();
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
+        assert!(refusal.message.contains("lf-modules/ocr=@acme/doc/.lf-install is not there"), "{}", refusal.message);
+        std::fs::write(&value, "0".repeat(64)).unwrap();
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
+        assert!(refusal.message.contains("lf-modules/ocr=@acme/doc/.lf-install holds another value"), "{}", refusal.message);
+        assert!(!refusal.message.contains(&written), "the value is never printed");
+        std::fs::write(&value, &written).unwrap();
+        assert!(start_of(&at).entry(at.records.path()).is_ok(), "the folder this install placed starts");
     }
 
     #[test]

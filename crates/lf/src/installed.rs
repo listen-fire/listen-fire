@@ -795,7 +795,7 @@ impl fmt::Debug for Ready {
     }
 }
 
-fn module_dir(root: &Path, module: &ModuleName) -> PathBuf {
+pub(crate) fn module_dir(root: &Path, module: &ModuleName) -> PathBuf {
     let (scope, folder) = module.folder();
     root.join(MODULES_DIR).join(scope).join(folder)
 }
