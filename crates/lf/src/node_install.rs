@@ -214,7 +214,7 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     let staged = Staged { folder: made, root: install.root.to_path_buf(), name: install.name.to_string(), outcome: install.outcome.to_string(), edits_gitignore: install.edits_gitignore, placed: false };
     // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
     let folder = std::fs::canonicalize(&staged.folder).map_err(not_written)?;
-    let registry = registry_of(npm, &folder, install)?;
+    let registry = public_registry();
     let file = fetch(npm, &folder, install)?;
     let bytes = std::fs::read(folder.join(&file)).map_err(not_written)?;
     check_bytes(&bytes, install)?;
@@ -222,9 +222,9 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     let pinned = pinned_tree(&tarball, &registry, install)?;
     write_lock(&folder, &tarball, &pinned, Written { file: &file, install }).map_err(not_written)?;
     let ci = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--install-strategy=hoisted", "--legacy-peer-deps=false"];
-    let status = npm_in(npm, &folder, &ci).stdout(std::io::stderr()).stderr(std::io::stderr()).status();
-    if let Err(why) = finished(status.map(|status| status.code())) {
-        return Err(not_fetched(install, &why));
+    let (status, said) = passed_on(npm_in(npm, &folder, &ci));
+    if let Err(why) = finished(status) {
+        return Err(refused_file(&said, &pinned, install).unwrap_or_else(|| not_fetched(install, &why)));
     }
     compare_placed(&folder, &pinned, install)?;
     compare_disk(&folder, &pinned, install)?;
@@ -264,18 +264,53 @@ fn npm_json(npm: &Path, folder: &Path, args: &[&str], install: &NodeInstall<'_>)
     serde_json::from_slice(&out.stdout).map_err(|_| not_fetched(install, &format!("`npm {}` printed no JSON", args[0])))
 }
 
-/// The registry the package's file comes from, as an origin: every package the shrinkwrap names must come from it too.
-fn registry_of(npm: &Path, folder: &Path, install: &NodeInstall<'_>) -> Result<String, Refusal> {
-    let spec = wanted(install);
-    let answer = npm_json(npm, folder, &["view", &spec, "dist.tarball", "--json"], install)?;
-    let address = answer.as_str().unwrap_or_default();
-    match url::Url::parse(address) {
-        Ok(url) if url.scheme() == "https" => Ok(url.origin().ascii_serialization()),
-        _ => Err(Refusal {
-            code: "NODE_MODULE_NOT_FETCHED",
-            message: format!("The registry npm asked gives {} as the address of {spec}, which is not an https address. Nothing was installed. {}", shown(address), install.outcome),
-        }),
+/// npm's public registry. A published shrinkwrap names each package's file there; at install the person's npm
+/// fetches the same file from the registry their own settings name (npm's `replace-registry-host`, which by default
+/// puts it in place of this one), and every file must still match the integrity the shrinkwrap pins.
+const PUBLIC_REGISTRY: &str = "https://registry.npmjs.org";
+/// Names a stand in for the public registry, for a test on loopback.
+const PUBLIC_REGISTRY_ENV: &str = "LF_NPM_PUBLIC_REGISTRY";
+
+/// The origin every shrinkwrap entry's file must be on.
+fn public_registry() -> String {
+    std::env::var(PUBLIC_REGISTRY_ENV).ok().and_then(|named| url::Url::parse(&named).ok()).map_or_else(|| PUBLIC_REGISTRY.to_string(), |url| url.origin().ascii_serialization())
+}
+
+/// Runs npm with its ordinary output on the error stream and its own messages passed on there as they come, and
+/// kept, so a refusal can name what npm refused.
+fn passed_on(mut command: Command) -> (std::io::Result<Option<i32>>, String) {
+    use std::io::{BufRead, Write};
+    let child = command.stdout(std::io::stderr()).stderr(Stdio::piped()).spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => return (Err(e), String::new()),
+    };
+    let mut said = String::new();
+    if let Some(messages) = child.stderr.take() {
+        for text in std::io::BufReader::new(messages).lines().map_while(Result::ok) {
+            let _ = writeln!(std::io::stderr(), "{text}");
+            said.push_str(&text);
+            said.push('\n');
+        }
     }
+    (child.wait().map(|status| status.code()), said)
+}
+
+/// npm stopped because a file it fetched does not match the integrity the lock pins: the package whose pinned
+/// integrity npm's message gives.
+fn refused_file(said: &str, tree: &PinnedTree, install: &NodeInstall<'_>) -> Option<Refusal> {
+    let (path, pinned) = tree.packages.iter().find(|(_, pinned)| said.contains("EINTEGRITY") && said.contains(&pinned.integrity))?;
+    let name = path.rsplit("node_modules/").next().unwrap_or(path);
+    Some(Refusal {
+        code: "NODE_MODULE_INTEGRITY_MISMATCH",
+        message: format!(
+            "npm fetched {name}@{}, which {}'s {SHRINKWRAP} pins with integrity {}, and the file it got is not that one. Nothing from it was installed. {}",
+            pinned.version,
+            wanted(install),
+            pinned.integrity,
+            install.outcome
+        ),
+    })
 }
 
 /// `npm pack` fetches the package's file into `folder` without unpacking it; returns its file name.
@@ -457,7 +492,7 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
         }
         let from_registry = url::Url::parse(field("resolved")).is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == registry);
         if !from_registry {
-            return Err(tree_differs(install, format!("{whose} lists {package} from {}, which is not an https address on the registry {top} came from ({registry})", shown(field("resolved")))));
+            return Err(tree_differs(install, format!("{whose} lists {package} from {}, which is not an https address on the npm registry ({registry})", shown(field("resolved")))));
         }
         if entry.get("name").is_some_and(|name| Some(name.as_str().unwrap_or_default()) != names.last().copied()) {
             return Err(tree_differs(install, format!("{whose} lists {package} at {path} under the name {}: an npm alias names another package than its place", shown(&entry.get("name").map(Value::to_string).unwrap_or_default()))));

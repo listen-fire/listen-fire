@@ -75,6 +75,8 @@ interface Registry {
   requests: { path: string; authorization: string | undefined }[];
   /** Serves `version` of `name`; its packument names the tarball's own integrity. Returns that integrity. */
   publish(name: string, version: string, manifest: Record<string, unknown>, tarball: Buffer): string;
+  /** Every version published, in order. */
+  published: { name: string; version: string; manifest: Record<string, unknown>; tarball: Buffer }[];
   tarballUrl(name: string, version: string): string;
 }
 
@@ -83,6 +85,7 @@ async function startNpmRegistry(): Promise<Registry> {
   const packuments = new Map<string, { name: string; 'dist-tags': Record<string, string>; versions: Record<string, unknown> }>();
   const tarballs = new Map<string, Buffer>();
   const requests: Registry['requests'] = [];
+  const published: Registry['published'] = [];
   const server: Server = createServer({ key: CERT?.key, cert: CERT?.cert }, (request, response) => {
     const path = decodeURIComponent(request.url ?? '');
     requests.push({ path, authorization: request.headers.authorization });
@@ -106,8 +109,10 @@ async function startNpmRegistry(): Promise<Registry> {
   return {
     url,
     requests,
+    published,
     tarballUrl: (name, version) => `${url}${tarballPath(name, version)}`,
     publish(name, version, manifest, tarball) {
+      published.push({ name, version, manifest, tarball });
       const held = packuments.get(name) ?? { name, 'dist-tags': {}, versions: {} };
       const integrity = integrityOf(tarball);
       held.versions[version] = { ...manifest, name, version, dist: { tarball: `${url}${tarballPath(name, version)}`, integrity } };
@@ -148,6 +153,17 @@ function loggingNpm(at: World, afterCi = ''): { npm: string; commands: () => str
   );
   chmodSync(npm, 0o755);
   return { npm, commands: () => readFileSync(log, 'utf8').split('\n').filter((line) => line !== '') };
+}
+
+/** A person's own npm mirror: another registry serving what `of` published, from its own address; `other` gives
+ *  other bytes for one package's version. */
+async function startMirror(of: Registry, other?: { name: string; version: string; tarball: Buffer }): Promise<Registry> {
+  const mirror = await startNpmRegistry();
+  for (const one of of.published) {
+    const changed = other !== undefined && other.name === one.name && other.version === one.version;
+    mirror.publish(one.name, one.version, one.manifest, changed ? other.tarball : one.tarball);
+  }
+  return mirror;
 }
 
 interface World {
@@ -267,6 +283,8 @@ async function world(extraConfig: Record<string, string> = {}): Promise<World> {
     npm_config_userconfig: npmrc,
     npm_config_globalconfig: join(scratch, 'globalnpmrc'),
     npm_config_cache: join(scratch, 'npm-cache'),
+    // The registry a published shrinkwrap names, npm's public one, stood in for on loopback.
+    LF_NPM_PUBLIC_REGISTRY: registry.url,
     // A person's environment may turn scripts on too; the command line listen-fire gives npm wins over both.
     npm_config_ignore_scripts: 'false',
   };
@@ -655,6 +673,30 @@ test('a dependency written as git, a web address, file:, link:, workspace: or an
   }
 });
 
+test("a shrinkwrap entry resolved on another host, from git or file:, or marked a link, is refused before npm fetches it", { skip: SKIP }, async () => {
+  const other = await startOtherHost();
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ resolved: `${other.url}/${DEP}-1.0.0.tgz` }, new RegExp(`lists lf-fixture-dep@1\\.0\\.0 from ${escaped(other.url)}/lf-fixture-dep-1\\.0\\.0\\.tgz, which is not an https address on the npm registry`)],
+    [{ resolved: `${other.url.replace('http:', 'https:')}/${DEP}-1.0.0.tgz` }, /which is not an https address on the npm registry/],
+    [{ resolved: `git+https://${other.host}/x.git#abc` }, /which is not an https address on the npm registry/],
+    [{ resolved: 'file:../x.tgz' }, /lists lf-fixture-dep@1\.0\.0 from file:\.\.\/x\.tgz, which is not an https address on the npm registry/],
+    [{ link: true, resolved: '../..' }, /lists lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep as a link to \.\.\/\.\., not a package from the registry/],
+  ];
+  for (const [entry, said] of cases) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0', { entry }) });
+    const npm = loggingNpm(at);
+    const before = other.seen();
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, said, JSON.stringify(entry));
+    assert.match(refused.out, /\(NODE_MODULE_TREE_DIFFERS\)/);
+    assert.equal(other.seen() - before, 0, 'the other host was asked');
+    assert.equal(npm.commands().includes('ci'), false, 'npm ci ran');
+    nothingLeft(at, undefined);
+  }
+});
+
 test('when lf.lock cannot be written, add and update put the earlier folder back and say so', { skip: SKIP }, async () => {
   const at = await world();
   const first = publishTop(at, '1.0.0');
@@ -684,4 +726,29 @@ test('when lf.lock cannot be written, a first add removes the folder it placed a
   assert.match(refused.out, /lf\.lock could not be written: [^\n]*lf-modules\/@acme\/doc was removed again\./);
   assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc')), false);
   assert.equal(lockText(at), undefined);
+});
+
+test("a person's own npm mirror serves the install with the same bytes, and one that serves other bytes for a package is refused by name", { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  const mirror = await startMirror(at.registry);
+  // The shrinkwrap names the public registry; npm puts the person's registry in its place, as it does by default
+  // for registry.npmjs.org (`replace-registry-host`), here for the loopback stand in.
+  userConfig(at.scratch, mirror.url, { 'replace-registry-host': '127.0.0.1' });
+  const before = at.registry.requests.length;
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.equal(at.registry.requests.length, before, 'the public registry was asked');
+  assert.ok(mirror.requests.some((request) => request.path.endsWith(`${DEP}-1.0.0.tgz`)), 'the mirror served the dependency');
+  assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
+
+  const lying = await world();
+  listed(lying, { '1.0.0': publishTop(lying, '1.0.0') });
+  const bad = await startMirror(lying.registry, { name: DEP, version: '1.0.0', tarball: pack(lying.scratch, { 'package.json': JSON.stringify({ name: DEP, version: '1.0.0' }), 'index.js': 'module.exports = "other";\n' }) });
+  userConfig(lying.scratch, bad.url, { 'replace-registry-host': '127.0.0.1' });
+  const refused = await run(lying, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, new RegExp(`npm fetched lf-fixture-dep@1\\.0\\.0, which @lf-test/doc-module@1\\.0\\.0's npm-shrinkwrap\\.json pins with integrity ${escaped(lying.pinned[DEP] ?? '')}, and the file it got is not that one\\. Nothing from it was installed\\. Nothing was added\\. \\(NODE_MODULE_INTEGRITY_MISMATCH\\)`));
+  nothingLeft(lying, undefined);
 });
