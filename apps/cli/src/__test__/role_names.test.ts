@@ -392,14 +392,14 @@ test('add of an entry that says it fills a role refuses a file that offers the a
   nothingAdded(at.dir);
 });
 
-test('modules test of a folder that fills a role says the command does not work with it yet', async () => {
+test('modules test of a folder that fills a role takes it, and asks for its kit facts as for any module', async () => {
   const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: WASM });
   const refused = lfNow(folder, 'modules', 'test', folder);
   assert.notEqual(refused.code, 0);
-  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This command does not work with a module that fills a role yet\./);
+  assert.match(refused.out, /@lf\/postgres declares no test kit facts \(lf\.kit in /);
+  assert.ok(!refused.out.includes('MODULE_ROLE_NOT_SUPPORTED'), refused.out);
 });
 
-const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.';
 const NOT_RUN = 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles.';
 
 test('connect of a locked limiter module loads its file, refusing one that does not compile, and of one that is not locked says how to add it, fetching nothing', async () => {
@@ -510,13 +510,13 @@ test("a settings file adapter taking a role module's entry name is refused when 
   );
 });
 
-const CANNOT_RUN_CODED = `${CANNOT_RUN} (MODULE_ROLE_NOT_SUPPORTED)`;
+const BY_NAME = 'limiter=@lf/postgres is read as a module\'s name, since it holds =. No module that fills a role comes with this listen-fire. To test a module that fills a role, give its folder.';
 
 test('a command that refuses a module that fills a role prints the refusal with its code; show keeps the bare note', async () => {
   const at = await both();
   const tested = await run(at, 'modules', 'test', ROLE);
   assert.notEqual(tested.code, 0, tested.out);
-  assert.ok(tested.out.includes(CANNOT_RUN_CODED), tested.out);
+  assert.ok(tested.out.includes(BY_NAME), tested.out);
   assert.ok(!tested.out.includes('starts with @'), tested.out);
   const notRun = await unrun();
   const credential = await run(notRun, 'credential', 'add', '--module', UNRUN, 'k1');
