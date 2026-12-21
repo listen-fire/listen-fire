@@ -3,8 +3,7 @@
 # address, then the npm tarball. Both are the files scripts/check-module.sh
 # tested. Two builds of one source do not give the same file, so nothing here
 # builds: without --checked, it runs the check first and publishes what the
-# check built. A module whose package.json says "private": true has no npm
-# package.
+# check built. A module that fills a role (lf.role) has no npm package.
 #
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh <module folder>
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --checked <module folder>
@@ -71,9 +70,9 @@ if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ]; then
   echo "Publishing to $(shown "$publish_to") (LF_PUBLISH_TO), not to $(shown "$declared"), which is publishTo in modules/$name/package.json." >&2
 fi
 component="modules/$name/$(read_module component)"
-# A module marked private in its package.json is not an npm package.
-private="$(read_module private)"
-[ "$npm_only" = false ] || [ "$private" = false ] || { echo "Expected an npm package for --npm-only; modules/$name/package.json says \"private\": true, so it has none." >&2; exit 1; }
+# A module that fills a role is not an npm package; an adapter that says "private": true is refused by read-module.mjs, by name.
+npm_package="$(read_module npm-package)"
+[ "$npm_only" = false ] || [ "$npm_package" = true ] || { echo "Expected an npm package for --npm-only; modules/$name/package.json gives lf.role, so it has none." >&2; exit 1; }
 tag="${GITHUB_REF_NAME:-}"
 [ -n "$tag" ] || { echo "Expected GITHUB_REF_NAME to give the tag to publish, $name-v$version; found it unset. $usage" >&2; exit 1; }
 [ "${tag%-v*}" = "$name" ] || { echo "Expected a tag for modules/$name, $name-v$version; found $tag, which names ${tag%-v*}." >&2; exit 1; }
@@ -105,7 +104,7 @@ tested="" recorded="" npm_tested="" npm_recorded=""
 found="$(node "$root/scripts/sha256.mjs" "$root/$component")"
 [ "$found" = "$tested" ] || { echo "Expected $component to be the file the check tested, $tested; found $found." >&2; exit 1; }
 echo "$component: $tested, the file the check tested"
-if [ "$private" = false ]; then
+if [ "$npm_package" = true ]; then
   [ "$npm_recorded" = ".checked/$name.tgz" ] || { echo "Expected .checked/$name.sha256 to name .checked/$name.tgz on its second line; it names \"$npm_recorded\"." >&2; exit 1; }
   found="$(node "$root/scripts/sha256.mjs" "$tarball")"
   [ "$found" = "$npm_tested" ] || { echo "Expected .checked/$name.tgz to be the npm tarball the check tested, $npm_tested; found $found." >&2; exit 1; }
@@ -206,8 +205,8 @@ else
   fi
 fi
 
-if [ "$private" = true ]; then
-  echo "Nothing is staged on npm: modules/$name/package.json says \"private\": true."
+if [ "$npm_package" = false ]; then
+  echo "Nothing is staged on npm: modules/$name/package.json gives lf.role, so the module has no npm package."
   say_listing
   exit 0
 fi

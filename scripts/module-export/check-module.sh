@@ -3,8 +3,7 @@
 #   1. installs the repository's packages from pnpm-lock.yaml, and checks that NOTICE
 #      equals what scripts/write-notice.mjs makes from them;
 #   2. type-checks the module and runs its unit tests;
-#   3. builds its component and, unless its package.json says "private": true,
-#      its npm package, packs that package and checks it as npm would receive it;
+#   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it;
 #   4. checks that the newest listen-fire would publish it (--dry-run);
 #   5. runs listen-fire's module tests with each release scripts/programs.mjs names.
 # The component and the npm tarball are fingerprinted before step 5 runs the
@@ -41,8 +40,8 @@ else
   [ "$lf_name" = "@lf/$name" ] || { echo "Expected modules/$name/package.json to give lf.name \"@lf/$name\"; found \"$lf_name\"." >&2; exit 1; }
 fi
 component="modules/$name/$(read_module component)"
-# A module marked private in its package.json is not an npm package.
-private="$(read_module private)"
+# A module that fills a role is not an npm package; an adapter that says "private": true is refused here, by name.
+npm_package="$(read_module npm-package)"
 record="$root/.checked/$name.sha256"
 kept_tarball="$root/.checked/$name.tgz"
 rm -f "$record" "$kept_tarball"
@@ -79,7 +78,7 @@ else
   step "unit tests: skipped, package.json has no test script"
   skipped="$skipped unit-tests"
 fi
-if [ "$private" = false ]; then
+if [ "$npm_package" = true ]; then
   step "build the npm package"
   corepack pnpm build:npm
 fi
@@ -87,7 +86,7 @@ step "build the component"
 corepack pnpm build:component
 tested="$(node "$root/scripts/sha256.mjs" "$root/$component")"
 echo "$component: $tested"
-if [ "$private" = false ]; then
+if [ "$npm_package" = true ]; then
   # Packed now, before modules test runs the module's fake, so the tarball holds the JavaScript the tests ran.
   step "pack the npm package and check it"
   tarball="$(node "$root/scripts/pack-module.mjs" "$folder" "$scratch/packed")"
@@ -117,7 +116,7 @@ done 3<<<"$releases"
 now="$(node scripts/sha256.mjs "$component")"
 [ "$now" = "$tested" ] || { echo "Expected $component to be the file the checks tested, $tested; found $now. Something built it again." >&2; exit 1; }
 mkdir -p "$root/.checked"
-if [ "$private" = false ]; then
+if [ "$npm_package" = true ]; then
   cp "$tarball" "$kept_tarball"
   now="$(node scripts/sha256.mjs "$kept_tarball")"
   [ "$now" = "$npm_tested" ] || { echo "Expected the npm tarball to be the one packed before the module tests ran, $npm_tested; found $now. Something changed it while the tests ran." >&2; exit 1; }

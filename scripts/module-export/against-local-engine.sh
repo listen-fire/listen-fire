@@ -12,7 +12,7 @@
 #
 #   LF_PROGRAMS=<listen-fire built from the engine checkout> scripts/against-local-engine.sh <engine checkout> <tarball folder>
 #
-# A module that fills a host role (package.json says "private": true, and lf.role names the role) has no npm package: the steps
+# A module that fills a host role (package.json gives lf.role, and says "private": true) has no npm package: the steps
 # that load or repack an npm tarball are skipped by name, and its add is followed by naming it under core: in lf.yaml for its
 # role. Whether a module is one is read from its own package.json, never from its folder's name.
 #
@@ -180,8 +180,10 @@ for module in "${modules[@]}"; do
   fi
   step "4. $module: scripts/check-module.sh modules/$module"
   (cd "$scratch/repo" && scripts/check-module.sh "modules/$module")
-  if [ "$(read_module "$module" private)" = true ]; then
-    step "5. $module: a role module has no npm package: step skipped"
+  # An assignment, so a refusal of the module (an adapter that says private) stops the proof; in a condition it would not.
+  npm_package="$(read_module "$module" npm-package)"
+  if [ "$npm_package" = false ]; then
+    step "5. $module: it fills a role, so it has no npm package: step skipped"
     continue
   fi
   step "5. $module: the npm tarball the check tested loads in Node"
@@ -230,7 +232,7 @@ for module in "${modules[@]}"; do
   own_address="$(unset LF_PUBLISH_TO; read_module "$module" publish-to)"
   export LF_PUBLISH_TO="$address/listen-fire/modules/$module"
   read -r tested _ <"$scratch/repo/.checked/$module.sha256"
-  private="$(read_module "$module" private)"
+  npm_package="$(read_module "$module" npm-package)"
   role="$(read_module "$module" role)"
   # The name a lock and a command give a module: a module that fills a role is written role=@scope/name.
   written="${role:+$role=}$name"
@@ -287,7 +289,7 @@ for module in "${modules[@]}"; do
   # end is not a component, and publish refuses that before it asks the registry.
   printf '\000\006\005other' >>"$other/$component"
   rebuilt="$(node "$here/scripts/sha256.mjs" "$other/$component")"
-  if [ "$private" = true ]; then
+  if [ "$npm_package" = false ]; then
     # A role module has no npm tarball: its record holds the component alone.
     printf '%s  %s\n' "$rebuilt" "$component" >"$other/.checked/$module.sha256"
   else

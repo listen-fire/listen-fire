@@ -13,6 +13,8 @@
 //   component   lf.component, a .wasm file directly in dist/
 //   private     true when package.json says "private": true, else false
 //   role        lf.role, the host role the module fills, or nothing printed but a line break
+//   npm-package true for a module that is an npm package, false for one that fills a role (it has none); refused
+//               for a module with no role whose package.json says "private": true, since an adapter is published as an npm package
 //   has-script:<name>   true when package.json has a script of that name, else false
 //   npm-tag     publishConfig.tag, else latest
 //   publish-to  publishTo, the registry address the component is published to;
@@ -31,7 +33,7 @@ const fail = (message) => {
 
 const [given, field] = process.argv.slice(2);
 if (given === undefined || field === undefined) {
-  console.error('usage: node scripts/read-module.mjs <module folder> <name|version|package|component|private|role|has-script:<name>|npm-tag|publish-to>');
+  console.error('usage: node scripts/read-module.mjs <module folder> <name|version|package|component|private|role|npm-package|has-script:<name>|npm-tag|publish-to>');
   process.exit(2);
 }
 // Both sides as real paths: a shell's path can pass through a link, as macOS's /var does to /private/var.
@@ -76,6 +78,14 @@ switch (field) {
   case 'role':
     console.log(manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role'));
     break;
+  case 'npm-package': {
+    const role = manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role');
+    if (role === '' && manifest.private === true) {
+      fail(`An adapter is published as an npm package: \`private\` is set in ${where}, and the module fills no role (it has no lf.role), so no npm build, pack or load would run for it. Remove "private" from it, or give it the lf.role it fills.`);
+    }
+    console.log(role === '' ? 'true' : 'false');
+    break;
+  }
   case 'npm-tag':
     console.log(text(manifest.publishConfig?.tag ?? 'latest', 'publishConfig.tag'));
     break;
@@ -98,6 +108,6 @@ switch (field) {
       console.log(Object.hasOwn(manifest.scripts ?? {}, script) ? 'true' : 'false');
       break;
     }
-    fail(`Expected a field: name, version, package, component, private, role, has-script:<name>, npm-tag or publish-to; found ${JSON.stringify(field)}.`);
+    fail(`Expected a field: name, version, package, component, private, role, npm-package, has-script:<name>, npm-tag or publish-to; found ${JSON.stringify(field)}.`);
   }
 }

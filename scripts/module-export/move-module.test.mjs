@@ -906,3 +906,24 @@ test('programs.mjs names only the newest release for a module that fills a role,
   const out = execFileSync(process.execPath, [path.join(root, 'scripts/programs.mjs'), path.join(root, 'modules/foo')], { encoding: 'utf8', env: { ...process.env, LF_PROGRAMS: '/nonexistent/listen-fire' } });
   assert.equal(out, '0.18.0 newest\n');
 });
+
+// ---- the proof's decisions about what a module is ---------------------------
+
+const readModule = (root, folder, field) => spawnSync(process.execPath, [path.join(root, 'scripts/read-module.mjs'), path.join(root, 'modules', folder), field], { encoding: 'utf8' });
+const rootWithModule = (name, manifest) => {
+  const root = fs.realpathSync(scratch());
+  put(root, 'scripts/read-module.mjs', fs.readFileSync(path.join(here, 'read-module.mjs'), 'utf8'));
+  put(root, `modules/${name}/package.json`, JSON.stringify(manifest));
+  return root;
+};
+
+test('npm-package: an adapter is one unless it fills a role, and an adapter that says private is refused by name', () => {
+  const adapter = rootWithModule('foo', { name: '@listen-fire/foo', lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
+  assert.equal(readModule(adapter, 'foo', 'npm-package').stdout, 'true\n');
+  const role = rootWithModule('foo', { name: '@lf/foo-module', private: true, lf: { name: '@lf/foo', role: 'files', component: 'dist/foo.wasm' } });
+  assert.equal(readModule(role, 'foo', 'npm-package').stdout, 'false\n');
+  const hidden = rootWithModule('foo', { name: '@listen-fire/foo', private: true, lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
+  const refused = readModule(hidden, 'foo', 'npm-package');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /An adapter is published as an npm package: `private` is set in modules\/foo\/package\.json/);
+});
