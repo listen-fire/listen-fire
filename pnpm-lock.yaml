@@ -1945,6 +1945,9 @@ importers:
       '@listen-fire/anthropic':
         specifier: workspace:^
         version: link:../../packages/anthropic
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../../packages/movement-engine
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
@@ -1987,6 +1990,9 @@ importers:
       '@listen-fire/anthropic':
         specifier: workspace:^
         version: link:../../packages/anthropic
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../../packages/movement-engine
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
