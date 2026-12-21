@@ -303,7 +303,21 @@ for module in "${modules[@]}"; do
     while IFS= read -r setting; do [ -z "$setting" ] || settings+=(--setting "$setting"); done <<<"$required"
     (cd "$scratch/project/proj" && "$lf" connect "$written" --yes ${settings[@]+"${settings[@]}"})
     # The project names the module for its role under core:, as docs/contracts/role-modules.md says; check then loads it and asks its manifest.
-    printf 'core:\n  %s: "%s"\n' "$role" "$name" >>"$scratch/project/proj/lf.yaml"
+    core_lines="  $role: \"$name\""
+    if [ "$(node -p '(require(process.argv[1]).lf.capabilities ?? []).includes("models")' "$scratch/repo/modules/$module/package.json")" = true ]; then
+      # A module that declares the models capability asks the models role, and check refuses a project in which nothing fills it.
+      # The engine's own models module stands in: the registry holds no other, and this module's repository holds only itself.
+      stand_in="models-anthropic"
+      stand_in_folder="$engine/role-modules/$stand_in"
+      [ -f "$stand_in_folder/dist/$stand_in.wasm" ] || { echo "Expected the stand in models module built at $stand_in_folder/dist/$stand_in.wasm (build it there with corepack pnpm build:component); found none." >&2; exit 1; }
+      stand_in_address="$address/listen-fire/modules/$stand_in"
+      "$lf" modules publish "$stand_in_folder" --to "$stand_in_address"
+      (cd "$scratch/project/proj" \
+        && "$lf" add "$stand_in_address@$(node -p 'require(process.argv[1]).version' "$stand_in_folder/package.json")" --yes \
+        && "$lf" connect models=@lf/anthropic --yes --setting api_key=proof-api-key-not-real)
+      core_lines="$core_lines"$'\n'"  models: \"@lf/anthropic\""
+    fi
+    printf 'core:\n%s\n' "$core_lines" >>"$scratch/project/proj/lf.yaml"
   fi
   (cd "$scratch/project/proj" && "$lf" check)
   pinned="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).modules[process.argv[2]]?.checksum' "$scratch/project/proj/lf.lock" "$written")"
