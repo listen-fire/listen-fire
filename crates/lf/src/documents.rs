@@ -787,6 +787,15 @@ impl Documents {
         self.forget(tenant, key)
     }
 
+    /// `files.delete` as the files bridge (`--contract-files-slot`) serves it: an installed module is asked to delete the file
+    /// under the host's key, the tenant checked by the host first, as the collector deletes one; any other store, `remove`.
+    pub fn delete_stored(&self, tenant: &str, object_uri: &str) -> Result<(), StoreError> {
+        let Some(FilesModule::Installed(client)) = &self.module else { return self.remove(tenant, object_uri) };
+        let (key, _) = self.tenants_key(tenant, object_uri)?;
+        self.delete_in_installed(client, key)?;
+        self.forget(tenant, key)
+    }
+
     /// Whether the files module offers `method`, read from its manifest; none when the store is the folder.
     pub fn module_offers(&self, method: &str) -> Option<Result<bool, String>> {
         let module = self.module.as_ref()?.client();
@@ -1164,6 +1173,11 @@ pub fn served(found: Option<ExposedFile>) -> Response {
 /// A second guard behind `path_segment`: the key must be exactly those four
 /// plain names, so a caller that skipped the cleaning (or a tenant that is
 /// a path) still cannot write outside the file's own folder.
+/// A handle of the shape this host gives a stored file of `tenant` named `name`, under a fresh id: one no file was ever stored under.
+pub(crate) fn never_stored_handle(tenant: &str, name: &str) -> Result<String, String> {
+    stored_key(tenant, &uuid::Uuid::new_v4().to_string(), &path_segment(name)).map(|key| format!("{HANDLE_PREFIX}{key}"))
+}
+
 fn stored_key(tenant: &str, id: &str, segment: &str) -> Result<String, String> {
     let key = format!("{}/{id}/{segment}", team_prefix(tenant));
     let parts: Vec<&str> = key.split('/').collect();

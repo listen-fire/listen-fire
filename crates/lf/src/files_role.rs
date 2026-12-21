@@ -532,4 +532,19 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn the_files_bridge_s_delete_asks_an_installed_module_to_delete_under_the_host_s_key_and_another_tenant_s_handle_is_refused_first() {
+        let dir = temp_dir();
+        let (documents, asked) = installed(&dir, honest);
+        let uri = put(&documents, "local", "note.txt", b"hello").unwrap();
+        asked.lock().unwrap().clear();
+        assert!(documents.delete_stored("other", &uri).is_err(), "another tenant's handle");
+        assert!(asked.lock().unwrap().is_empty(), "is refused before the module is asked");
+        documents.delete_stored("local", &uri).unwrap();
+        assert_eq!(asked.lock().unwrap().last().map(|(m, p)| (m.clone(), p.clone())), Some(("files.delete".to_string(), Js::Obj(obj! { "key" => Js::str(uri.strip_prefix("lf-files:movement-files/").unwrap()) }))));
+        assert!(rows(&dir, "local").is_empty(), "its row is gone");
+        assert!(read(&documents, "local", &uri).is_err(), "and the file no longer opens");
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

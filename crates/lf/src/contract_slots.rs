@@ -94,7 +94,7 @@ async fn serve_documents(documents: Documents, name: &str, listen: Listen) -> Re
                     documents.put_checked(put).map(Js::from).map_err(put_refusal)
                 }
                 "files.owns" => Ok(Js::Bool(documents.owns(text("objectUri")?, text("tenant")?))),
-                "files.delete" => documents.remove(text("tenant")?, text("objectUri")?).map(|()| Js::Null).map_err(delete_refusal),
+                "files.delete" => documents.delete_stored(text("tenant")?, text("objectUri")?).map(|()| Js::Null).map_err(delete_refusal),
                 "files.open" => {
                     // files.open names no tenant: the handle's own is the one the host already checked `owns` for.
                     let object_uri = text("objectUri")?;
