@@ -48,7 +48,7 @@ fn bad_request(role: Slot) -> Option<(&'static str, Js, &'static str)> {
 }
 
 /// The question the judge slot's conformance cases ask (module-runtime `conformance.ts`).
-const JUDGE_QUESTION: &str = r#"{ "asserted": { "name": "Acme" }, "candidates": [{ "recordType": "Company", "externalId": "c1", "data": { "name": "ACME Inc" } }, { "recordType": "Company", "externalId": "c2", "data": { "name": "Acme Ltd" } }], "recordType": "Company", "constraints": { "any": [{ "all": [{ "field": "name", "fuzzy": true }] }] }, "languageVersion": "0.12.0" }"#;
+pub(super) const JUDGE_QUESTION: &str = r#"{ "asserted": { "name": "Acme" }, "candidates": [{ "recordType": "Company", "externalId": "c1", "data": { "name": "ACME Inc" } }, { "recordType": "Company", "externalId": "c2", "data": { "name": "Acme Ltd" } }], "recordType": "Company", "constraints": { "any": [{ "all": [{ "field": "name", "fuzzy": true }] }] }, "languageVersion": "0.12.0" }"#;
 
 /// The judgments of section 2.0, which every role module meets (`every_role_s`), by the name each carries.
 pub const GENERAL: [&str; 4] = ["manifest", "a method it does not have", "an older protocol", "a bad request"];
@@ -181,8 +181,13 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
             (rests_on, messages, vec![Used { declared: "fake", label: base_url_override, says: format!("the kit's proxy, {base_url}") }, lent])
         }
         None => {
+            if role == Slot::Judge {
+                let mut judging = super::judge_cases::Judging { bridge: &bridge, withheld: &mut withheld, dir: tool.dir(), declared: &facts.models };
+                judgments.extend(super::judge_cases::judge(&mut judging).await?);
+            }
             drop(bridge);
-            (RestsOn::NoVendor, None, vec![lent])
+            let stand_in = (role == Slot::Judge).then(|| Used { declared: "models", label: "models role", says: stand_in_said(facts.models.len()) });
+            (RestsOn::NoVendor, None, [lent].into_iter().chain(stand_in).collect())
         }
     };
     let coverage = Covered::Role(RoleJudged { role, judgments });
@@ -206,7 +211,12 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
     std::fs::write(&log, "").map_err(|e| Stop::Kit(format!("cannot write {}: {e}", log.display())))?;
     let lf_yaml = tool.dir().join("lf.yaml");
     let yaml = std::fs::read_to_string(&lf_yaml).map_err(|e| Stop::Kit(format!("cannot read {}: {e}", lf_yaml.display())))?;
-    let named = format!("{yaml}\ncore:\n  {}: \"{}\"\n", role.name(), facts.module);
+    let mut named = format!("{yaml}\ncore:\n  {}: \"{}\"\n", role.name(), facts.module);
+    // A judge asks the host's models role: in the kit's project, the kit's stand-in, made a module of the project.
+    if role == Slot::Judge {
+        super::stand_in::install(tool.dir(), &super::stand_in::Script::Answers(facts.models.clone())).map_err(Stop::Kit)?;
+        named.push_str(&format!("  models: \"{}\"\n", super::stand_in::NAME));
+    }
     std::fs::write(&lf_yaml, named).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", lf_yaml.display())))?;
     let written = format!("{}={}", role.name(), facts.module);
     let mut connect: Vec<String> = vec!["connect".into(), written, "--yes".into()];
@@ -469,6 +479,15 @@ impl Withheld<'_> {
             (true, true) => format!("{module} asked for {url} instead of the address it was given in {base_url_override}: send every request to {base_url_override} when it is set"),
             (true, false) => format!("{module} asked for {url}: a module that fills the {} role reaches no vendor, and the kit lends it no host", self.role.name()),
         })
+    }
+}
+
+/// The models role a judge was given, said in one line.
+fn stand_in_said(declared: usize) -> String {
+    match declared {
+        0 => "the kit's stand-in, no answer declared in lf.kit.models".into(),
+        1 => "the kit's stand-in, 1 answer declared".into(),
+        n => format!("the kit's stand-in, {n} answers declared"),
     }
 }
 
