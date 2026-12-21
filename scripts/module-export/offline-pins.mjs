@@ -330,13 +330,13 @@ function run(command, args) {
     if (given[key] === undefined) throw new Refusal(`usage: node scripts/offline-pins.mjs ${command} needs --${key}`);
     return path.resolve(given[key]);
   };
-  const semver = loadSemver(need('engine'));
   const modulesFolder = need('modules');
-  const manifests = moduleManifests(modulesFolder);
   if (command === 'bound') {
-    console.log(triesBound({ lock: parseLock(fs.readFileSync(need('lock'), 'utf8')), folders: manifests.map(({ folder }) => folder) }));
+    console.log(triesBound({ lock: parseLock(fs.readFileSync(need('lock'), 'utf8')), folders: moduleManifests(modulesFolder).map(({ folder }) => folder) }));
     return 0;
   }
+  const semver = loadSemver(need('engine'));
+  const manifests = moduleManifests(modulesFolder);
   if (command === 'packed') {
     for (const line of checkPacked({ manifests, packed: parsePacked(given.rest), semver, engine: need('engine') })) console.log(line);
     return 0;

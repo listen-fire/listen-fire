@@ -1267,6 +1267,15 @@ test('pins: the install\'s bound follows the dependency lines of the modules\' c
   assert.equal(triesBound({ lock: wide, folders: ['wide'] }), HARD_MAX_PINS + 1);
 });
 
+test('the bound command takes a lock file and a modules folder, and no engine checkout', () => {
+  const root = fs.realpathSync(scratch());
+  put(root, 'modules/foo/package.json', JSON.stringify({ name: '@listen-fire/foo' }));
+  put(root, 'lock.yaml', AUDIT_LOCK);
+  const run = spawnSync(process.execPath, [path.join(here, 'offline-pins.mjs'), 'bound', '--lock', path.join(root, 'lock.yaml'), '--modules', path.join(root, 'modules')], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), String(8 + 25 + 1));
+});
+
 test('against-local-engine.sh no longer stops its install after a fixed forty tries, and fails by name when its bound runs out', () => {
   const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
   assert.doesNotMatch(script, /seq 1 40\b/);
