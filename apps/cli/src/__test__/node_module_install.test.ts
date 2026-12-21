@@ -283,6 +283,7 @@ test('add installs the package into lf-modules and pins its integrity', { skip: 
   assert.match(added.out, /@acme\/doc 1\.0\.0 is a Node module: npm installs it and its packages as your user, and listen-fire does not limit what it does\./);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'npm-shrinkwrap.json')), 'npm keeps the shrinkwrap in the installed package');
+  assert.equal(JSON.parse(readFileSync(join(installed(at, DEP), 'package.json'), 'utf8')).version, '1.0.0', 'the dependency is the version the shrinkwrap pins, though 1.1.0 is in its range');
   assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
   assert.equal(readFileSync(join(at.dir, 'package.json'), 'utf8'), '{"name": "the-persons-own"}\n', "npm never writes into the person's own package.json");
   assert.deepEqual(readdirSync(join(at.dir, 'lf-modules')), ['@acme'], 'no partial folder is left');
@@ -316,6 +317,42 @@ test('a version without npm-shrinkwrap.json is refused', { skip: SKIP }, async (
   assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /@lf-test\/doc-module@1\.1\.0 holds no npm-shrinkwrap\.json, so the packages under it are not fixed by its version\. Nothing from it was installed\./);
   assert.match(refused.out, /\(NODE_MODULE_SHRINKWRAP_MISSING\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a dependency the shrinkwrap does not pin is refused by name, so no package lands that it does not list', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.2.0': publishTop(at, '1.2.0', { dependencies: { [DEP]: '^1.0.0', [EXTRA]: '^1.0.0' }, unpinned: [EXTRA] }) });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@lf-test\/doc-module@1\.2\.0's npm-shrinkwrap\.json pins no lf-fixture-extra, which @lf-test\/doc-module depends on, so npm would choose its version by range\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a shrinkwrap entry with no integrity value is refused by name', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.3.0': publishTop(at, '1.3.0', { noIntegrity: DEP }) });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@lf-test\/doc-module@1\.3\.0's npm-shrinkwrap\.json lists lf-fixture-dep@1\.0\.0 with no integrity value\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a peer dependency the shrinkwrap pins lands at the version it pins', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.4.0', { peers: { [PEER]: '^1.0.0' } });
+  listed(at, { '1.4.0': integrity });
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.equal(JSON.parse(readFileSync(join(installed(at, PEER), 'package.json'), 'utf8')).version, '1.0.0', 'the peer is the version the shrinkwrap pins, though 1.1.0 is in its range');
+});
+
+test('a peer dependency the shrinkwrap does not pin is refused by name', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.5.0': publishTop(at, '1.5.0', { peers: { [PEER]: '^1.0.0' }, unpinned: [PEER] }) });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@lf-test\/doc-module@1\.5\.0's npm-shrinkwrap\.json pins no lf-fixture-peer, which @lf-test\/doc-module depends on as a peer, so npm would choose its version by range\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
   nothingLeft(at, undefined);
 });
 

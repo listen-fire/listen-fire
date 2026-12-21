@@ -1,6 +1,7 @@
 //! Installing a Node module from the modules list. The person's own npm fetches the package's file into a
 //! staging folder beside the module's place; listen-fire hashes the file itself against the list's integrity and
-//! reads the package's name, version and shrinkwrap inside it; then npm installs from that file. Only then may the
+//! reads the shrinkwrap inside it; it writes the staging folder's npm lock from that shrinkwrap, so `npm ci`
+//! installs exactly the pinned tree; then it compares what npm installed with the shrinkwrap. Only then may the
 //! folder take the module's place. npm runs no install scripts, so nothing from the package has run when the
 //! checks are made; on any refusal the staging folder is removed and `lf.lock` is not written.
 
@@ -11,17 +12,21 @@ use std::process::{Command, Stdio};
 
 use base64::Engine as _;
 use semver::Version;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 
 use crate::installed::{folder_chain, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
 use crate::module_name::ModuleName;
-use crate::node_module::NodePin;
+use crate::node_module::{is_integrity, is_package_name, NodePin};
 
 /// npm 10 is the oldest that reads a published shrinkwrap and `--omit=dev` as this module relies on; Node 24 ships 11.
 const OLDEST_NPM: u64 = 10;
 const SHRINKWRAP: &str = "npm-shrinkwrap.json";
 const PACKAGE_JSON: &str = "package.json";
+/// npm needs the staging folder's own package to have a name to read the lock written for it.
+const STAGING_NAME: &str = "lf-node-module";
+/// npm's record of the tree it placed, written after it placed it.
+const PLACED_RECORD: &str = "node_modules/.package-lock.json";
 
 /// What is being installed, and what to say did not happen when it is refused.
 pub struct NodeInstall<'a> {
@@ -141,7 +146,8 @@ impl Staged {
 }
 
 /// npm fetches the pinned version's file into a fresh folder beside the module's place, listen-fire checks it,
-/// and npm installs from that file. The folder is not yet the module's: `Staged::place` does that.
+/// npm installs exactly the tree its shrinkwrap pins, and listen-fire checks what npm placed. The folder is not
+/// yet the module's: `Staged::place` does that.
 pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     let not_written = |e: std::io::Error| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("{} could not be written to {MODULES_DIR}/: {e}. {}", install.name, install.outcome) };
     let module = ModuleName::parse(install.name)?;
@@ -153,17 +159,19 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     let staged = Staged { folder: made, root: install.root.to_path_buf(), name: install.name.to_string(), outcome: install.outcome.to_string(), edits_gitignore: install.edits_gitignore, placed: false };
     // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
     let folder = std::fs::canonicalize(&staged.folder).map_err(not_written)?;
+    let registry = registry_of(npm, &folder, install)?;
     let file = fetch(npm, &folder, install)?;
     let bytes = std::fs::read(folder.join(&file)).map_err(not_written)?;
     check_bytes(&bytes, install)?;
-    Tarball::read(&bytes, install)?;
-    // npm takes the nearest folder with a package.json as the project, so the person's own is never touched.
-    std::fs::write(folder.join(PACKAGE_JSON), b"{\"private\": true}\n").map_err(not_written)?;
-    let file = folder.join(&file).to_string_lossy().into_owned();
-    let status = npm_in(npm, &folder, &["install", "--ignore-scripts", "--omit=dev", "--save-exact", "--no-audit", "--no-fund", &file]).stdout(std::io::stderr()).stderr(std::io::stderr()).status();
+    let tarball = Tarball::read(&bytes, install)?;
+    let pinned = pinned_tree(&tarball, &registry, install)?;
+    write_lock(&folder, &tarball, &pinned, Written { file: &file, install }).map_err(not_written)?;
+    let ci = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--install-strategy=hoisted", "--legacy-peer-deps=false"];
+    let status = npm_in(npm, &folder, &ci).stdout(std::io::stderr()).stderr(std::io::stderr()).status();
     if let Err(why) = finished(status.map(|status| status.code())) {
         return Err(not_fetched(install, &why));
     }
+    compare_placed(&folder, &pinned, install)?;
     Ok(staged)
 }
 
@@ -195,6 +203,20 @@ fn npm_json(npm: &Path, folder: &Path, args: &[&str], install: &NodeInstall<'_>)
     let out = npm_in(npm, folder, args).stdout(Stdio::piped()).stderr(std::io::stderr()).output().map_err(|e| not_fetched(install, &format!("npm did not start: {e}")))?;
     finished(Ok(out.status.code())).map_err(|why| not_fetched(install, &why))?;
     serde_json::from_slice(&out.stdout).map_err(|_| not_fetched(install, &format!("`npm {}` printed no JSON", args[0])))
+}
+
+/// The registry the package's file comes from, as an origin: every package the shrinkwrap names must come from it too.
+fn registry_of(npm: &Path, folder: &Path, install: &NodeInstall<'_>) -> Result<String, Refusal> {
+    let spec = wanted(install);
+    let answer = npm_json(npm, folder, &["view", &spec, "dist.tarball", "--json"], install)?;
+    let address = answer.as_str().unwrap_or_default();
+    match url::Url::parse(address) {
+        Ok(url) if url.scheme() == "https" => Ok(url.origin().ascii_serialization()),
+        _ => Err(Refusal {
+            code: "NODE_MODULE_NOT_FETCHED",
+            message: format!("The registry npm asked gives {} as the address of {spec}, which is not an https address. Nothing was installed. {}", shown(address), install.outcome),
+        }),
+    }
 }
 
 /// `npm pack` fetches the package's file into `folder` without unpacking it; returns its file name.
@@ -315,6 +337,169 @@ fn pax_path(body: &[u8]) -> Option<String> {
     String::from_utf8_lossy(body).lines().filter_map(|line| line.split_once(' ')).find_map(|(_, record)| record.strip_prefix("path=").map(str::to_string))
 }
 
+/// A package the shrinkwrap pins, at its place in the folder's `node_modules`.
+#[derive(Debug, Clone, PartialEq)]
+struct PinnedPackage {
+    version: String,
+    integrity: String,
+    /// npm leaves it out with `--omit=dev`, or on a platform it does not fit.
+    may_be_absent: bool,
+}
+
+/// Every package the shrinkwrap pins, keyed by its place, with the top package at `node_modules/<package>`:
+/// the shrinkwrap's tree laid beside the top package, exactly as it was when the shrinkwrap was made.
+#[derive(Debug, Clone, PartialEq)]
+struct PinnedTree {
+    top: String,
+    packages: BTreeMap<String, PinnedPackage>,
+    /// The shrinkwrap's own entries, written into the staging folder's lock as they are.
+    entries: Map<String, Value>,
+}
+
+fn tree_differs(install: &NodeInstall<'_>, what: String) -> Refusal {
+    Refusal { code: "NODE_MODULE_TREE_DIFFERS", message: format!("{what}. Nothing from it ran. {}", install.outcome) }
+}
+
+/// The place of a package in a `node_modules` tree, such as `node_modules/a/node_modules/@s/b`, read as the
+/// package names along it; `None` for any other path, so no entry can place a package outside the folder.
+fn names_along(path: &str) -> Option<Vec<&str>> {
+    let names: Vec<&str> = path.strip_prefix("node_modules/")?.split("/node_modules/").collect();
+    names.iter().all(|name| is_package_name(name)).then_some(names)
+}
+
+/// The shrinkwrap read and checked before npm installs anything: every entry is a package from the registry the
+/// top package came from, at an https address, with a sha512 integrity, never a link, a file path or git; and
+/// every package a pinned package depends on is pinned too, so npm chooses nothing by range.
+fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> Result<PinnedTree, Refusal> {
+    let top = install.pin.package.clone();
+    let whose = format!("{}'s {SHRINKWRAP}", wanted(install));
+    let entries = tarball.shrinkwrap.get("packages").and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("{whose} has no \"packages\": it is not a lock npm 7 or later wrote")))?;
+    let mut packages = BTreeMap::new();
+    let mut written = Map::new();
+    for (path, entry) in entries.iter().filter(|(path, _)| !path.is_empty()) {
+        let Some(names) = names_along(path) else {
+            return Err(tree_differs(install, format!("{whose} places a package at {}, which is not a place in node_modules", shown(path))));
+        };
+        if path == &format!("node_modules/{top}") {
+            return Err(tree_differs(install, format!("{whose} lists {top} itself")));
+        }
+        let field = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default();
+        let flag = |name: &str| entry.get(name).and_then(Value::as_bool) == Some(true);
+        let package = format!("{}@{}", names.last().copied().unwrap_or_default(), shown(field("version")));
+        if flag("link") {
+            return Err(tree_differs(install, format!("{whose} lists {package} at {path} as a link to {}, not a package from the registry", shown(field("resolved")))));
+        }
+        match field("integrity") {
+            "" => return Err(tree_differs(install, format!("{whose} lists {package} with no integrity value"))),
+            integrity if !is_integrity(integrity) => return Err(tree_differs(install, format!("{whose} lists {package} with the integrity value {}, which is not one sha512 value", shown(integrity)))),
+            _ => {}
+        }
+        let from_registry = url::Url::parse(field("resolved")).is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == registry);
+        if !from_registry {
+            return Err(tree_differs(install, format!("{whose} lists {package} from {}, which is not an https address on the registry {top} came from ({registry})", shown(field("resolved")))));
+        }
+        let may_be_absent = flag("dev") || flag("optional") || flag("devOptional");
+        packages.insert(path.clone(), PinnedPackage { version: field("version").to_string(), integrity: field("integrity").to_string(), may_be_absent });
+        written.insert(path.clone(), entry.clone());
+    }
+    let tree = PinnedTree { top, packages, entries: written };
+    every_dependency_pinned(&tree, &tarball.package, install)?;
+    Ok(tree)
+}
+
+/// Each dependency of the top package and of every package the shrinkwrap pins is found where Node looks for it
+/// (its own `node_modules`, then each one above). A peer dependency is no exception: npm places a missing one by
+/// range. An optional one may be missing; npm leaves an optional one out when the registry lacks it, so that holds.
+fn every_dependency_pinned(tree: &PinnedTree, package: &Map<String, Value>, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let top_place = format!("node_modules/{}", tree.top);
+    let mut dependents: Vec<(&str, &Map<String, Value>)> = vec![("", package)];
+    dependents.extend(tree.entries.iter().filter(|(path, _)| tree.packages.get(*path).is_some_and(|pinned| !pinned.may_be_absent)).filter_map(|(path, entry)| Some((path.as_str(), entry.as_object()?))));
+    for (place, fields) in dependents {
+        let optional_peer = |name: &str| fields.get("peerDependenciesMeta").and_then(|meta| meta.get(name)).and_then(|meta| meta.get("optional")).and_then(Value::as_bool) == Some(true);
+        let names = |field: &str| fields.get(field).and_then(Value::as_object).map(|deps| deps.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let needed = names("dependencies").into_iter().map(|name| (name, "")).chain(names("peerDependencies").into_iter().filter(|name| !optional_peer(name)).map(|name| (name, " as a peer")));
+        for (name, how) in needed {
+            let mut at = place.to_string();
+            let found = loop {
+                let candidate = if at.is_empty() { format!("node_modules/{name}") } else { format!("{at}/node_modules/{name}") };
+                if tree.packages.contains_key(&candidate) || candidate == top_place {
+                    break true;
+                }
+                match at.rfind("/node_modules/") {
+                    Some(cut) => at.truncate(cut),
+                    None if !at.is_empty() => at.clear(),
+                    None => break false,
+                }
+            };
+            if !found {
+                let who = if place.is_empty() { tree.top.clone() } else { names_along(place).and_then(|names| names.last().map(|name| name.to_string())).unwrap_or_default() };
+                return Err(tree_differs(install, format!("{}'s {SHRINKWRAP} pins no {name}, which {who} depends on{how}, so npm would choose its version by range", wanted(install))));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Written<'a> {
+    file: &'a str,
+    install: &'a NodeInstall<'a>,
+}
+
+/// The staging folder's package depends on the checked file alone, and its lock is the shrinkwrap's tree beside
+/// the top package, so `npm ci` installs that and nothing it would choose itself.
+fn write_lock(folder: &Path, tarball: &Tarball, tree: &PinnedTree, written: Written<'_>) -> Result<(), std::io::Error> {
+    let Written { file, install } = written;
+    let dependencies = json!({ (tree.top.clone()): format!("file:{file}") });
+    let mut top = Map::new();
+    top.insert("version".to_string(), json!(install.version));
+    top.insert("resolved".to_string(), json!(format!("file:{file}")));
+    top.insert("integrity".to_string(), json!(install.pin.integrity));
+    for field in ["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"] {
+        if let Some(value) = tarball.package.get(field).filter(|value| value.is_object()) {
+            top.insert(field.to_string(), value.clone());
+        }
+    }
+    let mut packages = Map::new();
+    packages.insert(String::new(), json!({ "name": STAGING_NAME, "dependencies": dependencies }));
+    packages.insert(format!("node_modules/{}", tree.top), Value::Object(top));
+    packages.extend(tree.entries.clone());
+    let package = json!({ "name": STAGING_NAME, "private": true, "dependencies": dependencies });
+    let lock = json!({ "name": STAGING_NAME, "lockfileVersion": 3, "requires": true, "packages": packages });
+    std::fs::write(folder.join(PACKAGE_JSON), format!("{package:#}\n"))?;
+    std::fs::write(folder.join("package-lock.json"), format!("{lock:#}\n"))
+}
+
+/// What npm placed, by its own record in the folder, is the pinned tree: the same packages at the same places,
+/// each at the same version and integrity, none a link; a pinned package is missing only when npm may leave it out.
+fn compare_placed(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let whose = format!("{}'s {SHRINKWRAP}", wanted(install));
+    let record = std::fs::read(folder.join(PLACED_RECORD)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let placed = record.as_ref().and_then(|record| record.get("packages")).and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("npm left no record of what it installed ({PLACED_RECORD})")))?;
+    let mut expected = tree.packages.clone();
+    expected.insert(format!("node_modules/{}", tree.top), PinnedPackage { version: install.version.to_string(), integrity: install.pin.integrity.clone(), may_be_absent: false });
+    differences(placed, expected, &whose).map_err(|what| tree_differs(install, what))
+}
+
+fn differences(placed: &Map<String, Value>, mut expected: BTreeMap<String, PinnedPackage>, whose: &str) -> Result<(), String> {
+    for (path, entry) in placed {
+        let field = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default();
+        let name = path.rsplit("node_modules/").next().unwrap_or(path);
+        let package = format!("{name}@{}", shown(field("version")));
+        if entry.get("link").and_then(Value::as_bool) == Some(true) {
+            return Err(format!("npm placed {package} at {} as a link, which {whose} does not pin", shown(path)));
+        }
+        let Some(pinned) = expected.remove(path) else {
+            return Err(format!("npm installed {package} at {}, which {whose} does not list", shown(path)));
+        };
+        if field("version") != pinned.version || field("integrity") != pinned.integrity {
+            return Err(format!("npm installed {package} with integrity {} at {}, and {whose} pins {name}@{} with integrity {}", shown(field("integrity")), shown(path), pinned.version, pinned.integrity));
+        }
+    }
+    match expected.into_iter().find(|(_, pinned)| !pinned.may_be_absent) {
+        Some((path, pinned)) => Err(format!("{whose} pins {}@{} at {path}, and npm did not install it", path.rsplit("node_modules/").next().unwrap_or(&path), pinned.version)),
+        None => Ok(()),
+    }
+}
 
 /// Whether the module's folder still holds what the lock pins: npm's lock names the pinned integrity and the shrinkwrap is there.
 /// The files below are not hashed again.
@@ -332,6 +517,47 @@ pub fn intact(root: &Path, name: &str, pin: &NodePin) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tree() -> BTreeMap<String, PinnedPackage> {
+        let pinned = |version: &str, may_be_absent| PinnedPackage { version: version.to_string(), integrity: format!("sha512-{version}"), may_be_absent };
+        BTreeMap::from([
+            ("node_modules/@acme/top".to_string(), PinnedPackage { version: "1.0.0".to_string(), integrity: "sha512-top".to_string(), may_be_absent: false }),
+            ("node_modules/dep".to_string(), pinned("1.0.0", false)),
+            ("node_modules/fsevents".to_string(), pinned("2.0.0", true)),
+        ])
+    }
+
+    fn placed(entries: Value) -> Map<String, Value> {
+        entries.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn what_npm_placed_must_be_the_pinned_tree() {
+        let top = json!({ "version": "1.0.0", "integrity": "sha512-top" });
+        let dep = json!({ "version": "1.0.0", "integrity": "sha512-1.0.0" });
+        assert_eq!(differences(&placed(json!({ "node_modules/@acme/top": top, "node_modules/dep": dep })), tree(), "its shrinkwrap"), Ok(()), "an optional package may be left out");
+        let one_more = placed(json!({ "node_modules/@acme/top": top, "node_modules/dep": dep, "node_modules/extra": { "version": "3.0.0", "integrity": "sha512-x" } }));
+        assert_eq!(differences(&one_more, tree(), "its shrinkwrap").unwrap_err(), "npm installed extra@3.0.0 at node_modules/extra, which its shrinkwrap does not list");
+        let other_version = placed(json!({ "node_modules/@acme/top": top, "node_modules/dep": { "version": "1.1.0", "integrity": "sha512-1.1.0" } }));
+        assert_eq!(
+            differences(&other_version, tree(), "its shrinkwrap").unwrap_err(),
+            "npm installed dep@1.1.0 with integrity sha512-1.1.0 at node_modules/dep, and its shrinkwrap pins dep@1.0.0 with integrity sha512-1.0.0"
+        );
+        let missing = placed(json!({ "node_modules/@acme/top": top }));
+        assert_eq!(differences(&missing, tree(), "its shrinkwrap").unwrap_err(), "its shrinkwrap pins dep@1.0.0 at node_modules/dep, and npm did not install it");
+        let linked = placed(json!({ "node_modules/@acme/top": { "resolved": "node_modules/.store/x", "link": true }, "node_modules/dep": dep }));
+        assert_eq!(differences(&linked, tree(), "its shrinkwrap").unwrap_err(), "npm placed @acme/top@ at node_modules/@acme/top as a link, which its shrinkwrap does not pin");
+        let other_top = placed(json!({ "node_modules/@acme/top": { "version": "1.0.0", "integrity": "sha512-other" }, "node_modules/dep": dep }));
+        assert!(differences(&other_top, tree(), "its shrinkwrap").unwrap_err().starts_with("npm installed @acme/top@1.0.0 with integrity sha512-other"));
+    }
+
+    #[test]
+    fn a_place_outside_node_modules_is_no_place() {
+        assert_eq!(names_along("node_modules/a/node_modules/@s/b"), Some(vec!["a", "@s/b"]));
+        for path in ["node_modules/../x", "node_modules/a/../../b", "/abs", "lib/x", "node_modules/A", "node_modules/a/b"] {
+            assert_eq!(names_along(path), None, "{path}");
+        }
+    }
 
     #[test]
     fn a_file_inside_a_package_file_is_read_whatever_its_first_folder_and_the_last_copy_wins() {
