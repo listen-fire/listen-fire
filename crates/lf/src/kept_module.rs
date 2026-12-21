@@ -375,9 +375,16 @@ pub fn reach(role: &InstalledRole, installing: crate::core::Installing<'_>) -> R
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
         base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
         asking_models: models_lent(slot),
-        withholding: role.installed.kit_withheld_log().map(|log| module_component::Withholding { log }),
+        withholding: role.installed.kit_withheld_log().map(|log| module_component::Withholding { log, connections: kit_lent_connections() }),
     })?;
     SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, entry, lends, hosts: Some(hosts) })
+}
+
+/// The addresses `listen-fire modules test` lends a connection to in its own project, beside the origin of the address it
+/// gives the module (`base_url_override`): none yet. The kit's cases for the limiter lend its database here; every other
+/// connection a module opens there is refused and written to the kit's file.
+pub fn kit_lent_connections() -> Vec<module_component::Address> {
+    Vec::new()
 }
 
 /// What a module that fills `slot` is lent of the models role: a judge, the door this thread serves

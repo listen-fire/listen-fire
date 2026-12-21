@@ -239,7 +239,7 @@ impl Itself {
         let loading = module_component::Loading {
             reaches,
             base_url_override: base_url.map(str::to_string),
-            withholding: Some(module_component::Withholding { log: log.to_path_buf() }),
+            withholding: Some(module_component::Withholding { log: log.to_path_buf(), connections: crate::kept_module::kit_lent_connections() }),
             ..crate::publish_cmd::role_loading(role, ASKED_WITHIN)
         };
         let component = module_component::ComponentModule::load_bytes(&bytes, loading).map_err(|e| Stop::Module(crate::installed::shown(&e.to_string())))?;
@@ -332,6 +332,13 @@ impl Withheld<'_> {
         let declared = matches!(request.get("declared"), Some(Js::Bool(true)));
         let module = self.module;
         let base_url_override = crate::externals::BASE_URL_OVERRIDE_FIELD;
+        if request.get("method").and_then(Js::as_str) == Some("CONNECT") {
+            let lent = if self.given_an_address { format!("no connection but to the address it was given in {base_url_override}") } else { "no connection".to_string() };
+            return Ok(match declared {
+                false => format!("{module} asked for a connection to {url}, an address none of its settings gives"),
+                true => format!("{module} asked for a connection to {url}: in its own project the kit lends a module that fills the {} role {lent}", self.role.name()),
+            });
+        }
         Ok(match (declared, self.given_an_address) {
             (false, _) => format!("{module} asked for {url}, a host it does not declare in lf.reaches"),
             (true, true) => format!("{module} asked for {url} instead of the address it was given in {base_url_override}: send every request to {base_url_override} when it is set"),
@@ -468,6 +475,14 @@ mod tests {
         let shrunk = withheld.judged("a bad request", passed()).unwrap();
         assert_eq!(shrunk.failures.len(), 1);
         assert!(shrunk.failures[0].contains("is shorter than it was"), "{:?}", shrunk.failures);
+
+        let connected = r#"{"declared":true,"method":"CONNECT","url":"db.example:5432"}"#;
+        let mut limiter = Withheld { file: file.clone(), read: 0, module: "limiter=@lf/limiter-postgres", role: Slot::Limiter, given_an_address: false };
+        std::fs::write(&file, format!("{connected}\n")).unwrap();
+        assert_eq!(
+            limiter.judged("manifest", passed()).unwrap().failures,
+            vec!["limiter=@lf/limiter-postgres asked for a connection to db.example:5432: in its own project the kit lends a module that fills the limiter role no connection".to_string()]
+        );
 
         let mut judge = Withheld { file: file.clone(), read: 0, module: "judge=@lf/model", role: Slot::Judge, given_an_address: false };
         std::fs::write(&file, format!("{declared}\n")).unwrap();

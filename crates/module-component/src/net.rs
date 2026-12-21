@@ -272,6 +272,8 @@ impl Conn {
 /// One instance's connections.
 pub(crate) struct Table {
     connecting: Arc<Connecting>,
+    /// Set only in the kit's own project: a connect is refused, and written to the kit's file, unless to an address the kit lends.
+    withheld: Option<Arc<super::Withheld>>,
     state: Mutex<State>,
     /// The number of closings so far, moved on under the state's lock: a
     /// connect under way when its instance's connections were closed is
@@ -291,7 +293,21 @@ struct State {
 
 impl Table {
     pub(crate) fn new(connecting: Arc<Connecting>) -> Arc<Self> {
-        Arc::new(Self { connecting, state: Mutex::default(), closings: watch::channel(0).0 })
+        Self::withholding(connecting, None)
+    }
+
+    pub(crate) fn withholding(connecting: Arc<Connecting>, withheld: Option<Arc<super::Withheld>>) -> Arc<Self> {
+        Arc::new(Self { connecting, withheld, state: Mutex::default(), closings: watch::channel(0).0 })
+    }
+
+    /// In the kit's project, writes down a connect refused, and refuses one the loading would lend but the kit does not.
+    fn kit_refuses(&self, host: &str, port: u16, lent_outside_the_kit: bool) -> Option<String> {
+        let withheld = self.withheld.as_ref()?;
+        if lent_outside_the_kit && withheld.lends_connection(unbracketed(host), port) {
+            return None;
+        }
+        let _ = withheld.write(&withheld.connection_line(&shown(host), port, lent_outside_the_kit));
+        Some(format!("{}:{port}: listen-fire modules test lends the module it tests no connection but to the address it was given (base_url_override)", shown(host)))
     }
 
     /// Closes every connection the instance has, and every connect under way.
@@ -500,11 +516,18 @@ use tests::resolve;
 async fn connect(table: Arc<Table>, host: String, port: u16) -> Result<u32, String> {
     name_size(&host)?;
     let connects = match &*table.connecting {
-        Connecting::Refused(why) => return Err(why.clone()),
+        Connecting::Refused(why) => {
+            table.kit_refuses(&host, port, false);
+            return Err(why.clone());
+        }
         Connecting::To(connects) => connects,
     };
     if !connects.allows(&host, port) {
+        table.kit_refuses(&host, port, false);
         return Err(format!("{}:{port} is not an address in this module's settings", shown(&host)));
+    }
+    if let Some(refused) = table.kit_refuses(&host, port, true) {
+        return Err(refused);
     }
     let opening = table.opening(Kind::Connect)?;
     let mut task = Aborting(tokio::spawn(open(unbracketed(&host).to_owned(), port, connects.within.connect)));

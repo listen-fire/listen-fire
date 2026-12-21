@@ -207,6 +207,39 @@ fn a_module_lent_connections_after_it_was_compiled_connects_and_the_one_it_came_
 }
 
 #[test]
+fn in_the_kit_s_project_a_connection_is_withheld_and_written_down_unless_the_kit_lends_it() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let folder = std::env::temp_dir().join(format!("lf-kit-connect-{}-{}", std::process::id(), line!()));
+        let log = folder.join(".lf").join("kit-withheld.jsonl");
+        let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+        let withholding = |connections: Vec<Address>| Some(module_component::Withholding { log: log.clone(), connections });
+        let send = to("127.0.0.1", echo.port, r#","send":"ping""#);
+        let refused = format!("127.0.0.1:{}: listen-fire modules test lends the module it tests no connection but to the address it was given (base_url_override)", echo.port);
+
+        // Lent by its settings (as `connect` lends after the manifest), withheld by the kit.
+        let reading = limiter(Loading { withholding: withholding(Vec::new()), connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default(), declares_state_and_files()) });
+        let by_settings = reading.lending(Connecting::To(connects(&[("127.0.0.1", echo.port)]))).unwrap();
+        assert_eq!(ask(&by_settings, "probe.connect", &send).await.unwrap(), refused_with(&refused));
+        assert_eq!(read_log(), format!("{{\"declared\":true,\"method\":\"CONNECT\",\"url\":\"127.0.0.1:{}\"}}\n", echo.port));
+        // Refused by its loading: written as not lent outside the kit.
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(ask(&reading, "probe.connect", &send).await.unwrap(), refused_with("this command lends no connections"));
+        assert_eq!(read_log(), format!("{{\"declared\":false,\"method\":\"CONNECT\",\"url\":\"127.0.0.1:{}\"}}\n", echo.port));
+        assert_eq!(echo.accepted(), 0);
+
+        // An address the kit lends (the override's origin, or one it names) connects, and nothing is written.
+        std::fs::remove_file(&log).unwrap();
+        let named = limiter(Loading { withholding: withholding(vec![Address { host: "127.0.0.1".into(), port: echo.port }]), ..lent_within(connects(&[("127.0.0.1", echo.port)]), Duration::from_secs(30)) });
+        assert_eq!(ask(&named, "probe.connect", &send).await.unwrap(), answered("ping"));
+        let overridden = limiter(Loading { withholding: withholding(Vec::new()), base_url_override: Some(format!("http://127.0.0.1:{}/v1", echo.port)), ..lent(connects(&[("127.0.0.1", echo.port)])) });
+        assert_eq!(ask(&overridden, "probe.connect", &send).await.unwrap(), answered("ping"));
+        assert_eq!((read_log(), echo.accepted()), (String::new(), 2));
+        let _ = std::fs::remove_dir_all(&folder);
+    });
+}
+
+#[test]
 fn a_name_is_compared_as_text_and_never_looked_up() {
     on_listen_fires_runtime(async {
         let echo = Listener::open("127.0.0.1", Serves::Echo).await;

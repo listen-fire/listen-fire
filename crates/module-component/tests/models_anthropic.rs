@@ -170,7 +170,7 @@ fn a_kit_run_lends_a_role_module_only_its_override_origin() {
     on_listen_fires_runtime(async {
         let folder = std::env::temp_dir().join(format!("lf-kit-withheld-{}-{}", std::process::id(), line!()));
         let log = folder.join(".lf").join("kit-withheld.jsonl");
-        let withholding = || Some(module_component::Withholding { log: log.clone() });
+        let withholding = || Some(module_component::Withholding { log: log.clone(), connections: Vec::new() });
         let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
         let call = r#"{"label":"extract","system":"sys","userMessage":"hi","model":"sonnet","maxTokens":100,"maxContinuations":0}"#;
 
@@ -210,7 +210,7 @@ fn a_withheld_request_the_host_cannot_write_down_fails_the_call() {
         std::fs::create_dir_all(&log).unwrap();
         let call = r#"{"label":"extract","system":"sys","userMessage":"hi","model":"sonnet","maxTokens":100,"maxContinuations":0}"#;
         let declared_only = Reaches { declared: declared(), origins: Vec::new(), address_field: None, any_host: false };
-        let module = ComponentModule::load_bytes(&models_anthropic(), Loading { withholding: Some(module_component::Withholding { log: log.clone() }), ..loading_of(declared_only, None) }).unwrap();
+        let module = ComponentModule::load_bytes(&models_anthropic(), Loading { withholding: Some(module_component::Withholding { log: log.clone(), connections: Vec::new() }), ..loading_of(declared_only, None) }).unwrap();
         let failed = ask(&module, "models.call", call).await.unwrap_err();
         let module_component::ComponentError::Unrecorded(said) = &failed else { panic!("{failed:?}") };
         assert!(said.starts_with("listen-fire withheld 1 request of this module and could not write it to "), "{said}");

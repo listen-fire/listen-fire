@@ -412,6 +412,8 @@ pub struct Loading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Withholding {
     pub log: PathBuf,
+    /// The addresses the kit lends a connection to beside the origin of `base_url_override`, of those the loading lends.
+    pub connections: Vec<Address>,
 }
 
 /// A module's withholding as loaded: the file, and the hosts it would be lent outside the kit, which a line says.
@@ -420,6 +422,8 @@ struct Withheld {
     declared: Reaches,
     /// The lines that could not be written since a call last took them, and the first reason: the next call to end fails for them.
     unwritten: Mutex<Option<(usize, String)>>,
+    /// What a connect may reach of what the loading lends: the origin of `base_url_override` and `Withholding::connections`.
+    connections: Vec<Address>,
 }
 
 impl Withheld {
@@ -429,6 +433,16 @@ impl Withheld {
     fn line(&self, method: &http::Method, uri: &http::Uri, call: Option<&Origin>) -> String {
         let address = Origin::of_uri(uri).map_or_else(|| UNPARSED.to_owned(), |origin| format!("{origin}{}", uri.path()));
         let line = serde_json::json!({ "url": address, "method": method.as_str(), "declared": self.declared.allow(uri, call) });
+        format!("{line}\n")
+    }
+
+    fn lends_connection(&self, host: &str, port: u16) -> bool {
+        self.connections.iter().any(|address| address.port == port && address.host.trim_start_matches('[').trim_end_matches(']').eq_ignore_ascii_case(host))
+    }
+
+    /// The line for one connect withheld, as a request's: its host and port (all of its address), and whether the loading lends it.
+    fn connection_line(&self, host: &str, port: u16, declared: bool) -> String {
+        let line = serde_json::json!({ "url": format!("{host}:{port}"), "method": "CONNECT", "declared": declared });
         format!("{line}\n")
     }
 
@@ -693,7 +707,7 @@ impl Loaded {
         if tables.dropped {
             return None;
         }
-        let table = net::Table::new(self.connecting.clone());
+        let table = net::Table::withholding(self.connecting.clone(), self.withheld.clone());
         tables.alive.retain(|table| table.strong_count() > 0);
         tables.alive.push(Arc::downgrade(&table));
         Some(table)
@@ -1085,7 +1099,11 @@ impl ComponentModule {
         let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once, calls_waiting, withholding } = loading;
         let (reaches, withheld) = match withholding {
             None => (reaches, None),
-            Some(Withholding { log }) => (Reaches { declared: Vec::new(), any_host: false, ..reaches.clone() }, Some(Arc::new(Withheld { log, declared: reaches, unwritten: Mutex::default() }))),
+            Some(Withholding { log, connections }) => {
+                let overridden = base_url_override.as_deref().and_then(Origin::of).map(|origin| Address { host: origin.host, port: origin.port });
+                let connections = overridden.into_iter().chain(connections).collect();
+                (Reaches { declared: Vec::new(), any_host: false, ..reaches.clone() }, Some(Arc::new(Withheld { log, declared: reaches, unwritten: Mutex::default(), connections })))
+            }
         };
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
@@ -2089,7 +2107,7 @@ mod tests {
 
     #[test]
     fn a_withheld_line_holds_the_origin_and_path_only_and_an_address_with_no_origin_holds_nothing_of_it() {
-        let withheld = Withheld { log: std::path::PathBuf::from("kit-withheld.jsonl"), declared: Reaches { declared: vec!["api.x".into()], origins: Vec::new(), address_field: None, any_host: false }, unwritten: std::sync::Mutex::default() };
+        let withheld = Withheld { log: std::path::PathBuf::from("kit-withheld.jsonl"), declared: Reaches { declared: vec!["api.x".into()], origins: Vec::new(), address_field: None, any_host: false }, unwritten: std::sync::Mutex::default(), connections: Vec::new() };
         let line = |uri: &str| {
             let line: serde_json::Value = serde_json::from_str(&withheld.line(&http::Method::POST, &uri.parse::<http::Uri>().unwrap(), None)).unwrap();
             line["url"].as_str().unwrap().to_owned()
