@@ -583,6 +583,20 @@ test('a component replaced by a Node module that is then refused keeps its folde
   }
 });
 
+test('a component that keeps state, added where a Node module is pinned, finds none of the state kept under its name', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  // As a crash between the lock write and the state's deletion leaves it: lf.lock pins a Node module under the
+  // name, and the state the component kept is still there.
+  const integrity = `sha512-${createHash('sha512').update('a file').digest('base64')}`;
+  const node = { listed: true, node: { engines: '>=24', integrity, package: '@lf-test/keeper', start: 'lf-external.yaml' }, range: '0', version: '0.2.0' };
+  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify({ lockVersion: 2, modules: { '@lf/keeper': node } }, null, 2)}\n`);
+  const run = await lf(at.dir, ['add', '@lf/keeper@0.1.0', '--yes'], { env: at.env }).done;
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 key\)$/m);
+  assert.match(states(at), /no module state is kept here/);
+});
+
 test('update to a version that no longer declares state deletes the state first and says so', async () => {
   const fake = await registry();
   const at = await keeping(fake);

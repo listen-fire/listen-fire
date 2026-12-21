@@ -131,8 +131,17 @@ impl Staged {
             Err(e) => return Err(not_written(e)),
         };
         if let Err(e) = std::fs::rename(&self.folder, &target) {
-            if had {
-                let _ = std::fs::rename(&aside, &target);
+            if let Err(back) = had.then(|| std::fs::rename(&aside, &target)).unwrap_or(Ok(())) {
+                return Err(Refusal {
+                    code: "MODULE_NOT_WRITTEN",
+                    message: format!(
+                        "{} could not be written to {MODULES_DIR}/: {e}. Its earlier folder was moved aside and could not be moved back ({back}), so {MODULES_DIR}/{} holds nothing now; {} is unchanged, and listen-fire install puts back what it pins. {}",
+                        self.name,
+                        self.name,
+                        crate::installed::LOCK_FILE,
+                        self.outcome
+                    ),
+                });
             }
             return Err(not_written(e));
         }
@@ -185,7 +194,7 @@ impl Swapped {
         match (self.restore(), &self.aside) {
             (Ok(()), Some(_)) => format!("{folder} is as it was."),
             (Ok(()), None) => format!("{folder} was removed again."),
-            (Err(e), _) => format!("{folder} could not be put back as it was ({e}): run listen-fire install to install what {} pins.", crate::installed::LOCK_FILE),
+            (Err(e), _) => format!("{folder} could not be put back as it was ({e}), so it may hold the new version or nothing, while {} is unchanged: listen-fire install puts back what {} pins.", crate::installed::LOCK_FILE, crate::installed::LOCK_FILE),
         }
     }
 

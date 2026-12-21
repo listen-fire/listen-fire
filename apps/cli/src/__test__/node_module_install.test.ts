@@ -14,6 +14,7 @@ import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 
 import { lf as lfNow } from './example';
@@ -194,6 +195,10 @@ interface Top {
   files?: Record<string, string>;
   /** Fields laid over the dependency's shrinkwrap entry as it is written. */
   entry?: Record<string, unknown>;
+  /** The package's `lfNode` block; `null` leaves it out. By default it reaches the list entry's host. */
+  lfNode?: unknown;
+  /** Fields laid over the package.json inside the file. */
+  manifest?: Record<string, unknown>;
 }
 
 /** Publishes a version of the top package and returns its integrity. Dependencies are pinned at 1.0.0, a
@@ -201,7 +206,8 @@ interface Top {
 function publishTop(at: World, version: string, top: Top = {}): string {
   const dependencies = top.dependencies ?? { [DEP]: '^1.0.0' };
   const optional = top.optional ? { optionalDependencies: top.optional } : {};
-  const manifest = { name: PACKAGE, version: top.innerVersion ?? version, main: 'index.js', dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}), engines: { node: '>=24' } };
+  const lfNode = top.lfNode === undefined ? { lfNode: { reaches: ['doc.example'] } } : top.lfNode === null ? {} : { lfNode: top.lfNode };
+  const manifest = { name: PACKAGE, version: top.innerVersion ?? version, main: 'index.js', dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}), engines: { node: '>=24' }, ...lfNode, ...top.manifest };
   const entry = (name: string, peer: boolean) => ({
     version: '1.0.0',
     resolved: at.registry.tarballUrl(name, '1.0.0'),
@@ -224,8 +230,8 @@ function publishTop(at: World, version: string, top: Top = {}): string {
   return at.registry.publish(PACKAGE, version, { ...manifest, version }, pack(at.scratch, files));
 }
 
-const LIST_ENTRY = (versions: Record<string, unknown>) =>
-  JSON.stringify({ name: NAME, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions } });
+const LIST_ENTRY = (versions: Record<string, unknown>, hosts: Record<string, unknown> = { hosts: ['doc.example'] }) =>
+  JSON.stringify({ name: NAME, ...hosts, node: { package: PACKAGE, start: 'lf-external.yaml', versions } });
 
 /** The facts a list entry records for a version, with npm's integrity of its file. */
 const facts = (integrity: string) => ({
@@ -239,8 +245,8 @@ const facts = (integrity: string) => ({
 });
 
 /** The list entry holds exactly these versions, each with its integrity. */
-function listed(at: World, versions: Record<string, string>): void {
-  at.list.put(NAME, LIST_ENTRY(Object.fromEntries(Object.entries(versions).map(([version, integrity]) => [version, facts(integrity)]))));
+function listed(at: World, versions: Record<string, string>, hosts?: Record<string, unknown>): void {
+  at.list.put(NAME, LIST_ENTRY(Object.fromEntries(Object.entries(versions).map(([version, integrity]) => [version, facts(integrity)])), hosts));
 }
 
 /** An npm user config file in the scratch folder: the registry, the run's certificate, and what else is given. */
@@ -817,5 +823,71 @@ test("the person's global npm settings file is read, though npm runs with --pref
   const added = await run(at, ['add', NAME, '--yes'], { npm_config_globalconfig: undefined, PREFIX: prefix });
   assert.equal(added.code, 0, added.out);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
+});
+
+/** A clone whose lf.lock pins the module as a listed component that keeps state, with nothing installed. */
+function clonedStatefulComponent(at: World): void {
+  const manifest = { name: NAME, protocol: 2, protocolMinor: 0, reaches: [], runs: 'component', version: '0.9.0', capabilities: ['state'] };
+  const hex = (digit: string) => `sha256:${digit.repeat(64)}`;
+  const entry = { checksum: hex('a'), digest: hex('b'), listed: true, manifest, range: '0', source: 'ghcr.io/acme/doc', version: '0.9.0' };
+  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify({ lockVersion: 2, modules: { [NAME]: entry } }, null, 2)}\n`);
+}
+
+/** One key of module state kept under `module` in the project's state file, as the local store writes it. */
+function keepState(at: World, module: string): void {
+  mkdirSync(join(at.dir, '.lf'), { recursive: true });
+  const db = new DatabaseSync(join(at.dir, '.lf', 'state.db'));
+  db.exec(`create table if not exists module_state (team_id text not null, state_id text not null, module text not null, key text not null, value text not null, place integer not null, primary key (team_id, state_id, module, key));
+create table if not exists module_state_usage (team_id text not null, state_id text not null, module text not null, keys integer not null, bytes integer not null, next_place integer not null, primary key (team_id, state_id, module));`);
+  db.prepare("insert into module_state values ('local', 'k1', ?, 'a', 'kept', 1)").run(module);
+  db.prepare("insert into module_state_usage values ('local', 'k1', ?, 1, 5, 2)").run(module);
+  db.close();
+}
+
+/** The modules that keep state in the project's state file. */
+function keptBy(at: World): string[] {
+  const at_ = join(at.dir, '.lf', 'state.db');
+  if (!existsSync(at_)) return [];
+  const db = new DatabaseSync(at_);
+  const rows = db.prepare('select distinct module from module_state order by module').all() as { module: string }[];
+  db.close();
+  return rows.map((row) => row.module);
+}
+
+test('a state the add cannot delete leaves lf.lock and the folder at the new version, and says the next install deletes it', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  clonedStatefulComponent(at);
+  // A folder where the SQLite file would be: the state cannot be opened, so it cannot be deleted.
+  mkdirSync(join(at.dir, '.lf', 'state.db'), { recursive: true });
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
+  assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
+  assert.match(added.out, /The module state that no entry of lf\.lock owns could not be deleted \([^\n]*\)\. listen-fire lends it to no module; the next listen-fire install, add or update deletes it\./);
+});
+
+test('install, add and update delete module state that no entry of lf.lock owns', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  // Left by a crash between the lock write and the deletion: the state a replaced component kept, and the state of
+  // a module no longer pinned at all.
+  keepState(at, NAME);
+  keepState(at, '@acme/gone');
+  const installedAgain = await run(at, ['install', '--yes']);
+  assert.equal(installedAgain.code, 0, installedAgain.out);
+  assert.match(installedAgain.out, /^deleted 1 state kept by @acme\/doc \(1 key\)$/m);
+  assert.match(installedAgain.out, /^deleted 1 state kept by @acme\/gone \(1 key\)$/m);
+  assert.deepEqual(keptBy(at), []);
+  for (const args of [['add', NAME, '--yes'], ['update', '--yes']]) {
+    keepState(at, NAME);
+    const ran = await run(at, args);
+    assert.equal(ran.code, 0, `${args.join(' ')}: ${ran.out}`);
+    assert.match(ran.out, /^deleted 1 state kept by @acme\/doc \(1 key\)$/m, args.join(' '));
+    assert.deepEqual(keptBy(at), [], args.join(' '));
+  }
 });
 

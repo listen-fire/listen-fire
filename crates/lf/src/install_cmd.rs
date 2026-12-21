@@ -179,6 +179,10 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
             // The module was pinned or its folder broken when first read, so nothing was shown or asked yet.
             (Decision::Add { .. }, Some(_)) if !answered => locked_pass = false,
             (Decision::Add { mut lock }, Some(_)) => {
+                let holding = installed::Holding { name: &name, was: lock.modules.get(&name), becomes: &locked };
+                if let Some(text) = installed::forget_state_a_new_holder_would_find(project, holding).map_err(|why| installed::state_not_deleted(&name, &why, "added"))? {
+                    line(out, &text)?;
+                }
                 // A version of a module already pinned replaces it: the state goes first, as `update` does it.
                 if let Some(was) = lock.modules.get(&name) {
                     let forgotten = installed::forget_state_a_replacement_drops(project, Replacing { name: &name, was, becomes: &locked }).map_err(|why| installed::state_not_deleted(&name, &why, "added"))?;
@@ -291,26 +295,17 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     // the old folder stays aside until lf.lock pins the new one, and the old state goes last.
     let staged = install_node(installing, consent)?;
     let swapped = staged.swap()?;
-    let before = lock.clone();
     lock.modules.insert(name.to_string(), locked.clone());
     if let Err(refusal) = lock.write(&project.root) {
         return Err(put_back(refusal, swapped).into());
     }
-    if let Some(was) = before.modules.get(name) {
-        match installed::forget_state_a_replacement_drops(project, Replacing { name, was, becomes: &locked }) {
-            Ok(forgotten) => forgotten.into_iter().try_for_each(|text| line(out, &text))?,
-            Err(why) => {
-                let refusal = installed::state_not_deleted(name, &why, "added");
-                return Err(match before.write(&project.root) {
-                    Ok(()) => put_back(refusal, swapped),
-                    Err(not_written) => Refusal { code: refusal.code, message: format!("{} {} pins {name} {version}, and {MODULES_DIR}/{name} holds it.", refusal.message, not_written.message) },
-                }
-                .into());
-            }
-        }
-    }
+    // lf.lock and the folder now both hold the new version, whatever is printed or fails after. The state a replaced
+    // component kept is owned by no entry now: it is collected last, and a failure there is said, not undone.
     let note = swapped.keep();
     line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
+    for text in installed::unowned_state_lines(project, &lock) {
+        line(out, &text)?;
+    }
     say_notes(out, note)?;
     Ok(0)
 }
@@ -558,6 +553,9 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         for name in remove_unlocked(&project.root, &keep)? {
             line(out, &format!("removed {MODULES_DIR}/{}", shown(&name)))?;
         }
+        for text in installed::unowned_state_lines(project, &lock) {
+            line(out, &text)?;
+        }
         if !canonical && !frozen {
             lock.write(&project.root)?;
         }
@@ -648,6 +646,11 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     }
     for text in swapped {
         line(out, &text)?;
+    }
+    if written.is_ok() && !dry_run {
+        for text in installed::unowned_state_lines(project, &lock) {
+            line(out, &text)?;
+        }
     }
     say_notes(out, notes)?;
     written?;
