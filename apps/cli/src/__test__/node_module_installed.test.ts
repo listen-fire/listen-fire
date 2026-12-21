@@ -219,6 +219,13 @@ test('a start file that is a link pointing outside is refused', { skip: SKIP }, 
   assert.match(out, /node_modules\/@lf-test\/doc-module\/dist\/serve\.js leads to .*outside-serve\.js, outside its package's folder\./);
 });
 
+test('an install entry that sets NODE_PATH is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  writeFileSync(join(at.packageFolder, 'lf-external.yaml'), `${installEntry('ocr')}env:\n  NODE_PATH: /elsewhere\n`);
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_ENV_REFUSED');
+  assert.match(out, /lf-external\.yaml sets NODE_PATH in `env`/);
+});
+
 test('a role that differs is refused', { skip: SKIP }, async () => {
   const at = await added('ocr');
   writeFileSync(join(at.packageFolder, 'lf-external.yaml'), installEntry('ocr').replace('slot: ocr', 'slot: wake'));
@@ -233,12 +240,21 @@ test('lf-modules/node_modules is refused', { skip: SKIP }, async () => {
   assert.match(out, /lf-modules\/node_modules is there, and nothing listen-fire does puts it there/);
 });
 
+test('a node_modules in the scope folder above the module is refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  writeFileSync(join(at.at.dir, 'lf-modules', 'ocr=@acme', 'node_modules'), '');
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_LOOKUP_ABOVE');
+  assert.match(out, /lf-modules\/ocr=@acme\/node_modules is there, and nothing listen-fire does puts it there/);
+});
+
 test('the made up secret does not arrive', { skip: SKIP }, async () => {
   const at = await added('ocr');
-  const connected = await connect(at, { LF_TEST_SECRET: 'not-for-the-module' });
+  const connected = await connect(at, { LF_TEST_SECRET: 'not-for-the-module', NODE_PATH: join(at.at.scratch, 'elsewhere'), NODE_OPTIONS: '--no-warnings' });
   assert.equal(connected.code, 0, connected.out);
   const started = startedWith(at);
   assert.equal(started.env.LF_TEST_SECRET, undefined, 'the host environment does not reach the module');
+  assert.equal(started.env.NODE_PATH, undefined, 'nor does the host NODE_PATH');
+  assert.equal(started.env.NODE_OPTIONS, undefined, 'nor does the host NODE_OPTIONS');
   assert.equal(started.env.HOME, undefined, 'nor does HOME');
   // What a started Node module is given, for the report.
   console.log(`given: env ${Object.keys(started.env).sort().join(', ')}; argv ${started.argv.length}; fds ${started.fds.join(', ')}`);

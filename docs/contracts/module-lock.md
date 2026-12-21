@@ -359,7 +359,7 @@ Before the first npm command, `add`, `install` and `update` print a warning to t
 
 ### Starting it
 
-A Node module the lock holds under a role (`ocr=@scope/name`, named in `lf.yaml`'s `core:`) is started by the host as a process module, from the install entry its package ships: the file `node.start` names inside the package, read as a settings file under `externals/` is (`kind: core`, `slot`, `command`, `settings`, `env`). It runs in `lf-modules/<written name>/`, with the `node` on the path, and is given what any process module is given: the variables `PATH`, `MODULE_TOKEN`, `PORT`, `MODULE_SOCKET`, `LF_EXIT_WITH_PARENT`, `LF_HOST_URL` and `LF_HOST_TOKEN` when the host has a door, and the entry's `env`; nothing else of the host's environment.
+A Node module the lock holds under a role (`ocr=@scope/name`, named in `lf.yaml`'s `core:`) is started by the host as a process module, from the install entry its package ships: the file `node.start` names inside the package, read as a settings file under `externals/` is (`kind: core`, `slot`, `command`, `settings`, `env`). It runs in `lf-modules/<written name>/`, with the `node` on the path, and is given what any process module is given: the variables `PATH`, `MODULE_TOKEN`, `PORT`, `MODULE_SOCKET`, `LF_EXIT_WITH_PARENT`, `LF_HOST_URL` and `LF_HOST_TOKEN` when the host has a door, and the entry's `env`; nothing else of the host's environment, so the host's `NODE_PATH` and `NODE_OPTIONS` do not reach it.
 
 After a checked install that `lf.lock` then pins, `add`, `install` and `update` write a record of it for this user on this machine: the project folder's real path, the module's written name and role, the package, version and `integrity` placed, and a value of 256 random bits. The same value is written into listen-fire's own file `lf-modules/<written name>/.lf-install`, after every check of the install passed. listen-fire never prints it. It is kept in `$LF_INSTALL_RECORDS_DIR`, else `listen-fire/node-installs/` in the user's state folder (`$XDG_STATE_HOME`, else `~/Library/Application Support` on macOS and `~/.local/state` elsewhere), readable by that user only. `remove`, and a component added under the same name, delete it. Where the install ran as another user (an image build), the environment of the process that starts the module points `LF_INSTALL_RECORDS_DIR` at the records the build wrote; no flag or project file changes this.
 
@@ -368,12 +368,13 @@ Before every start of its process the host checks what is on disk at that moment
 - this machine's record names this project folder and what `lf.lock` pins; a cloned or moved project folder has none (`NODE_MODULE_NOT_INSTALLED_HERE`; the remedy is `listen-fire install`, which shows the warning and asks);
 - the folder's `.lf-install` holds the value of that record; a project deleted and cloned again at the same path ships a folder with no value or another one (`NODE_MODULE_NOT_INSTALLED_HERE`);
 - npm's record of the folder, `lf-modules/<written name>/node_modules/.package-lock.json`, still names the locked version and `integrity` (`NODE_MODULE_NOT_INSTALLED_HERE`);
-- no `node_modules` folder sits directly in `lf-modules/` (`NODE_MODULE_LOOKUP_ABOVE`);
+- nothing named `node_modules` (a folder, a file or a link) sits directly in a folder above the module's own folder, up to and including `lf-modules/`: `lf-modules/<role>=@<scope>/node_modules` and `lf-modules/node_modules` (`NODE_MODULE_LOOKUP_ABOVE`);
+- the install entry's `env` sets no variable that changes what node or the system loads (`NODE_*`, `LD_*`, `DYLD_*`) and none listen-fire gives the process itself (`NODE_MODULE_ENV_REFUSED`);
 - the install entry, and the file its `command: [node, <file>, ...]` starts, are inside the package's folder once links are followed (`NODE_MODULE_START_OUTSIDE`), and the command has that form (`NODE_MODULE_START_UNREADABLE`);
 - the entry's `slot` is the role the lock gives the module (`NODE_MODULE_ROLE_DIFFERS`);
 - the `node` on the path is in the version's `engines` (`NODE_MODULE_NODE_MISSING`).
 
-The host does not hash the installed files again before a start: a file changed by hand inside `node_modules` is not caught. Node looks for a package the module's own tree lacks in every `node_modules` folder above it, so the project's own `node_modules` stays reachable: the person's own packages can be loaded by a module that asks for a name its tree lacks.
+The host does not hash the installed files again before a start: a file changed by hand inside `node_modules` is not caught. Node looks for a package the module's own tree lacks in every `node_modules` folder above it, so the project's own `node_modules` and any `node_modules` in a folder above the project (`~/node_modules`, `/node_modules`) stay reachable: packages there can be loaded by a module that asks for a name its tree lacks.
 
 ## Changes
 

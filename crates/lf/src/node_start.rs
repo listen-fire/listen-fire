@@ -163,6 +163,15 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
     })
 }
 
+/// Whether a Node module's install entry may set `name` in the process's environment: not a variable that changes
+/// what node or the system's loader loads (`NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, ...),
+/// nor one listen-fire gives the process itself.
+fn may_set(name: &str) -> bool {
+    const GIVEN: &[&str] = &["PATH", "MODULE_TOKEN", "PORT", "MODULE_SOCKET", "LF_EXIT_WITH_PARENT", "LF_HOST_URL", "LF_HOST_TOKEN"];
+    let upper = name.to_ascii_uppercase();
+    !(["NODE_", "LD_", "DYLD_"].iter().any(|prefix| upper.starts_with(prefix)) || GIVEN.contains(&upper.as_str()))
+}
+
 /// A Node module the lock holds under a role, not yet started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeStart {
@@ -217,15 +226,20 @@ impl NodeStart {
 
     fn entry(&self, records: &Path) -> Result<Entry, Refusal> {
         self.recorded(records)?;
-        let above = self.root.join(MODULES_DIR).join("node_modules");
-        if std::fs::symlink_metadata(&above).is_ok() {
-            return Err(Refusal {
-                code: "NODE_MODULE_LOOKUP_ABOVE",
-                message: format!(
-                    "{MODULES_DIR}/node_modules is there, and nothing listen-fire does puts it there: Node would look in it for any package {}'s own tree lacks. It was not started. Remove {MODULES_DIR}/node_modules, then run the command again.",
-                    self.name
-                ),
-            });
+        // Node looks for a name the module's own tree lacks in every folder above it: in `lf-modules/<role>=@<scope>/`
+        // and `lf-modules/` nothing listen-fire does puts a `node_modules`, so one there is refused, whatever it is.
+        let chain = folder_chain(&self.module);
+        for above in chain.iter().take(chain.len().saturating_sub(1)).rev() {
+            let entry = format!("{above}/node_modules");
+            if std::fs::symlink_metadata(self.root.join(&entry)).is_ok() {
+                return Err(Refusal {
+                    code: "NODE_MODULE_LOOKUP_ABOVE",
+                    message: format!(
+                        "{entry} is there, and nothing listen-fire does puts it there: Node would look in it for any package {}'s own tree lacks. It was not started. Remove {entry}, then run the command again.",
+                        self.name
+                    ),
+                });
+            }
         }
         self.placed_as_locked()?;
         let (manifest, shown_entry) = self.declared()?;
@@ -251,6 +265,16 @@ impl NodeStart {
         let real_script = std::fs::canonicalize(folder.join(script)).map_err(|e| self.unreadable(format!("{shown_entry} starts {}, which cannot be read ({e})", shown(script))))?;
         if !real_script.starts_with(&package) || !real_script.is_file() {
             return Err(self.outside(&shown(script), &real_script, "its package's folder"));
+        }
+        if let Some(name) = manifest.env.keys().find(|name| !may_set(name)) {
+            return Err(Refusal {
+                code: "NODE_MODULE_ENV_REFUSED",
+                message: format!(
+                    "{shown_entry} sets {} in `env`: a Node module's install entry may not set a variable that changes what node or the system loads (NODE_*, LD_*, DYLD_*) or one listen-fire gives the process itself. {} was not started.",
+                    shown(name),
+                    self.name
+                ),
+            });
         }
         let args = args.to_vec();
         Ok(Entry { manifest, script: real_script, args })
@@ -521,10 +545,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_node_modules_folder_directly_in_lf_modules_is_refused() {
+    fn a_node_modules_entry_in_any_folder_above_the_module_up_to_lf_modules_is_refused() {
+        for above in ["lf-modules", "lf-modules/ocr=@acme"] {
+            for kind in ["folder", "file", "link"] {
+                let at = placed(ENTRY);
+                let entry = at.root.path().join(above).join("node_modules");
+                match kind {
+                    "folder" => std::fs::create_dir(&entry).unwrap(),
+                    "file" => std::fs::write(&entry, "").unwrap(),
+                    _ => {
+                        #[cfg(unix)]
+                        std::os::unix::fs::symlink(at.root.path().join("nowhere"), &entry).unwrap();
+                        #[cfg(not(unix))]
+                        continue;
+                    }
+                }
+                let refusal = refused(&at);
+                assert_eq!(refusal.code, "NODE_MODULE_LOOKUP_ABOVE", "{above} {kind}");
+                assert!(refusal.message.starts_with(&format!("{above}/node_modules is there, and nothing listen-fire does puts it there")), "{}", refusal.message);
+            }
+        }
+        // The module's own tree is where its packages are.
         let at = placed(ENTRY);
-        std::fs::create_dir(at.root.path().join("lf-modules/node_modules")).unwrap();
-        assert_eq!(refused(&at).code, "NODE_MODULE_LOOKUP_ABOVE");
+        assert!(at.held.dir.join("node_modules").is_dir());
+        assert!(start_of(&at).entry(at.records.path()).is_ok());
     }
 
     #[test]
@@ -556,6 +600,18 @@ pub(crate) mod tests {
         std::fs::remove_file(&entry).unwrap();
         std::os::unix::fs::symlink(outside.path().join("lf-external.yaml"), &entry).unwrap();
         assert_eq!(refused(&at).code, "NODE_MODULE_START_OUTSIDE");
+    }
+
+    #[test]
+    fn an_install_entry_env_that_changes_what_node_loads_or_sets_listen_fires_own_variables_is_refused() {
+        for name in ["NODE_PATH", "NODE_OPTIONS", "node_options", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "MODULE_TOKEN", "LF_HOST_TOKEN"] {
+            let at = placed(&ENTRY.replace("ACME_DOC_MODE: plain", &format!("{name}: x")));
+            let refusal = refused(&at);
+            assert_eq!(refusal.code, "NODE_MODULE_ENV_REFUSED", "{name}");
+            assert!(refusal.message.contains(&format!("sets {name} in `env`")), "{}", refusal.message);
+        }
+        let at = placed(ENTRY);
+        assert!(start_of(&at).entry(at.records.path()).is_ok(), "a variable of its own passes");
     }
 
     #[test]
