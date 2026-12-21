@@ -13,7 +13,7 @@ import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../s
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
-import { WriteCall, writing, type WriteNaming } from '../write_call';
+import { WriteCall, turnedAway, writing, type WriteNaming } from '../write_call';
 
 /** One Drive item as the read surface projects it. */
 export interface DriveItem {
@@ -74,10 +74,11 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
 }
 
 /** Whether a failed upload `PUT` may have reached Google: the kit says so of
- *  a write cut off or answered with a server error, and a 308 is Google
- *  saying the session holds part of the file. */
+ *  a write cut off or answered with a server error, and Google of any status
+ *  that does not turn the request away: a 308 is the session holding part of
+ *  the file, a 408 a clock that ran out while the bytes were arriving. */
 function mayHaveReachedGoogle(err: unknown): boolean {
-  if (err instanceof GoogleApiError) return err.status === 308;
+  if (err instanceof GoogleApiError) return !turnedAway(err.status);
   return typeof err === 'object' && err !== null && Reflect.get(err, 'writeOutcome') === 'may_have_applied';
 }
 

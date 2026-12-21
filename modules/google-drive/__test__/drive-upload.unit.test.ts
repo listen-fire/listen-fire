@@ -183,6 +183,13 @@ describe('an upload interrupted after it may have reached Google', () => {
     expect(askedStatus(sent[2])).toBe(true);
   });
 
+  it('asks the same session after Google answers the PUT 408, as after a timeout, and returns the file it finished', async () => {
+    const timedOut = (): Response => Response.json({ error: { code: 408, message: 'Request Timeout' } }, { status: 408 });
+    const { adapter, sent } = harness({ answers: [opensSession, timedOut, madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(askedStatus(sent[2])).toBe(true);
+  });
+
   it('sends the rest of the file to the same session from the byte Google names, and returns the file', async () => {
     const { adapter, sent, opened } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), madeFile], chunks });
     expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
