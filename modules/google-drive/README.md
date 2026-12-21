@@ -30,7 +30,7 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 - An upload Google refuses fails with Google's own words, for example: `Google Drive: uploading '<name>' failed: Google answered HTTP 403, storageQuotaExceeded: …`.
 - If an upload times out, is cut off or meets a server error, the module asks the same upload what Google holds. A file Google finished is the write's result; a file it holds part of gets the rest sent to the same upload. Either way the folder ends up with one file.
 - If Google cannot be asked either, the run fails with `Google Drive: uploading '<name>' may have made the file: …`, and `listen-fire runs rerun` refuses to run it again. Look in the folder: the file may be there.
-- An upload sends the rest of its file at most 20 times (the `upload_sends` setting). After that the run fails the same way, naming how many bytes Google holds.
+- An upload sends its file, or the rest of it, at most 20 times in all, the first send included (the `upload_sends` setting). After that the run fails the same way, naming how many bytes Google holds.
 - The largest file you can move is the largest one listen-fire's file store holds. The module adds no size limit of its own.
 - Text you write as `Content` is imported as a Google Doc. Text you write as `File` is uploaded as a text file.
 - `Copies` of a file is only for making a copy (`write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }`). Drive has no list of a file's copies, so a read of it is refused by `listen-fire check`.
@@ -38,9 +38,11 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 ## When a write fails
 
 - A write Google refuses did nothing. The run says the write was not applied, and a rerun sends it once more. For example: `Google Drive: uploading '<name>' failed: Google answered HTTP 403, storageQuotaExceeded: …`.
-- A write that times out, is cut off, meets a server error, or gets an answer the module cannot read may have been made. The module does not send it again. The run fails naming what it may have made, and `listen-fire runs rerun` refuses to run it again. For example: `Google Drive: creating the folder 'Deals' may have made the folder: … Look in the folder before running again.`
+- A write that times out, is cut off, meets a server error, or gets an answer the module cannot read may have been made. The module does not send it again, except an upload, which sends the rest of its file to the same upload after asking it what it holds. The run fails naming what it may have made, and `listen-fire runs rerun` refuses to run it again. For example: `Google Drive: creating the folder 'Deals' may have made the folder: … Look in the folder before running again.`
 - Once part of a write may have reached Google, any later failure of that write is reported the same way. An upload that was cut off and then refused may still have made the file. A spreadsheet that was made and then could not be kept is named by its id: `Google Sheets: creating the spreadsheet 'Report' made the spreadsheet <id>, but …`.
-- This holds for every write: an upload, a Doc, a folder, a copy, a grant, and every Sheets write.
+- The request that opens an upload makes no file, so the module sends it again, up to four times, after a cut connection or a server error. If every try fails, the run says the write was not applied.
+- A spreadsheet made by a write is shared with the team's email addresses. An address that is not an email address fails the write before the spreadsheet is made. If sharing fails or may not have happened, the run fails naming the spreadsheet and the address, for example: `Google Sheets: creating the spreadsheet 'Report' made the spreadsheet <id>, but sharing it with ann@example.com failed or may not have happened: …`.
+- This holds for every write: an upload, a Doc, a folder, a copy, a grant, and every Sheets write, the sharing of a new spreadsheet included.
 
 ## Files at a url
 

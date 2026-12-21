@@ -28,7 +28,7 @@ function archive_report(run: <manual-[:Invocations]->>) {
 - A Google Doc, Sheet or Slides presentation has no bytes to download, so moving one fails and says which kind it is. Exporting it to another format is not supported yet.
 - A file Google will not let the connection download fails with Google's reason.
 - If an upload times out or is cut off, the module checks with Google how much of the file arrived and finishes the same upload, so the folder gets one file. If that check fails too, the run fails as a write that may have been applied, and \`listen-fire runs rerun\` will not repeat it.
-- Any other write that times out, is cut off or gets an answer the module cannot read fails the same way, naming what it may have made. A write Google refuses did nothing, and a rerun sends it once more.
+- Any other write that times out, is cut off or gets an answer the module cannot read fails the same way, naming what it may have made. A write Google refuses did nothing, and a rerun sends it once more. A new spreadsheet that could not be shared with the team fails the run, naming the spreadsheet.
 - Text written as \`Content\` is imported as a Google Doc.
 - \`Copies\` of a file is only for making a copy: \`write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }\`.
 
