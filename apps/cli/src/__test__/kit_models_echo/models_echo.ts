@@ -131,9 +131,9 @@ export const refusesThenAsks = componentRole({
 const ocrVendorAnswer: SlotAnswer = async (method, params, settings) => {
   if (method === 'ocr.prices') return { perPage: 0.001 };
   if (method !== 'ocr.read') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
-  if (typeof params.bytes !== 'string') throw new SlotRefusal('bad_request', 'ocr.read: bytes: expected the file bytes, base64');
+  const bytes = typeof params.bytes === 'string' ? fromBase64(params.bytes) : undefined;
+  if (bytes === undefined) throw new SlotRefusal('bad_request', 'ocr.read: bytes: expected the file bytes, base64');
   const contentType = String(params.contentType);
-  const bytes = fromBase64(params.bytes);
   let latin1 = '';
   if (contentType === 'application/pdf') for (const byte of bytes) latin1 += String.fromCharCode(byte);
   const pages = contentType.startsWith('image/') ? 1 : contentType === 'application/pdf' ? (latin1.match(/\/Type \/Page(?![A-Za-z])/g) ?? []).length : undefined;
