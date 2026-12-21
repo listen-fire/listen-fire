@@ -176,6 +176,8 @@ export class GoogleDriveClient {
     failed?: (said: string) => string;
     /** Sent again after any passing failure: it changes nothing at Google twice. */
     repeatable?: true;
+    /** The write this request is part of: told what its answer showed. */
+    call?: WriteCall;
   }): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${await this.options.accessToken()}` };
     let body: RequestBodySource | string | undefined;
@@ -192,7 +194,8 @@ export class GoogleDriveClient {
     }
     Object.assign(headers, input.headers);
     const url = input.path instanceof URL ? input.path.href : `${this.root}${input.path}${queryString(input.query ?? {})}`;
-    const response = await (input.repeatable === true ? this.ask : this.send)(url, {
+    const send = input.repeatable === true ? this.ask : input.call === undefined ? this.send : input.call.watching(this.send);
+    const response = await send(url, {
       method: input.method,
       headers,
       ...(body !== undefined ? { body } : {}),
@@ -359,6 +362,7 @@ export class GoogleDriveClient {
         stream: { contentType, length: length - from, source: from === 0 ? options.body : startingAt(options.body, from) },
         ...(lastHeld < 0 ? {} : { range: `bytes ${from}-${length - 1}/${length}` }),
         failed,
+        call,
       });
       if ('file' in round) return round.file;
       const state = await this.uploadState({ session, length, call, ...round });
@@ -397,6 +401,7 @@ export class GoogleDriveClient {
     stream: { contentType: string; length: number; source: RequestBodySource };
     range?: string;
     failed: (said: string) => string;
+    call: WriteCall;
   }): Promise<{ file: MadeFile } | { happened: string; cause?: unknown }> {
     let sent: Response;
     try {
@@ -407,6 +412,7 @@ export class GoogleDriveClient {
         stream: input.stream,
         ...(input.range === undefined ? {} : { headers: { 'Content-Range': input.range } }),
         failed: input.failed,
+        call: input.call,
       });
     } catch (err) {
       if (!mayHaveReachedGoogle(err)) throw err;

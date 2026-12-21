@@ -217,6 +217,26 @@ describe('an upload interrupted after it may have reached Google', () => {
     await expect(upload).rejects.toThrow(/the upload session is gone/);
   });
 
+  // The cut PUT may still finish on Google's side after the status answer, so
+  // whatever the resumed PUT meets, the file may exist.
+  it.each([
+    ['answered 401', (): Response => Response.json({ error: { code: 401, message: 'Request had invalid authentication credentials.' } }, { status: 401 })],
+    ['answered 403', (): Response => Response.json({ error: { code: 403, message: 'Forbidden', errors: [{ reason: 'forbidden' }] } }, { status: 403 })],
+    ['answered 404', gone],
+    [
+      'refused by the host',
+      (): Response => {
+        throw new Error('listen-fire refused this request: the call is past its deadline');
+      },
+    ],
+  ])('may have made the file when the resumed PUT is %s after a cut one', async (_what, resumed) => {
+    const { adapter, sent } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), resumed], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: .+\. Look in the folder before running again\.$/);
+    expect(sent).toHaveLength(4);
+  });
+
   it('stops, as may have made the file, when a resumed PUT moves Google no further', async () => {
     const { adapter, sent } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), cut, holds('bytes=0-3')], chunks });
     await expect(adapter.createRecord(write(stored(6)))).rejects.toBeInstanceOf(WriteMayHaveAppliedError);

@@ -77,6 +77,19 @@ test('Google Drive as a component: an interrupted upload is asked after in its o
     assert.match(refused.out, /failed on a write that may have been applied/);
     process.stdout.write(`# the engine's refusal: ${refused.out.trim()}\n`);
     assert.equal((await archive()).length, 2);
+
+    // The connection is cut after four bytes, and Google refuses the rest: the cut send may still
+    // have made the file, so the write may have been applied, and a rerun is refused.
+    await fake.seed([fault('put', { keep: 4, then: 'cut' }), fault('resume', { status: 403 })]);
+    const refusedRest = lf(dir, 'run', 'file_back', '--json');
+    assert.equal(refusedRest.code, 1, refusedRest.out);
+    assert.match(refusedRest.out, /Google Drive: uploading 'small copy\.bin' may have made the file: Google answered HTTP 403: Refused\. Look in the folder before running again\./);
+    const refusedRunId = (JSON.parse(refusedRest.out) as { runs: Array<{ runId: string }> }).runs[0]!.runId;
+    const notAgain = lf(dir, 'runs', 'rerun', refusedRunId);
+    assert.equal(notAgain.code, 1, notAgain.out);
+    assert.match(notAgain.out, /failed on a write that may have been applied/);
+    process.stdout.write(`# the engine's refusal after a refused resume: ${notAgain.out.trim()}\n`);
+    assert.equal((await archive()).length, 2);
   } finally {
     await fake.stop();
   }
