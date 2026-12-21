@@ -990,6 +990,7 @@ const checkModuleRoot = (manifest) => {
   // The NOTICE it makes is whatever is there: this test is about the scripts' steps, not the notice.
   put(root, 'scripts/write-notice.mjs', "import fs from 'node:fs';\nprocess.stdout.write(fs.readFileSync(new URL('../NOTICE', import.meta.url)));\n");
   put(root, 'programs.json', JSON.stringify({ newest: '0.18.0', tooling: '0.18.0', minors: {} }));
+  put(root, 'package.json', JSON.stringify({ private: true, pnpm: { onlyBuiltDependencies: [] } }));
   put(root, 'pnpm-lock.yaml', 'lockfileVersion: 9\n');
   // The audit check is tested on its own (audit-overrides.mjs); here it is a script that says it ran, and succeeds.
   put(root, 'scripts/audit-overrides.mjs', "import fs from 'node:fs';\nfs.appendFileSync(new URL('../audit-ran.txt', import.meta.url), `${process.argv.slice(2).join(' ')}\\n`);\nprocess.exit(process.env.AUDIT_EXIT === undefined ? 0 : Number(process.env.AUDIT_EXIT));\n");
@@ -3174,10 +3175,19 @@ test('take-handed-files.mjs takes exactly the files named, each a regular file; 
 test('the publish job\'s scripts name no program by absolute path, set no PATH and use neither command -p nor env -i, so the stand ins in the step test see every call', () => {
   const { target } = runPublishStep();
   const around = /(?:^|[\s"'=(;&|])\/(?:usr\/)?(?:local\/)?s?bin\/(?:curl|wget|sh|bash|dash|env|pnpm|npx|corepack|yarn|node|npm|git|python3?|tar)\b|(?:^|[\s;&|])(?:export\s+|declare\s+-x\s+)?PATH=|\bcommand\s+-p\b|\benv\s+(?:-\S*i\S*|--ignore-environment)\b/;
-  for (const file of ['publish-module.sh', 'push-component.sh', 'program.sh', 'tag-on-default-branch.sh', 'read-module.mjs', 'sha256.mjs']) {
+  const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
+  const runs = codeOf(jobOf(workflow, 'publish')).split('\n');
+  assert.deepEqual(runs.filter((line) => around.test(line)), [], 'the publish job\'s own run: blocks go round the stand ins');
+  // Two the component path imports, and the take, besides the scripts the job runs.
+  const files = ['publish-module.sh', 'push-component.sh', 'program.sh', 'tag-on-default-branch.sh', 'read-module.mjs', 'sha256.mjs', 'take-handed-files.mjs', 'install-matches-shrinkwrap.mjs', 'load-semver.mjs'];
+  // A request made by node itself is not seen by a stand in on PATH; none of these makes one but the install check (install-matches-shrinkwrap.mjs), which the job does not run.
+  const network = /\bfetch\(|['"]node:https?['"]|\brequire\(['"]https?['"]\)/;
+  for (const file of files) {
     const lines = fs.readFileSync(path.join(target, 'scripts', file), 'utf8').split('\n').filter((line, index) => !(index === 0 && line.startsWith('#!')) && !/^\s*(#|\/\/)/.test(line));
     assert.deepEqual(lines.filter((line) => around.test(line)), [], `${file} goes round the stand ins`);
+    if (file !== 'install-matches-shrinkwrap.mjs') assert.deepEqual(lines.filter((line) => network.test(line)), [], `${file} makes a request from node`);
   }
+  assert.ok(network.test("import http from 'node:http';") && network.test('await fetch(url)'), 'the pattern finds a request from node');
   assert.ok(around.test('curl_out=$(/usr/bin/curl -fsSL https://x)') && around.test('PATH=/usr/bin:$PATH sh x') && around.test('  export PATH=/bin') && around.test('command -p curl x') && around.test('env -i sh x'), 'the pattern finds each way round');
 });
 
@@ -3747,6 +3757,23 @@ test('the CONTRIBUTING of a module with a component describes the release in fiv
     'The log of the push-component job on GitHub holds it',
   ]) assert.ok(text.includes(said), `CONTRIBUTING.md says: ${said}`);
   assert.doesNotMatch(text, /\b(secure|safe|isolated|protected)\b/i);
+});
+
+test('check-module.sh refuses, before any install, a root package.json without pnpm.onlyBuiltDependencies and a root or module install script, by name', () => {
+  const target = path.join(scratch(), 'out');
+  moveModule(options(makeMainCheckout(), makeTemplate(), target), quiet);
+  const stubs = path.join(scratch(), 'bin');
+  const record = path.join(stubs, '..', 'calls');
+  for (const name of ['corepack', 'pnpm', 'npm', 'curl', 'sh']) put(stubs, name, `#!/bin/bash\necho "${name} $*" >> "${record}"\nexit 1\n`);
+  for (const name of fs.readdirSync(stubs)) fs.chmodSync(path.join(stubs, name), 0o755);
+  const check = () => spawnSync('/bin/bash', ['scripts/check-module.sh', 'modules/foo'], { cwd: target, encoding: 'utf8', env: { ...process.env, PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin` } });
+  const edit = (file, change) => fs.writeFileSync(path.join(target, file), `${JSON.stringify(change(JSON.parse(fs.readFileSync(path.join(target, file), 'utf8'))), null, 2)}\n`);
+  edit('package.json', ({ pnpm: { onlyBuiltDependencies: _list, ...pnpm } = {}, ...rest }) => ({ ...rest, pnpm, scripts: { ...rest.scripts, postinstall: 'node x.js' } }));
+  edit('modules/foo/package.json', (pkg) => ({ ...pkg, scripts: { ...pkg.scripts, prepare: 'node y.js' } }));
+  const refused = check();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Expected install scripts to run only for the packages pnpm\.onlyBuiltDependencies names; the root package\.json has no list pnpm\.onlyBuiltDependencies .*; the root package\.json has a postinstall script, which pnpm runs on install whatever the list says; its package\.json has a prepare script/);
+  assert.ok(!fs.existsSync(record), 'nothing was installed or fetched');
 });
 
 // ---- install scripts: only the packages the repository names ---------------------------------------------------------------------------

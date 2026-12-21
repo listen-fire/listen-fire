@@ -125,7 +125,7 @@ A release is addable by name only when the modules list records it. The push pri
 "{{nextVersion}}": "sha256:<checksum of the release>"
 ```
 
-That is the checksum of the release, which covers the module's file and its manifest, as `listen-fire modules publish` printed it, and `--json` holds it as `digest`. Add the line to `versions` in `list/{{lfName}}.json` in [the modules list](https://github.com/listen-fire/modules) with a pull request, newest first. The guide's section [Get it listed](https://github.com/listen-fire/listen-fire/blob/main/docs/writing-a-module.md#get-it-listed) describes the pull request and what reviewers look at.
+That is the checksum of the release, which covers the module's file and its manifest, as `listen-fire modules publish` printed it, and `--json` holds it as `digest`: it is listen-fire's report of what it pushed (the script holds the module's file to the tested one by its own checksum, not the digest). Add the line to `versions` in `list/{{lfName}}.json` in [the modules list](https://github.com/listen-fire/modules) with a pull request, newest first. The guide's section [Get it listed](https://github.com/listen-fire/listen-fire/blob/main/docs/writing-a-module.md#get-it-listed) describes the pull request and what reviewers look at.
 
 {{#if publishTo}}
 Until the release is listed, a project adds it by its address:

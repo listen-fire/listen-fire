@@ -61,6 +61,8 @@ const shown = (value) => JSON.stringify(value) ?? 'absent';
 function committedFile(folder, inside) {
   try {
     const at = join(folder, inside);
+    // The real path, so that a link to a folder on the way cannot pass a file outside the module's folder as committed.
+    if (realpathSync(at) !== join(realpathSync(folder), inside)) return null;
     return lstatSync(at).isFile() ? readFileSync(at) : null;
   } catch {
     return null;

@@ -33,6 +33,21 @@ source "$root/scripts/program.sh"
 read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
 # Read from the module's own files: adapter, role or process. A folder that is none of them is refused here, by name.
 kind="$(read_module kind)"
+# pnpm 9 runs every dependency's install scripts when the root names no list, and a workspace package's own install scripts whatever the list
+# says; the move writes the list and refuses those scripts, and this holds a repository edited later to the same.
+node -e '
+  const fs = require("node:fs");
+  const [rootFile, moduleFile] = process.argv.slice(1);
+  const own = ["preinstall", "install", "postinstall", "prepare", "preprepare", "postprepare"];
+  const problems = [];
+  const root = JSON.parse(fs.readFileSync(rootFile, "utf8"));
+  if (!Array.isArray(root.pnpm?.onlyBuiltDependencies)) problems.push("the root package.json has no list pnpm.onlyBuiltDependencies (with none, pnpm runs every dependency'"'"'s install scripts; write [] for none)");
+  for (const [file, label] of [[rootFile, "the root package.json"], [moduleFile, "its package.json"]]) {
+    const scripts = JSON.parse(fs.readFileSync(file, "utf8")).scripts ?? {};
+    for (const each of own) if (Object.hasOwn(scripts, each)) problems.push(`${label} has a ${each} script, which pnpm runs on install whatever the list says`);
+  }
+  if (problems.length > 0) { console.error(`Expected install scripts to run only for the packages pnpm.onlyBuiltDependencies names; ${problems.join("; ")}.`); process.exit(1); }
+' "$root/package.json" "$folder/package.json"
 # What the type check and test refusals call the module.
 case "$kind" in
   process) a_kind="a process module" ;;
