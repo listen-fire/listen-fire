@@ -281,9 +281,16 @@ export class McpConnection {
    * match the tool as the server lists it now, by names and required ones
    * only. One more request per call, and never a stale list: what `check` saw
    * may be a long time ago. `check` may refuse the call knowing the tool. A
-   * refused call (`isError`) is an answer, not a failure here.
+   * refused call (`isError`) is an answer, not a failure here. `make` works on
+   * the answer inside the session, so what it throws is worded by what the call
+   * may have done, like any failure of the call.
    */
-  async call(name: string, args: Record<string, unknown>, check?: (tool: McpTool) => void): Promise<{ tool: McpTool; result: McpCallResult }> {
+  async call<Made = undefined>(
+    name: string,
+    args: Record<string, unknown>,
+    check?: (tool: McpTool) => void,
+    make?: (tool: McpTool, result: McpCallResult) => Made,
+  ): Promise<{ tool: McpTool; result: McpCallResult; made: Made }> {
     return this.session(async (client, state) => {
       const tool = usableTools((await this.pages(client, name)).tools).tools.find((t) => t.name === name);
       if (tool === undefined) throw new Error(`the server no longer has a tool "${name}": its tools changed since the program was checked; run listen-fire check again.`);
@@ -295,7 +302,8 @@ export class McpConnection {
       const changed = changesSince(tool, args);
       if (changed !== undefined) throw new Error(`the tool "${name}" changed since the program was checked (${changed}); run listen-fire check again.`);
       state.readOnly = isReadOnly(tool);
-      return { tool, result: await client.callTool(name, args) };
+      const result = await client.callTool(name, args);
+      return { tool, result, made: make?.(tool, result) as Made };
     }, true);
   }
 }
