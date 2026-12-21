@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { EntityStore } from '../../store';
 import { gdriveRoutes } from '../gdrive';
 
-async function bootApp(): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+async function bootApp(): Promise<{ baseUrl: string; store: EntityStore; close: () => Promise<void> }> {
   const store = new EntityStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gdrive-test-')), 'fake-channels.db'));
   const app = express();
   app.use(express.json({ limit: '10mb' }));
@@ -20,6 +20,7 @@ async function bootApp(): Promise<{ baseUrl: string; close: () => Promise<void> 
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://localhost:${port}`,
+    store,
     close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   };
 }
@@ -181,6 +182,69 @@ test('gdrive resumable upload: a PUT of another length than the session declared
     assert.match(((await put.json()) as { error: { message: string } }).error.message, /declared 10 bytes and sent 9/);
     const listed = (await (await fetch(`${baseUrl}/drive/v3/files?q=${encodeURIComponent("'fold-y' in parents")}`)).json()) as { files: unknown[] };
     assert.deepEqual(listed.files, []);
+  } finally {
+    await close();
+  }
+});
+
+/** Asks a session what it holds, as Google documents it: an empty PUT with `Content-Range: bytes *\/<total>`. */
+const askSession = (session: string, total: number) => fetch(session, { method: 'PUT', headers: { 'content-range': `bytes */${total}` }, body: Buffer.alloc(0) });
+
+const inFolder = async (baseUrl: string, folder: string) =>
+  ((await (await fetch(`${baseUrl}/drive/v3/files?q=${encodeURIComponent(`'${folder}' in parents`)}`)).json()) as { files: Array<{ id: string; size: number }> }).files;
+
+test('gdrive resumable upload: a PUT cut midway leaves the session holding its first bytes; the status request names them, and the rest finishes the same session', async () => {
+  const { baseUrl, store, close } = await bootApp();
+  try {
+    const bytes = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const session = await openSession(baseUrl, { metadata: { name: 'cut.bin', parents: ['fold-c'] }, length: 10 });
+    const empty = await askSession(session, 10);
+    assert.deepEqual([empty.status, empty.headers.get('range')], [308, null]);
+    store.create('gdrive', 'upload_fault', { keep: 4, then: 'cut' }, 'put');
+    await assert.rejects(fetch(session, { method: 'PUT', body: bytes }));
+    const held = await askSession(session, 10);
+    assert.deepEqual([held.status, held.headers.get('range')], [308, 'bytes=0-3']);
+    assert.deepEqual(await inFolder(baseUrl, 'fold-c'), []);
+    const rest = await fetch(session, { method: 'PUT', headers: { 'content-range': 'bytes 4-9/10' }, body: bytes.subarray(4) });
+    assert.equal(rest.status, 200);
+    const made = (await rest.json()) as { id: string; size: number };
+    assert.equal(made.size, 10);
+    const served = Buffer.from(await (await fetch(`${baseUrl}/drive/v3/files/${made.id}?alt=media`)).arrayBuffer());
+    assert.ok(served.equals(bytes));
+    const finished = await askSession(session, 10);
+    assert.equal(finished.status, 200);
+    assert.equal(((await finished.json()) as { id: string }).id, made.id);
+    assert.equal((await inFolder(baseUrl, 'fold-c')).length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test('gdrive resumable upload: a PUT answered with a server error after the file was made; the status request answers the file', async () => {
+  const { baseUrl, store, close } = await bootApp();
+  try {
+    const session = await openSession(baseUrl, { metadata: { name: 'made.bin', parents: ['fold-m'] }, length: 3 });
+    store.create('gdrive', 'upload_fault', { keep: 'all', then: 503 }, 'put');
+    const put = await fetch(session, { method: 'PUT', body: Buffer.from([1, 2, 3]) });
+    assert.equal(put.status, 503);
+    const files = await inFolder(baseUrl, 'fold-m');
+    assert.equal(files.length, 1);
+    const asked = await askSession(session, 3);
+    assert.equal(asked.status, 200);
+    assert.equal(((await asked.json()) as { id: string }).id, files[0]!.id);
+  } finally {
+    await close();
+  }
+});
+
+test('gdrive resumable upload: a status fault answers the status request with its status as many times as it names', async () => {
+  const { baseUrl, store, close } = await bootApp();
+  try {
+    const session = await openSession(baseUrl, { metadata: { name: 'x.bin', parents: ['fold-s'] }, length: 3 });
+    store.create('gdrive', 'upload_fault', { status: 503, times: 2 }, 'status');
+    assert.equal((await askSession(session, 3)).status, 503);
+    assert.equal((await askSession(session, 3)).status, 503);
+    assert.equal((await askSession(session, 3)).status, 308);
   } finally {
     await close();
   }

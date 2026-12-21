@@ -161,7 +161,26 @@ export function gdriveRoutes(store: EntityStore): Router {
   // `X-Upload-Content-Type`, else the PUT's own type; a PUT whose length is not
   // the one the session declared is refused, as is one to a session that is
   // gone. Sessions are numbered, so a recorded request reads the same each run.
-  const sessions = new Map<string, { metadata: Record<string, unknown>; mediaType?: string; length?: number }>();
+  //
+  // An empty PUT with `Content-Range: bytes */<total>` asks a session what it
+  // holds: the file once it is made (200), else 308 with `Range: bytes=0-<last>`
+  // (no `Range` when it holds nothing). A PUT with `Content-Range: bytes
+  // <first>-<last>/<total>` sends the rest from the byte the session holds.
+  //
+  // Faults, seeded as `upload_fault` rows through the control door, each used
+  // by the next request it names: `put` { keep: <bytes> | 'all', then: 'cut' |
+  // <status> } keeps that much of the next data PUT (all of it makes the file)
+  // and then cuts the connection or answers the status; `status` { status,
+  // times } answers that many status requests with the status; `answer`
+  // { body } answers the next PUT that makes a file with that text, not JSON.
+  interface Session {
+    metadata: Record<string, unknown>;
+    mediaType?: string;
+    length?: number;
+    held: Buffer;
+    fileId?: string;
+  }
+  const sessions = new Map<string, Session>();
   let sessionCount = 0;
   // The host's own limit for one file is 100 MiB.
   const uploadBody = express.raw({ type: () => true, limit: '110mb' });
@@ -178,22 +197,60 @@ export function gdriveRoutes(store: EntityStore): Router {
       metadata: { ...metadata },
       ...(typeof mediaType === 'string' ? { mediaType } : {}),
       ...(length !== undefined && Number.isSafeInteger(length) ? { length } : {}),
+      held: Buffer.alloc(0),
     });
     res.setHeader('Location', `${req.protocol}://${req.get('host')}/upload/drive/v3/files?uploadType=resumable&upload_id=${upload}`);
     res.status(200).end();
   };
+  /** The fault row `id`, used up as it is read (`times` counts down). */
+  const fault = (id: string): Record<string, unknown> | undefined => {
+    const row = store.get(SVC, 'upload_fault', id);
+    if (row === null) return undefined;
+    const times = typeof row.data.times === 'number' ? row.data.times : 1;
+    if (times <= 1) store.delete(SVC, 'upload_fault', id);
+    else store.create(SVC, 'upload_fault', { ...row.data, times: times - 1 }, id);
+    return row.data;
+  };
+  const notFound = (res: express.Response) => res.status(404).json({ error: { code: 404, message: 'The upload session was not found.', errors: [{ reason: 'notFound' }] } });
   r.put('/upload/drive/v3/files', uploadBody, (req, res) => {
     const upload = String(req.query.upload_id ?? '');
     const session = sessions.get(upload);
-    if (session === undefined) return res.status(404).json({ error: { code: 404, message: 'The upload session was not found.', errors: [{ reason: 'notFound' }] } });
-    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (session === undefined) return notFound(res);
+    const range = String(req.headers['content-range'] ?? '');
+    if (/^bytes \*\/(\d+|\*)$/.test(range)) {
+      const asked = fault('status');
+      if (asked !== undefined) return res.status(Number(asked.status)).json({ error: { code: Number(asked.status), message: 'Backend Error' } });
+      const made = session.fileId === undefined ? null : store.get(SVC, 'file', session.fileId);
+      if (made !== null) return res.status(200).json(fileOut(made.data));
+      if (session.held.length > 0) res.setHeader('Range', `bytes=0-${session.held.length - 1}`);
+      return res.status(308).end();
+    }
+    if (session.fileId !== undefined) return notFound(res);
+    const sent = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const part = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+    const first = part === null ? 0 : Number(part[1]);
+    if (first !== (part === null ? 0 : session.held.length)) {
+      return res.status(400).json({ error: { code: 400, message: `The session holds ${session.held.length} bytes; the PUT starts at ${first}.`, errors: [{ reason: 'badContent' }] } });
+    }
+    const bytes = Buffer.concat([session.held.subarray(0, first), sent]);
     if (session.length !== undefined && bytes.length !== session.length) {
       return res.status(400).json({ error: { code: 400, message: `The upload declared ${session.length} bytes and sent ${bytes.length}.`, errors: [{ reason: 'badContent' }] } });
     }
-    sessions.delete(upload);
-    const put = req.headers['content-type'];
-    const entity = created({ metadata: session.metadata, mediaType: session.mediaType ?? (typeof put === 'string' ? put : undefined), bytes });
-    res.status(200).json(fileOut(entity.data));
+    const broken = fault('put');
+    const keep = broken === undefined || broken.keep === 'all' ? bytes.length : Number(broken.keep);
+    session.held = bytes.subarray(0, keep);
+    if (keep === bytes.length) {
+      const put = req.headers['content-type'];
+      session.fileId = created({ metadata: session.metadata, mediaType: session.mediaType ?? (typeof put === 'string' ? put : undefined), bytes }).id;
+    }
+    if (broken !== undefined) {
+      if (broken.then === 'cut') return req.socket.destroy();
+      return res.status(Number(broken.then)).json({ error: { code: Number(broken.then), message: 'Backend Error' } });
+    }
+    const unreadable = fault('answer');
+    if (unreadable !== undefined) return res.status(200).send(String(unreadable.body));
+    const made = store.get(SVC, 'file', session.fileId ?? '');
+    res.status(200).json(made === null ? {} : fileOut(made.data));
   });
 
   // Multipart create (documents / uploads): part 1 = JSON metadata,

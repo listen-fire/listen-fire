@@ -7,7 +7,7 @@ import type { ModuleLog } from 'module-kit';
 import type { FileRef, WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
-import { WriteNotAppliedError } from 'module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
 
@@ -151,5 +151,75 @@ describe('an upload of a file listen-fire holds', () => {
     expect(sent[0].headers).toMatchObject({ 'x-upload-content-type': 'text/plain', 'x-upload-content-length': '11' });
     expect(new TextDecoder().decode(sent[1].body ?? new Uint8Array())).toBe('hello world');
     expect(opened).toEqual([]);
+  });
+});
+
+// After a PUT that may have reached Google (cut off, timed out, a 5xx), the
+// module asks the same session for its state, as Google's resumable upload
+// documents it: an empty PUT with `Content-Range: bytes */<total>`. Google
+// answers the finished file (200 or 201) or `308` with the bytes it holds.
+describe('an upload interrupted after it may have reached Google', () => {
+  const cut = (): Response => {
+    throw new TypeError('fetch failed: the connection was reset');
+  };
+  const busy = (): Response => Response.json({ error: { code: 503, message: 'Backend Error' } }, { status: 503 });
+  const holds = (range?: string) => (): Response => new Response(null, { status: 308, ...(range !== undefined ? { headers: { Range: range } } : {}) });
+  const gone = (): Response => Response.json({ error: { code: 404, message: 'Not Found', errors: [{ reason: 'notFound' }] } }, { status: 404 });
+  const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5]), new Uint8Array([6])];
+  const askedStatus = (request: Sent) =>
+    request.method === 'PUT' && request.url === SESSION && request.headers['content-range'] === 'bytes */6' && request.headers['content-length'] === '0' && (request.body?.byteLength ?? 0) === 0;
+
+  it('asks the same session after a PUT is cut off, and returns the file Google says it finished', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, cut, madeFile], chunks });
+    const result = await adapter.createRecord(write(stored(6)));
+    expect(result.externalId).toBe('up-1');
+    expect(sent.map((r) => `${r.method} ${r.url}`)).toEqual(['POST https://drive.test/upload/drive/v3/files?fields=id%2CwebViewLink&uploadType=resumable', `PUT ${SESSION}`, `PUT ${SESSION}`]);
+    expect(askedStatus(sent[2])).toBe(true);
+  });
+
+  it('asks the same session after Google answers the PUT with a server error, and returns the file it finished', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, busy, madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(askedStatus(sent[2])).toBe(true);
+  });
+
+  it('sends the rest of the file to the same session from the byte Google names, and returns the file', async () => {
+    const { adapter, sent, opened } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT', 'PUT', 'PUT']);
+    const resumed = sent[3];
+    expect(resumed.url).toBe(SESSION);
+    expect(resumed.headers).toMatchObject({ 'content-range': 'bytes 4-5/6', 'content-length': '2', 'content-type': 'application/pdf' });
+    expect(resumed.body).toEqual(new Uint8Array([5, 6]));
+    expect(opened).toHaveLength(2);
+  });
+
+  it('sends the whole file again to the same session when Google holds none of it', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, cut, holds(), madeFile], chunks });
+    expect((await adapter.createRecord(write(stored(6)))).externalId).toBe('up-1');
+    expect(sent[3].headers).toMatchObject({ 'content-range': 'bytes 0-5/6', 'content-length': '6' });
+    expect(sent[3].body).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6]));
+  });
+
+  it('may have made the file, by name, when the status request fails too after its retries; no second session and no more bytes', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, cut, busy, busy, busy, busy], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: .*Look in the folder before running again\.$/);
+    expect(sent.map((r) => r.method)).toEqual(['POST', 'PUT', 'PUT', 'PUT', 'PUT', 'PUT']);
+    expect(sent.slice(2).every(askedStatus)).toBe(true);
+  });
+
+  it('may have made the file when Google says the session is gone', async () => {
+    const { adapter } = harness({ answers: [opensSession, cut, gone], chunks });
+    const upload = adapter.createRecord(write(stored(6)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/the upload session is gone/);
+  });
+
+  it('stops, as may have made the file, when a resumed PUT moves Google no further', async () => {
+    const { adapter, sent } = harness({ answers: [opensSession, cut, holds('bytes=0-3'), cut, holds('bytes=0-3')], chunks });
+    await expect(adapter.createRecord(write(stored(6)))).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(sent).toHaveLength(5);
   });
 });
