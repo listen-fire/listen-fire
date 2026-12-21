@@ -2500,17 +2500,31 @@ test('gate: a packed file is read only up to the size limit before it is unpacke
   assert.match(gate({}, listed).stderr, /could not be read: its package\.json is not a JSON object.*NODE_MODULE_PACKAGE_DIFFERS/);
 });
 
-test('gate: the facts printed for the modules list are counted from the pinned list, the same on every machine: every entry but the root, an optional one for another system included, and the entries that declare install scripts', () => {
+test('gate: the facts printed for the modules list are counted from the module\'s own shrinkwrap, the same on every machine: every entry under packages, the root (the module) included, an optional one for another system included, and the entries that declare install scripts', () => {
   const shrinkwrap = fixtureFile('npm-shrinkwrap.json');
   shrinkwrap.packages['node_modules/fsevents'] = { version: '2.3.3', resolved: 'https://127.0.0.1:4873/fsevents/-/fsevents-2.3.3.tgz', integrity: SRI('f'), optional: true, os: ['darwin'], hasInstallScript: true };
   shrinkwrap.packages['node_modules/leaf'].hasInstallScript = true;
-  const pinned = Object.keys(shrinkwrap.packages).length - 1;
+  assert.ok(Object.hasOwn(shrinkwrap.packages, ''), 'the fixture lists the module itself as the root');
+  const pinned = Object.keys(shrinkwrap.packages).length;
   assert.deepEqual(listedCounts(shrinkwrap), { packages: pinned, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'] });
+  const withoutOptional = structuredClone(shrinkwrap);
+  delete withoutOptional.packages['node_modules/fsevents'];
+  assert.equal(listedCounts(withoutOptional).packages, pinned - 1, 'an optional package for another system counts, though npm does not place it here');
+  const rooted = structuredClone(shrinkwrap);
+  rooted.packages[''].hasInstallScript = true;
+  assert.deepEqual(listedCounts(rooted).installScripts, ['@listen-fire/mod@1.0.0', 'fsevents@2.3.3', 'leaf@1.0.5'], 'the root is an entry too: its own install script is listed under the module\'s name');
   const [printed, ...more] = listedEntries({ manifest: { name: '@listen-fire/mod', version: '1.0.0', engines: { node: '>=24.20.0 <25' } }, shrinkwrap, integrity: SRI('m'), bytes: 10, hosts: ['api.example.com'], starts: [{ file: 'lf-external.yaml', slot: 'ocr' }], source: 'https://github.com/acme/mod', revision: 'abc1234' });
   assert.equal(more.length, 0);
   assert.deepEqual(printed, { role: 'ocr', entry: { hosts: ['api.example.com'], node: { package: '@listen-fire/mod', start: 'lf-external.yaml', versions: { '1.0.0': { integrity: SRI('m'), engines: '>=24.20.0 <25', packages: pinned, installedBytes: 10, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'], source: 'https://github.com/acme/mod', revision: 'abc1234' } } } } });
   for (const range of ['>=24', '>=24.20.0 <25', '^24 || ^26', '~24.1', '=24.0.0']) assert.ok(isEngines(range), range);
   for (const range of [undefined, '', '24', '>= 24', 'latest', '>=24 ||']) assert.equal(isEngines(range), false, String(range));
+});
+
+test('the module\'s CONTRIBUTING says the one counting rule, and that the list\'s check and listen-fire add hold the entry to it', () => {
+  const text = fs.readFileSync(path.join(here, 'templates', 'process.CONTRIBUTING.md'), 'utf8');
+  assert.match(text, /the number of entries under `packages` of the module's own `npm-shrinkwrap\.json`, the root included, so it is the module and every package its list pins; an optional package counts, whether or not npm places it on a machine/);
+  assert.match(text, /whose entry declares install scripts \(`hasInstallScript`\), by name, sorted/);
+  assert.match(text, /The modules list's check and `listen-fire add` hold the entry to the same two counts \(both land in the same release\)/);
 });
 
 test('gate: the lfNode block is read as listen-fire reads it (hosts_agree at 008ed11927), its hosts held to the host name grammar the list entry is held to', () => {

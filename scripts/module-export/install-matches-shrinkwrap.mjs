@@ -426,14 +426,18 @@ function besideNodeModules({ folder, file }) {
 }
 
 /**
- * The facts a modules list entry gives for this version that listen-fire holds a listed Node module to, counted from the pinned list, the same
- * on every machine: `packages` is the number of packages the shrinkwrap pins (every entry under "packages" except the root, an optional one
- * included), and `installScripts` the pinned packages whose entry declares install scripts (`hasInstallScript`), each name@version, in order.
+ * The facts a modules list entry gives for this version that listen-fire holds a listed Node module to, counted from the module's own
+ * shrinkwrap, the same on every machine. The one rule (the same words in the modules list's check and in `listen-fire add`):
+ * the package count of a Node version is the number of entries under `packages` of the module's own shrinkwrap, the root included. The root is
+ * the module itself, so the count is "the module and every package its list pins". An optional package counts, whether or not npm places it on
+ * this machine. Its install script list is the set of those entries whose shrinkwrap entry declares install scripts (`hasInstallScript`), by
+ * package name, sorted (each written name@version).
  */
 export function listedCounts(shrinkwrap) {
-  const pinned = Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '');
-  const installScripts = pinned.filter(([, entry]) => truthy(entry.hasInstallScript)).map(([at, entry]) => `${entry.name ?? lastName(at)}@${entry.version}`).sort();
-  return { packages: pinned.length, installScripts };
+  const entries = Object.entries(shrinkwrap.packages ?? {});
+  const label = ([at, entry]) => (at === '' ? `${entry.name ?? shrinkwrap.name}@${entry.version ?? shrinkwrap.version}` : `${entry.name ?? lastName(at)}@${entry.version}`);
+  const installScripts = entries.filter(([, entry]) => truthy(entry.hasInstallScript)).map(label).sort();
+  return { packages: entries.length, installScripts };
 }
 
 /** A Node version range listen-fire reads as a list entry's `engines` (Engines::parse in node_module.rs): `||` alternatives, each of comparators that start with an operator. */
@@ -881,7 +885,7 @@ async function run(args) {
     const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch, read: { 'package.json': manifestText, [SHRINKWRAP]: listText }, source, revision });
     console.log(gate.command);
     console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
-    console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
+    console.log(`npm placed ${gate.packages} packages on this machine, the package included: ${gate.bytes} bytes on disk`);
     console.log(gate.leftOut.length === 0 ? 'every optional package the list holds was installed, or the list holds none' : `npm left out ${gate.leftOut.length} optional package${gate.leftOut.length === 1 ? '' : 's'} the list holds, which fails nothing: ${gate.leftOut.join(', ')}`);
     if (gate.problems.length > 0) {
       console.error(`${manifest.name}@${manifest.version}: the install listen-fire add does, and what a start of the module checks, refuse it, for ${gate.problems.length === 1 ? 'one reason' : `${gate.problems.length} reasons`}:`);

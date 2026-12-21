@@ -571,10 +571,10 @@ for (const { what, installEntry, exportSays, code, settings } of START_REFUSED) 
   });
 }
 
-// The facts the export prints for the modules list are counted from the pinned list (the coordinator's ruling of 2026-12-21): the packages the
-// shrinkwrap pins, the module not counted, and those whose entry declares install scripts. lf-joined7 counts what npm placed, the module
-// included, so the printed entry installs verbatim only once the tool counts the pinned list too: until then the case is a todo, run and shown.
-test('the entry the export check prints, put in the list as it is, is the one listen-fire add installs', { skip: SKIP, todo: 'lf-joined7 counts the packages npm placed, the module included (5), where the ruling counts the pinned ones (4)' }, async () => {
+// The facts the export prints for the modules list are counted by the one rule: the number of entries under `packages` of the module's own
+// shrinkwrap, the root (the module) included, an optional package counted whether or not npm places it on this machine; and the entries that
+// declare install scripts. This fixture has no optional package, so that rule and the count of what npm placed (the tool at lf-joined7) agree.
+test('the entry the export check prints, put in the list as it is, is the one listen-fire add installs', { skip: SKIP }, async () => {
   const at = await world();
   const { tarball, integrity } = packFixture(at);
   const checked = await exportCheck(at, tarball);
@@ -582,7 +582,7 @@ test('the entry the export check prints, put in the list as it is, is the one li
   const entry = printedEntry(checked.out);
   const { installedBytes, ...facts } = JSON.parse(JSON.stringify(entry)).node.versions['1.0.0'];
   assert.ok(Number.isInteger(installedBytes) && installedBytes > 0, String(installedBytes));
-  assert.deepEqual({ ...entry, node: { ...JSON.parse(JSON.stringify(entry)).node, versions: { '1.0.0': facts } } }, { hosts: HOSTS, node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { integrity, engines: '>=24', packages: 4, installScripts: [], source: 'https://github.com/acme/doc', revision: 'abc1234' } } } });
+  assert.deepEqual({ ...entry, node: { ...JSON.parse(JSON.stringify(entry)).node, versions: { '1.0.0': facts } } }, { hosts: HOSTS, node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { integrity, engines: '>=24', packages: 5, installScripts: [], source: 'https://github.com/acme/doc', revision: 'abc1234' } } } });
   const added = await listenFireAdd(at, integrity, entry);
   assert.equal(added.code, 0, added.out);
 });
@@ -596,6 +596,12 @@ test('the entry the export check prints, with its package count one less, is ref
   entry.node.versions['1.0.0'].packages -= 1;
   const added = await listenFireAdd(at, integrity, entry);
   assert.equal(added.code, 1, added.out);
-  assert.match(added.out, /The modules list says ocr=@acme\/doc 1\.0\.0 has 3 packages, and npm placed 5 \(the module included\).*\(NODE_MODULE_LISTING_DIFFERS\)/);
+  assert.match(added.out, /The modules list says ocr=@acme\/doc 1\.0\.0 has 4 packages, and npm placed 5 \(the module included\).*\(NODE_MODULE_LISTING_DIFFERS\)/);
   assert.equal(existsSync(PLACED(at)), false, 'nothing was placed');
+});
+
+// Waits for the tool's change (brief NODE-LIST-fix-4): `listen-fire add` counts the entries of the module's own shrinkwrap, so a module with an
+// optional package for another system installs with the count the export prints; until then the tool counts what npm placed on this machine.
+test('the entry the export check prints for a module with an optional package for another system is the one listen-fire add installs', { skip: SKIP, todo: 'waits for the tool counting the shrinkwrap entries, not what npm placed (NODE-LIST-fix-4)' }, async () => {
+  assert.fail('no fixture with an optional package for another system yet: it is built when the tool counts the shrinkwrap entries');
 });
