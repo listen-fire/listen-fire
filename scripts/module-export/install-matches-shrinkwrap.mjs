@@ -495,7 +495,7 @@ function besideNodeModules({ folder, file }) {
 export function listedCounts(shrinkwrap, manifest) {
   const listed = shrinkwrap.packages ?? {};
   const whose = `the ${SHRINKWRAP} of ${manifest.name}@${manifest.version}`;
-  if (!Object.hasOwn(listed, '')) throw new Refusal(`${whose} has no root entry ("") under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused (the modules list's check refuses it too)`);
+  if (!Object.hasOwn(listed, '')) throw refusedAs(TREE_DIFFERS, `${whose} has no root entry ("") under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused (the modules list's check refuses it too)`);
   const root = listed[''];
   if (root === null || typeof root !== 'object' || Array.isArray(root)) throw new Refusal(`the root entry ("") of ${whose} is not a JSON object`);
   for (const mark of ['dev', 'optional', 'devOptional', 'peer']) {

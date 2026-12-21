@@ -2568,7 +2568,7 @@ test('gate: the facts printed for the modules list are counted from the module\'
   assert.deepEqual(listedCounts(twice, manifest), { packages: pinned + 1, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'] }, 'one name@version at two places counts twice and is written once');
   const rootless = structuredClone(shrinkwrap);
   delete rootless.packages[''];
-  assert.throws(() => listedCounts(rootless, manifest), (error) => error instanceof PinRefusal && /has no root entry \(""\) under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused/.test(error.message));
+  assert.throws(() => listedCounts(rootless, manifest), (error) => error instanceof PinRefusal && /has no root entry \(""\) under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused.*\(listen-fire refuses it as NODE_MODULE_TREE_DIFFERS\)/.test(error.message));
   const [printed, ...more] = listedEntries({ manifest: { name: '@listen-fire/mod', version: '1.0.0', engines: { node: '>=24.20.0 <25' } }, shrinkwrap, integrity: SRI('m'), bytes: 10, hosts: ['api.example.com'], starts: [{ file: 'lf-external.yaml', slot: 'ocr' }], source: 'https://github.com/acme/mod', revision: 'abc1234' });
   assert.equal(more.length, 0);
   assert.deepEqual(printed, { role: 'ocr', entry: { hosts: ['api.example.com'], node: { package: '@listen-fire/mod', start: 'lf-external.yaml', versions: { '1.0.0': { integrity: SRI('m'), engines: '>=24.20.0 <25', packages: pinned, installedBytes: 10, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'], source: 'https://github.com/acme/mod', revision: 'abc1234' } } } } });
