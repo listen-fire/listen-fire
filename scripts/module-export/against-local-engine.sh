@@ -2,13 +2,15 @@
 # Proves the modules here against an engine checkout on this machine, with no
 # network: the engine's packages as npm would receive them (packed from the
 # checkout), every module's checks (scripts/check-module.sh), its tested npm
-# tarball loaded in Node, its publish from a version tag
-# (scripts/publish-module.sh --checked, npm left out) to the engine's fake
-# registry from a copy that holds only the files the check tested, as
-# publish.yml's publish job does, the same tag again, and `listen-fire add` of
-# the published address and `check` in a new project. The publish goes to the
-# fake registry because the script sets LF_PUBLISH_TO, which
-# scripts/publish-module.sh uses in place of the module's publishTo.
+# tarball loaded in Node, the push of its component from a version tag
+# (scripts/push-component.sh) to the engine's fake registry from a copy that
+# holds only the files the check tested, as publish.yml's push-component job
+# does, then the npm step (scripts/publish-module.sh --checked, npm left out)
+# with no listen-fire to resolve, as publish.yml's publish job runs it, the
+# same tag again, and `listen-fire add` of the published address and `check` in
+# a new project. The push goes to the fake registry because the script sets
+# LF_PUBLISH_TO, which scripts/push-component.sh uses in place of the module's
+# publishTo.
 #
 #   LF_PROGRAMS=<listen-fire built from the engine checkout> scripts/against-local-engine.sh <engine checkout> <tarball folder>
 #
@@ -380,8 +382,11 @@ for module in "${modules[@]}"; do
   mkdir "$job/modules/$module/dist"
   cp "$scratch/repo/$component" "$job/$component"
   [ ! -e "$job/node_modules" ] || { echo "Expected no node_modules in $job, as in the publish job; found one." >&2; exit 1; }
-  step "6. $module: publish the checked files from the tag $module-v$version to the fake registry, npm left out"
-  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") | tee "$scratch/published.out"
+  step "6. $module: push the checked component from the tag $module-v$version to the fake registry, as the push-component job does"
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") | tee "$scratch/published.out"
+  step "6. $module: the npm step as the publish job runs it, npm left out, with no listen-fire to resolve"
+  # A program that does not exist: the npm step must never resolve listen-fire, so naming none it could run makes any attempt fail.
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 LF_PROGRAMS="$scratch/no-listen-fire-here" scripts/publish-module.sh --checked "modules/$module") | tee -a "$scratch/published.out"
   listed="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/published.out" | sort -u)"
   [ -n "$listed" ] || { echo "Expected the publish to end with the line to add to the modules list, \"$version\": \"sha256:…\"; found none." >&2; exit 1; }
   # LF_SKIP_NPM ends the run at "Nothing is staged on npm", so that line stands for the npm step's start: the line for the list must come before it, or a failing npm step would leave the person without it.
@@ -395,7 +400,7 @@ for module in "${modules[@]}"; do
   fi
   grep -qF "Until it is listed, a project adds it by its address: listen-fire add $LF_PUBLISH_TO@$version" "$scratch/published.out" || { echo "Expected the publish to say that until it is listed, the module is added by its address; it did not." >&2; exit 1; }
   step "6. $module: the same tag again, as a rerun of the same run, finds the tested file in the registry and goes on to npm"
-  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
   grep -qF "the file this run's check tested. An earlier attempt of this run published it" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected the same tag again to say the registry holds the file this run's check tested; it did not." >&2; exit 1; }
   tail -3 "$scratch/again.out"
   listed_again="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/again.out" | sort -u)"
@@ -418,19 +423,14 @@ for module in "${modules[@]}"; do
   # end is not a component, and publish refuses that before it asks the registry.
   printf '\000\006\005other' >>"$other/$component"
   rebuilt="$(node "$here/scripts/sha256.mjs" "$other/$component")"
+  # The push reads the component and the first line of the record; a role module's record holds that line alone.
   if [ "$npm_package" = false ]; then
-    # A role module has no npm tarball: its record holds the component alone.
     printf '%s  %s\n' "$rebuilt" "$component" >"$other/.checked/$module.sha256"
   else
-    # Its npm tarball carries that file, so the publish gets as far as the registry.
-    mkdir "$scratch/repack-$module"
-    tar -xzf "$other/.checked/$module.tgz" -C "$scratch/repack-$module"
-    cp "$other/$component" "$scratch/repack-$module/package/${component#modules/$module/}"
-    tar -czf "$other/.checked/$module.tgz" -C "$scratch/repack-$module" package
-    repacked="$(node "$here/scripts/sha256.mjs" "$other/.checked/$module.tgz")"
-    printf '%s  %s\n%s  %s\n' "$rebuilt" "$component" "$repacked" ".checked/$module.tgz" >"$other/.checked/$module.sha256"
+    printf '%s  %s\n%s\n' "$rebuilt" "$component" "$(sed -n 2p "$other/.checked/$module.sha256")" >"$other/.checked/$module.sha256.new"
+    mv "$other/.checked/$module.sha256.new" "$other/.checked/$module.sha256"
   fi
-  if (cd "$other" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/other.out" 2>&1; then
+  if (cd "$other" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/other.out" 2>&1; then
     echo "Expected a publish of another build of $name $version to stop; it went through." >&2
     exit 1
   fi

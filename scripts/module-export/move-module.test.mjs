@@ -3032,7 +3032,7 @@ test('the publish job\'s step, run as the job runs it with LF_PROGRAMS unset: it
 test('the publish job\'s scripts name no program by absolute path, set no PATH and use neither command -p nor env -i, so the stand ins in the step test see every call', () => {
   const { target } = runPublishStep();
   const around = /(?:^|[\s"'=(;&|])\/(?:usr\/)?(?:local\/)?s?bin\/(?:curl|wget|sh|bash|dash|env|pnpm|npx|corepack|yarn|node|npm|git|python3?|tar)\b|(?:^|[\s;&|])(?:export\s+|declare\s+-x\s+)?PATH=|\bcommand\s+-p\b|\benv\s+(?:-\S*i\S*|--ignore-environment)\b/;
-  for (const file of ['publish-module.sh', 'program.sh', 'tag-on-default-branch.sh', 'read-module.mjs', 'sha256.mjs']) {
+  for (const file of ['publish-module.sh', 'push-component.sh', 'program.sh', 'tag-on-default-branch.sh', 'read-module.mjs', 'sha256.mjs']) {
     const lines = fs.readFileSync(path.join(target, 'scripts', file), 'utf8').split('\n').filter((line, index) => !(index === 0 && line.startsWith('#!')) && !/^\s*(#|\/\/)/.test(line));
     assert.deepEqual(lines.filter((line) => around.test(line)), [], `${file} goes round the stand ins`);
   }
@@ -3362,4 +3362,136 @@ test('npm overrides: npm refuses to make the list of a module whose dependency a
   } finally {
     await registry.close();
   }
+});
+
+// ---- a module with a component: the push has a script of its own, and the npm step resolves no listen-fire ----
+
+// A written repository with one module that has a component, modules/comp, and the files its check made: the component, the npm tarball that
+// carries it, and their record. Stand ins on PATH record every call: each way to fetch or run fetched code exits 1; npm answers --version and
+// stage and fails anything else. The listen-fire stand in (bin-tool/listen-fire, given by LF_PROGRAMS where a test wants one) answers as
+// TOOL_MODE says: published, or the version exists with the file TOOL_HELD (the tested file when unset) behind it.
+function componentRoot({ npmPackage = true, tarballEntries } = {}) {
+  const root = fs.realpathSync(scratch());
+  for (const file of ['publish-module.sh', 'push-component.sh', 'program.sh', 'read-module.mjs', 'sha256.mjs', 'install-matches-shrinkwrap.mjs', 'load-semver.mjs']) {
+    put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file)));
+    fs.chmodSync(path.join(root, 'scripts', file), 0o755);
+  }
+  put(root, 'scripts/tag-on-default-branch.sh', '#!/bin/sh\nexit 0\n');
+  // Stands in for check-module.sh: the files it makes are already in .checked; it records that it ran.
+  put(root, 'scripts/check-module.sh', `#!/bin/sh\necho "check-module.sh $*" >> "${root}/calls"\n`);
+  for (const file of ['tag-on-default-branch.sh', 'check-module.sh']) fs.chmodSync(path.join(root, 'scripts', file), 0o755);
+  put(root, 'programs.json', JSON.stringify({ newest: '0.18.0' }));
+  const manifest = { name: '@listen-fire/comp', version: '1.0.0', files: ['dist'], publishTo: 'ghcr.io/acme/comp', lf: { name: '@lf/comp', component: 'dist/comp.wasm', ...(npmPackage ? {} : { role: 'models' }) }, ...(npmPackage ? {} : { private: true }) };
+  put(root, 'modules/comp/package.json', JSON.stringify(manifest, null, 2));
+  const component = path.join(root, 'modules/comp/dist/comp.wasm');
+  put(root, 'modules/comp/dist/comp.wasm', '\0asm the component the check built');
+  const sha256 = (file) => execFileSync(process.execPath, [path.join(root, 'scripts/sha256.mjs'), file], { encoding: 'utf8' }).trim();
+  const tarball = path.join(root, '.checked/comp.tgz');
+  const lines = [`${sha256(component)}  modules/comp/dist/comp.wasm`];
+  if (npmPackage) {
+    put(root, '.checked/comp.tgz', rawTarball(tarballEntries ?? [{ name: 'package/package.json', body: JSON.stringify(manifest) }, { name: 'package/dist/comp.wasm', body: fs.readFileSync(component, 'utf8') }]));
+    lines.push(`${sha256(tarball)}  .checked/comp.tgz`);
+  }
+  put(root, '.checked/comp.sha256', `${lines.join('\n')}\n`);
+  const bin = path.join(root, 'bin');
+  for (const name of ['curl', 'wget', 'sh', 'pnpm', 'npx', 'corepack', 'yarn', 'docker', 'oras', 'listen-fire']) put(bin, name, `#!/bin/bash\necho "${name} $*" >> "${root}/calls"\nexit 1\n`);
+  put(bin, 'npm', `#!/bin/bash\necho "npm $*" >> "${root}/calls"\ncase "$1" in\n  --version) echo 11.21.3 ;;\n  stage) exit 0 ;;\n  *) exit 1 ;;\nesac\n`);
+  const digest = `sha256:${'d'.repeat(64)}`;
+  put(root, 'bin-tool/listen-fire', `#!/bin/bash
+echo "listen-fire $*" >> "${root}/calls"
+case "$1 $2" in
+  "--version ") echo "listen-fire 0.18.0" ;;
+  "modules publish")
+    if [ "$TOOL_MODE" = exists ]; then echo '{"error":"comp 1.0.0 is already published","code":"PUBLISH_VERSION_EXISTS"}'; exit 1; fi
+    echo "{\\"address\\":\\"ghcr.io/acme/comp@1.0.0\\",\\"checksum\\":\\"$TOOL_CHECKSUM\\",\\"digest\\":\\"${digest}\\"}" ;;
+  "init project") mkdir project ;;
+  add*) echo "{\\"modules\\":{\\"@lf/comp\\":{\\"version\\":\\"1.0.0\\",\\"checksum\\":\\"\${TOOL_HELD:-$TOOL_CHECKSUM}\\",\\"digest\\":\\"${digest}\\"}}}" > lf.lock ;;
+  *) exit 1 ;;
+esac
+`);
+  for (const dir of [bin, path.join(root, 'bin-tool')]) for (const name of fs.readdirSync(dir)) fs.chmodSync(path.join(dir, name), 0o755);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(LF_|npm_config_|GITHUB_)/i.test(key) && !/token|auth|password/i.test(key)));
+  const run = (script, args, extra = {}) => {
+    fs.rmSync(path.join(root, 'calls'), { force: true });
+    const ran = spawnSync('/bin/bash', [path.join(root, 'scripts', script), ...args, 'modules/comp'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...env, HOME: root, TMPDIR: root, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, GITHUB_REF_NAME: 'comp-v1.0.0', TOOL_CHECKSUM: sha256(component), ...extra },
+    });
+    const calls = fs.existsSync(path.join(root, 'calls')) ? fs.readFileSync(path.join(root, 'calls'), 'utf8').trim().split('\n') : [];
+    return { ...ran, out: `${ran.stdout}${ran.stderr}`, calls };
+  };
+  const sri = `sha512-${crypto.createHash('sha512').update(npmPackage ? fs.readFileSync(tarball) : '').digest('base64')}`;
+  return { root, run, tool: path.join(root, 'bin-tool/listen-fire'), tarball, component, sri, tested: sha256(component), digest };
+}
+
+test('publish-module.sh, run as the publish job runs it for a module with a component (--checked --gate-passed, LF_PROGRAMS unset): it pushes nothing, resolves no listen-fire, and calls npm only for its version and the one stage', () => {
+  const { root, run, sri, tarball } = componentRoot();
+  for (const flags of [['--checked', '--gate-passed', sri], ['--checked', '--npm-only', '--gate-passed', sri]]) {
+    const ran = run('publish-module.sh', flags, { GITHUB_ACTIONS: 'true' });
+    assert.equal(ran.status, 0, `${flags.join(' ')}: ${ran.out}\ncalls: ${ran.calls.join('\n')}`);
+    assert.deepEqual(ran.calls, ['npm --version', `npm stage publish ${tarball} --access public --tag latest --ignore-scripts`], `${flags.join(' ')}: ${ran.out}`);
+    assert.ok(!fs.existsSync(path.join(root, '.programs')), 'no listen-fire was installed');
+  }
+  // The text holds no route to the tool: no program.sh, no program_for, no modules publish.
+  const code = fs.readFileSync(path.join(here, 'publish-module.sh'), 'utf8').split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  assert.doesNotMatch(code, /program\.sh|program_for|modules publish|\$program\b/);
+});
+
+test('push-component.sh: it pushes the tested component with listen-fire and prints the line for the modules list; it calls no npm; a rerun finds the same file in the registry and passes with the same line; another file there stops it; a component that is not the tested one is refused before listen-fire runs', () => {
+  const { root, run, tool, tested, digest } = componentRoot();
+  const listing = `"1.0.0": "${digest}"`;
+  const first = run('push-component.sh', ['--listing-to', path.join(root, 'listing')], { LF_PROGRAMS: tool });
+  assert.equal(first.status, 0, first.out);
+  assert.deepEqual(first.calls, ['listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], first.out);
+  assert.ok(first.stdout.includes(`\n${listing}\n`), first.out);
+  assert.match(first.stdout, /Until it is listed, a project adds it by its address: listen-fire add ghcr\.io\/acme\/comp@1\.0\.0/);
+  assert.equal(fs.readFileSync(path.join(root, 'listing'), 'utf8'), `${listing}\n`);
+  // A rerun after a release that pushed the component and then failed on npm.
+  const again = run('push-component.sh', [], { LF_PROGRAMS: tool, TOOL_MODE: 'exists' });
+  assert.equal(again.status, 0, again.out);
+  assert.match(again.out, /the file this run's check tested\. An earlier attempt of this run published it, so this run goes on to npm/);
+  assert.ok(again.stdout.includes(`\n${listing}\n`), again.out);
+  assert.ok(again.calls.every((call) => call.startsWith('listen-fire ')), `calls: ${again.calls.join('\n')}`);
+  const other = run('push-component.sh', [], { LF_PROGRAMS: tool, TOOL_MODE: 'exists', TOOL_HELD: `sha256:${'e'.repeat(64)}` });
+  assert.notEqual(other.status, 0, other.out);
+  assert.match(other.out, /so the registry's file is another build\. A published version is never replaced, so this run stops/);
+  assert.match(other.out, /run the publish workflow by hand from the tag with npm_only checked/);
+  // With LF_PROGRAMS unset it resolves the release programs.json names: the installer, fetched by version tag (the curl stand in fails it).
+  const unset = run('push-component.sh', []);
+  assert.notEqual(unset.status, 0, unset.out);
+  assert.deepEqual(unset.calls.map((call) => call.split(' ').slice(0, 3).join(' ')), ['curl -fsSL -o'], unset.out);
+  assert.match(unset.calls[0], / https:\/\/raw\.githubusercontent\.com\/listen-fire\/listen-fire\/lf-v0\.18\.0\/scripts\/dist\/install\.sh$/);
+  fs.appendFileSync(path.join(root, 'modules/comp/dist/comp.wasm'), 'changed');
+  const changed = run('push-component.sh', [], { LF_PROGRAMS: tool });
+  assert.notEqual(changed.status, 0, changed.out);
+  assert.match(changed.out, new RegExp(`Expected modules/comp/dist/comp\\.wasm to be the file the check tested, ${tested}; found sha256:[0-9a-f]{64}\\. Nothing was pushed\\.`));
+  assert.deepEqual(changed.calls, [], 'nothing ran before the refusal');
+  // Its text holds no npm command at all.
+  assert.doesNotMatch(codeLines(fs.readFileSync(path.join(here, 'push-component.sh'), 'utf8')), /(^\s*|[;&|(]\s*)npm\s/m);
+  // A process module has no component to push.
+  put(root, 'modules/comp/package.json', JSON.stringify({ name: '@listen-fire/comp', version: '1.0.0' }));
+  put(root, 'modules/comp/lf-external.yaml', 'name: comp\n');
+  const processModule = run('push-component.sh', [], { LF_PROGRAMS: tool });
+  assert.notEqual(processModule.status, 0);
+  assert.match(processModule.out, /modules\/comp is a process module, which has none/);
+});
+
+test('publish-module.sh by hand for a module with a component: the check, then the push (push-component.sh), then npm, in that order, and the line for the modules list again as its last lines; --npm-only pushes nothing', () => {
+  const { run, tool, digest } = componentRoot();
+  const ran = run('publish-module.sh', [], { LF_PROGRAMS: tool, LF_SKIP_NPM: '1' });
+  assert.equal(ran.status, 0, ran.out);
+  assert.deepEqual(ran.calls, ['check-module.sh modules/comp', 'listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], ran.out);
+  const tail = ran.stdout.trim().split('\n').slice(-2);
+  assert.equal(tail[1], `"1.0.0": "${digest}"`, ran.out);
+  assert.ok(ran.stdout.indexOf(`"1.0.0": "${digest}"`) < ran.stdout.indexOf('Nothing is staged on npm (LF_SKIP_NPM=1)'), 'the push says the line before npm');
+  const npmOnly = run('publish-module.sh', ['--npm-only'], { LF_PROGRAMS: tool, LF_SKIP_NPM: '1' });
+  assert.equal(npmOnly.status, 0, npmOnly.out);
+  assert.deepEqual(npmOnly.calls, ['check-module.sh modules/comp'], npmOnly.out);
+  // A module that fills a role has no npm package: the push alone.
+  const role = componentRoot({ npmPackage: false });
+  const roleRan = role.run('publish-module.sh', [], { LF_PROGRAMS: role.tool });
+  assert.equal(roleRan.status, 0, roleRan.out);
+  assert.deepEqual(roleRan.calls, ['check-module.sh modules/comp', 'listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], roleRan.out);
+  assert.match(roleRan.stdout, /Nothing is staged on npm: modules\/comp\/package\.json gives lf\.role/);
 });
