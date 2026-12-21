@@ -83,3 +83,33 @@ describe("a Drive file's bytes", () => {
     expect(asked).toEqual([]);
   });
 });
+
+// The host refuses a download that ends at another length than the one
+// declared for it, so the module always declares one: Google's
+// `Content-Length`, else the size Drive listed, else the size read from the
+// file's metadata. A file with none of them is refused by name.
+describe("a Drive file's length", () => {
+  const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+  const chunked = () => new Response(new ReadableStream({ start: (c) => (c.enqueue(bytes.subarray(0, 4)), c.close()) }));
+
+  it('is the size Drive listed when the download states none, and nothing more is asked', async () => {
+    const { adapter, asked } = adapterOver(chunked);
+    const answered = await adapter.resolveFileRef({ ref: ref({ handle: 'f-1', name: 'cut.bin', contentType: 'application/x-test', size: 8 }) });
+    expect(asked).toEqual(['/drive/v3/files/f-1?alt=media']);
+    expect(answered.size).toBe(8);
+  });
+
+  it("is read from the file's metadata first when Drive listed none (one request more)", async () => {
+    const { adapter, asked } = adapterOver((url) => (url.searchParams.get('alt') === 'media' ? chunked() : Response.json({ id: 'f-1', size: '8' })));
+    const answered = await adapter.resolveFileRef({ ref: ref({ handle: 'f-1', name: 'direct.bin', contentType: 'application/x-test' }) });
+    expect(asked).toEqual(['/drive/v3/files/f-1?fields=size', '/drive/v3/files/f-1?alt=media']);
+    expect(answered.size).toBe(8);
+  });
+
+  it('refuses the file by name when neither its metadata nor the download states one', async () => {
+    const { adapter } = adapterOver((url) => (url.searchParams.get('alt') === 'media' ? chunked() : Response.json({ id: 'f-1' })));
+    await expect(adapter.resolveFileRef({ ref: ref({ handle: 'f-1', name: 'direct.bin', contentType: 'application/x-test' }) })).rejects.toThrow(
+      "Google Drive cannot download 'direct.bin' (f-1): neither Drive's record of it nor the download states its length, so a download cut short could not be told from the whole file. Nothing was stored.",
+    );
+  });
+});

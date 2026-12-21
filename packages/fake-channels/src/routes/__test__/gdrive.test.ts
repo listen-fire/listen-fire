@@ -264,3 +264,18 @@ test('gdrive resumable upload: an answer fault answers the PUT that makes the fi
     await close();
   }
 });
+
+test('gdrive download: a download fault answers the bytes it keeps with no Content-Length, and ends cleanly', async () => {
+  const { baseUrl, store, close } = await bootApp();
+  try {
+    store.create('gdrive', 'file', { id: 'f-cut', name: 'cut.bin', mimeType: 'application/x-test', parents: ['root'], contentBase64: Buffer.from([1, 2, 3, 4, 5, 6]).toString('base64'), size: '6' }, 'f-cut');
+    store.create('gdrive', 'download_fault', { keep: 2 }, 'f-cut');
+    const cut = await fetch(`${baseUrl}/drive/v3/files/f-cut?alt=media`);
+    assert.equal(cut.headers.get('content-length'), null);
+    assert.deepEqual([...new Uint8Array(await cut.arrayBuffer())], [1, 2]);
+    const whole = await fetch(`${baseUrl}/drive/v3/files/f-cut?alt=media`);
+    assert.equal(whole.headers.get('content-length'), '6');
+  } finally {
+    await close();
+  }
+});

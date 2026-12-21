@@ -286,16 +286,26 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
       throw new Error(`Google Drive cannot download ${named} (${id}): it is ${native}, which has no bytes to download, and exporting it to another format is not supported yet.`);
     }
     const client = await this.getClient();
+    // The host refuses a download that ends at another length than the one
+    // declared, so one is always declared. A file granted by itself (not
+    // through its folder) was listed with no size: its metadata is read first.
+    let listed = ref.size;
     let download;
     try {
+      if (listed === undefined) listed = await client.fileSize({ fileId: id });
       download = await client.downloadFile({ fileId: id });
     } catch (err) {
       if (err instanceof GoogleApiError) throw new Error(`Google Drive cannot download ${named} (${id}): ${err.message}`, { cause: err });
       throw err;
     }
+    const size = download.size ?? listed;
+    if (size === undefined) {
+      await download.body.cancel().catch(() => undefined);
+      throw new Error(`Google Drive cannot download ${named} (${id}): neither Drive's record of it nor the download states its length, so a download cut short could not be told from the whole file. Nothing was stored.`);
+    }
     return {
       source: download.body,
-      ...(download.size !== undefined ? { size: download.size } : {}),
+      size,
       ...(ref.contentType !== undefined ? { contentType: ref.contentType } : {}),
     };
   }

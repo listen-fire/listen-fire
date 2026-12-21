@@ -458,6 +458,20 @@ export class GoogleDriveClient {
     }
   }
 
+  /** The file's length as Drive records it, if it records one (a file with
+   *  bytes does; a Google native file does not). */
+  async fileSize(options: { fileId: string }): Promise<number | undefined> {
+    const answer = await this.json<DriveFileAnswer>({
+      what: `reading the size of ${options.fileId}`,
+      method: 'GET',
+      path: `/drive/v3/files/${encodeURIComponent(options.fileId)}`,
+      query: { fields: 'size' },
+      failed: (said) => `Google answered ${said}`,
+    });
+    const size = answer.size == null ? undefined : Number(answer.size);
+    return size !== undefined && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
+  }
+
   /** The file's bytes, as they arrive, and the length Google states. Only a
    *  file with binary content has them: a Google native file is exported,
    *  which this client does not do. A refusal is Google's own words. */

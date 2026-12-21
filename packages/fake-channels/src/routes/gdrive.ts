@@ -173,6 +173,7 @@ export function gdriveRoutes(store: EntityStore): Router {
   // and then cuts the connection or answers the status; `status` { status,
   // times } answers that many status requests with the status; `answer`
   // { body } answers the next PUT that makes a file with that text, not JSON.
+  // (A download's fault is a `download_fault` row, at `alt=media` below.)
   interface Session {
     metadata: Record<string, unknown>;
     mediaType?: string;
@@ -284,6 +285,16 @@ export function gdriveRoutes(store: EntityStore): Router {
           ? 'application/octet-stream'
           : (file.data.mimeType as string) || 'application/octet-stream',
       );
+      // A `download_fault` row for the file answers the bytes it keeps (all of
+      // them, or the first `keep`) with no Content-Length, and ends cleanly:
+      // a download cut short that the transport does not see.
+      const cut = store.get(SVC, 'download_fault', file.id);
+      if (cut !== null) {
+        store.delete(SVC, 'download_fault', file.id);
+        const bytes = bytesOfFile(file.data);
+        res.write(cut.data.keep === 'all' ? bytes : bytes.subarray(0, Number(cut.data.keep)));
+        return res.end();
+      }
       return res.send(bytesOfFile(file.data));
     }
     res.json(fileOut(file.data));
