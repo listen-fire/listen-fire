@@ -12,13 +12,13 @@
 // hundred lines with no configuration surface. A dependency here would be
 // carrying a whole SMTP client to format four headers.
 
-import { toBase64 } from 'module-kit/hashing';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { parseAddress, type Address } from './address';
+import { parseAddress, writeAddress, type Address } from './address';
 import { refuseOversizeBytes } from './api_client';
 import { base64LinesLength, encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
 import { holdsControlCharacter } from './control_characters';
+import { encodedWord } from './encoded_word';
 
 const CRLF = '\r\n';
 
@@ -31,10 +31,11 @@ export interface GmailOutboundAttachment {
   content: Uint8Array;
 }
 
-/** A message to send, in the terms the write path speaks. Addresses arrive as
- *  whole header values (`"Rita Okoye" <rita@…>` or a bare address) — the same
- *  shape `splitAddressHeader` hands back off a received message, so a reply can
- *  address itself from what it read. */
+/** A message to send, in the terms the write path speaks. Each address is one
+ *  entry (`"Rita Okoye" <rita@…>` or a bare address), the shape
+ *  `splitAddressHeader` hands back off a received message, so a reply can
+ *  address itself from what it read. Each is parsed into its parts and the
+ *  header written from those (`address.ts`). */
 export interface GmailOutboundMessage {
   from: string;
   to: string[];
@@ -65,40 +66,16 @@ function isAscii(value: string): boolean {
   return /^[\x20-\x7e\t]*$/.test(value);
 }
 
-/** RFC 2047 encoded-word. Only reached for a value that is not plain ASCII —
- *  encoding an ASCII header would make it unreadable for no gain. */
-function encodedWord(value: string): string {
-  return `=?UTF-8?B?${toBase64(utf8(value))}?=`;
-}
-
+/** Encoding an ASCII header would make it unreadable for no gain. */
 function headerText(value: string): string {
   return isAscii(value) ? value : encodedWord(value);
-}
-
-/**
- * One address, with only its DISPLAY NAME encoded.
- *
- * Encoding the whole value would swallow the angle brackets and leave Gmail
- * with a header it cannot route — the address itself is ASCII by definition
- * (RFC 5321), so only the name in front of it can ever need encoding.
- */
-export function encodeAddress(address: string): string {
-  const trimmed = address.trim();
-  const match = /^(.*?)\s*<([^>]+)>$/.exec(trimmed);
-  if (!match) return trimmed;
-  const display = (match[1] ?? '').replace(/^"|"$/g, '').trim();
-  const mailbox = match[2] ?? '';
-  if (display === '') return `<${mailbox}>`;
-  // A comma or an at sign outside quotes would read as a second address.
-  const written = isAscii(display) && /[()<>[\]:;@\\,"]/.test(display) ? `"${display}"` : headerText(display);
-  return `${written} <${mailbox}>`;
 }
 
 /** An address header, folded between addresses when the line gets long. A
  *  continuation line starts with whitespace, which is what makes it a
  *  continuation. */
-function addressHeader(name: string, addresses: string[]): string {
-  const encoded = addresses.map(encodeAddress);
+function addressHeader(name: string, addresses: Address[]): string {
+  const encoded = addresses.map(writeAddress);
   const lines: string[] = [];
   let current = `${name}:`;
   for (const address of encoded) {
@@ -364,7 +341,7 @@ export function buildRfc2822Bytes(
   const boundary = options.boundary ?? defaultBoundary;
   const attachments = message.attachments ?? [];
 
-  refuseUnfitHeaders(message);
+  const addresses = refuseUnfitHeaders(message);
   // Before a file is encoded: the encoded text is the largest thing held.
   refuseOversizeBytes(attachments.reduce((sum, file) => sum + base64LinesLength(file.content.length), 0));
 
@@ -383,9 +360,9 @@ export function buildRfc2822Bytes(
       : body;
 
   const headers = [
-    addressHeader('From', [message.from]),
-    addressHeader('To', message.to),
-    ...(message.cc && message.cc.length > 0 ? [addressHeader('Cc', message.cc)] : []),
+    addressHeader('From', [addresses.from]),
+    addressHeader('To', addresses.to),
+    ...(addresses.cc.length > 0 ? [addressHeader('Cc', addresses.cc)] : []),
     `Subject: ${headerText(subjectText(message.subject ?? ''))}`,
     `Date: ${(message.date ?? new Date()).toUTCString()}`,
     ...(message.inReplyTo !== undefined ? [`In-Reply-To: ${message.inReplyTo}`] : []),

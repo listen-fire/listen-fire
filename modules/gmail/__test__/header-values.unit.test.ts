@@ -152,7 +152,7 @@ describe('an address list is one address per entry', () => {
 
   it.each([
     ['a bare address', 'a@b.example', 'a@b.example'],
-    ['a name and an address', 'Rita Okoye <rita@acme.example>', 'Rita Okoye <rita@acme.example>'],
+    ['a name and an address, the name written in quotes', 'Rita Okoye <rita@acme.example>', '"Rita Okoye" <rita@acme.example>'],
     ['a comma inside a quoted name', '"Okoye, Rita" <rita@acme.example>', '"Okoye, Rita" <rita@acme.example>'],
     ['an at sign inside a quoted name', '"rita@home" <rita@acme.example>', '"rita@home" <rita@acme.example>'],
   ])('sends %s', async (_label, entry, written) => {
@@ -163,12 +163,12 @@ describe('an address list is one address per entry', () => {
 
   it('writes two entries as two recipients', async () => {
     const result = await attempt({ fields: { to: ['a@b.example', 'C <c@d.example>'], files: undefined } });
-    expect(result.text).toContain('To: a@b.example, C <c@d.example>\r\n');
+    expect(result.text).toContain('To: a@b.example, "C" <c@d.example>\r\n');
   });
 
   it('still splits the From header of the message a reply answers', async () => {
     const result = await attempt({ fields: { to: undefined, files: undefined }, replyTo: { ...reply, from: 'Rita <rita@acme.example>, sam@acme.example' } });
-    expect(result.text).toContain('To: Rita <rita@acme.example>, sam@acme.example\r\n');
+    expect(result.text).toContain('To: "Rita" <rita@acme.example>, sam@acme.example\r\n');
   });
 });
 

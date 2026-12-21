@@ -1,9 +1,107 @@
 // One reader of an address entry: it gives back a display name and a mailbox,
 // or a reason it refuses. The header is written from those two parts only.
 
-import { parseAddress, type AddressReading } from '../address';
+import { parseAddress, writeAddress, type Address, type AddressReading } from '../address';
+import { buildRfc2822 } from '../compose';
 
 const parts = (reading: AddressReading): unknown => (reading.kind === 'address' ? reading.address : reading);
+
+/** Kept apart from the parser on purpose: a test that read quotes with the
+ *  module's own reader would agree with it by construction. Counts the
+ *  characters that stand outside every quoted string, a `\` inside quotes
+ *  escaping the next character. */
+function outsideQuotes(header: string): { angleOpen: number; angleClose: number; commas: number; ats: number; quoteOpenAtEnd: boolean } {
+  const counts = { angleOpen: 0, angleClose: 0, commas: 0, ats: 0, quoteOpenAtEnd: false };
+  let inQuotes = false;
+  for (let i = 0; i < header.length; i++) {
+    const character = header[i];
+    if (inQuotes) {
+      if (character === '\\') i += 1;
+      else if (character === '"') inQuotes = false;
+      continue;
+    }
+    if (character === '"') inQuotes = true;
+    else if (character === '<') counts.angleOpen += 1;
+    else if (character === '>') counts.angleClose += 1;
+    else if (character === ',') counts.commas += 1;
+    else if (character === '@') counts.ats += 1;
+  }
+  counts.quoteOpenAtEnd = inQuotes;
+  return counts;
+}
+
+/** A small fixed generator, so a failure names an entry that can be run again. */
+function generator(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return state / 2147483648;
+  };
+}
+
+const NAME_CHARACTERS = ['a', 'Z', '7', ' ', ' ', '"', '\\', ',', ';', ':', '<', '>', '@', '(', ')', '.', "'", '=', '?', '_', 'é', 'ü', '日', '😀', '!', '#'];
+
+function randomName(next: () => number): string {
+  const length = Math.floor(next() * 12);
+  return Array.from({ length }, () => NAME_CHARACTERS[Math.floor(next() * NAME_CHARACTERS.length)] ?? 'a').join('');
+}
+
+/** Every form the parser is meant to accept, made from one name and mailbox. */
+function entriesOf(name: string, mailbox: string): string[] {
+  const quotedName = `"${name.replace(/[\\"]/g, '\\$&')}"`;
+  return [mailbox, `<${mailbox}>`, `${quotedName} <${mailbox}>`, `${name} <${mailbox}>`, `${mailbox} (${name})`, `${quotedName}<${mailbox}>`];
+}
+
+describe('an address is written from its parts', () => {
+  it.each<[string, Address, string]>([
+    ['no name', { name: '', local: 'rita', domain: 'acme.example' }, 'rita@acme.example'],
+    ['a plain name, in quotes', { name: 'Rita Okoye', local: 'rita', domain: 'acme.example' }, '"Rita Okoye" <rita@acme.example>'],
+    ['a name with a comma and an @', { name: 'Okoye, Rita @ home', local: 'rita', domain: 'acme.example' }, '"Okoye, Rita @ home" <rita@acme.example>'],
+    ['a name with a quote and a backslash, escaped', { name: 'Rita "R" \\ O', local: 'rita', domain: 'acme.example' }, '"Rita \\"R\\" \\\\ O" <rita@acme.example>'],
+    ['a name outside ASCII, as one encoded word not in quotes', { name: 'Ana Ruíz', local: 'ana', domain: 'example.com' }, '=?UTF-8?B?QW5hIFJ1w616?= <ana@example.com>'],
+  ])('writes %s', (_label, address, written) => {
+    expect(writeAddress(address)).toBe(written);
+  });
+
+  it('gives back the same parts when what it wrote is read again, with one address outside quotes, for every accepted entry', () => {
+    const next = generator(20261221);
+    const mailboxes = ['rita@acme.example', 'a.b+c@x-y.example', "o'neil@z.example", 'jo@x.example'];
+    let accepted = 0;
+    for (let round = 0; round < 400; round++) {
+      const mailbox = mailboxes[round % mailboxes.length] ?? 'a@b.example';
+      const name = round % 50 === 0 ? mailbox : randomName(next);
+      for (const entry of entriesOf(name, mailbox)) {
+        const reading = parseAddress(entry);
+        if (reading.kind === 'refused') continue;
+        accepted += 1;
+        const written = writeAddress(reading.address);
+        const again = parseAddress(written);
+        expect({ entry, again: parts(again) }).toEqual({ entry, again: reading.address });
+        const outside = outsideQuotes(written);
+        const named = reading.address.name !== '';
+        expect({ entry, written, outside }).toEqual({
+          entry,
+          written,
+          outside: { angleOpen: named ? 1 : 0, angleClose: named ? 1 : 0, commas: 0, ats: 1, quoteOpenAtEnd: false },
+        });
+        if (/[^\x20-\x7e]/.test(reading.address.name)) expect(written.startsWith('=?UTF-8?B?')).toBe(true);
+      }
+    }
+    // The run means something only if most forms were accepted.
+    expect(accepted).toBeGreaterThan(1000);
+  });
+
+  it('writes a To of several entries that a reader splits into exactly those entries', () => {
+    const entries = ['"Okoye, Rita" <rita@acme.example>', 'jo@x.example (Doe, Jo)', '"a<b" <x@y.example>', 'Ana Ruíz <ana@example.com>', 'b@example.com'];
+    const raw = buildRfc2822({ from: 'me@example.com', to: entries, bodyText: 'x' });
+    const to = /\r\nTo: ((?:[^\r]|\r\n )*)\r\n/.exec(raw)?.[1]?.replace(/\r\n /g, ' ') ?? '';
+    const outside = outsideQuotes(to);
+    expect(outside.commas).toBe(entries.length - 1);
+    expect(outside.angleOpen).toBe(4);
+    expect(outside.ats).toBe(entries.length);
+    expect(to).toBe('"Okoye, Rita" <rita@acme.example>, "Doe, Jo" <jo@x.example>, "a<b" <x@y.example>, =?UTF-8?B?QW5hIFJ1w616?= <ana@example.com>, b@example.com');
+  });
+});
 
 describe('an address entry is read into a name and a mailbox', () => {
   it.each([

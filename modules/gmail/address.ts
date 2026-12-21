@@ -3,7 +3,7 @@
 // program gave never reaches the header, so what was checked is what is sent.
 
 import { holdsControlCharacter } from './control_characters';
-import { decodeEncodedWords } from './encoded_word';
+import { decodeEncodedWords, encodedWord } from './encoded_word';
 
 export interface Address {
   /** As a reader shows it: unquoted, unescaped, encoded words decoded. Empty for none. */
@@ -124,4 +124,17 @@ export function parseAddress(entry: string): AddressReading {
   if (text.includes('<')) return readNamed(text);
   if (text.includes('(')) return readCommented(text);
   return withName('', readMailbox(text));
+}
+
+/**
+ * The one writer of an address. A name of printable ASCII goes in quotes with
+ * `\` and `"` escaped, so no character of it can end the name early; a name
+ * with any character outside ASCII is one encoded word, which a reader decodes
+ * only outside quotes.
+ */
+export function writeAddress(address: Address): string {
+  const mailbox = `${address.local}@${address.domain}`;
+  if (address.name === '') return mailbox;
+  const name = /^[\x20-\x7e]*$/.test(address.name) ? `"${address.name.replace(/[\\"]/g, '\\$&')}"` : encodedWord(address.name);
+  return `${name} <${mailbox}>`;
 }

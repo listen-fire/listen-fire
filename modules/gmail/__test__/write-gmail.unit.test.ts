@@ -217,7 +217,7 @@ describe('replying inside a thread', () => {
       '<first@northwind.example> <parent@northwind.example>',
     );
     expect(header(sent[0], 'Subject')).toBe('Re: Quarterly figures');
-    expect(header(sent[0], 'To')).toBe('Rita Okoye <rita@northwind.example>');
+    expect(header(sent[0], 'To')).toBe('"Rita Okoye" <rita@northwind.example>');
   });
 
   it('does not stack Re: on a conversation that already carries one', async () => {
@@ -311,7 +311,7 @@ describe('a draft, left unsent in the mailbox', () => {
     expect(drafted[0].threadId).toBe('thread-7');
     expect(header(drafted[0], 'In-Reply-To')).toBe('<parent@northwind.example>');
     expect(header(drafted[0], 'Subject')).toBe('Re: Quarterly figures');
-    expect(header(drafted[0], 'To')).toBe('Rita Okoye <rita@northwind.example>');
+    expect(header(drafted[0], 'To')).toBe('"Rita Okoye" <rita@northwind.example>');
     expect(result.data).toMatchObject({ 'Thread Id': 'thread-7', Subject: 'Re: Quarterly figures' });
   });
 
