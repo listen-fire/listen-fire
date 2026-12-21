@@ -189,9 +189,10 @@ export function changesSince(tool: McpTool, args: Record<string, unknown>): stri
 /** The longest tool name MCP recommends. */
 export const MAX_TOOL_NAME_CHARS = 128;
 
-/** A name as printed: quoted, control characters escaped, and cut when long, so a name can never move a terminal or fill a screen. */
+/** A name as printed: quoted, control characters escaped, and cut when long, so a name can never move a terminal or fill a screen. JSON escapes only the C0 ones, so DEL and the C1 ones (U+0080 to U+009F, which some terminals obey) are escaped here. */
 function shown(name: string): string {
-  return JSON.stringify(name.length > 40 ? `${name.slice(0, 40)}…` : name);
+  // eslint-disable-next-line no-control-regex
+  return JSON.stringify(name.length > 40 ? `${name.slice(0, 40)}…` : name).replace(/[\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 function whyUnusable(name: string): string | undefined {

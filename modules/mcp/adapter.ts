@@ -82,7 +82,10 @@ export class McpAdapter extends BaseAdapter {
    *  its arguments; its result is what the write's handle reads. A failure
    *  before the call left did nothing, and says so. */
   async createRecord(input: WriteInput): Promise<WriteResult> {
-    const connection = await this.connection();
+    // A credential or a setting that cannot be used: nothing was sent.
+    const connection = await this.connection().catch((error: unknown) => {
+      throw new WriteNotAppliedError(error instanceof Error ? error.message : String(error));
+    });
     const args = Object.fromEntries(Object.entries(input.fields ?? {}).filter(([, value]) => value !== undefined && value !== null));
     const { tool, result } = await connection
       .call(input.recordType, args, (tool) => {

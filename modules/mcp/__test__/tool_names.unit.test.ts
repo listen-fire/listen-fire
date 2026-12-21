@@ -40,6 +40,14 @@ describe('tool names', () => {
     expect(await a.describe('')).toBeNull();
   });
 
+  it('prints DEL and the C1 controls escaped in the warning, as JSON leaves them raw', async () => {
+    fake.tools = [tool('fine'), tool('csi\u009b2J'), tool('del\u007f')];
+    await adapter().listEntryPoints();
+    expect(warnings[0]).toContain('"csi\\u009b2J" (has a control character)');
+    expect(warnings[0]).toContain('"del\\u007f" (has a control character)');
+    expect(warnings[0]).not.toMatch(/[\u007f-\u009f]/);
+  });
+
   it('fails the listing by name when two tools have one name', async () => {
     fake.tools = [tool('search', true), tool('other'), tool('search')];
     await expect(adapter().listEntryPoints()).rejects.toThrow('lists two tools named "search": a program could call the wrong one');

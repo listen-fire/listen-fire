@@ -162,6 +162,13 @@ describe('a failed call to a tool that changes things', () => {
     expect((error as Error).message).toContain('refused the credential (HTTP 401)');
   });
 
+  it('a credential that holds no usable url was not applied: nothing was sent', async () => {
+    const write = new McpAdapter(async () => new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: '', token: 't0k' }), fetch)).createRecord(WRITE);
+    const error = await failureOf(write);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect((error as Error).message).toContain('the credential holds no server url');
+  });
+
   it('a connection never made was not applied', async () => {
     const gone = await startFakeMcpServer({ kind: 'issues', token: 't0k' });
     const url = gone.url;

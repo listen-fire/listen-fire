@@ -10,7 +10,7 @@ It is a WebAssembly component (`dist/mcp.wasm`), run by listen-fire itself: no N
 - **The credential's `url` field keeps its name.** A connection saved before the module became a component reads as it did.
 - **Which addresses the Node host lends.** The command line tool lends the address as typed, over http or https. A program that embeds the Node host lends https on port 443 only, unless it allows others.
 - **Limits on what a server sends**, each a setting (below). A server that sends more fails the call, saying which setting it passed.
-- **A server must end its answer's stream after the result.** The host hands over an answer once its whole body has arrived (or its first megabyte, if it is longer). A server that sends the result and leaves the stream open leaves the call waiting until the `request_timeout_ms` limit (60 seconds by default), and the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result`.
+- **A server must end its answer's stream after the result.** The host hands over an answer once its whole body has arrived (or its first megabyte, if it is longer). A server that sends the result and leaves the stream open leaves the call waiting until the `request_timeout_ms` limit (60 seconds by default), and the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result (raise the setting request_timeout_ms)`.
 
 ## A connected server is trusted
 
@@ -39,7 +39,7 @@ Set them when connecting the module, one `--setting <name>=<value>` each. A valu
 Each connection's types are its server's tools, read from the server (`tools/list`) when the connection is described: at `listen-fire check`, and when a run's files are loaded. A changed tool list takes effect at the next describe.
 
 - **A tool whose name cannot be used is left out**, with a warning: an empty name, a name with a control character, or one over 128 characters. Two tools with one name fail the listing, naming it.
-- **A call lists the tools again** in its own session, one more request, and is sent only if its arguments still match the tool as the server lists it then, by name and by which are required (never by value). A tool that is gone, a required argument the program does not send, or an argument the tool no longer has fails by name before anything is sent, and says to run `listen-fire check` again.
+- **A call lists the tools again** in its own session, one request for each page of tools up to the page that holds the tool, each counted against the host's request limits, and is sent only if its arguments still match the tool as the server lists it then, by name and by which are required (never by value). A tool that is gone, a required argument the program does not send, or an argument the tool no longer has fails by name before anything is sent, and says to run `listen-fire check` again.
 
 - **A tool that changes things** (anything its server does not mark `readOnlyHint`, or marks `destructiveHint`) is a type a movement writes. Its arguments are the written fields; the call's answer is read off the write's handle.
 - **A read-only tool** is a type a movement reads from the connection's root. Its arguments are the `==` tests of the hop's `WHERE`; the call answers one record holding the arguments and the answer.
