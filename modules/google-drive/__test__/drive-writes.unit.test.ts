@@ -6,7 +6,7 @@ import type { ModuleLog } from 'module-kit';
 import type { WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
-import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
 
@@ -79,5 +79,18 @@ describe.each(WRITES)('$what that fails', ({ before, write, names }) => {
     await expect(failed).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     await expect(failed).rejects.toThrow(names);
     expect(sent.filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+});
+
+describe('a copy Google refuses', () => {
+  it('is not applied, in words that say why, when Google does not find the source or the folder (404)', async () => {
+    const notFound = (): Response => Response.json({ error: { code: 404, message: 'File not found: doc-1.' } }, { status: 404 });
+    const copy = WRITES.find((w) => w.what === 'a copy');
+    if (copy === undefined) throw new Error('no copy write');
+    const { adapter, sent } = harness([notFound]);
+    const failed = adapter.createRecord(copy.write);
+    await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(failed).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/^Google Drive cannot copy doc-1: it was not found, or this connection was not granted it/) });
+    expect(sent).toHaveLength(1);
   });
 });
