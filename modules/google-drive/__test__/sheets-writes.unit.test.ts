@@ -2,12 +2,13 @@
 // scripted Google: the same one rule as Drive's. A 4xx other than 408: not
 // applied. A 408, a 5xx, a cut connection, or a 2xx whose answer cannot be
 // used: may have applied, sent once, naming the spreadsheet. A spreadsheet
-// made and then not kept is named by its id.
+// made and then not kept, or not shared with the team, is named by its id.
 
 import type { ModuleLog } from 'module-kit';
 import type { WriteInput } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
+import { memoryKv } from 'module-kit/embed';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleSheetsAdapter } from '../sheets/adapter';
@@ -142,9 +143,57 @@ describe.each(WRITES)('$what that fails', ({ reads, run, readsAnswer, names }) =
 describe('a spreadsheet made and then not kept', () => {
   it('may have applied, naming the spreadsheet that exists, when keeping its grant fails', async () => {
     const { fetch } = scripted([json({ spreadsheetId: 'ss-new' })]);
-    const adapter = new GoogleSheetsAdapter({ client: async () => client(fetch), kv: refusingKv('the store is down'), log: quiet, tenant: 't' });
+    const adapter = new GoogleSheetsAdapter({ client: async () => client(fetch), kv: { ...refusingKv('the store is down'), get: async () => undefined }, log: quiet, tenant: 't' });
     const failed = adapter.createRecord({ recordType: 'Spreadsheet', fields: { Title: 'Report' }, mutationContext: {} as never } as WriteInput);
     await expect(failed).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     await expect(failed).rejects.toThrow("Google Sheets: creating the spreadsheet 'Report' made the spreadsheet ss-new, but the store is down. Look in Google Drive before running again.");
+  });
+});
+
+describe('a spreadsheet made and then not shared with the team', () => {
+  const team = ['ann@example.com', 'bo@example.com'];
+  const made = json({ spreadsheetId: 'ss-new' });
+  const create = async (answers: Array<() => Response>, emails: unknown = team) => {
+    const kv = memoryKv();
+    await kv.set('team/emails', emails);
+    const { sent, fetch } = scripted(answers);
+    const adapter = new GoogleSheetsAdapter({ client: async () => new GoogleSheetsApiClient({ accessToken: async () => 't', fetch, baseUrl: 'https://sheets.test', retry: { sleep: async () => {} } }), kv, log: quiet, tenant: 't' });
+    const result = adapter.createRecord({ recordType: 'Spreadsheet', fields: { Title: 'Report' }, mutationContext: {} as never } as WriteInput);
+    return { result, sent, shares: () => sent.filter((r) => r.includes('/permissions')) };
+  };
+
+  it('is made and shared with every address in the team, and the write succeeds', async () => {
+    const { result, shares } = await create([made, json({}), json({})]);
+    await expect(result).resolves.toMatchObject({ externalId: 'ss-new' });
+    expect(shares()).toHaveLength(2);
+  });
+
+  it.each([
+    ['403', json({ error: { code: 403, message: 'The user does not have sufficient permissions' } }, 403)],
+    ['500', json({ error: { code: 500, message: 'Backend Error' } }, 500)],
+    [
+      'a cut connection',
+      (): Response => {
+        throw new TypeError('fetch failed: the connection was reset');
+      },
+    ],
+  ])('may have applied, naming the spreadsheet and who it was not shared with, when the share answers %s; the next address is not tried', async (_what, failing) => {
+    const { result, shares } = await create([made, failing]);
+    await expect(result).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(result).rejects.toThrow(/^Google Sheets: creating the spreadsheet 'Report' made the spreadsheet ss-new, but sharing it with ann@example\.com failed or may not have happened: .+\. Look in Google Drive before running again\.$/);
+    expect(shares()).toHaveLength(1);
+  });
+
+  it('fails by name before anything is made when a team address is not one', async () => {
+    const { result, sent } = await create([], ['ann@example.com', 'bo.example.com']);
+    await expect(result).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(result).rejects.toThrow('Google Sheets: the team email "bo.example.com" is not an email address, so the spreadsheet was not made. Fix the team\'s emails and run again.');
+    expect(sent).toEqual([]);
+  });
+
+  it('fails before anything is made when the team emails are not a list', async () => {
+    const { result, sent } = await create([], 'ann@example.com');
+    await expect(result).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect(sent).toEqual([]);
   });
 });

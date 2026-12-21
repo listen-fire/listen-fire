@@ -760,13 +760,16 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       if (title === '') {
         throw new Error('GoogleSheetsAdapter.createRecord(Spreadsheet): "Title" is required.');
       }
+      // An app-created sheet is owned by the CONNECTED Google account, so it
+      // is shared with the rest of the team. The addresses are checked before
+      // the sheet is made: a bad one fails a write that has changed nothing.
+      const team = await this.teamToShareWith();
       const created = await client.createSpreadsheet({ title, call });
       call.exists(`the spreadsheet ${created.spreadsheetId}`);
       await this.grants.grant({ spreadsheetId: created.spreadsheetId, name: title });
-      // Best-effort: an app-created sheet is owned by the CONNECTED Google
-      // account — share it with the rest of the team so it isn't invisible
-      // to everyone else. A share failure never fails the write.
-      await this.shareWithTeam({ client, spreadsheetId: created.spreadsheetId, call });
+      for (const email of team) {
+        await client.addWriterPermission({ spreadsheetId: created.spreadsheetId, email, call });
+      }
       return {
         adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
         externalId: created.spreadsheetId,
@@ -879,33 +882,16 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    *  (`ss-[:Cells]->`, existing-or-created via unique by Title) — else the
    *  team's single grant, else guidance to compose through the node. The
    *  spreadsheet is never named by a string field on the leaf write. */
-  /** Writer access for every team member's primary email (skipping the
-   *  connected account's own address is unnecessary — Drive treats sharing
-   *  with the owner as a no-op). Best-effort per address. */
-  private async shareWithTeam(input: { client: GoogleSheetsApiClient; spreadsheetId: string; call: WriteCall }): Promise<void> {
-    const { client, spreadsheetId, call } = input;
-    let emails: string[] = [];
-    try {
-      emails = (await this.grants.teamEmails()).filter((e) => e.includes('@'));
-    } catch (err) {
-      this.log.warn('[GoogleSheetsAdapter] team-email lookup for sharing failed', {
-        teamId: this.tenant,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
+  /** The team's addresses a new spreadsheet is shared with, each one checked: the
+   *  connected account's own is no exception (Drive treats sharing with the
+   *  owner as a no-op). */
+  private async teamToShareWith(): Promise<string[]> {
+    const emails = await this.grants.teamEmails();
+    const bad = emails.find((email) => !email.includes('@'));
+    if (bad !== undefined) {
+      throw new Error(`Google Sheets: the team email ${JSON.stringify(bad)} is not an email address, so the spreadsheet was not made. Fix the team's emails and run again.`);
     }
-    for (const email of emails) {
-      try {
-        await client.addWriterPermission({ spreadsheetId, email, call });
-      } catch (err) {
-        this.log.warn('[GoogleSheetsAdapter] sharing created spreadsheet failed', {
-          teamId: this.tenant,
-          spreadsheetId,
-          email,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    return emails;
   }
 
   private async resolveTargetSpreadsheet(

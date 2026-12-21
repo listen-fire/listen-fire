@@ -139,18 +139,23 @@ class GoogleSheetsApiClient {
   }): Promise<void> {
     const write = call ?? callFor(undefined, { subject: `Google Sheets: sharing the spreadsheet ${spreadsheetId}`, change: 'shared it', look: lookAt(spreadsheetId) });
     return writing(write, async () => {
-      const authorization = await this.bearer();
-      const url = `${this.driveBaseUrl}/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`;
-      const response = await this.sending(write)(url, {
-        method: 'POST',
-        headers: {
-          Authorization: authorization,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ role: 'writer', type: 'user', emailAddress: email }),
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to share spreadsheet: ${await answerText(response)}`);
+      try {
+        const authorization = await this.bearer();
+        const url = `${this.driveBaseUrl}/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`;
+        const response = await this.sending(write)(url, {
+          method: 'POST',
+          headers: {
+            Authorization: authorization,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ role: 'writer', type: 'user', emailAddress: email }),
+        });
+        if (!response.ok) {
+          throw new Error(`Google answered HTTP ${response.status}: ${await answerText(response)}`);
+        }
+      } catch (error) {
+        // Said here, where the address is known, so a spreadsheet made and then not shared names who it was not shared with.
+        throw new Error(`sharing it with ${email} failed or may not have happened: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     });
   }
