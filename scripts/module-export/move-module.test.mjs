@@ -16,7 +16,7 @@ import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, chec
 import { packedManifestOf, problemsWith } from './judge-packed.mjs';
 import { parseWorkflow } from './workflow-yaml.mjs';
 import { entriesOfFolder, rawTarball } from './fixtures/npm-form-tar.mjs';
-import { bareInstallBeside, differences, filesIn, isEngines, isHostName, isRegistryRange, lfNodeOf, listedCounts, listedEntries, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, filesIn, hiddenInstallScripts, placedManifest, isEngines, isHostName, isRegistryRange, lfNodeOf, listedCounts, listedEntries, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2523,6 +2523,14 @@ test('gate: a packed file is read only up to the size limit before it is unpacke
   const listed = path.join(path.dirname(file), 'array.tgz');
   fs.writeFileSync(listed, rawTarball([{ name: 'package/package.json', body: '[1]' }]));
   assert.match(gate({}, listed).stderr, /could not be read: its package\.json is not a JSON object.*NODE_MODULE_PACKAGE_DIFFERS/);
+  const mark = '\ufeff';
+  const bommed = (name, files) => {
+    const at = path.join(path.dirname(file), name);
+    fs.writeFileSync(at, rawTarball(files));
+    return gate({}, at).stderr;
+  };
+  assert.match(bommed('bom-manifest.tgz', [{ name: 'package/package.json', body: `${mark}{"name":"x","version":"1.0.0"}` }]), /could not be read: its package\.json is not a JSON object: it starts with a byte order mark.*NODE_MODULE_PACKAGE_DIFFERS/);
+  assert.match(bommed('bom-list.tgz', [{ name: 'package/package.json', body: '{"name":"x","version":"1.0.0"}' }, { name: 'package/npm-shrinkwrap.json', body: `${mark}{"packages":{}}` }]), /could not be read: its npm-shrinkwrap\.json is not a JSON object: it starts with a byte order mark.*NODE_MODULE_PACKAGE_DIFFERS/);
 });
 
 test('gate: the facts printed for the modules list are counted from the module\'s own shrinkwrap, the same on every machine: every entry under packages, the root (the module) included, an optional one for another system included, and the entries that declare install scripts', () => {
@@ -2597,6 +2605,25 @@ test('gate: a placed package whose shrinkwrap entry is marked dev: true is refus
   const placed = { 'node_modules/tooling': { version: '1.0.0', integrity: realSri('t') } };
   const problems = differences({ placed, onDisk: new Map(), expected, whose }).filter((problem) => problem.includes('tooling'));
   assert.deepEqual(problems, [`one package different: npm placed tooling@1.0.0 at node_modules/tooling, which ${whose} marks dev: true; npm leaves such an entry out of an install, and the list does not count it`]);
+});
+
+test('gate: a placed package.json is read as npm reads it: a leading byte order mark dropped, then parsed; one that still is not a JSON object is refused by name, never read as no scripts', () => {
+  const folder = fs.realpathSync(scratch());
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  put(folder, 'node_modules/leaf/package.json', '{"name":"leaf","version":"1.0.0","scripts":{"postinstall":"node -e 0"}}');
+  fs.writeFileSync(path.join(folder, 'node_modules/leaf/package.json'), Buffer.concat([bom, Buffer.from('{"name":"leaf","version":"1.0.0","scripts":{"postinstall":"node -e 0"}}')]));
+  assert.deepEqual(packagesOnDisk(folder).get('node_modules/leaf'), { name: 'leaf', version: '1.0.0' }, 'the mark is dropped, then it is parsed');
+  const shrinkwrap = { name: '@listen-fire/mod', version: '1.0.0', packages: { '': {}, 'node_modules/leaf': { version: '1.0.0' } } };
+  const placed = { 'node_modules/leaf': { name: 'leaf', version: '1.0.0' } };
+  const problems = hiddenInstallScripts({ folder, placed, shrinkwrap, name: '@listen-fire/mod' });
+  assert.equal(problems.length, 1, 'the script behind the mark is seen');
+  assert.match(problems[0], /leaf@1\.0\.0 at node_modules\/leaf declares an install script \(its package\.json names postinstall\)/);
+  for (const bytes of ['[1]', '{"name":', '', 'null']) {
+    fs.writeFileSync(path.join(folder, 'node_modules/leaf/package.json'), Buffer.concat([bom, Buffer.from(bytes)]));
+    assert.throws(() => placedManifest(folder, 'node_modules/leaf'), (error) => error instanceof PinRefusal && error.message.includes('the package.json npm placed at node_modules/leaf is not a JSON object (read as npm reads it, a leading byte order mark dropped)'), bytes);
+    assert.throws(() => packagesOnDisk(folder), (error) => error instanceof PinRefusal && error.message.includes('node_modules/leaf is not a JSON object'), bytes);
+    assert.throws(() => hiddenInstallScripts({ folder, placed, shrinkwrap, name: '@listen-fire/mod' }), (error) => error instanceof PinRefusal && error.message.includes('node_modules/leaf is not a JSON object'), bytes);
+  }
 });
 
 test('the module\'s CONTRIBUTING says the one counting rule, and that the list\'s check and listen-fire add hold the entry to it', () => {

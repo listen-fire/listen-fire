@@ -176,6 +176,21 @@ export function stagingFiles({ manifest, file, integrity, tree }) {
 }
 
 /**
+ * A placed package's own package.json (`place` its place under `folder`), read as npm reads it: a leading byte order mark dropped, then
+ * parsed. One that still is not a JSON object is refused by name: never read as a package with no scripts.
+ */
+export function placedManifest(folder, place) {
+  let bytes = fs.readFileSync(path.join(folder, place, 'package.json'));
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
+  let value;
+  try {
+    value = JSON.parse(bytes.toString('utf8'));
+  } catch {}
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Refusal(`the package.json npm placed at ${place} is not a JSON object (read as npm reads it, a leading byte order mark dropped)`);
+  return value;
+}
+
+/**
  * What is under a node_modules folder, by place. A package's folder is named by its own package.json: { name, version }; a link is { link: true };
  * anything else a node_modules folder may not hold is { stray: <what it is> }. Node looks a name up in a node_modules folder as a file before it
  * tries the folder, so a stray file such as node_modules/lodash.js, or a folder whose name starts with a dot, would run in place of a pinned
@@ -220,7 +235,7 @@ export function packagesOnDisk(folder, under = 'node_modules', top = path.join(f
         continue;
       }
       const manifestAt = path.join(folder, place, 'package.json');
-      const own = fs.existsSync(manifestAt) ? JSON.parse(fs.readFileSync(manifestAt, 'utf8')) : {};
+      const own = fs.existsSync(manifestAt) ? placedManifest(folder, place) : {};
       found.set(place, { name: own.name, version: own.version });
       for (const [inner, value] of contentsOnDisk(folder, place, top)) found.set(inner, value);
     }
@@ -435,16 +450,13 @@ function startsOf({ folder, name }) {
  * held to the shrinkwrap's root entry. A package npm did not place on this machine is not fetched here: the modules list's check reads each
  * pinned package from its own file on the registry, placed or not.
  */
-function hiddenInstallScripts({ folder, placed, shrinkwrap, name }) {
+export function hiddenInstallScripts({ folder, placed, shrinkwrap, name }) {
   const whose = `${shrinkwrap.name}@${shrinkwrap.version}'s ${SHRINKWRAP}`;
   const problems = [];
   for (const [at, record] of Object.entries(placed)) {
     const pinned = shrinkwrap.packages?.[at === `node_modules/${name}` ? '' : at];
     if (pinned === undefined || pinned.hasInstallScript === true) continue;
-    let manifest = {};
-    try {
-      manifest = JSON.parse(fs.readFileSync(path.join(folder, at, 'package.json'), 'utf8'));
-    } catch {}
+    const manifest = fs.existsSync(path.join(folder, at, 'package.json')) ? placedManifest(folder, at) : {};
     const declared = ['preinstall', 'install', 'postinstall'].filter((script) => typeof manifest?.scripts?.[script] === 'string').map((script) => `its package.json names ${script}`);
     if (fs.existsSync(path.join(folder, at, 'binding.gyp'))) declared.push('it holds a binding.gyp, which npm builds with node-gyp');
     if (declared.length > 0) problems.push(asListenFire('NODE_MODULE_LISTING_DIFFERS', `${record.name ?? lastName(at)}@${record.version ?? ''} at ${at} declares an install script (${declared.join(', ')}), and ${whose} does not flag it (hasInstallScript), so the modules list entry's install script list would leave it out`));
@@ -981,6 +993,8 @@ async function run(args) {
   const object = (file) => {
     const text = files.get(file);
     if (text === undefined) return undefined;
+    // serde_json refuses a leading byte order mark, which npm and a TextDecoder drop.
+    if (text[0] === 0xef && text[1] === 0xbb && text[2] === 0xbf) throw refusedFile(`could not be read: its ${file} is not a JSON object: it starts with a byte order mark`);
     // serde_json reads UTF-8 text only, and refuses a \u escape of half a surrogate pair.
     let decoded;
     try {
