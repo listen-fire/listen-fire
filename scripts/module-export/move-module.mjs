@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { parseWorkflow } from './workflow-yaml.mjs';
 
@@ -115,6 +116,10 @@ const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
 // The jobs of the template's release workflow that the scripts the move writes are called by (a module with a component). A template without
 // them gives the release before the split: one job that holds both rights and calls publish-module.sh in a form that no longer pushes.
 export const RELEASE_JOBS = ['verify', 'judge', 'push-component', 'publish'];
+// What each job of that workflow may hold, and nothing more: only publish holds id-token (npm's trusted publishing), only push-component holds packages (the
+// registry). A job the table does not name holds contents: read.
+const RELEASE_RIGHTS = { 'push-component': { contents: 'read', packages: 'write' }, publish: { contents: 'read', 'id-token': 'write' } };
+const READ_ONLY = { contents: 'read' };
 
 // The one line of the template's publish.yml header that says which packages' install scripts run: the move writes it from the data.
 const INSTALL_SCRIPTS_LINE = /^# The packages it names: .*$/gm;
@@ -127,7 +132,7 @@ export function releaseWorkflowWith(text, installScripts, templateRoot) {
   return text.replace(INSTALL_SCRIPTS_LINE, `# The packages it names: ${names.length === 0 ? 'none' : Object.entries(installScripts).map(([each, reason]) => `${each} (${reason})`).join('; ')}.`);
 }
 
-/** Refuses a template whose release workflow, read as YAML, lacks a job of RELEASE_JOBS. */
+/** Refuses a template whose release workflow, read as YAML, lacks a job of RELEASE_JOBS or gives any job rights other than its own. */
 export function refuseOldReleaseWorkflow(text, templateRoot) {
   const file = `${templateRoot}/.github/workflows/publish.yml`;
   const remedy = 'The template must carry the release workflow patch (template-release-workflow.patch) before a module with a component is moved.';
@@ -141,6 +146,11 @@ export function refuseOldReleaseWorkflow(text, templateRoot) {
   const missing = RELEASE_JOBS.filter((job) => !Object.hasOwn(jobs, job));
   if (missing.length > 0) {
     throw new Refusal(`the template's ${file} has no job ${missing.join(', ')} (its jobs: ${Object.keys(jobs).join(', ') || 'none'}); a module with a component is released by the jobs ${RELEASE_JOBS.join(', ')}, which the scripts the move writes are called by. ${remedy}`);
+  }
+  for (const [job, each] of Object.entries(jobs)) {
+    const wanted = RELEASE_RIGHTS[job] ?? READ_ONLY;
+    const held = each?.permissions;
+    if (!isDeepStrictEqual(held, wanted)) throw new Refusal(`the template's ${file} gives the job ${job} ${held === undefined ? 'no permissions block' : `the permissions ${JSON.stringify(held)}`}; it must hold ${JSON.stringify(wanted)} and nothing more (only publish holds id-token: write, only push-component holds packages: write). ${remedy}`);
   }
 }
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';

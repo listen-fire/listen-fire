@@ -14,6 +14,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
 import { packedManifestOf, problemsWith } from './judge-packed.mjs';
+import { parseWorkflow } from './workflow-yaml.mjs';
 import { entriesOfFolder, rawTarball } from './fixtures/npm-form-tar.mjs';
 import { bareInstallBeside, differences, filesIn, isRegistryRange, optionalLeftOut, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
@@ -119,7 +120,12 @@ function makeMainCheckout() {
 }
 
 // A release workflow with the jobs named, each a job of one step: the shape the move reads the template's publish.yml for.
-const releaseWorkflowOf = (jobs) => `name: publish\n# The packages it names: none.\non:\n  push:\n    tags:\n      - "*-v*"\njobs:\n${jobs.map((job) => `  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${job}\n`).join('')}`;
+const RIGHTS_OF_RELEASE_JOBS = { 'push-component': ['contents: read', 'packages: write'], publish: ['contents: read', 'id-token: write'] };
+// `rights` replaces the permissions of the jobs it names (a list of lines, or null for no block).
+const releaseWorkflowOf = (jobs, rights = {}) => `name: publish\n# The packages it names: none.\non:\n  push:\n    tags:\n      - "*-v*"\njobs:\n${jobs.map((job) => {
+  const lines = job in rights ? rights[job] : (RIGHTS_OF_RELEASE_JOBS[job] ?? ['contents: read']);
+  return `  ${job}:\n    runs-on: ubuntu-latest\n${lines === null ? '' : `    permissions:\n${lines.map((line) => `      ${line}\n`).join('')}`}    steps:\n      - run: echo ${job}\n`;
+}).join('')}`;
 
 function makeTemplate() {
   const template = scratch();
@@ -180,6 +186,29 @@ test('the move refuses a template whose release workflow lacks the jobs verify, 
   put(template, '.github/workflows/publish.yml', 'jobs:\n  verify: >\n    folded\n');
   git(template, 'commit', '--quiet', '-am', 'not the subset');
   refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /cannot be read as a workflow/);
+});
+test('the move refuses a template whose release workflow gives a job rights that are not its own: only publish holds id-token: write, only push-component holds packages: write, every other job contents: read', () => {
+  const fixture = makeMainCheckout();
+  const all = ['test', 'verify', 'judge', 'push-component', 'publish'];
+  for (const [rights, said] of [
+    [{ publish: ['contents: read', 'id-token: write', 'packages: write'] }, /gives the job publish the permissions \{"contents":"read","id-token":"write","packages":"write"\}; it must hold \{"contents":"read","id-token":"write"\} and nothing more/],
+    [{ judge: ['contents: read', 'id-token: write'] }, /gives the job judge the permissions \{"contents":"read","id-token":"write"\}; it must hold \{"contents":"read"\} and nothing more/],
+    [{ verify: ['contents: write'] }, /gives the job verify the permissions \{"contents":"write"\}; it must hold \{"contents":"read"\}/],
+    [{ test: ['contents: read', 'packages: write'] }, /gives the job test the permissions \{"contents":"read","packages":"write"\}; it must hold \{"contents":"read"\}/],
+    [{ 'push-component': ['contents: read'] }, /gives the job push-component the permissions \{"contents":"read"\}; it must hold \{"contents":"read","packages":"write"\}/],
+    [{ 'push-component': ['contents: read', 'packages: write', 'id-token: write'] }, /gives the job push-component the permissions .*"id-token":"write"/],
+    [{ judge: null }, /gives the job judge no permissions block; it must hold \{"contents":"read"\}/],
+  ]) {
+    const template = makeTemplate();
+    put(template, '.github/workflows/publish.yml', releaseWorkflowOf(all, rights));
+    git(template, 'commit', '--quiet', '-am', 'rights');
+    const target = path.join(scratch(), 'out');
+    refusal(() => moveModule(options(fixture, template, target), quiet), said);
+    refusal(() => moveModule(options(fixture, template, target), quiet), /The template must carry the release workflow patch/);
+    assert.ok(!fs.existsSync(target), 'nothing was written');
+  }
+  const good = makeTemplate();
+  moveModule(options(fixture, good, path.join(scratch(), 'fine')), quiet);
 });
 const filesOf = (root) => {
   const found = [];
@@ -3201,6 +3230,14 @@ test('every download-artifact step of the release workflow downloads to a folder
   const steps = codeOf(workflow).split('\n      - ').slice(1);
   const downloads = steps.map((step, index) => [step, index]).filter(([step]) => /uses: actions\/download-artifact@/.test(step));
   assert.equal(downloads.length, 2, 'the verify and publish jobs each download once');
+  const parsed = parseWorkflow(workflow).jobs;
+  const downloadsOf = (job) => parsed[job].steps.filter((step) => step.uses?.startsWith('actions/download-artifact@')).map((step) => step.with);
+  assert.deepEqual(Object.keys(parsed).map((job) => [job, downloadsOf(job)]), [
+    ['test', []],
+    ['verify', [{ name: 'tested', path: '${{ runner.temp }}/tested' }]],
+    ['publish', [{ name: 'checked', path: '${{ runner.temp }}/checked' }]],
+  ], 'every download-artifact step, by job, with its exact artifact name and path');
+  assert.deepEqual(Object.fromEntries(Object.entries(parsed).map(([job, each]) => [job, each.permissions])), { test: { contents: 'read' }, verify: { contents: 'read' }, publish: { contents: 'read', 'id-token': 'write' } }, 'only publish holds id-token: write; no job holds packages');
   for (const [step, index] of downloads) {
     const folder = step.match(/\n\s+path: (.+)/)?.[1];
     assert.match(folder ?? '', /^\$\{\{ runner\.temp \}\}\/[a-z]+$/, `${step}`);
