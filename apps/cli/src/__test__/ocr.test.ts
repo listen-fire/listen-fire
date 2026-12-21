@@ -1,104 +1,61 @@
-// The ocr slot through the real `listen-fire`: its conformance cases held against
-// listen-fire's own client of the slot's module (`listen-fire --contract-ocr-slot`), over
-// @listen-fire/document-ai before a fake Document AI and @listen-fire/models'
-// OCR install before a fake Gemini; and runs that read a deck of screenshots
-// compiled into a PDF (no text layer): `File.read` and `extractOne` in a
-// movement, a plugin's `ctx.ocr` through listen-fire's OCR door, each read's cost on
-// the run; and the empty slot saying so.
+// The ocr slot through the real `listen-fire`, filled by a process module the host starts from an
+// lf-external.yaml entry (the test module in ocr_module/): its conformance cases held against
+// listen-fire's own client of the slot's module (`listen-fire --contract-ocr-slot`); and runs that read
+// a deck of screenshots compiled into a PDF (no text layer): `File.read` and `extractOne` in a
+// movement, a plugin's `ctx.ocr` through listen-fire's OCR door, each read's cost on the run; and the
+// empty slot saying so.
 
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { OCR_METHODS } from 'engine-contracts/slots';
 import { SlotClient, commonSlotCases, ocrSlotCases, scannedPdfOf, startModule, textImage, type StartedModule } from 'movement-engine/public/module-wire';
 
-import { fakeDocumentAi, pageText, type FakeDocumentAi } from '../../../../modules/document-ai/__test__/fake_document_ai';
-import { fakeGemini, type FakeVendor } from './fake_vendors';
 import { companies, lfCommand, project } from './example';
 import { lfBinary } from './lf_bin';
+import { PAGE_MICRODOLLARS, deckText, withOcrModule } from './ocr_module/project';
 import { withAnthropicModels } from './role_module';
 
-const MODULES = resolve(__dirname, '../../../../modules');
-const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
-
-/** How node starts a module's TypeScript entry. */
-const tsx = (entry: string) => [process.execPath, '--conditions=movement-engine-internals', '--require', require.resolve('tsx/cjs'), entry];
-
-/** The package's install entry in `dir`'s externals folder, started from its source. */
-function install(dir: string, entry: string, yaml: string, serve: string): void {
-  const manifest = readFileSync(join(MODULES, yaml), 'utf8').replace(/^command: .*$/m, `command: [${tsx(join(MODULES, serve)).map((part) => JSON.stringify(part)).join(', ')}]`);
-  mkdirSync(join(dir, 'externals', entry), { recursive: true });
-  writeFileSync(join(dir, 'externals', entry, 'lf-external.yaml'), manifest);
-}
-
-/** Document AI's settings as environment variables, as a container sets them. */
-function documentAiEnv(api: FakeDocumentAi): Record<string, string> {
-  return {
-    LF_SECRET__DOCUMENT_AI__EXTERNAL: 'document_ai',
-    LF_SECRET__DOCUMENT_AI__PROJECT: 'acme-ocr',
-    LF_SECRET__DOCUMENT_AI__LOCATION: 'eu',
-    LF_SECRET__DOCUMENT_AI__PROCESSOR_ID: 'proc-1',
-    LF_SECRET__DOCUMENT_AI__CLIENT_EMAIL: 'ocr@acme-ocr.iam.gserviceaccount.com',
-    LF_SECRET__DOCUMENT_AI__PRIVATE_KEY: privateKey.replace(/\n/g, '\\n'),
-    LF_SECRET__DOCUMENT_AI__BASE_URL: api.url,
-  };
-}
-
-function documentAiProject(): string {
+/** A project whose ocr slot is the test module, and the file it appends each read to. */
+function ocrProject(env: Record<string, string> = {}): { dir: string; log: string } {
   const dir = project();
-  install(dir, 'document_ai', 'document-ai/lf-external.yaml', 'document-ai/serve.ts');
-  appendFileSync(join(dir, 'lf.yaml'), '\ncore:\n  ocr: document_ai\n');
-  return dir;
+  const log = join(mkdtempSync(join(tmpdir(), 'lf-ocr-log-')), 'reads.jsonl');
+  writeFileSync(log, '');
+  withOcrModule(dir, { ACME_OCR_LOG: log, ...env });
+  return { dir, log };
+}
+
+/** What the module was asked to read, in order. */
+function reads(log: string): Array<{ contentType: string; bytes: string }> {
+  return readFileSync(log, 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line));
 }
 
 // ── Conformance through listen-fire's client ─────────────────────────────────────────
 
-const bridges: Array<{ over: string; start(): Promise<{ lf: StartedModule; close(): Promise<void> }> }> = [
-  {
-    over: "listen-fire's client of @listen-fire/document-ai",
-    async start() {
-      const api = await fakeDocumentAi();
-      const lf = await startModule(lfBinary(), ['--contract-ocr-slot', '--dir', documentAiProject()], { env: documentAiEnv(api) });
-      return { lf, close: async () => (await lf.close(), await api.close()) };
-    },
-  },
-  {
-    over: "listen-fire's client of @listen-fire/models' OCR install",
-    async start() {
-      const gemini: FakeVendor = await fakeGemini();
-      const dir = project();
-      install(dir, 'models_ocr', 'models/lf-external.ocr.yaml', 'models/serve_ocr.ts');
-      appendFileSync(join(dir, 'lf.yaml'), '\ncore:\n  ocr: models_ocr\n');
-      const env = { LF_SECRET__MODELS_OCR__EXTERNAL: 'models_ocr', LF_SECRET__MODELS_OCR__VENDOR: 'gemini', LF_SECRET__MODELS_OCR__API_KEY: 'test-key', LF_SECRET__MODELS_OCR__BASE_URL: gemini.url };
-      const lf = await startModule(lfBinary(), ['--contract-ocr-slot', '--dir', dir], { env });
-      return { lf, close: async () => (await lf.close(), await gemini.close()) };
-    },
-  },
-];
-
-for (const bridge of bridges) {
-  describe(bridge.over, () => {
-    let started: { lf: StartedModule; close(): Promise<void> };
-    before(async () => {
-      started = await bridge.start();
-    });
-    after(async () => {
-      await started.close();
-    });
-    for (const conformance of [...commonSlotCases('ocr', OCR_METHODS), ...ocrSlotCases]) {
-      test(conformance.name, async () => {
-        await conformance.run(new SlotClient(started.lf.address, {}));
-      });
-    }
+describe("listen-fire's client of a process module filling the ocr slot", () => {
+  let started: StartedModule;
+  before(async () => {
+    started = await startModule(lfBinary(), ['--contract-ocr-slot', '--dir', ocrProject().dir]);
   });
-}
+  after(async () => {
+    await started.close();
+  });
+  for (const conformance of [...commonSlotCases('ocr', OCR_METHODS), ...ocrSlotCases]) {
+    test(conformance.name, async () => {
+      await conformance.run(new SlotClient(started.address, {}));
+    });
+  }
+});
 
 // ── Runs that read a scanned deck ───────────────────────────────────────────
 
@@ -171,24 +128,20 @@ function spent(dir: string): number[] {
   }
 }
 
-const OCR_TEXT = `>>PAGE_START<<\n${pageText(1)}\n>>PAGE_START<<\n${pageText(2)}\n`;
+const OCR_TEXT = deckText(2);
 
 test('listen-fire run: File.read of a deck of screenshots is read by the ocr slot, two pages at $0.0015 on the run', async () => {
-  const api = await fakeDocumentAi();
-  try {
-    const dir = documentAiProject();
-    withScanner(dir);
-    movement(dir, '  deck = scanner.scan()\n  write crm-[:Company]-> { Name: coalesce(File.read(deck), "none") }');
-    const run = await lfRun(dir, documentAiEnv(api));
-    assert.equal(run.code, 0, run.out);
-    assert.ok(companies(dir).includes(OCR_TEXT), `${JSON.stringify(companies(dir))}\n${run.out}`);
-    assert.equal(api.received.length, 1, run.out);
-    assert.match(api.received[0]?.path ?? '', /\/v1\/projects\/acme-ocr\/locations\/eu\/processors\/proc-1:process/);
-    assert.equal(Buffer.from(String((api.received[0]?.body.rawDocument as { content?: string } | undefined)?.content), 'base64').equals(DECK), true);
-    assert.deepEqual(spent(dir), [3000]);
-  } finally {
-    await api.close();
-  }
+  const { dir, log } = ocrProject();
+  withScanner(dir);
+  movement(dir, '  deck = scanner.scan()\n  write crm-[:Company]-> { Name: coalesce(File.read(deck), "none") }');
+  const run = await lfRun(dir, {});
+  assert.equal(run.code, 0, run.out);
+  assert.ok(companies(dir).includes(OCR_TEXT), `${JSON.stringify(companies(dir))}\n${run.out}`);
+  const asked = reads(log);
+  assert.equal(asked.length, 1, run.out);
+  assert.equal(asked[0]?.contentType, 'application/pdf');
+  assert.equal(Buffer.from(String(asked[0]?.bytes), 'base64').equals(DECK), true);
+  assert.deepEqual(spent(dir), [2 * PAGE_MICRODOLLARS]);
 });
 
 /** The Messages API the extraction asks, answering every call with `answer`. */
@@ -216,40 +169,34 @@ async function fakeAnthropic(answer: string): Promise<{ url: string; received: A
 }
 
 test('listen-fire run: extractOne over a deck of screenshots reads the text the ocr slot gave it', async () => {
-  const api = await fakeDocumentAi({ texts: ['ACME ROBOTICS', 'SERIES A: $4,000,000'] });
   const anthropic = await fakeAnthropic(JSON.stringify({ record: { name: { value: "Acme Robotics", evidence: "ACME ROBOTICS" } } }));
-  const at = await withAnthropicModels(documentAiProject(), { baseUrl: anthropic.url });
+  const { dir: base, log } = ocrProject({ ACME_OCR_TEXTS: JSON.stringify(['ACME ROBOTICS', 'SERIES A: $4,000,000']) });
+  const at = await withAnthropicModels(base, { baseUrl: anthropic.url });
   try {
     const { dir } = at;
     withScanner(dir);
     movement(dir, '  deck = scanner.scan()\n  d = extractOne([deck], node D: "the company" { name: <text> "the company\'s name" })\n  write crm-[:Company]-> { Name: coalesce(d?.name, "none") }');
-    const run = await lfRun(dir, { ...documentAiEnv(api), ...at.env });
+    const run = await lfRun(dir, at.env);
     assert.equal(run.code, 0, run.out);
-    assert.equal(api.received.length, 1, run.out);
+    assert.equal(reads(log).length, 1, run.out);
     assert.match(JSON.stringify(anthropic.received[0]), /ACME ROBOTICS[\s\S]*SERIES A: \$4,000,000/);
     assert.ok(companies(dir).includes('Acme Robotics'), `${JSON.stringify(companies(dir))}\n${run.out}`);
     const [total = 0] = spent(dir);
-    assert.ok(total > 3000, `the run spent the read's 3,000 microdollars and the model call's: ${total}`);
+    assert.ok(total > 2 * PAGE_MICRODOLLARS, `the run spent the read's ${2 * PAGE_MICRODOLLARS} microdollars and the model call's: ${total}`);
   } finally {
-    await api.close();
     await anthropic.close();
     await at.close();
   }
 });
 
 test("listen-fire run: a plugin reads a scanned PDF through listen-fire's OCR door (ctx.ocr), the read charged to the run", async () => {
-  const api = await fakeDocumentAi();
-  try {
-    const dir = documentAiProject();
-    withScanner(dir);
-    movement(dir, '  write crm-[:Company]-> { Name: scanner.read() }');
-    const run = await lfRun(dir, documentAiEnv(api));
-    assert.equal(run.code, 0, run.out);
-    assert.ok(companies(dir).includes(OCR_TEXT), `${JSON.stringify(companies(dir))}\n${run.out}`);
-    assert.deepEqual(spent(dir), [3000]);
-  } finally {
-    await api.close();
-  }
+  const { dir } = ocrProject();
+  withScanner(dir);
+  movement(dir, '  write crm-[:Company]-> { Name: scanner.read() }');
+  const run = await lfRun(dir, {});
+  assert.equal(run.code, 0, run.out);
+  assert.ok(companies(dir).includes(OCR_TEXT), `${JSON.stringify(companies(dir))}\n${run.out}`);
+  assert.deepEqual(spent(dir), [2 * PAGE_MICRODOLLARS]);
 });
 
 test('listen-fire run: with the ocr slot empty, a scanned deck has no text and the run says why', async () => {
