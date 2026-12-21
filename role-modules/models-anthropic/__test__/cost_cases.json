@@ -1,0 +1,12 @@
+{
+  "about": "What a call costs, in microdollars, under prices.json. Read by @lf/anthropic's pricing test and by the tests of the models=@lf/anthropic module, so both bill a call to the same microdollar. tokens = [input, output, cacheRead, cacheCreation]; microdollars null = no price for the key.",
+  "cases": [
+    { "key": "anthropic/claude-fable-5-1", "tokens": [12345, 6789, 4321, 987], "microdollars": 476318 },
+    { "key": "anthropic/claude-haiku-4-5", "tokens": [1, 1, 1, 1], "microdollars": 7 },
+    { "key": "anthropic/claude-opus-4-6", "tokens": [777777, 3, 123456, 2], "microdollars": 3950701 },
+    { "key": "anthropic/claude-sonnet-5", "tokens": [3, 0, 0, 0], "microdollars": 6 },
+    { "key": "anthropic/claude-sonnet-5", "tokens": [1000, 500, 0, 0], "microdollars": 7000 },
+    { "key": "anthropic/claude-haiku-4-5-20251001", "tokens": [33, 7, 5, 1], "microdollars": 70 },
+    { "key": "anthropic/not-a-model", "tokens": [1000, 500, 0, 0], "microdollars": null }
+  ]
+}

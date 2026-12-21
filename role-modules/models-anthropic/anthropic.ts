@@ -15,7 +15,7 @@
 // appears in the key taken out (`withoutKey`). A key rewritten in some other
 // way (reversed, spelled out, split apart) is not caught.
 
-import behaviour from '../../packages/anthropic/behaviour.json';
+import behaviour from './behaviour.json';
 
 const API_VERSION = '2023-06-01';
 /** A request that has not finished after this long has hung (the SDK's own default timeout). */
