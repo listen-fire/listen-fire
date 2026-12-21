@@ -23,15 +23,28 @@ pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
         }
         Given::Folder(folder) => {
             // The kit runs the file publish would send; a module that declares none is served from its source, as a bundled one is.
-            let FolderModule { name, package, folder: whole, component: _ } = module_in_folder(folder).map_err(Stop::Kit)?;
+            let module = module_in_folder(folder).map_err(Stop::Kit)?;
+            if let Some(role) = module.role {
+                role_taken(&module, role).map_err(Stop::Kit)?;
+            }
+            let FolderModule { name, package, folder: whole, .. } = module;
             Ok(facts_of(Declared { module: &name, folder: &whole, package: &Value::Object(package) })?)
         }
     }
 }
 
+/// A module that fills a role this release runs is tested as the host reaches it: as an installed module, which publish's reading
+/// of its folder makes it (a version, a built file). One that fills any other role is refused as this release refuses to run it.
+fn role_taken(module: &FolderModule, role: crate::core::Slot) -> Result<(), String> {
+    if crate::role_contract::runs(role).is_none() {
+        return Err(role_not_supported(&module.written()?, Doing::Run).to_string());
+    }
+    crate::publish_cmd::read_module_folder(&module.folder).map(|_| ()).map_err(|refusal| refusal.message)
+}
+
 /// Asked before the release's folder is looked at. The kit tests by name only the release's own
 /// modules, so a built in part is never one of them, a name a built in part had before 0.18 is not
-/// taken as the release's package of that name, and a module that fills a role cannot run in this release.
+/// taken as the release's package of that name, and no module that fills a role comes with the release.
 fn refused_by_name(name: &str) -> Result<(), String> {
     if let Some(old) = crate::core::retired(name) {
         return Err(old.in_kit());
@@ -41,7 +54,11 @@ fn refused_by_name(name: &str) -> Result<(), String> {
             "{} is built into listen-fire and has no test kit facts to run. modules test takes a module that comes with this listen-fire, or a module's folder.",
             escaped(name)
         )),
-        Ok(written) if written.role.is_some() => Err(role_not_supported(&written, Doing::Run).to_string()),
+        Ok(written) if written.role.is_some_and(|role| crate::role_contract::runs(role).is_none()) => Err(role_not_supported(&written, Doing::Run).to_string()),
+        Ok(written) if written.role.is_some() => Err(format!(
+            "{} is read as a module's name, since it holds =. No module that fills a role comes with this listen-fire. To test a module that fills a role, give its folder.",
+            escaped(name)
+        )),
         Ok(_) | Err(_) => Ok(()),
     }
 }
@@ -115,16 +132,31 @@ mod tests {
     }
 
     #[test]
-    fn a_module_that_fills_a_role_is_refused_with_its_code() {
+    fn a_module_that_fills_a_role_runs_and_one_that_fills_wake_is_refused_with_its_code() {
+        let role_folder = |role: &str| {
+            let dir = folder_with(Some(&format!(r#"{{ "version": "1.0.0", "lf": {{ "name": "@acme/echo", "role": "{role}", "component": "echo.wasm", "kit": {{ }} }} }}"#)));
+            std::fs::write(dir.join("echo.wasm"), b"built").unwrap();
+            dir
+        };
+        let limiter = role_folder("limiter");
+        let facts = facts_of_argument(&limiter.display().to_string()).unwrap_or_else(|_| panic!("the limiter's folder was refused"));
+        assert_eq!((facts.module.as_str(), facts.role), ("@acme/echo", Some(crate::core::Slot::Limiter)));
+        let wake = role_folder("wake");
+        assert_eq!(
+            kit_error(&wake.display().to_string()),
+            "wake=@acme/echo fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)"
+        );
+        assert_eq!(
+            kit_error("wake=@lf/cloud-tasks"),
+            "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)"
+        );
         assert_eq!(
             kit_error("limiter=@lf/postgres"),
-            "limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
+            "limiter=@lf/postgres is read as a module's name, since it holds =. No module that fills a role comes with this listen-fire. To test a module that fills a role, give its folder."
         );
-        let dir = folder_with(Some(&format!("{{ \"lf\": {{ \"name\": \"@lf/postgres\", \"role\": \"limiter\", {KIT} }} }}")));
-        assert_eq!(
-            kit_error(&dir.display().to_string()),
-            "limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
-        );
+        let unversioned = folder_with(Some(r#"{ "lf": { "name": "@acme/echo", "role": "models", "component": "echo.wasm", "kit": { "fake": ["true"] } } }"#));
+        std::fs::write(unversioned.join("echo.wasm"), b"built").unwrap();
+        assert!(kit_error(&unversioned.display().to_string()).ends_with("package.json gives no version, which cannot be a registry tag that listen-fire add reads. Give a version such as 0.14.0, with nothing after \"+\"."));
     }
 
     #[test]

@@ -1,0 +1,2 @@
+# Built by build.mjs, which module_kit_roles.test.ts runs first.
+*.wasm

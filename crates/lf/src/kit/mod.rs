@@ -13,6 +13,7 @@ pub mod paths;
 pub mod programs;
 pub mod proxy;
 pub mod report;
+pub mod roles;
 pub mod schema;
 pub mod shapes;
 pub mod tool;
@@ -384,6 +385,9 @@ async fn stopped_or_done(argument: &str, options: &KitOptions) -> Result<i32, St
     refused_without_live(options).map_err(Stop::Kit)?;
     let facts = given::facts_of_argument(argument)?;
     let module = facts.module.clone();
+    if options.live && facts.role.is_some() {
+        return Err(Stop::Kit("--live records what a real system answers an adapter's read program, and a module that fills a role is run by no program".into()));
+    }
     if options.live {
         return live(&module, facts, options).await;
     }
@@ -414,6 +418,9 @@ async fn interrupted() {
 }
 
 async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
+    if facts.role.is_some() {
+        return roles::tested(&facts, options).await;
+    }
     if facts.fake.is_none() {
         return functions::tested_without_vendor(&facts, options).await;
     }
@@ -550,17 +557,20 @@ struct Vendor<'a> {
 
 /// What vouches for the fake, and the messages of `runs` held against it.
 async fn vouched(vendor: &Vendor<'_>, runs: &[&ProgramRun]) -> (RestsOn, Option<Messages>) {
-    let facts = vendor.bench.facts;
-    let recorded = vendor.recorded;
-    let recorded_as = |shapes: &Shapes| Recorded { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() };
     let traffic = proxy::Traffic { exchanges: runs.iter().flat_map(|run| &run.exchanges).collect(), fake_path: vendor.fake_path, sign_in: vendor.sign_in };
-    let shape_messages = recorded.map(|shapes| shapes::messages_of(shapes, &traffic));
+    vouched_by(vendor.bench.facts, vendor.recorded, &traffic).await
+}
+
+/// What vouches for the fake, and the messages of `traffic` held against it.
+async fn vouched_by(facts: &Facts, recorded: Option<&Shapes>, traffic: &proxy::Traffic<'_>) -> (RestsOn, Option<Messages>) {
+    let recorded_as = |shapes: &Shapes| Recorded { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() };
+    let shape_messages = recorded.map(|shapes| shapes::messages_of(shapes, traffic));
     match &facts.description {
         Some(declared) => {
             let shapes = recorded.map(recorded_as);
             match description::load_description(declared).await {
                 Ok(description) => {
-                    let messages = description::messages_of(&description, &traffic);
+                    let messages = description::messages_of(&description, traffic);
                     (RestsOn::Description { url: declared.url.clone(), file_name: description.file_name, sha256: description.sha256, shapes }, Some(messages.and(shape_messages)))
                 }
                 Err(error) => (

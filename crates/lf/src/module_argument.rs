@@ -34,6 +34,16 @@ mod folder {
         pub folder: PathBuf,
         /// The built file `lf.component` names; None for a module served from its source.
         pub component: Option<PathBuf>,
+        /// `lf.role`: the role the module fills, which each command that takes a folder answers for itself.
+        pub role: Option<crate::core::Slot>,
+    }
+
+    impl FolderModule {
+        /// `role=@scope/name` for a module that fills a role, the plain name for any other.
+        pub fn written(&self) -> Result<crate::module_name::ModuleName, String> {
+            let name = crate::module_name::ModuleName::parse(&self.name).map_err(|refusal| refusal.message)?;
+            Ok(crate::module_name::ModuleName { role: self.role, ..name })
+        }
     }
 
     pub fn unresolved(folder: &Path, e: &std::io::Error) -> String {
@@ -50,17 +60,13 @@ mod folder {
             return Err(format!("{shown} is not a folder. Give the folder that holds the module's package.json."));
         }
         let NamedFolder { package, name, role } = read_named_folder(folder).map_err(|refusal| refusal.message)?;
-        if role.is_some() {
-            let written = crate::module_name::ModuleName { role, ..crate::module_name::ModuleName::parse(&name).map_err(|refusal| refusal.message)? };
-            return Err(crate::module_name::role_not_supported(&written, crate::module_name::Doing::Run).to_string());
-        }
         let declared = package.get("lf").and_then(|lf| lf.get("component")).and_then(Value::as_str).map(str::to_string);
         if let Some(component) = &declared {
             component_file(folder, component).map_err(|refusal| refusal.message)?;
         }
         let whole = folder.canonicalize().map_err(|e| unresolved(folder, &e))?;
         let component = declared.map(|component| whole.join(component));
-        Ok(FolderModule { name, package, folder: whole, component })
+        Ok(FolderModule { name, package, folder: whole, component, role })
     }
 }
 

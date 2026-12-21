@@ -3030,6 +3030,25 @@ In the clean run and in every pass, the kit judges it by what it can see, in pla
 
 The state compared is the one the host keeps for the kit's credential, before and after the run.
 
+### A module that fills a role
+
+A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is tested by its folder. No program runs it: the kit calls its role's methods one at a time.
+
+- The kit makes its project, names the module under `core:` in `lf.yaml`, and runs `connect <role>=<name> --yes` with each of `lf.kit.settings`. For models, ocr and files it also starts the fake and gives the module `base_url_override`: the kit's proxy, with the fake's path.
+- The kit's project finds the module in its folder, as it finds an adapter's. The folder is read as `modules publish` reads it, so it needs a version and a built file. Only the kit's project finds it there.
+- It starts the tool's own bridge for the role (`listen-fire --contract-<role>-slot`), which reaches the module as a run reaches it, and judges four things:
+  - `manifest`: it names the role and lists each of the role's methods.
+  - `a method it does not have`: `<role>.noSuchMethod` is refused as `method_not_implemented`.
+  - `an older protocol`: a `manifest` sent as protocol `1` is refused as `protocol_version`.
+  - `a bad request`: a request the role's contract calls bad is refused as `bad_request` (models: no system prompt; ocr and files: no bytes; judge: candidates that are not a list). The limiter's is not judged yet.
+- The line `not judged` says what the run leaves out: the hosts the module reaches, and the role's own cases.
+
+The block takes `fake`, `settings`, `onlyReads`, `slowDown`, `repeatHeader`, `kindByBody` and `description` as an adapter's does. `fake` is required for models, ocr and files, and refused for the judge and the limiter, which reach no vendor. `models` is read for a judge only: what the kit's models role answers it, each `{ "text": "…" }` or `{ "data": … }`. Refused by name:
+
+- `credential`, `oauth`, `writes`, `calls`, `deliveries`, `stateWrites`, `state`, `connectWith`, `where` and `neverPages`, for example `lf.kit.credential has no meaning for a module that fills a role: a role module takes no credential; give its key in lf.kit.settings`.
+- `base_url_override` in `settings`, or given with `--setting`: the kit gives it.
+- A module that fills any other role, by its role: `wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)`. A role module given by name is told to give its folder.
+
 ### The passes
 
 First the clean run: every program runs once, with nothing broken. It must complete. Its messages are the ones checked against the vendor's description. Then each program runs again for each kind of trouble below, on a freshly started fake. A run that no trouble reached must give the clean result.

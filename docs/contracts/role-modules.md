@@ -168,7 +168,7 @@ Other refusals have no code:
 - A module setting named `lf_tls_roots`, in any case: `module "{module}" declares a setting named lf_tls_roots, which listen-fire keeps for itself`.
 - `credential add --module` of an installed role module: `{written} fills the {role} role and takes no user credential: listen-fire connect {written} sets it up`.
 - A build with no WebAssembly support asked to run one: `{written} is an installed module, and this build of listen-fire has no WebAssembly support (install the full listen-fire)`.
-- `modules test` of a role module, by name or by folder, says the command does not work with a module that fills a role yet.
+- `modules test` of a role module by name says no module that fills a role comes with this listen-fire, and to give its folder. By folder it is tested ([a module that fills a role](adapter-protocol.md#a-module-that-fills-a-role)).
 
 `LIMITER_NODE_RETIRED` is the one place a project's own module name is refused: a project that names `postgres_limiter` under `core.limiter` gets the two commands to run.
 

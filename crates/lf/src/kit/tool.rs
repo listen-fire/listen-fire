@@ -213,12 +213,108 @@ impl Tool {
     }
 
     /// `run` that must exit 0.
-    async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, Stop> {
+    pub(super) async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, Stop> {
         let ran = self.run(args, answers, SET_UP_LIMIT).await?;
         if ran.code != 0 {
             return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args, self.withholding), ran.code, self.said(&ran)).into());
         }
         Ok(ran)
+    }
+}
+
+/// How long the bridge for a role may take to start: it compiles the module's file first.
+const BRIDGE_STARTS_WITHIN: Duration = Duration::from_secs(180);
+
+/// The tool's own bridge for a role (`listen-fire --contract-<role>-slot`), in the kit's project: it serves the module that fills
+/// the role there as a run reaches it (the same loading, counting and lending), each of the role's methods a protocol 2 call.
+pub struct Bridge {
+    url: String,
+    token: String,
+    /// Held open: the bridge ends when it closes (`LF_EXIT_WITH_PARENT`), and when it is dropped.
+    _stdin: tokio::process::ChildStdin,
+    _child: Child,
+}
+
+/// What a call through the bridge came back with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answered {
+    Result(Js),
+    Refused { code: String, message: String },
+    /// Not an answer the protocol allows, said as the bridge sent it.
+    Unreadable(String),
+}
+
+impl Tool {
+    /// The bridge for `role`, once it says where it listens. One that ends first, or never says, is the module's failure, in what it printed.
+    pub async fn bridge(&self, role: &str) -> Result<Bridge, Stop> {
+        let flag = format!("--contract-{role}-slot");
+        let dir = self.dir.display().to_string();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut command = self.command(&[flag.as_str(), "--dir", dir.as_str(), "--listen", "0"]);
+        command.env("MODULE_TOKEN", &token).env("LF_EXIT_WITH_PARENT", "1");
+        let mut child = spawned(&mut command)?;
+        let stdin = piped(child.stdin.take(), "input")?;
+        let mut lines = BufReader::new(piped(child.stdout.take(), "output")?).lines();
+        let mut stderr = piped(child.stderr.take(), "error output")?;
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let heard = said.clone();
+        tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text).await;
+            heard.lock().map(|mut said| said.push_str(&text)).ok();
+        });
+        let listening = async {
+            let mut out = Vec::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(port) = line.trim().strip_prefix("listening ") {
+                    return Ok(port.trim().to_string());
+                }
+                out.push(line);
+            }
+            let _ = child.wait().await;
+            Err(out.join("\n"))
+        };
+        let port = match tokio::time::timeout(BRIDGE_STARTS_WITHIN, listening).await {
+            Ok(Ok(port)) => port,
+            Ok(Err(out)) => {
+                // Its error output is read to its end once it has ended.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let err = said.lock().map(|said| said.clone()).unwrap_or_default();
+                let printed = [out.trim(), err.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n");
+                return Err(Stop::Module(format!("listen-fire {flag} did not start:\n{}", self.detail(&printed))));
+            }
+            Err(_) => return Err(Stop::Module(format!("listen-fire {flag} did not say where it listens within {} s", BRIDGE_STARTS_WITHIN.as_secs()))),
+        };
+        // Drained, so the bridge never waits on a full pipe.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        Ok(Bridge { url: format!("http://127.0.0.1:{port}/"), token, _stdin: stdin, _child: child })
+    }
+}
+
+impl Bridge {
+    /// One protocol call: `method` with `params`, sent as `protocol_version` speaks.
+    pub async fn call(&self, method: &str, params: Js, protocol_version: &str) -> Result<Answered, Stop> {
+        let envelope = Js::Obj(crate::obj! { "protocolVersion" => Js::str(protocol_version), "method" => Js::str(method), "params" => params, "settings" => Js::Obj(crate::json::Obj::new()) });
+        let headers = vec![("content-type".to_string(), "application/json".to_string()), ("authorization".to_string(), format!("Bearer {}", self.token))];
+        let answer = send(Outgoing { method: "POST", url: &self.url, headers: &headers, body: envelope.to_json().into_bytes(), most_answer_bytes: 96 << 20 })
+            .await
+            .map_err(|why| Stop::Kit(format!("the kit could not reach its bridge: {why}")))?;
+        Ok(answered(answer.status, &answer.body))
+    }
+}
+
+/// An envelope as protocol 2 carries it: `{ ok: true, result }` or `{ ok: false, error: { code, message } }`.
+fn answered(status: u16, body: &[u8]) -> Answered {
+    let text = String::from_utf8_lossy(body);
+    let unreadable = || Answered::Unreadable(format!("{status} {}", text.trim()));
+    let Ok(envelope) = Js::parse(body) else { return unreadable() };
+    match (status, envelope.get("ok")) {
+        (200, Some(Js::Bool(true))) => envelope.get("result").cloned().map_or_else(unreadable, Answered::Result),
+        (200, Some(Js::Bool(false))) => match (envelope.get("error").and_then(|e| e.get("code")).and_then(Js::as_str), envelope.get("error").and_then(|e| e.get("message")).and_then(Js::as_str)) {
+            (Some(code), Some(message)) => Answered::Refused { code: code.to_string(), message: message.to_string() },
+            _ => unreadable(),
+        },
+        _ => unreadable(),
     }
 }
 
@@ -263,7 +359,7 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
 }
 
 /// The module's declared settings, each given on the command line put in place of the declared one of its name.
-fn settings_of(facts: &Facts, given: &[(String, String)]) -> Vec<(String, String)> {
+pub(super) fn settings_of(facts: &Facts, given: &[(String, String)]) -> Vec<(String, String)> {
     let mut settings: Vec<(String, String)> = facts.settings.clone();
     for (name, value) in given {
         settings.retain(|(declared, _)| declared != name);

@@ -55,13 +55,40 @@ pub enum RestsOn {
 pub enum Covered {
     Adapter(Coverage),
     Functions(FunctionCoverage),
+    /// A module that fills a role: each judgment of its answers, and what the run leaves unjudged.
+    Role(RoleJudged),
 }
 
 impl Covered {
-    fn failures(&self) -> &[String] {
+    fn failures(&self) -> Vec<String> {
         match self {
-            Covered::Adapter(coverage) => &coverage.failures,
-            Covered::Functions(coverage) => &coverage.failures,
+            Covered::Adapter(coverage) => coverage.failures.clone(),
+            Covered::Functions(coverage) => coverage.failures.clone(),
+            Covered::Role(judged) => judged.judgments.iter().flat_map(|judgment| judgment.failures.iter().map(|failure| format!("{}: {failure}", judgment.name))).collect(),
+        }
+    }
+}
+
+pub struct RoleJudged {
+    pub role: String,
+    pub judgments: Vec<RoleJudgment>,
+    /// One sentence: what this run does not judge, and why.
+    pub not_judged: String,
+}
+
+pub struct RoleJudgment {
+    /// The line's label: `manifest`, `a bad request`.
+    pub name: &'static str,
+    /// What it found, when it passed.
+    pub says: String,
+    pub failures: Vec<String>,
+}
+
+impl RoleJudgment {
+    pub fn of(name: &'static str, found: Result<String, Vec<String>>) -> RoleJudgment {
+        match found {
+            Ok(says) => RoleJudgment { name, says, failures: Vec::new() },
+            Err(failures) => RoleJudgment { name, says: String::new(), failures },
         }
     }
 }
@@ -219,15 +246,31 @@ impl Report {
             out.push_str(&line(used.label, &used.says));
         }
         let covered = match &self.coverage {
-            Covered::Adapter(c) => format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of),
-            Covered::Functions(c) => format!("{} of {} functions", c.functions.done, c.functions.of),
+            Covered::Adapter(c) => Some(format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of)),
+            Covered::Functions(c) => Some(format!("{} of {} functions", c.functions.done, c.functions.of)),
+            Covered::Role(_) => None,
         };
-        out.push_str(&line("covered", &covered));
+        if let Some(covered) = covered {
+            out.push_str(&line("covered", &covered));
+        }
         if let Covered::Adapter(Coverage { second_page: SecondPage::NoReadableCollection, .. }) = &self.coverage {
             out.push_str(&line("second page", &format!("not applicable: {}", SecondPage::NO_READABLE_COLLECTION)));
         }
-        for failure in self.coverage.failures() {
-            out.push_str(&format!("  FAIL  {failure}\n"));
+        match &self.coverage {
+            Covered::Role(judged) => {
+                for judgment in &judged.judgments {
+                    out.push_str(&line(judgment.name, if judgment.failures.is_empty() { &judgment.says } else { "fails" }));
+                    for failure in &judgment.failures {
+                        out.push_str(&format!("  FAIL  {failure}\n"));
+                    }
+                }
+                out.push_str(&line("not judged", &judged.not_judged));
+            }
+            Covered::Adapter(_) | Covered::Functions(_) => {
+                for failure in self.coverage.failures() {
+                    out.push_str(&format!("  FAIL  {failure}\n"));
+                }
+            }
         }
         match &self.messages {
             None if matches!(self.rests_on, RestsOn::NoVendor) => out.push_str(&line("messages", &format!("not checked: {NO_VENDOR}"))),
@@ -364,6 +407,11 @@ impl Report {
                     Js::Obj(coverage)
                 }
                 Covered::Functions(c) => Js::Obj(obj! { "functions" => count(&c.functions), "failures" => Js::strings(&c.failures) }),
+                Covered::Role(judged) => Js::Obj(obj! {
+                    "role" => Js::str(&judged.role),
+                    "judgments" => Js::Arr(judged.judgments.iter().map(|j| Js::Obj(obj! { "name" => Js::str(j.name), "ok" => Js::Bool(j.failures.is_empty()), "says" => if j.failures.is_empty() { Js::str(&j.says) } else { Js::Null }, "failures" => Js::strings(&j.failures) })).collect()),
+                    "notJudged" => Js::str(&judged.not_judged),
+                }),
             },
             "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
                 Js::Obj(obj! {

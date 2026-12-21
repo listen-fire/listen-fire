@@ -738,6 +738,9 @@ pub fn unknown_word(word: &str, in_project: bool) -> String {
 #[cfg(feature = "kit")]
 pub async fn show_folder(folder: &std::path::Path, json: bool) -> Result<i32, String> {
     let module = crate::module_argument::module_in_folder(folder)?;
+    if module.role.is_some() {
+        return Err(crate::module_name::role_not_supported(&module.written()?, crate::module_name::Doing::Run).to_string());
+    }
     let Some(file) = &module.component else { return shown_by_the_kit(&module, json).await };
     let summary = folder_summary(&module, file).await?;
     println!("{}", if json { summary.to_json() } else { summary.to_text() });
