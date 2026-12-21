@@ -160,4 +160,27 @@ describe('the id of a record a tool call created', () => {
   it('names the tool, then a short digest', () => {
     expect(createdRecordId('create_issue', answer)).toMatch(/^create_issue:[0-9a-f]{16}$/);
   });
+
+  it('keeps the ids the first form gave, whatever walks the answer', () => {
+    expect(createdRecordId('create_issue', answer)).toBe('create_issue:6522a1dad7ce924a');
+    expect(createdRecordId('t', { b: [1, -0, 1.0, 'é"\n', true, null, [], {}], a: { z: undefined, y: [undefined, { x: 2 }] } })).toBe('t:cadfdb72ed6f4e22');
+  });
+
+  it('gives an id for an answer nested 100,000 deep, and does not throw', () => {
+    let deep: unknown = 'bottom';
+    for (let level = 0; level < 100_000; level += 1) deep = level % 2 === 0 ? [deep] : { next: deep };
+    expect(createdRecordId('create_issue', { content: deep })).toMatch(/^create_issue:[0-9a-f]{16}$/);
+  });
+
+  it('gives equal ids to equal answers with their keys in another order at every depth', () => {
+    const build = (reverse: boolean): Record<string, unknown> => {
+      let node: Record<string, unknown> = { leaf: 1, other: [{ b: 1, a: 2 }] };
+      for (let level = 0; level < 200; level += 1) {
+        const members: Array<[string, unknown]> = [['inner', node], ['index', level], ['name', `n${level}`]];
+        node = Object.fromEntries(reverse ? members.reverse() : members);
+      }
+      return node;
+    };
+    expect(createdRecordId('create_issue', build(true))).toBe(createdRecordId('create_issue', build(false)));
+  });
 });
