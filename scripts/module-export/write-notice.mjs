@@ -37,9 +37,14 @@ export function noticeText(licenses) {
   return `${HEADER}\n${body}\n`;
 }
 
+// pnpm answers a module with no production dependency in plain text, not JSON.
+export function parseLicenses(text) {
+  return text.trim().startsWith('No licenses in packages found') ? {} : JSON.parse(text);
+}
+
 export function readLicenses(folder) {
   const out = execFileSync('corepack', ['pnpm', 'licenses', 'list', '--prod', '--json'], { cwd: folder, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
-  return JSON.parse(out.toString('utf8'));
+  return parseLicenses(out.toString('utf8'));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

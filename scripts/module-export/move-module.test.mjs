@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { noticeText } from './write-notice.mjs';
+import { noticeText, parseLicenses } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
@@ -789,6 +789,9 @@ test('NOTICE is the same text for the same packages whatever order pnpm lists th
 
 test('NOTICE with no bundled package says so', () => {
   assert.ok(noticeText({}).includes('This module bundles no third-party package.'));
+  // pnpm says it in words, not JSON, when the module has no production dependency.
+  assert.deepEqual(parseLicenses('No licenses in packages found\n'), {});
+  assert.deepEqual(parseLicenses('{"MIT":[]}'), { MIT: [] });
 });
 
 // ---- a module that fills a host role (role-modules/<name>) -------------------
