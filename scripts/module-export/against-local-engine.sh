@@ -286,6 +286,22 @@ for module in "${modules[@]}"; do
   (cd "$scratch/project" && "$lf" init proj)
   (cd "$scratch/project/proj" && "$lf" add "$LF_PUBLISH_TO@$version" --yes)
   if [ -n "$role" ]; then
+    # check refuses a role module that has no value for a setting that is not optional (ROLE_MODULE_NOT_READY), and connect sets them.
+    # The values are made up, and fit what each module checks of a setting's shape; a setting named here for the first time is added to the table.
+    required="$(
+      cd "$scratch/project/proj" && "$lf" modules show "$written" --json | node -e '
+        const shown = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        const made_up = { bucket: "proof-bucket", region: "eu-west-1", access_key_id: "AKIAPROOFPROOFPROOF", secret_access_key: "proof-secret-not-real", api_key: "proof-api-key-not-real" };
+        for (const { name, optional } of shown.settings) {
+          if (optional) continue;
+          if (!(name in made_up)) { console.error(`Expected the proof to hold a made up value for the setting ${name} of ${shown.module}; it holds none: add it to the table in scripts/against-local-engine.sh.`); process.exit(1); }
+          console.log(`${name}=${made_up[name]}`);
+        }
+      '
+    )"
+    settings=()
+    while IFS= read -r setting; do [ -z "$setting" ] || settings+=(--setting "$setting"); done <<<"$required"
+    (cd "$scratch/project/proj" && "$lf" connect "$written" --yes ${settings[@]+"${settings[@]}"})
     # The project names the module for its role under core:, as docs/contracts/role-modules.md says; check then loads it and asks its manifest.
     printf 'core:\n  %s: "%s"\n' "$role" "$name" >>"$scratch/project/proj/lf.yaml"
   fi
