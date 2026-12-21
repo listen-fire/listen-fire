@@ -164,12 +164,16 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
             judgments.extend(match role {
                 Slot::Models => super::role_cases::models(&mut asking).await?,
                 Slot::Ocr => super::role_cases::ocr(&mut asking).await?,
-                Slot::Files | Slot::Judge | Slot::Limiter | Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => Vec::new(),
+                Slot::Files => super::files_cases::files(&mut asking).await?,
+                Slot::Judge | Slot::Limiter | Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => Vec::new(),
             });
             // The clean calls' requests, which the vendor's description is checked against; each pass starts its own fake.
             let exchanges = proxy.take();
             fake.stop().await;
-            judgments.extend(super::role_cases::trouble_passes(&mut asking, role).await?);
+            judgments.extend(match role {
+                Slot::Files => super::files_cases::trouble_passes(&mut asking).await?,
+                Slot::Models | Slot::Ocr | Slot::Judge | Slot::Limiter | Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => super::role_cases::trouble_passes(&mut asking, role).await?,
+            });
             drop(bridge);
             let traffic = super::proxy::Traffic { exchanges: exchanges.iter().collect(), fake_path: &fake_path, sign_in: &[] };
             let recorded = Shapes::read(&facts.folder)?;

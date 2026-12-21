@@ -5,6 +5,7 @@ pub mod compare;
 pub mod coverage;
 pub mod description;
 pub mod fake;
+pub mod files_cases;
 pub mod facts;
 pub mod functions;
 pub mod given;

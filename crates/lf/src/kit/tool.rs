@@ -235,6 +235,8 @@ const BRIDGE_STARTS_WITHIN: Duration = Duration::from_secs(180);
 pub struct Bridge {
     url: String,
     token: String,
+    /// Its error output, where the host writes the operator's lines (a files module's own refusal among them).
+    said: Said,
     /// Held open: the bridge ends when it closes (`LF_EXIT_WITH_PARENT`), and when it is dropped.
     _stdin: tokio::process::ChildStdin,
     _child: Child,
@@ -263,12 +265,14 @@ impl Tool {
         let stdin = piped(child.stdin.take(), "input")?;
         let mut lines = BufReader::new(piped(child.stdout.take(), "output")?).lines();
         let mut stderr = piped(child.stderr.take(), "error output")?;
-        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let said: Said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = said.clone();
+        // Kept as it comes: a judgment reads the lines the host wrote for the operator during one call (`Bridge::said_since`).
         tokio::spawn(async move {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text).await;
-            heard.lock().map(|mut said| said.push_str(&text)).ok();
+            let mut chunk = vec![0u8; 8192];
+            while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+                heard.lock().map(|mut said| said.extend_from_slice(&chunk[..read])).ok();
+            }
         });
         let listening = async {
             let mut out = Vec::new();
@@ -286,7 +290,7 @@ impl Tool {
             Ok(Err(out)) => {
                 // Its error output is read to its end once it has ended.
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                let err = said.lock().map(|said| said.clone()).unwrap_or_default();
+                let err = said.lock().map(|said| String::from_utf8_lossy(&said).into_owned()).unwrap_or_default();
                 let printed = [out.trim(), err.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n");
                 return Err(Stop::Module(format!("listen-fire {flag} did not start:\n{}", self.detail(&printed))));
             }
@@ -294,11 +298,28 @@ impl Tool {
         };
         // Drained, so the bridge never waits on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        Ok(Bridge { url: format!("http://127.0.0.1:{port}/"), token, _stdin: stdin, _child: child })
+        Ok(Bridge { url: format!("http://127.0.0.1:{port}/"), token, said, _stdin: stdin, _child: child })
     }
 }
 
+/// What the bridge wrote to its error output so far.
+type Said = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+/// How long the host's lines for a call that has answered may take to reach the kit: they are written before the answer is sent.
+const SAID_SETTLES_WITHIN: Duration = Duration::from_millis(100);
+
 impl Bridge {
+    /// Where its error output ends now: `said_since` of this mark gives what the calls after wrote.
+    pub fn mark(&self) -> usize {
+        self.said.lock().map(|said| said.len()).unwrap_or(0)
+    }
+
+    /// What the bridge wrote to its error output after `mark`, once the calls made since have answered.
+    pub async fn said_since(&self, mark: usize) -> String {
+        tokio::time::sleep(SAID_SETTLES_WITHIN).await;
+        self.said.lock().map(|said| String::from_utf8_lossy(said.get(mark..).unwrap_or_default()).into_owned()).unwrap_or_default()
+    }
+
     /// One protocol call: `method` with `params`, sent as `protocol_version` speaks.
     pub async fn call(&self, method: &str, params: Js, protocol_version: &str) -> Result<Answered, Stop> {
         let envelope = Js::Obj(crate::obj! { "protocolVersion" => Js::str(protocol_version), "method" => Js::str(method), "params" => params, "settings" => Js::Obj(crate::json::Obj::new()) });

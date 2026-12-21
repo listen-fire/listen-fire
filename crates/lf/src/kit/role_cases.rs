@@ -145,14 +145,7 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>, role: Slot) -> R
     let Some((method, params, answer_ok)) = troubled_call(role) else { return Ok(Vec::new()) };
     let mut judged = Vec::new();
     for pass in READ_PASSES {
-        let fake = start_fake(asking.facts, FAKE_STARTS_WITHIN).await?;
-        if fake.path != asking.fake_path {
-            let printed = fake.path.clone();
-            fake.stop().await;
-            return Err(Stop::Module(format!("the fake printed the path {printed} on a fresh start, {} the first time: base_url_override holds the first, so a fake prints the same path each time", asking.fake_path)));
-        }
-        asking.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
-        asking.proxy.trouble(pass.trouble(asking.facts.slow_down.as_ref()));
+        let fake = troubling(asking, pass).await?;
         let started = Instant::now();
         let answered = asking.bridge.call(method, params.clone(), crate::protocol::PROTOCOL_VERSION).await;
         let took = started.elapsed();
@@ -164,6 +157,19 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>, role: Slot) -> R
         judged.push(asking.withheld.judged(pass.label(), found)?);
     }
     Ok(judged)
+}
+
+/// A fresh fake, the proxy pointed at it and breaking its answers as `pass` says.
+pub(super) async fn troubling(asking: &Asking<'_, '_>, pass: Pass) -> Result<super::fake::Fake, Stop> {
+    let fake = start_fake(asking.facts, FAKE_STARTS_WITHIN).await?;
+    if fake.path != asking.fake_path {
+        let printed = fake.path.clone();
+        fake.stop().await;
+        return Err(Stop::Module(format!("the fake printed the path {printed} on a fresh start, {} the first time: base_url_override holds the first, so a fake prints the same path each time", asking.fake_path)));
+    }
+    asking.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
+    asking.proxy.trouble(pass.trouble(asking.facts.slow_down.as_ref()));
+    Ok(fake)
 }
 
 /// One pass's call, as the proxy saw it and the bridge answered it.
@@ -245,7 +251,7 @@ pub(super) fn pass_judged(seen: &PassSeen<'_>) -> Found {
 }
 
 /// After a slow down the troubled request is sent again, no sooner than the vendor asked.
-fn waited_as_asked(exchanges: &[Exchange], at: usize) -> Option<String> {
+pub(super) fn waited_as_asked(exchanges: &[Exchange], at: usize) -> Option<String> {
     let hit = &exchanges[at];
     let proxy::Answered::Troubled { asked_wait, at: refused_at, .. } = &hit.answer else { return None };
     let again = exchanges[at + 1..].iter().find(|exchange| exchange.method == hit.method && exchange.path == hit.path)?;
@@ -254,7 +260,7 @@ fn waited_as_asked(exchanges: &[Exchange], at: usize) -> Option<String> {
     (waited + WAIT_SLACK < asked).then(|| format!("the call was sent again {:.2} s after the vendor asked it to wait {:.0} s", waited.as_secs_f64(), asked.as_secs_f64()))
 }
 
-fn not_answered(method: &str, answered: &Answered) -> String {
+pub(super) fn not_answered(method: &str, answered: &Answered) -> String {
     match answered {
         Answered::Result(answer) => format!("{method} answered {}", shortened(&answer.to_json())),
         Answered::Refused { code, message } => format!("{method} was refused as {code}: {}", shortened(message)),
@@ -300,7 +306,7 @@ fn number(value: Option<&Js>) -> Option<f64> {
     }
 }
 
-fn whole(value: Option<&Js>) -> Option<u64> {
+pub(super) fn whole(value: Option<&Js>) -> Option<u64> {
     match value {
         Some(Js::Num(n)) => n.as_u64(),
         _ => None,
