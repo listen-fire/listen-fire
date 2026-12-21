@@ -2,7 +2,7 @@
 
 The ocr slot on Google Document AI: the text of a scanned PDF or an image. With it, `extract(…)` reads a deck that is only pictures of pages, and a plugin's `ctx.ocr` reads the PDFs it fetches.
 
-It is the platform's own Document AI reader (`packages/ocr-google`), served as a module:
+It is the platform's own Document AI reader (`ocr-google`, in this folder), served as a module:
 
 - a file of up to 15 pages and 20 MB goes to the processor's online endpoint;
 - a longer one is uploaded to your Cloud Storage bucket, processed in batch, read back and deleted.

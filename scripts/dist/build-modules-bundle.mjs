@@ -37,8 +37,6 @@ const WORKSPACE = {
   // platform's provider translators and the shared Anthropic client.
   'model-providers': 'packages/model-providers',
   '@listen-fire/anthropic': 'packages/anthropic',
-  // document-ai (the ocr slot) is the platform's Document AI reader, served.
-  '@listen-fire/ocr-google': 'packages/ocr-google',
   // gmail reuses google-drive's OAuth code by its package name.
   '@listen-fire/google-drive': 'modules/google-drive',
 };

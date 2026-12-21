@@ -1,12 +1,12 @@
 // @lf/document-ai: the ocr slot (docs/contracts/ocr-slot.md) on Google
-// Document AI, through the platform's own adapter (packages/ocr-google):
+// Document AI, through the platform's own adapter (ocr-google, beside this file):
 // a file of up to 15 pages and 20 MB goes to the online endpoint, a longer
 // one is batched through a Cloud Storage bucket, exactly as the platform
 // reads a scanned PDF. Each read is priced per page.
 
 import { Readable } from 'node:stream';
 
-import { GoogleDocumentAIAdapter } from '@listen-fire/ocr-google';
+import { GoogleDocumentAIAdapter } from './ocr-google';
 import { OCR_METHODS, OCR_PRICES_METHOD, OCR_UNSUPPORTED_TYPE_CODE, OcrReadRequest, type OcrPricesAnswerShape, type OcrReadAnswerShape, type WireSlotManifestShape } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module-wire';
 
