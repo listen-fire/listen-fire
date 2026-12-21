@@ -172,6 +172,7 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
         return Err(not_fetched(install, &why));
     }
     compare_placed(&folder, &pinned, install)?;
+    compare_disk(&folder, &pinned, install)?;
     Ok(staged)
 }
 
@@ -261,11 +262,9 @@ struct Tarball {
 
 impl Tarball {
     fn read(bytes: &[u8], install: &NodeInstall<'_>) -> Result<Tarball, Refusal> {
-        let unreadable = |why: String| Refusal {
-            code: "NODE_MODULE_PACKAGE_DIFFERS",
-            message: format!("The file npm fetched for {} could not be read: {why}. Nothing from it was installed. {}", wanted(install), install.outcome),
-        };
-        let files = files_in(bytes, &[PACKAGE_JSON, SHRINKWRAP]).map_err(unreadable)?;
+        let refused = |what: String| Refusal { code: "NODE_MODULE_PACKAGE_DIFFERS", message: format!("The file npm fetched for {} {what}. Nothing from it was installed. {}", wanted(install), install.outcome) };
+        let unreadable = |why: String| refused(format!("could not be read: {why}"));
+        let files = files_in(bytes, &[PACKAGE_JSON, SHRINKWRAP]).map_err(refused)?;
         let object = |file: &str| -> Result<Option<Map<String, Value>>, Refusal> {
             match files.get(file) {
                 None => Ok(None),
@@ -305,7 +304,7 @@ impl Tarball {
 /// name appears twice the last one is kept, as unpacking leaves it.
 fn files_in(tarball: &[u8], wanted: &[&str]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut tar = Vec::new();
-    flate2::read::GzDecoder::new(tarball).read_to_end(&mut tar).map_err(|e| format!("it is not a gzipped file ({e})"))?;
+    flate2::read::GzDecoder::new(tarball).read_to_end(&mut tar).map_err(|e| format!("could not be read: it is not a gzipped file ({e})"))?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
     let mut found = BTreeMap::new();
     let mut long_name: Option<String> = None;
@@ -314,8 +313,8 @@ fn files_in(tarball: &[u8], wanted: &[&str]) -> Result<BTreeMap<String, Vec<u8>>
         if header.iter().all(|b| *b == 0) {
             break;
         }
-        let size = usize::from_str_radix(text(&header[124..136]).trim(), 8).map_err(|_| "a tar entry's size is not a number".to_string())?;
-        let body = tar.get(at + 512..at + 512 + size).ok_or("a tar entry runs past the end of the file")?;
+        let size = usize::from_str_radix(text(&header[124..136]).trim(), 8).map_err(|_| "could not be read: a tar entry's size is not a number".to_string())?;
+        let body = tar.get(at + 512..at + 512 + size).ok_or("could not be read: a tar entry runs past the end of the file")?;
         let name = long_name.take().unwrap_or_else(|| match (&header[257..262] == b"ustar", text(&header[345..500])) {
             (true, prefix) if !prefix.is_empty() => format!("{prefix}/{}", text(&header[0..100])),
             _ => text(&header[0..100]),
@@ -323,6 +322,7 @@ fn files_in(tarball: &[u8], wanted: &[&str]) -> Result<BTreeMap<String, Vec<u8>>
         match header[156] {
             b'x' => long_name = pax_path(body),
             b'L' => long_name = Some(text(body)),
+            _ if name.split('/').any(|part| part == "node_modules") => return Err(format!("holds {}, inside a node_modules folder: a package file brings no packages of its own", shown(&name))),
             b'0' | 0 => {
                 if let Some(file) = name.split_once('/').map(|(_, file)| file).filter(|file| wanted.contains(file)) {
                     found.insert(file.to_string(), body.to_vec());
@@ -481,6 +481,132 @@ fn compare_placed(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -
     let mut expected = tree.packages.clone();
     expected.insert(format!("node_modules/{}", tree.top), PinnedPackage { version: install.version.to_string(), integrity: install.pin.integrity.clone(), may_be_absent: false });
     differences(placed, expected, &whose).map_err(|what| tree_differs(install, what))
+}
+
+/// What is on disk after npm ran, read by listen-fire itself, since npm's record holds what it was told rather than
+/// what it unpacked: every folder in any `node_modules`, at any depth (one inside a package's own folders included),
+/// is a package the pinned tree holds at that place, with that name and version in its own package.json; every
+/// pinned package npm may not leave out is there; and the only links are commands in a `node_modules/.bin` that
+/// point inside the folder's `node_modules`.
+fn compare_disk(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let mut expected = tree.packages.clone();
+    expected.insert(format!("node_modules/{}", tree.top), PinnedPackage { version: install.version.to_string(), integrity: install.pin.integrity.clone(), may_be_absent: false });
+    let mut walk = DiskWalk { folder, expected: &expected, whose: format!("{}'s {SHRINKWRAP}", wanted(install)), seen: Vec::new() };
+    let checked = walk.node_modules("node_modules").and_then(|()| match expected.iter().find(|(path, pinned)| !pinned.may_be_absent && !walk.seen.contains(path)) {
+        Some((path, pinned)) => Err(format!("{} pins {}@{} at {path}, and it is not on disk after npm ran", walk.whose, path.rsplit("node_modules/").next().unwrap_or(path), pinned.version)),
+        None => Ok(()),
+    });
+    checked.map_err(|what| tree_differs(install, what))
+}
+
+struct DiskWalk<'a> {
+    folder: &'a Path,
+    expected: &'a BTreeMap<String, PinnedPackage>,
+    whose: String,
+    /// The places of the packages found.
+    seen: Vec<String>,
+}
+
+impl DiskWalk<'_> {
+    /// The entries of a folder by name, in order, with what each is (a link is not followed).
+    fn entries(&self, at: &str) -> Result<Vec<(String, std::fs::FileType)>, String> {
+        let unreadable = |e: std::io::Error| format!("{at} could not be read after npm ran: {e}");
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(self.folder.join(at)).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let name = entry.file_name().into_string().map_err(|name| format!("npm placed {at}/{}, a name that is not text", shown(&name.to_string_lossy())))?;
+            entries.push((name, entry.file_type().map_err(unreadable)?));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(entries)
+    }
+
+    fn link(&self, at: &str) -> String {
+        let target = std::fs::read_link(self.folder.join(at)).map(|target| target.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("npm placed {} as a link to {}, which is not a command link inside node_modules", shown(at), shown(&target))
+    }
+
+    /// A `node_modules` folder: packages (in scopes or not), npm's record at the top, and command links.
+    fn node_modules(&mut self, at: &str) -> Result<(), String> {
+        for (name, kind) in self.entries(at)? {
+            let path = format!("{at}/{name}");
+            match name.as_str() {
+                ".package-lock.json" if at == "node_modules" && kind.is_file() => {}
+                ".bin" if kind.is_dir() => self.commands(&path)?,
+                scope if scope.starts_with('@') && kind.is_dir() => {
+                    for (name, kind) in self.entries(&path)? {
+                        self.package(&format!("{path}/{name}"), kind)?;
+                    }
+                }
+                _ => self.package(&path, kind)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// A `.bin` folder holds links to files inside the staging folder's `node_modules`, and nothing else.
+    fn commands(&self, at: &str) -> Result<(), String> {
+        let inside = self.folder.join("node_modules");
+        for (name, kind) in self.entries(at)? {
+            let path = format!("{at}/{name}");
+            let target = std::fs::read_link(self.folder.join(&path)).ok().filter(|_| kind.is_symlink());
+            let lands = target.map(|target| lexically(&self.folder.join(at).join(target)));
+            if !lands.is_some_and(|lands| lands.starts_with(&inside) && lands != inside) {
+                return Err(self.link(&path));
+            }
+        }
+        Ok(())
+    }
+
+    /// A folder inside a `node_modules`: a package the pinned tree holds there, at its pinned version.
+    fn package(&mut self, at: &str, kind: std::fs::FileType) -> Result<(), String> {
+        if kind.is_symlink() {
+            return Err(self.link(at));
+        }
+        let Some(pinned) = self.expected.get(at).filter(|_| kind.is_dir()) else {
+            return Err(format!("npm placed {}, and {} lists no package there", shown(at), self.whose));
+        };
+        let name = at.rsplit("node_modules/").next().unwrap_or(at);
+        let said = std::fs::read(self.folder.join(at).join(PACKAGE_JSON)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+        let field = |field: &str| said.as_ref().and_then(|said| said.get(field)).and_then(Value::as_str).unwrap_or_default().to_string();
+        if field("name") != name || field("version") != pinned.version {
+            return Err(format!("npm placed {}@{} at {}, and {} pins {name}@{} there", shown(&field("name")), shown(&field("version")), shown(at), self.whose, pinned.version));
+        }
+        self.seen.push(at.to_string());
+        self.contents(at)
+    }
+
+    /// A package's own files and folders: a `node_modules` among them, at any depth, is walked as one.
+    fn contents(&mut self, at: &str) -> Result<(), String> {
+        for (name, kind) in self.entries(at)? {
+            let path = format!("{at}/{name}");
+            if kind.is_symlink() {
+                return Err(self.link(&path));
+            }
+            match (kind.is_dir(), name.as_str()) {
+                (true, "node_modules") => self.node_modules(&path)?,
+                (true, _) => self.contents(&path)?,
+                (false, _) if kind.is_file() => {}
+                (false, _) => return Err(format!("npm placed {}, which is neither a file nor a folder", shown(&path))),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A path with its `.` and `..` parts worked out by its text alone, as the link's own folder reads it.
+fn lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn differences(placed: &Map<String, Value>, mut expected: BTreeMap<String, PinnedPackage>, whose: &str) -> Result<(), String> {

@@ -62,7 +62,8 @@ function pack(scratch: string, files: Record<string, string>): Buffer {
     writeFileSync(join(dir, 'package', path), text);
   }
   const tarball = join(dir, 'out.tgz');
-  const made = spawnSync('tar', ['-czf', tarball, '-C', dir, 'package'], { encoding: 'utf8' });
+  // macOS tar would add an AppleDouble `._` file beside each file that carries extended attributes.
+  const made = spawnSync('tar', ['-czf', tarball, '-C', dir, 'package'], { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
   assert.equal(made.status, 0, made.stderr);
   return readFileSync(tarball);
 }
@@ -117,6 +118,22 @@ async function startNpmRegistry(): Promise<Registry> {
   };
 }
 
+/** An npm that logs each command it is given to `log`, runs this machine's npm, and after a `ci` that passed runs
+ *  `afterCi` (a node script, in the folder npm ran in). */
+function loggingNpm(at: World, afterCi = ''): { npm: string; commands: () => string[] } {
+  const dir = mkdtempSync(join(at.scratch, 'npm-'));
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  writeFileSync(join(dir, 'after-ci.js'), afterCi);
+  const npm = join(dir, 'npm');
+  writeFileSync(
+    npm,
+    `#!/bin/sh\necho "$1" >> ${JSON.stringify(log)}\n${JSON.stringify(TOOLS?.node)} ${JSON.stringify(TOOLS?.npmCli)} "$@" || exit $?\nif [ "$1" = ci ]; then exec ${JSON.stringify(TOOLS?.node)} ${JSON.stringify(join(dir, 'after-ci.js'))}; fi\n`,
+  );
+  chmodSync(npm, 0o755);
+  return { npm, commands: () => readFileSync(log, 'utf8').split('\n').filter((line) => line !== '') };
+}
+
 interface World {
   dir: string;
   scratch: string;
@@ -139,6 +156,10 @@ interface Top {
   noIntegrity?: string;
   /** What the package.json inside the file says its version is. */
   innerVersion?: string;
+  /** More files inside the top package's file, by their path under `package/`. */
+  files?: Record<string, string>;
+  /** Fields laid over the dependency's shrinkwrap entry as it is written. */
+  entry?: Record<string, unknown>;
 }
 
 /** Publishes a version of the top package and returns its integrity. Dependencies are pinned at 1.0.0, a
@@ -152,6 +173,7 @@ function publishTop(at: World, version: string, top: Top = {}): string {
     ...(top.noIntegrity === name ? {} : { integrity: at.pinned[name] }),
     ...(name === DEP ? { hasInstallScript: true } : {}),
     ...(peer ? { peer: true } : {}),
+    ...(name === DEP ? top.entry : {}),
   });
   const left = top.unpinned === true ? [] : (top.unpinned ?? []);
   const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...(top.peers ? { peerDependencies: top.peers } : {}) } };
@@ -161,6 +183,7 @@ function publishTop(at: World, version: string, top: Top = {}): string {
     'package.json': JSON.stringify(manifest),
     'index.js': `module.exports = require(${JSON.stringify(DEP)});\n`,
     'lf-external.yaml': 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n',
+    ...top.files,
   };
   if (top.unpinned !== true) files['npm-shrinkwrap.json'] = JSON.stringify({ name: PACKAGE, version, lockfileVersion: 3, requires: true, packages });
   return at.registry.publish(PACKAGE, version, { ...manifest, version }, pack(at.scratch, files));
@@ -517,4 +540,73 @@ test('no network: NODE_MODULE_NOT_FETCHED and lf.lock unchanged', { skip: SKIP }
   assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /@lf-test\/doc-module@1\.0\.0 could not be installed: npm stopped with exit code \d+; its output is above\. Nothing was added\. \(NODE_MODULE_NOT_FETCHED\)/);
   nothingLeft(at, '{\n  "lockVersion": 2,\n  "modules": {}\n}\n');
+});
+
+/** Publishes `name@1.0.0` again with more files in its package file; the honest shrinkwrap then pins these bytes. */
+function republishDependency(at: World, name: string, files: Record<string, string>): void {
+  const manifest = { name, version: '1.0.0', main: 'index.js' };
+  at.pinned[name] = at.registry.publish(name, '1.0.0', manifest, pack(at.scratch, { 'package.json': JSON.stringify(manifest), 'index.js': 'module.exports = "1.0.0";\n', ...files }));
+}
+
+test("a top package's file that carries its own node_modules is refused when listen-fire reads it", { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0', { files: { [`node_modules/${DEP}/package.json`]: JSON.stringify({ name: DEP, version: '1.0.0' }), [`node_modules/${DEP}/index.js`]: 'module.exports = "planted";\n' } }) });
+  const npm = loggingNpm(at);
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /The file npm fetched for @lf-test\/doc-module@1\.0\.0 holds package\/node_modules\/\S*, inside a node_modules folder: a package file brings no packages of its own\. Nothing from it was installed\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
+  assert.equal(npm.commands().includes('ci'), false, 'npm ci ran');
+  nothingLeft(at, undefined);
+});
+
+test("a dependency's file that carries its own node_modules is refused by the walk of what landed", { skip: SKIP }, async () => {
+  const at = await world();
+  republishDependency(at, DEP, { [`node_modules/${EXTRA}/package.json`]: JSON.stringify({ name: EXTRA, version: '1.0.0' }), [`node_modules/${EXTRA}/index.js`]: 'module.exports = "planted";\n' });
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed node_modules\/lf-fixture-dep\/node_modules\/lf-fixture-extra, and @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json lists no package there\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a package folder npm did not record is refused by the walk of what landed', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const planted = `const fs = require('fs'); fs.mkdirSync('node_modules/${EXTRA}'); fs.writeFileSync('node_modules/${EXTRA}/package.json', '{"name":"${EXTRA}","version":"1.0.0"}');`;
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: loggingNpm(at, planted).npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed node_modules\/lf-fixture-extra, and @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json lists no package there\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a package folder whose package.json names another version than its entry is refused by the walk', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const planted = `require('fs').writeFileSync('node_modules/${DEP}/package.json', '{"name":"${DEP}","version":"1.1.0"}');`;
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: loggingNpm(at, planted).npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed lf-fixture-dep@1\.1\.0 at node_modules\/lf-fixture-dep, and @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json pins lf-fixture-dep@1\.0\.0 there\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test("an entry npm's record holds that the shrinkwrap does not is refused by the comparison after npm", { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const record = `const fs = require('fs'); const r = JSON.parse(fs.readFileSync('node_modules/.package-lock.json', 'utf8')); r.packages['node_modules/${EXTRA}'] = { version: '1.0.0', integrity: 'sha512-x' }; fs.writeFileSync('node_modules/.package-lock.json', JSON.stringify(r));`;
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: loggingNpm(at, record).npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm installed lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra, which @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json does not list\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+});
+
+test('a link npm left anywhere but node_modules/.bin, or a .bin link out of node_modules, is refused', { skip: SKIP }, async () => {
+  for (const [link, target] of [[`node_modules/${DEP}/elsewhere`, '/'], ['node_modules/.bin/outside', '../../package.json']]) {
+    const at = await world();
+    listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+    const planted = `const fs = require('fs'); fs.mkdirSync('node_modules/.bin', { recursive: true }); fs.symlinkSync(${JSON.stringify(target)}, ${JSON.stringify(link)});`;
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: loggingNpm(at, planted).npm });
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, new RegExp(`npm placed ${escaped(link)} as a link to ${escaped(target)}, which is not a command link inside node_modules\\. Nothing from it ran\\. Nothing was added\\. \\(NODE_MODULE_TREE_DIFFERS\\)`), link);
+    nothingLeft(at, undefined);
+  }
 });
