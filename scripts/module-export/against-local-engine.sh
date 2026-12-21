@@ -39,13 +39,14 @@ lf="${LF_PROGRAMS:-}"
 PACKAGES=(handbook movement-lang engine-contracts module-runtime movement-engine module-kit fake-channels)
 # A module may also depend on another of the engine's packages (a role module on anthropic and model-providers, say); each one a module here
 # names, and each of theirs, is packed too, after the ones above and ahead of what depends on it. The registry has none of them offline.
-while IFS= read -r extra; do PACKAGES+=("$extra"); done < <(node -e '
+# Read into a variable first: a failure of node inside a process substitution would be dropped, and the module would then resolve an engine package from the store.
+extras="$(node -e '
   const fs = require("node:fs");
   const path = require("node:path");
   const [engine, here, ...packed] = process.argv.slice(1);
   const read = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
   const byName = new Map(fs.readdirSync(path.join(engine, "packages")).filter((dir) => fs.existsSync(path.join(engine, "packages", dir, "package.json"))).map((dir) => [read(path.join(engine, "packages", dir)).name, dir]));
-  const namesIn = (pkg) => Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies }).filter((name) => byName.has(name));
+  const namesIn = (pkg) => Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies, ...pkg.optionalDependencies }).filter((name) => byName.has(name));
   const have = new Set(packed);
   const order = [];
   const visit = (dir) => {
@@ -58,7 +59,9 @@ while IFS= read -r extra; do PACKAGES+=("$extra"); done < <(node -e '
     for (const name of namesIn(read(path.join(here, "modules", dir)))) visit(byName.get(name));
   }
   for (const dir of order) console.log(dir);
-' "$engine" "$here" "${PACKAGES[@]}")
+' "$engine" "$here" "${PACKAGES[@]}")"
+while IFS= read -r extra; do [ -z "$extra" ] || PACKAGES+=("$extra"); done <<<"$extras"
+echo "the engine's packages to pack, in order: ${PACKAGES[*]}"
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-proof-XXXXXX")"
 registry_pid=""
