@@ -215,7 +215,22 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
     }
     return { kind: 'direct', name, parent: undefined, range: declared.map(({ range }) => range).join(' && '), version: fits[fits.length - 1], missing: version };
   }
-  throw new Refusal(`Expected the store to hold ${name} ${version}, a dependency of ${parent.name}@${parent.version}, which no module declares; the proof pins only what a module declares.`);
+  const parentId = `${parent.name}@${parent.version}`;
+  const fromParent = [...(lock.dependenciesOf.get(parentId)?.get(name) ?? [])];
+  if (fromParent.length === 0) {
+    throw new Refusal(`Expected the engine's lock file to hold ${parentId} with a ${name} to hold ${name} to, since the store lacks ${name} ${version}; it holds ${held.length === 0 ? `no ${name}` : `${name} ${held.join(', ')}, none of them under ${parentId}`}.`);
+  }
+  const declared = parentDependencies(parent.name, parent.version);
+  const range = declared?.[name];
+  if (range === undefined) {
+    throw new Refusal(`Expected to read the range ${parentId} declares for ${name}, in pnpm's cached list of ${parent.name}'s versions; found none, so the proof cannot judge a held ${name} against it.`);
+  }
+  rangeOf({ semver, name, range, where: `${parentId}'s package.json` });
+  const fits = fromParent.filter((candidate) => semver.satisfies(candidate, range, { includePrerelease: true })).sort(semver.compare);
+  if (fits.length === 0) {
+    throw new Refusal(`Expected the engine's lock file to give ${parentId} a ${name} in its declared range "${range}"; it gives ${fromParent.join(', ')}, and the store lacks ${name} ${version}.`);
+  }
+  return { kind: 'held', name, parent: parentId, range, version: fits[fits.length - 1], missing: version };
 }
 
 /** The override pnpm takes for a pin: a direct one by name, a held one only under its parent. */

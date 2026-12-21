@@ -1089,3 +1089,55 @@ test('NOTICE: a module whose component bundles a package lists it, though packag
     assert.deepEqual(licences, { 'BSD-3-Clause': [{ name: 'bundled-thing', versions: ['1.0.0'] }] });
   });
 });
+
+// ---- a dependency of a dependency is held only to a version the lock file gives the same parent ------------------------------
+
+const PARENT_LOCK = `lockfileVersion: '9.0'
+
+packages:
+
+  qs@6.14.2:
+    resolution: {integrity: sha512-a}
+
+  qs@6.16.1:
+    resolution: {integrity: sha512-b}
+
+snapshots:
+
+  express@4.22.3:
+    dependencies:
+      qs: 6.14.2
+
+  express@5.3.0:
+    dependencies:
+      accepts: 2.0.0
+      qs: 6.16.1
+
+  '@modelcontextprotocol/sdk@1.32.1(zod@4.6.7)':
+    dependencies:
+      express: 5.3.0
+      jose: 6.2.13(foo@1.0.0)
+`;
+const heldFor = (missing, parentRange, lock = PARENT_LOCK) => decide({ missing, manifests: manifestsOf({ devDependencies: { '@modelcontextprotocol/sdk': '1.32.1' } }), lock: readLock(lock), parentDependencies: (name) => (parentRange === undefined ? undefined : { [missing.name]: parentRange, other: '^1' }), semver, existing: [] });
+
+test('held: a dependency of a dependency is held to the version the lock gives that same parent, and only under that parent', () => {
+  const pin = heldFor({ name: 'qs', version: '6.17.2', parent: { name: 'express', version: '5.3.0' } }, '^6.16.0');
+  assert.deepEqual([pin.kind, pin.version, pin.parent, pin.range, overrideKey(pin)], ['held', '6.16.1', 'express@5.3.0', '^6.16.0', 'express@5.3.0>qs']);
+  const jose = heldFor({ name: 'jose', version: '6.3.1', parent: { name: '@modelcontextprotocol/sdk', version: '1.32.1' } }, '^6.1.0');
+  assert.deepEqual([jose.version, overrideKey(jose)], ['6.2.13', '@modelcontextprotocol/sdk@1.32.1>jose']);
+});
+
+test('held: a version outside the range the parent declares is refused, naming the range and the version', () => {
+  pinRefusal(() => heldFor({ name: 'qs', version: '6.17.2', parent: { name: 'express', version: '5.3.0' } }, '^6.17.0'), /give express@5\.3\.0 a qs in its declared range "\^6\.17\.0"; it gives 6\.16\.1/);
+});
+
+test('held: a parent the lock file does not hold, or a range that cannot be read, is refused by name', () => {
+  pinRefusal(() => heldFor({ name: 'qs', version: '6.17.2', parent: { name: 'express', version: '5.9.0' } }, '^6.16.0'), /hold express@5\.9\.0 with a qs to hold qs to.*qs 6\.14\.2, 6\.16\.1, none of them under express@5\.9\.0/);
+  pinRefusal(() => heldFor({ name: 'qs', version: '6.17.2', parent: { name: 'express', version: '5.3.0' } }, undefined), /read the range express@5\.3\.0 declares for qs/);
+});
+
+test('held: the lock file\'s snapshots are read by parent, dependencies with their peer suffix stripped', () => {
+  const lock = readLock(PARENT_LOCK);
+  assert.deepEqual([...lock.dependenciesOf.get('express@4.22.3').get('qs')], ['6.14.2']);
+  assert.deepEqual([...lock.dependenciesOf.get('@modelcontextprotocol/sdk@1.32.1').get('jose')], ['6.2.13']);
+});
