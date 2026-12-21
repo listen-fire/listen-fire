@@ -209,13 +209,35 @@ impl Links {
 /// Two requests to one method and path with different queries, or, for a declared query that only reads, different bodies: the module asked for a next page.
 /// A query is declared to read by `onlyReads`, or by a `kindByBody` entry that tells it is a read.
 fn paged(exchanges: &[Exchange], only_reads: &[RequestPattern], by_body: &[BodyMatch]) -> bool {
-    let mut seen: BTreeSet<(&str, &str, &str, &[u8])> = BTreeSet::new();
+    let mut seen: BTreeSet<(&str, &str, &str, Vec<u8>)> = BTreeSet::new();
     for exchange in exchanges {
-        let declared_read = only_reads.iter().any(|pattern| pattern.matches(&exchange.method, &exchange.path)) || kind_by_body(by_body, &exchange.body) == Some(RequestKind::Read);
-        let body: &[u8] = if declared_read { &exchange.body } else { &[] };
+        let told = kind_by_body(by_body, &exchange.body);
+        // Every request told by body goes to one path, so a handshake or a write there would differ from any read and pass for its next page.
+        if matches!(told, Some(RequestKind::Write | RequestKind::Neither)) {
+            continue;
+        }
+        let declared_read = only_reads.iter().any(|pattern| pattern.matches(&exchange.method, &exchange.path)) || told == Some(RequestKind::Read);
+        let body = if !declared_read {
+            Vec::new()
+        } else if by_body.is_empty() {
+            exchange.body.clone()
+        } else {
+            without_request_number(&exchange.body)
+        };
         seen.insert((&exchange.method, &exchange.path, &exchange.query, body));
     }
     seen.iter().zip(seen.iter().skip(1)).any(|(a, b)| a.0 == b.0 && a.1 == b.1)
+}
+
+/// A JSON body without its top level `id`: JSON-RPC numbers every request, so the same read sent again would otherwise look like a further page.
+fn without_request_number(body: &[u8]) -> Vec<u8> {
+    match serde_json::from_slice(body) {
+        Ok(serde_json::Value::Object(mut members)) => {
+            members.remove("id");
+            serde_json::Value::Object(members).to_string().into_bytes()
+        }
+        _ => body.to_vec(),
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +424,37 @@ mod tests {
         assert!(!paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Neither)));
         assert!(!paged(&[call("tools/call", "0"), call("tools/call", "2")], &[], &told(RequestKind::Write)));
         assert!(!paged(&[call("tools/list", "0"), call("tools/list", "2")], &[], &told(RequestKind::Read)), "a body no entry takes is told as before");
+    }
+
+    #[test]
+    fn reads_told_by_body_are_compared_without_the_request_number() {
+        let call = |id: &str, cursor: &str| Exchange {
+            body: format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"list_issues","arguments":{{"cursor":"{cursor}"}}}}}}"#).into_bytes(),
+            ..exchange("POST", "/mcp", "", passed(200))
+        };
+        let told = [BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call"))], kind: RequestKind::Read }];
+        assert!(!paged(&[call("1", "0"), call("2", "0")], &[], &told), "the same read again, numbered anew, is not a further page");
+        assert!(!paged(&[call("\"a\"", "0"), call("\"b\"", "0")], &[], &told), "a request number may be text");
+        assert!(paged(&[call("1", "0"), call("2", "2")], &[], &told), "params that differ by a cursor are a further page");
+        let nested = |id: &str| Exchange { body: format!(r#"{{"id":1,"method":"tools/call","params":{{"id":{id}}}}}"#).into_bytes(), ..exchange("POST", "/mcp", "", passed(200)) };
+        assert!(paged(&[nested("1"), nested("2")], &[], &told), "only the envelope's id is left out: params are compared whole");
+        let query = |id: &str| Exchange { body: format!(r#"{{"id":{id},"limit":2}}"#).into_bytes(), ..exchange("POST", "/v2/records/query", "", passed(200)) };
+        let declared = [RequestPattern { method: "POST".into(), path: "/v2/records/query".into() }];
+        assert!(paged(&[query("1"), query("2")], &declared, &[]), "a module that declares no kindByBody is compared as before, its body whole");
+    }
+
+    #[test]
+    fn a_handshake_or_a_write_told_by_body_is_no_page_of_the_read_beside_it() {
+        let sent = |body: &str| Exchange { body: body.as_bytes().to_vec(), ..exchange("POST", "/mcp", "", passed(200)) };
+        let told = [
+            BodyMatch { fields: vec![("method".into(), serde_json::json!("initialize"))], kind: RequestKind::Neither },
+            BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call")), ("params.name".into(), serde_json::json!("create_issue"))], kind: RequestKind::Write },
+            BodyMatch { fields: vec![("method".into(), serde_json::json!("tools/call"))], kind: RequestKind::Read },
+        ];
+        let handshake = sent(r#"{"id":1,"method":"initialize"}"#);
+        let read = sent(r#"{"id":2,"method":"tools/call","params":{"name":"list_issues"}}"#);
+        let write = sent(r#"{"id":3,"method":"tools/call","params":{"name":"create_issue"}}"#);
+        assert!(!paged(&[handshake, read, write], &[], &told));
     }
 
     #[test]

@@ -105,8 +105,10 @@ function thingOf(value: unknown): Thing | undefined {
   return typeof id === 'string' && typeof name === 'string' ? { id, name } : undefined;
 }
 
+// One count for the module's every request, as an MCP client numbers each request of its session: the same read sent twice carries two numbers.
+let requestsSent = 0;
+
 class RpcClient {
-  private nextId = 1;
   // A read changes nothing, so it is sent again after any failure; a write only where nothing was applied, as module-kit decides for a POST.
   private readonly reads: typeof fetch;
   private readonly writes: typeof fetch;
@@ -121,7 +123,7 @@ class RpcClient {
   }
 
   private async call(method: string, params: unknown, write: boolean): Promise<unknown> {
-    const sent = { jsonrpc: '2.0', id: this.nextId++, method, ...(params === undefined ? {} : { params }) };
+    const sent = { jsonrpc: '2.0', id: ++requestsSent, method, ...(params === undefined ? {} : { params }) };
     const res = await (write ? this.writes : this.reads)(this.url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/json', 'Content-Type': 'application/json' },

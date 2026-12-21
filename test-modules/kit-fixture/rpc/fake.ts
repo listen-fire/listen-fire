@@ -1,16 +1,16 @@
 // The kit RPC vendor, by hand: node's http server, no framework.
-//   node --require tsx/cjs fake.ts [port]
+//   node --require tsx/cjs fake.ts [port] [things a page]
 // Every request is one JSON-RPC 2.0 POST to /rpc, as an MCP server's are. Prints `listening http://127.0.0.1:<port>/rpc`
 // once it answers: the module's credential holds that whole address, which the kit types for it (`{baseUrl}`).
 //   initialize                                -> { server }
-//   tools/call list_things  { cursor? }       -> { things, next }, two a page
+//   tools/call list_things  { cursor? }       -> { things, next }, two a page unless the second argument says how many
 //   tools/call create_thing { name }          -> { id, name }
 //   tools/call get_labels   { thing, codes }  -> { labels }: only the labels whose code is asked for, as a vendor's lookup by key answers
 
 import { createServer, type ServerResponse } from 'node:http';
 
 const TOKEN = 'kit-rpc-token';
-const PAGE = 2;
+const PAGE = Number(process.argv[3] ?? 2);
 const things = [
   { id: 't1', name: 'Anvil' },
   { id: 't2', name: 'Bellows' },

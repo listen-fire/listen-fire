@@ -483,7 +483,7 @@ fn told_by_body(facts: &Facts, clean: &[&ProgramRun]) -> Option<report::Used> {
     let told: Vec<facts::RequestKind> = exchanges.iter().filter_map(|e| facts::kind_by_body(&facts.kind_by_body, &e.body)).collect();
     let of = |kind: facts::RequestKind| told.iter().filter(|&&told| told == kind).count();
     let (writes, reads, neither) = (of(facts::RequestKind::Write), of(facts::RequestKind::Read), of(facts::RequestKind::Neither));
-    let says = format!("{} of the clean run's {} requests told by their JSON body: {writes} write, {reads} read, {neither} neither", told.len(), exchanges.len());
+    let says = format!("{} of the clean run's {} requests told by their JSON body: {writes} write, {reads} read, {neither} neither; the request number (the body's top level id) is left out when two reads are compared for a second page", told.len(), exchanges.len());
     Some(report::Used { declared: "kindByBody", label: "requests told by body", says })
 }
 

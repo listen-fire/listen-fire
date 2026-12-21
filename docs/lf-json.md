@@ -223,7 +223,7 @@ This runs the module test kit and prints its report, the same document it writes
   - `collections` counts the collections a program can read, and how many returned at least one record.
   - `links` counts the links of every record type, and how many landed on at least one record. The kit follows each link where its record type is first reached from a collection, up to three links away, from the first three records of each list; a link none of them carries is read once more on the records one level down. A record type that only a listen reaches is left out.
   - `writes` counts the record types a program can create, and how many a write program created.
-  - `secondPage` is true when one run asked for the same list twice with different queries, or with different bodies for a request an `onlyReads` pattern matches or a `kindByBody` entry tells is a read.
+  - `secondPage` is true when one run asked for the same list twice with different queries, or with different bodies for a request an `onlyReads` pattern matches or a `kindByBody` entry tells is a read (with `kindByBody` declared, two bodies that differ only in their top level `id` are the same request).
   - `failures` names each one missed, with what to do about it.
 - `messages` counts the requests and answers checked against the vendor's description and any recorded shapes: `{ "checked", "failures": [{ "message", "says" }], "couldNotCheck": [{ "what", "where" }], "error" }`. `checked` counts a request only when it matched an operation the description lists, and an answer only when it was examined. It is `null` when there was nothing to check them against.
   - `message` names one message, such as `GET /things answer`, and `says` what in it the description does not allow.

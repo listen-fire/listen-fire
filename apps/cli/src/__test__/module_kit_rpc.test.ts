@@ -60,7 +60,7 @@ test('requests told by their JSON body: a handshake troubled in no pass, a read 
   const folder = rpcCopy(t);
   const ran = kit(folder);
   assert.equal(ran.code, 0, ran.out);
-  assert.match(ran.out, /\nrequests told by body       (\d+) of the clean run's \1 requests told by their JSON body: 1 write, \d+ read, \d+ neither\n/);
+  assert.match(ran.out, /\nrequests told by body       (\d+) of the clean run's \1 requests told by their JSON body: 1 write, \d+ read, \d+ neither; /);
   assert.match(ran.out, /\nclean run\s+pass\n/);
   assert.match(ran.out, /\nserver error on reads\s+pass/);
   assert.match(ran.out, /\nserver error on writes\s+pass/);
@@ -117,4 +117,50 @@ test('the fake\'s address in an answer of a module that declares no fake fails b
   const ran = kit(folder);
   assert.equal(ran.code, 1, ran.out);
   assert.match(ran.out, /lf\.kit\.credential\.answers\[0\] is "\{baseUrl\}": \{baseUrl\} stands for the address of the fake the kit starts, and the module declares no fake \(lf\.kit\.fake\); declare one, or type the address/);
+});
+
+/** A write program that reads the things twice, the same read sent again, before it makes one. */
+const READS_TWICE = `rpc = connect \`@lf/kit-rpc\` using kit_test
+
+function create_thing(run: <manual-[:Invocations]->>) {
+  listed = rpc-[t:Things]-> {
+    return t
+  }
+  relisted = rpc-[u:Things]-> {
+    return u
+  }
+  write rpc-[:Things]-> { Name: "Made by the kit" }
+  return { listed: count(listed), relisted: count(relisted) }
+}
+
+listen to manual-[:Invocations]-> fire create_thing
+`;
+
+/** The fake gives `perPage` things a page; the labels link is read with no filter, so no label is asked for and every read is a read of the things. */
+function readingThingsTwice(t: { after(fn: () => void): void }, perPage: number): string {
+  const folder = rpcCopy(t, (kit) => {
+    kit.fake = [...(kit.fake ?? []), '0', String(perPage)];
+    delete kit['where'];
+  });
+  writeFileSync(join(folder, 'kit-writes', 'create_thing.mvt'), READS_TWICE);
+  return folder;
+}
+
+function secondPageOf(folder: string): unknown {
+  return (JSON.parse(readFileSync(join(folder, 'kit-report.json'), 'utf8')) as { coverage: { secondPage: unknown } }).coverage.secondPage;
+}
+
+test('the same read sent twice, numbered anew by the JSON-RPC envelope, is not a second page, and the run says the number is left out', (t) => {
+  const folder = readingThingsTwice(t, 10);
+  const ran = kit(folder);
+  assert.equal(secondPageOf(folder), false, ran.out);
+  assert.match(ran.out, /\nrequests told by body       \d+ of the clean run's \d+ requests told by their JSON body: 1 write, \d+ read, \d+ neither; the request number \(the body's top level id\) is left out when two reads are compared for a second page\n/);
+  assert.match(ran.out, /\n  FAIL  no list needed a second page/);
+});
+
+test('two reads whose params differ by a cursor are a second page', (t) => {
+  const folder = readingThingsTwice(t, 2);
+  const ran = kit(folder);
+  assert.doesNotMatch(ran.out, /no list needed a second page/);
+  assert.equal(secondPageOf(folder), true, ran.out);
 });
