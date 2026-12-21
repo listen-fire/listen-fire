@@ -36,6 +36,9 @@
 # LF_PUBLISH_TO is refused in GitHub Actions; elsewhere the script says, before
 # it sends anything, where it publishes and what publishTo says (not under
 # --npm-only, which sends nothing to the registry).
+# A process module (no lf block, an lf-external*.yaml beside its package.json)
+# has no component: nothing goes to a registry and no line is printed for the
+# modules list. Its record holds the npm tarball alone, which is staged.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -57,19 +60,26 @@ name="$(basename "$folder")"
 source "$root/scripts/program.sh"
 read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
 
+kind="$(read_module kind)"
 version="$(read_module version)"
-module="$(read_module name)"
 package="$(read_module package)"
-publish_to="$(read_module publish-to)"
+if [ "$kind" = process ]; then
+  module="$package"
+  publish_to=""
+else
+  module="$(read_module name)"
+  publish_to="$(read_module publish-to)"
+fi
 # Text from outside (an address from the environment or a package.json) is shown as a JSON string, so a control character in it cannot drive the terminal.
 shown() { node -p 'JSON.stringify(process.argv[1])' "$1"; }
 # Under --npm-only nothing goes to the registry, so there is no address to announce.
-if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ]; then
+if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ] && [ "$kind" != process ]; then
   # Its own statement, so that a failed read stops the script with the reader's message.
   declared="$(env -u LF_PUBLISH_TO node "$root/scripts/read-module.mjs" "$folder" publish-to)"
   echo "Publishing to $(shown "$publish_to") (LF_PUBLISH_TO), not to $(shown "$declared"), which is publishTo in modules/$name/package.json." >&2
 fi
-component="modules/$name/$(read_module component)"
+component=""
+[ "$kind" = process ] || component="modules/$name/$(read_module component)"
 # A module that fills a role is not an npm package; an adapter that says "private": true is refused by read-module.mjs, by name.
 npm_package="$(read_module npm-package)"
 [ "$npm_only" = false ] || [ "$npm_package" = true ] || { echo "Expected an npm package for --npm-only; modules/$name/package.json gives lf.role, so it has none." >&2; exit 1; }
@@ -99,19 +109,28 @@ fi
 step "the files the check tested"
 [ -f "$record" ] || { echo "Expected .checked/$name.sha256, which a passing check of modules/$name writes; found none. Run scripts/check-module.sh modules/$name, or leave out --checked." >&2; exit 1; }
 tested="" recorded="" npm_tested="" npm_recorded=""
-{ read -r tested recorded || true; read -r npm_tested npm_recorded || true; } <"$record"
-[ "$recorded" = "$component" ] || { echo "Expected .checked/$name.sha256 to name $component on its first line; it names \"$recorded\"." >&2; exit 1; }
-found="$(node "$root/scripts/sha256.mjs" "$root/$component")"
-[ "$found" = "$tested" ] || { echo "Expected $component to be the file the check tested, $tested; found $found." >&2; exit 1; }
-echo "$component: $tested, the file the check tested"
+if [ "$kind" = process ]; then
+  # A process module's record names its npm tarball alone.
+  { read -r npm_tested npm_recorded || true; } <"$record"
+else
+  { read -r tested recorded || true; read -r npm_tested npm_recorded || true; } <"$record"
+fi
+if [ "$kind" != process ]; then
+  [ "$recorded" = "$component" ] || { echo "Expected .checked/$name.sha256 to name $component on its first line; it names \"$recorded\"." >&2; exit 1; }
+  found="$(node "$root/scripts/sha256.mjs" "$root/$component")"
+  [ "$found" = "$tested" ] || { echo "Expected $component to be the file the check tested, $tested; found $found." >&2; exit 1; }
+  echo "$component: $tested, the file the check tested"
+fi
 if [ "$npm_package" = true ]; then
-  [ "$npm_recorded" = ".checked/$name.tgz" ] || { echo "Expected .checked/$name.sha256 to name .checked/$name.tgz on its second line; it names \"$npm_recorded\"." >&2; exit 1; }
+  [ "$npm_recorded" = ".checked/$name.tgz" ] || { echo "Expected .checked/$name.sha256 to name .checked/$name.tgz on its $([ "$kind" = process ] && echo first || echo second) line; it names \"$npm_recorded\"." >&2; exit 1; }
   found="$(node "$root/scripts/sha256.mjs" "$tarball")"
   [ "$found" = "$npm_tested" ] || { echo "Expected .checked/$name.tgz to be the npm tarball the check tested, $npm_tested; found $found." >&2; exit 1; }
-  mkdir "$scratch/unpacked"
-  tar -xzf "$tarball" -C "$scratch/unpacked"
-  in_package="$(node "$root/scripts/sha256.mjs" "$scratch/unpacked/package/${component#modules/$name/}")"
-  [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
+  if [ "$kind" != process ]; then
+    mkdir "$scratch/unpacked"
+    tar -xzf "$tarball" -C "$scratch/unpacked"
+    in_package="$(node "$root/scripts/sha256.mjs" "$scratch/unpacked/package/${component#modules/$name/}")"
+    [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
+  fi
   echo ".checked/$name.tgz: $npm_tested, the tarball the check tested"
 fi
 
@@ -155,7 +174,9 @@ registry_checksum() {
 }
 
 cd "$root"
-if [ "$npm_only" = true ]; then
+if [ "$kind" = process ]; then
+  echo "Nothing is published to a registry, and no line is printed for the modules list: modules/$name is a process module, which has no component (listen-fire starts it from its lf-external.yaml)."
+elif [ "$npm_only" = true ]; then
   echo "Nothing is published to the registry (--npm-only). The registry's component came from an earlier build of this source; two builds of one source do not give the same file, so npm's file and the registry's differ."
 else
   step "publish to the registry, with listen-fire $newest"

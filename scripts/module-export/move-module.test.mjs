@@ -1141,3 +1141,142 @@ test('held: the lock file\'s snapshots are read by parent, dependencies with the
   assert.deepEqual([...lock.dependenciesOf.get('express@4.22.3').get('qs')], ['6.14.2']);
   assert.deepEqual([...lock.dependenciesOf.get('@modelcontextprotocol/sdk@1.32.1').get('jose')], ['6.2.13']);
 });
+
+// ---- a process module: an npm package listen-fire starts, from its lf-external.yaml ----
+
+const PROCESS_PACKAGE = {
+  name: '@listen-fire/procy',
+  license: 'Apache-2.0',
+  version: '0.12.8',
+  scripts: {
+    'code:type-check': 'tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs',
+    test: 'jest --config jest.config.cjs',
+    prepack: 'node ../../scripts/build-packages.cjs .',
+    postpack: 'node ../../scripts/build-packages.cjs --restore .',
+  },
+  main: 'index.ts',
+  bin: { 'lf-procy': './dist/serve.js' },
+  dependencies: { '@listen-fire/module-runtime': 'workspace:^', '@listen-fire/model-providers': 'workspace:^', zod: '4.6.7' },
+  peerDependencies: { '@listen-fire/engine': '>=0.12.0 <1.0.0' },
+  devDependencies: {
+    '@listen-fire/engine': 'workspace:^',
+    'module-runtime': 'workspace:@listen-fire/module-runtime@*',
+    'model-providers': 'workspace:@listen-fire/model-providers@*',
+    'movement-engine': 'workspace:@listen-fire/engine@*',
+  },
+  files: ['dist', 'lf-external.yaml', 'lf-external.ocr.yaml'],
+  publishConfig: { access: 'public', main: './dist/index.js', bin: { 'lf-procy': './dist/serve.js' } },
+};
+const PROCESS_ENTRY_YAML = '# put this file in <project>/externals/procy/\nname: procy\nkind: core\nslot: models\ncommand: [node, node_modules/@listen-fire/procy/dist/serve.js]\nsettings:\n  - { name: vendor, label: who answers }\n';
+
+function makeProcessCheckout() {
+  const fixture = makeMainCheckout();
+  put(fixture.main, 'packages/module-runtime/package.json', JSON.stringify({ name: '@listen-fire/module-runtime', version: '0.12.9' }));
+  put(fixture.main, 'packages/model-providers/package.json', JSON.stringify({ name: '@listen-fire/model-providers', version: '0.12.7' }));
+  put(fixture.main, 'modules/procy/package.json', `${JSON.stringify(PROCESS_PACKAGE, null, 2)}\n`);
+  put(fixture.main, 'modules/procy/lf-external.yaml', PROCESS_ENTRY_YAML);
+  put(fixture.main, 'modules/procy/lf-external.ocr.yaml', PROCESS_ENTRY_YAML.replace('name: procy', 'name: procy_ocr').replace('slot: models', 'slot: ocr'));
+  put(fixture.main, 'modules/procy/serve.ts', "import { serveSlot } from 'module-runtime/module-wire';\nimport { chat } from 'model-providers/chat';\nimport { logger } from 'movement-engine/public/log';\nexport const a = [serveSlot, chat, logger];\n");
+  put(fixture.main, 'modules/procy/index.ts', "export * from './serve';\n");
+  put(fixture.main, 'modules/procy/jest.config.cjs', "module.exports = require('../../jest.config.base.cjs')(__dirname);\n");
+  put(fixture.main, 'modules/procy/__test__/serve.unit.test.ts', "import { a } from '../serve';\n");
+  put(fixture.main, 'modules/procy/README.md', '# procy\n');
+  put(fixture.main, 'modules/procy/CHANGELOG.md', '# procy\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'a process module');
+  return { ...fixture, head: git(fixture.main, 'rev-parse', 'HEAD').trim() };
+}
+const moveProcess = (fixture, extra = {}, log = quiet) => {
+  const target = path.join(scratch(), 'procy');
+  moveModule({ module: 'procy', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), release: '0.18.0', ...extra }, log);
+  return target;
+};
+
+test('a process module (no lf block, an lf-external yaml beside its package.json) is written as a repository of its own', () => {
+  const fixture = makeProcessCheckout();
+  const said = [];
+  const target = moveProcess(fixture, {}, (line) => said.push(line));
+  const files = filesOf(target);
+  for (const file of ['modules/procy/lf-external.yaml', 'modules/procy/lf-external.ocr.yaml', 'modules/procy/serve.ts', 'modules/procy/__test__/serve.unit.test.ts', 'modules/procy/tsconfig.build.json', 'modules/procy/README.md', '.github/workflows/check.yml', '.github/workflows/publish.yml', 'README.md', 'CONTRIBUTING.md']) {
+    assert.ok(files.includes(file), `${file} is written`);
+  }
+  assert.equal(
+    fs.readFileSync(path.join(target, 'modules/procy/serve.ts'), 'utf8'),
+    "import { serveSlot } from '@listen-fire/module-runtime/module-wire';\nimport { chat } from '@listen-fire/model-providers/chat';\nimport { logger } from '@listen-fire/engine/public/log';\nexport const a = [serveSlot, chat, logger];\n",
+  );
+  const pkg = JSON.parse(fs.readFileSync(path.join(target, 'modules/procy/package.json'), 'utf8'));
+  assert.ok(!('lf' in pkg) && !('publishTo' in pkg) && pkg.private !== true);
+  assert.deepEqual(pkg.publishConfig, PROCESS_PACKAGE.publishConfig, 'its own publishConfig, which names its bin, is kept');
+  assert.deepEqual(pkg.files, PROCESS_PACKAGE.files);
+  assert.equal(pkg.scripts['build:npm'], 'node ../../scripts/build-npm-package.mjs .');
+  const readme = fs.readFileSync(path.join(target, 'README.md'), 'utf8');
+  assert.match(readme, /externals\/procy\//);
+  assert.match(readme, /externals\/procy_ocr\//);
+  assert.match(readme, /@listen-fire\/procy/);
+  assert.ok(!/\{\{|^listen-fire add /m.test(readme), readme);
+  assert.ok(!/\{\{/.test(fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8')));
+  assert.ok(said.some((line) => /process module/.test(line) && /component/.test(line) && /registry/.test(line) && /modules list/.test(line) && /modules test/.test(line)), said.join('\n'));
+});
+
+test('the package file of a process module\'s repository has no workspace: reference and no path that leaves the folder', () => {
+  const target = moveProcess(makeProcessCheckout());
+  const text = fs.readFileSync(path.join(target, 'modules/procy/package.json'), 'utf8');
+  assert.ok(!text.includes('workspace:'), text);
+  assert.ok(!/(?<![\w.])\.\.\//.test(text.replace('"build:npm": "node ../../scripts/build-npm-package.mjs ."', '')), text);
+  const pkg = JSON.parse(text);
+  assert.deepEqual(pkg.dependencies, { '@listen-fire/module-runtime': '^0.12.9', '@listen-fire/model-providers': '^0.12.7', zod: '4.6.7' });
+  assert.deepEqual(pkg.devDependencies, { '@listen-fire/engine': '^0.18.0' });
+  assert.ok(!('prepack' in pkg.scripts) && !('postpack' in pkg.scripts));
+  assert.equal(pkg.scripts['code:type-check'], 'tsc --pretty --noEmit');
+  assert.ok(fs.existsSync(path.join(target, 'scripts/build-npm-package.mjs')), 'the one path above the folder names a file the repository has');
+});
+
+test('the release workflow of a process module\'s repository publishes the npm package and nothing else', () => {
+  const workflow = fs.readFileSync(path.join(moveProcess(makeProcessCheckout()), '.github/workflows/publish.yml'), 'utf8');
+  assert.match(workflow, /scripts\/check-module\.sh "\$FOLDER"/);
+  assert.match(workflow, /scripts\/publish-module\.sh --checked "\$FOLDER"/);
+  assert.match(workflow, /id-token: write/);
+  assert.ok(!/packages: write|LF_REGISTRY_TOKEN|component|ghcr/.test(workflow), workflow);
+});
+
+test('a process module is refused a --publish-to, since it publishes to npm only', () => {
+  refusal(() => moveProcess(makeProcessCheckout(), { 'publish-to': 'ghcr.io/x/procy' }), /procy is a process module.*npm package and nothing else.*--publish-to/s);
+});
+
+test('a folder with neither an lf block nor an lf-external yaml beside its package.json is still refused', () => {
+  const fixture = makeMainCheckout();
+  refusal(() => moveModule(options(fixture, makeTemplate(), path.join(scratch(), 'o'), { module: 'bar' }), quiet), /no "lf" block and no lf-external\.yaml beside it/);
+});
+
+test('read-module kind: an adapter, a role module, a process module; a folder of neither kind is refused', () => {
+  assert.equal(readModule(rootWithModule('foo', { name: '@listen-fire/foo', lf: { name: '@lf/foo' } }), 'foo', 'kind').stdout, 'adapter\n');
+  assert.equal(readModule(rootWithModule('foo', { name: '@lf/foo-module', private: true, lf: { name: '@lf/foo', role: 'files' } }), 'foo', 'kind').stdout, 'role\n');
+  const process = rootWithModule('foo', { name: '@listen-fire/foo' });
+  put(process, 'modules/foo/lf-external.yaml', 'name: foo\n');
+  assert.equal(readModule(process, 'foo', 'kind').stdout, 'process\n');
+  assert.equal(readModule(process, 'foo', 'npm-package').stdout, 'true\n');
+  const neither = readModule(rootWithModule('foo', { name: '@listen-fire/foo' }), 'foo', 'kind');
+  assert.equal(neither.status, 1);
+  assert.match(neither.stderr, /no "lf" block and no lf-external\.yaml beside it/);
+});
+
+test('check-module: a process module skips NOTICE, the component, the publish dry run and the kit run, by name, and records its tarball', () => {
+  const root = checkModuleRoot({ scripts: SCRIPTS });
+  const { lf: _lf, publishTo: _publishTo, ...manifest } = JSON.parse(fs.readFileSync(path.join(root, 'modules/foo/package.json'), 'utf8'));
+  put(root, 'modules/foo/package.json', JSON.stringify(manifest));
+  put(root, 'modules/foo/lf-external.yaml', 'name: foo\n');
+  fs.rmSync(path.join(root, 'modules/foo/dist'), { recursive: true });
+  // The pack: a tarball of a few bytes in the folder it is given, its path printed, as pack-module.mjs prints it.
+  put(root, 'scripts/pack-module.mjs', "import fs from 'node:fs';\nfs.mkdirSync(process.argv[3], { recursive: true });\nfs.writeFileSync(`${process.argv[3]}/foo-1.0.0.tgz`, 'tarball');\nconsole.log(`${process.argv[3]}/foo-1.0.0.tgz`);\n");
+  const result = checkModule(root);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(fs.readFileSync(path.join(root, '.checked/foo.skipped'), 'utf8').split('\n').filter(Boolean), [
+    'NOTICE (a process module has no component, so it bundles no package: npm installs its dependencies)',
+    'the component build (a process module has no component: listen-fire starts it from its lf-external.yaml)',
+    'the publish dry run (modules publish --dry-run; a process module publishes to no registry)',
+    'the kit run (modules test; it does not test a process module)',
+  ]);
+  const [line, ...rest] = fs.readFileSync(path.join(root, '.checked/foo.sha256'), 'utf8').split('\n').filter(Boolean);
+  assert.match(line, /^sha256:[0-9a-f]{64} {2}\.checked\/foo\.tgz$/);
+  assert.deepEqual(rest, []);
+});

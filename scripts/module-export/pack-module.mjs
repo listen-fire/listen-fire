@@ -2,7 +2,8 @@
 // Packs a built module as npm would receive it, unpacks it, and checks the
 // package a Node host would install:
 // - `main`, `types` and each exact `exports` target are files in it;
-// - the component `lf.component` names is in it;
+// - the component `lf.component` names is in it, for a module with an lf block; for a process module (no lf block),
+//   each lf-external*.yaml beside its package.json, the install entry an operator copies, and each `bin` file;
 // - every dependency is a range a registry can resolve (no workspace:, file:,
 //   link:, catalog: or portal:);
 // - each package its JavaScript requires is a dependency or a peer dependency.
@@ -40,7 +41,12 @@ const unpacked = join(out, 'package');
 const packed = JSON.parse(readFileSync(join(unpacked, 'package.json'), 'utf8'));
 
 const problems = [];
-const entries = [['main', packed.main], ['types', packed.types], ['lf.component', packed.lf?.component]];
+const entries = [['main', packed.main], ['types', packed.types]];
+if (packed.lf !== undefined) entries.push(['lf.component', packed.lf?.component]);
+else {
+  for (const file of readdirSync(folder).filter((name) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(name))) entries.push([`the install entry ${file} (add it to "files")`, file]);
+  for (const [bin, file] of Object.entries(typeof packed.bin === 'string' ? { [packed.name]: packed.bin } : packed.bin ?? {})) entries.push([`bin["${bin}"]`, file]);
+}
 for (const [subpath, target] of Object.entries(packed.exports ?? {})) {
   if (subpath.includes('*')) continue;
   for (const [condition, file] of typeof target === 'string' ? [['', target]] : Object.entries(target)) entries.push([`exports["${subpath}"]${condition ? `.${condition}` : ''}`, file]);

@@ -31,6 +31,7 @@ export const IMPORT_MAP = [
   { alias: 'module-runtime', to: '@listen-fire/module-runtime' },
   { alias: 'movement-lang', to: '@listen-fire/movement-lang' },
   { alias: 'handbook', to: '@listen-fire/handbook' },
+  { alias: 'model-providers', to: '@listen-fire/model-providers' },
 ];
 
 // Step 4. A string that leaves the module's folder is replaced by a package
@@ -99,6 +100,13 @@ export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json
 export const TEMPLATE_MODULE = 'airtable';
 // Where a module lives in the main repository: an adapter, or a module that fills a host role.
 export const SOURCE_ROOTS = ['modules', 'role-modules'];
+// A process module has no lf block and an install entry beside its package.json: the file an operator puts in a
+// project's externals/<name>/, from which listen-fire starts it. Its repository publishes an npm package and nothing else.
+export const PROCESS_ENTRY = /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/;
+// What a process module's repository leaves out, as the move says it and the proof's last line names it.
+// Its release workflow, which publishes the npm package alone, is scripts/module-export/templates/publish-npm.yml.
+const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
+export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
 // that only looks like an import. `{ file, line }` entries here are let through;
@@ -492,9 +500,11 @@ export function readPackageVersions(checkout, commit) {
 }
 
 // Returns { pkg, aliasNames }.
-export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true }) {
+export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
   // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
   const npmPackage = pkg.private !== true;
+  // A process module's own publishConfig names its bin, the file its lf-external.yaml starts: the template's names none.
+  const fromTemplate = processModule ? [] : PACKAGE_RULES.fromTemplate;
   const aliasNames = new Set();
   const out = {};
   for (const [key, value] of Object.entries(pkg)) {
@@ -534,7 +544,7 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
       out[key] = section;
     } else if (key === 'repository') {
       out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-    } else if (PACKAGE_RULES.fromTemplate.includes(key)) {
+    } else if (fromTemplate.includes(key)) {
       if (npmPackage) out[key] = templatePkg[key];
     } else {
       out[key] = value;
@@ -542,11 +552,22 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
     if (key === 'version' && publishTo) out.publishTo = publishTo;
   }
   if (!('repository' in out)) out.repository = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-  if (npmPackage) for (const key of PACKAGE_RULES.fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
+  if (npmPackage) for (const key of fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
   return { pkg: out, aliasNames };
 }
 
 // ---- templates --------------------------------------------------------------
+
+// The `name:` and `slot:` of a process module's install entry, read as the plain top-level lines every entry writes them as.
+export function installEntryOf(text, where) {
+  const field = (key) => new RegExp(`^${key}:[ \\t]*([a-z0-9_]+)[ \\t]*$`, 'm').exec(text)?.[1];
+  const entry = field('name');
+  const slot = field('slot');
+  if (entry === undefined || slot === undefined) {
+    throw new Refusal(`${where} gives no top-level \`name:\` and \`slot:\`, each one word, so the pages cannot say where an operator puts it. Write them as the other install entries do.`);
+  }
+  return { entry, slot };
+}
 
 // `{{key}}`, and whole lines `{{#if key}}` ... `{{/if}}` and `{{#unless key}}` ... `{{/unless}}`.
 export function render(template, values) {
@@ -656,8 +677,20 @@ export function moveModule(options, log = console.log) {
   } catch (error) {
     throw new Refusal(`${sourceDir}/package.json at commit ${commit.slice(0, 12)} cannot be read as JSON (${error.message}).`);
   }
-  if (!mainPackage.lf || typeof mainPackage.lf !== 'object') {
-    throw new Refusal(`${sourceDir}/package.json has no "lf" block, so it is not a module. Check the name, or add the block in main first.`);
+  const processEntries = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/`])
+    .split('\n')
+    .map((file) => path.posix.basename(file))
+    .filter((file) => PROCESS_ENTRY.test(file))
+    .sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+  const processModule = !(mainPackage.lf && typeof mainPackage.lf === 'object');
+  if (processModule && processEntries.length === 0) {
+    throw new Refusal(`${sourceDir}/package.json has no "lf" block and no lf-external.yaml beside it, so it is neither a module nor a process module. Check the name, or add the block in main first.`);
+  }
+  if (processModule && mainPackage.private === true) {
+    throw new Refusal(`${name} is a process module (no "lf" block, ${processEntries.join(' and ')} beside its package.json), and its repository publishes its npm package and nothing else, so it cannot say "private": true. Remove "private" in main first.`);
+  }
+  if (processModule && options['publish-to'] !== undefined) {
+    throw new Refusal(`${name} is a process module (no "lf" block, ${processEntries.join(' and ')} beside its package.json), and its repository publishes its npm package and nothing else: ${LEFT_OUT_OF_A_PROCESS_MODULE} are left out, so --publish-to has no place. Leave it out.`);
   }
 
   // The template repository: tracked files only.
@@ -707,6 +740,7 @@ export function moveModule(options, log = console.log) {
       repository,
       moduleName: name,
       isTypeScript,
+      processModule,
     });
     written.set(`${moduleDir}/package.json`, Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`));
 
@@ -727,7 +761,9 @@ export function moveModule(options, log = console.log) {
     // Step 2, root files.
     const rootFiles = [...ROOT_FILES, ...copiedScripts];
     for (const file of rootFiles) {
-      written.set(file, file.startsWith('scripts/') ? readScript(file) : fromTemplate(file));
+      // A process module's release publishes the npm package alone: the template's publish.yml publishes a component too.
+      if (processModule && file === PROCESS_PUBLISH_WORKFLOW) written.set(file, fs.readFileSync(path.join(folderOfThisScript, 'templates', 'publish-npm.yml')));
+      else written.set(file, file.startsWith('scripts/') ? readScript(file) : fromTemplate(file));
       if (file.startsWith('scripts/')) modes.set(file, fs.statSync(path.join(folderOfThisScript, path.basename(file))).mode & 0o777);
     }
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
@@ -740,35 +776,53 @@ export function moveModule(options, log = console.log) {
     }
     written.set('programs.json', Buffer.from(`${JSON.stringify(programs, null, 2)}\n`));
 
-    // Step 8, README and CONTRIBUTING from the templates.
-    const reaches = Array.isArray(mainPackage.lf.reaches) ? mainPackage.lf.reaches : [];
-    const fakeCommand = mainPackage.lf.kit?.fake;
-    const fakeFile = Array.isArray(fakeCommand) ? fakeCommand.find((part) => /\.(cjs|mjs|js)$/.test(part)) : undefined;
-    const has = (rel) => written.has(`${moduleDir}/${rel}`);
-    const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
+    // Step 8, README and CONTRIBUTING from the templates: a process module's pages say how an operator installs it.
+    const title = options.title ?? name.charAt(0).toUpperCase() + name.slice(1);
     const version = mainPackage.version;
-    const values = {
-      name,
-      lfName: mainPackage.lf.name,
-      npmName: mainPackage.name,
-      title: options.title ?? name.charAt(0).toUpperCase() + name.slice(1),
-      version,
-      nextVersion: nextPatch(version),
-      hosts: reaches.map((host) => `\`${host}\``).join(', '),
-      hasHosts: reaches.length > 0,
-      publishTo: options['publish-to'] ?? '',
-      componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
-      npmPackage,
-      hasRole: typeof mainPackage.lf.role === 'string',
-      role: mainPackage.lf.role ?? '',
-      hasFake: Boolean(fakeFile) && has(fakeFile),
-      fakeFile: fakeFile ?? '',
-      hasKitWrites: hasDir('kit-writes'),
-      hasKitCalls: hasDir('kit-calls'),
-      hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/__test__/`) && file.endsWith('.unit.test.ts')),
-    };
+    let values;
+    if (processModule) {
+      const entries = processEntries.map((file) => ({ file, ...installEntryOf(written.get(`${moduleDir}/${file}`).toString('utf8'), `${sourceDir}/${file}`) }));
+      values = {
+        name,
+        npmName: mainPackage.name,
+        title,
+        version,
+        nextVersion: nextPatch(version),
+        entries: entries
+          .map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`)
+          .join('\n'),
+        leftOut: LEFT_OUT_OF_A_PROCESS_MODULE,
+        hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/`) && file.endsWith('.unit.test.ts')),
+      };
+    } else {
+      const reaches = Array.isArray(mainPackage.lf.reaches) ? mainPackage.lf.reaches : [];
+      const fakeCommand = mainPackage.lf.kit?.fake;
+      const fakeFile = Array.isArray(fakeCommand) ? fakeCommand.find((part) => /\.(cjs|mjs|js)$/.test(part)) : undefined;
+      const has = (rel) => written.has(`${moduleDir}/${rel}`);
+      const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
+      values = {
+        name,
+        lfName: mainPackage.lf.name,
+        npmName: mainPackage.name,
+        title,
+        version,
+        nextVersion: nextPatch(version),
+        hosts: reaches.map((host) => `\`${host}\``).join(', '),
+        hasHosts: reaches.length > 0,
+        publishTo: options['publish-to'] ?? '',
+        componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
+        npmPackage,
+        hasRole: typeof mainPackage.lf.role === 'string',
+        role: mainPackage.lf.role ?? '',
+        hasFake: Boolean(fakeFile) && has(fakeFile),
+        fakeFile: fakeFile ?? '',
+        hasKitWrites: hasDir('kit-writes'),
+        hasKitCalls: hasDir('kit-calls'),
+        hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/__test__/`) && file.endsWith('.unit.test.ts')),
+      };
+    }
     for (const page of ['README.md', 'CONTRIBUTING.md']) {
-      const template = fs.readFileSync(path.join(folderOfThisScript, 'templates', page), 'utf8');
+      const template = fs.readFileSync(path.join(folderOfThisScript, 'templates', processModule ? `process.${page}` : page), 'utf8');
       written.set(page, Buffer.from(render(template, values)));
     }
 
@@ -793,10 +847,15 @@ export function moveModule(options, log = console.log) {
     const [author, committer] = gitText(target, ['log', '-1', '--format=%an <%ae>%n%cn <%ce>']).trim().split('\n');
 
     log(`Wrote ${target}: ${written.size} files, one commit, no remote.`);
+    if (processModule) {
+      log(`${name} is a process module (no "lf" block; ${processEntries.join(' and ')} beside its package.json, which listen-fire starts it from). Its repository publishes its npm package and nothing else. Left out: ${LEFT_OUT_OF_A_PROCESS_MODULE}.`);
+    }
     log(`The module is ${sourceDir} at ${commit} (version ${version})${sourceDir === moduleDir ? '' : `, written as ${moduleDir}`}.`);
-    if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
+    if (processModule) log('publishTo is not set: a process module publishes to no registry.');
+    else if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
-    log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
+    if (processModule) log('NOTICE is left out: a process module has no component, so it bundles no package, and npm installs its dependencies.');
+    else log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
     else log('programs.json still holds the template\'s newest and tooling: --release was not given.');
     log('');

@@ -6,6 +6,8 @@
 #   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it;
 #   4. checks that the newest listen-fire would publish it (--dry-run);
 #   5. runs listen-fire's module tests with each release scripts/programs.mjs names.
+# A process module (no lf block, an lf-external*.yaml beside its package.json: an npm package listen-fire starts as a
+# process) has no component, so its NOTICE, its component build, the dry run and the module tests are skipped, by name.
 # The component and the npm tarball are fingerprinted before step 5 runs the
 # module's fake, and again after it. When every check passes, it records the
 # sha256 of each in .checked/<folder name>.sha256 and keeps the tarball as
@@ -27,19 +29,31 @@ name="$(basename "$folder")"
 [ "$folder" = "$root/modules/$name" ] && [ -f "$folder/package.json" ] || { echo "Expected a module folder with a package.json in $root/modules; found $1." >&2; exit 1; }
 source "$root/scripts/program.sh"
 read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
-# The tag that publishes a module names its folder, and the program reads lf.name from the module, so the two must agree.
-lf_name="$(read_module name)"
-# A module that fills a host role is named by what it provides, not by its folder: models-anthropic is @lf/anthropic.
-role="$(read_module role)"
-if [ -n "$role" ]; then
-  case "$lf_name" in
-    @lf/?*) ;;
-    *) echo "Expected modules/$name/package.json to give lf.name \"@lf/<name>\", as a module that fills the $role role does; found \"$lf_name\"." >&2; exit 1 ;;
-  esac
+# Read from the module's own files: adapter, role or process. A folder that is none of them is refused here, by name.
+kind="$(read_module kind)"
+# What the type check and test refusals call the module.
+case "$kind" in
+  process) a_kind="a process module" ;;
+  *) a_kind="an adapter" ;;
+esac
+if [ "$kind" = process ]; then
+  role=""
+  component=""
 else
-  [ "$lf_name" = "@lf/$name" ] || { echo "Expected modules/$name/package.json to give lf.name \"@lf/$name\"; found \"$lf_name\"." >&2; exit 1; }
+  # The tag that publishes a module names its folder, and the program reads lf.name from the module, so the two must agree.
+  lf_name="$(read_module name)"
+  # A module that fills a host role is named by what it provides, not by its folder: models-anthropic is @lf/anthropic.
+  role="$(read_module role)"
+  if [ -n "$role" ]; then
+    case "$lf_name" in
+      @lf/?*) ;;
+      *) echo "Expected modules/$name/package.json to give lf.name \"@lf/<name>\", as a module that fills the $role role does; found \"$lf_name\"." >&2; exit 1 ;;
+    esac
+  else
+    [ "$lf_name" = "@lf/$name" ] || { echo "Expected modules/$name/package.json to give lf.name \"@lf/$name\"; found \"$lf_name\"." >&2; exit 1; }
+  fi
+  component="modules/$name/$(read_module component)"
 fi
-component="modules/$name/$(read_module component)"
 # A module that fills a role is not an npm package; an adapter that says "private": true is refused here, by name.
 npm_package="$(read_module npm-package)"
 record="$root/.checked/$name.sha256"
@@ -53,20 +67,25 @@ newest_program="$(program_for "$newest")"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-check-XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 step() { printf '\n== %s: %s\n' "$name" "$*"; }
+# Only a module that fills a role may go without a script for a step (a Rust module has none); an adapter or a process module without one is
+# refused, by name. Every skip is kept in .checked/<folder name>.skipped, one line each, for the proof's last line.
+skipped=""
+skip() { skipped="$skipped$1"$'\n'; }
 
 step "install"
 [ -f "$root/pnpm-lock.yaml" ] || { echo "Expected pnpm-lock.yaml in $root, which fixes every package's version; found none. Run corepack pnpm install there once, and commit the file it writes." >&2; exit 1; }
 (cd "$root" && corepack pnpm install --frozen-lockfile)
 
-step "NOTICE"
-[ -f "$root/NOTICE" ] || { echo "Expected NOTICE in $root, listing the packages this module bundles; found none. Make it with node scripts/write-notice.mjs modules/$name and commit it." >&2; exit 1; }
-node "$root/scripts/write-notice.mjs" "$folder" --stdout | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
+if [ "$kind" = process ]; then
+  step "NOTICE: skipped, a process module has no component, so it bundles no package"
+  skip "NOTICE (a process module has no component, so it bundles no package: npm installs its dependencies)"
+else
+  step "NOTICE"
+  [ -f "$root/NOTICE" ] || { echo "Expected NOTICE in $root, listing the packages this module bundles; found none. Make it with node scripts/write-notice.mjs modules/$name and commit it." >&2; exit 1; }
+  node "$root/scripts/write-notice.mjs" "$folder" --stdout | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
+fi
 
 cd "$folder"
-# Only a module that fills a role may go without a script for a step (a Rust module has none); an adapter without one is refused, by name.
-# Every skip is kept in .checked/<folder name>.skipped, one line each, for the proof's last line.
-skipped=""
-skip() { skipped="$skipped$1"$'\n'; }
 if [ "$(read_module has-script:code:type-check)" = true ]; then
   step "type-check"
   corepack pnpm code:type-check
@@ -74,7 +93,7 @@ elif [ -n "$role" ]; then
   step "type-check: skipped, package.json has no code:type-check script (it fills the $role role)"
   skip "type-check (no code:type-check script; it fills the $role role)"
 else
-  echo "Expected modules/$name/package.json to have a code:type-check script, as an adapter does; it has none, and an adapter's type check is never skipped." >&2
+  echo "Expected modules/$name/package.json to have a code:type-check script, as $a_kind does; it has none, and the type check of $a_kind is never skipped." >&2
   exit 1
 fi
 if [ "$(read_module has-script:test)" = true ]; then
@@ -84,17 +103,22 @@ elif [ -n "$role" ]; then
   step "unit tests: skipped, package.json has no test script (it fills the $role role)"
   skip "unit tests (no test script; it fills the $role role)"
 else
-  echo "Expected modules/$name/package.json to have a test script, as an adapter does; it has none, and an adapter's unit tests are never skipped." >&2
+  echo "Expected modules/$name/package.json to have a test script, as $a_kind does; it has none, and the unit tests of $a_kind are never skipped." >&2
   exit 1
 fi
 if [ "$npm_package" = true ]; then
   step "build the npm package"
   corepack pnpm build:npm
 fi
-step "build the component"
-corepack pnpm build:component
-tested="$(node "$root/scripts/sha256.mjs" "$root/$component")"
-echo "$component: $tested"
+if [ "$kind" = process ]; then
+  step "build the component: skipped, a process module has no component"
+  skip "the component build (a process module has no component: listen-fire starts it from its lf-external.yaml)"
+else
+  step "build the component"
+  corepack pnpm build:component
+  tested="$(node "$root/scripts/sha256.mjs" "$root/$component")"
+  echo "$component: $tested"
+fi
 if [ "$npm_package" = true ]; then
   # Packed now, before modules test runs the module's fake, so the tarball holds the JavaScript the tests ran.
   step "pack the npm package and check it"
@@ -104,6 +128,21 @@ if [ "$npm_package" = true ]; then
 fi
 
 cd "$root"
+if [ "$kind" = process ]; then
+  step "modules publish --dry-run: skipped, a process module publishes to no registry"
+  skip "the publish dry run (modules publish --dry-run; a process module publishes to no registry)"
+  step "modules test: skipped, it does not test a process module"
+  skip "the kit run (modules test; it does not test a process module)"
+  mkdir -p "$root/.checked"
+  cp "$tarball" "$kept_tarball"
+  now="$(node scripts/sha256.mjs "$kept_tarball")"
+  [ "$now" = "$npm_tested" ] || { echo "Expected the npm tarball to be the one packed, $npm_tested; found $now." >&2; exit 1; }
+  printf '%s  %s\n' "$npm_tested" ".checked/$name.tgz" >"$record"
+  printf '%s' "$skipped" >"$skipped_record"
+  step "every check passed, with skips (see .checked/$name.skipped); .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
+  exit 0
+fi
+
 releases="$(node scripts/programs.mjs "modules/$name")"
 echo "$releases"
 

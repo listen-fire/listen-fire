@@ -1,0 +1,107 @@
+name: publish
+# Publishes the module's npm package when a maintainer pushes its version tag,
+# <module folder>-v<version>. The module is a process module: listen-fire
+# starts it from the install entry the package ships, so the npm package is
+# the only thing published. Each job first stops unless the run comes from a
+# tag on a commit of the default branch (scripts/tag-on-default-branch.sh), so
+# a tag on a commit nobody merged publishes nothing. The checks run first, in a
+# job that can write nothing, and it uploads the npm tarball it built and
+# tested, with its sha256. The publish job downloads that file, installs none
+# of the module's packages, runs none of its code, and
+# scripts/publish-module.sh --checked stages it on npm. Staged is not
+# published: a maintainer approves it on npmjs.com. npm authenticates by
+# trusted publishing (this job's OIDC token, in the release environment), so
+# no npm token is stored. The npm package's trusted publisher names this file
+# and that environment.
+on:
+  push:
+    tags:
+      - "*-v*"
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  check:
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      folder: ${{ steps.module.outputs.folder }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+          cache: "pnpm"
+      - name: Which module the tag names
+        id: module
+        run: |
+          folder="modules/${GITHUB_REF_NAME%-v*}"
+          kind="$(node scripts/read-module.mjs "$folder" kind)"
+          [ "$kind" = process ] || { echo "Expected $folder to be a process module, which this workflow publishes; it is $kind."; exit 1; }
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+      - name: Check
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: scripts/check-module.sh "$FOLDER"
+      - name: Upload the npm tarball the check tested, with its sha256
+        uses: actions/upload-artifact@v4
+        with:
+          name: checked
+          path: .checked/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    needs: check
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # No install script runs in the job that can write.
+      npm_config_ignore_scripts: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+          registry-url: "https://registry.npmjs.org"
+      # `npm stage` needs npm 11.15.0 or later; pinned as the engine repository pins it.
+      - run: npm install -g npm@11.21.2 --ignore-scripts
+      - name: Download the npm tarball the check tested
+        uses: actions/download-artifact@v4
+        with:
+          name: checked
+          path: .checked/
+      - name: Stage on npm
+        env:
+          FOLDER: ${{ needs.check.outputs.folder }}
+        run: scripts/publish-module.sh --checked "$FOLDER"
