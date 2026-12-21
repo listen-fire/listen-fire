@@ -74,12 +74,14 @@ function isToolCall(init: StreamingRequestInit | undefined): boolean {
 
 /** Whether a failed request may be sent again. initialize, tools/list and a
  *  read-only tool's call can be, whatever failed; a call to a tool that
- *  changes things only when the server clearly did not act on it: it asked
- *  for the wait (429, 503 with a Retry-After) or was never reached. */
+ *  changes things only when the attempt provably did not reach the work: the
+ *  server answered 429 (not processed, slow down) or the connection was never
+ *  made. A 503 is not one, Retry-After or not: a gateway may have passed the
+ *  call on before answering it (the kit's rule since e228da3). */
 function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, readOnlyCall: boolean): boolean {
   if (readOnlyCall || !isToolCall(init)) return true;
   if (failure.kind === 'network') return neverConnected(failure.error);
-  return failure.status === 429 || (failure.status === 503 && failure.retryAfterMs !== undefined);
+  return failure.status === 429;
 }
 
 /** The sign-in's value, and the token inside a bearer: what a server that echoes the request's headers in a refusal would hand back. */

@@ -3,6 +3,8 @@
 // is sent again only when it clearly never reached the server. Waits are
 // recorded, not slept.
 
+import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+
 import { McpConnection, TOKEN_CREDENTIAL, addressOf, type RetryNote } from '../client';
 import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
 
@@ -55,11 +57,22 @@ describe('an MCP connection to a flaky server', () => {
     expect(fake.calls.filter((c) => c.tool === 'create_issue')).toHaveLength(1);
   });
 
-  it('retries a 503 with Retry-After on a tool that changes things', async () => {
+  it('does not send a tool that changes things again after a 503 with Retry-After: it may have changed them', async () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 503, retryAfter: '1' });
     const connected = connection();
     await connected.listTools();
-    await connected.call('create_issue', { title: 'After a 503', team: 'OPS' });
+    const error = await connected.call('create_issue', { title: 'After a 503', team: 'OPS' }).then(() => undefined, (failed: unknown) => failed);
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(sent('tools/call:create_issue')).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
+  it('still retries a 503 with Retry-After on a read-only tool', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'search_issues', status: 503, retryAfter: '1' });
+    const connected = connection();
+    await connected.listTools();
+    await connected.call('search_issues', { query: 'slow' });
+    expect(sent('tools/call:search_issues')).toBe(2);
     expect(waits).toEqual([1000]);
   });
 

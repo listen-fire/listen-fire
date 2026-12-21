@@ -101,11 +101,11 @@ What may be sent again depends on whether the server could already have acted:
 |---|---|
 | `initialize`, `tools/list` | any of the above |
 | a call to a read-only tool (`readOnlyHint`, not `destructiveHint`) | any of the above |
-| a call to a tool that changes things | a `429`, a `503` with `Retry-After`, or a connection that was never made (refused, name not found) |
+| a call to a tool that changes things | a `429`, or a connection that was never made (refused, name not found) |
 
 A call to a tool that changes things that fails says whether it may have been applied. After a `5xx`, a connection cut or dropped, a wait that ran out, or an answer that is too large, not JSON or for another request, it may have been, and `listen-fire runs rerun` refuses the run unless you force it. A connection never made, the host's refusal, a `4xx` other than `408`, and the server's own protocol refusals (JSON-RPC errors -32700, -32600, -32601, -32602) leave it not applied. A call that the server answers with `isError` is the server's own refusal and is not typed either way.
 
-A tool that changes things is never sent again after a `500`, a `502`, a bare `503`, a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
+A tool that changes things is never sent again after a `500`, a `502`, a `503` (with `Retry-After` or without), a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
 
 Every error names the server by its origin (scheme, host and port) only, since the path or query of a `url` may hold a key.
 
