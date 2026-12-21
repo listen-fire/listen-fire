@@ -429,13 +429,11 @@ const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOpt
     toolSays: /lists lf-fixture-extra@.*1\.0\.0.* at node_modules\/lf-fixture-extra as bundled inside another package/,
   },
   {
-    // EXPORT-24: the tool copy this runs against does not refuse the mark yet; drop `todo` when it does.
     what: 'an entry of the list marked hasShrinkwrap',
     fixture: { entries: (packages) => void (packages[`node_modules/${EXTRA}`] = { ...packages[`node_modules/${EXTRA}`], hasShrinkwrap: true }) },
     exportSays: /lists lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra as carrying hasShrinkwrap, so npm would read that package's own list of packages, which this list does not pin/,
-    toolSays: /lists lf-fixture-extra@.*1\.0\.0.* at node_modules\/lf-fixture-extra as carrying hasShrinkwrap/,
+    toolSays: /marks the entry node_modules\/lf-fixture-extra as hasShrinkwrap, which makes npm read that package's own shrinkwrap, whose packages this list does not pin/,
     code: 'NODE_MODULE_TREE_DIFFERS',
-    todo: 'listen-fire add does not refuse hasShrinkwrap yet (EXPORT-24, the Rust half)',
   },
   {
     what: 'a git range',
@@ -521,7 +519,7 @@ const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOpt
     what: "a shrinkwrap root marked dev: true, for a module whose package.json names a postinstall script",
     fixture: { manifest: (manifest) => void (manifest.scripts = { postinstall: 'node -e 0' }), entries: (packages) => void (packages[''] = { ...packages[''], dev: true }) },
     exportSays: /the root entry \(""\) of the npm-shrinkwrap\.json of @lf-test\/doc-module@1\.0\.0 carries dev: the root is the module itself, which an install always places/,
-    toolSays: /The modules list says ocr=@acme\/doc 1\.0\.0 has 5 packages, and its shrinkwrap pins 4 \(the module included\).*\(NODE_MODULE_LISTING_DIFFERS\)/,
+    toolSays: /marks the entry "" for the package itself as dev, which npm never writes on a root.*\(NODE_MODULE_TREE_DIFFERS\)/,
   },
   {
     what: 'a package.json that starts with a byte order mark',
