@@ -471,7 +471,7 @@ for module in "${modules[@]}"; do
       stand_in_sha="$(node "$here/scripts/sha256.mjs" "$stand_in_built")"
       stand_in_version="$(node -p 'require(process.argv[1]).version' "$stand_in_folder/package.json")"
       stand_in_date="$(date -r "$stand_in_built" '+%Y-%m-%d %H:%M')"
-      stood_in "$module: the models role is filled by the engine's built $stand_in, which is not part of this module ($stand_in_built, $stand_in_sha, built $stand_in_date), and no judge call was made: the kit does not run for a role module"
+      stood_in "$module: the models role is filled by the engine's built $stand_in, which is not part of this module ($stand_in_built, $stand_in_sha, built $stand_in_date), and no judge call was made in this project: the kit run asks its own stand in"
       "$lf" modules publish "$stand_in_folder" --to "$stand_in_address"
       (cd "$scratch/project/proj" \
         && "$lf" add "$stand_in_address@$stand_in_version" --yes \
