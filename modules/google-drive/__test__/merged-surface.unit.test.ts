@@ -156,6 +156,30 @@ function cellsNamedAsEdges(entry: unknown): unknown {
   return entry;
 }
 
+/** A descriptor with what the cell read changed since the merge taken out:
+ *  the words on the Cell type and on a spreadsheet's `Cells` edge, and `IN`
+ *  among the operators the Cell field declares. */
+function cellReadAsBefore(json: string | undefined): unknown {
+  if (json === undefined) return undefined;
+  const descriptor: unknown = JSON.parse(json);
+  if (typeof descriptor !== 'object' || descriptor === null) return descriptor;
+  const words = (item: unknown): Record<string, unknown> =>
+    typeof item === 'object' && item !== null ? Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'description')) : {};
+  const typeId: unknown = Reflect.get(descriptor, 'typeId');
+  const fields: unknown = Reflect.get(descriptor, 'fields');
+  const references: unknown = Reflect.get(descriptor, 'references');
+  if (typeId === 'Cell' && Array.isArray(fields)) {
+    return {
+      ...words(descriptor),
+      fields: fields.map((field: unknown) => (Reflect.get(Object(field), 'fieldId') === 'Cell' ? { ...words(field), capability: { filterOperators: ['eq'] } } : field)),
+    };
+  }
+  if (Array.isArray(references)) {
+    return { ...descriptor, references: references.map((r: unknown) => (Reflect.get(Object(r), 'fieldId') === 'cells' ? words(r) : r)) };
+  }
+  return descriptor;
+}
+
 describe('the merged module against the two old ones', () => {
   let old: string;
   beforeAll(() => {
@@ -208,7 +232,9 @@ describe('the merged module against the two old ones', () => {
     const union = new Map([...before[0].types, ...before[1].types]);
     expect(before[0].types.size + before[1].types.size).toBe(union.size);
     expect([...after.types.keys()].sort()).toEqual([...union.keys(), 'Grant', 'describe:Grant'].sort());
-    for (const [typeId, descriptor] of union) expect([typeId, withoutTabText(after.types.get(typeId))]).toEqual([typeId, descriptor]);
+    for (const [typeId, descriptor] of union) {
+      expect([typeId, cellReadAsBefore(withoutTabText(after.types.get(typeId)))]).toEqual([typeId, cellReadAsBefore(descriptor)]);
+    }
     // The walk met every kind of node both modules have.
     expect([...after.types.keys()].filter((k) => !k.startsWith('describe:')).sort()).toEqual(
       ['Cell', 'Companies (table)', 'FX_Rate (cell)', 'File', 'Folder', 'Grant', 'Named cell', 'Notes (sheet)', 'Spreadsheet'].sort(),
@@ -222,6 +248,7 @@ describe('the merged module against the two old ones', () => {
 
     expect(after.entries.map(parsed)).toEqual(before.entries.map(parsed).map(cellsNamedAsEdges));
     expect(after.rootEdges).toEqual(before.rootEdges);
-    expect(withoutTabText([...after.types.entries()].sort())).toEqual([...before.types.entries()].sort());
+    const asBefore = (types: [string, string][]) => types.map(([typeId, json]) => [typeId, cellReadAsBefore(json)]);
+    expect(asBefore(withoutTabText([...after.types.entries()].sort()))).toEqual(asBefore([...before.types.entries()].sort()));
   });
 });

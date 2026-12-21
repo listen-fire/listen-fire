@@ -60,7 +60,8 @@ import {
   CELL_META_TYPE,
   CELLS_EDGE,
   CELLS_EDGE_NAME,
-  cellAddressesInWhere,
+  cellAddressesOf,
+  CELLS_NEED_ADDRESSES,
   describeNamedCellMeta,
   describeCellMeta,
   tableDescriptorFromColumns,
@@ -635,9 +636,9 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    * The `Cells` edge READ — ADDRESSED, not enumerated. A grid has no
    * meaningful set of "the cells", but a cell the author NAMES is one
    * `values.get` (the same call a named cell's Value read makes), so the hop's
-   * WHERE supplies the address(es) and each becomes one fetch. No address in
-   * the WHERE ⇒ nothing to read: an empty set, the same shape the checker's
-   * `capability.filter: 'native'` gate teaches the author to avoid.
+   * WHERE supplies the address(es) and each becomes one fetch. A WHERE that
+   * bounds no address fails the read by name: answering no cells would be a
+   * wrong answer, not a smaller one.
    *
    * Each address resolves through the SAME `resolveA1` the write uses, so a
    * read and a write of one address hit the same cell — an unqualified "B2"
@@ -648,13 +649,14 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     spreadsheetId: string,
     where: Expression | undefined,
   ): Promise<RelatedResult[]> {
-    const addresses = cellAddressesInWhere(where);
+    const addresses = cellAddressesOf(where);
+    if (addresses === undefined) throw new Error(CELLS_NEED_ADDRESSES);
     if (addresses.length === 0) return [];
     const client = await this.getApiClient();
     return Promise.all(
       addresses.map(async (address) => {
         const pos = await this.resolveA1(client, spreadsheetId, address, 'getRelated(cells)');
-        const grid = await client.getRangeValues({ spreadsheetId, range: address });
+        const grid = await client.getRangeValues({ spreadsheetId, range: address.trim() });
         const value = grid[0]?.[0] ?? null;
         return {
           position: makeStablePosition({

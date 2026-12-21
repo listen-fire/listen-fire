@@ -152,6 +152,38 @@ export function sheetsRoutes(store: EntityStore): Router {
         return res.json({ range: decoded, values: [[plain]] });
       }
     }
+    // A SINGLE-CELL read (`Companies!B6`, or `B6` on a one-tab spreadsheet):
+    // what a cell write stored there, else the header or table row the cell
+    // sits in, else nothing, as Google answers a blank cell.
+    const single = /^(?:'?([^'!]+)'?!)?([A-Za-z]{1,3})([1-9]\d*)$/.exec(decoded);
+    if (single) {
+      const spreadsheet = store.get(SVC, 'spreadsheet', params.spreadsheetId);
+      const sheets =
+        (spreadsheet?.data as {
+          sheets?: { properties?: { sheetId?: number; title?: string }; headerRow?: string[]; tables?: { columnProperties?: { columnIndex: number; columnName: string }[] }[] }[];
+        })?.sheets ?? [];
+      const sheet = single[1] !== undefined ? sheets.find((s) => s.properties?.title === single[1]) : sheets.length === 1 ? sheets[0] : undefined;
+      if (sheet) {
+        const columnIndex = [...single[2].toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        const rowIndex = Number(single[3]) - 1;
+        const plain = (value: unknown): unknown => {
+          const u = (value as { userEnteredValue?: Record<string, unknown> } | undefined)?.userEnteredValue;
+          return u ? (u.stringValue ?? u.numberValue ?? u.boolValue) : value;
+        };
+        const cell = store.get(SVC, 'cell', `${params.spreadsheetId}:${sheet.properties?.sheetId ?? 0}:${rowIndex}:${columnIndex}`);
+        const header = sheet.headerRow ?? (sheet.tables?.[0]?.columnProperties ?? []).reduce<string[]>((row, c) => ((row[c.columnIndex] = c.columnName), row), []);
+        const dataRow = store
+          .list(SVC, 'row')
+          .filter((r) => (r.data as { spreadsheet_id?: string }).spreadsheet_id === params.spreadsheetId)[rowIndex - 1];
+        const value =
+          cell != null
+            ? plain((cell.data as { value?: unknown }).value)
+            : rowIndex === 0
+              ? header[columnIndex]
+              : plain((dataRow?.data as { values?: unknown[] } | undefined)?.values?.[columnIndex]);
+        return res.json({ range: decoded, values: value === undefined || value === null || value === '' ? [] : [[value]] });
+      }
+    }
     // A plain-sheet HEADER request (`'Sheet1'!1:1` / `'Sheet1'!A1:…`) — the
     // range starts at row 1. Serve the tab's stored `headerRow` so
     // `getSheetColumns` / `addRow` discover the columns.

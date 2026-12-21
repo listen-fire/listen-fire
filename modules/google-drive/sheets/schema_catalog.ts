@@ -381,31 +381,73 @@ export const CELL_META_TYPE = 'Cell';
 export const CELLS_EDGE = 'cells';
 export const CELLS_EDGE_NAME = 'Cells';
 
+/** What a `Cells` read that names no address fails with: the forms it reads. */
+export const CELLS_NEED_ADDRESSES =
+  'Google Sheets reads the Cells of a spreadsheet only by their addresses, and this walk\'s WHERE names none it can read. ' +
+  'Name them in the WHERE as `c.Cell == "Sheet1!B2"`, `c.Cell IN ["Sheet1!B2", "Sheet1!C3"]`, or an OR of those. ' +
+  'Any other test of Cell names no address.';
+
 /**
- * The A1 addresses a `Cells` hop's WHERE names — every `` `Cell` == "…" ``
- * literal in it, walking `and`/`or` (both narrow to a set of addresses; the
- * engine re-checks the predicate over what comes back, so over-fetching an
- * `or` branch stays correct). Anything else contributes no address: a `Cells`
- * read is ADDRESSED, and an unaddressed one has nothing to fetch.
+ * The A1 addresses a `Cells` hop's WHERE bounds `Cell` to, each as written, or
+ * undefined when it does not bound it. The forms the language sends for a
+ * field of the hop's record: `== "…"` (either side), `IN` a list (also how
+ * `List.includes([…], c.Cell)` arrives), and `AND`/`OR` of those. An `AND` is
+ * bounded by any one bounded operand, the others left to the engine, which
+ * applies the whole WHERE again to what comes back; an `OR` only when every
+ * operand is. Anything else bounds nothing: reading every cell is not
+ * possible, so the read refuses rather than answer none.
  */
-export function cellAddressesInWhere(where: Expression | undefined): string[] {
-  if (!where) return [];
-  const found: string[] = [];
-  const visit = (e: Expression): void => {
-    if (e.type === 'logical' && (e.op === 'and' || e.op === 'or')) {
-      e.operands.forEach(visit);
-      return;
+export function cellAddressesOf(where: Expression | undefined): string[] | undefined {
+  if (where === undefined) return undefined;
+  const addresses = bound(where);
+  return addresses === undefined ? undefined : [...addresses];
+}
+
+function bound(e: Expression): Set<string> | undefined {
+  if (e.type === 'logical') {
+    const sets = e.operands.map(bound);
+    if (e.op === 'or') {
+      if (sets.some((s) => s === undefined)) return undefined;
+      return new Set(sets.flatMap((s) => [...(s ?? [])]));
     }
-    if (e.type !== 'compare' || e.op !== 'eq') return;
-    const property = [e.left, e.right].find((s) => s.type === 'property');
-    const literal = [e.left, e.right].find((s) => s.type === 'static');
-    if (property?.type !== 'property' || property.propertyTypeId !== 'Cell') return;
-    if (literal?.type !== 'static' || typeof literal.value !== 'string') return;
-    const address = literal.value.trim();
-    if (address !== '' && !found.includes(address)) found.push(address);
-  };
-  visit(where);
-  return found;
+    const bounded = sets.filter((s): s is Set<string> => s !== undefined);
+    if (bounded.length === 0) return undefined;
+    return new Set([...bounded[0]].filter((address) => bounded.every((s) => s.has(address))));
+  }
+  if (e.type !== 'compare') return undefined;
+  if (e.op === 'eq') {
+    const value = isCellField(e.left) ? literalOf(e.right) : isCellField(e.right) ? literalOf(e.left) : undefined;
+    if (value === undefined || Array.isArray(value)) return undefined;
+    return addressesAmong([value]);
+  }
+  if (e.op === 'in' && isCellField(e.left)) {
+    const values = literalOf(e.right);
+    return Array.isArray(values) ? addressesAmong(values) : undefined;
+  }
+  return undefined;
+}
+
+function isCellField(e: Expression): boolean {
+  return (e.type === 'edge_property' || e.type === 'property') && e.propertyTypeId === CELL_META_TYPE;
+}
+
+/** A literal comparand: a scalar, or the list an `IN` names (written out, or a
+ *  list the program held, which arrives as one value). */
+function literalOf(e: Expression): unknown {
+  if (e.type === 'static') return e.value;
+  if (e.type !== 'list') return undefined;
+  const values: unknown[] = [];
+  for (const element of e.elements) {
+    if (element.type !== 'static') return undefined;
+    values.push(element.value);
+  }
+  return values;
+}
+
+/** A read returns a cell's `Cell` as the text it was asked by, so a value
+ *  that is no text matches no cell. */
+function addressesAmong(values: readonly unknown[]): Set<string> {
+  return new Set(values.filter((v): v is string => typeof v === 'string'));
 }
 
 
@@ -459,9 +501,9 @@ export function describeCellMeta(): SchemaTypeDescriptor {
         fieldId: 'Cell', displayName: 'Cell', kind: 'string', writable: true, required: true,
         description:
           'The A1 address — e.g. Dashboard!B2. Names WHICH cell to read (in the hop WHERE) or overwrite. POSITIONAL: inserting rows/columns shifts what this points at. Prefer creating a Named cell for anything recurring.',
-        // `eq` only: the read turns each `Cell` == "…" in the WHERE into one
-        // `values.get`. Anything else has no address to fetch.
-        capability: { filterOperators: ['eq'] },
+        // The read turns each address an `==` or `IN` names into one
+        // `values.get`; any other test names no address to fetch.
+        capability: { filterOperators: ['eq', 'in'] },
       },
       // Absent on a read of a blank cell; a write gives it a value.
       { fieldId: 'Value', displayName: 'Value', kind: 'string', writable: true, required: true, mayBeAbsent: true },
