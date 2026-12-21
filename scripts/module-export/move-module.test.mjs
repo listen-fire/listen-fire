@@ -2409,6 +2409,8 @@ test('gate: the install listen-fire does places the list npm made exactly, the p
     const outsideRan = await compareTarball(overridden, tarballOf(outside), registry.url);
     assert.equal(outsideRan.status, 1, outsideRan.stdout + outsideRan.stderr);
     assert.match(outsideRan.stderr, /Missing: leaf@1\.0\.0 from lock file/);
+    // The cause, in one sentence: who asks for which version, what the list holds, that listen-fire add would refuse it, and the remedy.
+    assert.match(outsideRan.stderr, /dep-a@1\.0\.0 asks for leaf 1\.0\.0, and the list holds leaf 1\.0\.5, which is outside that range; listen-fire add would refuse this list, since the staging folder it writes carries no overrides; the module moves to a version of dep-a that accepts leaf 1\.0\.5\./);
     assert.match(outsideRan.stderr, /Expected npm to install @listen-fire\/mod@1\.0\.0 from its list the way listen-fire does; npm refused/);
   } finally {
     await registry.close();

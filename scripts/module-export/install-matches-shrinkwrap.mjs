@@ -222,6 +222,24 @@ function runNpm(args, { cwd, env }) {
 }
 
 /**
+ * What npm's `Missing: <name>@<range> from lock file` means for this list: a package asks for a range of <name> that the version the list holds
+ * is outside of, which an audit override can cause (npm applies overrides when it makes a list; the staging folder listen-fire writes has none).
+ * Returns one sentence, or undefined when npm said no such thing or the list holds no such mismatch.
+ */
+export function outsideRangeCause({ output, shrinkwrap, manifest }) {
+  const lines = [];
+  for (const missing of output.matchAll(/Missing: (\S+)@(\S+) from lock file/g)) {
+    const [, name, range] = missing;
+    const held = Object.entries(shrinkwrap.packages ?? {}).filter(([at, entry]) => at !== '' && (entry.name ?? lastName(at)) === name).map(([, entry]) => entry.version);
+    const askers = [{ label: `${manifest.name}@${manifest.version}`, fields: [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies] }, ...Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '').map(([at, entry]) => ({ label: `${entry.name ?? lastName(at)}@${entry.version}`, fields: [entry.dependencies, entry.optionalDependencies] }))];
+    const asking = askers.filter(({ fields }) => fields.some((field) => field?.[name] === range));
+    if (asking.length === 0 || held.length === 0 || held.includes(range)) continue;
+    lines.push(`${asking[0].label} asks for ${name} ${range}, and the list holds ${name} ${held.join(' and ')}, which is outside that range; listen-fire add would refuse this list, since the staging folder it writes carries no overrides; the module moves to a version of ${asking[0].label.replace(/@[^@]*$/, '')} that accepts ${name} ${held[0]}.`);
+  }
+  return lines.length === 0 ? undefined : lines.join('\n');
+}
+
+/**
  * The install `listen-fire add` does, of a tarball not yet published, in `scratch`. Returns { problems, packages, bytes, command }.
  *
  * Mirrors `stage` in crates/lf/src/node_install.rs of listen-fire at commit ee90d97961 (with pinned_tree, every_dependency_pinned, write_lock,
@@ -253,6 +271,8 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const ran = await runNpm(args, { cwd: folder, env: npmEnvironment(path.join(scratch, 'home'), settings) });
   if (ran.status !== 0) {
     console.error(ran.output.trimEnd());
+    const cause = outsideRangeCause({ output: ran.output, shrinkwrap, manifest });
+    if (cause !== undefined) console.error(cause);
     throw new Refusal(`Expected npm to install ${manifest.name}@${manifest.version} from its list the way listen-fire does; npm refused (above, exit ${ran.status}).`);
   }
   const recordAt = path.join(folder, PLACED_RECORD);
