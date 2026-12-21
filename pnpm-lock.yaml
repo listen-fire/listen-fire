@@ -881,6 +881,9 @@ importers:
       movement-engine:
         specifier: workspace:@listen-fire/engine@*
         version: link:../../packages/movement-engine
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4
