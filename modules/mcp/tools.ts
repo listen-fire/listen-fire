@@ -8,6 +8,8 @@
 import type { Expression } from 'engine-contracts/expression/expression';
 import type { SchemaEntryPoint, SchemaFieldDescriptor, SchemaTypeDescriptor } from 'engine-contracts';
 
+import { sha256, toHex, utf8 } from 'module-kit/hashing';
+
 import { propertiesOf } from './schema';
 
 /** The part of an MCP tool this module reads (the SDK's `Tool`). */
@@ -120,6 +122,27 @@ export function resultFieldsOf(tool: McpTool, answer: McpCallResult): Record<str
     }
   }
   return fields;
+}
+
+/** `value` as JSON text with every object's keys in order, so two answers that say the same thing spell the same. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item) ?? 'null').join(',')}]`;
+  if (typeof value === 'object' && value !== null) {
+    const members = Object.keys(value)
+      .sort()
+      .flatMap((key) => {
+        const member = canonicalJson((value as Record<string, unknown>)[key]);
+        return member === undefined ? [] : [`${JSON.stringify(key)}:${member}`];
+      });
+    return `{${members.join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** The id of the record a tool call created. An MCP server names no created thing, so the id is the tool and a digest of
+ *  what the server answered: no clock and no random number, so a call made again reads as the record it made before. */
+export function createdRecordId(toolName: string, answer: Record<string, unknown>): string {
+  return `${toolName}:${toHex(sha256(utf8(canonicalJson(answer)))).slice(0, 16)}`;
 }
 
 /** The value a WHERE operand pins, when it is a literal (or a value the engine

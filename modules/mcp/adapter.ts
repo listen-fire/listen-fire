@@ -19,7 +19,7 @@ import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpNotSent, type McpConnection } from './client';
 import { MCP_ADAPTER_TYPE } from './manifest';
-import { argumentsOf, descriptorOf, entryPointOf, isReadOnly, missingArguments, resultFieldsOf } from './tools';
+import { argumentsOf, createdRecordId, descriptorOf, entryPointOf, isReadOnly, missingArguments, resultFieldsOf } from './tools';
 
 /** Where the adapter gets its connection: the module's from the context's
  *  credential, a test's a fake. */
@@ -96,6 +96,6 @@ export class McpAdapter extends BaseAdapter {
         throw error;
       });
     const data = resultFieldsOf(tool, result);
-    return { adapterType: MCP_ADAPTER_TYPE, externalId: `${tool.name}:${crypto.randomUUID()}`, recordType: tool.name, data };
+    return { adapterType: MCP_ADAPTER_TYPE, externalId: createdRecordId(tool.name, data), recordType: tool.name, data };
   }
 }

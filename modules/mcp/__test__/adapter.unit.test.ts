@@ -41,6 +41,18 @@ describe('the MCP adapter against a fake server', () => {
     expect(fake.calls.at(-1)).toEqual({ tool: 'create_issue', args: { title: 'Export breaks', team: 'ENG' } });
   });
 
+  it('gives a created record the same id whenever the server answers the same', async () => {
+    const again = await startFakeMcpServer({ kind: 'issues', token: 't0k' });
+    try {
+      const fields = { title: 'Same issue', team: 'ENG' };
+      const first = await adapter().createRecord({ recordType: 'create_issue', fields } as never);
+      const second = await adapterFor({ url: again.url, token: 't0k' }).createRecord({ recordType: 'create_issue', fields } as never);
+      expect(second.externalId).toBe(first.externalId);
+    } finally {
+      await again.close();
+    }
+  });
+
   it('reads: the WHERE pins are the arguments, copied onto the one record answered', async () => {
     const where: Expression = { type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'query' }, right: { type: 'static', value: 'slow' } };
     const [record, ...rest] = await adapter().getRelated({ position: ROOT, fieldId: 'search_issues', direction: 'outgoing', where } as never);

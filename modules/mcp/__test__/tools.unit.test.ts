@@ -4,7 +4,7 @@
 import type { Expression } from 'engine-contracts/expression/expression';
 
 import { fieldShapeOf } from '../schema';
-import { argumentsOf, descriptorOf, entryPointOf, missingArguments, resultFieldsOf, ToolFailed, type McpTool } from '../tools';
+import { argumentsOf, createdRecordId, descriptorOf, entryPointOf, missingArguments, resultFieldsOf, ToolFailed, type McpTool } from '../tools';
 
 describe('a JSON Schema property as a field kind', () => {
   it.each([
@@ -137,5 +137,27 @@ describe("a read's arguments", () => {
   it('name the required ones left out', () => {
     expect(missingArguments(SEARCH, {})).toEqual(['query']);
     expect(missingArguments(SEARCH, { query: 'x' })).toEqual([]);
+  });
+});
+
+describe('the id of a record a tool call created', () => {
+  const answer = { text: 'created ENG-2: Export breaks', content: [{ type: 'text', text: 'created ENG-2: Export breaks' }] };
+
+  it('is the same for two calls of one tool whose answers are equal', () => {
+    expect(createdRecordId('create_issue', answer)).toBe(createdRecordId('create_issue', structuredClone(answer)));
+  });
+
+  it('differs when the answer differs, and when the tool does', () => {
+    expect(createdRecordId('create_issue', answer)).not.toBe(createdRecordId('create_issue', { ...answer, text: 'created ENG-3: Export breaks' }));
+    expect(createdRecordId('create_issue', answer)).not.toBe(createdRecordId('file_issue', answer));
+  });
+
+  it('does not change with the order of keys in the answer, nested ones included', () => {
+    const reordered = { content: [{ text: 'created ENG-2: Export breaks', type: 'text' }], text: 'created ENG-2: Export breaks' };
+    expect(createdRecordId('create_issue', reordered)).toBe(createdRecordId('create_issue', answer));
+  });
+
+  it('names the tool, then a short digest', () => {
+    expect(createdRecordId('create_issue', answer)).toMatch(/^create_issue:[0-9a-f]{16}$/);
   });
 });
