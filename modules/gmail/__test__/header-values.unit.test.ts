@@ -317,7 +317,7 @@ const NAME_FULL_WIDTH =
   'its name holds a full width @ < or > (or the small forms of them), which a mail program that folds them to plain characters reads as a second address: send the address alone, or the name without them';
 const NAME_AT = 'its name holds an @, which a mail program can read as a second address: send the address alone, or the name without it';
 const LOCAL_WORD =
-  'its local part holds =? or ?=, which a mail program can read as an encoded word';
+  'its local part holds =? or ?=, which a mail program can read as an encoded word, and an address can be written no other way: this module cannot write this address';
 
 const REVIEW_CASES: Array<[string, string, string]> = [
   ['I-1 (a) a local part of encoded word text', '=?utf-8?q?x=40evil.example=3e=20?=@b.example', LOCAL_WORD],

@@ -46,7 +46,7 @@ function readMailbox(text: string): MailboxReading {
   if (!LOCAL_PART.test(local)) {
     return { kind: 'refused', reason: 'its local part holds a character an address cannot hold, or a dot at its start or end or two dots together' };
   }
-  if (/=\?|\?=/.test(local)) return { kind: 'refused', reason: 'its local part holds =? or ?=, which a mail program can read as an encoded word' };
+  if (/=\?|\?=/.test(local)) return { kind: 'refused', reason: 'its local part holds =? or ?=, which a mail program can read as an encoded word, and an address can be written no other way: this module cannot write this address' };
   if (local.length > LOCAL_PART_LENGTH) return { kind: 'refused', reason: `its local part is longer than ${LOCAL_PART_LENGTH} characters` };
   if (!DOMAIN.test(domain)) {
     return { kind: 'refused', reason: 'its domain is not labels of letters, digits and hyphens joined by dots (each at most 63 characters, with no hyphen at its start or end)' };
