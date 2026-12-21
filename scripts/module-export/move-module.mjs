@@ -686,6 +686,8 @@ export const addCommand = ({ role, listName }) => `listen-fire add ${role}=${lis
 export function installSection({ entries, names, reaches }) {
   const roles = Object.keys(names.listed);
   const around = [
+    '- Before anything from the package runs, `add` checks that npm placed exactly the packages `npm-shrinkwrap.json` pins, each with the checksum it pins, and that the hosts the package declares are the ones its modules list entry gives.',
+    "- Before each start of the module, listen-fire checks that it recorded installing the module on this machine, in this project folder, and that npm's record of the folder still names this version and checksum. It does not check the installed files again.",
     '- It starts the module as a Node process, as your user.',
     '- It does not limit what that process reads, writes, starts or reaches.',
     '- One copy of the module serves every tenant that connects it, so the module is trusted with all of them.',
