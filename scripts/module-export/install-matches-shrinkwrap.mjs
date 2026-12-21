@@ -131,7 +131,7 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
     if (!isIntegrity(entry.integrity)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);
     if (originOf(entry.resolved ?? '') !== origin) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} from ${entry.resolved ?? ''}, which is not an address on the registry ${top} is installed from (${origin})`);
     if (entry.name !== undefined && entry.name !== names.at(-1)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} under the name ${JSON.stringify(entry.name)}: an npm alias names another package than its place`);
-    packages.set(at, { version: entry.version, integrity: entry.integrity, mayBeAbsent: truthy(entry.dev) || truthy(entry.optional) || truthy(entry.devOptional) });
+    packages.set(at, { version: entry.version, integrity: entry.integrity, mayBeAbsent: truthy(entry.dev) || truthy(entry.optional) || truthy(entry.devOptional), dev: entry.dev === true });
     entries[at] = entry;
   }
   everyDependencyFromTheRegistry({ entries, manifest, whose });
@@ -282,6 +282,7 @@ export function differences({ placed, onDisk, expected, whose }) {
       continue;
     }
     left.delete(at);
+    if (pinned.dev === true) problems.push(`one package different: npm placed ${label} at ${at}, which ${whose} marks dev: true; npm leaves such an entry out of an install, and the list does not count it`);
     if (entry.version !== pinned.version || entry.integrity !== pinned.integrity) problems.push(`one package different: npm installed ${label} with integrity ${entry.integrity ?? ''} at ${at}, and ${whose} pins ${lastName(at)}@${pinned.version} with integrity ${pinned.integrity}`);
   }
   for (const [at, pinned] of left) if (!pinned.mayBeAbsent) problems.push(`one package less: ${whose} pins ${lastName(at)}@${pinned.version} at ${at}, and npm did not install it`);
@@ -459,19 +460,26 @@ function besideNodeModules({ folder, file }) {
 /**
  * The facts a modules list entry gives for this version that listen-fire holds a listed Node module to, counted from the module's own
  * shrinkwrap, the same on every machine. The one rule (the same words in the modules list's check and in `listen-fire add`):
- * - The package count of a Node version is the number of entries under `packages` of the module's own shrinkwrap, the root included,
- *   leaving out only an entry marked `dev: true` (npm never places one for an install). The root is the module itself, so the count is
- *   "the module and every package its list pins that an install could place". An optional package counts, whether or not npm places it on
- *   this machine. A shrinkwrap with no root entry ("") is refused.
+ * - The package count of a Node version is the number of entries under `packages` of the module's own shrinkwrap: the root, which is the
+ *   module itself, and every other entry not marked `dev: true`; an optional package counts, whether or not npm places it on a person's
+ *   machine.
  * - Its install script list is the SET of those counted entries whose shrinkwrap entry declares install scripts (`hasInstallScript`), each
- *   written `name@version` (one that sits at two places is written once), sorted.
- * The root's name and version are the shrinkwrap's own when its entry gives none.
+ *   written `name@version` (one that sits at two places is written once), sorted; the root is written with the module's own name and version.
+ * The root is refused when it is missing, when it is not an object, when it carries `dev`, `optional`, `devOptional` or `peer` at all, or when
+ * its name or version is not that of `manifest`, the module's own package.json (the list's check and `listen-fire add` refuse the same).
  */
-export function listedCounts(shrinkwrap) {
+export function listedCounts(shrinkwrap, manifest) {
   const listed = shrinkwrap.packages ?? {};
-  if (!Object.hasOwn(listed, '')) throw new Refusal(`the ${SHRINKWRAP} of ${shrinkwrap.name}@${shrinkwrap.version} has no root entry ("") under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused (the modules list's check refuses it too)`);
-  const entries = Object.entries(listed).filter(([, entry]) => entry?.dev !== true);
-  const label = ([at, entry]) => (at === '' ? `${entry.name ?? shrinkwrap.name}@${entry.version ?? shrinkwrap.version}` : `${entry.name ?? lastName(at)}@${entry.version}`);
+  const whose = `the ${SHRINKWRAP} of ${manifest.name}@${manifest.version}`;
+  if (!Object.hasOwn(listed, '')) throw new Refusal(`${whose} has no root entry ("") under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused (the modules list's check refuses it too)`);
+  const root = listed[''];
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) throw new Refusal(`the root entry ("") of ${whose} is not a JSON object`);
+  for (const mark of ['dev', 'optional', 'devOptional', 'peer']) {
+    if (Object.hasOwn(root, mark)) throw new Refusal(`the root entry ("") of ${whose} carries ${mark}: the root is the module itself, which an install always places, so a root entry carrying dev, optional, devOptional or peer at all is refused`);
+  }
+  if (root.name !== manifest.name || root.version !== manifest.version) throw new Refusal(`the root entry ("") of ${whose} names ${typeof root.name === 'string' ? root.name : '(no name)'}@${root.version}: the root is the module itself, so its name and version are those of the module's own package.json`);
+  const entries = [['', root], ...Object.entries(listed).filter(([at, entry]) => at !== '' && entry?.dev !== true)];
+  const label = ([at, entry]) => (at === '' ? `${manifest.name}@${manifest.version}` : `${entry.name ?? lastName(at)}@${entry.version}`);
   const installScripts = [...new Set(entries.filter(([, entry]) => entry.hasInstallScript === true).map(label))].sort();
   return { packages: entries.length, installScripts };
 }
@@ -560,7 +568,7 @@ export const isEngines = (text) =>
  * the maintainer's. `source` and `revision` are those given, else none.
  */
 export function listedEntries({ manifest, shrinkwrap, integrity, bytes, hosts, starts, source, revision }) {
-  const { packages, installScripts } = listedCounts(shrinkwrap);
+  const { packages, installScripts } = listedCounts(shrinkwrap, manifest);
   const facts = { integrity, engines: manifest.engines?.node, packages, installedBytes: bytes, installScripts, ...(source === undefined ? {} : { source }), ...(revision === undefined ? {} : { revision }) };
   return starts.map(({ file, slot }) => ({ role: slot, entry: { ...(hosts === undefined ? {} : { hosts }), node: { package: manifest.name, start: file, versions: { [manifest.version]: facts } } } }));
 }
@@ -662,7 +670,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
   const tree = pinnedTree({ shrinkwrap, manifest, registry });
   // Before npm runs: a shrinkwrap the list's count cannot be read from is refused here, not after the install.
-  listedCounts(shrinkwrap);
+  listedCounts(shrinkwrap, manifest);
   fs.mkdirSync(path.join(scratch, 'staging'), { recursive: true });
   // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
   const folder = fs.realpathSync(path.join(scratch, 'staging'));
