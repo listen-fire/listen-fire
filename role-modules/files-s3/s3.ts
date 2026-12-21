@@ -23,6 +23,8 @@ export const DEFAULT_MAX_TRIES = 4;
 export const DEFAULT_RETRY_WAIT_MS = 1_000;
 /** What each wait is multiplied by after the first (`retry_growth`), as the models modules' `retry.multiple`. */
 export const DEFAULT_RETRY_GROWTH = 4;
+/** The longest one call may take from its first request to its answer, tries and waits together (`call_budget_ms`); under the host's 120 s for a files call, so the module answers before the host gives up. */
+export const DEFAULT_CALL_BUDGET_MS = 100_000;
 /** The longest a `Retry-After` is waited out (`retry_after_cap_ms`): three waits at the cap stay under the kit's 60 seconds for a store that fails every time. */
 export const DEFAULT_RETRY_AFTER_CAP_MS = 10_000;
 
@@ -45,6 +47,7 @@ export const MANIFEST: WireSlotManifestShape & { settings: WireModuleSettingShap
     { name: 'retry_wait_ms', label: `How many milliseconds to wait before the second try when the store gave no Retry-After (default ${DEFAULT_RETRY_WAIT_MS})`, optional: true },
     { name: 'retry_growth', label: `What each wait is multiplied by after the first (default ${DEFAULT_RETRY_GROWTH})`, optional: true },
     { name: 'retry_after_cap_ms', label: `The longest a Retry-After from the store is waited out, in milliseconds (default ${DEFAULT_RETRY_AFTER_CAP_MS})`, optional: true },
+    { name: 'call_budget_ms', label: `The longest one call may take from its first request to its answer, tries and waits together, in milliseconds; at least request_timeout_ms (default ${DEFAULT_CALL_BUDGET_MS})`, optional: true },
   ],
 };
 
@@ -80,6 +83,7 @@ interface Install {
   retryWaitMs: number;
   retryGrowth: number;
   retryAfterCapMs: number;
+  callBudgetMs: number;
 }
 
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
@@ -110,6 +114,11 @@ function readInstall(settings: Record<string, unknown>): Install {
     const refused = whyRefusedKey(folder);
     if (refused !== undefined) throw new SlotRefusal('bad_setting', `the key_prefix setting ${refused}`);
   }
+  const requestTimeoutMs = whole(settings, 'request_timeout_ms', DEFAULT_REQUEST_TIMEOUT_MS);
+  const callBudgetMs = whole(settings, 'call_budget_ms', DEFAULT_CALL_BUDGET_MS);
+  if (requestTimeoutMs > callBudgetMs) {
+    throw new SlotRefusal('bad_setting', `the request_timeout_ms setting (${requestTimeoutMs}) is more than the call_budget_ms setting (${callBudgetMs}): one request may not be given longer than the whole call`);
+  }
   return {
     bucket,
     region,
@@ -118,11 +127,12 @@ function readInstall(settings: Record<string, unknown>): Install {
     accessKeyId,
     secretAccessKey,
     maxFileBytes: whole(settings, 'max_file_bytes', DEFAULT_MAX_FILE_BYTES),
-    requestTimeoutMs: whole(settings, 'request_timeout_ms', DEFAULT_REQUEST_TIMEOUT_MS),
+    requestTimeoutMs,
     maxTries: whole(settings, 'max_tries', DEFAULT_MAX_TRIES),
     retryWaitMs: whole(settings, 'retry_wait_ms', DEFAULT_RETRY_WAIT_MS),
     retryGrowth: whole(settings, 'retry_growth', DEFAULT_RETRY_GROWTH),
     retryAfterCapMs: whole(settings, 'retry_after_cap_ms', DEFAULT_RETRY_AFTER_CAP_MS),
+    callBudgetMs,
   };
 }
 
@@ -209,7 +219,7 @@ const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
  * failed, throws `NoAnswer`; any answer, a failure too, is handed to `read`. `request_timeout_ms` holds until `read` ends, its
  * reading of the answer's body included.
  */
-async function sendOnce<T>(install: Install, reaching: Reaching, request: Request, read: (reply: Reply) => Promise<T>): Promise<T> {
+async function sendOnce<T>(install: Install, reaching: Reaching, request: Request, limit: { ms: number; setting: string }, read: (reply: Reply) => Promise<T>): Promise<T> {
   const { scheme, host, root } = address(install, reaching.baseUrl);
   const path = `${root}/${encodedPath(request.key)}`;
   const payloadHash = toHex(sha256(request.body ?? new Uint8Array(0)));
@@ -229,7 +239,7 @@ async function sendOnce<T>(install: Install, reaching: Reaching, request: Reques
   const url = `${scheme}://${host}${path}`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new NoAnswer(`no answer within the request_timeout_ms setting, ${install.requestTimeoutMs} ms`)), install.requestTimeoutMs);
+    timer = setTimeout(() => reject(new NoAnswer(`no answer within the ${limit.setting} setting, ${limit.ms} ms`)), limit.ms);
   });
   // Raced again by every body read; one nobody races still settles without an unhandled rejection.
   timedOut.catch(() => undefined);
@@ -280,22 +290,40 @@ function waitAfter(install: Install, failed: number, retryAfter: string | null):
 
 /**
  * One request, tried again while the store answers 429 or 500 and over, or does not answer, up to `max_tries` tries in
- * all. A try is the same request again (the same key, the same body bytes), signed afresh. Trying a put again is sound
- * whether or not an earlier try stored it: the same bytes under the same key are the same object. `read` is told
- * whether an earlier try may have stored the object (it was answered 500 or over, or not answered), since a final
- * answer of any kind then no longer proves the object is not there.
+ * all and within `call_budget_ms` from the first request to the answer. A try is the same request again (the same key, the
+ * same body bytes), signed afresh. Trying a put again is sound whether or not an earlier try stored it: the same bytes
+ * under the same key are the same object. `read` is told whether an earlier try may have stored the object (it was
+ * answered 500 or over, or not answered), since a final answer of any kind then no longer proves the object is not there.
+ * A try is cut at what is left of the budget; a wait that would leave none is not made, and the call answers as when the
+ * tries are used up, saying the budget was reached.
  */
 async function send<T>(install: Install, reaching: Reaching, request: Request, read: (reply: Reply, earlierMayHaveStored: boolean) => Promise<T>): Promise<T> {
+  const began = reaching.now();
+  const budgetEnds = (waitMs: number) => reaching.now() - began + waitMs >= install.callBudgetMs;
+  const budgetNote = (tried: number) => `the call_budget_ms setting, ${install.callBudgetMs} ms, was reached after ${tried} ${tried === 1 ? 'try' : 'tries'}`;
   let earlierMayHaveStored = false;
   for (let tried = 1; ; tried += 1) {
+    const left = install.callBudgetMs - (reaching.now() - began);
+    const limit = left < install.requestTimeoutMs ? { ms: Math.max(1, left), setting: 'call_budget_ms' } : { ms: install.requestTimeoutMs, setting: 'request_timeout_ms' };
     const last = tried >= install.maxTries;
     let outcome: T | Again;
     try {
-      outcome = await sendOnce(install, reaching, request, async (reply) => (!last && triedAgainAfter(reply.status) ? new Again(reply.status, waitAfter(install, tried, reply.retryAfter)) : read(reply, earlierMayHaveStored)));
+      outcome = await sendOnce(install, reaching, request, limit, async (reply) => {
+        if (last || !triedAgainAfter(reply.status)) return read(reply, earlierMayHaveStored);
+        const waitMs = waitAfter(install, tried, reply.retryAfter);
+        if (!budgetEnds(waitMs)) return new Again(reply.status, waitMs);
+        try {
+          return await read(reply, earlierMayHaveStored);
+        } catch (error) {
+          throw error instanceof SlotRefusal ? new SlotRefusal(error.code, `${error.message}; ${budgetNote(tried)}`, error.data) : error;
+        }
+      });
     } catch (error) {
       if (!(error instanceof NoAnswer) || last) throw error;
       earlierMayHaveStored = true;
-      await reaching.sleep(waitAfter(install, tried, null));
+      const waitMs = waitAfter(install, tried, null);
+      if (budgetEnds(waitMs)) throw new NoAnswer(`${error.message}; ${budgetNote(tried)}`);
+      await reaching.sleep(waitMs);
       continue;
     }
     if (!(outcome instanceof Again)) return outcome;

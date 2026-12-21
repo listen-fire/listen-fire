@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION } from 'engine-contracts';
 import { MAY_HAVE_STORED_CODE } from '@listen-fire/module-kit/component/role_entry';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TRIES, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_RETRY_AFTER_CAP_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_WAIT_MS, MANIFEST, checkInstall, filesAnswer, withoutSecrets, type Reaching } from '../s3';
+import { DEFAULT_CALL_BUDGET_MS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TRIES, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_RETRY_AFTER_CAP_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_WAIT_MS, MANIFEST, checkInstall, filesAnswer, withoutSecrets, type Reaching } from '../s3';
 import { authorization, encodedPath } from '../sigv4';
 import { TEST_ACCESS_KEY_ID, TEST_BUCKET, TEST_REGION, TEST_SECRET_ACCESS_KEY, fakeS3, type FakeS3 } from './fake_s3';
 
@@ -136,6 +136,7 @@ describe('the manifest', () => {
       ['retry_wait_ms', false, true],
       ['retry_growth', false, true],
       ['retry_after_cap_ms', false, true],
+      ['call_budget_ms', false, true],
     ]);
   });
 });
@@ -280,10 +281,10 @@ describe('the settings', () => {
     expect(DEFAULT_MAX_FILE_BYTES).toBe(16_777_216);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(100_000);
     expect(() => checkInstall(settings())).not.toThrow();
-    expect([DEFAULT_MAX_TRIES, DEFAULT_RETRY_WAIT_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_AFTER_CAP_MS]).toEqual([4, 1000, 4, 10_000]);
+    expect([DEFAULT_MAX_TRIES, DEFAULT_RETRY_WAIT_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_AFTER_CAP_MS, DEFAULT_CALL_BUDGET_MS]).toEqual([4, 1000, 4, 10_000, 100_000]);
     expect(() => checkInstall(settings({ max_file_bytes: '', request_timeout_ms: '' }))).not.toThrow();
     expect(() => checkInstall(settings({ max_file_bytes: '2048', request_timeout_ms: 5000, max_tries: '2', retry_wait_ms: 10, retry_growth: '2', retry_after_cap_ms: '50' }))).not.toThrow();
-    for (const name of ['max_file_bytes', 'request_timeout_ms', 'max_tries', 'retry_wait_ms', 'retry_growth', 'retry_after_cap_ms']) {
+    for (const name of ['max_file_bytes', 'request_timeout_ms', 'max_tries', 'retry_wait_ms', 'retry_growth', 'retry_after_cap_ms', 'call_budget_ms']) {
       for (const bad of ['0', '-1', '1.5', 'many', '1e3x']) {
         expect(() => checkInstall(settings({ [name]: bad }))).toThrow(`the ${name} setting is "${bad}", which is not a positive whole number`);
       }
@@ -525,5 +526,76 @@ describe('a request tried again', () => {
     tries.length = 0;
     await put(reach, settings({ max_tries: '1' }));
     expect(tries).toHaveLength(1);
+  });
+});
+
+describe('the whole of one call is bounded', () => {
+  /** A clock that moves only when a wait is made or a request is said to have lasted. */
+  function clocked(answer: (elapse: (ms: number) => void, tried: number) => Promise<{ status: number; after?: string }>) {
+    let clock = 1_800_000_000_000;
+    const waits: number[] = [];
+    let tries = 0;
+    const reach: Reaching = {
+      fetch: async () => {
+        tries += 1;
+        const reply = await answer((ms) => void (clock += ms), tries);
+        return { status: reply.status, headers: { get: (name) => (name === 'retry-after' ? reply.after ?? null : null) }, arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+      baseUrl: undefined,
+      now: () => clock,
+      sleep: async (ms) => {
+        waits.push(ms);
+        clock += ms;
+      },
+    };
+    return { reach, waits, tries: () => tries };
+  }
+
+  test('a store that never answers: may_have_stored before the budget, with fewer than max_tries tries', async () => {
+    const run = clocked(async (elapse) => {
+      elapse(60);
+      return new Promise<never>(() => undefined);
+    });
+    const refused = refusalOf(await put(run.reach, settings({ request_timeout_ms: '60', retry_wait_ms: '50', retry_growth: '2', call_budget_ms: '200' })));
+    expect(refused.code).toBe(MAY_HAVE_STORED_CODE);
+    expect(run.tries()).toBe(2);
+    expect(run.waits).toEqual([50]);
+    expect(refused.message).toContain('the call_budget_ms setting, 200 ms, was reached after 2 tries');
+  });
+
+  test('a store that answers 429 with a long Retry-After: an ordinary refusal that names the budget', async () => {
+    const run = clocked(async () => ({ status: 429, after: '3600' }));
+    const refused = refusalOf(await put(run.reach, settings({ request_timeout_ms: '1000', call_budget_ms: '5000', retry_after_cap_ms: '60000' })));
+    expect(refused.code).toBe('store_failed');
+    expect(refused.message).toContain('the call_budget_ms setting, 5000 ms, was reached after 1 try');
+    expect(run.tries()).toBe(1);
+    expect(run.waits).toEqual([]);
+  });
+
+  test('a try is cut at what is left of the budget', async () => {
+    const run = clocked(async (elapse, tried) => {
+      if (tried === 1) return { status: 503 };
+      elapse(0);
+      return new Promise<never>(() => undefined);
+    });
+    const refused = refusalOf(await put(run.reach, settings({ request_timeout_ms: '5000', retry_wait_ms: '4000', call_budget_ms: '5100', max_tries: '3' })));
+    expect(refused.code).toBe(MAY_HAVE_STORED_CODE);
+    expect(refused.message).toContain('no answer within the call_budget_ms setting, 1100 ms');
+    expect(run.tries()).toBe(2);
+  });
+
+  test('the default budget lets a store that fails every time make all its tries, waiting 1, 4 and 16 seconds', async () => {
+    const run = clocked(async () => ({ status: 503 }));
+    expect(refusalOf(await put(run.reach)).code).toBe(MAY_HAVE_STORED_CODE);
+    expect(run.tries()).toBe(DEFAULT_MAX_TRIES);
+    expect(run.waits).toEqual([1000, 4000, 16000]);
+  });
+
+  test('a request timeout over the budget, and a budget that is not positive, are refused at install by name', () => {
+    expect(() => checkInstall(settings({ request_timeout_ms: '6000', call_budget_ms: '5000' }))).toThrow('the request_timeout_ms setting (6000) is more than the call_budget_ms setting (5000)');
+    expect(() => checkInstall(settings({ request_timeout_ms: '200000' }))).toThrow('the call_budget_ms setting (100000)');
+    expect(() => checkInstall(settings({ call_budget_ms: '0' }))).toThrow('the call_budget_ms setting is "0", which is not a positive whole number');
+    expect(() => checkInstall(settings({ call_budget_ms: '-5' }))).toThrow('the call_budget_ms setting is "-5"');
+    expect(() => checkInstall(settings({ request_timeout_ms: '5000', call_budget_ms: '5000' }))).not.toThrow();
   });
 });
