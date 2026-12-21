@@ -6,6 +6,8 @@
 // `laxMethods` answers a method it does not have, `laxProtocol` answers a request of protocol 1, `laxRequest` answers a call
 // with no system prompt. `refusesThenAsks` refuses a call with no system prompt, but asks the host it declares first.
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
+// `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
+// whose manifest does not, before the kit judges it) and breaks the other three.
 
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 
@@ -70,3 +72,17 @@ export const ocrLax = {
     return JSON.stringify({ ok: true, result: request.method === 'manifest' ? ocrManifest : { text: 'read', pages: 1, cost: [] } });
   },
 };
+
+/** A module of `slot` whose manifest lists `methods` and that answers every other request with `result`. */
+function lax(slot: string, result: unknown, methods: string[] = []): { handle(envelope: string): Promise<string> } {
+  const laxManifest = { protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot, methods };
+  return {
+    async handle(envelope: string): Promise<string> {
+      const request = JSON.parse(envelope) as Record<string, unknown>;
+      return JSON.stringify({ ok: true, result: request.method === 'manifest' ? laxManifest : result });
+    },
+  };
+}
+
+export const filesLax = lax('files', { fileRef: 'kit/a.txt' }, ['files.put', 'files.owns', 'files.open', 'files.delete']);
+export const judgeLax = lax('judge', { verdict: 'none' });

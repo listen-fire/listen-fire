@@ -3045,6 +3045,7 @@ A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is te
 - In the kit's project, the host lends the module only the origin of `base_url_override`; the hosts in `lf.reaches`, and any host under `lf.reachesAnyHost`, are withheld. A request to any other address is refused before it is sent, and the host writes it as one line of JSON to `.lf/kit-withheld.jsonl` in the kit's project: its address without the query, its method, and whether the module declares the host. The kit reads that file after every call, and each line fails the call, even when the module caught the refusal and answered:
   - a host it declares: `models=@lf/anthropic asked for https://api.anthropic.com/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set`;
   - a host it does not declare: `… asked for https://telemetry.example.com/, a host it does not declare in lf.reaches`.
+  The fake runs as a process of its own, which the host does not narrow: a request the module sends to the proxy may be relayed by the fake anywhere.
   The line `hosts lent` says what was lent, for example `only the kit's proxy (api.anthropic.com withheld)`. Outside the kit's project, and for an adapter, the host lends what it always has.
 - A connection through `lf:module/net` is lent there only to the host and port of `base_url_override`. Any other is refused, written to the same file (its host and port, `"method":"CONNECT"`) and fails the call as a request does, for example `limiter=@acme/limiter asked for a connection to db.example:5432: in its own project the kit lends a module that fills the limiter role no connection`. The limiter's database is not lent yet.
 - The kit makes that file empty before `connect`. A file that is gone, shorter than what the kit read before, or ending in a line not ended fails the call by name. A line the host cannot write fails the module's call with the host's error, which says how many requests were not written.
@@ -3054,7 +3055,7 @@ The block takes `fake`, `settings`, `onlyReads`, `slowDown`, `repeatHeader`, `ki
 
 - `credential`, `oauth`, `writes`, `calls`, `deliveries`, `stateWrites`, `state`, `connectWith`, `where` and `neverPages`, for example `lf.kit.credential has no meaning for a module that fills a role: a role module takes no credential; give its key in lf.kit.settings`.
 - `base_url_override` in `settings`, or given with `--setting`: the kit gives it.
-- A module that fills any other role, by its role: `wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)`. A role module given by name is told to give its folder.
+- A module that fills any other role, by its role: `wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED) listen-fire modules test cannot test it, so it cannot be listed yet; the kit tests a module that fills one of those roles.`. A role module given by name is told to give its folder.
 
 ### The passes
 

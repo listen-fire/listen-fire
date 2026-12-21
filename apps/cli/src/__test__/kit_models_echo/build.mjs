@@ -1,7 +1,7 @@
 // Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
 // build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,8 @@ export async function buildModelsEcho(which = 'good') {
     'lax-request': ['lax_request_component.ts', 'lax-request.wasm'],
     'refuses-then-asks': ['refuses_then_asks_component.ts', 'refuses-then-asks.wasm'],
     'ocr-lax': ['ocr_lax_component.ts', 'ocr-lax.wasm', 'ocr'],
+    'files-lax': ['files_lax_component.ts', 'files-lax.wasm', 'files'],
+    'judge-lax': ['judge_lax_component.ts', 'judge-lax.wasm', 'judge'],
   };
   const [entry, out, role = 'models'] = built[which] ?? built.good;
   await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role });

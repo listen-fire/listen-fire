@@ -352,6 +352,9 @@ impl Itself {
     }
 }
 
+/// The most withheld requests one call's failures name; the rest are counted in one line.
+const WITHHELD_SHOWN: usize = 10;
+
 /// The requests the host withheld from the module in the kit's project (crate::externals::KIT_WITHHELD_LOG), read after each
 /// call from where the last read ended. A file, not the call's answer: a module may catch the refusal and answer anyway.
 struct Withheld<'a> {
@@ -392,8 +395,13 @@ impl Withheld<'_> {
         let new = &text[self.read..];
         self.read = text.len();
         let whole = new.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
-        for line in String::from_utf8_lossy(&new[..whole]).lines().filter(|line| !line.trim().is_empty()) {
+        let written = String::from_utf8_lossy(&new[..whole]);
+        let lines: Vec<&str> = written.lines().filter(|line| !line.trim().is_empty()).collect();
+        for line in lines.iter().take(WITHHELD_SHOWN) {
             failures.push(self.failure(line)?);
+        }
+        if lines.len() > WITHHELD_SHOWN {
+            failures.push(format!("and {} more requests the host withheld during this call (each in {shown})", lines.len() - WITHHELD_SHOWN));
         }
         if whole < new.len() {
             failures.push(format!("the kit's file of withheld requests, {shown}, ends in a line not ended: {}", shortened(&String::from_utf8_lossy(&new[whole..]))));
@@ -414,6 +422,9 @@ impl Withheld<'_> {
                 false => format!("{module} asked for a connection to {url}, an address none of its settings gives"),
                 true => format!("{module} asked for a connection to {url}: in its own project the kit lends a module that fills the {} role {lent}", self.role.name()),
             });
+        }
+        if url == "unparsed" {
+            return Ok(format!("{module} asked for an address the host could not read as an http or https URL with a host"));
         }
         Ok(match (declared, self.given_an_address) {
             (false, _) => format!("{module} asked for {url}, a host it does not declare in lf.reaches"),
@@ -559,6 +570,16 @@ mod tests {
             limiter.judged("manifest", passed()).unwrap().failures,
             vec!["limiter=@lf/limiter-postgres asked for a connection to db.example:5432: in its own project the kit lends a module that fills the limiter role no connection".to_string()]
         );
+
+        let many = format!("{undeclared}\n").repeat(WITHHELD_SHOWN + 4);
+        std::fs::write(&file, many).unwrap();
+        let mut flooded = Withheld { file: file.clone(), read: 0, module: "models=@lf/anthropic", role: Slot::Models, given_an_address: true };
+        let flood = flooded.judged("manifest", passed()).unwrap().failures;
+        assert_eq!(flood.len(), WITHHELD_SHOWN + 1, "{flood:?}");
+        assert!(flood[WITHHELD_SHOWN].starts_with("and 4 more requests the host withheld during this call"), "{flood:?}");
+        std::fs::write(&file, "{\"declared\":false,\"method\":\"GET\",\"url\":\"unparsed\"}\n").unwrap();
+        let mut fresh = Withheld { file: file.clone(), read: 0, module: "models=@lf/anthropic", role: Slot::Models, given_an_address: true };
+        assert_eq!(fresh.judged("manifest", passed()).unwrap().failures, vec!["models=@lf/anthropic asked for an address the host could not read as an http or https URL with a host".to_string()]);
 
         let mut judge = Withheld { file: file.clone(), read: 0, module: "judge=@lf/model", role: Slot::Judge, given_an_address: false };
         std::fs::write(&file, format!("{declared}\n")).unwrap();

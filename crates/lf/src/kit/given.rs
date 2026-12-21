@@ -10,6 +10,9 @@ use crate::installed::escaped;
 use crate::module_argument::{given, module_in_folder, unresolved, FolderModule, Given};
 use crate::module_name::{role_not_supported, Doing, ModuleName};
 
+/// What the kit adds to the refusal of a module whose role it does not test.
+const KIT_CANNOT_TEST: &str = " listen-fire modules test cannot test it, so it cannot be listed yet; the kit tests a module that fills one of those roles.";
+
 /// The module's facts. An argument the kit cannot test is a wrong use of it, so its refusal is the kit's own error;
 /// facts that are not valid are the module's failure, as they are for a module tested by name.
 pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
@@ -37,7 +40,7 @@ pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
 /// of its folder makes it (a version, a built file). One that fills any other role is refused as this release refuses to run it.
 fn role_taken(module: &FolderModule, role: crate::core::Slot) -> Result<(), String> {
     if crate::role_contract::runs(role).is_none() {
-        return Err(role_not_supported(&module.written()?, Doing::Run).to_string());
+        return Err(format!("{}{KIT_CANNOT_TEST}", role_not_supported(&module.written()?, Doing::Run)));
     }
     crate::publish_cmd::read_module_folder(&module.folder).map(|_| ()).map_err(|refusal| refusal.message)
 }
@@ -54,7 +57,7 @@ fn refused_by_name(name: &str) -> Result<(), String> {
             "{} is built into listen-fire and has no test kit facts to run. modules test takes a module that comes with this listen-fire, or a module's folder.",
             escaped(name)
         )),
-        Ok(written) if written.role.is_some_and(|role| crate::role_contract::runs(role).is_none()) => Err(role_not_supported(&written, Doing::Run).to_string()),
+        Ok(written) if written.role.is_some_and(|role| crate::role_contract::runs(role).is_none()) => Err(format!("{}{KIT_CANNOT_TEST}", role_not_supported(&written, Doing::Run))),
         Ok(written) if written.role.is_some() => Err(format!(
             "{} is read as a module's name, since it holds =. No module that fills a role comes with this listen-fire. To test a module that fills a role, give its folder.",
             escaped(name)
@@ -144,11 +147,11 @@ mod tests {
         let wake = role_folder("wake");
         assert_eq!(
             kit_error(&wake.display().to_string()),
-            "wake=@acme/echo fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)"
+            "wake=@acme/echo fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED) listen-fire modules test cannot test it, so it cannot be listed yet; the kit tests a module that fills one of those roles."
         );
         assert_eq!(
             kit_error("wake=@lf/cloud-tasks"),
-            "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)"
+            "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED) listen-fire modules test cannot test it, so it cannot be listed yet; the kit tests a module that fills one of those roles."
         );
         assert_eq!(
             kit_error("limiter=@lf/postgres"),

@@ -18,7 +18,7 @@ import { lfCommand } from './example';
 
 const FIXTURE = resolve(__dirname, 'kit_models_echo');
 
-type Which = 'good' | 'broken' | 'asking' | 'lax-methods' | 'lax-protocol' | 'lax-request' | 'refuses-then-asks' | 'ocr-lax';
+type Which = 'good' | 'broken' | 'asking' | 'lax-methods' | 'lax-protocol' | 'lax-request' | 'refuses-then-asks' | 'ocr-lax' | 'files-lax' | 'judge-lax';
 
 const built: Partial<Record<Which, string>> = {};
 function wasm(which: Which): string {
@@ -144,6 +144,26 @@ test('an ocr module whose manifest lists no method and that answers whatever it 
   assert.ok(ran.out.includes('\n4 failures. Report written to '), ran.out);
 });
 
+// A limiter fixture is not here: the module kit builds no limiter in TypeScript, and the four judgments are one code path for every role.
+for (const { role, which, kitBlock, manifestFails, badRequest } of [
+  // connect refuses a files manifest that lists none of its methods before the kit judges it, so this one lists them.
+  { role: 'files', which: 'files-lax' as const, kitBlock: undefined, manifestFails: false, badRequest: 'files.put with no bytes' },
+  { role: 'judge', which: 'judge-lax' as const, kitBlock: {}, manifestFails: true, badRequest: 'judge.arbitrate with candidates that are not a list' },
+]) {
+  test(`a ${role} module that answers whatever it is sent fails each judgment it breaks`, (t) => {
+    const ran = kit(folder(t, { role, which, kit: kitBlock }));
+    assert.equal(ran.code, 1, ran.out);
+    const failures = [
+      `\na method it does not have   fails\n  FAIL  ${role}.noSuchMethod was answered (`,
+      '\nan older protocol           fails\n  FAIL  manifest under protocol 1 was answered (',
+      `\na bad request               fails\n  FAIL  ${badRequest} was answered (`,
+    ];
+    if (manifestFails) failures.push('\nmanifest                    fails\n  FAIL  the manifest does not list ');
+    for (const failure of failures) assert.ok(ran.out.includes(failure), ran.out);
+    assert.ok(ran.out.includes(`\n${failures.length} failures. Report written to `), ran.out);
+  });
+}
+
 test('a manifest that lists none of the role\'s methods fails by name', (t) => {
   const ran = kit(folder(t, { which: 'broken' }));
   assert.equal(ran.code, 1, ran.out);
@@ -188,5 +208,5 @@ test('the kit\'s variables set by hand to an ordinary project are ignored there,
 test('a module that fills the wake role is refused with its code, as the kit\'s own error', (t) => {
   const ran = kit(folder(t, { role: 'wake' }));
   assert.equal(ran.code, 2, ran.out);
-  assert.ok(ran.out.includes('wake=@acme/models-echo fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED)'), ran.out);
+  assert.ok(ran.out.includes('wake=@acme/models-echo fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED) listen-fire modules test cannot test it, so it cannot be listed yet; the kit tests a module that fills one of those roles.'), ran.out);
 });
