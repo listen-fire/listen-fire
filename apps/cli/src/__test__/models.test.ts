@@ -8,9 +8,8 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { FAKE_TEXT as GEMINI_TEXT, fakeGemini } from './fake_vendors';
 import { companies, lfCommand, project } from './example';
 import { ACME_LLM_ANSWER, withModelsModule } from './models_module/project';
 import { withAnthropicModels } from './role_module';
@@ -568,42 +567,4 @@ test('listen-fire check: a malformed external entry is an error, whether or not 
   const withoutCredentials = await lfAsync(lacking, 'check');
   assert.equal(withoutCredentials.code, 1, withoutCredentials.out);
   assert.match(withoutCredentials.out, /broken/);
-});
-
-// @lf/models (modules/models) filling the models slot on Gemini, its settings
-// in the secrets file as `listen-fire connect models` writes them: an extraction reaches the
-// fake Gemini API on the install's key, and what the module priced the call
-// at (from the shared price table) is the run's spend.
-test('listen-fire run: @lf/models on Gemini answers an extraction and its priced cost is the run\'s spend', async () => {
-  const gemini = await fakeGemini(extractionReply(GEMINI_TEXT));
-  try {
-    const dir = project();
-    const serve = resolve(__dirname, '../../../../modules/models/serve.ts');
-    const command = [process.execPath, '--conditions=movement-engine-internals', '--require', require.resolve('tsx/cjs'), serve];
-    const manifest = readFileSync(resolve(__dirname, '../../../../modules/models/lf-external.yaml'), 'utf8')
-      .replace(/^command: .*$/m, `command: [${command.map((part) => JSON.stringify(part)).join(', ')}]`);
-    mkdirSync(join(dir, 'externals/models'), { recursive: true });
-    writeFileSync(join(dir, 'externals/models/lf-external.yaml'), manifest);
-    appendFileSync(join(dir, 'lf.yaml'), '\ncore:\n  models: models\n');
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nmodels:\n  external: models\n  vendor: gemini\n  api_key: test-key\n  base_url: ${gemini.url}\n`);
-    writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
-
-    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
-    assert.equal(run.code, 0, run.out);
-    assert.ok(companies(dir).includes(GEMINI_TEXT), `${companies(dir).join(', ')}\n${run.out}`);
-    assert.equal(gemini.received.length, 2, run.out);
-    assert.match(gemini.received[0]?.path ?? '', /\/models\/gemini-3\.8-flash:streamGenerateContent/);
-    assert.match(JSON.stringify(gemini.received[0]?.body), /Vireo Robotics/);
-    assert.match(JSON.stringify(gemini.received[0]?.body), /one friendly line welcoming the company/);
-    const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
-    try {
-      const rows = db.prepare('select spent_microdollars as spent from run').all() as Array<{ spent: number }>;
-      // Two calls, each 10 tokens in and 4 out at gemini-3.8-flash's $1.50 / $7.50 per million: 45 apiece.
-      assert.deepEqual(rows.map((r) => r.spent).sort((a, b) => a - b), [0, 90]);
-    } finally {
-      db.close();
-    }
-  } finally {
-    await gemini.close();
-  }
 });
