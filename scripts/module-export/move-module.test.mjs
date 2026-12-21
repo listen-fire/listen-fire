@@ -18,7 +18,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, npmOverrideFor, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -1536,9 +1536,10 @@ function makeProcessCheckout() {
   git(fixture.main, 'commit', '--quiet', '-m', 'a process module');
   return { ...fixture, head: git(fixture.main, 'rev-parse', 'HEAD').trim() };
 }
+const PROCY_REACHES = { procy: { reaches: ['api.procy.example'], reason: 'its source fixes api.procy.example.' } };
 const moveProcess = (fixture, extra = {}, log = quiet) => {
   const target = path.join(scratch(), 'procy');
-  moveModule({ module: 'procy', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), release: '0.18.0', ...extra }, log);
+  moveModule({ module: 'procy', from: fixture.main, ref: fixture.head, target, template: makeTemplate(), release: '0.18.0', nodeReaches: PROCY_REACHES, ...extra }, log);
   return target;
 };
 
@@ -1867,7 +1868,7 @@ snapshots:
     dependencies:
       shared: 2.0.0
 `;
-const SHRINK_MANIFEST = { name: '@listen-fire/procy', version: '0.12.8', license: 'Apache-2.0', dependencies: { '@listen-fire/module-runtime': '^0.12.9', aws: '1.0.0', cjs: 'npm:real@1.0.0' }, optionalDependencies: { fsx: '^2.0.0' }, peerDependencies: { '@listen-fire/engine': '>=0.12.0 <1.0.0' }, devDependencies: { jest: '29.7.0' } };
+const SHRINK_MANIFEST = { name: '@listen-fire/procy', lfNode: { reachesAnyHost: true }, version: '0.12.8', license: 'Apache-2.0', dependencies: { '@listen-fire/module-runtime': '^0.12.9', aws: '1.0.0', cjs: 'npm:real@1.0.0' }, optionalDependencies: { fsx: '^2.0.0' }, peerDependencies: { '@listen-fire/engine': '>=0.12.0 <1.0.0' }, devDependencies: { jest: '29.7.0' } };
 const shrinkOf = (lock = SHRINK_LOCK, extra = {}) => makeShrinkwrap({ lock: readFullLock(lock), importer: 'modules/procy', manifest: SHRINK_MANIFEST, ...extra });
 const realSemver = () => loadSemver(path.resolve(here, '../..'));
 
@@ -2749,6 +2750,59 @@ test('gate: the bare install line fails nothing when npm exits cleanly and leave
   } finally {
     process.env.PATH = before;
   }
+});
+
+// ---- the hosts a Node module reaches, from data/node-reaches.json ----
+
+test('node reaches: the data file holds the four process modules, each one of reaches or reachesAnyHost with a reason; a process module with no entry is refused, and the move writes lfNode and one README sentence', () => {
+  const table = JSON.parse(fs.readFileSync(path.join(here, 'data/node-reaches.json'), 'utf8'));
+  assert.deepEqual(Object.keys(table).sort(), ['document-ai', 'models', 's3-files', 'wake-cloud-tasks']);
+  for (const [name, entry] of Object.entries(table)) {
+    assert.ok(typeof entry.reason === 'string' && entry.reason.length > 0, name);
+    assert.deepEqual(nodeReachesFor(name, { processModule: true, pkg: {} }).block, entry.reachesAnyHost === true ? { reachesAnyHost: true } : { reaches: entry.reaches });
+    assert.ok(!/\b(secure|safe|isolated|protected)\b/i.test(entry.reason), `the reason of ${name} says what the code does`);
+  }
+  assert.equal(table['s3-files'].reason, 'not listed; not examined.');
+  assert.equal(nodeReachesFor('foo', { processModule: false, pkg: {}, table: {} }), undefined);
+  refusal(() => nodeReachesFor('procy', { processModule: true, pkg: {}, table: {} }), /node-reaches\.json has no entry for procy, a process module/);
+  const bad = (entry, pattern) => refusal(() => nodeReachesFor('procy', { processModule: true, pkg: {}, table: { procy: entry } }), pattern);
+  bad({ reason: 'r' }, /not exactly one of "reaches"/);
+  bad({ reaches: ['a.example'], reachesAnyHost: true, reason: 'r' }, /not exactly one of "reaches"/);
+  bad({ reaches: [], reason: 'r' }, /not exactly one of "reaches"/);
+  bad({ reachesAnyHost: false, reason: 'r' }, /not exactly one of "reaches"/);
+  bad({ reaches: ['a.example'] }, /not exactly one of "reaches"/);
+  refusal(() => nodeReachesFor('procy', { processModule: true, pkg: { lfNode: {} }, table: { procy: { reachesAnyHost: true, reason: 'r' } } }), /already has "lfNode"/);
+
+  const said = [];
+  const target = moveProcess(makeProcessCheckout(), {}, (line) => said.push(line));
+  const written = JSON.parse(fs.readFileSync(path.join(target, 'modules/procy/package.json'), 'utf8'));
+  assert.deepEqual(written.lfNode, { reaches: ['api.procy.example'] });
+  assert.ok(!('lf' in written), 'the lf block would make the kit read the package as an adapter');
+  assert.ok(said.includes('lfNode written into package.json from scripts/module-export/data/node-reaches.json: {"reaches":["api.procy.example"]}, because its source fixes api.procy.example.'), said.join('\n'));
+  const readme = fs.readFileSync(path.join(target, 'README.md'), 'utf8');
+  assert.ok(readme.includes('The module declares in its `package.json` (`lfNode`) that it reaches these hosts: `api.procy.example`, which is what a reviewer checks against its source, and listen-fire does not limit the hosts a Node module reaches.'), readme);
+  const any = moveProcess(makeProcessCheckout(), { nodeReaches: { procy: { reachesAnyHost: true, reason: 'a setting.' } } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(any, 'modules/procy/package.json'), 'utf8')).lfNode, { reachesAnyHost: true });
+  assert.match(fs.readFileSync(path.join(any, 'README.md'), 'utf8'), /that it reaches any host, which is what a reviewer checks/);
+  assert.ok(!/\b(secure|safe|isolated|protected)\b/i.test(nodeReachesSentence({ reachesAnyHost: true })));
+  assert.throws(() => moveProcess(makeProcessCheckout(), { nodeReaches: {} }), (error) => error instanceof Refusal && /no entry for procy/.test(error.message));
+});
+
+test('pack check: a process module\'s package must declare lfNode with exactly one of reaches and reachesAnyHost', () => {
+  const run = (lfNode) => {
+    const root = packRoot({ shrinkwrap: goodShrinkwrap(), manifest: lfNode === undefined ? { lfNode: undefined } : { lfNode } });
+    return packModule(root);
+  };
+  assert.equal(run({ reaches: ['a.example'] }).status, 0, run({ reaches: ['a.example'] }).stderr);
+  assert.equal(run({ reachesAnyHost: true }).status, 0);
+  const none = run(undefined);
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /package\.json has no "lfNode" block/);
+  const both = run({ reaches: ['a.example'], reachesAnyHost: true });
+  assert.match(both.stderr, /lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds both/);
+  assert.match(run({}).stderr, /it holds neither/);
+  assert.match(run({ reaches: [] }).stderr, /lfNode\.reaches must be a list of host names, at least one/);
+  assert.match(run({ reachesAnyHost: 'yes' }).stderr, /lfNode\.reachesAnyHost must be true/);
 });
 
 // ---- npm overrides for one module, from data/npm-overrides.json ----

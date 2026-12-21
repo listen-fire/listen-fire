@@ -550,6 +550,32 @@ export function npmOverrideFor(name, { processModule, pkg, table = readNpmOverri
   return entry;
 }
 
+// Hosts a Node module reaches, declared in its own package.json as `lfNode`, for one module each, with the reason: data, read by the move.
+export const NODE_REACHES_FILE = 'scripts/module-export/data/node-reaches.json';
+const readNodeReaches = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/node-reaches.json'), 'utf8'));
+
+/** The `lfNode` block that the entry of `name` gives ({ block, reason }); a process module with no entry is refused. `table` stands in for the data file in a test. */
+export function nodeReachesFor(name, { processModule, pkg, table = readNodeReaches() }) {
+  if (!processModule) return undefined;
+  const entry = table[name];
+  if (entry === undefined) throw new Refusal(`${NODE_REACHES_FILE} has no entry for ${name}, a process module: it must say which hosts the module reaches ({ "reaches": [...], "reason": "..." }) or that it reaches any host ({ "reachesAnyHost": true, "reason": "..." }). Read its source for every address it can reach.`);
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const hosts = entry?.reaches;
+  const named = Array.isArray(hosts) && hosts.length > 0 && hosts.every((host) => typeof host === 'string' && host.trim() !== '');
+  const anyHost = entry?.reachesAnyHost === true;
+  if (!isObject(entry) || named === anyHost || (hosts !== undefined && !named) || (entry.reachesAnyHost !== undefined && !anyHost) || typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+    throw new Refusal(`${NODE_REACHES_FILE} gives ${name} an entry that is not exactly one of "reaches" (a list of host names) or "reachesAnyHost": true, with a "reason".`);
+  }
+  if (pkg.lfNode !== undefined) throw new Refusal(`modules/${name}/package.json already has "lfNode", and ${NODE_REACHES_FILE} gives it one too; keep one of them.`);
+  return { block: anyHost ? { reachesAnyHost: true } : { reaches: hosts }, reason: entry.reason };
+}
+
+/** The one sentence a process module's README says about the hosts it declares. */
+export function nodeReachesSentence(block) {
+  const what = block.reachesAnyHost === true ? 'it reaches any host' : `it reaches these hosts: ${block.reaches.map((host) => `\`${host}\``).join(', ')}`;
+  return `The module declares in its \`package.json\` (\`lfNode\`) that ${what}, which is what a reviewer checks against its source, and listen-fire does not limit the hosts a Node module reaches.`;
+}
+
 export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
   // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
   const npmPackage = pkg.private !== true;
@@ -797,6 +823,11 @@ export function moveModule(options, log = console.log) {
     });
     const npmOverride = npmOverrideFor(name, { processModule, pkg, table: options.npmOverrides });
     if (npmOverride !== undefined) pkg.overrides = npmOverride.overrides;
+    const nodeReaches = nodeReachesFor(name, { processModule, pkg, table: options.nodeReaches });
+    if (nodeReaches !== undefined) {
+      pkg.lfNode = nodeReaches.block;
+      log(`lfNode written into package.json from ${NODE_REACHES_FILE}: ${JSON.stringify(nodeReaches.block)}, because ${nodeReaches.reason}`);
+    }
     written.set(`${moduleDir}/package.json`, Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`));
 
     // Step 4, imports.
@@ -852,6 +883,7 @@ export function moveModule(options, log = console.log) {
           .map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`)
           .join('\n'),
         leftOut: LEFT_OUT_OF_A_PROCESS_MODULE,
+        reaches: nodeReachesSentence(nodeReaches.block),
         hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/`) && file.endsWith('.unit.test.ts')),
       };
     } else {

@@ -64,6 +64,17 @@ for (const [field, file] of entries) {
 }
 
 if (packed.lf === undefined) {
+  // The hosts it reaches are declared in its own package, as a statement the list shows and a reviewer checks against the source; the host limits nothing.
+  const node = packed.lfNode;
+  const isHosts = (value) => Array.isArray(value) && value.length > 0 && value.every((host) => typeof host === 'string' && host.trim() !== '');
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) problems.push('package.json has no "lfNode" block: a process module declares the hosts it reaches, as { "reaches": [...] } or { "reachesAnyHost": true }');
+  else {
+    const named = node.reaches !== undefined;
+    const any = node.reachesAnyHost !== undefined;
+    if (named === any) problems.push(`lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds ${named ? 'both' : 'neither'}`);
+    else if (named && !isHosts(node.reaches)) problems.push('lfNode.reaches must be a list of host names, at least one');
+    else if (any && node.reachesAnyHost !== true) problems.push('lfNode.reachesAnyHost must be true');
+  }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const file = join(unpacked, 'npm-shrinkwrap.json');
   if (!existsSync(file)) {
