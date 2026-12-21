@@ -295,7 +295,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     // the old folder stays aside until lf.lock pins the new one, and the old state goes last.
     let staged = install_node(installing)?;
     let swapped = staged.swap()?;
-    lock.modules.insert(name.to_string(), locked.clone());
+    let replaced: Vec<(String, Locked)> = lock.modules.insert(name.to_string(), locked.clone()).map(|was| (name.to_string(), was)).into_iter().collect();
     if let Err(refusal) = lock.write(&project.root) {
         return Err(put_back(refusal, swapped).into());
     }
@@ -303,7 +303,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     // component kept is owned by no entry now: it is collected last, and a failure there is said, not undone.
     let note = swapped.keep();
     line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
-    for text in installed::unowned_state_lines(project, &lock) {
+    for text in installed::unowned_state_lines(project, installed::Collecting { lock: &lock, replaced: &replaced }) {
         line(out, &text)?;
     }
     say_notes(out, note)?;
@@ -636,7 +636,8 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         for name in remove_unlocked(&project.root, &keep)? {
             line(out, &format!("removed {MODULES_DIR}/{}", shown(&name)))?;
         }
-        for text in installed::unowned_state_lines(project, &lock) {
+        // install replaces no entry of lf.lock.
+        for text in installed::unowned_state_lines(project, installed::Collecting { lock: &lock, replaced: &[] }) {
             line(out, &text)?;
         }
         if !canonical && !frozen {
@@ -687,6 +688,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     // What the loop says is held until `lf.lock` is written, so the screen never claims a change that was not saved.
     let mut said: Vec<Said> = Vec::new();
     let mut swaps = Vec::new();
+    let mut replaced = Vec::new();
     // Each Node module that would move is agreed to before any module moves, so a no, or no one to ask, leaves
     // every module as it was.
     let mut planned = Vec::with_capacity(pinned.len());
@@ -738,7 +740,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
                     said.push(Said::plain(format!("{}: would go from {from} to {to}", module.name)));
                 } else {
                     said.push(Said::change(format!("{}: {from} to {to}", module.name)));
-                    lock.modules.insert(module.name.clone(), locked);
+                    replaced.extend(lock.modules.insert(module.name.clone(), locked).map(|was| (module.name.clone(), was)));
                     moved = true;
                 }
             }
@@ -764,7 +766,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
         line(out, &text)?;
     }
     if written.is_ok() && !dry_run {
-        for text in installed::unowned_state_lines(project, &lock) {
+        for text in installed::unowned_state_lines(project, installed::Collecting { lock: &lock, replaced: &replaced }) {
             line(out, &text)?;
         }
     }

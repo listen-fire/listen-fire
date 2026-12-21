@@ -1444,23 +1444,49 @@ pub fn forget_state_a_replacement_drops(project: &crate::project::Project, repla
     Ok(None)
 }
 
-/// Module state is kept under the module's written name alone, so state that no entry of `lock` owns (no entry by
+/// What a command leaves in `lf.lock`, and the entries it replaced or removed there, as they were.
+pub struct Collecting<'a> {
+    pub lock: &'a Lock,
+    pub replaced: &'a [(String, Locked)],
+}
+
+impl Collecting<'_> {
+    /// The names whose replaced entry kept state that no entry of the lock owns now.
+    fn dropped(&self) -> Result<Vec<&str>, String> {
+        let mut dropped = Vec::new();
+        for (name, was) in self.replaced {
+            let owned = match self.lock.modules.get(name) {
+                Some(locked) => declares_state(name, locked)?,
+                None => false,
+            };
+            if declares_state(name, was)? && !owned {
+                dropped.push(name.as_str());
+            }
+        }
+        Ok(dropped)
+    }
+}
+
+/// Module state is kept under the module's written name alone, so state that no entry of the lock owns (no entry by
 /// that name, or one that declares no state: a Node module, or a component that keeps none) is deleted, as garbage,
 /// before anything is lent to a module of that name again. A crash between a lock write and a deletion leaves such
-/// state; the next `install`, `add` or `update` collects it. The lines saying what was deleted are returned.
+/// state. A state file is always collected. A Postgres store is connected to only when this command replaced an entry
+/// that kept state no entry owns now: a plain `install` on a fresh clone makes no database connection. The lines
+/// saying what was deleted are returned.
 #[cfg(feature = "wasm")]
-pub fn collect_unowned_state(project: &crate::project::Project, lock: &Lock) -> Result<Vec<String>, String> {
+pub fn collect_unowned_state(project: &crate::project::Project, collecting: &Collecting<'_>) -> Result<Vec<String>, String> {
     use crate::backend::StoreSpec;
     let spec = StoreSpec::of_command(None, project, None, &crate::connect::process_env())?;
     let opened = match &spec {
         StoreSpec::Module { .. } => None,
+        StoreSpec::Postgres { .. } if collecting.dropped()?.is_empty() => None,
         StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } => crate::module_state::ModuleStateStore::open_to_delete(&spec)?,
     };
     let Some(store) = opened else { return Ok(Vec::new()) };
     let kept: BTreeSet<String> = store.states()?.into_iter().map(|state| state.module).collect();
     let mut said = Vec::new();
     for name in kept {
-        let owned = match lock.modules.get(&name) {
+        let owned = match collecting.lock.modules.get(&name) {
             Some(locked) => declares_state(&name, locked)?,
             None => false,
         };
@@ -1478,9 +1504,13 @@ pub fn collect_unowned_state(project: &crate::project::Project, lock: &Lock) -> 
 
 /// `collect_unowned_state` as lines a command prints after its own work is done: a failure there leaves the state
 /// where it is, lent to no module, and says so; the work it follows stands.
-pub fn unowned_state_lines(project: &crate::project::Project, lock: &Lock) -> Vec<String> {
-    collect_unowned_state(project, lock).unwrap_or_else(|why| {
-        vec![format!("The module state that no entry of {LOCK_FILE} owns could not be deleted ({why}). listen-fire lends it to no module; the next listen-fire install, add or update deletes it.")]
+pub fn unowned_state_lines(project: &crate::project::Project, collecting: Collecting<'_>) -> Vec<String> {
+    collect_unowned_state(project, &collecting).unwrap_or_else(|why| {
+        let what = match collecting.dropped() {
+            Ok(names) if !names.is_empty() => format!("The module state {} kept", names.join(", ")),
+            _ => format!("The module state that no entry of {LOCK_FILE} owns"),
+        };
+        vec![format!("{what} could not be deleted ({why}). listen-fire lends it to no module; the next listen-fire install, add or update deletes it (with a Postgres store, the next add or update that replaces a module that kept state).")]
     })
 }
 
@@ -1509,7 +1539,7 @@ pub fn forget_state_a_new_holder_would_find(project: &crate::project::Project, h
 /// A build without the module runtime lends no state to any module, so it has nothing to collect: the full build's
 /// next `install`, `add` or `update` collects it before it lends any.
 #[cfg(not(feature = "wasm"))]
-pub fn collect_unowned_state(_project: &crate::project::Project, _lock: &Lock) -> Result<Vec<String>, String> {
+pub fn collect_unowned_state(_project: &crate::project::Project, _collecting: &Collecting<'_>) -> Result<Vec<String>, String> {
     Ok(Vec::new())
 }
 

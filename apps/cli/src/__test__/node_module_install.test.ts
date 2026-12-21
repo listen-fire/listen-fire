@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -569,7 +570,7 @@ test('a state the add cannot delete leaves lf.lock and the folder at the new ver
   assert.equal(added.code, 0, added.out);
   assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
   assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
-  assert.match(added.out, /The module state that no entry of lf\.lock owns could not be deleted \([^\n]*\)\. listen-fire lends it to no module; the next listen-fire install, add or update deletes it\./);
+  assert.match(added.out, /The module state @acme\/doc kept could not be deleted \([^\n]*\)\. listen-fire lends it to no module; the next listen-fire install, add or update deletes it \(with a Postgres store, the next add or update that replaces a module that kept state\)\./);
 });
 
 test('install, add and update delete module state that no entry of lf.lock owns', { skip: SKIP }, async () => {
@@ -593,6 +594,41 @@ test('install, add and update delete module state that no entry of lf.lock owns'
     assert.match(ran.out, /^deleted 1 state kept by @acme\/doc \(1 key\)$/m, args.join(' '));
     assert.deepEqual(keptBy(at), [], args.join(' '));
   }
+});
+
+/** A port on loopback that nothing listens on. */
+async function closedPort(): Promise<number> {
+  const server = createNetServer();
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((done) => server.close(() => done()));
+  return port;
+}
+
+/** The project's store is Postgres, at an address where nothing answers: any connection to it fails, and says so. */
+async function postgresStore(at: World): Promise<Record<string, string>> {
+  appendFileSync(join(at.dir, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');
+  return { LF_SECRET__STORE_POSTGRES__MODULE: 'store=@builtin/postgres', LF_SECRET__STORE_POSTGRES__URL: `postgres://lf@127.0.0.1:${await closedPort()}/lf` };
+}
+
+test('with a Postgres store, install on a fresh clone makes no database connection, and an add that replaces a module that kept state does', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  const store = await postgresStore(at);
+  cloned(at, '1.0.0', integrity);
+  for (const args of [['install', '--yes'], ['install', '--frozen', '--yes'], ['add', NAME, '--yes'], ['update', '--yes']]) {
+    const ran = await run(at, args, store);
+    assert.equal(ran.code, 0, `${args.join(' ')}: ${ran.out}`);
+    assert.doesNotMatch(ran.out, /could not be deleted|Postgres|postgres/, `${args.join(' ')} tried the database: ${ran.out}`);
+    assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
+  }
+  // The add replaces a component that kept state: it connects, fails, says what was not collected, and stands.
+  clonedStatefulComponent(at);
+  const added = await run(at, ['add', NAME, '--yes'], store);
+  assert.equal(added.code, 0, added.out);
+  assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
+  assert.match(added.out, /The module state @acme\/doc kept could not be deleted \([^\n]*\)\. listen-fire lends it to no module; the next listen-fire install, add or update deletes it \(with a Postgres store, the next add or update that replaces a module that kept state\)\./);
 });
 
 /** A tar header for `name`, written as a GNU tar writes one (magic `ustar  `) when `gnu`, with `prefix` in the
