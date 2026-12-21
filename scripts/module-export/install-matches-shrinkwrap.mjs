@@ -163,6 +163,17 @@ export function npmEnvironment(home) {
   return { ...env, HOME: home, npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'npmrc-global'), npm_config_cache: path.join(home, 'cache') };
 }
 
+/** The bytes of every file under a folder, links not followed: what an install puts on the disk. */
+export function bytesUnder(folder) {
+  let total = 0;
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const at = path.join(folder, entry.name);
+    if (entry.isDirectory()) total += bytesUnder(at);
+    else total += fs.lstatSync(at).size;
+  }
+  return total;
+}
+
 function runNpm(args, { cwd, env }) {
   return new Promise((resolve) => {
     const child = spawn('npm', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -213,12 +224,13 @@ async function run(args) {
     if (installed[`node_modules/${manifest.name}`]?.hasShrinkwrap !== true) throw new Refusal(`Expected npm to read the npm-shrinkwrap.json of ${manifest.name}@${manifest.version}; its record does not say it did (no hasShrinkwrap), so nothing was compared.`);
     const { problems, notes, compared } = compareInstall({ name: manifest.name, shrinkwrap, installed, peers: Object.keys(manifest.peerDependencies ?? {}).filter((peer) => manifest.peerDependenciesMeta?.[peer]?.optional !== true) });
     for (const note of notes) console.log(`left out on this system: ${note}`);
+    console.log(`npm installed ${Object.keys(installed).length} packages, the package included: ${bytesUnder(path.join(project, 'node_modules'))} bytes on disk`);
     if (problems.length > 0) {
       console.error(`${manifest.name}@${manifest.version}: what npm installed differs from its npm-shrinkwrap.json in ${problems.length} package${problems.length === 1 ? '' : 's'}:`);
       for (const problem of problems) console.error(`  ${problem}`);
       return 1;
     }
-    console.log(`${manifest.name}@${manifest.version}: npm installed exactly the ${compared} packages its npm-shrinkwrap.json lists (same paths, versions and checksums), and nothing else, from ${upstream}`);
+    console.log(`${manifest.name}@${manifest.version}: npm installed exactly the ${compared} packages its npm-shrinkwrap.json lists (same paths, versions and checksums), and nothing else, from ${upstream}; ${bytesUnder(path.join(project, 'node_modules'))} bytes on disk, the package included`);
     return 0;
   } finally {
     server.close();

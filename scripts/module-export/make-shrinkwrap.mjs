@@ -330,7 +330,7 @@ export function npmOverrides({ list, manifest }) {
 const UNRESOLVABLE = /^(workspace|file|link|catalog|portal|git|git\+[a-z]+|https?):/;
 
 /** npm makes the list: the release's way. Returns { shrinkwrap, leftOut }. */
-function listByNpm({ folder, manifest, audit, registry }) {
+export function listByNpm({ folder, manifest, audit, registry }) {
   for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
     for (const [name, range] of Object.entries(manifest[field] ?? {})) {
       if (UNRESOLVABLE.test(String(range))) throw new Refusal(`${manifest.name} gives ${field}.${name} as "${range}", which the npm registry cannot resolve: a list npm makes holds registry packages only.`);

@@ -2323,7 +2323,7 @@ test('compare: npm installs the tarball by name in an empty folder and reads its
 
     const honest = await compareTarball(root, tarballOf(list), registry.url);
     assert.equal(honest.status, 0, honest.stdout + honest.stderr);
-    assert.match(honest.stdout, /@listen-fire\/mod@1\.0\.0: npm installed exactly the 3 packages its npm-shrinkwrap\.json lists \(same paths, versions and checksums\), and nothing else/);
+    assert.match(honest.stdout, /@listen-fire\/mod@1\.0\.0: npm installed exactly the 3 packages its npm-shrinkwrap\.json lists \(same paths, versions and checksums\), and nothing else.*; \d+ bytes on disk, the package included/);
     assert.match(honest.stdout, /--ignore-scripts --omit=dev/);
 
     // npm installs a dependency's list as written: an entry the list lacks is not fetched, and an entry nothing needs is left out.
