@@ -13,7 +13,7 @@ import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../s
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
-import { WriteCall, writing } from '../write_call';
+import { WriteCall, writing, type WriteNaming } from '../write_call';
 
 /** One Drive item as the read surface projects it. */
 export interface DriveItem {
@@ -107,6 +107,13 @@ function fileOf(answer: unknown): MadeFile | undefined {
   const size = Number(Reflect.get(answer, 'size') ?? Number.NaN);
   if (typeof id !== 'string' || id === '') return undefined;
   return { id, webViewLink: typeof link === 'string' ? link : '', ...(Number.isSafeInteger(size) && size >= 0 ? { size } : {}) };
+}
+
+/** The write a request of this client is part of, named: the one handed in, or one of its own. */
+function callFor(call: WriteCall | undefined, naming: Omit<WriteNaming, 'look'>): WriteCall {
+  const write = call ?? new WriteCall();
+  write.named({ ...naming, look: 'Look in the folder before running again.' });
+  return write;
 }
 
 function messageOf(err: unknown): string {
@@ -219,6 +226,7 @@ export class GoogleDriveClient {
     what: string;
     metadata: Record<string, unknown>;
     media: { contentType: string; body: Uint8Array | string };
+    call: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
     const answer = await this.json<DriveFileAnswer>({
       what: input.what,
@@ -229,8 +237,9 @@ export class GoogleDriveClient {
         { contentType: 'application/json', body: JSON.stringify(input.metadata) },
         input.media,
       ]),
+      call: input.call,
     });
-    if (!answer.id) throw new Error(`Google Drive: ${input.what} answered no id`);
+    if (!answer.id) throw new Error('Google answered no id for the Doc');
     return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
@@ -250,16 +259,20 @@ export class GoogleDriveClient {
     return answer.files?.[0]?.id ?? null;
   }
 
-  async createFolder(options: { name: string; parentId: string }): Promise<{ id: string; webViewLink: string }> {
-    const answer = await this.json<DriveFileAnswer>({
-      what: 'creating a folder',
-      method: 'POST',
-      path: '/drive/v3/files',
-      query: { fields: 'id,webViewLink' },
-      json: { name: options.name, mimeType: DRIVE_FOLDER_MIME, parents: [options.parentId] },
+  async createFolder(options: { name: string; parentId: string; call?: WriteCall }): Promise<{ id: string; webViewLink: string }> {
+    const call = callFor(options.call, { subject: `Google Drive: creating the folder '${shown(options.name)}'`, change: 'made the folder' });
+    return writing(call, async () => {
+      const answer = await this.json<DriveFileAnswer>({
+        what: 'creating a folder',
+        method: 'POST',
+        path: '/drive/v3/files',
+        query: { fields: 'id,webViewLink' },
+        json: { name: options.name, mimeType: DRIVE_FOLDER_MIME, parents: [options.parentId] },
+        call,
+      });
+      if (!answer.id) throw new Error('Google answered no folder id');
+      return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
     });
-    if (!answer.id) throw new Error('Google Drive: failed to create folder');
-    return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
   /** Text imported as a Google Doc (or the type given). */
@@ -268,12 +281,17 @@ export class GoogleDriveClient {
     content: string;
     parentId: string;
     mimeType?: string;
+    call?: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
-    return this.createWithMedia({
-      what: 'creating a document',
-      metadata: { name: options.name, mimeType: options.mimeType ?? DRIVE_DOC_MIME, parents: [options.parentId] },
-      media: { contentType: 'text/plain', body: options.content },
-    });
+    const call = callFor(options.call, { subject: `Google Drive: creating the Doc '${shown(options.name)}'`, change: 'made the Doc' });
+    return writing(call, () =>
+      this.createWithMedia({
+        what: 'creating a document',
+        metadata: { name: options.name, mimeType: options.mimeType ?? DRIVE_DOC_MIME, parents: [options.parentId] },
+        media: { contentType: 'text/plain', body: options.content },
+        call,
+      }),
+    );
   }
 
   /** A file's bytes, uploaded as they are, in Google's resumable upload: one
@@ -293,8 +311,7 @@ export class GoogleDriveClient {
     call?: WriteCall;
   }): Promise<{ id: string; webViewLink: string }> {
     const named = `uploading '${shown(options.name)}'`;
-    const call = options.call ?? new WriteCall();
-    call.named({ subject: `Google Drive: ${named}`, change: 'made the file', look: 'Look in the folder before running again.' });
+    const call = callFor(options.call, { subject: `Google Drive: ${named}`, change: 'made the file' });
     return writing(call, () => this.upload({ ...options, named, call }));
   }
 
@@ -465,16 +482,20 @@ export class GoogleDriveClient {
 
   /** `files.copy`: a copy of a file the app may read, placed in `parentId`.
    *  Under drive.file the copy is created by the app, so it is granted. */
-  async copyFile(options: { fileId: string; name?: string; parentId: string }): Promise<DriveItem> {
-    const answer = await this.json<DriveFileAnswer>({
-      what: `copying ${options.fileId}`,
-      method: 'POST',
-      path: `/drive/v3/files/${encodeURIComponent(options.fileId)}/copy`,
-      query: { fields: ITEM_FIELDS },
-      json: { ...(options.name !== undefined ? { name: options.name } : {}), parents: [options.parentId] },
+  async copyFile(options: { fileId: string; name?: string; parentId: string; call?: WriteCall }): Promise<DriveItem> {
+    const call = callFor(options.call, { subject: `Google Drive: copying ${options.fileId}`, change: 'made the copy' });
+    return writing(call, async () => {
+      const answer = await this.json<DriveFileAnswer>({
+        what: `copying ${options.fileId}`,
+        method: 'POST',
+        path: `/drive/v3/files/${encodeURIComponent(options.fileId)}/copy`,
+        query: { fields: ITEM_FIELDS },
+        json: { ...(options.name !== undefined ? { name: options.name } : {}), parents: [options.parentId] },
+        call,
+      });
+      if (!answer.id) throw new Error('Google answered no id for the copy');
+      return toDriveItem(answer);
     });
-    if (!answer.id) throw new Error('Google Drive: failed to copy file');
-    return toDriveItem(answer);
   }
 
   // ── Read surface ──────────────────────────────────────────────────────────

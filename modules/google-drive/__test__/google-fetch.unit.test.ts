@@ -3,9 +3,9 @@
 // source of a wait is honoured the kit's way.
 
 import { WriteMayHaveAppliedError } from 'module-kit';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { GoogleDriveClient, driveQueryText } from '../drive/drive_client';
-import { GoogleApiError } from '../google_fetch';
 import { GoogleSheetsApiClient } from '../sheets/api_client';
 
 interface Sent {
@@ -69,12 +69,12 @@ describe('ids and names reach Google as themselves', () => {
     expect(sent[1].url.pathname).toBe('/drive/v3/files/a%2Fb%3Fc/permissions');
   });
 
-  it('Drive: a file it does not have reads as absent; a copy of one fails naming the status', async () => {
+  it('Drive: a file it does not have reads as absent; a copy of one fails naming the status, as not applied', async () => {
     const { fetch } = scripted([json(404, { error: { code: 404 } }), json(404, { error: { code: 404, message: 'File not found: nope.' } })]);
     const drive = new GoogleDriveClient({ accessToken: async () => 't', fetch });
     expect(await drive.getFile({ fileId: 'nope' })).toBeNull();
     const failed = drive.copyFile({ fileId: 'nope', parentId: 'p' });
-    await expect(failed).rejects.toBeInstanceOf(GoogleApiError);
+    await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
     await expect(failed).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/copying nope failed: HTTP 404: .*File not found/) });
   });
 });
