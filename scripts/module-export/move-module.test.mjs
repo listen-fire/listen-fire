@@ -3514,3 +3514,75 @@ test('publish-module.sh --checked, for a module with a component: the tarball is
     assert.ok(!fs.existsSync(path.join(root, 'dist')) && !fs.existsSync(path.join(root, 'package')), `${what}: nothing unpacked`);
   }
 });
+
+// A repository at a commit holding modules/comp, a module with a component, and the files of a packed file that match it; the build output
+// (dist/) is in the checkout only, as the verify job's build leaves it. `change` edits the packed files or the checkout after the commit.
+function componentJudgedWorld(change = () => {}) {
+  const root = fs.realpathSync(scratch());
+  const folder = path.join(root, 'modules/comp');
+  const committed = {
+    name: '@listen-fire/comp', version: '1.0.0', license: 'Apache-2.0', main: 'index.ts', files: ['dist', 'CHANGELOG.md'], publishTo: 'ghcr.io/acme/comp',
+    lf: { name: '@lf/comp', component: 'dist/comp.wasm' }, publishConfig: { access: 'public', main: './dist/index.js', types: './dist/index.d.ts' },
+  };
+  put(root, 'LICENSE', 'the root licence\n');
+  put(folder, 'package.json', JSON.stringify(committed));
+  put(folder, 'CHANGELOG.md', '# comp\n');
+  put(folder, 'index.ts', 'export {};\n');
+  git(root, 'init', '--quiet', '--initial-branch=main');
+  git(root, 'add', '.');
+  git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'the release');
+  put(folder, 'dist/comp.wasm', '\0asm built');
+  put(folder, 'dist/index.js', '1');
+  const files = new Map([
+    ['package.json', Buffer.from(JSON.stringify(packedManifestOf(committed)))], ['CHANGELOG.md', Buffer.from('# comp\n')], ['LICENSE', Buffer.from('the root licence\n')],
+    ['dist/comp.wasm', Buffer.from('\0asm built')], ['dist/index.js', Buffer.from('1')],
+  ]);
+  const component = { inside: 'dist/comp.wasm', bytes: fs.readFileSync(path.join(folder, 'dist/comp.wasm')) };
+  change({ files, committed, folder, root, component });
+  return { folder, files, component };
+}
+
+test('judge, for a module with a component: the packed file is the commit, its lf block compared as any field, and its component the file the check built; committed files are read from the commit, since the build ran in the same checkout', () => {
+  assert.deepEqual(problemsWith(componentJudgedWorld()), []);
+  const packedWith = (edit) => ({ files }) => files.set('package.json', Buffer.from(JSON.stringify(edit(JSON.parse(files.get('package.json').toString())))));
+  const refused = [
+    ['a changed lf block', packedWith((packed) => ({ ...packed, lf: { ...packed.lf, component: 'dist/other.wasm' } })), /package\.json field "lf" is \{"name":"@lf\/comp","component":"dist\/other\.wasm"\} in the file/],
+    ['a different version', packedWith((packed) => ({ ...packed, version: '2.0.0' })), /field "version" is "2\.0\.0"/],
+    ['another component', ({ files }) => files.set('dist/comp.wasm', Buffer.from('\0asm another build')), /package\/dist\/comp\.wasm differs from modules\/comp\/dist\/comp\.wasm, the component the check built/],
+    ['no component', ({ files }) => files.delete('dist/comp.wasm'), /holds no package\/dist\/comp\.wasm, the component the check built/],
+    ['a committed file the build rewrote in the checkout, packed as rewritten', ({ files, folder }) => {
+      put(folder, 'CHANGELOG.md', '# comp, rewritten by the build\n');
+      files.set('CHANGELOG.md', Buffer.from('# comp, rewritten by the build\n'));
+    }, /package\/CHANGELOG\.md differs from the committed modules\/comp\/CHANGELOG\.md/],
+    ['a file the build added beside the committed ones', ({ files, folder }) => {
+      put(folder, 'extra.js', 'x');
+      files.set('extra.js', Buffer.from('x'));
+    }, /package\/extra\.js is neither a file of modules\/comp at this commit \(HEAD\) nor under dist\//],
+    ['a list, which a module with a component does not carry', ({ files }) => files.set('npm-shrinkwrap.json', Buffer.from('{}')), /package\/npm-shrinkwrap\.json is neither a file of modules\/comp at this commit/],
+    ['a LICENSE that is not the committed root one', ({ files, root }) => {
+      put(root, 'LICENSE', 'changed in the checkout\n');
+      files.set('LICENSE', Buffer.from('changed in the checkout\n'));
+    }, /package\/LICENSE differs from the committed LICENSE of the repository root/],
+  ];
+  for (const [what, change, said] of refused) assert.match(problemsWith(componentJudgedWorld(change)).join('\n'), said, what);
+});
+
+test('judge-packed.mjs --component, run as the verify job runs it: a clean file passes and says so; a refused one names each problem and keeps nothing; a component outside dist/ is a usage error', () => {
+  const { folder, files } = componentJudgedWorld();
+  const packed = path.join(folder, '..', '..', 'comp.tgz');
+  const write = (map) => fs.writeFileSync(packed, rawTarball([...map].map(([name, body]) => ({ name: `package/${name}`, body: body.toString('latin1') }))));
+  write(files);
+  const judgeRun = (component) => spawnSync(process.execPath, [path.join(here, 'judge-packed.mjs'), folder, packed, '--component', component], { cwd: path.dirname(packed), encoding: 'utf8' });
+  const clean = judgeRun(path.join(folder, 'dist/comp.wasm'));
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /^comp\.tgz: 5 files, each committed or under dist\/, dist\/comp\.wasm the component the check built; its package\.json is the committed one\.$/m);
+  files.set('dist/comp.wasm', Buffer.from('\0asm another build'));
+  write(files);
+  const refused = judgeRun(path.join(folder, 'dist/comp.wasm'));
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /^Expected comp\.tgz to hold only what modules\/comp commits and its build under dist\/, the component the check built among it:\n {2}package\/dist\/comp\.wasm differs/);
+  assert.match(refused.stderr, /Nothing is kept\.$/m);
+  const outside = judgeRun(path.join(folder, 'index.ts'));
+  assert.equal(outside.status, 2, outside.stderr);
+  assert.match(outside.stderr, /Expected --component to name the component under/);
+});
