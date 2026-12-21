@@ -42,14 +42,15 @@ describe('the MCP adapter against a fake server', () => {
   });
 
   it('gives a created record the same id whenever the server answers the same', async () => {
-    const again = await startFakeMcpServer({ kind: 'issues', token: 't0k' });
+    // Fresh servers, since the fake numbers its issues and an earlier test has made some on the shared one.
+    const [one, two] = await Promise.all([startFakeMcpServer({ kind: 'issues', token: 't0k' }), startFakeMcpServer({ kind: 'issues', token: 't0k' })]);
     try {
       const fields = { title: 'Same issue', team: 'ENG' };
-      const first = await adapter().createRecord({ recordType: 'create_issue', fields } as never);
-      const second = await adapterFor({ url: again.url, token: 't0k' }).createRecord({ recordType: 'create_issue', fields } as never);
+      const first = await adapterFor({ url: one.url, token: 't0k' }).createRecord({ recordType: 'create_issue', fields } as never);
+      const second = await adapterFor({ url: two.url, token: 't0k' }).createRecord({ recordType: 'create_issue', fields } as never);
       expect(second.externalId).toBe(first.externalId);
     } finally {
-      await again.close();
+      await Promise.all([one.close(), two.close()]);
     }
   });
 
