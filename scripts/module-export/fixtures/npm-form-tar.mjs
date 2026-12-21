@@ -14,7 +14,7 @@ const MTIME = 499162500;
 
 /**
  * A tar file of `entries`, each { name, type ('0' a file, '5' a folder, '2' a link, 'x' a pax header), body, prefix, mode, form ('npm' or
- * 'pnpm'), size (what the header says, when it is not the body's), checksum (a number to write instead of the sum), checksumField (the 8 bytes
+ * 'pnpm'), link (the link name of a link entry), size (what the header says, when it is not the body's), checksum (a number to write instead of the sum), checksumField (the 8 bytes
  * to write there), magic (6 bytes), version (2 bytes), edit (a function given the header's 512 bytes, to bend any other field, before the checksum
  * is made) }.
  */
@@ -34,6 +34,7 @@ export function rawTarball(entries, { end = Buffer.alloc(1024), gzip = true } = 
     header.write(form === 'pnpm' ? `${octal(said, 11)} ` : `${octal(said, 10)} \0`, 124);
     header.write(form === 'pnpm' ? `${octal(MTIME, 11)} ` : `${octal(MTIME, 10)} \0`, 136);
     header.write(type, 156);
+    if (entry.link !== undefined) header.write(entry.link, 157, 100, 'utf8');
     header.write(entry.magic ?? 'ustar\0', 257, 6, 'latin1');
     header.write(entry.version ?? '00', 263, 2, 'latin1');
     header.write('000000 \0', 329);
