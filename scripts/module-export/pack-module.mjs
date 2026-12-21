@@ -89,13 +89,16 @@ for (const [field, file] of entries) {
 if (packed.lf === undefined) {
   // The hosts it reaches are declared in its own package, as a statement the list shows and a reviewer checks against the source; the host limits nothing.
   const node = packed.lfNode;
-  const isHosts = (value) => Array.isArray(value) && value.length > 0 && value.every((host) => typeof host === 'string' && host.trim() !== '');
+  const isHostName = (host) => typeof host === 'string' && /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(host);
+  const isHosts = (value) => Array.isArray(value) && value.length > 0 && value.every(isHostName);
   if (node === null || typeof node !== 'object' || Array.isArray(node)) problems.push('package.json has no "lfNode" block: a process module declares the hosts it reaches, as { "reaches": [...] } or { "reachesAnyHost": true }');
   else {
     const named = node.reaches !== undefined;
     const any = node.reachesAnyHost !== undefined;
-    if (named === any) problems.push(`lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds ${named ? 'both' : 'neither'}`);
-    else if (named && !isHosts(node.reaches)) problems.push('lfNode.reaches must be a list of host names, at least one');
+    const others = Object.keys(node).filter((key) => key !== 'reaches' && key !== 'reachesAnyHost');
+    if (others.length > 0) problems.push(`lfNode holds ${others.map((key) => JSON.stringify(key)).join(', ')}, which listen-fire does not read: it holds exactly one of "reaches" and "reachesAnyHost"`);
+    else if (named === any) problems.push(`lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds ${named ? 'both' : 'neither'}`);
+    else if (named && !isHosts(node.reaches)) problems.push('lfNode.reaches must be a list of host names (lower case letters, digits, hyphens and dots, such as api.example.com), at least one');
     else if (any && node.reachesAnyHost !== true) problems.push('lfNode.reachesAnyHost must be true');
   }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');

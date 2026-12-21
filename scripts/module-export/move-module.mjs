@@ -610,7 +610,7 @@ export function installSection({ entries, names, reaches }) {
     '- It starts the module as a Node process, as your user.',
     '- It does not limit what that process reads, writes, starts or reaches.',
     '- One copy of the module serves every tenant that connects it, so the module is trusted with all of them.',
-    ...(names.holdsKey ? ['- The module holds the Google service account key itself: `listen-fire connect` hands the key to the module as a setting, and the module signs its own requests to Google with it. listen-fire makes no token for it.'] : []),
+    ...(names.holdsKey ? ['- The module holds the Google service account key itself when one is given: `listen-fire connect` hands the key to the module as a setting, and the module signs its own requests to Google with it. Without one it uses the Google credentials of the environment it runs in. listen-fire makes no token for it.'] : []),
   ];
   const lines = [];
   if (roles.length > 0) {

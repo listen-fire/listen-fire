@@ -299,7 +299,7 @@ npm_version="$(npm --version)"
 node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && b >= 15) ? 0 : 1)' "$npm_version" ||
   { echo "Expected npm 11.15.0 or later, which has npm stage; found npm $npm_version." >&2; exit 1; }
 npm_tag="$(read_module npm-tag)"
-# Staged as the engine's own release stages it: no --provenance, because trusted publishing adds provenance itself; --ignore-scripts, because nothing in the tarball runs again.
+# Staged as the engine's own release stages it: no --provenance flag, because the release workflow sets npm_config_provenance and trusted publishing adds provenance itself; --ignore-scripts, because nothing in the tarball runs again.
 # From the scratch folder, so that npm reads no .npmrc or package.json of this repository.
 if ! (cd "$scratch" && npm stage publish "$tarball" --access public --tag "$npm_tag" --ignore-scripts) 2>&1 | tee "$scratch/stage.log"; then
   if grep -qE 'E409|409 Conflict|already staged|already exists' "$scratch/stage.log"; then

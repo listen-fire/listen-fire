@@ -1568,7 +1568,7 @@ test('a process module (no lf block, an lf-external yaml beside its package.json
   assert.match(readme, /^listen-fire add ocr=@lf\/procy-ocr$/m);
   assert.ok(!/externals\//.test(readme), 'a module on the list is not installed by hand');
   assert.match(readme, /@listen-fire\/procy/);
-  assert.match(readme, /`npm-shrinkwrap\.json`, which pins every package it needs, peers included, at the versions the module's own tests ran on\. When it is installed from the modules list, exactly that list is installed\. When you install it with `npm install` yourself, its peers come at whatever version npm picks that day\./);
+  assert.match(readme, /`npm-shrinkwrap\.json`, which pins every package it needs, peers included, at the versions the module's own tests ran on\. When it is installed from the modules list, exactly that list is installed, less any optional or platform package npm leaves out on that machine\. When you install it with `npm install` yourself, its peers come at whatever version npm picks that day\./);
   assert.ok(!/\{\{/.test(readme), readme);
   assert.ok(!/\{\{/.test(fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8')));
   assert.ok(said.some((line) => /process module/.test(line) && /component/.test(line) && /registry/.test(line) && /modules list/.test(line) && /modules test/.test(line)), said.join('\n'));
@@ -3116,7 +3116,7 @@ test('list names: a listed module says the warning, the question, what --yes doe
     assert.match(text, /- It starts the module as a Node process, as your user\./, name);
     assert.match(text, /- It does not limit what that process reads, writes, starts or reaches\./, name);
     assert.match(text, /- One copy of the module serves every tenant that connects it, so the module is trusted with all of them\./, name);
-    assert.match(text, /- The module holds the Google service account key itself: /, name);
+    assert.match(text, /- The module holds the Google service account key itself when one is given: .* Without one it uses the Google credentials of the environment it runs in\. /, name);
     assert.match(text, /^REACHES$/m, 'the hosts sentence follows');
     assert.ok(!/externals\//.test(text), name);
   }
@@ -3166,7 +3166,9 @@ test('pack check: a process module\'s package must declare lfNode with exactly o
   const both = run({ reaches: ['a.example'], reachesAnyHost: true });
   assert.match(both.stderr, /lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds both/);
   assert.match(run({}).stderr, /it holds neither/);
-  assert.match(run({ reaches: [] }).stderr, /lfNode\.reaches must be a list of host names, at least one/);
+  assert.match(run({ reaches: [] }).stderr, /lfNode\.reaches must be a list of host names \(lower case letters, digits, hyphens and dots, such as api\.example\.com\), at least one/);
+  for (const host of ['*', 'https://x', ' a b ', 'A.example', 'a..example', '-a.example']) assert.equal(run({ reaches: [host] }).status, 1, host);
+  assert.match(run({ reachesAnyHost: true, note: 'x' }).stderr, /lfNode holds "note", which listen-fire does not read/);
   assert.match(run({ reachesAnyHost: 'yes' }).stderr, /lfNode\.reachesAnyHost must be true/);
 });
 
