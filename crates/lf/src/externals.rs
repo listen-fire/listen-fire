@@ -2253,7 +2253,6 @@ pub(crate) mod tests {
         assert_eq!(ignored(&format!("={}", folders.at("my weather=1")), ""), None, "an empty name");
     }
 
-    #[cfg(feature = "wasm")]
     #[test]
     fn an_installed_node_module_is_started_from_its_packages_install_entry() {
         use crate::node_start::tests::{placed, started, ENTRY, PACKAGE};
@@ -2268,6 +2267,7 @@ pub(crate) mod tests {
         assert_eq!((process.url, process.auth_field, process.node), (None, None, None));
     }
 
+    #[cfg(feature = "wasm")]
     #[test]
     fn a_missing_component_file_names_the_build_command() {
         let folder = std::env::temp_dir().join(format!("lf-unbuilt-component-{}", std::process::id()));

@@ -1648,6 +1648,7 @@ mod tests {
     }
 
     /// The hello fixture, lent the addresses in `lent` (each its scheme, host and port).
+    #[cfg(feature = "wasm")]
     fn hello(lent: &[&str]) -> Reach {
         static BUILT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
         let wasm = BUILT.get_or_init(|| {
@@ -1680,7 +1681,6 @@ mod tests {
         accepted
     }
 
-    #[cfg(feature = "wasm")]
     fn on_one_thread<F: Future>(future: F) -> F::Output {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, future)

@@ -3526,6 +3526,7 @@ mod tests {
     }
 
     /// What a call in `session`'s run is lent for a write, written through and read back from the same place.
+    #[cfg(feature = "wasm")]
     fn write_in_a_run(session: &Session, run: &'static str, key: &str, value: &str) {
         use module_component::{StateAccess, StateStore};
         let origin = CallOrigin::Run(crate::credential_calls::InRun { id: run, documents: &session.documents, state: session.state_of(), requests: crate::run_requests::RunRequests::for_test(), call: None });
@@ -3535,12 +3536,14 @@ mod tests {
         place.store.set(&place.at, key, value).unwrap();
     }
 
+    #[cfg(feature = "wasm")]
     fn kept_in(root: &std::path::Path, key: &str) -> Option<String> {
         use module_component::{StateAt, StateStore};
         let store = crate::module_state::ModuleStateStore::open_reading(&StoreSpec::Sqlite(root.join(".lf/state.db"))).unwrap();
         store.get(&StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() }, key).unwrap()
     }
 
+    #[cfg(feature = "wasm")]
     #[test]
     fn two_sessions_in_one_process_each_keep_the_state_their_own_calls_write() {
         let (a, b) = (project_root("state-a"), project_root("state-b"));

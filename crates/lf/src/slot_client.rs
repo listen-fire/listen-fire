@@ -1311,7 +1311,6 @@ mod tests {
         "answer": { "token": "access_token", "expiresIn": "expires_in", "keep": ["token_kind"] } } }"#;
 
     /// Shaped like a private key, and never one.
-    #[cfg(feature = "wasm")]
     const PEM: &str = "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
 
     /// The role probe kept as `limiter=@acme/probe`, its package listing Google's token host, under `fields`, with no install entry.

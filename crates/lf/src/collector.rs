@@ -1967,6 +1967,18 @@ mod tests {
 
     // ── A files module ──
 
+    /// The manifest a files module that offers `methods` answers with.
+    fn fake_manifest(methods: &[&str]) -> Js {
+        Js::from(obj! {
+            "protocolVersion" => Js::Num(2.into()),
+            "protocolMinor" => Js::Num(0.into()),
+            "name" => Js::str("acme_files"),
+            "kind" => Js::str("core"),
+            "slot" => Js::str("files"),
+            "methods" => Js::Arr(methods.iter().map(|m| Js::str(*m)).collect()),
+        })
+    }
+
     /// A files module reached at its url that answers its manifest with the methods it is given, records every
     /// call it gets, and answers `files.delete` as told.
     fn fake_module(methods: &'static [&'static str], delete_answer: &'static str) -> (crate::slot_client::SlotClient, Arc<Mutex<Vec<String>>>) {
@@ -1999,7 +2011,7 @@ mod tests {
                 let field = |k: &str| params.get(k).and_then(Js::as_str).unwrap_or_default().to_string();
                 seen.lock().unwrap().push(if method == "files.delete" { format!("files.delete {} {}", field("objectUri"), field("tenant")) } else { method.clone() });
                 let answer = match method.as_str() {
-                    "manifest" => Js::Obj(obj! { "ok" => Js::Bool(true), "result" => crate::slot_server::manifest("acme_files", "files", methods) }),
+                    "manifest" => Js::Obj(obj! { "ok" => Js::Bool(true), "result" => fake_manifest(methods) }),
                     _ if delete_answer == "ok" => Js::Obj(obj! { "ok" => Js::Bool(true), "result" => Js::Null }),
                     _ => Js::Obj(obj! { "ok" => Js::Bool(false), "error" => Js::Obj(obj! { "code" => Js::str(delete_answer), "message" => Js::str("no") }) }),
                 }
