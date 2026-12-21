@@ -238,7 +238,9 @@ function percentEncoded(value: string): string {
   }).join('');
 }
 
-const quoted = (value: string): string => `"${value.replace(/[\\"]/g, '\\$&')}"`;
+/** A `"` or `\` goes out as `_` rather than escaped: a reader that ignores the
+ *  escape would end the value early and read the rest as another parameter. */
+const quoted = (value: string): string => `"${value.replace(/["\\]/g, '_')}"`;
 
 /**
  * Every header parameter that carries text from outside goes through here.

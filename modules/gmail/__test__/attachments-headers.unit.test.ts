@@ -115,16 +115,18 @@ describe('a control character in a file name or a content type', () => {
 });
 
 describe('a quote or a backslash in a file name', () => {
-  it('is escaped inside the quoted parameter, so the parameter ends where the name ends', async () => {
+  // A reader that ignores a backslash inside quotes would end an escaped name
+  // early and read what follows as a second parameter, so neither is escaped.
+  it('goes out as _, so the parameter ends where the name ends whatever the reader does with a backslash', async () => {
     const result = await sendInline({ name: 'a"; filename="evil.exe', contentType: 'text/plain' });
     const headers = attachmentHeaders(result.text ?? '');
-    expect(headers).toContain('Content-Type: text/plain; charset=utf-8; name="a\\"; filename=\\"evil.exe"');
-    expect(headers).toContain('Content-Disposition: attachment; filename="a\\"; filename=\\"evil.exe"');
+    expect(headers).toContain('Content-Type: text/plain; charset=utf-8; name="a_; filename=_evil.exe"');
+    expect(headers).toContain('Content-Disposition: attachment; filename="a_; filename=_evil.exe"');
   });
 
-  it('escapes a backslash, which is not a path separator here', async () => {
+  it('turns a backslash into _, not a path separator here', async () => {
     const result = await sendInline({ name: 'C:\\temp\\a.txt', contentType: 'text/plain' });
-    expect(attachmentHeaders(result.text ?? '')).toContain('Content-Disposition: attachment; filename="C:\\\\temp\\\\a.txt"');
+    expect(attachmentHeaders(result.text ?? '')).toContain('Content-Disposition: attachment; filename="C:_temp_a.txt"');
   });
 });
 
@@ -197,9 +199,9 @@ describe('a file name outside ASCII', () => {
     expect(text).toMatch(/^[\u0000-\u007f]*$/);
   });
 
-  it('keeps a quote and a backslash escaped in the fallback', async () => {
+  it('writes a quote and a backslash as _ in the fallback and percent encoded in the full name', async () => {
     const result = await sendInline({ name: 'ä"\\.txt', contentType: 'text/plain' });
-    expect(attachmentHeaders(result.text ?? '')).toContain(`Content-Disposition: attachment; filename="_\\"\\\\.txt"; filename*=UTF-8''%C3%A4%22%5C.txt`);
+    expect(attachmentHeaders(result.text ?? '')).toContain(`Content-Disposition: attachment; filename="___.txt"; filename*=UTF-8''%C3%A4%22%5C.txt`);
   });
 
   it('is cut to its last segment before it is encoded', async () => {
