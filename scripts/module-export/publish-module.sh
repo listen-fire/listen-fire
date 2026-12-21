@@ -49,12 +49,15 @@
 # publish.yml's publish job gives it, so that the job that can publish installs
 # no package and runs no install check (whose npm fetches the list's packages).
 # In that form, for a process module, this script runs only node, git and
-# npm (its --version and the one stage), and no installer. It is accepted only with --checked, only in GitHub
-# Actions, and only when the tarball's own sha512 equals it, checked before
-# anything is published; any other case is refused, never turned into a run of
-# the gate. It is a guard against a mistake: whoever can edit the workflow or
-# set GITHUB_ACTIONS can state it falsely, and that is the publisher's own
-# right. By hand, with no --gate-passed, the gate runs here. The gate reads the
+# npm (its --version and the one stage), and no installer. It is accepted only
+# with --checked, only in GitHub Actions, and only when the tarball's own sha512
+# equals it, checked before anything is published; any other case is refused,
+# never turned into a run of the gate. It is a guard against a mistake: whoever
+# can edit the workflow or set GITHUB_ACTIONS can state it falsely, and that is
+# the publisher's own right. Code that runs in the job that gives it, before the
+# gate, could state it falsely too (by changing the file, the gate script or the
+# job's output): publish.yml gives it from the verify job, a fresh checkout in
+# which none of the repository's packages is installed. By hand, with no --gate-passed, the gate runs here. The gate reads the
 # npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
 # on 127.0.0.1, and is refused in GitHub Actions. LF_OFFLINE_PROOF=1 marks a
 # run that is an offline proof, which cannot reach the registry: such a run
@@ -170,8 +173,8 @@ if [ "$npm_package" = true ]; then
   echo ".checked/$name.tgz: $npm_tested, the tarball the check tested"
   if [ "$gate_passed_given" = true ]; then
     own_sha512="$(node -p 'const c = require("node:crypto"); `sha512-${c.createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$tarball")"
-    [ "$own_sha512" = "$gate_passed" ] || { echo "Expected .checked/$name.tgz to be the file the gate passed for in the check job, $gate_passed; its sha512 is $own_sha512. Nothing was published." >&2; exit 1; }
-    echo ".checked/$name.tgz: sha512 $own_sha512, the file the gate passed for in the check job"
+    [ "$own_sha512" = "$gate_passed" ] || { echo "Expected .checked/$name.tgz to be the file the gate passed for in an earlier job, $gate_passed; its sha512 is $own_sha512. Nothing was published." >&2; exit 1; }
+    echo ".checked/$name.tgz: sha512 $own_sha512, the file the gate passed for in an earlier job"
   fi
 fi
 
@@ -285,7 +288,7 @@ fi
 [ -z "${LF_OFFLINE_PROOF:-}" ] || { echo "Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found $(shown "$LF_OFFLINE_PROOF"), which marks a run that is an offline proof, not a release." >&2; exit 1; }
 if [ "$gate_passed_given" = true ]; then
   # Held to the file's own sha512 above, before anything was published; no install check runs in this job.
-  step "the npm tarball installs exactly the list it carries: the gate passed for this file in the check job (sha512 held above)"
+  step "the npm tarball installs exactly the list it carries: the gate passed for this file in an earlier job (sha512 held above)"
 else
   step "the npm tarball installs exactly the list it carries"
   # The gate every route without --gate-passed passes, on the file that is staged next.

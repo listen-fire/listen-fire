@@ -62,8 +62,11 @@ kept_tarball="$root/.checked/$name.tgz"
 skipped_record="$root/.checked/$name.skipped"
 rm -f "$record" "$kept_tarball" "$skipped_record"
 
-newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
-newest_program="$(program_for "$newest")"
+# A process module uses no listen-fire here, so it resolves none: resolving one can download listen-fire's installer and run it.
+if [ "$kind" != process ]; then
+  newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
+  newest_program="$(program_for "$newest")"
+fi
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-check-XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
@@ -75,7 +78,8 @@ skip() { skipped="$skipped$1"$'\n'; }
 
 step "install"
 [ -f "$root/pnpm-lock.yaml" ] || { echo "Expected pnpm-lock.yaml in $root, which fixes every package's version; found none. Run corepack pnpm install there once, and commit the file it writes." >&2; exit 1; }
-(cd "$root" && corepack pnpm install --frozen-lockfile)
+# Install scripts off: no dependency's own install code runs, and the type check and tests run on the packages as the registry holds them.
+(cd "$root" && corepack pnpm install --frozen-lockfile --ignore-scripts)
 
 # The engine's audit overrides hold some packages to patched versions; the move copies only some into package.json, so this is what says the install
 # did not put an unpatched one in (a package that only this install reaches, say). The list is the engine's, as data, with the commit it came from.

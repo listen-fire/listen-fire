@@ -4,32 +4,44 @@ name: publish
 # starts it from the install entry the package ships, so the npm package is
 # the only thing published. Each job first stops unless the run comes from a
 # tag on a commit of the default branch (scripts/tag-on-default-branch.sh), so
-# a tag on a commit nobody merged publishes nothing. The checks run first, in a
-# job that can write nothing, and it uploads the npm tarball it built and
-# tested, with its sha256, and hands on the sha512 the install check passed for
-# (as a job output). The publish job downloads that file. It installs no package
-# and runs no installer: setup-node downloads Node itself, with the npm it
+# a tag on a commit nobody merged publishes nothing. Three jobs, in order:
+#
+# test: installs the repository's packages from pnpm-lock.yaml with install
+# scripts off, type-checks, runs the module's tests, builds the npm package and
+# packs it (scripts/check-module.sh). It uploads the packed file, and nothing it
+# makes is trusted further: the verify job judges the file again.
+#
+# verify: holds no right to publish and no secret. A fresh checkout in which
+# none of the repository's packages is installed, so no package's code has run
+# in it before its verdict (scripts/verify-module.sh). It makes
+# npm-shrinkwrap.json, the list of every package listen-fire add installs for
+# the package, peers included, from the committed pnpm-lock.yaml
+# (scripts/make-shrinkwrap.mjs --lock, which checks each entry is the
+# registry's file with a sha512 checksum, that no audit override forbids one,
+# and that it agrees with package.json), and refuses the file unless the list
+# inside it is that one byte for byte, its install entries are the committed
+# ones and its lfNode is the committed one. It runs the pack check on the file
+# (scripts/pack-module.mjs --packed), then the install check
+# (scripts/install-matches-shrinkwrap.mjs: the install listen-fire add does, a
+# staging folder whose lock is written from the list, then npm ci with install
+# scripts off, development packages left out), which fails the release by name
+# on any package more, less or different from the list. It uploads the file
+# with its sha256 and hands on its sha512 (as a job output).
+# What the verify job cannot judge: the JavaScript inside the file. The build
+# needs the repository's installed packages (the TypeScript compiler), so it
+# runs in the test job, and code run there (a dependency's, a development
+# package's) can shape that JavaScript.
+#
+# publish: downloads the file the verify job kept. It installs no package and
+# runs no installer: setup-node downloads Node itself, with the npm it
 # bundles, and besides that the job runs git, Node, npm and this repository's
 # scripts. It runs none of the module's code and no install check, and
-# scripts/publish-module.sh --checked --gate-passed
-# takes its own sha512 of the file, refuses unless it equals the one handed on,
-# and stages that file on npm. Staged is not
-# published: a maintainer approves it on npmjs.com. npm authenticates by
-# trusted publishing (this job's OIDC token, in the release environment), so
-# no npm token is stored. The npm package's trusted publisher names this file
-# and that environment.
-#
-# The tarball the check job builds holds npm-shrinkwrap.json, the list of every package
-# listen-fire add installs for it, peers included. It is made in the check job from the repository's own lock file,
-# after the install from that lock and the module's tests, so it is the tree the tests ran on and npm chooses no version
-# on the day (scripts/make-shrinkwrap.mjs --lock, which checks that each entry is the registry's file with a sha512 checksum,
-# that no audit override forbids one, and that it agrees with package.json; scripts/pack-module.mjs
-# checks the packed copy again). Then scripts/install-matches-shrinkwrap.mjs installs the
-# tarball the way listen-fire add does (a staging folder whose lock is written from the
-# list, then npm ci, install scripts off, development packages left out) and fails the
-# release by name on any package more, less or different from the list. That run is
-# in the check job, which holds no right to publish and no secret; the job that can
-# publish installs no package and runs no installer.
+# scripts/publish-module.sh --checked --gate-passed takes its own sha512 of the
+# file, refuses unless it equals the one the verify job handed on, and stages
+# that file on npm. Staged is not published: a maintainer approves it on
+# npmjs.com. npm authenticates by trusted publishing (this job's OIDC token, in
+# the release environment), so no npm token is stored. The npm package's
+# trusted publisher names this file and that environment.
 # Provenance: the publish job asks npm for a provenance statement
 # (npm_config_provenance), which names this repository, this workflow and the commit, signed
 # with the job's OIDC token (id-token: write). It needs the package.json "repository" field
@@ -49,7 +61,7 @@ env:
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
 jobs:
-  check:
+  test:
     if: github.ref_type == 'tag'
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -57,7 +69,6 @@ jobs:
       contents: read
     outputs:
       folder: ${{ steps.module.outputs.folder }}
-      gate_sha512: ${{ steps.gate.outputs.sha512 }}
 
     steps:
       - uses: actions/checkout@v4
@@ -85,16 +96,55 @@ jobs:
           kind="$(node scripts/read-module.mjs "$folder" kind)"
           [ "$kind" = process ] || { echo "Expected $folder to be a process module, which this workflow publishes; it is $kind."; exit 1; }
           echo "folder=$folder" >> "$GITHUB_OUTPUT"
-      - name: Check
+      - name: Test, build and pack
         env:
           FOLDER: ${{ steps.module.outputs.folder }}
         run: scripts/check-module.sh "$FOLDER"
-      - name: The npm tarball installs exactly the list it carries
-        id: gate
+      - name: Upload the packed file, for the verify job to judge
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested
+          path: .checked/*.tgz
+          include-hidden-files: true
+          if-no-files-found: error
+
+  verify:
+    needs: test
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      folder: ${{ needs.test.outputs.folder }}
+      gate_sha512: ${{ steps.verify.outputs.sha512 }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A release is not an offline proof
         env:
-          FOLDER: ${{ steps.module.outputs.folder }}
-        run: node scripts/install-matches-shrinkwrap.mjs ".checked/${FOLDER#modules/}.tgz" --registry https://registry.npmjs.org/ --sha512-to "$GITHUB_OUTPUT"
-      - name: Upload the npm tarball the check tested, with its sha256
+          REPOSITORY_VARIABLE: ${{ vars.LF_OFFLINE_PROOF }}
+        run: |
+          [ -z "${LF_OFFLINE_PROOF:-}" ] && [ -z "$REPOSITORY_VARIABLE" ] || { echo "Expected LF_OFFLINE_PROOF to be unset in a release; it marks a run that is an offline proof."; exit 1; }
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+      - name: Download the packed file the test job made
+        uses: actions/download-artifact@v4
+        with:
+          name: tested
+          path: tested/
+      - name: The packed file carries the committed list and installs exactly it
+        id: verify
+        env:
+          FOLDER: ${{ needs.test.outputs.folder }}
+        run: scripts/verify-module.sh "$FOLDER" "tested/${FOLDER#modules/}.tgz" --sha512-to "$GITHUB_OUTPUT"
+      - name: Upload the npm tarball the verify job judged, with its sha256
         uses: actions/upload-artifact@v4
         with:
           name: checked
@@ -103,7 +153,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: check
+    needs: verify
     if: github.ref_type == 'tag'
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -134,13 +184,13 @@ jobs:
           node-version: 24.23.0
           registry-url: "https://registry.npmjs.org"
       # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job installs no package, so it does not install a newer npm.
-      - name: Download the npm tarball the check tested
+      - name: Download the npm tarball the verify job judged
         uses: actions/download-artifact@v4
         with:
           name: checked
           path: .checked/
       - name: Stage on npm
         env:
-          FOLDER: ${{ needs.check.outputs.folder }}
-          GATE_SHA512: ${{ needs.check.outputs.gate_sha512 }}
+          FOLDER: ${{ needs.verify.outputs.folder }}
+          GATE_SHA512: ${{ needs.verify.outputs.gate_sha512 }}
         run: scripts/publish-module.sh --checked --gate-passed "$GATE_SHA512" "$FOLDER"

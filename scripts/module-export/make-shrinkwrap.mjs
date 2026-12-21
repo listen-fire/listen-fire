@@ -117,9 +117,10 @@ const sortedObject = (map) => Object.fromEntries([...map].sort(([a], [b]) => (a 
  * The shrinkwrap of `manifest` (the module's package.json), from the importer `importer` of the lock `lock` (readFullLock).
  * `offline`, true only in the offline proof, lets a package that the lock gives as a local tarball stand in for the registry's:
  * it is written with the registry's address and the checksum of that tarball, and listed in `standIns`.
+ * `registry` is the address each entry is written with: the npm registry, or a test's loopback one.
  * Returns { shrinkwrap, standIns }.
  */
-export function makeShrinkwrap({ lock, importer, manifest, offline = false, lockFolder = '.' }) {
+export function makeShrinkwrap({ lock, importer, manifest, offline = false, lockFolder = '.', registry = REGISTRY }) {
   const own = lock.importers.get(importer);
   if (own === undefined) throw new Refusal(`Expected pnpm-lock.yaml to hold the importer ${importer}, the module's folder; found none. Run pnpm install and commit the lock file.`);
   const standIns = [];
@@ -138,7 +139,7 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
     if (info === undefined || snapshot === undefined) throw new Refusal(`Expected pnpm-lock.yaml to hold ${key}, which ${where} needs; found no such package or snapshot.`);
     const actual = info.version ?? version;
     if (info.type !== undefined && info.type !== 'tarball') throw new Refusal(`${realName}@${actual} (${where}) comes from a ${info.type} (a git repository, a folder), not the npm registry: a shrinkwrap lists registry packages with a checksum only.`);
-    let resolved = registryUrl(realName, actual);
+    let resolved = registryUrl(realName, actual, registry);
     let integrity = info.integrity;
     if (info.tarball !== undefined) {
       if (!offline || !info.tarball.startsWith('file:')) throw new Refusal(`${realName}@${actual} (${where}) comes from ${info.tarball}, ${info.tarball.startsWith('file:') ? 'a file packed on this machine, which the registry does not hold and the release\'s gate could not fetch' : 'not the npm registry'}: a shrinkwrap lists registry packages with a checksum only.`);
@@ -375,8 +376,8 @@ export function listByNpm({ folder, manifest, audit, registry }) {
 
 function run(args) {
   const [givenFolder, mode, ...rest] = args;
-  const usage = 'usage: node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>   (a release: the list of the tree the tests ran on)\n       node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]   (what npm would pick today, for a person to look at)';
-  if (givenFolder === undefined || !['--npm', '--lock'].includes(mode) || (mode === '--lock' && rest[0] === undefined) || (mode === '--npm' && rest.length > 0 && (rest[0] !== '--registry' || rest[1] === undefined))) throw new Refusal(usage);
+  const usage = 'usage: node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml> [--registry <url>]   (a release: the list of the tree the tests ran on)\n       node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]   (what npm would pick today, for a person to look at)';
+  if (givenFolder === undefined || !['--npm', '--lock'].includes(mode) || (mode === '--lock' && (rest[0] === undefined || (rest.length > 1 && (rest[1] !== '--registry' || rest[2] === undefined || rest.length > 3)))) || (mode === '--npm' && rest.length > 0 && (rest[0] !== '--registry' || rest[1] === undefined))) throw new Refusal(usage);
   // Real paths on both sides: a shell's path can pass through a link, as macOS's /var does to /private/var.
   const folder = fs.realpathSync(givenFolder);
   const root = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -399,9 +400,14 @@ function run(args) {
     for (const key of made.leftOut) notes.push(`the audit override "${key}" names a package ${manifest.name} depends on itself, so it is not given to npm (npm refuses one that differs from the dependency's range); the check below judges that package against it`);
   } else {
     const lockAt = path.resolve(rest[0]);
+    // Another registry's addresses, for a test's loopback registry only: a release lists the npm registry's files.
+    if (rest[2] !== undefined) {
+      registry = rest[2].replace(/\/?$/, '/');
+      if (inActions || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(registry)) throw new Refusal(`Expected --registry with --lock to be an http address on 127.0.0.1, for a test, and only outside GitHub Actions; found ${registry}.`);
+    }
     if (!fs.existsSync(lockAt)) throw new Refusal(`Expected ${lockAt}, the lock file of the install; found none.`);
     const importer = path.relative(root, folder).split(path.sep).join('/');
-    const made = makeShrinkwrap({ lock: readFullLock(fs.readFileSync(lockAt, 'utf8')), importer, manifest, offline: process.env.LF_OFFLINE_PROOF === '1', lockFolder: path.dirname(lockAt) });
+    const made = makeShrinkwrap({ lock: readFullLock(fs.readFileSync(lockAt, 'utf8')), importer, manifest, offline: process.env.LF_OFFLINE_PROOF === '1', lockFolder: path.dirname(lockAt), registry });
     shrinkwrap = made.shrinkwrap;
     from = `${lockAt}, by this script (the lock file the module's tests ran on)`;
     for (const standIn of made.standIns) notes.push(`stood in for: ${standIn}`);

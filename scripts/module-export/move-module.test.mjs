@@ -2088,20 +2088,53 @@ test('the release workflow of a process module asks npm for provenance in the jo
   assert.match(publish, /id-token: write/);
   assert.match(publish, /npm_config_provenance: "true"/);
   assert.ok(!workflow.slice(workflow.indexOf('\njobs:'), workflow.indexOf('\n  publish:')).includes('npm_config_provenance'), 'the check job publishes nothing and asks for no statement');
-  assert.match(workflow, /made in the check job from the repository's own lock file/);
+  assert.match(workflow, /npm-shrinkwrap\.json, the list of every package listen-fire add installs for\n# the package, peers included, from the committed pnpm-lock\.yaml/);
 });
 
-test('the release workflow of a process module makes the list from the lock its tests ran on, then installs the checked tarball and compares what npm installed with the list, before it uploads anything', () => {
+const jobOf = (workflow, name) => {
+  const start = workflow.indexOf(`\n  ${name}:\n`);
+  const next = workflow.slice(start + 1).search(/\n  [a-z]+:\n/);
+  return next < 0 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
+};
+const codeOf = (text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+
+test('the release workflow of a process module: the test job tests and packs; the verify job, in a fresh checkout with nothing installed, makes the list from the committed lock, judges the packed file and installs it, before it uploads anything; publish takes the file from verify', () => {
   const target = moveProcess(makeProcessCheckout());
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
-  const check = workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:'));
-  const steps = check.split('\n      - ').slice(1);
-  const at = (pattern) => steps.findIndex((step) => pattern.test(step));
-  const checkStep = at(/run: scripts\/check-module\.sh "\$FOLDER"/);
-  const compare = at(/run: node scripts\/install-matches-shrinkwrap\.mjs "\.checked\/\$\{FOLDER#modules\/\}\.tgz" --registry https:\/\/registry\.npmjs\.org\/ --sha512-to "\$GITHUB_OUTPUT"$/m);
-  const upload = at(/uses: actions\/upload-artifact/);
-  assert.ok(checkStep >= 0 && compare > checkStep && upload > compare, `the check, then the compare, then the upload: found them at ${checkStep}, ${compare}, ${upload}`);
-  assert.match(steps[compare], /FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}/);
+  assert.deepEqual([...codeOf(workflow.slice(workflow.indexOf('\njobs:'))).matchAll(/^  ([a-z]+):$/gm)].map((match) => match[1]), ['test', 'verify', 'publish']);
+  const testJob = codeOf(jobOf(workflow, 'test'));
+  const verify = codeOf(jobOf(workflow, 'verify'));
+  const publish = codeOf(jobOf(workflow, 'publish'));
+  const stepsOf = (job) => job.split('\n      - ').slice(1);
+  const testSteps = stepsOf(testJob);
+  const tested = testSteps.findIndex((step) => /run: scripts\/check-module\.sh "\$FOLDER"/.test(step));
+  const uploadTested = testSteps.findIndex((step) => /uses: actions\/upload-artifact@v4[\s\S]*name: tested[\s\S]*path: \.checked\/\*\.tgz/.test(step));
+  assert.ok(tested >= 0 && uploadTested > tested, `the test job tests, then uploads the packed file: ${tested}, ${uploadTested}`);
+  assert.ok(!/install-matches-shrinkwrap|GITHUB_OUTPUT[\s\S]*sha512|gate_sha512|id-token/.test(testJob), 'the test job hands on no verdict and no checksum');
+
+  assert.match(verify, /needs: test\n/);
+  assert.match(verify, /permissions:\n      contents: read\n    outputs:/, 'the verify job holds read only');
+  assert.ok(!/id-token|environment:|secrets\.|cache:|pnpm|corepack|npx|\bnpm\s+(install|i|ci|add|exec)\b|check-module\.sh/.test(verify), `the verify job installs nothing of the repository's, sets up no package manager and no cache:\n${verify}`);
+  const verifySteps = stepsOf(verify);
+  const at = (pattern) => verifySteps.findIndex((step) => pattern.test(step));
+  const checkout = at(/uses: actions\/checkout@v4/);
+  const download = at(/uses: actions\/download-artifact@v4[\s\S]*name: tested[\s\S]*path: tested\//);
+  const judge = at(/run: scripts\/verify-module\.sh "\$FOLDER" "tested\/\$\{FOLDER#modules\/\}\.tgz" --sha512-to "\$GITHUB_OUTPUT"$/m);
+  const upload = at(/uses: actions\/upload-artifact@v4[\s\S]*name: checked/);
+  assert.ok(checkout === 0 && download > checkout && judge > download && upload > judge, `checkout, download, verify, upload: ${checkout}, ${download}, ${judge}, ${upload}`);
+  assert.match(verifySteps[judge], /id: verify/);
+  assert.match(verify, /gate_sha512: \$\{\{ steps\.verify\.outputs\.sha512 \}\}/);
+
+  assert.match(publish, /needs: verify\n/);
+  assert.match(publish, /name: checked/);
+  assert.match(publish, /FOLDER: \$\{\{ needs\.verify\.outputs\.folder \}\}/);
+  assert.match(publish, /GATE_SHA512: \$\{\{ needs\.verify\.outputs\.gate_sha512 \}\}/);
+
+  // verify-module.sh: the list from the committed lock, held to the file's; the entries and hosts; the pack check; then the install check.
+  const verifyScript = codeOf(fs.readFileSync(path.join(target, 'scripts/verify-module.sh'), 'utf8'));
+  const steps = [/node_modules/, /make-shrinkwrap\.mjs" "\$folder" --lock "\$root\/pnpm-lock\.yaml"/, /cmp -s "\$scratch\/carried\.json"/, /lf-external\*\.yaml/, /lfNode/, /pack-module\.mjs" "\$folder" "\$scratch\/pack-check" --packed/, /install-matches-shrinkwrap\.mjs" "\$kept"/, />"\$record"$/m].map((pattern) => verifyScript.search(pattern));
+  assert.ok(steps.every((place, index) => place >= 0 && (index === 0 || place > steps[index - 1])), `refuse an install, make the list, compare it, entries, hosts, pack check, install check, record, in that order; found ${steps}`);
+  assert.ok(!/\b(corepack|npx)\b|\bpnpm\s|^\s*npm\s|\$\(npm\s/m.test(verifyScript), 'verify-module.sh runs no package manager itself');
   // The check installs from the frozen lock, runs the tests, makes the list from that same lock, packs; no step has npm make the list.
   const checkScript = fs.readFileSync(path.join(target, 'scripts/check-module.sh'), 'utf8');
   const order = [/pnpm install --frozen-lockfile/, /corepack pnpm test /, /make-shrinkwrap\.mjs" "\$folder" --lock "\$root\/pnpm-lock\.yaml"/, /pack-module\.mjs/].map((pattern) => checkScript.search(pattern));
@@ -2621,33 +2654,113 @@ test('publish-module.sh: a list that fails the gate stages nothing, with or with
   }
 });
 
-test('the release workflow refuses LF_OFFLINE_PROOF in both jobs before anything else runs, and its gate step is unconditional', () => {
+// A written repository as the verify job's fresh checkout holds it: the scripts, the committed lock and module, and no node_modules anywhere.
+function verifyRoot({ registryUrl, integrity }) {
+  const root = fs.realpathSync(scratch());
+  for (const file of fs.readdirSync(here).filter((name) => /\.(mjs|sh)$/.test(name) && !/^move-module/.test(name))) {
+    put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+    fs.chmodSync(path.join(root, 'scripts', file), 0o755);
+  }
+  put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
+  const manifest = { name: '@listen-fire/procy', version: '1.0.0', license: 'Apache-2.0', main: 'dist/index.js', types: 'dist/index.d.ts', lfNode: { reaches: ['api.procy.example'] }, dependencies: { leaf: '^1.0.0' }, files: ['dist', 'lf-external.yaml', 'npm-shrinkwrap.json'] };
+  put(root, 'modules/procy/package.json', `${JSON.stringify(manifest, null, 2)}\n`);
+  put(root, 'modules/procy/lf-external.yaml', 'name: procy\n');
+  put(root, 'pnpm-lock.yaml', `lockfileVersion: '9.0'\n\nimporters:\n\n  modules/procy:\n    dependencies:\n      leaf:\n        specifier: ^1.0.0\n        version: 1.0.5\n\npackages:\n\n  leaf@1.0.5:\n    resolution: {integrity: ${integrity}}\n\nsnapshots:\n\n  leaf@1.0.5: {}\n`);
+  // The list as the test job makes it, from the same lock, for the file it packs.
+  const made = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/procy'), '--lock', path.join(root, 'pnpm-lock.yaml'), '--registry', registryUrl], { cwd: root, encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stdout + made.stderr);
+  const list = fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8');
+  fs.rmSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'));
+  const pack = ({ packed = manifest, shrinkwrap = list, entry = 'name: procy\n' } = {}) => {
+    const dir = fs.mkdtempSync(path.join(root, 'pack-'));
+    put(dir, 'package/package.json', JSON.stringify(packed));
+    put(dir, 'package/npm-shrinkwrap.json', shrinkwrap);
+    put(dir, 'package/lf-external.yaml', entry);
+    put(dir, 'package/dist/index.js', 'module.exports = 1;\n');
+    put(dir, 'package/dist/index.d.ts', 'export {};\n');
+    const file = path.join(dir, 'procy.tgz');
+    execFileSync('tar', ['-czf', file, '-C', dir, 'package']);
+    return file;
+  };
+  return { root, manifest, list, pack };
+}
+const runVerify = (root, tarball, registryUrl, env = {}) =>
+  loopbackOnly(registryUrl) ??
+  runAsync('bash', [path.join(root, 'scripts/verify-module.sh'), 'modules/procy', tarball, '--sha512-to', path.join(root, 'output')], {
+    cwd: root,
+    env: { ...process.env, GITHUB_ACTIONS: '', LF_OFFLINE_PROOF: '', LF_NPM_REGISTRY: registryUrl, HTTP_PROXY: 'http://127.0.0.1:9/', HTTPS_PROXY: 'http://127.0.0.1:9/', NO_PROXY: '127.0.0.1', ...env },
+  });
+
+test('verify-module.sh, run as the verify job runs it in a checkout with no node_modules: the list made from the committed lock must be the file\'s byte for byte, its install entries and lfNode the committed ones, and the install check must pass; then the file is kept with its sha256 and its sha512 handed on', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    const leaf = registry.add({ name: 'leaf', version: '1.0.5' });
+    const { root, manifest, list, pack } = verifyRoot({ registryUrl: registry.url, integrity: `sha512-${crypto.createHash('sha512').update(fs.readFileSync(leaf)).digest('base64')}` });
+    const nothingInstalled = () => assert.deepEqual(execFileSync('find', [root, '-name', 'node_modules'], { encoding: 'utf8' }), '', 'no node_modules anywhere in the checkout');
+    nothingInstalled();
+    const good = pack();
+    const passed = await runVerify(root, good, registry.url);
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    nothingInstalled();
+    const sri = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(good)).digest('base64')}`;
+    assert.equal(fs.readFileSync(path.join(root, 'output'), 'utf8'), `sha512=${sri}\n`);
+    assert.ok(fs.readFileSync(path.join(root, '.checked/procy.tgz')).equals(fs.readFileSync(good)));
+    assert.equal(fs.readFileSync(path.join(root, '.checked/procy.sha256'), 'utf8'), `sha256:${crypto.createHash('sha256').update(fs.readFileSync(good)).digest('hex')}  .checked/procy.tgz\n`);
+    assert.ok(!fs.existsSync(path.join(root, 'modules/procy/npm-shrinkwrap.json')), 'the list made here is removed again');
+
+    const refusals = [
+      [pack({ shrinkwrap: JSON.stringify(JSON.parse(list)) }), /npm-shrinkwrap\.json inside the tarball the test job packed to be byte for byte the one made here from the committed pnpm-lock\.yaml/],
+      [pack({ entry: 'name: procy\ncommand: other\n' }), /package\/lf-external\.yaml inside the tarball the test job packed to be byte for byte modules\/procy\/lf-external\.yaml/],
+      [pack({ packed: { ...manifest, lfNode: { reachesAnyHost: true } } }), /Expected lfNode inside the tarball the test job packed to be the committed one/],
+      [pack({ packed: { ...manifest, types: undefined } }), /types is not set/],
+    ];
+    for (const [tarball, said] of refusals) {
+      fs.rmSync(path.join(root, 'output'), { force: true });
+      fs.rmSync(path.join(root, '.checked'), { recursive: true, force: true });
+      const refused = await runVerify(root, tarball, registry.url);
+      assert.notEqual(refused.status, 0, refused.stdout);
+      assert.match(refused.stderr, said);
+      assert.ok(!fs.existsSync(path.join(root, 'output')) && !fs.existsSync(path.join(root, '.checked/procy.sha256')), 'a refused file is not handed on');
+    }
+    fs.mkdirSync(path.join(root, 'node_modules'));
+    const installed = await runVerify(root, good, registry.url);
+    assert.notEqual(installed.status, 0);
+    assert.match(installed.stderr, /Expected no \S+\/node_modules: this step installs none of the repository's packages/);
+    fs.rmSync(path.join(root, 'node_modules'), { recursive: true });
+    const elsewhere = await runVerify(root, good, registry.url, { GITHUB_ACTIONS: 'true' });
+    assert.notEqual(elsewhere.status, 0);
+    assert.match(elsewhere.stderr, /Expected LF_NPM_REGISTRY to be unset in GitHub Actions/);
+  } finally {
+    await registry.close();
+  }
+});
+
+test('the release workflow refuses LF_OFFLINE_PROOF in every job before anything else runs, and its verify step is unconditional', () => {
   const workflow = fs.readFileSync(path.join(moveProcess(makeProcessCheckout()), '.github/workflows/publish.yml'), 'utf8');
-  for (const job of [workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:')), workflow.slice(workflow.indexOf('\n  publish:'))]) {
+  for (const job of ['test', 'verify', 'publish'].map((name) => jobOf(workflow, name))) {
     const steps = job.split('\n      - ').slice(1);
     const refusing = steps.findIndex((step) => /LF_OFFLINE_PROOF[^\n]*\n[^\n]*exit 1|exit 1[^\n]*/.test(step) && /A release is not an offline proof/.test(step));
     const tagCheck = steps.findIndex((step) => /tag-on-default-branch/.test(step));
     assert.ok(refusing >= 0 && refusing < tagCheck, `the refusal comes before the tag check: ${refusing}, ${tagCheck}`);
     assert.match(steps[refusing], /vars\.LF_OFFLINE_PROOF/);
   }
-  const gate = workflow.slice(workflow.indexOf('- name: The npm tarball installs exactly the list it carries'));
+  const gate = workflow.slice(workflow.indexOf('- name: The packed file carries the committed list and installs exactly it'));
   assert.ok(!/^\s+(if|continue-on-error):/m.test(gate.slice(0, gate.indexOf('- name: Upload'))), 'the gate step has no condition and does not continue on error');
   assert.ok(!/\|\|\s*true/.test(workflow));
 });
 
-test('the release workflow: the job that can publish installs no package (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the check job\'s gate passed for', () => {
+test('the release workflow: the job that can publish installs no package (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the verify job\'s gate passed for', () => {
   const target = moveProcess(makeProcessCheckout());
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
-  const code = (text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
-  const publish = code(workflow.slice(workflow.indexOf('\n  publish:')));
-  const check = code(workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:')));
+  const publish = codeOf(jobOf(workflow, 'publish'));
+  const check = codeOf(jobOf(workflow, 'verify'));
   assert.ok(!/\bnpm\s+(install|i|ci|add|exec|update|view|pack)\b|\bpnpm\s+(install|i|add|dlx|exec)\b|\bnpx\b|install-matches-shrinkwrap/.test(publish), `a step of the publish job fetches or runs the gate:\n${publish}`);
   assert.ok(!/pnpm\/action-setup/.test(publish), 'the publish job sets up no package manager');
   assert.match(publish, /run: scripts\/publish-module\.sh --checked --gate-passed "\$GATE_SHA512" "\$FOLDER"/);
-  assert.match(publish, /GATE_SHA512: \$\{\{ needs\.check\.outputs\.gate_sha512 \}\}/);
-  assert.match(check, /gate_sha512: \$\{\{ steps\.gate\.outputs\.sha512 \}\}/);
-  assert.match(check, /id: gate\n[\s\S]*install-matches-shrinkwrap\.mjs/);
-  assert.ok(!/id-token|environment: release/.test(check), 'the check job holds no right to publish');
+  assert.match(publish, /GATE_SHA512: \$\{\{ needs\.verify\.outputs\.gate_sha512 \}\}/);
+  assert.match(check, /gate_sha512: \$\{\{ steps\.verify\.outputs\.sha512 \}\}/);
+  assert.match(check, /id: verify\n[\s\S]*verify-module\.sh/);
+  assert.ok(!/id-token|environment: release/.test(check), 'the verify job holds no right to publish');
 });
 
 // The publish job's own step, run as the job runs it: the written repository, a git checkout whose tag commit is on origin/main, the file
@@ -2719,7 +2832,7 @@ test('publish-module.sh --gate-passed: the gate is not run again; a file whose s
   const inActions = { GITHUB_ACTIONS: 'true', LF_NPM_REGISTRY: '' };
   const given = await publish(root, { flags: ['--checked', '--gate-passed', sri(tarball)], tarball, registry: 'http://127.0.0.1:9/', env: inActions });
   assert.equal(given.status, 0, given.stdout + given.stderr);
-  assert.match(given.stdout, /the gate passed for this file in the check job/);
+  assert.match(given.stdout, /the gate passed for this file in an earlier job/);
   assert.ok(!/install listen-fire add does placed/.test(given.stdout), 'the gate did not run in this job');
   assert.ok(staged(), 'the file the gate passed for was staged');
 
@@ -2727,7 +2840,7 @@ test('publish-module.sh --gate-passed: the gate is not run again; a file whose s
   fs.writeFileSync(other, 'another file');
   const different = await publish(root, { flags: ['--checked', '--gate-passed', sri(other)], tarball, registry: 'http://127.0.0.1:9/', env: inActions });
   assert.notEqual(different.status, 0);
-  assert.match(different.stderr, /Expected \.checked\/mod\.tgz to be the file the gate passed for in the check job, sha512-\S+; its sha512 is sha512-\S+\. Nothing was published\./);
+  assert.match(different.stderr, /Expected \.checked\/mod\.tgz to be the file the gate passed for in an earlier job, sha512-\S+; its sha512 is sha512-\S+\. Nothing was published\./);
   assert.ok(!staged(), 'a file whose sha512 differs from the one handed on is not staged');
 
   const byHand = await publish(root, { flags: ['--checked', '--gate-passed', sri(tarball)], tarball, registry: 'http://127.0.0.1:9/' });

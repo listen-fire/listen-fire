@@ -8,7 +8,7 @@
 //   node scripts/install-matches-shrinkwrap.mjs <tarball> [--registry <url>] [--sha512-to <file>]
 //
 // The registry is https://registry.npmjs.org/ unless named. --sha512-to appends one line, sha512=<the file's sha512, as npm writes it>, to the
-// file named, once the gate has passed: a release's check job names $GITHUB_OUTPUT, so that the job that publishes can hold the file it is given
+// file named, once the gate has passed: a release's verify job names $GITHUB_OUTPUT, so that the job that publishes can hold the file it is given
 // to the one the gate passed (scripts/publish-module.sh --gate-passed) and install no package itself.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The offline proof's install (scripts/against-local-engine.sh, step 3): `pnpm install --offline` in the written repository, pinning what the
+# The offline proof's install (scripts/against-local-engine.sh, step 3): `pnpm install --offline --ignore-scripts` (as the release's test job installs, no dependency's install script run) in the written repository, pinning what the
 # store lacks, one package for each try (scripts/offline-pins.mjs). A pin is never made twice, so the tries are bounded by the dependency lines
 # of the modules' closure in the engine's lock file, up to a hard cap. Exits 0 when an install finished, 1 when the tries ran out while it was
 # still pinning, or when pnpm failed for a reason a pin cannot mend (what it could not find is printed).
@@ -25,7 +25,7 @@ tries="$(node "$here/scripts/offline-pins.mjs" bound --lock "$lock" --modules "$
 echo "the install may try $tries times (the dependency lines of the modules' closure in the engine's lock file, up to a hard cap)"
 pinned=0
 for attempt in $(seq 1 "$tries"); do
-  if (cd "$repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
+  if (cd "$repo" && corepack pnpm install --offline --ignore-scripts 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
   pinned=0
   node "$here/scripts/offline-pins.mjs" pin --log "$scratch/install.log" --lock "$lock" --package "$repo/package.json" --modules "$repo/modules" --engine "$engine" --pins "$pins" --audit "$engine/package.json" || pinned=$?
   # 3: the log names no missing package, so the install's own failure is what is reported below.
