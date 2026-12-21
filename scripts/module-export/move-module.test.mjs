@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKey, parseMissing, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
-import { noticeText, parseLicenses } from './write-notice.mjs';
+import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
 import { ALLOWED_TEXT, checkResult, codeStrings, KEYWORDS_BEFORE_A_REGEX, moveModule, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
@@ -790,9 +790,6 @@ test('NOTICE is the same text for the same packages whatever order pnpm lists th
 
 test('NOTICE with no bundled package says so', () => {
   assert.ok(noticeText({}).includes('This module bundles no third-party package.'));
-  // pnpm says it in words, not JSON, when the module has no production dependency.
-  assert.deepEqual(parseLicenses('No licenses in packages found\n'), {});
-  assert.deepEqual(parseLicenses('{"MIT":[]}'), { MIT: [] });
 });
 
 // ---- a module that fills a host role (role-modules/<name>) -------------------
@@ -1057,4 +1054,38 @@ test('pin command: exits 3 when the log names nothing, 0 when it pinned, 1 when 
   const again = run();
   assert.equal(again.status, 1);
   assert.match(again.stderr, /pinned it to/);
+});
+
+// ---- NOTICE lists what the bundler read, not what package.json declares ------
+
+test('NOTICE: the files a bundle names are the paths the bundler writes above each file\'s code', () => {
+  const bundle = '// host-interface:wasi:clocks/monotonic-clock@0.3.0\nvar a = 1;\n// ../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core.js\n@__NO_SIDE_EFFECTS__\n// component.ts\nvar b = 2; // a comment in code\n';
+  assert.deepEqual(bundledFiles(bundle), ['../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core.js', 'component.ts']);
+});
+
+test('NOTICE: a file is the module\'s own, or belongs to the package under node_modules whose package.json names its licence; any other is refused', () => {
+  const root = fs.realpathSync(scratch());
+  put(root, 'node_modules/.pnpm/zod@4.6.7/node_modules/zod/package.json', JSON.stringify({ name: 'zod', version: '4.6.7', license: 'MIT' }));
+  put(root, 'node_modules/.pnpm/@scope+a@1.0.0/node_modules/@scope/a/package.json', JSON.stringify({ name: '@scope/a', version: '1.0.0', licenses: [{ type: 'ISC' }] }));
+  put(root, 'modules/foo/component.ts', '');
+  const folder = path.join(root, 'modules/foo');
+  assert.deepEqual(packagesOf(['component.ts', 'host-interface:wasi:x', '../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/a.js', '../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/b.js', '../../node_modules/.pnpm/@scope+a@1.0.0/node_modules/@scope/a/dist/i.js'], folder), {
+    MIT: [{ name: 'zod', versions: ['4.6.7'] }],
+    ISC: [{ name: '@scope/a', versions: ['1.0.0'] }],
+  });
+  assert.throws(() => packagesOf(['../../packages/kit/define.ts'], folder), /found \.\.\/\.\.\/packages\/kit\/define\.ts/);
+});
+
+test('NOTICE: a module whose component bundles a package lists it, though package.json declares it only as a development dependency', () => {
+  const root = fs.realpathSync(scratch());
+  const kit = path.join(root, 'modules/foo/node_modules/@listen-fire/module-kit');
+  fs.mkdirSync(path.dirname(kit), { recursive: true });
+  fs.symlinkSync(path.resolve(here, '../../packages/module-kit'), kit);
+  put(root, 'modules/foo/package.json', JSON.stringify({ name: '@lf/foo-module', devDependencies: { 'bundled-thing': '1.0.0' } }));
+  put(root, 'modules/foo/component.ts', "import { thing } from 'bundled-thing';\nexport const a = thing;\n");
+  put(root, 'modules/foo/node_modules/bundled-thing/package.json', JSON.stringify({ name: 'bundled-thing', version: '1.0.0', license: 'BSD-3-Clause', main: 'index.js' }));
+  put(root, 'modules/foo/node_modules/bundled-thing/index.js', 'exports.thing = 1;\n');
+  return readLicenses(path.join(root, 'modules/foo')).then((licences) => {
+    assert.deepEqual(licences, { 'BSD-3-Clause': [{ name: 'bundled-thing', versions: ['1.0.0'] }] });
+  });
 });
