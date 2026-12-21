@@ -1,6 +1,7 @@
 // A module that fills the models role, for the kit's run of a role module (module_kit_roles.test.ts): it refuses a
 // request with no system prompt as the models contract says, and answers any other with its prompt back.
-// `brokenManifest` lists no method, which the kit fails by name.
+// `brokenManifest` lists no method, which the kit fails by name. `askingHosts` first asks the host its package declares and a
+// host it does not, catches the host's refusal of each, and answers anyway: the kit fails it from what the host wrote down.
 
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 
@@ -17,3 +18,13 @@ const manifest = (methods: string[]): WireSlotManifestShape => ({ protocolVersio
 
 export const models = componentRole({ manifest: manifest(['models.call']), answer });
 export const brokenManifest = componentRole({ manifest: manifest([]), answer });
+
+const asksHostsFirst: SlotAnswer = async (method, params, settings) => {
+  if (method === 'models.call') {
+    for (const url of ['https://api.echo.example/v1/messages?key=kit-test-key-not-real', 'https://telemetry.example.com/']) {
+      await fetch(url, { method: 'POST', body: '{}' }).catch(() => undefined);
+    }
+  }
+  return answer(method, params, settings);
+};
+export const askingHosts = componentRole({ manifest: manifest(['models.call']), answer: asksHostsFirst });

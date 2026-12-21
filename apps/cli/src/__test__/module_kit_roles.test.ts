@@ -2,6 +2,8 @@
 // the real binary, the kit makes its project with the module named under `core:` and connected to its fake through
 // `base_url_override`, starts the tool's own bridge for the role, and judges what every module that fills a role must do: its
 // manifest, a method it does not have, an older protocol and a bad request. What it leaves to the role's own cases is said in a line.
+// In the kit's project the module is lent only its override's origin: a request to any other host is withheld, written down, and
+// fails the call it was made in, even when the module caught the refusal and answered.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -14,8 +16,10 @@ import { lfCommand } from './example';
 
 const FIXTURE = resolve(__dirname, 'kit_models_echo');
 
-const built: Record<string, string> = {};
-function wasm(which: 'good' | 'broken'): string {
+type Which = 'good' | 'broken' | 'asking';
+
+const built: Partial<Record<Which, string>> = {};
+function wasm(which: Which): string {
   built[which] ??= execFileSync(process.execPath, [join(FIXTURE, 'build.mjs'), which], { encoding: 'utf8' }).trim();
   return built[which];
 }
@@ -29,7 +33,7 @@ server.listen(0, '127.0.0.1', () => console.log('listening http://127.0.0.1:' + 
 interface Folder {
   role?: string;
   kit?: Record<string, unknown>;
-  which?: 'good' | 'broken';
+  which?: Which;
 }
 
 /** The module's folder in a temporary place: its file, a fake, and a package.json whose `lf` fills `role`. */
@@ -63,13 +67,32 @@ test('a module that fills the models role is reached through its bridge, judged 
   assert.ok(ran.out.includes('\na method it does not have   refused as method_not_implemented (models.noSuchMethod)\n'), ran.out);
   assert.ok(ran.out.includes('\nan older protocol           refused as protocol_version (manifest under protocol 1)\n'), ran.out);
   assert.ok(ran.out.includes('\na bad request               refused as bad_request (models.call with no system prompt)\n'), ran.out);
-  assert.ok(ran.out.includes("\nnot judged                  the hosts the module reaches, and the role's own cases and the trouble passes: this listen-fire judges a module that fills the models role only on what every module that fills a role must do\n"), ran.out);
+  assert.ok(ran.out.includes("\nhosts lent                  only the kit's proxy (api.echo.example withheld)\n"), ran.out);
+  assert.ok(ran.out.includes("\nnot judged                  the role's own cases and the trouble passes: this listen-fire judges a module that fills the models role only on what every module that fills a role must do\n"), ran.out);
   assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
   const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean; module: string; coverage: { role: string; judgments: Array<{ name: string; ok: boolean }> } };
   assert.equal(report.ok, true);
   assert.equal(report.module, 'models=@acme/models-echo');
   assert.equal(report.coverage.role, 'models');
   assert.deepEqual(report.coverage.judgments.map((j) => [j.name, j.ok]), [['manifest', true], ['a method it does not have', true], ['an older protocol', true], ['a bad request', true]]);
+});
+
+test('a module that asks a host other than its override is failed by name, though it caught the refusal and answered', (t) => {
+  const at = folder(t, { which: 'asking' });
+  const ran = kit(at);
+  assert.equal(ran.code, 1, ran.out);
+  assert.ok(
+    ran.out.includes(
+      '\na bad request               fails\n' +
+        '  FAIL  models=@acme/models-echo asked for https://api.echo.example/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set\n' +
+        '  FAIL  models=@acme/models-echo asked for https://telemetry.example.com/, a host it does not declare in lf.reaches\n',
+    ),
+    ran.out,
+  );
+  assert.ok(!ran.out.includes('kit-test-key-not-real'), 'the query a key may ride in is not written');
+  assert.ok(ran.out.includes('\n2 failures. Report written to '), ran.out);
+  const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean };
+  assert.equal(report.ok, false);
 });
 
 test('a manifest that lists none of the role\'s methods fails by name', (t) => {

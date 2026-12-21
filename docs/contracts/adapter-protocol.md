@@ -3041,7 +3041,11 @@ A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is te
   - `a method it does not have`: `<role>.noSuchMethod` is refused as `method_not_implemented`.
   - `an older protocol`: a `manifest` sent as protocol `1` is refused as `protocol_version`.
   - `a bad request`: a request the role's contract calls bad is refused as `bad_request` (models: no system prompt; ocr and files: no bytes; judge: candidates that are not a list). The limiter's is not judged yet.
-- The line `not judged` says what the run leaves out: the hosts the module reaches, and the role's own cases.
+- In the kit's project, the host lends the module only the origin of `base_url_override`; the hosts in `lf.reaches`, and any host under `lf.reachesAnyHost`, are withheld. A request to any other address is refused before it is sent, and the host writes it as one line of JSON to `.lf/kit-withheld.jsonl` in the kit's project: its address without the query, its method, and whether the module declares the host. The kit reads that file after every call, and each line fails the call, even when the module caught the refusal and answered:
+  - a host it declares: `models=@lf/anthropic asked for https://api.anthropic.com/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set`;
+  - a host it does not declare: `… asked for https://telemetry.example.com/, a host it does not declare in lf.reaches`.
+  The line `hosts lent` says what was lent, for example `only the kit's proxy (api.anthropic.com withheld)`. Outside the kit's project, and for an adapter, the host lends what it always has.
+- The line `not judged` says what the run leaves out: the role's own cases.
 
 The block takes `fake`, `settings`, `onlyReads`, `slowDown`, `repeatHeader`, `kindByBody` and `description` as an adapter's does. `fake` is required for models, ocr and files, and refused for the judge and the limiter, which reach no vendor. `models` is read for a judge only: what the kit's models role answers it, each `{ "text": "…" }` or `{ "data": … }`. Refused by name:
 

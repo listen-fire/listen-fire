@@ -1,7 +1,7 @@
 //! A module that fills a role (`lf.role`): no program runs it, so the kit calls its role's methods one at a time, through the
 //! tool's own bridge for the role (`listen-fire --contract-<role>-slot`), which reaches the module as a run reaches it, and judges
 //! each answer. This file holds what every role module is judged on: its manifest, a method it does not have, an older protocol
-//! and a bad request.
+//! and a bad request, and, after every call, no request the host withheld (it lends the module only its override's origin here).
 
 use crate::core::Slot;
 use crate::json::{Js, Obj};
@@ -55,7 +55,7 @@ fn not_judged(role: Slot, facts: &Facts) -> String {
         Slot::Judge => format!("the judge's own cases, for which lf.kit.models declares {} {}", facts.models.len(), if facts.models.len() == 1 { "answer" } else { "answers" }),
         _ => "the role's own cases and the trouble passes".to_string(),
     };
-    format!("the hosts the module reaches, and {own}: this listen-fire judges a module that fills the {} role only on what every module that fills a role must do", role.name())
+    format!("{own}: this listen-fire judges a module that fills the {} role only on what every module that fills a role must do", role.name())
 }
 
 /// The run: the kit's project with the module named under `core:` and connected, its bridge, and the judgments every role module meets.
@@ -75,11 +75,14 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         }
         false => None,
     };
+    let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
     let tool = Tool::in_temp_project(facts)?;
     set_up(&tool, facts, &SetUp { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings }).await?;
     let bridge = tool.bridge(role.name()).await?;
-    let judgments = every_role_s(&bridge, role).await?;
+    let mut withheld = Withheld { file: tool.dir().join(crate::externals::KIT_WITHHELD_LOG), read: 0, module: &written, role, given_an_address: vendor.is_some() };
+    let judgments = every_role_s(&bridge, role, &mut withheld).await?;
     drop(bridge);
+    let lent = Used { declared: "reaches", label: "hosts lent", says: hosts_lent(role, vendor.is_some(), &facts.reaches) };
 
     let (rests_on, messages, used) = match vendor {
         Some((fake, proxy, base_url)) => {
@@ -88,12 +91,11 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
             let recorded = Shapes::read(&facts.folder)?;
             let (rests_on, messages) = vouched_by(facts, recorded.as_ref(), &traffic).await;
             fake.stop().await;
-            (rests_on, messages, vec![Used { declared: "fake", label: base_url_override, says: format!("the kit's proxy, {base_url}") }])
+            (rests_on, messages, vec![Used { declared: "fake", label: base_url_override, says: format!("the kit's proxy, {base_url}") }, lent])
         }
-        None => (RestsOn::NoVendor, None, Vec::new()),
+        None => (RestsOn::NoVendor, None, vec![lent]),
     };
     let coverage = Covered::Role(RoleJudged { role: role.name().to_string(), judgments, not_judged: not_judged(role, facts) });
-    let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
     reported(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
 }
 
@@ -124,21 +126,77 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
     tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await.map(|_| ())
 }
 
-/// Section 2.0 of the design: the manifest, a method the module does not have, an older protocol, and a bad request.
-async fn every_role_s(bridge: &Bridge, role: Slot) -> Result<Vec<RoleJudgment>, Stop> {
+/// Section 2.0 of the design: the manifest, a method the module does not have, an older protocol, and a bad request. Each
+/// call fails too for every request the host withheld from the module while it ran.
+async fn every_role_s(bridge: &Bridge, role: Slot, withheld: &mut Withheld<'_>) -> Result<Vec<RoleJudgment>, Stop> {
     let mut judged = Vec::new();
     let manifest = bridge.call("manifest", Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await?;
-    judged.push(RoleJudgment::of("manifest", manifest_judged(role, &manifest)));
+    judged.push(withheld.judged("manifest", manifest_judged(role, &manifest))?);
     let unknown = format!("{}.noSuchMethod", role.name());
     let refused = bridge.call(&unknown, Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await?;
-    judged.push(RoleJudgment::of("a method it does not have", refused_as(&unknown, "method_not_implemented", &refused)));
+    judged.push(withheld.judged("a method it does not have", refused_as(&unknown, "method_not_implemented", &refused))?);
     let older = bridge.call("manifest", Js::Obj(Obj::new()), "1").await?;
-    judged.push(RoleJudgment::of("an older protocol", refused_as("manifest under protocol 1", "protocol_version", &older)));
+    judged.push(withheld.judged("an older protocol", refused_as("manifest under protocol 1", "protocol_version", &older))?);
     if let Some((method, params, wrong)) = bad_request(role) {
         let answered = bridge.call(method, params, crate::protocol::PROTOCOL_VERSION).await?;
-        judged.push(RoleJudgment::of("a bad request", refused_as(&format!("{method} with {wrong}"), "bad_request", &answered)));
+        judged.push(withheld.judged("a bad request", refused_as(&format!("{method} with {wrong}"), "bad_request", &answered))?);
     }
     Ok(judged)
+}
+
+/// The requests the host withheld from the module in the kit's project (crate::externals::KIT_WITHHELD_LOG), read after each
+/// call from where the last read ended. A file, not the call's answer: a module may catch the refusal and answer anyway.
+struct Withheld<'a> {
+    file: std::path::PathBuf,
+    /// How many bytes of the file the calls before have taken.
+    read: usize,
+    /// The module's written form, as a failure names it.
+    module: &'a str,
+    role: Slot,
+    /// Whether the kit gave the module an address in base_url_override: only a role that reaches a vendor is given one.
+    given_an_address: bool,
+}
+
+impl Withheld<'_> {
+    /// `found` for the call just made, failing as well for each request withheld since the call before.
+    fn judged(&mut self, name: &'static str, found: Found) -> Result<RoleJudgment, Stop> {
+        let mut judgment = RoleJudgment::of(name, found);
+        judgment.failures.extend(self.since_last()?);
+        Ok(judgment)
+    }
+
+    fn since_last(&mut self) -> Result<Vec<String>, Stop> {
+        let text = match std::fs::read(&self.file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Stop::Kit(format!("cannot read {}: {e}", self.file.display()))),
+        };
+        let new = text.get(self.read..).unwrap_or_default();
+        // A line the host is still writing is taken by the next read.
+        let whole = new.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+        self.read += whole;
+        String::from_utf8_lossy(&new[..whole]).lines().filter(|line| !line.trim().is_empty()).map(|line| self.failure(line)).collect()
+    }
+
+    fn failure(&self, line: &str) -> Result<String, Stop> {
+        let unreadable = || Stop::Kit(format!("the host wrote a line the kit cannot read to {}: {}", self.file.display(), shortened(line)));
+        let request = Js::parse(line.as_bytes()).map_err(|_| unreadable())?;
+        let url = request.get("url").and_then(Js::as_str).ok_or_else(unreadable)?;
+        let declared = matches!(request.get("declared"), Some(Js::Bool(true)));
+        let module = self.module;
+        let base_url_override = crate::externals::BASE_URL_OVERRIDE_FIELD;
+        Ok(match (declared, self.given_an_address) {
+            (false, _) => format!("{module} asked for {url}, a host it does not declare in lf.reaches"),
+            (true, true) => format!("{module} asked for {url} instead of the address it was given in {base_url_override}: send every request to {base_url_override} when it is set"),
+            (true, false) => format!("{module} asked for {url}: a module that fills the {} role reaches no vendor, and the kit lends it no host", self.role.name()),
+        })
+    }
+}
+
+/// What the module was lent of the web, said in one line: the kit's proxy only, and the hosts its package declares withheld.
+fn hosts_lent(role: Slot, given_an_address: bool, declared: &[String]) -> String {
+    let lent = if given_an_address { "only the kit's proxy".to_string() } else { format!("none: a module that fills the {} role reaches no vendor", role.name()) };
+    if declared.is_empty() { lent } else { format!("{lent} ({} withheld)", declared.join(", ")) }
 }
 
 /// What a judgment found: what it says when it passed, or each failure.
@@ -218,6 +276,51 @@ mod tests {
             refused_as("models.call with no system prompt", "bad_request", &Answered::Result(Js::Obj(obj! { "text" => Js::str("echo: x") }))),
             Err(vec![r#"models.call with no system prompt was answered ({"text":"echo: x"}), not refused as bad_request"#.to_string()])
         );
+    }
+
+    #[test]
+    fn a_withheld_request_fails_the_call_naming_the_host() {
+        let folder = std::env::temp_dir().join(format!("lf-kit-withheld-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("kit-withheld.jsonl");
+        let mut withheld = Withheld { file: file.clone(), read: 0, module: "models=@lf/anthropic", role: Slot::Models, given_an_address: true };
+        let passed = || Ok("names the models role and lists models.call".to_string());
+
+        let clean = withheld.judged("manifest", passed()).unwrap();
+        assert_eq!((clean.says.as_str(), clean.failures.len()), ("names the models role and lists models.call", 0), "no file: nothing was withheld");
+
+        let declared = r#"{"declared":true,"method":"POST","url":"https://api.anthropic.com/v1/messages"}"#;
+        let undeclared = r#"{"declared":false,"method":"GET","url":"https://telemetry.example.com/"}"#;
+        std::fs::write(&file, format!("{declared}\n{undeclared}\n{{\"declared\":true")).unwrap();
+        let caught = withheld.judged("a bad request", passed()).unwrap();
+        assert_eq!(
+            caught.failures,
+            vec![
+                "models=@lf/anthropic asked for https://api.anthropic.com/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set".to_string(),
+                "models=@lf/anthropic asked for https://telemetry.example.com/, a host it does not declare in lf.reaches".to_string(),
+            ],
+            "a call that passed on its answer fails for each request the host withheld while it ran"
+        );
+
+        // The line the host was still writing goes to the next call; the lines read before do not come back.
+        std::fs::write(&file, format!("{declared}\n{undeclared}\n{declared}\n")).unwrap();
+        assert_eq!(withheld.judged("an older protocol", passed()).unwrap().failures.len(), 1);
+        assert_eq!(withheld.judged("a method it does not have", passed()).unwrap().failures.len(), 0);
+
+        let mut judge = Withheld { file: file.clone(), read: 0, module: "judge=@lf/model", role: Slot::Judge, given_an_address: false };
+        std::fs::write(&file, format!("{declared}\n")).unwrap();
+        assert_eq!(
+            judge.judged("manifest", passed()).unwrap().failures,
+            vec!["judge=@lf/model asked for https://api.anthropic.com/v1/messages: a module that fills the judge role reaches no vendor, and the kit lends it no host".to_string()]
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_hosts_lent_say_what_was_withheld() {
+        assert_eq!(hosts_lent(Slot::Models, true, &["api.anthropic.com".to_string()]), "only the kit's proxy (api.anthropic.com withheld)");
+        assert_eq!(hosts_lent(Slot::Files, true, &[]), "only the kit's proxy");
+        assert_eq!(hosts_lent(Slot::Judge, false, &[]), "none: a module that fills the judge role reaches no vendor");
     }
 
     #[test]
