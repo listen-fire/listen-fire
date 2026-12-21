@@ -187,12 +187,6 @@ step "modules publish --dry-run, with listen-fire $newest"
 "$newest_program" modules publish "modules/$name" --dry-run --to "$(read_module publish-to)"
 
 while read -r release _ <&3; do
-  if [ -n "$role" ]; then
-    # listen-fire modules test refuses a module that fills a role (MODULE_ROLE_NOT_SUPPORTED).
-    step "modules test, with listen-fire $release: skipped, it does not take a module that fills the $role role yet"
-    skip "the kit run (modules test; it does not take a module that fills the $role role yet)"
-    break
-  fi
   step "modules test, with listen-fire $release"
   program="$(program_for "$release")"
   "$program" modules test "modules/$name"

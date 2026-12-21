@@ -60,10 +60,10 @@ corepack pnpm check modules/{{name}}
 The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests. It builds the npm package and the WebAssembly file, and checks the npm package as npm would receive it. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
 {{/if}}
 {{#unless npmPackage}}
-The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests, for each of those the module's `package.json` has a script for. It builds the WebAssembly file. Then it runs a publish dry run with the newest listen-fire.
+The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests, for each of those the module's `package.json` has a script for. It builds the WebAssembly file. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
 {{/unless}}
 {{#if hasRole}}
-{{title}} fills the host role `{{role}}`, and `listen-fire modules test` does not take a module that fills a role yet, so the check does not run it, and says so. The module's own tests and the publish dry run are what it is checked by.
+{{title}} fills the host role `{{role}}`. The check runs `listen-fire modules test` on it with each of the two releases below, as it does for any module, and fails when that run fails. It has no npm package, so the check does not build or pack one.
 {{/if}}
 
 The check installs each listen-fire release it needs into `.programs/`. To check with a listen-fire you built yourself, such as one built from listen-fire's own repository, name it in `LF_PROGRAMS`. The check then uses it in place of both releases:
