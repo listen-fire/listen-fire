@@ -2487,6 +2487,12 @@ function judgedWorld(change = () => {}) {
 test('judge: the packed file is the commit; pack rewrites only publishConfig\'s fields, and every other file is the committed file, the list made here, or built output', () => {
   const clean = judgedWorld();
   assert.deepEqual(problemsWith(clean), []);
+  // pnpm pack copies the repository root's LICENSE into a package that has none: allowed with the root file's bytes, and only that file.
+  const licensed = judgedWorld(({ files, folder }) => {
+    put(path.dirname(path.dirname(folder)), 'LICENSE', 'the root licence\n');
+    files.set('LICENSE', Buffer.from('the root licence\n'));
+  });
+  assert.deepEqual(problemsWith(licensed), []);
   assert.equal(clean.files.get('package.json').toString().includes('"publishConfig":{"access":"public"}'), true, 'the packed package.json folds publishConfig as pnpm pack does, leaving what it does not move');
   const packedWith = (edit) => ({ files }) => files.set('package.json', Buffer.from(JSON.stringify(edit(JSON.parse(files.get('package.json').toString())))));
   const refused = [
@@ -2498,6 +2504,11 @@ test('judge: the packed file is the commit; pack rewrites only publishConfig\'s 
     ['a removed field', packedWith(({ license, ...packed }) => packed), /field "license" is absent in the file/],
     ['an lf block', packedWith((packed) => ({ ...packed, lf: { component: 'dist/index.js' } })), /holds an "lf" block, which a process module has none of/],
     ['an unfolded publishConfig', ({ files, committed }) => files.set('package.json', Buffer.from(JSON.stringify(committed))), /field "main" is "index\.ts" in the file; the committed package\.json makes it "\.\/dist\/index\.js"/],
+    ['a LICENSE that is not the repository root\'s', ({ files, folder }) => {
+      put(path.dirname(path.dirname(folder)), 'LICENSE', 'the root licence\n');
+      files.set('LICENSE', Buffer.from('another licence\n'));
+    }, /package\/LICENSE differs from the committed LICENSE of the repository root: it must be byte for byte that file/],
+    ['a LICENSE when the repository has none', ({ files }) => files.set('LICENSE', Buffer.from('a licence\n')), /package\/LICENSE is neither a file of modules\/procy at this commit/],
     ['an extra install entry', ({ files }) => files.set('lf-external.other.yaml', Buffer.from('x')), /package\/lf-external\.other\.yaml is neither a file of modules\/procy at this commit nor under dist\//],
     ['a script at the top', ({ files }) => files.set('setup.sh', Buffer.from('x')), /package\/setup\.sh is neither a file of modules\/procy at this commit/],
     ['a file in another folder', ({ files }) => files.set('lib/x.js', Buffer.from('x')), /package\/lib\/x\.js is neither/],

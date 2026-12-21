@@ -4,14 +4,14 @@
 // outside package/; nothing is unpacked here. Then every file in it must be one of:
 //   - the package.json, which must equal the committed one in every field but those the pack itself rewrites (PACK_REWRITES below);
 //   - the npm-shrinkwrap.json the verify job made itself from the committed pnpm-lock.yaml, byte for byte;
-//   - a file of the module's folder at the same path in this checkout, with the same bytes;
+//   - a file of the module's folder at the same path in this checkout, with the same bytes (LICENSE may instead be the repository root's: ROOT_LICENSE);
 //   - a file under the build output folder (BUILD_OUTPUT), when the committed package.json names it in "files".
 // Anything else fails by name. What this cannot judge is the JavaScript under the build output folder: the build that writes it runs among the
 // repository's installed packages, in the test job, so code run there can shape those files.
 //
 //   node scripts/judge-packed.mjs <module folder> <packed file> --list <the npm-shrinkwrap.json made here>
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { filesIn } from './install-matches-shrinkwrap.mjs';
@@ -40,6 +40,10 @@ export function packedManifestOf(committed) {
   }
   return expected;
 }
+
+// pnpm pack copies the repository root's LICENSE into a package whose folder holds none (seen in the real pack of wake-cloud-tasks); the one file the
+// packed file may hold that is not in the module's folder, and only with the root file's bytes.
+const ROOT_LICENSE = 'LICENSE';
 
 const shown = (value) => JSON.stringify(value) ?? 'absent';
 
@@ -99,9 +103,10 @@ export function problemsWith({ folder, files, list }) {
       if (!builtHere) problems.push(`package/${inside} is under ${BUILD_OUTPUT}/, which the committed package.json does not name in "files"`);
       continue;
     }
-    const atCheckout = committedFile(folder, inside);
+    const own = committedFile(folder, inside);
+    const atCheckout = own ?? (inside === ROOT_LICENSE ? committedFile(dirname(dirname(folder)), inside) : null);
     if (atCheckout === null) problems.push(`package/${inside} is neither a file of modules/${name} at this commit nor under ${BUILD_OUTPUT}/ (the build output folder)`);
-    else if (!atCheckout.equals(bytes)) problems.push(`package/${inside} differs from the committed modules/${name}/${inside}: it must be byte for byte that file`);
+    else if (!atCheckout.equals(bytes)) problems.push(`package/${inside} differs from the committed ${own === null ? `${inside} of the repository root` : `modules/${name}/${inside}`}: it must be byte for byte that file`);
   }
   return problems;
 }
