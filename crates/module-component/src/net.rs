@@ -292,10 +292,6 @@ struct State {
 }
 
 impl Table {
-    pub(crate) fn new(connecting: Arc<Connecting>) -> Arc<Self> {
-        Self::withholding(connecting, None)
-    }
-
     pub(crate) fn withholding(connecting: Arc<Connecting>, withheld: Option<Arc<super::Withheld>>) -> Arc<Self> {
         Arc::new(Self { connecting, withheld, state: Mutex::default(), closings: watch::channel(0).0 })
     }
@@ -737,7 +733,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let addresses = vec![Address { host: STILL.into(), port }, Address { host: "127.0.0.1".into(), port }];
-            let instance = |connect: Duration| Table::new(Arc::new(Connecting::To(Connects::new(addresses.clone(), no_roots()).with_limits(Within { connect, tls: connect }))));
+            let instance = |connect: Duration| Table::withholding(Arc::new(Connecting::To(Connects::new(addresses.clone(), no_roots()).with_limits(Within { connect, tls: connect }))), None);
             // Two instances, four connects each, to a name whose lookup stands still.
             let (first, second) = (instance(Duration::from_secs(1)), instance(Duration::from_secs(1)));
             let looking: Vec<_> = [&first, &second].into_iter().flat_map(|table| (0..4).map(|_| tokio::spawn(connect(table.clone(), STILL.into(), port)))).collect();
