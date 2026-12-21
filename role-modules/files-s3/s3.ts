@@ -244,7 +244,7 @@ async function failureText(reply: Reply): Promise<string> {
   }
   const code = /<Code>([^<]{1,100})<\/Code>/.exec(body)?.[1];
   const message = /<Message>([^<]{1,500})<\/Message>/.exec(body)?.[1];
-  const hint = reply.status === 403 ? ': check access_key_id, secret_access_key, region and the bucket\'s policy' : '';
+  const hint = reply.status === 401 || reply.status === 403 ? ': check access_key_id, secret_access_key, region and the bucket\'s policy' : '';
   return `the store answered ${reply.status}${code !== undefined ? ` (${code})` : ''}${message !== undefined ? `: ${message}` : ''}${hint}`;
 }
 

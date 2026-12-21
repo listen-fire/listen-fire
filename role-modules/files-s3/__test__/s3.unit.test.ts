@@ -402,3 +402,13 @@ describe('the secrets', () => {
     expect(withoutSecrets('a secret abcdefgh here', ['xxabcdefghxx'])).toBe('a secret [a secret setting] here');
   });
 });
+
+describe('a refusal of the keys', () => {
+  test.each([401, 403])('a store that answers %i points at the key pair, the region and the bucket\'s policy', async (status) => {
+    const fake = await store();
+    fake.failNext(status, '<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>');
+    const refused = refusalOf(await ask(reaching(fake.url), 'files.open', { key: KEY }));
+    expect(refused.code).toBe('store_failed');
+    expect(refused.message).toBe(`the store answered ${status} (AccessDenied): Access Denied: check access_key_id, secret_access_key, region and the bucket's policy`);
+  });
+});
