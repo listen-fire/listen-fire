@@ -491,9 +491,11 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
   };
   const sha256 = { is: isSha256, what: 'a sha256 digest' };
   const version = checked({ key: 'version', value: text('version') }, { is: (value) => versionOf(value) !== undefined, what: 'a version' });
-  const listedValue = entry.fields.get('listed');
-  if (listedValue !== undefined && listedValue.kind !== 'boolean') throw lockUnreadable(`${name} has a "listed" that is not true or false`);
-  const listed = listedValue?.value === true;
+  const readListed = (): boolean => {
+    const listedValue = entry.fields.get('listed');
+    if (listedValue !== undefined && listedValue.kind !== 'boolean') throw lockUnreadable(`${name} has a "listed" that is not true or false`);
+    return listedValue?.value === true;
+  };
   const readRange = (): string => {
     const rangeText = text('range');
     const range = rangeOf(rangeText);
@@ -510,6 +512,7 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
       throw lockUnreadable(`${name} has both "node" and "${registry}": a Node module is pinned by its npm integrity, never by a registry entry`);
     }
     const pin = readNodePin({ name, value: nodeValue });
+    const listed = readListed();
     const rangeText = readRange();
     // A Node module comes only through the list: nothing else names its package and checksum.
     if (!listed) throw lockUnreadable(`${name} runs as a Node module but is not "listed": a Node module is added only through the modules list`);
@@ -519,6 +522,7 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
   const digest = checked({ key: 'digest', value: text('digest') }, sha256);
   const checksumText = optionalText('checksum');
   const checksum = checksumText === undefined ? undefined : checked({ key: 'checksum', value: checksumText }, sha256);
+  const listed = readListed();
   const rangeText = readRange();
   const manifestValue = entry.fields.get('manifest');
   if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
