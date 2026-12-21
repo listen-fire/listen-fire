@@ -123,6 +123,51 @@ describe('a failed call to a tool that changes things', () => {
     expect(await failureOf(adapter({ fetch: refused }).createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
   });
 
+  // A fetch that lets everything through but the tools/call, which it answers as `onCall` says, and counts.
+  const callsMeeting = (onCall: (sent: number) => Response | Error): { fetch: typeof fetch; sent: () => number } => {
+    let sent = 0;
+    const stub: typeof fetch = (input, init) => {
+      if (typeof init?.body === 'string' && init.body.includes('"tools/call"')) {
+        sent++;
+        const met = onCall(sent);
+        return met instanceof Error ? Promise.reject(met) : Promise.resolve(met);
+      }
+      return fetch(input, init);
+    };
+    return { fetch: stub, sent: () => sent };
+  };
+  const coded = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+
+  it('a connection never made on the call itself, on every attempt, was not applied: sent four times', async () => {
+    const refusing = callsMeeting(() => coded('ECONNREFUSED', 'connect ECONNREFUSED'));
+    expect(await failureOf(adapter({ fetch: refusing.fetch }).createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+    expect(refusing.sent()).toBe(4);
+  });
+
+  it.each([
+    ['the host refusing the address by policy', 'LF_POLICY_REFUSAL', 'not a public address'],
+    ['the host holding the request at its limits', 'LF_LIMIT_REACHED', 'no place opened'],
+  ])('%s, sent once, was not applied', async (_name, code, message) => {
+    const refusing = callsMeeting(() => coded(code, message));
+    expect(await failureOf(adapter({ fetch: refusing.fetch }).createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+    expect(refusing.sent()).toBe(1);
+  });
+
+  it.each([
+    ['cutting the resend in flight', 'listen-fire stopped this request: the call is over', WriteMayHaveAppliedError],
+    ['refusing the resend unsent', 'listen-fire refused this request: the call ended', WriteNotAppliedError],
+  ])('a 429, then the host %s, sent twice', async (_name, said, reported) => {
+    const meeting = callsMeeting((sent) => (sent === 1 ? new Response('slow down', { status: 429, headers: { 'retry-after': '1' } }) : new Error(said)));
+    expect(await failureOf(adapter({ fetch: meeting.fetch }).createRecord(WRITE))).toBeInstanceOf(reported);
+    expect(meeting.sent()).toBe(2);
+  });
+
+  it('a redirect loop on a write may have applied: sent once per hop, six times', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 307, location: fake.url, times: 20 });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(fake.requests.filter((r) => r === 'tools/call:create_issue')).toHaveLength(6);
+  });
+
   it.each([
     ['a 401', 401],
     ['a 404', 404],
