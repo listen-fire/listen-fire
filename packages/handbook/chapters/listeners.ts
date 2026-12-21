@@ -73,7 +73,7 @@ Filter a sync's listen to the fields it copies (\`c.Field == "Name"\`), so its o
 A listen that cannot tell whether an arrival fires it — its filter reads a field the system could not give — runs nothing for it, while the arrival's other listens run as usual. The host reports it on the system's \`Events\` as \`Arrival Not Judged\`, with the listen and the delivery:
 
 \`\`\`
-listen to sys-[e:Events WHERE e.Kind == "Arrival Not Judged"]-> fire \`Report Unjudged\` { … }
+listen to system-[e:Events WHERE e.Kind == "Arrival Not Judged"]-> fire \`Report Unjudged\` { … }
 \`\`\`
 
 Once the system answers again, \`listen-fire listens replay <file>:<movement> --delivery <id>\` puts that delivery through that listen alone. A listen that ran the arrival before runs nothing; \`--force\` runs it again.
@@ -82,7 +82,7 @@ Once the system answers again, \`listen-fire listens replay <file>:<movement> --
 
 - \`await new x-[:E]->\` counts from when \`x\` entered the run. The record that started the run, and each record its arrival carried, entered at delivery; a record the run steps to entered at that step. The arrival that started the run never answers it.
 - Race every wait on a person or a system with a \`sleep\`: a record deleted while a run waits on it leaves the wait waiting.
-- \`listen to sys-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire \`Report Lost Wait\` { … }\` hears each wait whose record was deleted.
+- \`listen to system-[e:Events WHERE e.Kind == "Wait Lost Its Record"]-> fire \`Report Lost Wait\` { … }\` hears each wait whose record was deleted.
 
 ### who-acted
 

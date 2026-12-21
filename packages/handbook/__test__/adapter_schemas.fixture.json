@@ -22,7 +22,7 @@
       },
       "telegram, whatsapp, system": {
         "capturedAt": "2026-11-01",
-        "via": "lf catalog over a project connecting the real @lf/telegram, @lf/whatsapp and @lf/system modules (offline): the whole of each entry; 0.16: telegram and whatsapp recaptured on 2026-11-13 with their claim fields (Sender Email, Sender Phone); 2026-12-13: telegram recaptured without Linked User, Sender and Sender Email, with Messages and Chat Id writable; 2026-12-19: telegram schema recaptured with Chat Id required on a new message and a reply as its own type, Reply"
+        "via": "lf catalog over a project connecting the real @lf/telegram and @lf/whatsapp modules (offline), and the real @lf/system module for system, which 0.18 replaced with the run host's unit of that name (apps/cli/src/__test__/system_unit_catalog.test.ts holds the unit's schema equal to the module's): the whole of each entry; 0.16: telegram and whatsapp recaptured on 2026-11-13 with their claim fields (Sender Email, Sender Phone); 2026-12-13: telegram recaptured without Linked User, Sender and Sender Email, with Messages and Chat Id writable; 2026-12-19: telegram schema recaptured with Chat Id required on a new message and a reply as its own type, Reply"
       },
       "gmail": {
         "capturedAt": "2026-12-10",
