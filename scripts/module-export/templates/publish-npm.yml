@@ -24,7 +24,8 @@ name: publish
 # that refuses any entry that is not a plain file or a folder and any name that
 # is absolute or climbs out (nothing is unpacked with a tool), and refuses it
 # unless every file in it is one of: a file of the module's folder in this
-# checkout with the same bytes; the list made here, byte for byte; a file under
+# checkout with the same bytes (or the repository root's LICENSE, which pnpm
+# pack copies in); the list made here, byte for byte; a file under
 # dist/, the folder the build writes, when the committed package.json names it in
 # "files"; or package.json, which must equal the committed one in every field,
 # name and version included, except the publishConfig fields pnpm pack moves

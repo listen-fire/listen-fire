@@ -7,7 +7,8 @@
 #      (scripts/make-shrinkwrap.mjs --lock), reads the file with the strict reader
 #      (every entry a plain file or a folder, no absolute or climbing name; nothing
 #      is unpacked) and refuses it unless every file in it is one of: a file of
-#      the module's folder in this checkout with the same bytes; the list made
+#      the module's folder in this checkout with the same bytes (or the repository
+#      root's LICENSE, which pnpm pack copies in); the list made
 #      here, byte for byte; a file under dist/, which the committed package.json
 #      names in "files"; or package.json, which must equal the committed one in
 #      every field (name, version, scripts, lfNode and the rest) but the
