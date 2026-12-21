@@ -180,6 +180,8 @@ describe('a reply reference is a message id', () => {
     ['an id and other text', '<a@x.example> hello'],
     ['empty brackets', '<>'],
     ['an id with a space inside', '<a b@x.example>'],
+    ['an id holding a quote and a parenthesis (review M-1)', '<a"b(c@d.example>'],
+    ['an id holding a comma', '<a,b@d.example>'],
   ])('refuses %s in In-Reply-To and in References', async (_label, id) => {
     const inReplyTo = await attempt({ replyTo: { ...reply, rfcMessageId: id } });
     expect(inReplyTo.error).toMatchObject({ writeOutcome: 'not_applied' });

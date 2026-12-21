@@ -132,8 +132,11 @@ function refuseHeader(text: string): never {
   throw new WriteNotAppliedError(`Gmail: ${text} Nothing was sent.`);
 }
 
-/** Message ids in angle brackets, separated by spaces. */
-const MESSAGE_IDS = /^<[^<>\s]+>(?: <[^<>\s]+>)*$/;
+/** Message ids in angle brackets, separated by spaces. Inside the brackets,
+ *  RFC 5322's atext, dots, `@` and square brackets: no quote, parenthesis or
+ *  comma, which would open a quoted string or a comment in the header. */
+const MESSAGE_ID = "<[A-Za-z0-9!#$%&'*+/=?^_`{|}~.@\\[\\]-]+>";
+const MESSAGE_IDS = new RegExp(`^${MESSAGE_ID}(?: ${MESSAGE_ID})*$`);
 
 const ACCEPTED_ADDRESS_FORMS =
   'An entry is one address, written as a@b.example, <a@b.example>, Name <a@b.example>, "Any Name" <a@b.example> or a@b.example (Name): give each address as its own entry.';
