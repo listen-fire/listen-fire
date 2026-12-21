@@ -6,12 +6,14 @@
 // a test skips by name.
 
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import { startFakeRegistry } from './fake_registry';
+import { lfBinary } from './lf_bin';
 import { NAME, PACKAGE, SKIP, type World, closing, facts, publishTop, run, world } from './node_module_world';
 
 const FAKES = resolve(__dirname);
@@ -110,11 +112,12 @@ test('an added Node module fills the ocr role', { skip: SKIP }, async () => {
   const started = startedWith(at);
   assert.equal(started.argv[1], join(realpathSync(at.packageFolder), 'dist/serve.js'), 'the start file in the package, by its real path');
   assert.equal(realpathSync(started.cwd), realpathSync(at.folder), 'it runs in its folder in lf-modules/');
-  // The record of this machine's install, kept with the user's own rights only.
+  // The record of this machine's install, in the folder LF_INSTALL_RECORDS_DIR names: made under the umask.
   const [record, ...more] = readdirSync(at.records);
   assert.ok(record !== undefined && more.length === 0, `one record: ${readdirSync(at.records).join(', ')}`);
-  assert.equal(statSync(at.records).mode & 0o777, 0o700);
-  assert.equal(statSync(join(at.records, record)).mode & 0o777, 0o600);
+  const umask = process.umask();
+  assert.equal(statSync(at.records).mode & 0o777, 0o777 & ~umask);
+  assert.equal(statSync(join(at.records, record)).mode & 0o777, 0o666 & ~umask);
   const kept = JSON.parse(readFileSync(join(at.records, record), 'utf8'));
   assert.deepEqual(
     { ...kept, project: undefined, install: undefined },
@@ -124,7 +127,7 @@ test('an added Node module fills the ocr role', { skip: SKIP }, async () => {
   // The value the install wrote into the record and into its own file at the top of the folder it placed.
   assert.match(kept.install, /^[0-9a-f]{64}$/);
   assert.equal(readFileSync(join(at.folder, '.lf-install'), 'utf8'), kept.install);
-  assert.equal(statSync(join(at.folder, '.lf-install')).mode & 0o777, 0o600);
+  assert.equal(statSync(join(at.folder, '.lf-install')).mode & 0o777, 0o666 & ~umask);
   assert.ok(!connected.out.includes(kept.install), 'the value is never printed');
 });
 
@@ -322,4 +325,60 @@ test('an update that fails half way keeps the record of what is still installed,
   assert.equal(readFileSync(join(at.folder, '.lf-install'), 'utf8'), value, 'the folder put back carries its value');
   const connected = await connect(at);
   assert.equal(connected.code, 0, connected.out);
+});
+
+/** listen-fire run under `umask` (by sh, which sets it and then runs listen-fire), with exactly the world's environment. */
+async function underUmask(at: World, umask: string, args: string[]): Promise<{ code: number; out: string }> {
+  const env = Object.fromEntries(Object.entries({ ...at.env, NODE_NO_WARNINGS: '1' }).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const child = spawn('/bin/sh', ['-c', `umask ${umask}; exec "$0" "$@"`, lfBinary(), ...args], { cwd: at.dir, stdio: ['pipe', 'pipe', 'pipe'], env });
+  child.stdin.end('');
+  let out = '';
+  child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+  child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
+  const code = await new Promise<number>((done) => child.on('close', (status) => done(status ?? -1)));
+  return { code, out };
+}
+
+test('in the folder LF_INSTALL_RECORDS_DIR names, records keep the umask; a record others may write is refused', { skip: SKIP }, async () => {
+  const at = await world();
+  listedVersions(at, 'ocr', { '1.0.0': publishDoc(at, 'ocr', '1.0.0') });
+  const records = at.env.LF_INSTALL_RECORDS_DIR ?? '';
+  // An image build with a umask that lets the group read: the records stay readable by the group.
+  const addition = await underUmask(at, '027', ['add', 'ocr=@acme/doc', '--yes']);
+  assert.equal(addition.code, 0, addition.out);
+  writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\ncore:\n  ocr: "@acme/doc"\n`);
+  const [record = ''] = readdirSync(records);
+  assert.equal(statSync(records).mode & 0o777, 0o750);
+  assert.equal(statSync(join(records, record)).mode & 0o777, 0o640);
+  assert.equal(statSync(join(at.dir, 'lf-modules', 'ocr=@acme', 'doc', '.lf-install')).mode & 0o777, 0o640);
+  const added: Added = { at, role: 'ocr', written: 'ocr=@acme/doc', log: join(at.scratch, 'started.json'), folder: join(at.dir, 'lf-modules', 'ocr=@acme', 'doc'), packageFolder: '', records };
+  assert.equal((await connect(added)).code, 0, 'it starts');
+  // A record, or its folder, that the group or others may write is refused by name.
+  for (const [path, mode] of [[join(records, record), 0o660], [join(records, record), 0o646], [records, 0o770]] as const) {
+    const was = statSync(path).mode & 0o777;
+    chmodSync(path, mode);
+    const out = await refusedBeforeTheStart(added, 'NODE_MODULE_RECORD_WRITABLE');
+    assert.ok(out.includes(`${path} has mode 0${mode.toString(8)}, so users other than its owner may write it`), out);
+    chmodSync(path, was);
+  }
+});
+
+test("at the user's own place, records are the user's only", { skip: SKIP }, async () => {
+  const at = await world();
+  listedVersions(at, 'ocr', { '1.0.0': publishDoc(at, 'ocr', '1.0.0') });
+  // No override: the records go under the scratch HOME's state folder.
+  const own = { LF_INSTALL_RECORDS_DIR: undefined, XDG_STATE_HOME: join(at.scratch, 'state') };
+  const addition = await run(at, ['add', 'ocr=@acme/doc', '--yes'], own);
+  assert.equal(addition.code, 0, addition.out);
+  const records = join(at.scratch, 'state', 'listen-fire', 'node-installs');
+  const [record = ''] = readdirSync(records);
+  assert.equal(statSync(records).mode & 0o777, 0o700);
+  assert.equal(statSync(join(records, record)).mode & 0o777, 0o600);
+  assert.equal(statSync(join(at.dir, 'lf-modules', 'ocr=@acme', 'doc', '.lf-install')).mode & 0o777, 0o600);
+});
+
+test('a relative LF_INSTALL_RECORDS_DIR is refused by name', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE', { LF_INSTALL_RECORDS_DIR: 'records' });
+  assert.match(out, /LF_INSTALL_RECORDS_DIR is records, which is not a full path/);
 });

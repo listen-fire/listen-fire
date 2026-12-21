@@ -42,29 +42,45 @@ struct Record {
     install: String,
 }
 
-/// `LF_INSTALL_RECORDS_DIR`, else listen-fire's folder in the user's state folder: `$XDG_STATE_HOME/listen-fire`, else
-/// `~/Library/Application Support/listen-fire` on macOS and `~/.local/state/listen-fire` elsewhere, with the records in
-/// `node-installs/` inside it. Not the cache folder: a cache may be emptied by anything, and a record is not rebuilt.
-pub fn records_dir() -> Option<PathBuf> {
+/// The folder of this machine's install records, and whether the operator named it (`LF_INSTALL_RECORDS_DIR`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Records {
+    dir: PathBuf,
+    /// At the user's own place the records are written with the user's rights only; in a folder the operator named
+    /// they are written with the process's umask, so a build that installs as one user can leave records another
+    /// user reads. A start refuses a record that anyone but its owner (or root) may write, wherever it is.
+    named: bool,
+}
+
+/// `LF_INSTALL_RECORDS_DIR` (a full path), else listen-fire's folder in the user's state folder:
+/// `$XDG_STATE_HOME/listen-fire`, else `~/Library/Application Support/listen-fire` on macOS and
+/// `~/.local/state/listen-fire` elsewhere, with the records in `node-installs/` inside it. Not the cache folder: a
+/// cache may be emptied by anything, and a record is not rebuilt.
+pub fn records_dir() -> Result<Records, String> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     if let Some(dir) = var(RECORDS_DIR_ENV) {
-        return Some(dir);
+        // A relative folder would be read against wherever the command runs, often a project that could ship one.
+        return match dir.is_absolute() {
+            true => Ok(Records { dir, named: true }),
+            false => Err(format!("{RECORDS_DIR_ENV} is {}, which is not a full path", shown(&dir.display().to_string()))),
+        };
     }
+    let unset = || format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)");
     // A unit test never reads or writes a record in the user's own folders.
     if cfg!(test) {
-        return None;
+        return Err(unset());
     }
     let state = match var("XDG_STATE_HOME") {
         Some(dir) => dir,
         None => {
-            let home = var("HOME")?;
+            let home = var("HOME").ok_or_else(unset)?;
             match cfg!(target_os = "macos") {
                 true => home.join("Library/Application Support"),
                 false => home.join(".local/state"),
             }
         }
     };
-    Some(state.join("listen-fire").join("node-installs"))
+    Ok(Records { dir: state.join("listen-fire").join("node-installs"), named: false })
 }
 
 /// The project's canonical path: a moved or copied project folder is another project.
@@ -77,29 +93,32 @@ fn record_file(records: &Path, project: &str, name: &str) -> PathBuf {
     records.join(format!("{}.json", crate::http_out::hex(&key)))
 }
 
-/// After a checked install that `lf.lock` now pins: the record a start of it requires. Written with the user's own
-/// rights only. A failure is returned as the line to print: the module is installed, and its start is refused by
+/// After a checked install that `lf.lock` now pins: the record a start of it requires (see `Records` for its rights).
+/// A failure is returned as the line to print: the module is installed, and its start is refused by
 /// name until a later install writes the record.
 #[cfg_attr(not(feature = "registry"), allow(dead_code))]
 pub fn remember(root: &Path, name: &str, version: &str, pin: &NodePin) -> Result<(), String> {
-    let records = records_dir().ok_or_else(|| format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)"))?;
-    remember_in(&records, root, name, version, pin).map_err(|e| format!("{}: {e}", records.display()))
+    let records = records_dir()?;
+    remember_in(&records, root, name, version, pin).map_err(|e| format!("{}: {e}", records.dir.display()))
 }
 
-fn remember_in(records: &Path, root: &Path, name: &str, version: &str, pin: &NodePin) -> std::io::Result<()> {
+fn remember_in(records: &Records, root: &Path, name: &str, version: &str, pin: &NodePin) -> std::io::Result<()> {
     let project = project_of(root)?;
     let module = ModuleName::parse(name).map_err(|refusal| std::io::Error::other(refusal.message))?;
     let role = module.role.map(|role| role.name().to_string());
     let install = crate::http_out::hex(&crate::http_out::random_bytes(32).map_err(std::io::Error::other)?);
     let value_file = crate::installed::module_dir(root, &module).join(INSTALL_VALUE_FILE);
     let _ = std::fs::remove_file(&value_file);
-    write_private(&value_file, install.as_bytes())?;
+    write_new(&value_file, install.as_bytes(), records.named)?;
     let record = Record { project: project.clone(), module: name.to_string(), role, package: pin.package.clone(), version: version.to_string(), integrity: pin.integrity.clone(), install };
-    private_folder(records)?;
-    let file = record_file(records, &project, name);
+    match records.named {
+        true => std::fs::create_dir_all(&records.dir)?,
+        false => private_folder(&records.dir)?,
+    }
+    let file = record_file(&records.dir, &project, name);
     let partial = file.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
     let text = serde_json::to_string_pretty(&record).map_err(std::io::Error::other)?;
-    write_private(&partial, text.as_bytes())?;
+    write_new(&partial, text.as_bytes(), records.named)?;
     std::fs::rename(&partial, &file).inspect_err(|_| {
         let _ = std::fs::remove_file(&partial);
     })
@@ -117,24 +136,40 @@ fn private_folder(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
+/// A new file: with the user's rights only, or, under the umask, as the process makes any file.
 #[cfg(unix)]
-fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_new(file: &Path, bytes: &[u8], under_umask: bool) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
+    let mode = if under_umask { 0o666 } else { 0o600 };
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(file)?;
     out.write_all(bytes)?;
     out.sync_all()
 }
 
 #[cfg(not(unix))]
-fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_new(file: &Path, bytes: &[u8], _under_umask: bool) -> std::io::Result<()> {
     std::fs::write(file, bytes)
+}
+
+/// A record, or the folder that holds it, that anyone but its owner (or root) may write cannot show that this
+/// machine's install wrote it. Read from the mode's group and others' write bits; an access list is not read.
+#[cfg(unix)]
+fn written_by_others(path: &Path) -> std::io::Result<Option<u32>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)?.permissions().mode() & 0o7777;
+    Ok((mode & 0o022 != 0).then_some(mode))
+}
+
+#[cfg(not(unix))]
+fn written_by_others(_path: &Path) -> std::io::Result<Option<u32>> {
+    Ok(None)
 }
 
 /// The module left `lf.lock`, or a component took its name: its record goes, so a folder left behind is not started.
 pub fn forget(root: &Path, name: &str) {
-    if let Some(records) = records_dir() {
-        forget_in(&records, root, name);
+    if let Ok(records) = records_dir() {
+        forget_in(&records.dir, root, name);
     }
 }
 
@@ -188,8 +223,9 @@ pub struct NodeStart {
     version: String,
     pin: NodePin,
     slot: Slot,
-    /// Where this machine's install records are kept (`records_dir`, read from the process's environment).
-    records: Option<PathBuf>,
+    /// Where this machine's install records are kept (`records_dir`, read from the process's environment), or why
+    /// none is.
+    records: Result<Records, String>,
 }
 
 /// The install entry read and checked, and the file its command starts, inside the package.
@@ -219,8 +255,8 @@ impl NodeStart {
     }
 
     fn checked(&self) -> Result<(Entry, PathBuf), Refusal> {
-        let records = self.records.as_deref().ok_or_else(|| self.not_installed_here(format!("no folder is set to keep install records in ({RECORDS_DIR_ENV}, XDG_STATE_HOME and HOME are all unset)")))?;
-        let entry = self.entry(records)?;
+        let records = self.records.as_ref().map_err(|why| self.not_installed_here(why.clone()))?;
+        let entry = self.entry(&records.dir)?;
         let node = self.node()?;
         Ok((entry, node))
     }
@@ -311,6 +347,23 @@ impl NodeStart {
     fn recorded(&self, records: &Path) -> Result<(), Refusal> {
         let project = project_of(&self.root).map_err(|e| self.not_installed_here(format!("the project folder cannot be read ({e})")))?;
         let file = record_file(records, &project, &self.name);
+        for path in [records, file.as_path()] {
+            match written_by_others(path) {
+                Ok(Some(mode)) => {
+                    return Err(Refusal {
+                        code: "NODE_MODULE_RECORD_WRITABLE",
+                        message: format!(
+                            "{} {} was not started: {} has mode {mode:04o}, so users other than its owner may write it, and it cannot show that listen-fire installed the module on this machine. Remove their write right (chmod go-w), then run the command again.",
+                            self.name,
+                            self.version,
+                            path.display()
+                        ),
+                    })
+                }
+                // A missing record is refused below, by name.
+                Ok(None) | Err(_) => {}
+            }
+        }
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -470,7 +523,7 @@ pub(crate) mod tests {
         std::fs::write(package.join("dist/serve.js"), "").unwrap();
         let npm_record = serde_json::json!({ "packages": { format!("node_modules/{PACKAGE}"): { "version": "1.0.0", "integrity": pin.integrity } } });
         std::fs::write(held.dir.join(PLACED_RECORD), npm_record.to_string()).unwrap();
-        remember_in(records.path(), root.path(), "ocr=@acme/doc", "1.0.0", &pin).unwrap();
+        remember_in(&kept_in(records.path()), root.path(), "ocr=@acme/doc", "1.0.0", &pin).unwrap();
         Placed { root, records, held, pin }
     }
 
@@ -478,7 +531,12 @@ pub(crate) mod tests {
 
     pub(crate) fn start_of(at: &Placed) -> NodeStart {
         let Fills::Process(ProcessModule { node: Some(start), .. }) = role_module(&at.held, Slot::Ocr).expect("a Node entry").fills else { panic!("a Node entry fills its role as a process") };
-        NodeStart { records: Some(at.records.path().to_path_buf()), ..start }
+        NodeStart { records: Ok(kept_in(at.records.path())), ..start }
+    }
+
+    /// Records kept at `dir` as at the user's own place.
+    pub(crate) fn kept_in(dir: &Path) -> Records {
+        Records { dir: dir.to_path_buf(), named: false }
     }
 
     /// The process a start of the placed module runs, with `node` as the node found on the path.
@@ -506,11 +564,11 @@ pub(crate) mod tests {
     fn a_record_of_another_integrity_or_project_folder_is_refused() {
         let at = placed(ENTRY);
         let other = NodePin { integrity: crate::node_module::tests::integrity(8), ..at.pin.clone() };
-        remember_in(at.records.path(), at.root.path(), "ocr=@acme/doc", "1.0.0", &other).unwrap();
+        remember_in(&kept_in(at.records.path()), at.root.path(), "ocr=@acme/doc", "1.0.0", &other).unwrap();
         let refusal = refused(&at);
         assert_eq!(refusal.code, "NODE_MODULE_NOT_INSTALLED_HERE");
         assert!(refusal.message.contains(&format!("this machine's record of its install names {PACKAGE}@1.0.0 with integrity {}", other.integrity)), "{}", refusal.message);
-        remember_in(at.records.path(), at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
+        remember_in(&kept_in(at.records.path()), at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
         assert!(start_of(&at).entry(at.records.path()).is_ok(), "the record names the lock's pin again");
         let moved = Scratch::new();
         let to = moved.path().join("proj");
@@ -626,6 +684,42 @@ pub(crate) mod tests {
             let at = placed(&ENTRY.replace("[node, node_modules/@lf-test/doc-module/dist/serve.js, --quiet]", command));
             assert_eq!(refused(&at).code, "NODE_MODULE_START_UNREADABLE", "{command}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_or_its_folder_that_others_may_write_is_refused_and_a_named_folder_keeps_the_umasks_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let at = placed(ENTRY);
+        let project = project_of(at.root.path()).unwrap();
+        let file = record_file(at.records.path(), &project, "ocr=@acme/doc");
+        let named = Records { dir: at.records.path().join("named"), named: true };
+        remember_in(&named, at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
+        let in_named = record_file(&named.dir, &project, "ocr=@acme/doc");
+        // The process's umask decides, as for any file and folder it makes (a test cannot set the umask without
+        // changing it under every other test): the modes equal those of a file and a folder made here.
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        std::fs::write(at.records.path().join("plain"), "").unwrap();
+        std::fs::create_dir(at.records.path().join("plain-folder")).unwrap();
+        assert_eq!(mode(&in_named), mode(&at.records.path().join("plain")), "a record under the umask, not narrowed");
+        assert_eq!(mode(&named.dir), mode(&at.records.path().join("plain-folder")), "its folder under the umask, not narrowed");
+        assert_eq!(mode(&at.held.dir.join(INSTALL_VALUE_FILE)), mode(&at.records.path().join("plain")), "the install value too");
+        assert_eq!((mode(&file), mode(at.records.path())), (0o600, 0o700), "at the user's own place, the user's rights only");
+        let start = NodeStart { records: Ok(named.clone()), ..start_of(&at) };
+        if mode(&in_named) & 0o022 == 0 && mode(&named.dir) & 0o022 == 0 {
+            assert!(start.entry(&named.dir).is_ok(), "its records start it");
+        }
+        // The private records again, for what follows.
+        remember_in(&kept_in(at.records.path()), at.root.path(), "ocr=@acme/doc", "1.0.0", &at.pin).unwrap();
+        for (path, mode) in [(&file, 0o620), (&file, 0o602), (&at.records.path().to_path_buf(), 0o770)] {
+            let was = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let refusal = refused(&at);
+            assert_eq!(refusal.code, "NODE_MODULE_RECORD_WRITABLE", "{mode:o}");
+            assert!(refusal.message.contains(&format!("{} has mode {mode:04o}, so users other than its owner may write it", path.display())), "{}", refusal.message);
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(was)).unwrap();
+        }
+        assert!(start_of(&at).entry(at.records.path()).is_ok());
     }
 
     #[test]
