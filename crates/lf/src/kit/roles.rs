@@ -111,7 +111,7 @@ fn own_cases(role: Slot) -> &'static [&'static str] {
         "not signed in",
     ];
     const JUDGE: &[&str] = &["a question is answered", "it asks through the host", "the models role fails every time", "the models role answers text the judge did not ask for"];
-    const LIMITER: &[&str] = &["the limiter contract", "the 35 refused requests", "the bucket sizes", "two callers at once", "the database goes away", "the database never answers"];
+    const LIMITER: &[&str] = &super::limiter_cases::CASES;
     match role {
         Slot::Models => MODELS,
         Slot::Ocr => OCR,
@@ -131,6 +131,9 @@ pub fn not_judged(required: &[&'static str], judgments: &[RoleJudgment]) -> Vec<
 /// The run: the kit's project with the module named under `core:` and connected, its bridge, and the judgments every role module meets.
 pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
     let role = facts.role.ok_or_else(|| Stop::Kit("the kit took a module that fills no role for one that does".into()))?;
+    if role == Slot::Limiter {
+        return super::limiter_cases::tested(facts, options).await;
+    }
     let base_url_override = crate::externals::BASE_URL_OVERRIDE_FIELD;
     if options.settings.iter().any(|(name, _)| name == base_url_override) {
         return Err(Stop::Kit(format!("--setting {base_url_override}: the kit gives a module that fills a role the address of its fake in {base_url_override} itself")));
@@ -150,7 +153,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
     set_up(&tool, facts, &SetUp { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings }).await?;
     let bridge = tool.bridge(role.name()).await?;
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
-    let itself = Itself::load(facts, Lending { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings, log: &log })?;
+    let itself = Itself::load(facts, Lending { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings, log: &log, relay: None })?;
     let mut withheld = Withheld { file: log.clone(), read: 0, module: &written, role, given_an_address: vendor.is_some() };
     let (mut judgments, manifest) = every_role_s(&itself, role, &mut withheld).await?;
     let lent = Used { declared: "reaches", label: "hosts lent", says: hosts_lent(role, vendor.is_some(), &facts.reaches) };
@@ -190,21 +193,26 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
             (RestsOn::NoVendor, None, [lent].into_iter().chain(stand_in).collect())
         }
     };
-    let coverage = Covered::Role(RoleJudged { role, judgments });
+    let coverage = Covered::Role(RoleJudged { role, judgments, left: None });
     reported(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
 }
 
-struct SetUp<'a> {
-    role: Slot,
+pub(super) struct SetUp<'a> {
+    pub role: Slot,
     /// The proxy, with the fake's path: given to the module as `base_url_override`. None for a role that reaches no vendor.
-    base_url: Option<&'a str>,
+    pub base_url: Option<&'a str>,
     /// From the command line; each wins over the block's setting of the same name.
-    settings: &'a [(String, String)],
+    pub settings: &'a [(String, String)],
 }
 
 /// `init`, the module named under lf.yaml's `core:`, then `connect <role>=<name>` with the block's settings and the kit's address.
 async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<(), Stop> {
-    let SetUp { role, base_url, settings } = *setting_up;
+    prepared(tool, facts, setting_up.role).await?;
+    connected(tool, facts, setting_up).await
+}
+
+/// `init`, the kit's file of withheld requests, and the module named under lf.yaml's `core:`.
+pub(super) async fn prepared(tool: &Tool, facts: &Facts, role: Slot) -> Result<(), Stop> {
     tool.init().await?;
     // Made before the first command that loads the module, so a file that is not there later was removed, not never made.
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
@@ -217,7 +225,12 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
         super::stand_in::install(tool.dir(), &super::stand_in::Script::Answers(facts.models.clone())).map_err(Stop::Kit)?;
         named.push_str(&format!("  models: \"{}\"\n", super::stand_in::NAME));
     }
-    std::fs::write(&lf_yaml, named).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", lf_yaml.display())))?;
+    std::fs::write(&lf_yaml, named).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", lf_yaml.display())))
+}
+
+/// `connect <role>=<name>` with the block's settings, those of the command line, and the kit's address.
+pub(super) async fn connected(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<(), Stop> {
+    let SetUp { role, base_url, settings } = *setting_up;
     let written = format!("{}={}", role.name(), facts.module);
     let mut connect: Vec<String> = vec!["connect".into(), written, "--yes".into()];
     for (name, value) in &super::tool::settings_of(facts, settings) {
@@ -232,7 +245,7 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
 /// Section 2.0 of the design: the manifest, a method the module does not have, an older protocol, and a bad request, each
 /// asked of the module itself. Each call fails too for every request the host withheld from the module while it ran.
 /// Also the module's own manifest, when it answered one: the role's cases read its methods and secret settings from it.
-async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) -> Result<(Vec<RoleJudgment>, Option<Js>), Stop> {
+pub(super) async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) -> Result<(Vec<RoleJudgment>, Option<Js>), Stop> {
     let mut judged = Vec::new();
     let mut manifest = None;
     for general in General::ALL {
@@ -316,14 +329,16 @@ impl General {
 }
 
 /// What the module asked directly is lent: what the bridge's copy is lent in the kit's project.
-struct Lending<'a> {
-    role: Slot,
+pub(super) struct Lending<'a> {
+    pub role: Slot,
     /// The kit's proxy with the fake's path, given as base_url_override; None for a role that reaches no vendor.
-    base_url: Option<&'a str>,
+    pub base_url: Option<&'a str>,
     /// From the command line; each wins over the block's setting of the same name.
-    settings: &'a [(String, String)],
+    pub settings: &'a [(String, String)],
     /// The kit's file of withheld requests, which the bridge's copy writes too.
-    log: &'a std::path::Path,
+    pub log: &'a std::path::Path,
+    /// The kit's database relay, the one connection a limiter's loading is lent when the kit was given a database; None for every other.
+    pub relay: Option<module_component::Address>,
 }
 
 /// The module's own `handle`, asked with an envelope as the kit writes it. A run never sends a module an unknown method or
@@ -331,7 +346,7 @@ struct Lending<'a> {
 /// module is asked, so what the module answers them is asked here: its folder's file loaded for its role's contract as
 /// `modules publish` loads it, lent only the kit's proxy, under the kit's settings, each request it is refused written to the
 /// kit's file as the bridge's copy writes it.
-struct Itself {
+pub(super) struct Itself {
     component: module_component::ComponentModule,
     settings: Js,
 }
@@ -345,18 +360,26 @@ const ASKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// it withholds are written to the kit's file as the bridge's copy writes them. These four need nothing more: each is
 /// answered from the module's code alone. What a role's own cases need (the limiter's database, the judge's models role)
 /// they get from the bridge's loading, which is the run's.
-fn itself_loading(role: Slot, reaches: module_component::Reaches, base_url: Option<&str>, log: &std::path::Path) -> module_component::Loading {
-    module_component::Loading {
+/// The one exception is a limiter's loading given the kit's database relay (`relay`), for its 35 refused requests: a limiter
+/// may open its database before it reads a request, and that loading is lent a connection to the relay and nothing else.
+fn itself_loading(role: Slot, reaches: module_component::Reaches, base_url: Option<&str>, log: &std::path::Path, relay: Option<module_component::Address>) -> Result<module_component::Loading, String> {
+    let loading = crate::publish_cmd::role_loading(role, ASKED_WITHIN);
+    let connecting = match &relay {
+        Some(relay) => module_component::Connecting::To(module_component::Connects::new(vec![relay.clone()], std::sync::Arc::new(crate::tls_roots::verifying(crate::tls_roots::web_roots())?))),
+        None => loading.connecting,
+    };
+    Ok(module_component::Loading {
         reaches,
         base_url_override: base_url.map(str::to_string),
-        withholding: Some(module_component::Withholding { log: log.to_path_buf(), connections: crate::kept_module::kit_lent_connections() }),
-        ..crate::publish_cmd::role_loading(role, ASKED_WITHIN)
-    }
+        connecting,
+        withholding: Some(module_component::Withholding { log: log.to_path_buf(), connections: relay.into_iter().collect() }),
+        ..loading
+    })
 }
 
 impl Itself {
-    fn load(facts: &Facts, lending: Lending<'_>) -> Result<Itself, Stop> {
-        let Lending { role, base_url, settings, log } = lending;
+    pub(super) fn load(facts: &Facts, lending: Lending<'_>) -> Result<Itself, Stop> {
+        let Lending { role, base_url, settings, log, relay } = lending;
         let folder = crate::publish_cmd::read_module_folder(&facts.folder).map_err(|refusal| Stop::Module(refusal.message))?;
         let bytes = std::fs::read(&folder.wasm).map_err(|e| Stop::Module(format!("cannot read {}: {e}", folder.wasm.display())))?;
         let reaches = module_component::Reaches {
@@ -365,7 +388,8 @@ impl Itself {
             address_field: folder.address_field.clone(),
             any_host: folder.reaches_any_host.is_some(),
         };
-        let component = module_component::ComponentModule::load_bytes(&bytes, itself_loading(role, reaches, base_url, log)).map_err(|e| Stop::Module(crate::installed::shown(&e.to_string())))?;
+        let loading = itself_loading(role, reaches, base_url, log, relay).map_err(Stop::Kit)?;
+        let component = module_component::ComponentModule::load_bytes(&bytes, loading).map_err(|e| Stop::Module(crate::installed::shown(&e.to_string())))?;
         let mut given = Obj::new();
         for (name, value) in super::tool::settings_of(facts, settings) {
             given.insert(name, Js::str(&value));
@@ -378,10 +402,19 @@ impl Itself {
 
     /// One of section 2.0's envelopes: the module's result, its refusal, or why there was no answer the protocol allows.
     async fn ask(&self, asked: &Asked) -> Answered {
-        let Asked { method, params, protocol, .. } = asked;
+        self.asked(&asked.method, &asked.params, asked.protocol).await
+    }
+
+    /// `method` with `params`, under this protocol: only a request answered from the module's code alone, or, for a limiter's
+    /// loading lent the relay, one refused before anything is counted (its 35 refused requests).
+    pub(super) async fn ask_now(&self, method: &str, params: &Js) -> Answered {
+        self.asked(method, params, crate::protocol::PROTOCOL_VERSION).await
+    }
+
+    async fn asked(&self, method: &str, params: &Js, protocol: &str) -> Answered {
         let envelope = Js::Obj(obj! {
-            "protocolVersion" => Js::str(*protocol),
-            "method" => Js::str(method.as_str()),
+            "protocolVersion" => Js::str(protocol),
+            "method" => Js::str(method),
             "cacheScopeId" => Js::str("<slot>"),
             "params" => params.clone(),
             "settings" => self.settings.clone(),
@@ -416,7 +449,12 @@ pub(super) struct Withheld<'a> {
     given_an_address: bool,
 }
 
-impl Withheld<'_> {
+impl<'a> Withheld<'a> {
+    /// Read from the start of `file`, for `module` (its written form) filling `role`.
+    pub(super) fn new(file: std::path::PathBuf, module: &'a str, role: Slot, given_an_address: bool) -> Withheld<'a> {
+        Withheld { file, read: 0, module, role, given_an_address }
+    }
+
     /// `found` for the call just made, failing as well for each request withheld since the call before.
     pub(super) fn judged(&mut self, name: &'static str, found: Found) -> Result<RoleJudgment, Stop> {
         let mut judgment = RoleJudgment::of(name, found);
@@ -683,7 +721,7 @@ mod tests {
         // that needs state, files, a connection or the models role, which this loading withholds.
         assert_eq!(General::ALL.map(General::name), GENERAL);
         for role in [Slot::Models, Slot::Ocr, Slot::Files, Slot::Judge, Slot::Limiter] {
-            let loading = itself_loading(role, module_component::Reaches::default(), Some("http://127.0.0.1:9/v1"), std::path::Path::new("kit-withheld.jsonl"));
+            let loading = itself_loading(role, module_component::Reaches::default(), Some("http://127.0.0.1:9/v1"), std::path::Path::new("kit-withheld.jsonl"), None).unwrap();
             let refused = |declaration: &module_component::Declaration| matches!(declaration, module_component::Declaration::NotDeclared(_));
             assert!(refused(&loading.declared.state) && refused(&loading.declared.files), "{}: no state, no files", role.name());
             assert!(matches!(loading.models, module_component::AskingModels::Refused(_)), "{}: no models role", role.name());
@@ -691,6 +729,12 @@ mod tests {
             assert_eq!(loading.call_deadline, crate::role_contract::after_deadline(ASKED_WITHIN));
             assert!(loading.withholding.is_some(), "{}: what it withholds is written down", role.name());
         }
+        // A limiter's loading for its 35 refused requests is lent the kit's relay, and nothing else.
+        let relay = module_component::Address { host: "127.0.0.1".into(), port: 9532 };
+        let lent = itself_loading(Slot::Limiter, module_component::Reaches::default(), None, std::path::Path::new("kit-withheld.jsonl"), Some(relay.clone())).unwrap();
+        let module_component::Connecting::To(connects) = &lent.connecting else { panic!("the relay is lent") };
+        assert_eq!(connects.addresses, vec![relay.clone()]);
+        assert_eq!(lent.withholding.map(|w| w.connections), Some(vec![relay]));
     }
 
     #[test]

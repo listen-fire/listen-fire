@@ -322,6 +322,24 @@ impl Bridge {
 
     /// One protocol call: `method` with `params`, sent as `protocol_version` speaks.
     pub async fn call(&self, method: &str, params: Js, protocol_version: &str) -> Result<Answered, Stop> {
+        self.caller().call(method, params, protocol_version).await
+    }
+
+    /// What calls the bridge, apart from it: a task of its own can hold one, so many calls go at once.
+    pub fn caller(&self) -> Caller {
+        Caller { url: self.url.clone(), token: self.token.clone() }
+    }
+}
+
+/// The bridge's address and token, which calls it while the bridge lives.
+#[derive(Clone)]
+pub struct Caller {
+    url: String,
+    token: String,
+}
+
+impl Caller {
+    pub async fn call(&self, method: &str, params: Js, protocol_version: &str) -> Result<Answered, Stop> {
         let envelope = Js::Obj(crate::obj! { "protocolVersion" => Js::str(protocol_version), "method" => Js::str(method), "params" => params, "settings" => Js::Obj(crate::json::Obj::new()) });
         let headers = vec![("content-type".to_string(), "application/json".to_string()), ("authorization".to_string(), format!("Bearer {}", self.token))];
         let answer = send(Outgoing { method: "POST", url: &self.url, headers: &headers, body: envelope.to_json().into_bytes(), most_answer_bytes: 96 << 20 })

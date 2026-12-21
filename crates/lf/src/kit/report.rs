@@ -72,6 +72,16 @@ impl Covered {
 pub struct RoleJudged {
     pub role: crate::core::Slot,
     pub judgments: Vec<RoleJudgment>,
+    /// Why the cases not judged were left, when the run left them for one reason it can name (a limiter given no database).
+    pub left: Option<Left>,
+}
+
+/// Why a run left a role's cases not judged: said before their names, and as the run's last line when nothing failed.
+pub struct Left {
+    /// `no database (give one with --setting url=postgres://…?sslmode=disable)`.
+    pub why: String,
+    /// `22 judgments need a database, and none was given`.
+    pub verdict: String,
 }
 
 impl RoleJudged {
@@ -295,7 +305,8 @@ impl Report {
                 }
                 let not_judged = judged.not_judged();
                 if !not_judged.is_empty() {
-                    out.push_str(&line("not judged", &not_judged.join("; ")));
+                    let names = not_judged.join("; ");
+                    out.push_str(&line("not judged", &judged.left.as_ref().map_or_else(|| names.clone(), |left| format!("{}: {names}", left.why))));
                 }
             }
             Covered::Adapter(_) | Covered::Functions(_) => {
@@ -372,6 +383,7 @@ impl Report {
             n => format!("{n} failures"),
         };
         let verdict = match (&self.coverage, self.failure_count()) {
+            (Covered::Role(RoleJudged { left: Some(left), .. }), 0) if !self.required_not_judged().is_empty() => format!("the kit's own error, not a verdict on the module: {}", left.verdict),
             (Covered::Role(judged), 0) if !judged.not_judged().is_empty() => {
                 let not_judged = judged.not_judged();
                 let made = judged.judgments.len();
@@ -459,6 +471,7 @@ impl Report {
                     "role" => Js::str(judged.role.name()),
                     "judgments" => Js::Arr(judged.judgments.iter().map(|j| Js::Obj(obj! { "name" => Js::str(j.name), "ok" => Js::Bool(j.failures.is_empty()), "says" => if j.failures.is_empty() { Js::str(&j.says) } else { Js::Null }, "failures" => Js::strings(&j.failures) })).collect()),
                     "notJudged" => Js::Arr(judged.not_judged().iter().map(|name| Js::str(*name)).collect()),
+                    "notJudgedBecause" => judged.left.as_ref().map_or(Js::Null, |left| Js::str(&left.why)),
                     "notApplicable" => Js::Arr(super::roles::not_applicable(judged.role).iter().map(|(name, why)| Js::Obj(obj! { "name" => Js::str(*name), "why" => Js::str(*why) })).collect()),
                 }),
             },
@@ -545,7 +558,7 @@ mod tests {
             module: "models=@acme/models-echo".into(),
             written_to: "kit-report.json".into(),
             rests_on: RestsOn::NoVendor,
-            coverage: Covered::Role(RoleJudged { role, judgments }),
+            coverage: Covered::Role(RoleJudged { role, judgments, left: None }),
             messages: None,
             passes: vec![],
             delivered: vec![],
