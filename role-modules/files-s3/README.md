@@ -12,6 +12,17 @@ The files role (the store behind stored and fired files) filled by an S3 compati
 
 Under the bucket named by `bucket`, at `<key_prefix>/<tenant>/<uuid>/<name>`, where the part after the prefix is the host's key. Without a `key_prefix` the key begins at the bucket's top. The content type is the file's, sent in `Content-Type`.
 
+## Adding it
+
+Add it, then connect it with a bucket, a region and a key pair. Its settings are below.
+
+```
+listen-fire add files=@lf/s3
+listen-fire connect files=@lf/s3
+```
+
+Then name it in `lf.yaml`: `core: { files: "@lf/s3" }`.
+
 ## Settings
 
 Every number the module fixes has a default and an override on the connection. An override that is not a positive whole number fails the connection by the setting's name (at `listen-fire connect` and `check`); it is never replaced by the default. An empty one is the default.

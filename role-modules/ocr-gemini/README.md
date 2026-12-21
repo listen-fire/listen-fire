@@ -12,6 +12,17 @@ The ocr role (text from scans) answered by Google's Gemini API with an API key, 
 - A failed request is retried with the attempts and delays of `packages/anthropic/behaviour.json`. Only a timeout, a conflict, a 429, a 5xx, a lost connection or an answer that is not JSON is retried. A 429 waits the provider's `Retry-After` (else the file's rate limit wait).
 - A failure's text holds no run of 6 or more characters of the `api_key` setting. A 401 or 403 answers a text of the module's own; a `fetch` that throws answers a text by its kind (could not connect, timed out, the connection was cut, the host refused it). Any other failed answer keeps the Gemini API's own message with the key's runs taken out. A vendor, or whatever answers at an operator's base address override, that sends the key back in another form (encoded, reversed, split apart) is not caught.
 
+## Adding it
+
+Add it, then connect it with a Gemini API key. Its settings are below.
+
+```
+listen-fire add ocr=@lf/gemini
+listen-fire connect ocr=@lf/gemini
+```
+
+Then name it in `lf.yaml`: `core: { ocr: "@lf/gemini" }`.
+
 ## Settings
 
 Every number the module fixes has a default and an override on the connection. An override that is not a positive whole number refuses the call by the setting's name; it is never replaced by the default. An empty one is the default.

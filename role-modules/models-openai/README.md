@@ -15,6 +15,17 @@ The models role answered by OpenAI's Chat Completions API, as a TypeScript modul
 - OpenAI's prompt count includes tokens read from its cache; the answer's `inputTokens` leaves them out and counts them as `cacheReadTokens`, so no token is priced twice.
 - The prompt's blocks are joined into one user message. OpenAI caches a prompt prefix by itself, so the blocks' cache marks are dropped.
 
+## Adding it
+
+Add it, then connect it with an OpenAI API key. Its settings are below.
+
+```
+listen-fire add models=@lf/openai
+listen-fire connect models=@lf/openai
+```
+
+Then name it in `lf.yaml`: `core: { models: "@lf/openai" }`.
+
 ## Settings
 
 - `api_key` (secret): the OpenAI API key.

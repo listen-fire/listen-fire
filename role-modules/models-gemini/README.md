@@ -14,6 +14,17 @@ The models role answered by Google's Gemini API with an API key, as a TypeScript
 - Gemini's prompt count includes tokens read from its cache; the answer's `inputTokens` leaves them out and counts them as `cacheReadTokens`, so no token is priced twice. Thought tokens are billed as output.
 - The prompt's blocks are joined into one user message. Gemini caches a prompt prefix by itself and has no cache mark, so the blocks' cache marks are dropped.
 
+## Adding it
+
+Add it, then connect it with a Gemini API key. Its settings are below.
+
+```
+listen-fire add models=@lf/gemini
+listen-fire connect models=@lf/gemini
+```
+
+Then name it in `lf.yaml`: `core: { models: "@lf/gemini" }`.
+
 ## Settings
 
 - `api_key` (secret): the Gemini API key. Without it every call is refused: the Google Cloud mode (a service account) comes in a later release, and an API key is needed today.
