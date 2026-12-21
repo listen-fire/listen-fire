@@ -71,6 +71,35 @@ const WRITES: Array<{ what: string; before: Array<() => Response>; write: WriteI
 
 describe.each(WRITES)('$what that fails', ({ before, write, names }) => {
   it.each([
+    ['400', 400],
+    ['403', 403],
+    ['409', 409],
+  ])('is not applied when Google refuses it with a %s, and is sent once', async (_what, status) => {
+    const { adapter, sent } = harness([...before, () => Response.json({ error: { code: status, message: 'No' } }, { status })]);
+    const failed = adapter.createRecord(write);
+    await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(failed).rejects.toMatchObject({ status });
+    expect(sent.filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+
+  it.each([
+    ['a 408', () => Response.json({ error: { code: 408, message: 'Request Timeout' } }, { status: 408 })],
+    ['a 500', () => Response.json({ error: { code: 500, message: 'Backend Error' } }, { status: 500 })],
+    [
+      'a cut connection',
+      (): Response => {
+        throw new TypeError('fetch failed: the connection was reset');
+      },
+    ],
+  ])('may have made it, by name, on %s; it is sent once', async (_what, failing) => {
+    const { adapter, sent } = harness([...before, failing]);
+    const failed = adapter.createRecord(write);
+    await expect(failed).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(failed).rejects.toThrow(names);
+    expect(sent.filter((r) => r.method === 'POST')).toHaveLength(1);
+  });
+
+  it.each([
     ['an answer that is not JSON', () => new Response('ok', { status: 200 })],
     ['an answer with no id', () => Response.json({})],
   ])('may have made it, by name, when Google accepts it with %s; it is sent once', async (_what, accepted) => {
@@ -92,5 +121,30 @@ describe('a copy Google refuses', () => {
     await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
     await expect(failed).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/^Google Drive cannot copy doc-1: it was not found, or this connection was not granted it/) });
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('a grant whose keeping fails', () => {
+  it('may have been kept, by name, when the store fails while keeping it; nothing was asked of Google but a read', async () => {
+    const shown = (): Response => Response.json({ id: 'fold-1', name: 'Deals', mimeType: 'application/vnd.google-apps.folder' });
+    const { sent } = harness([]);
+    const held: string[] = [];
+    const fetcher: typeof fetch = async (url, init) => {
+      held.push(`${init?.method ?? 'GET'} ${String(url)}`);
+      return shown();
+    };
+    const client = new GoogleDriveClient({ accessToken: async () => 'tok', fetch: fetcher, baseUrl: 'https://drive.test', retry: { sleep: async () => {} } });
+    const failingKv = { ...refusingKv('the store is down'), list: async () => [] };
+    const adapter = new GoogleDriveFilesAdapter({
+      client: async () => client,
+      kv: failingKv,
+      files: { read: () => { throw new Error('nothing is read from the file store here'); } },
+      readFile: async () => { throw new Error('nothing is fetched at a url'); },
+      log: quiet,
+    });
+    const failed = adapter.createRecord({ recordType: 'Grant', fields: { Id: 'fold-1' }, mutationContext: {} as never } as WriteInput);
+    await expect(failed).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(failed).rejects.toThrow('Google Drive: granting fold-1 may have kept the grant: the store is down. Read the Grants before running again.');
+    expect([sent, held.every((r) => r.startsWith('GET'))]).toEqual([[], true]);
   });
 });

@@ -79,7 +79,7 @@ function toDriveItem(f: DriveFileAnswer): DriveItem {
  *  the file, a 408 a clock that ran out while the bytes were arriving. */
 function mayHaveReachedGoogle(err: unknown): boolean {
   if (err instanceof GoogleApiError) return !turnedAway(err.status);
-  return typeof err === 'object' && err !== null && Reflect.get(err, 'writeOutcome') === 'may_have_applied';
+  return err instanceof WriteMayHaveAppliedError;
 }
 
 /** A name as a failure's text shows it: each control character as `?`, so a
@@ -212,7 +212,7 @@ export class GoogleDriveClient {
       const text = await response.text().catch(() => '');
       const said = googleSaid(response.status, text);
       const message = input.failed !== undefined ? input.failed(said) : `Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`;
-      throw new GoogleApiError(message, response.status, { refusedWrite: input.method !== 'GET' && response.status >= 400 && response.status < 500, said });
+      throw new GoogleApiError(message, response.status, { said });
     }
     return response;
   }

@@ -14,21 +14,18 @@ import type { StreamingFetch } from 'module-kit/request_body';
 
 import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
-/** Google answered a request with a status that is not a success. A write
- *  Google refused with a 4xx changed nothing there: it says so to the host
- *  (`writeOutcome`), as the kit's `WriteNotAppliedError` does. */
+/** Google answered a request with a status that is not a success. What a
+ *  failed write is reported as is decided in one place (`write_call.ts`). */
 export class GoogleApiError extends Error {
-  readonly writeOutcome: 'not_applied' | undefined;
   /** What Google said, as `googleSaid` words it: `HTTP 403, forbidden: …`. */
   readonly said: string;
   constructor(
     message: string,
     readonly status: number,
-    options: { refusedWrite?: boolean; said?: string } = {},
+    options: { said?: string } = {},
   ) {
     super(message);
     this.name = 'GoogleApiError';
-    this.writeOutcome = options.refusedWrite === true ? 'not_applied' : undefined;
     this.said = options.said ?? `HTTP ${status}`;
   }
 }

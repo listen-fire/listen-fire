@@ -91,6 +91,17 @@ export class WriteCall {
     return typeof error === 'object' && error !== null && this.worded.has(error);
   }
 
+  /** A change the write makes outside Google (its kept state): once it is
+   *  started, a failure of it may have changed something. */
+  async changing<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      this.changed = true;
+      throw error;
+    }
+  }
+
   /** A Google fetch (the kit's retries under it) whose requests that may change
    *  something tell this write what each answer showed; a read changes nothing
    *  and is passed through. */

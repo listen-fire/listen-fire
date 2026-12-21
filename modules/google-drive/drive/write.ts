@@ -94,7 +94,7 @@ export async function createRecord(input: {
       case 'file':
         return createFile({ ...input, call });
       case 'grant':
-        return createGrant(input);
+        return createGrant({ ...input, call });
     }
   });
 }
@@ -122,9 +122,11 @@ async function createGrant(input: {
   grants: DriveGrants;
   log: ModuleLog;
   write: WriteInput;
+  call: WriteCall;
 }): Promise<WriteResult> {
-  const { client, grants, log, write } = input;
+  const { client, grants, log, write, call } = input;
   const id = grantIdOf(write.fields.id);
+  call.named({ subject: `Google Drive: granting ${id}`, change: 'kept the grant', look: 'Read the Grants before running again.' });
   const item = await client.getFile({ fileId: id });
   if (item === null) {
     throw new Error(`Google Drive cannot grant ${id}: Drive does not show this connection that file or folder, or it is on a shared drive (shared drives are not read in this release). Nothing was granted. A run can grant only an item this app created or one a person picked with Google's picker: create it in a run, or pick it where your host offers the picker.`);
@@ -132,7 +134,7 @@ async function createGrant(input: {
   if (item.trashed === true) {
     throw new Error(`Google Drive cannot grant ${id}: it is in Google's trash. Nothing was granted.`);
   }
-  await grants.grant({ itemId: id, mimeType: item.mimeType, name: item.name });
+  await call.changing(() => grants.grant({ itemId: id, mimeType: item.mimeType, name: item.name }));
   log.info(`[GDrive] Granted ${id} (${item.mimeType})`);
   return {
     adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -438,7 +440,7 @@ async function uploadBody(input: {
 // ── updateRecord / deleteRecord — create-only, so loud throws ──────────────────
 
 export async function updateRecord(_input: { update: UpdateInput }): Promise<UpdateResult> {
-  throw new Error(
+  throw new WriteNotAppliedError(
     'Google Drive is create-only — updateRecord is not supported. Folder and ' +
       'File creates have no in-place edit; model a change as a new write instead.',
   );
@@ -449,16 +451,20 @@ export async function updateRecord(_input: { update: UpdateInput }): Promise<Upd
  *  there. Folders and files cannot be deleted. */
 export async function deleteRecord(input: { del: DeleteInput; grants: DriveGrants; log: ModuleLog }): Promise<DeleteResult> {
   const { del, grants, log } = input;
-  if (requireStructuredId(del.recordType, 'deleteRecord') !== 'grant') {
-    throw new Error(
-      'Google Drive does not delete folders or files: this adapter creates them only. ' +
-        'To stop reading a granted folder or file, delete its Grant (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`).',
-    );
-  }
-  const id = grantIdOf(del.externalId);
-  await grants.revoke(id);
-  log.info(`[GDrive] Revoked ${id}`);
-  return {};
+  const call = new WriteCall();
+  return writing(call, async () => {
+    if (requireStructuredId(del.recordType, 'deleteRecord') !== 'grant') {
+      throw new Error(
+        'Google Drive does not delete folders or files: this adapter creates them only. ' +
+          'To stop reading a granted folder or file, delete its Grant (`delete g`, where `g` is `drive-[g:Grants WHERE g.Id == "…"]->`).',
+      );
+    }
+    const id = grantIdOf(del.externalId);
+    call.named({ subject: `Google Drive: removing the grant of ${id}`, change: 'removed it', look: 'Read the Grants before running again.' });
+    await call.changing(() => grants.revoke(id));
+    log.info(`[GDrive] Revoked ${id}`);
+    return {};
+  });
 }
 
 // ── resolveEntity — always empty (Drive is create-only) ────────────────────────

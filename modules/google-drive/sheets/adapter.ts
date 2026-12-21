@@ -76,6 +76,7 @@ import {
 } from './schema_catalog';
 import { parseA1Cell } from './cells';
 import { spreadsheetGrants, type SpreadsheetGrants } from '../grants';
+import { WriteCall, writing } from '../write_call';
 import {
   createRecord as rowCreateRecord,
   createSheetRow as rowCreateSheetRow,
@@ -741,6 +742,11 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   // ── 5. Writes ───────────────────────────────────────────────────────────
 
   async createRecord(input: WriteInput): Promise<WriteResult> {
+    const call = new WriteCall();
+    return writing(call, () => this.create(input, call));
+  }
+
+  private async create(input: WriteInput, call: WriteCall): Promise<WriteResult> {
     const client = await this.getApiClient();
     // Create-a-new-spreadsheet: drive.file auto-owns app-created files, so the
     // create IS the grant — record it and the new sheet's tables surface on
@@ -751,12 +757,13 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       if (title === '') {
         throw new Error('GoogleSheetsAdapter.createRecord(Spreadsheet): "Title" is required.');
       }
-      const created = await client.createSpreadsheet({ title });
+      const created = await client.createSpreadsheet({ title, call });
+      call.exists(`the spreadsheet ${created.spreadsheetId}`);
       await this.grants.grant({ spreadsheetId: created.spreadsheetId, name: title });
       // Best-effort: an app-created sheet is owned by the CONNECTED Google
       // account — share it with the rest of the team so it isn't invisible
       // to everyone else. A share failure never fails the write.
-      await this.shareWithTeam(client, created.spreadsheetId);
+      await this.shareWithTeam({ client, spreadsheetId: created.spreadsheetId, call });
       return {
         adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
         externalId: created.spreadsheetId,
@@ -767,10 +774,10 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       };
     }
     if (input.recordType === NAMED_CELL_META_TYPE) {
-      return this.createNamedCell(client, input);
+      return this.createNamedCell({ client, input, call });
     }
     if (input.recordType === CELL_META_TYPE) {
-      return this.writeCellDirect(client, input);
+      return this.writeCellDirect({ client, input, call });
     }
     // Every leaf below is reached by traversing a resolved Spreadsheet node,
     // so the parent link names which spreadsheet it lives in — that SCOPES
@@ -795,6 +802,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
         spreadsheetId: named.spreadsheetId,
         namedRangeId: named.namedRangeId,
         value,
+        call,
       });
       return {
         adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -809,14 +817,19 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     // schema; `addRow` maps fields by header name. Append-only.
     const tabIds = resolveTab(scope.catalog, { name: input.recordType, spreadsheetId: scope.spreadsheetId });
     if (tabIds) {
-      return rowCreateSheetRow({ client, ids: tabIds, fields: input.fields, log: this.log });
+      return rowCreateSheetRow({ client, ids: tabIds, fields: input.fields, log: this.log, call });
     }
     // A native table row append.
     const ids = this.requireStructuredId(scope, input.recordType, 'createRecord');
-    return rowCreateRecord({ client, ids, fields: input.fields, log: this.log });
+    return rowCreateRecord({ client, ids, fields: input.fields, log: this.log, call });
   }
 
   async updateRecord(input: UpdateInput): Promise<UpdateResult> {
+    const call = new WriteCall();
+    return writing(call, () => this.update(input, call));
+  }
+
+  private async update(input: UpdateInput, call: WriteCall): Promise<UpdateResult> {
     // A resolved-existing Spreadsheet node (unique by Title matched a grant):
     // nothing to change — Title equality is what matched it — so the "update"
     // no-ops and returns the node so child cell writes hang off the handle.
@@ -839,7 +852,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       }
     }
     const client = await this.getApiClient();
-    return rowUpdateRecord({ client, update: input });
+    return rowUpdateRecord({ client, update: input, call });
   }
 
   /** Read a record back (no-op detection): a granted spreadsheet by id, or a
@@ -855,7 +868,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   }
 
   async deleteRecord(input: DeleteInput): Promise<DeleteResult> {
-    return rowDeleteRecord({ del: input });
+    return writing(new WriteCall(), () => rowDeleteRecord({ del: input }));
   }
 
   /** Resolve which spreadsheet a cell-addressed write targets: GRAPH-first —
@@ -866,7 +879,8 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   /** Writer access for every team member's primary email (skipping the
    *  connected account's own address is unnecessary — Drive treats sharing
    *  with the owner as a no-op). Best-effort per address. */
-  private async shareWithTeam(client: GoogleSheetsApiClient, spreadsheetId: string): Promise<void> {
+  private async shareWithTeam(input: { client: GoogleSheetsApiClient; spreadsheetId: string; call: WriteCall }): Promise<void> {
+    const { client, spreadsheetId, call } = input;
     let emails: string[] = [];
     try {
       emails = (await this.grants.teamEmails()).filter((e) => e.includes('@'));
@@ -879,7 +893,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     }
     for (const email of emails) {
       try {
-        await client.addWriterPermission({ spreadsheetId, email });
+        await client.addWriterPermission({ spreadsheetId, email, call });
       } catch (err) {
         this.log.warn('[GoogleSheetsAdapter] sharing created spreadsheet failed', {
           teamId: this.tenant,
@@ -949,10 +963,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
 
   /** `write sheet-[:\`Named cell\`]-> { Name, Cell }` — the agent-performed naming
    *  step: promotes a positional cell to a stable '<Name> (cell)' target. */
-  private async createNamedCell(
-    client: GoogleSheetsApiClient,
-    input: WriteInput,
-  ): Promise<WriteResult> {
+  private async createNamedCell({ client, input, call }: { client: GoogleSheetsApiClient; input: WriteInput; call: WriteCall }): Promise<WriteResult> {
     const name = typeof input.fields['Name'] === 'string' ? (input.fields['Name'] as string).trim() : '';
     const cellRef = typeof input.fields['Cell'] === 'string' ? (input.fields['Cell'] as string).trim() : '';
     if (name === '' || cellRef === '') {
@@ -964,6 +975,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       spreadsheetId: target.spreadsheetId,
       name,
       range,
+      call,
     });
     return {
       adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -977,10 +989,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
   }
 
   /** `write sheet-[:Cell]-> { Cell, Value }` — the EXPLICIT A1 escape hatch. */
-  private async writeCellDirect(
-    client: GoogleSheetsApiClient,
-    input: WriteInput,
-  ): Promise<WriteResult> {
+  private async writeCellDirect({ client, input, call }: { client: GoogleSheetsApiClient; input: WriteInput; call: WriteCall }): Promise<WriteResult> {
     const cellRef = typeof input.fields['Cell'] === 'string' ? (input.fields['Cell'] as string).trim() : '';
     const value = input.fields['Value'];
     if (cellRef === '' || value === undefined || value === null || value === '') {
@@ -994,6 +1003,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       rowIndex: pos.rowIndex,
       columnIndex: pos.columnIndex,
       value,
+      call,
     });
     return {
       adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,

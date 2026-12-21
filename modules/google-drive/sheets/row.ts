@@ -10,6 +10,7 @@
 
 import type { ModuleLog } from 'module-kit';
 import type { GoogleSheetsApiClient } from './api_client';
+import type { WriteCall } from '../write_call';
 import type {
   RelatedResult,
   ResolveEntityInput,
@@ -48,6 +49,7 @@ export async function createRecord(input: {
   ids: SheetsTableId;
   fields: Record<string, unknown>;
   log: ModuleLog;
+  call?: WriteCall;
 }): Promise<WriteResult> {
   // `ids` is the resolved structured identifier — the adapter recovered it from
   // the write's pretty type NAME via the name cache before calling here.
@@ -57,6 +59,7 @@ export async function createRecord(input: {
     tableId: input.ids.tableId,
     fields: input.fields,
     log: input.log,
+    call: input.call,
   });
 }
 
@@ -72,6 +75,7 @@ export async function createSheetRow(input: {
   ids: SheetTabId;
   fields: Record<string, unknown>;
   log: ModuleLog;
+  call?: WriteCall;
 }): Promise<WriteResult> {
   const { spreadsheetId, sheetId } = input.ids;
   const row: Record<string, string | number | boolean | Date> = {};
@@ -86,7 +90,7 @@ export async function createSheetRow(input: {
         : String(value);
   }
   if (Object.keys(row).length > 0) {
-    await input.client.addRow({ spreadsheetId, sheetId, row });
+    await input.client.addRow({ spreadsheetId, sheetId, row, call: input.call });
   } else {
     input.log.debug('[GoogleSheetsAdapter] no values to append to sheet tab', {
       spreadsheetId,
@@ -111,6 +115,7 @@ async function appendTableRow(input: {
   tableId: string;
   fields: Record<string, unknown>;
   log: ModuleLog;
+  call?: WriteCall;
 }): Promise<WriteResult> {
   const columns = await input.client.getTableColumns({
     spreadsheetId: input.spreadsheetId,
@@ -140,6 +145,7 @@ async function appendTableRow(input: {
       spreadsheetId: input.spreadsheetId,
       tableId: input.tableId,
       valuesByColumn,
+      call: input.call,
     });
   } else {
     input.log.debug('[GoogleSheetsAdapter] no column values to append to table', {
@@ -290,6 +296,7 @@ export async function resolveEntity(input: {
 export async function updateRecord(input: {
   client: GoogleSheetsApiClient;
   update: UpdateInput;
+  call?: WriteCall;
 }): Promise<UpdateResult> {
   const address = parseRowAddress(input.update.externalId);
   if (!address) {
@@ -315,6 +322,7 @@ export async function updateRecord(input: {
       tableId: address.tableId,
       rowNumber: address.rowNumber,
       valuesByColumn,
+      call: input.call,
     });
   }
   return {

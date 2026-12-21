@@ -7,6 +7,7 @@
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { googleFetch } from '../google_fetch';
+import { WriteCall, writing, type WriteNaming } from '../write_call';
 import { sheetCellValue } from './cells';
 import {
   columnLetter,
@@ -54,6 +55,15 @@ async function answerText(response: Response): Promise<string> {
   return text.length > 300 ? `${text.slice(0, 300)}… [cut: the answer was ${text.length} characters]` : text;
 }
 
+/** The write a request of this client is part of, named: the one handed in, or one of its own. */
+function callFor(call: WriteCall | undefined, naming: WriteNaming): WriteCall {
+  const write = call ?? new WriteCall();
+  write.named(naming);
+  return write;
+}
+
+const lookAt = (spreadsheetId: string): string => `Look at the spreadsheet ${spreadsheetId} before running again.`;
+
 /** A tab's name as a range names it: in quotes, with each quote in the name written twice. */
 function quotedTab(name: string): string {
   return `'${name.replace(/'/g, "''")}'`;
@@ -77,6 +87,11 @@ class GoogleSheetsApiClient {
 
   private fetchWithRetry(url: string, init?: RequestInit): Promise<Response> {
     return this.send(url, init);
+  }
+
+  /** The fetch for a write's request that may change something: it tells the write what Google answered. */
+  private sending(call: WriteCall): typeof fetch {
+    return call.watching(this.send);
   }
 
   /** The `Authorization` header value for the next request. */
@@ -116,41 +131,49 @@ class GoogleSheetsApiClient {
   async addWriterPermission({
     spreadsheetId,
     email,
+    call,
   }: {
     spreadsheetId: string;
     email: string;
+    call?: WriteCall;
   }): Promise<void> {
-    const authorization = await this.bearer();
-    const url = `${this.driveBaseUrl}/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`;
-    const response = await this.fetchWithRetry(url, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ role: 'writer', type: 'user', emailAddress: email }),
+    const write = call ?? callFor(undefined, { subject: `Google Sheets: sharing the spreadsheet ${spreadsheetId}`, change: 'shared it', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
+      const url = `${this.driveBaseUrl}/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`;
+      const response = await this.sending(write)(url, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ role: 'writer', type: 'user', emailAddress: email }),
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to share spreadsheet: ${await answerText(response)}`);
+      }
     });
-    if (!response.ok) {
-      throw new Error(`Failed to share spreadsheet: ${await answerText(response)}`);
-    }
   }
 
-  async createSpreadsheet({ title }: { title: string }): Promise<{ spreadsheetId: string }> {
-    const authorization = await this.bearer();
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets`, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ properties: { title } }),
+  async createSpreadsheet({ title, call }: { title: string; call?: WriteCall }): Promise<{ spreadsheetId: string }> {
+    const write = callFor(call, { subject: `Google Sheets: creating the spreadsheet '${title}'`, change: 'made the spreadsheet', look: 'Look in Google Drive before running again.' });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
+      const response = await this.sending(write)(`${this.baseUrl}/v4/spreadsheets`, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ properties: { title } }),
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to create spreadsheet: ${await answerText(response)}`);
+      }
+      const data = (await response.json()) as { spreadsheetId?: string };
+      if (!data.spreadsheetId) throw new Error('Google answered no spreadsheet id');
+      return { spreadsheetId: data.spreadsheetId };
     });
-    if (!response.ok) {
-      throw new Error(`Failed to create spreadsheet: ${await answerText(response)}`);
-    }
-    const data = (await response.json()) as { spreadsheetId?: string };
-    if (!data.spreadsheetId) throw new Error('Spreadsheet create returned no id');
-    return { spreadsheetId: data.spreadsheetId };
   }
 
   async listTables({ spreadsheetId }: { spreadsheetId: string }): Promise<TableInfo[]> {
@@ -283,42 +306,47 @@ class GoogleSheetsApiClient {
     spreadsheetId,
     namedRangeId,
     value,
+    call,
   }: {
     spreadsheetId: string;
     namedRangeId: string;
     value: unknown;
+    call?: WriteCall;
   }) {
-    const authorization = await this.bearer();
-    const ranges = await this.listNamedRanges({ spreadsheetId });
-    const named = ranges.find((r) => r.namedRangeId === namedRangeId);
-    if (!named) {
-      throw new Error(`Named range not found: ${namedRangeId}`);
-    }
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        requests: [
-          {
-            updateCells: {
-              start: {
-                sheetId: named.range.sheetId ?? 0,
-                rowIndex: named.range.startRowIndex,
-                columnIndex: named.range.startColumnIndex,
+    const write = callFor(call, { subject: `Google Sheets: writing the named cell ${namedRangeId}`, change: 'written its value', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
+      const ranges = await this.listNamedRanges({ spreadsheetId });
+      const named = ranges.find((r) => r.namedRangeId === namedRangeId);
+      if (!named) {
+        throw new Error(`Named range not found: ${namedRangeId}`);
+      }
+      const response = await this.sending(write)(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              updateCells: {
+                start: {
+                  sheetId: named.range.sheetId ?? 0,
+                  rowIndex: named.range.startRowIndex,
+                  columnIndex: named.range.startColumnIndex,
+                },
+                rows: [{ values: [{ userEnteredValue: sheetCellValue(value, undefined) }] }],
+                fields: 'userEnteredValue',
               },
-              rows: [{ values: [{ userEnteredValue: sheetCellValue(value, undefined) }] }],
-              fields: 'userEnteredValue',
             },
-          },
-        ],
-      }),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to set named range value: ${await answerText(response)}`);
+      }
     });
-    if (!response.ok) {
-      throw new Error(`Failed to set named range value: ${await answerText(response)}`);
-    }
   }
 
   /** Create a named range (the agent-performed naming that makes a cell a
@@ -328,46 +356,51 @@ class GoogleSheetsApiClient {
     spreadsheetId,
     name,
     range,
+    call,
   }: {
     spreadsheetId: string;
     name: string;
     range: { sheetId: number; rowIndex: number; columnIndex: number };
+    call?: WriteCall;
   }): Promise<{ namedRangeId: string }> {
-    const authorization = await this.bearer();
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        requests: [
-          {
-            addNamedRange: {
-              namedRange: {
-                name,
-                range: {
-                  sheetId: range.sheetId,
-                  startRowIndex: range.rowIndex,
-                  endRowIndex: range.rowIndex + 1,
-                  startColumnIndex: range.columnIndex,
-                  endColumnIndex: range.columnIndex + 1,
+    const write = callFor(call, { subject: `Google Sheets: naming the cell '${name}'`, change: 'named the cell', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
+      const response = await this.sending(write)(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              addNamedRange: {
+                namedRange: {
+                  name,
+                  range: {
+                    sheetId: range.sheetId,
+                    startRowIndex: range.rowIndex,
+                    endRowIndex: range.rowIndex + 1,
+                    startColumnIndex: range.columnIndex,
+                    endColumnIndex: range.columnIndex + 1,
+                  },
                 },
               },
             },
-          },
-        ],
-      }),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to add named range: ${await answerText(response)}`);
+      }
+      const data = (await response.json()) as {
+        replies?: { addNamedRange?: { namedRange?: { namedRangeId?: string } } }[];
+      };
+      const id = data.replies?.[0]?.addNamedRange?.namedRange?.namedRangeId;
+      if (!id) throw new Error('Google answered no id for the named cell');
+      return { namedRangeId: id };
     });
-    if (!response.ok) {
-      throw new Error(`Failed to add named range: ${await answerText(response)}`);
-    }
-    const data = (await response.json()) as {
-      replies?: { addNamedRange?: { namedRange?: { namedRangeId?: string } } }[];
-    };
-    const id = data.replies?.[0]?.addNamedRange?.namedRange?.namedRangeId;
-    if (!id) throw new Error('addNamedRange returned no namedRangeId');
-    return { namedRangeId: id };
   }
 
   /** Overwrite ONE cell at explicit grid coords — the A1 escape hatch's
@@ -379,35 +412,40 @@ class GoogleSheetsApiClient {
     rowIndex,
     columnIndex,
     value,
+    call,
   }: {
     spreadsheetId: string;
     sheetId: number;
     rowIndex: number;
     columnIndex: number;
     value: unknown;
+    call?: WriteCall;
   }) {
-    const authorization = await this.bearer();
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        requests: [
-          {
-            updateCells: {
-              start: { sheetId, rowIndex, columnIndex },
-              rows: [{ values: [{ userEnteredValue: sheetCellValue(value, undefined) }] }],
-              fields: 'userEnteredValue',
+    const write = callFor(call, { subject: 'Google Sheets: writing a cell', change: 'written its value', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
+      const response = await this.sending(write)(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              updateCells: {
+                start: { sheetId, rowIndex, columnIndex },
+                rows: [{ values: [{ userEnteredValue: sheetCellValue(value, undefined) }] }],
+                fields: 'userEnteredValue',
+              },
             },
-          },
-        ],
-      }),
+          ],
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to set cell value: ${await answerText(response)}`);
+      }
     });
-    if (!response.ok) {
-      throw new Error(`Failed to set cell value: ${await answerText(response)}`);
-    }
   }
 
   async getTableColumns({
@@ -475,72 +513,77 @@ class GoogleSheetsApiClient {
     spreadsheetId,
     sheetId,
     row,
+    call,
   }: {
     spreadsheetId: string;
     sheetId: number;
     row: Record<string, string | number | boolean | Date>;
+    call?: WriteCall;
   }) {
-    const authorization = await this.bearer();
+    const write = callFor(call, { subject: 'Google Sheets: appending a row to a tab', change: 'appended the row', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
 
-    const authHeaders = { Authorization: authorization };
+      const authHeaders = { Authorization: authorization };
 
-    // Resolve sheet name from sheetId
-    const metaUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`;
-    const metaResp = await this.fetchWithRetry(metaUrl, { headers: authHeaders });
-    if (!metaResp.ok) {
-      throw new Error(`Failed to fetch spreadsheet metadata: ${await answerText(metaResp)}`);
-    }
-    const meta = await metaResp.json();
-    const sheetMeta = (meta.sheets ?? []).find(
-      (s: { properties: { sheetId: number } }) => s.properties.sheetId === sheetId,
-    );
-    if (!sheetMeta) {
-      throw new Error('Sheet not found');
-    }
-    const sheetName = sheetMeta.properties.title;
-
-    // Place each field at the column it names — a header at that header's
-    // position, or a column letter at its own. Both vocabularies resolve
-    // through `resolveColumnIndex`, the same function the describe published
-    // them from, so a field can't be offered under a name the append then
-    // fails to place.
-    const layout = await this.getSheetLayout({ spreadsheetId, sheetId });
-    const cells: (string | number | boolean)[] = [];
-    const placed = new Map<number, string>();
-    for (const [name, value] of Object.entries(row)) {
-      const index = resolveColumnIndex(layout, name);
-      if (index === undefined) {
-        throw new Error(
-          `Google Sheets: '${sheetName}' has no column '${name}'. Write to a header name from row 1, or a column letter (A, B, C…).`,
-        );
+      // Resolve sheet name from sheetId
+      const metaUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`;
+      const metaResp = await this.fetchWithRetry(metaUrl, { headers: authHeaders });
+      if (!metaResp.ok) {
+        throw new Error(`Failed to fetch spreadsheet metadata: ${await answerText(metaResp)}`);
       }
-      const already = placed.get(index);
-      if (already !== undefined) {
-        // Two names, one cell — a header and its own column letter. Silently
-        // letting one win would drop a value the author asked to write.
-        throw new Error(
-          `Google Sheets: '${already}' and '${name}' are the same column of '${sheetName}' (${columnLetter(index)}) — write one of them, not both.`,
-        );
+      const meta = await metaResp.json();
+      const sheetMeta = (meta.sheets ?? []).find(
+        (s: { properties: { sheetId: number } }) => s.properties.sheetId === sheetId,
+      );
+      if (!sheetMeta) {
+        throw new Error('Sheet not found');
       }
-      placed.set(index, name);
-      if (value === undefined || value === null) continue;
-      cells[index] = value instanceof Date ? value.toISOString() : value;
-    }
-    const width = Math.max(0, ...[...placed.keys()].map((i) => i + 1));
-    const values = Array.from({ length: width }, (_, i) => cells[i] ?? '');
+      const sheetName = sheetMeta.properties.title;
 
-    // RAW: a text is stored as the text it is. USER_ENTERED would make a text
-    // that starts with `=` a formula, and a formula can send the tab's contents to any host.
-    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(quotedTab(sheetName))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
-    const appendResp = await this.fetchWithRetry(appendUrl, {
-      method: 'POST',
-      headers: { ...authHeaders, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ values: [values] }),
+      // Place each field at the column it names — a header at that header's
+      // position, or a column letter at its own. Both vocabularies resolve
+      // through `resolveColumnIndex`, the same function the describe published
+      // them from, so a field can't be offered under a name the append then
+      // fails to place.
+      const layout = await this.getSheetLayout({ spreadsheetId, sheetId });
+      const cells: (string | number | boolean)[] = [];
+      const placed = new Map<number, string>();
+      for (const [name, value] of Object.entries(row)) {
+        const index = resolveColumnIndex(layout, name);
+        if (index === undefined) {
+          throw new Error(
+            `Google Sheets: '${sheetName}' has no column '${name}'. Write to a header name from row 1, or a column letter (A, B, C…).`,
+          );
+        }
+        const already = placed.get(index);
+        if (already !== undefined) {
+          // Two names, one cell — a header and its own column letter. Silently
+          // letting one win would drop a value the author asked to write.
+          throw new Error(
+            `Google Sheets: '${already}' and '${name}' are the same column of '${sheetName}' (${columnLetter(index)}) — write one of them, not both.`,
+          );
+        }
+        placed.set(index, name);
+        if (value === undefined || value === null) continue;
+        cells[index] = value instanceof Date ? value.toISOString() : value;
+      }
+      const width = Math.max(0, ...[...placed.keys()].map((i) => i + 1));
+      const values = Array.from({ length: width }, (_, i) => cells[i] ?? '');
+
+      // RAW: a text is stored as the text it is. USER_ENTERED would make a text
+      // that starts with `=` a formula, and a formula can send the tab's contents to any host.
+      const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(quotedTab(sheetName))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
+      const appendResp = await this.sending(write)(appendUrl, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values: [values] }),
+      });
+
+      if (!appendResp.ok) {
+        throw new Error(`Failed to append row: ${await answerText(appendResp)}`);
+      }
     });
-
-    if (!appendResp.ok) {
-      throw new Error(`Failed to append row: ${await answerText(appendResp)}`);
-    }
   }
 
   /**
@@ -598,110 +641,120 @@ class GoogleSheetsApiClient {
     tableId,
     rowNumber,
     valuesByColumn,
+    call,
   }: {
     spreadsheetId: string;
     tableId: string;
     rowNumber: number;
     valuesByColumn: { columnIndex: number; value: unknown; columnType?: string }[];
+    call?: WriteCall;
   }) {
-    const authorization = await this.bearer();
-    const tables = await this.listTables({ spreadsheetId });
-    const table = tables.find((t) => t.tableId === tableId);
-    if (!table) {
-      throw new Error(`Table not found: ${tableId}`);
-    }
-    // Sheets has no write that holds only while the row is unchanged, so an edit
-    // between finding the row and this write can move it. What is refused: a row
-    // number that is no longer a data row of the table (rows were deleted).
-    const { startRowIndex, endRowIndex } = table.range;
-    if (endRowIndex > startRowIndex && (rowNumber - 1 <= startRowIndex || rowNumber - 1 >= endRowIndex)) {
-      throw new Error(
-        `Google Sheets: row ${rowNumber} of the table ${table.name} is not a data row now (its data rows are ${startRowIndex + 2} to ${endRowIndex}): the table was edited after the row was found, so nothing was written.`,
-      );
-    }
-    const requests = valuesByColumn.map((v) => ({
-      updateCells: {
-        start: {
-          sheetId: table.sheetId,
-          rowIndex: rowNumber - 1,
-          columnIndex: table.range.startColumnIndex + v.columnIndex,
+    const write = callFor(call, { subject: `Google Sheets: writing row ${rowNumber} of a table`, change: 'written the row', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
+      const tables = await this.listTables({ spreadsheetId });
+      const table = tables.find((t) => t.tableId === tableId);
+      if (!table) {
+        throw new Error(`Table not found: ${tableId}`);
+      }
+      // Sheets has no write that holds only while the row is unchanged, so an edit
+      // between finding the row and this write can move it. What is refused: a row
+      // number that is no longer a data row of the table (rows were deleted).
+      const { startRowIndex, endRowIndex } = table.range;
+      if (endRowIndex > startRowIndex && (rowNumber - 1 <= startRowIndex || rowNumber - 1 >= endRowIndex)) {
+        throw new Error(
+          `Google Sheets: row ${rowNumber} of the table ${table.name} is not a data row now (its data rows are ${startRowIndex + 2} to ${endRowIndex}): the table was edited after the row was found, so nothing was written.`,
+        );
+      }
+      const requests = valuesByColumn.map((v) => ({
+        updateCells: {
+          start: {
+            sheetId: table.sheetId,
+            rowIndex: rowNumber - 1,
+            columnIndex: table.range.startColumnIndex + v.columnIndex,
+          },
+          rows: [{ values: [{ userEnteredValue: sheetCellValue(v.value, v.columnType) }] }],
+          fields: 'userEnteredValue',
         },
-        rows: [{ values: [{ userEnteredValue: sheetCellValue(v.value, v.columnType) }] }],
-        fields: 'userEnteredValue',
-      },
-    }));
-    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
-    const response = await this.fetchWithRetry(url, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ requests }),
+      }));
+      const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
+      const response = await this.sending(write)(url, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requests }),
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to update table row: ${await answerText(response)}`);
+      }
     });
-    if (!response.ok) {
-      throw new Error(`Failed to update table row: ${await answerText(response)}`);
-    }
   }
 
   async addTableRow({
     spreadsheetId,
     tableId,
     valuesByColumn,
+    call,
   }: {
     spreadsheetId: string;
     tableId: string;
     valuesByColumn: { columnIndex: number; value: unknown; columnType?: string }[];
+    call?: WriteCall;
   }) {
-    const authorization = await this.bearer();
+    const write = callFor(call, { subject: 'Google Sheets: adding a row to a table', change: 'added the row', look: lookAt(spreadsheetId) });
+    return writing(write, async () => {
+      const authorization = await this.bearer();
 
-    // Look up the table to get its sheetId
-    const tables = await this.listTables({ spreadsheetId });
-    const table = tables.find((t) => t.tableId === tableId);
-    if (!table) {
-      throw new Error(`Table not found: ${tableId}`);
-    }
+      // Look up the table to get its sheetId
+      const tables = await this.listTables({ spreadsheetId });
+      const table = tables.find((t) => t.tableId === tableId);
+      if (!table) {
+        throw new Error(`Table not found: ${tableId}`);
+      }
 
-    // Build row values array with values at correct column positions
-    const maxColumnIndex = Math.max(...valuesByColumn.map((v) => v.columnIndex));
-    const rowValues: {
-      userEnteredValue?: { stringValue?: string; numberValue?: number; boolValue?: boolean };
-    }[] = [];
+      // Build row values array with values at correct column positions
+      const maxColumnIndex = Math.max(...valuesByColumn.map((v) => v.columnIndex));
+      const rowValues: {
+        userEnteredValue?: { stringValue?: string; numberValue?: number; boolValue?: boolean };
+      }[] = [];
 
-    for (let i = 0; i <= maxColumnIndex; i++) {
-      const columnValue = valuesByColumn.find((v) => v.columnIndex === i);
-      rowValues.push(
-        columnValue
-          ? { userEnteredValue: sheetCellValue(columnValue.value, columnValue.columnType) }
-          : {},
-      );
-    }
+      for (let i = 0; i <= maxColumnIndex; i++) {
+        const columnValue = valuesByColumn.find((v) => v.columnIndex === i);
+        rowValues.push(
+          columnValue
+            ? { userEnteredValue: sheetCellValue(columnValue.value, columnValue.columnType) }
+            : {},
+        );
+      }
 
-    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
-    const response = await this.fetchWithRetry(url, {
-      method: 'POST',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        requests: [
-          {
-            appendCells: {
-              sheetId: table.sheetId,
-              tableId: tableId,
-              rows: [{ values: rowValues }],
-              fields: 'userEnteredValue',
+      const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
+      const response = await this.sending(write)(url, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              appendCells: {
+                sheetId: table.sheetId,
+                tableId: tableId,
+                rows: [{ values: rowValues }],
+                fields: 'userEnteredValue',
+              },
             },
-          },
-        ],
-      }),
-    });
+          ],
+        }),
+      });
 
-    if (!response.ok) {
-      const errorText = await answerText(response);
-      throw new Error(`Failed to add table row: ${errorText}`);
-    }
+      if (!response.ok) {
+        const errorText = await answerText(response);
+        throw new Error(`Failed to add table row: ${errorText}`);
+      }
+    });
   }
 }
 
