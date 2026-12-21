@@ -522,7 +522,7 @@ test('install with other arguments prints its usage', async () => {
   const fake = await registry();
   const run = await install({ dir: mkdtempSync(join(tmpdir(), 'lf-registry-install-')), fake, env: {} }, '@lf/airtable');
   assert.equal(run.code, 2, run.out);
-  assert.match(run.out, /^usage: listen-fire install \[--frozen\]$/m);
+  assert.match(run.out, /^usage: listen-fire install \[--frozen\] \[--yes\]$/m);
 });
 
 test('install --frozen removes a folder lf.lock does not name', async () => {
