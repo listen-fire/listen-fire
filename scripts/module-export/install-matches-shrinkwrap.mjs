@@ -229,6 +229,14 @@ export function differences({ placed, onDisk, expected, whose }) {
   return problems;
 }
 
+/**
+ * The entries of the list that may be absent (development, optional) and that npm did not place, by name and version. They fail nothing, since
+ * listen-fire's own rule lets npm leave any of them out (its platform, say); the check says which, so a reader sees what a tree is without.
+ */
+export function optionalLeftOut({ placed, expected }) {
+  return [...expected].filter(([at, pinned]) => pinned.mayBeAbsent && placed[at] === undefined).map(([at, pinned]) => `${lastName(at)}@${pinned.version}`);
+}
+
 /** The environment npm runs in: none of this machine user's npm settings, no token; `settings` are written as its user config. */
 export function npmEnvironment(home, settings = {}) {
   const env = {};
@@ -344,7 +352,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: tree.entries[at].name ?? lastName(at) }]));
   expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
   const problems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }), ...placedFilesDiffer({ folder, name: manifest.name, read })];
-  return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
+  return { problems, integrity, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command, leftOut: optionalLeftOut({ placed, expected }) };
 }
 
 /** A loopback registry: the record and the tarball of one package, and a redirect to `upstream` for every other request. */
@@ -433,6 +441,7 @@ async function run(args) {
     console.log(gate.command);
     console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
     console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
+    console.log(gate.leftOut.length === 0 ? 'every optional package the list holds was installed, or the list holds none' : `npm left out ${gate.leftOut.length} optional package${gate.leftOut.length === 1 ? '' : 's'} the list holds, which fails nothing: ${gate.leftOut.join(', ')}`);
     if (gate.problems.length > 0) {
       console.error(`${manifest.name}@${manifest.version}: what the install listen-fire does placed differs from its ${SHRINKWRAP} in ${gate.problems.length} package${gate.problems.length === 1 ? '' : 's'}:`);
       for (const problem of gate.problems) console.error(`  ${problem}`);

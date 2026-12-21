@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
-import { bareInstallBeside, differences, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, optionalLeftOut, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2453,7 +2453,7 @@ test('gate: a packed file whose package.json npm unpacks differs from the one th
   }
 });
 
-test('npm makes the list: from the package.json without development packages, with the audit overrides as npm overrides, peers included; it is checked and written, and a forbidden version is refused', { skip: NO_NPM }, async () => {
+test('the list made by npm for a person to look at: from the package.json without development packages, with the audit overrides as npm overrides, peers included; it is checked and written, and a forbidden version is refused', { skip: NO_NPM }, async () => {
   const registry = await loopbackRegistry();
   try {
     for (const manifest of FIXTURE_PACKAGES) registry.add(manifest);
@@ -2484,7 +2484,7 @@ test('npm makes the list: from the package.json without development packages, wi
   }
 });
 
-test('npm makes the list (--npm, for a person to look at): any registry but the npm registry is refused in GitHub Actions, before npm runs', () => {
+test('the list made by npm (--npm, for a person to look at): any registry but the npm registry is refused in GitHub Actions, before npm runs', () => {
   const root = npmListRoot(WITH_PEER);
   const ran = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/mod'), '--npm', '--registry', 'http://127.0.0.1:9/'], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' } });
   assert.equal(ran.status, 1);
@@ -2843,6 +2843,18 @@ test('list names: an entry that does not fit the install entries, or is missing,
   bad({ listed: { models: '@lf/a' } }, ['models'], /not \{ "listed"/);
   bad({ listed: [], holdsKey: false }, ['models'], /not \{ "listed"/);
   assert.deepEqual(listNamesFor('procy', { processModule: true, slots: ['files'], table: { procy: { listed: {}, holdsKey: false } } }), { listed: {}, holdsKey: false });
+});
+
+test('the install check says which optional packages of the list npm left out, and fails nothing for them', () => {
+  const expected = new Map([
+    ['node_modules/a', { version: '1.0.0', integrity: 'i', mayBeAbsent: false, name: 'a' }],
+    ['node_modules/fsx', { version: '2.0.0', integrity: 'i', mayBeAbsent: true, name: 'fsx' }],
+    ['node_modules/a/node_modules/@s/mac', { version: '3.1.0', integrity: 'i', mayBeAbsent: true, name: '@s/mac' }],
+  ]);
+  const placed = { 'node_modules/a': { version: '1.0.0', integrity: 'i' }, 'node_modules/fsx': { version: '2.0.0', integrity: 'i' } };
+  assert.deepEqual(optionalLeftOut({ placed, expected }), ['@s/mac@3.1.0']);
+  assert.deepEqual(optionalLeftOut({ placed: { ...placed, 'node_modules/a/node_modules/@s/mac': { version: '3.1.0' } }, expected }), []);
+  assert.deepEqual(differences({ placed, onDisk: new Map([['node_modules/a', { name: 'a', version: '1.0.0' }], ['node_modules/fsx', { name: 'fsx', version: '2.0.0' }]]), expected, whose: 'its list' }), []);
 });
 
 test('pack check: a process module\'s package must declare lfNode with exactly one of reaches and reachesAnyHost', () => {
