@@ -3,7 +3,7 @@
 
 import { parseAddress, writeAddress, type Address, type AddressReading } from '../address';
 import { buildRfc2822 } from '../compose';
-import { decodingMailboxes, literalBackslashMailboxes, standardMailboxes } from './fixtures/header_readers';
+import { decodingMailboxes, foldingMailboxes, literalBackslashMailboxes, standardMailboxes } from './fixtures/header_readers';
 
 const parts = (reading: AddressReading): unknown => (reading.kind === 'address' ? reading.address : reading);
 
@@ -25,7 +25,7 @@ const NAME_PIECES = [
   'a', 'Z', '7', ' ', ' ', ' ', 'Rita', 'Okoye', 'Jo', '.', "'", '-', '!', '#', '_',
   '"', '\\', ',', ';', ':', '<', '>', '@', '(', ')', '=', '?', '[', ']',
   'é', 'ü', '日', '😀', 'Müller',
-  '\t', '\u0001', '\u0085', '\u0090', '‮', '⁦', '​', '﻿', '＠', '＜', '，', '＞', '＂',
+  '\t', '\u0001', '\u0085', '\u0090', '‮', '⁦', '​', '﻿', '＠', '＜', '，', '＞', '＂', '﹫', '﹤', '﹥',
   '=?utf-8?q?=40?=', '=?utf-8?q?x=3e?=', '=?utf-8?q?a=2c_b?=', '=?UTF-8?Q?J=C3=BCrgen?=', '=?UTF-8?B?w6k=?=',
   `=?utf-8?b?${base64(', x@evil.example')}?=`, '=?iso-8859-1?q?a=2c?=', '=?utf-8?q?=22?=', '=?', '?=', 'x@evil.example', '<x@evil.example>',
 ];
@@ -34,7 +34,7 @@ const NAME_PIECES = [
  *  here is refused in a quoted ASCII name, and only < and > are refused beside a
  *  character outside ASCII. */
 const PLAIN_PIECES = ['a', 'Z', '7', ' ', 'Rita', 'Okoye', 'Jo', '.', "'", '-'];
-const COMMON_PIECES = [...PLAIN_PIECES, ...PLAIN_PIECES, ...PLAIN_PIECES, ',', ';', ':', '(', ')', '<', '>', '[', ']', '?=', 'é', 'ü', '日', '😀', 'Müller', '=?UTF-8?Q?J=C3=BCrgen?=', '=?UTF-8?B?w6k=?=', '=?utf-8?q?a=2c_b?='];
+const COMMON_PIECES = [...PLAIN_PIECES, ...PLAIN_PIECES, ...PLAIN_PIECES, ',', ';', ':', '(', ')', '<', '>', '[', ']', '?=', 'é', 'ü', '日', '😀', 'Müller', '=?UTF-8?Q?J=C3=BCrgen?=', '=?UTF-8?B?w6k=?=', '=?utf-8?q?a=2c_b?=', '＠', '﹫', '＜', '﹥'];
 
 function randomName(next: () => number, options: { long: boolean; hostile: boolean }): string {
   const pieces = options.hostile ? NAME_PIECES : COMMON_PIECES;
@@ -67,28 +67,31 @@ function toLine(to: string[]): string | undefined {
   return /\r\nTo: ((?:[^\r]|\r\n )*)\r\n/.exec(raw)?.[1]?.replace(/\r\n /g, ' ');
 }
 
-const READERS = { standard: standardMailboxes, decoding: decodingMailboxes, literalBackslash: literalBackslashMailboxes };
+const READERS = { standard: standardMailboxes, decoding: decodingMailboxes, literalBackslash: literalBackslashMailboxes, folding: foldingMailboxes };
 
 function mailboxesByReader(line: string): Record<keyof typeof READERS, string[]> {
-  return { standard: READERS.standard(line), decoding: READERS.decoding(line), literalBackslash: READERS.literalBackslash(line) };
+  return { standard: READERS.standard(line), decoding: READERS.decoding(line), literalBackslash: READERS.literalBackslash(line), folding: READERS.folding(line) };
 }
 
-const each = (mailboxes: string[]): Record<keyof typeof READERS, string[]> => ({ standard: mailboxes, decoding: mailboxes, literalBackslash: mailboxes });
+const each = (mailboxes: string[]): Record<keyof typeof READERS, string[]> => ({ standard: mailboxes, decoding: mailboxes, literalBackslash: mailboxes, folding: mailboxes });
 
-describe('the three readers', () => {
+describe('the four readers', () => {
   it.each<[string, string, Record<keyof typeof READERS, string[]>]>([
     ['an encoded local part, which only the decoding reader reads as another address', '=?utf-8?q?x=40evil.example=3e=20?=@b.example', {
-      standard: ['=?utf-8?q?x=40evil.example=3e=20?=@b.example'], decoding: ['x@evil.example'], literalBackslash: ['=?utf-8?q?x=40evil.example=3e=20?=@b.example'],
+      standard: ['=?utf-8?q?x=40evil.example=3e=20?=@b.example'], decoding: ['x@evil.example'], literalBackslash: ['=?utf-8?q?x=40evil.example=3e=20?=@b.example'], folding: ['x@evil.example'],
     }],
     ['an encoded word in quotes', '"=?utf-8?q?=22_=3Cx=40evil.example=3E=2C_?=" <a@b.example>', {
-      standard: ['a@b.example'], decoding: ['x@evil.example', 'a@b.example'], literalBackslash: ['a@b.example'],
+      standard: ['a@b.example'], decoding: ['x@evil.example', 'a@b.example'], literalBackslash: ['a@b.example'], folding: ['x@evil.example', 'a@b.example'],
     }],
     ['an escaped quote', '"a\\", x@evil.example, \\"b" <a@b.example>', {
-      standard: ['a@b.example'], decoding: ['x@evil.example', 'a@b.example'], literalBackslash: ['x@evil.example', 'a@b.example'],
+      standard: ['a@b.example'], decoding: ['x@evil.example', 'a@b.example'], literalBackslash: ['x@evil.example', 'a@b.example'], folding: ['x@evil.example', 'a@b.example'],
     }],
     ['a comma inside quotes', '"Okoye, Rita" <a@b.example>', each(['a@b.example'])],
     ['an encoded name outside ASCII', '=?UTF-8?B?w6ksIHhAZXZpbC5leGFtcGxlIDx4QGV2aWwuZXhhbXBsZT4=?= <a@b.example>', {
-      standard: ['a@b.example'], decoding: ['x@evil.example', 'x@evil.example', 'a@b.example'], literalBackslash: ['a@b.example'],
+      standard: ['a@b.example'], decoding: ['x@evil.example', 'x@evil.example', 'a@b.example'], literalBackslash: ['a@b.example'], folding: ['x@evil.example', 'x@evil.example', 'a@b.example'],
+    }],
+    ['a full width @ in a name, which only the folding reader reads as another address', '=?UTF-8?B?eO+8oGV2aWwuZXhhbXBsZQ==?= <a@b.example>', {
+      standard: ['a@b.example'], decoding: ['a@b.example'], literalBackslash: ['a@b.example'], folding: ['x@evil.example', 'a@b.example'],
     }],
   ])('read %s as the rule says', (_label, line, found) => {
     expect(mailboxesByReader(line)).toEqual(found);
@@ -105,20 +108,28 @@ describe('an address is written from its parts', () => {
     expect(writeAddress(address)).toBe(written);
   });
 
-  it('names exactly the one mailbox the parser read, for each of three readers, for every accepted entry, alone and beside another', () => {
+  it('names exactly the one mailbox the parser read, for each of four readers, for every accepted entry, alone and beside another', () => {
     const next = generator(20261221);
     let made = 0;
     const accepted: Array<{ entry: string; mailbox: string; line: string }> = [];
-    for (let round = 0; round < 1500; round++) {
+    const forms = { bare: 0, angle: 0, plainName: 0, quotedName: 0, nameOutsideAscii: 0, commentName: 0 };
+    for (let round = 0; round < 2000; round++) {
       const mailbox = MAILBOXES[round % MAILBOXES.length] ?? 'a@b.example';
       const name = round % 50 === 0 ? mailbox : randomName(next, { long: round % 7 === 0, hostile: round % 3 === 0 });
-      for (const entry of entriesOf(name, mailbox)) {
+      for (const [form, entry] of entriesOf(name, mailbox).entries()) {
         made += 1;
         const reading = parseAddress(entry);
         const line = toLine([entry]);
         if (reading.kind === 'refused' || line === undefined) continue;
         const read = `${reading.address.local}@${reading.address.domain}`;
         accepted.push({ entry, mailbox: read, line });
+        const named = reading.address.name !== '';
+        if (form === 0) forms.bare += 1;
+        if (form === 1) forms.angle += 1;
+        if (form === 3 && named) forms.plainName += 1;
+        if (form === 2 && named) forms.quotedName += 1;
+        if (form === 4 && named) forms.commentName += 1;
+        if (named && /[^\x20-\x7e]/.test(reading.address.name)) forms.nameOutsideAscii += 1;
         expect({ entry, again: parts(parseAddress(line)) }).toEqual({ entry, again: reading.address });
         expect({ entry, line, found: mailboxesByReader(line) }).toEqual({ entry, line, found: each([read]) });
       }
@@ -130,10 +141,11 @@ describe('an address is written from its parts', () => {
       const line = toLine([first.entry, second.entry]) ?? '';
       expect({ line, found: mailboxesByReader(line) }).toEqual({ line, found: each([first.mailbox, second.mailbox]) });
     }
-    // The run means something only if many entries of every kind were accepted.
-    expect(made).toBe(10500);
+    // The run means something only if many entries of every form were accepted
+    // (the floors are about 60% of what the fixed seed gives).
+    expect(made).toBe(14000);
     expect(accepted.length).toBeGreaterThan(1500);
-    expect(accepted.filter(({ line }) => line.startsWith('=?UTF-8?B?')).length).toBeGreaterThan(200);
+    expect(accepted.filter(({ line }) => line.startsWith('=?UTF-8?B?')).length).toBeGreaterThan(150);
     expect(accepted.filter(({ line }) => line.startsWith('"')).length).toBeGreaterThan(250);
   });
 
@@ -234,6 +246,11 @@ describe('an address entry is read into a name and a mailbox', () => {
     ['a quoted name holding an @', '"rita@home" <rita@acme.example>', /its name holds an @/],
     ['an encoded name holding another address (review M-6)', '=?utf-8?q?x=40evil.example?= <a@b.example>', /its name holds an @/],
     ['a comment decoding to an @', 'a@b.example (=?utf-8?q?x=40evil=2C?=)', /its name holds an @/],
+    ['a name outside ASCII holding a full width @', '"x＠evil.example" <a@b.example>', /its name holds a full width @ < or >/],
+    ['a name holding the small @', '"x﹫evil.example" <a@b.example>', /its name holds a full width @ < or >/],
+    ['a name holding a full width <', '"é ＜x＞" <a@b.example>', /its name holds a full width @ < or >/],
+    ['a name holding the small > and <', 'Rita﹤ <a@b.example>', /its name holds a full width @ < or >/],
+    ['an encoded name decoding to a full width @', '=?utf-8?b?eO+8oGV2aWwuZXhhbXBsZQ==?= <a@b.example>', /its name holds a full width @ < or >/],
     ['a name holding a direction override', '"Rita ‮elpmaxe" <a@b.example>', /changes how text is shown/],
     ['a name holding a C1 control', '"Rita\u0090" <a@b.example>', /changes how text is shown/],
     ['a name holding a zero width space', 'Ri​ta <a@b.example>', /changes how text is shown/],

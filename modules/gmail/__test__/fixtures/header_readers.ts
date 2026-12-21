@@ -1,4 +1,4 @@
-// Three readers of an address header line, written from the rule the module
+// Four readers of an address header line, written from the rule the module
 // keeps and from nothing in the module: none imports the parser, the writer or
 // the encoded word reader, so none agrees with the writer by construction.
 // Each returns every mailbox it finds, in order.
@@ -11,6 +11,8 @@
 //   form x@y.
 // - `literalBackslashMailboxes`: RFC 5322 except that a `\` is an ordinary
 //   character, so a quoted string ends at the next `"` whatever stands before.
+// - `foldingMailboxes`: the decoding reader after it has applied Unicode NFKC
+//   to the decoded line, so a full width `＠` or `＜` reads as the plain one.
 
 type Token = { kind: 'quoted' | 'comment' | 'angle' | 'atom'; text: string } | { kind: 'comma' };
 
@@ -127,8 +129,16 @@ export function decodeEveryEncodedWord(line: string): string {
   });
 }
 
-export function decodingMailboxes(line: string): string[] {
-  return decodeEveryEncodedWord(line)
+function splitAndFind(decoded: string): string[] {
+  return decoded
     .split(/[,;]/)
     .flatMap((piece) => piece.match(/[^\s<>"(),;:[\]]+@[^\s<>"(),;:[\]]+/g) ?? []);
+}
+
+export function decodingMailboxes(line: string): string[] {
+  return splitAndFind(decodeEveryEncodedWord(line));
+}
+
+export function foldingMailboxes(line: string): string[] {
+  return splitAndFind(decodeEveryEncodedWord(line).normalize('NFKC'));
 }

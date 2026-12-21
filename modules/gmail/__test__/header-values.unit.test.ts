@@ -8,7 +8,7 @@ import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
 
 import { GmailApiClient } from '../api_client';
 import { buildRfc2822 } from '../compose';
-import { decodingMailboxes, literalBackslashMailboxes, standardMailboxes } from './fixtures/header_readers';
+import { decodingMailboxes, foldingMailboxes, literalBackslashMailboxes, standardMailboxes } from './fixtures/header_readers';
 import { silentLog } from './host';
 import { draftGmailMessage, sendGmailMessage, type GmailReplyTarget } from '../write';
 
@@ -313,14 +313,21 @@ describe('the cases of the third re-read', () => {
 const NAME_QUOTE = 'its name holds a " or a \\, which mail programs read differently: send the address alone, or the name without them';
 const NAME_WORD =
   'its name holds =?, the start of an encoded word this module did not write (one in quotes, in a charset other than UTF-8 or US-ASCII, or not well formed), which a mail program could decode: send the address alone, or the name as plain text';
+const NAME_FULL_WIDTH =
+  'its name holds a full width @ < or > (or the small forms of them), which a mail program that folds them to plain characters reads as a second address: send the address alone, or the name without them';
 const NAME_AT = 'its name holds an @, which a mail program can read as a second address: send the address alone, or the name without it';
-const LOCAL_WORD = 'its local part holds =? or ?=, which a mail program can read as an encoded word';
+const LOCAL_WORD =
+  'its local part holds =? or ?=, which a mail program can read as an encoded word';
 
 const REVIEW_CASES: Array<[string, string, string]> = [
   ['I-1 (a) a local part of encoded word text', '=?utf-8?q?x=40evil.example=3e=20?=@b.example', LOCAL_WORD],
   ['I-1 (b) a quoted name of encoded word text', '"=?utf-8?q?=22_=3Cx=40evil.example=3E=2C_?=" <a@b.example>', NAME_WORD],
   ['I-1 (b) the same name unquoted, in a charset the module does not read', '=?iso-8859-1?q?=22_=3Cx=40evil.example=3E=2C_?= <a@b.example>', NAME_WORD],
   ['I-1 (c) a name outside ASCII holding separators and an address', '"é, x@evil.example <x@evil.example>" <a@b.example>', NAME_AT],
+  ['M-2 a name outside ASCII holding a full width @', '"x＠evil.example" <a@b.example>', NAME_FULL_WIDTH],
+  ['M-2 a name holding the small @', 'x﹫evil.example <a@b.example>', NAME_FULL_WIDTH],
+  ['M-2 a name holding a full width < and >', '"é ＜x＞" <a@b.example>', NAME_FULL_WIDTH],
+  ['M-2 a name holding the small < and >', '"Rita﹤x﹥" <a@b.example>', NAME_FULL_WIDTH],
   ['I-2 a name holding escaped quotes', '"a\\", x@evil.example, \\"b" <a@b.example>', NAME_QUOTE],
   ['I-2 an unquoted encoded word decoding to quotes', '=?utf-8?q?a=22=2C_x=2C_=22b?= <a@b.example>', NAME_QUOTE],
 ];
@@ -348,7 +355,7 @@ describe('a name outside ASCII with a comma', () => {
   const check = (result: Awaited<ReturnType<typeof attempt>>, field: string): void => {
     expect(result.error).toBeUndefined();
     expect(result.text).toContain(`\r\n${field}: ${written}\r\n`);
-    for (const read of [standardMailboxes, decodingMailboxes, literalBackslashMailboxes]) expect(read(written)).toEqual(['a@b.example']);
+    for (const read of [standardMailboxes, decodingMailboxes, literalBackslashMailboxes, foldingMailboxes]) expect(read(written)).toEqual(['a@b.example']);
   };
 
   it('is sent as one encoded word', async () => check(await attempt({ fields: { to: [entry], files: undefined } }), 'To'));

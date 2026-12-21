@@ -60,6 +60,10 @@ function readMailbox(text: string): MailboxReading {
  *  the byte order mark. A name holding one can pass for another address. */
 const CHANGES_HOW_SHOWN = /[\u0080-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 
+/** The full width and small forms of `@ < >`: U+FF20, U+FE6B, U+FF1C, U+FF1E,
+ *  U+FE64, U+FE65. Unicode compatibility folding turns each into the plain one. */
+const FULL_WIDTH_AT_OR_ANGLE = /[\uff20\ufe6b\uff1c\uff1e\ufe64\ufe65]/;
+
 /**
  * Whether a name, as a reader shows it, can go out so that three readers each
  * find the one mailbox: one that follows the standard, one that decodes every
@@ -80,6 +84,13 @@ function fitName(name: string, mailbox: { local: string; domain: string }): { ki
     };
   }
   if (name.includes('@')) return { kind: 'refused', reason: 'its name holds an @, which a mail program can read as a second address: send the address alone, or the name without it' };
+  if (FULL_WIDTH_AT_OR_ANGLE.test(name)) {
+    return {
+      kind: 'refused',
+      reason:
+        'its name holds a full width @ < or > (or the small forms of them), which a mail program that folds them to plain characters reads as a second address: send the address alone, or the name without them',
+    };
+  }
   if (/[^\x20-\x7e]/.test(name) && /[<>]/.test(name)) {
     return {
       kind: 'refused',
