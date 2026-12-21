@@ -1389,6 +1389,16 @@ test('a bundled package with no licence stated is counted and named in the last 
   assert.doesNotMatch(lastLine({ skips: [], standIns: [], pins: undefined, noLicence: [] }), /licence/);
 });
 
+test('against-local-engine.sh says of the list what is true now: made from the offline install\'s lock, and the gate against the real registry was not run; it does not say npm did not make it', () => {
+  const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
+  const line = script.split('\n').find((each) => each.includes('stood_in "$module: npm-shrinkwrap.json'));
+  assert.ok(line !== undefined, 'a clause about the list');
+  assert.ok(!/npm did not make/.test(script), 'no release has npm make the list');
+  assert.match(line, /made it from the offline install's pnpm-lock\.yaml \(with this proof's holds and pins, peers included\)/);
+  assert.match(line, /the gate against the real registry \(scripts\/install-matches-shrinkwrap\.mjs, which installs the tarball the way listen-fire add does and compares it with the list\) was not run/);
+  assert.ok(!/--npm/.test(line), 'the clause names no way npm makes the list');
+});
+
 test('against-local-engine.sh builds its last line with proof-line.mjs and prints no bare pass line', () => {
   const script = fs.readFileSync(path.join(here, 'against-local-engine.sh'), 'utf8');
   assert.match(script, /scripts\/proof-line\.mjs/);
