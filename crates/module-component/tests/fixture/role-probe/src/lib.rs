@@ -104,6 +104,10 @@ async fn while_waiting<T>(first: impl Future<Output = ()>, then: impl Future<Out
 }
 
 async fn answer(request: &Value) -> Result<Value, Refused> {
+    // The envelope rules every slot module keeps, so the module test kit's judgments of them pass and it judges the limiting.
+    if request["protocolVersion"].as_str().is_some_and(|version| version != "2") {
+        return Err(Refused { code: "protocol_version", message: "the probe speaks protocol 2".to_owned() });
+    }
     let params = &request["params"];
     let settings = &request["settings"];
     match request["method"].as_str().unwrap_or_default() {
@@ -268,6 +272,6 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             let read = connection.read(1).await.map_err(Refused::net)?;
             Ok(json!({ "read": read.len() }))
         }
-        other => Err(Refused { code: "UNKNOWN_METHOD", message: format!("the probe has no method {other}") }),
+        other => Err(Refused { code: "method_not_implemented", message: format!("the probe has no method {other}") }),
     }
 }

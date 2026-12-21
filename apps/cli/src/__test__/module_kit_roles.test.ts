@@ -408,3 +408,56 @@ test('a module that fills the wake role is refused with its code, as the kit\'s 
   assert.equal(ran.code, 2, ran.out);
   assert.ok(ran.out.includes('wake=@acme/models-echo fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge, ocr and files roles. (MODULE_ROLE_NOT_SUPPORTED) listen-fire modules test cannot test it, so it cannot be listed yet; the kit tests a module that fills one of those roles.'), ran.out);
 });
+
+// A limiter keeps its count in a database the person gives (`--setting <the address setting>=…?sslmode=disable`); the kit
+// never finds one. The probe (crates/module-component/tests/fixture/role-probe, built before the tests) fills the limiter
+// role and grants everything; its manifest marks `target` as its address. The runs with a database are in
+// integration/module_kit_limiter_postgres.test.ts.
+const PROBE = join(resolve(__dirname, '../../../..'), 'crates/module-component/tests/fixture/role-probe/role-probe.wasm');
+
+function probeFolder(t: { after(fn: () => void): void }, kitBlock: object = {}): string {
+  const at = mkdtempSync(join(tmpdir(), 'lf-kit-limiter-'));
+  t.after(() => rmSync(at, { recursive: true, force: true }));
+  copyFileSync(PROBE, join(at, 'role-probe.wasm'));
+  const lf = { name: '@acme/probe', role: 'limiter', component: 'role-probe.wasm', capabilities: ['connect'], reaches: [], kit: kitBlock };
+  writeFileSync(join(at, 'package.json'), JSON.stringify({ name: '@acme/probe', version: '1.0.0', lf }, null, 2));
+  return at;
+}
+
+function kitWith(at: string, args: string[]): { code: number; out: string } {
+  const cache = mkdtempSync(join(tmpdir(), 'lf-kit-role-cache-'));
+  const [bin, argv] = lfCommand(['modules', 'test', at, ...args]);
+  const ran = spawnSync(bin, argv, { cwd: at, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', LF_CACHE_DIR: cache } });
+  rmSync(cache, { recursive: true, force: true });
+  return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
+}
+
+test('a limiter given no database is judged on section 2.0 alone, names each case it did not judge, and exits 2', (t) => {
+  const ran = kit(probeFolder(t));
+  assert.equal(ran.code, 2, ran.out);
+  for (const line of [
+    'database                    none given',
+    'manifest                    names the limiter role and lists limiter.open, limiter.acquire, limiter.release, limiter.throttle',
+    'a method it does not have   refused as method_not_implemented (limiter.noSuchMethod)',
+    'an older protocol           refused as protocol_version (manifest under protocol 1)',
+    'not judged                  no database (give one with --setting target=postgres://…?sslmode=disable): a call under no limit is granted',
+    '; the 35 refused requests; the bucket sizes; two callers at once; the database goes away; the database never answers\n',
+    "\nthe kit's own error, not a verdict on the module: 22 judgments need a database, and none was given. Report written to ",
+  ]) {
+    assert.ok(ran.out.includes(line), `${line}\n---\n${ran.out}`);
+  }
+  assert.ok(!ran.out.includes('FAIL'), ran.out);
+});
+
+test('a database address that asks for TLS, or one given in the block, is refused by name before anything starts, its password never printed', (t) => {
+  for (const address of ['postgres://lf:pw-never-printed@127.0.0.1:9/lf_kit', 'postgres://lf:pw-never-printed@127.0.0.1:9/lf_kit?sslmode=require']) {
+    const ran = kitWith(probeFolder(t), ['--setting', `target=${address}`]);
+    assert.equal(ran.code, 2, ran.out);
+    assert.ok(ran.out.includes("the kit's own error, not a verdict on the module: --setting target asks for TLS ("), ran.out);
+    assert.ok(!ran.out.includes('pw-never-printed'), ran.out);
+  }
+  const inBlock = kit(probeFolder(t, { settings: { target: 'postgres://lf:pw-never-printed@127.0.0.1:9/lf_kit?sslmode=disable' } }));
+  assert.equal(inBlock.code, 2, inBlock.out);
+  assert.ok(inBlock.out.includes('lf.kit.settings gives target, the database address: the kit never has a default database; give one with --setting target=…'), inBlock.out);
+  assert.ok(!inBlock.out.includes('pw-never-printed'), inBlock.out);
+});
