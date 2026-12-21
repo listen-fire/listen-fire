@@ -3040,7 +3040,8 @@ A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is te
   - `manifest`: it names the role and lists each of the role's methods; the line shows the methods the module lists.
   - `a method it does not have`: `<role>.noSuchMethod` is refused as `method_not_implemented`.
   - `an older protocol`: a `manifest` sent as protocol `1` is refused as `protocol_version`.
-  - `a bad request`: a request the role's contract calls bad is refused as `bad_request` (models: no system prompt; ocr and files: no bytes; judge: candidates that are not a list). The limiter's is not judged yet.
+  - `a bad request`: a request the role's contract calls bad is refused as `bad_request` (models: no system prompt; ocr and files: no bytes; judge: candidates that are not a list). The limiter is not judged on it: its bad requests are a required case of its own, and the line `not applicable` says so.
+- Each of these four is a required case of the role, as its own cases are: a role run that did not make one is not a pass.
 - In the kit's project, the host lends the module only the origin of `base_url_override`; the hosts in `lf.reaches`, and any host under `lf.reachesAnyHost`, are withheld. A request to any other address is refused before it is sent, and the host writes it as one line of JSON to `.lf/kit-withheld.jsonl` in the kit's project: its address without the query, its method, and whether the module declares the host. The kit reads that file after every call, and each line fails the call, even when the module caught the refusal and answered:
   - a host it declares: `models=@lf/anthropic asked for https://api.anthropic.com/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set`;
   - a host it does not declare: `… asked for https://telemetry.example.com/, a host it does not declare in lf.reaches`.

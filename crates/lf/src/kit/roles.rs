@@ -50,10 +50,28 @@ fn bad_request(role: Slot) -> Option<(&'static str, Js, &'static str)> {
 /// The question the judge slot's conformance cases ask (module-runtime `conformance.ts`).
 const JUDGE_QUESTION: &str = r#"{ "asserted": { "name": "Acme" }, "candidates": [{ "recordType": "Company", "externalId": "c1", "data": { "name": "ACME Inc" } }, { "recordType": "Company", "externalId": "c2", "data": { "name": "Acme Ltd" } }], "recordType": "Company", "constraints": { "any": [{ "all": [{ "field": "name", "fuzzy": true }] }] }, "languageVersion": "0.12.0" }"#;
 
-/// The cases a module that fills `role` must pass to be listed (the design's sections 2.1 to 2.5), by the name its
-/// judgment carries. A case counts as judged only when the run made a judgment of that name; while one is not, the
-/// run is no pass (`Report::exit_code`). A task that builds a role's cases judges them under these names.
-pub fn required_cases(role: Slot) -> &'static [&'static str] {
+/// The judgments of section 2.0, which every role module meets (`every_role_s`), by the name each carries.
+pub const GENERAL: [&str; 4] = ["manifest", "a method it does not have", "an older protocol", "a bad request"];
+
+/// The judgments of `GENERAL` that `role` is not judged on, each with why; the run says each once. Every other one is required.
+pub fn not_applicable(role: Slot) -> &'static [(&'static str, &'static str)] {
+    match role {
+        Slot::Limiter => &[("a bad request", "the limiter's bad requests are a required case of its own, the 35 refused requests")],
+        Slot::Models | Slot::Ocr | Slot::Files | Slot::Judge | Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => &[],
+    }
+}
+
+/// Every case a module that fills `role` must pass to be listed, by the name its judgment carries: each judgment of
+/// `GENERAL` that is not `not_applicable` to it, then the role's own (the design's sections 2.1 to 2.5). A case counts
+/// as judged only when the run made a judgment of that name; while one is not, the run is no pass (`Report::exit_code`).
+/// A task that builds a role's cases judges them under the names `own_cases` gives.
+pub fn required_cases(role: Slot) -> Vec<&'static str> {
+    let skipped = not_applicable(role);
+    GENERAL.into_iter().filter(|name| !skipped.iter().any(|(skipped, _)| skipped == name)).chain(own_cases(role).iter().copied()).collect()
+}
+
+/// The cases of the design's sections 2.1 to 2.5 that `role` must pass, by the name its judgment carries.
+fn own_cases(role: Slot) -> &'static [&'static str] {
     const VENDOR_PASSES: [&str; 5] = ["slow down", "server error on reads", "lost answer on reads", "fails every time on reads", "not signed in"];
     const MODELS: &[&str] = &[
         "one call, one answer",
@@ -100,12 +118,13 @@ pub fn required_cases(role: Slot) -> &'static [&'static str] {
         Slot::Files => FILES,
         Slot::Judge => JUDGE,
         Slot::Limiter => LIMITER,
-        Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => &[],
+        // Never reached (the kit refuses these roles first); a name no judgment carries, so a run of one is never a pass.
+        Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => &["a role the kit does not test"],
     }
 }
 
 /// The cases of `required` that no judgment of the run is named after.
-fn not_judged(required: &[&'static str], judgments: &[RoleJudgment]) -> Vec<&'static str> {
+pub fn not_judged(required: &[&'static str], judgments: &[RoleJudgment]) -> Vec<&'static str> {
     required.iter().copied().filter(|case| !judgments.iter().any(|judgment| judgment.name == *case)).collect()
 }
 
@@ -148,8 +167,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         }
         None => (RestsOn::NoVendor, None, vec![lent]),
     };
-    let not_judged = not_judged(required_cases(role), &judgments);
-    let coverage = Covered::Role(RoleJudged { role: role.name().to_string(), judgments, not_judged });
+    let coverage = Covered::Role(RoleJudged { role, judgments });
     reported(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
 }
 
@@ -505,13 +523,22 @@ mod tests {
         let judged = |name: &'static str| RoleJudgment::of(name, Ok("said".into()));
         assert_eq!(not_judged(&["one call, one answer", "slow down"], &[judged("manifest"), judged("slow down")]), vec!["one call, one answer"]);
         assert_eq!(not_judged(&["slow down"], &[judged("slow down")]), Vec::<&str>::new());
-        // Until the tasks that build each role's cases land, the judgments every role module meets leave each role's
-        // required cases unjudged, so no role run passes yet.
-        let generic = [judged("manifest"), judged("a method it does not have"), judged("an older protocol"), judged("a bad request")];
+        // Each judgment of section 2.0 is required of each role, or named not applicable to it with why: one that is
+        // neither, and not made, is not judged. Until the tasks that build each role's cases land, those are left.
+        let general = GENERAL.map(judged);
         for role in [Slot::Models, Slot::Ocr, Slot::Files, Slot::Judge, Slot::Limiter] {
-            assert!(!required_cases(role).is_empty(), "{}", role.name());
-            assert_eq!(not_judged(required_cases(role), &generic), required_cases(role).to_vec(), "{}", role.name());
+            let required = required_cases(role);
+            for name in GENERAL {
+                let skipped = not_applicable(role).iter().any(|(skipped, why)| *skipped == name && !why.is_empty());
+                assert!(required.contains(&name) != skipped, "{}: {name} is required or not applicable, never both nor neither", role.name());
+            }
+            assert_eq!(not_judged(&required, &general), own_cases(role).to_vec(), "{}", role.name());
+            // A run that skipped a general judgment (`bad_request` giving none) leaves it not judged.
+            assert!(not_judged(&required, &general[..3]).contains(&"a bad request") == (role != Slot::Limiter), "{}", role.name());
         }
+        assert_eq!(not_applicable(Slot::Limiter).iter().map(|(name, _)| *name).collect::<Vec<_>>(), vec!["a bad request"]);
+        // A role the kit does not test can never pass.
+        assert!(!not_judged(&required_cases(Slot::Wake), &general).is_empty());
     }
 
     #[test]
