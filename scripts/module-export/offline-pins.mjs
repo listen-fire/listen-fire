@@ -104,7 +104,10 @@ export function checkInstalled({ modulesFolder, manifests, packed, semver }) {
         const file = path.join(modulesFolder, folder, 'node_modules', name, 'package.json');
         const where = `modules/${folder}/package.json`;
         if (!fs.existsSync(file)) {
-          if (field === 'peerDependencies') continue;
+          if (field === 'peerDependencies') {
+            lines.push(`${where} ${field} ${name} "${range}": not installed under the module, so not checked`);
+            continue;
+          }
           throw new Refusal(`Expected ${where} ${field} ${name} to be installed in ${path.dirname(file)}; it is not.`);
         }
         const version = JSON.parse(fs.readFileSync(file, 'utf8')).version;

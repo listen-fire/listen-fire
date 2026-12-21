@@ -82,7 +82,9 @@ if [ "$kind" = process ]; then
 else
   step "NOTICE"
   [ -f "$root/NOTICE" ] || { echo "Expected NOTICE in $root, listing the packages this module bundles; found none. Make it with node scripts/write-notice.mjs modules/$name and commit it." >&2; exit 1; }
-  node "$root/scripts/write-notice.mjs" "$folder" --stdout | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
+  # An assignment first, so a writer that fails (a module with no component.ts, say) is said to have failed, not to differ.
+  made="$(node "$root/scripts/write-notice.mjs" "$folder" --stdout)" || { echo "Expected node scripts/write-notice.mjs modules/$name to make NOTICE; it failed (above)." >&2; exit 1; }
+  printf '%s\n' "$made" | cmp -s - "$root/NOTICE" || { echo "Expected NOTICE to equal the output of node scripts/write-notice.mjs modules/$name, the packages the install bundles; it differs. Run that command and commit the file." >&2; exit 1; }
 fi
 
 cd "$folder"

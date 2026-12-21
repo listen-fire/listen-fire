@@ -948,6 +948,26 @@ const checkModuleRoot = (manifest) => {
 const checkModule = (root) => spawnSync(path.join(root, 'scripts/check-module.sh'), ['modules/foo'], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, LF_PROGRAMS: path.join(root, 'bin/listen-fire') } });
 const SCRIPTS = { 'code:type-check': 'tsc', test: 'jest' };
 
+test('read-module: "private" that is not true or false (the text "true", say) is refused by name, not read as not private', () => {
+  const text = rootWithModule('foo', { name: '@listen-fire/foo', private: 'true', lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
+  for (const field of ['private', 'npm-package']) {
+    const refused = readModule(text, 'foo', field);
+    assert.equal(refused.status, 1, field);
+    assert.match(refused.stderr, /Expected modules\/foo\/package\.json to give private as true or false; found "true"/);
+  }
+});
+
+test('installed: a peer dependency the module does not have installed is named as not checked, not passed over', () => {
+  const root = fs.realpathSync(scratch());
+  const manifests = manifestsOf({ peerDependencies: { '@listen-fire/engine': '>=0.18.0' } });
+  assert.deepEqual(checkInstalled({ modulesFolder: root, manifests, packed: [], semver }), ['modules/foo/package.json peerDependencies @listen-fire/engine ">=0.18.0": not installed under the module, so not checked']);
+});
+
+test('check-module: a NOTICE the writer cannot make is said so, not reported as one that differs', () => {
+  const script = fs.readFileSync(path.join(here, 'check-module.sh'), 'utf8');
+  assert.match(script, /to make NOTICE; it failed/);
+});
+
 test('check-module: an adapter with no test script or no type check script fails by name', () => {
   for (const [missing, said] of [['test', /to have a test script, as an adapter does/], ['code:type-check', /to have a code:type-check script, as an adapter does/]]) {
     const { [missing]: _left, ...scripts } = SCRIPTS;

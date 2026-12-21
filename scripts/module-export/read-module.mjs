@@ -50,6 +50,11 @@ if (dirname(folder) !== join(root, 'modules') || !existsSync(join(folder, 'packa
 const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
 const where = `modules/${name}/package.json`;
 // Read from the module's own files, never from its folder's name.
+// `"private": "true"` is no true: a text there would read as an adapter that is not private.
+const isPrivate = () => {
+  if (manifest.private !== undefined && typeof manifest.private !== 'boolean') fail(`Expected ${where} to give private as true or false; found ${JSON.stringify(manifest.private)}.`);
+  return manifest.private === true;
+};
 const kindOf = () => {
   if (manifest.lf !== null && typeof manifest.lf === 'object') return manifest.lf.role === undefined ? 'adapter' : 'role';
   if (readdirSync(folder).some((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file))) return 'process';
@@ -81,7 +86,7 @@ switch (field) {
     break;
   }
   case 'private':
-    console.log(manifest.private === true ? 'true' : 'false');
+    console.log(isPrivate() ? 'true' : 'false');
     break;
   case 'role':
     console.log(manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role'));
@@ -91,12 +96,12 @@ switch (field) {
     break;
   case 'npm-package': {
     if (kindOf() === 'process') {
-      if (manifest.private === true) fail(`A process module is published as an npm package and nothing else: \`private\` is set in ${where}. Remove "private" from it.`);
+      if (isPrivate()) fail(`A process module is published as an npm package and nothing else: \`private\` is set in ${where}. Remove "private" from it.`);
       console.log('true');
       break;
     }
     const role = manifest.lf?.role === undefined ? '' : text(manifest.lf.role, 'lf.role');
-    if (role === '' && manifest.private === true) {
+    if (role === '' && isPrivate()) {
       fail(`An adapter is published as an npm package: \`private\` is set in ${where}, and the module fills no role (it has no lf.role), so no npm build, pack or load would run for it. Remove "private" from it, or give it the lf.role it fills.`);
     }
     console.log(role === '' ? 'true' : 'false');
