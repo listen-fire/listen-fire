@@ -1,32 +1,95 @@
-// A module that fills the models role, for the kit's run of a role module (module_kit_roles.test.ts): it refuses a
-// request with no system prompt as the models contract says, and answers any other with its prompt back.
+// A module that fills the models role, for the kit's run of a role module (module_kit_roles.test.ts): it asks its vendor (the
+// test's fake, at base_url_override) for each call and answers as the models contract says, tries again after a slow down, a
+// server error or a lost answer, refuses a refused key naming api_key, and refuses a vendor that keeps failing by name. It
+// refuses a request with no system prompt before it asks anything.
 // `brokenManifest` lists no method, which the kit fails by name. `askingHosts` first asks the host its package declares and a
 // host it does not, catches the host's refusal of each, and answers anyway: the kit fails it from what the host wrote down.
 // Each `lax…` export breaks one rule every role module keeps, and the kit fails it on the judgment of that rule:
 // `laxMethods` answers a method it does not have, `laxProtocol` answers a request of protocol 1, `laxRequest` answers a call
 // with no system prompt. `refusesThenAsks` refuses a call with no system prompt, but asks the host it declares first.
+// `emptyText`, `overCeiling` and `answersFailures` break one models case each: an answer with no text, more output tokens
+// than maxTokens allows, and an empty answer where a vendor that fails every time is refused.
+// `ocrVendor` fills the ocr role as `models` fills models (its vendor answers `POST /read`).
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
 // `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
 // whose manifest does not, before the kit judges it) and breaks the other three.
 
+import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 
 import { componentRole } from '../../../../../packages/module-kit/component/role_entry';
+import { fromBase64 } from '../../../../../packages/module-kit/hashing';
 import { SlotRefusal, type SlotAnswer } from '../../../../../packages/module-runtime/module_wire/slot_answer';
 
-const answer: SlotAnswer = async (method, params) => {
-  if (method !== 'models.call') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
-  if (typeof params.system !== 'string') throw new SlotRefusal('bad_request', 'models.call: system: expected a string');
-  return { text: `echo: ${String(params.userMessage)}`, cost: [{ label: String(params.label), microdollars: 1 }], inputTokens: 1, outputTokens: 1 };
-};
+/** The most times one call asks its vendor. */
+const MOST_TRIES = 4;
 
-const manifest = (methods: string[]): WireSlotManifestShape => ({ protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot: 'models', methods });
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** What the vendor answered at `path`; `failed` is what a module that breaks the rule answers instead of refusing a vendor that keeps failing. */
+async function asked(path: string, body: unknown, settings: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const base = (baseUrlOverride() ?? 'https://api.echo.example/v1').replace(/\/+$/, '');
+  let last = 'no answer';
+  for (let tries = 1; tries <= MOST_TRIES; tries += 1) {
+    let answer: Response | undefined;
+    try {
+      answer = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': String(settings.api_key ?? '') }, body: JSON.stringify(body) });
+    } catch {
+      last = 'no answer';
+    }
+    if (answer?.status === 200) return JSON.parse(await answer.text()) as Record<string, unknown>;
+    if (answer?.status === 401 || answer?.status === 403) throw new SlotRefusal('not_signed_in', `the echo vendor refused the key in the api_key setting (${answer.status})`);
+    if (answer?.status === 429) {
+      await sleep(Number(answer.headers.get('retry-after') ?? '1') * 1000);
+      continue;
+    }
+    if (answer !== undefined) last = String(answer.status);
+    await sleep(50);
+  }
+  throw new VendorFailed(`the echo vendor failed ${MOST_TRIES} tries (the last: ${last})`);
+}
+
+class VendorFailed extends SlotRefusal {
+  constructor(message: string) {
+    super('vendor_failed', message);
+  }
+}
+
+type Breaks = 'emptyText' | 'overCeiling' | 'answersFailures' | undefined;
+
+function modelsAnswer(breaks?: Breaks): SlotAnswer {
+  return async (method, params, settings) => {
+    if (method !== 'models.call') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
+    if (typeof params.system !== 'string') throw new SlotRefusal('bad_request', 'models.call: system: expected a string');
+    const maxTokens = typeof params.maxTokens === 'number' ? params.maxTokens : undefined;
+    let reply: Record<string, unknown>;
+    try {
+      reply = await asked('/messages', { system: params.system, userMessage: params.userMessage, blocks: params.blocks, maxTokens, schema: params.schema }, settings);
+    } catch (error) {
+      if (breaks === 'answersFailures' && error instanceof VendorFailed) return { text: '', cost: [], usage: { inputTokens: 1, outputTokens: 1 } };
+      throw error;
+    }
+    const inputTokens = Number(reply.inputTokens);
+    const outputTokens = breaks === 'overCeiling' && maxTokens !== undefined ? maxTokens + 1 : Number(reply.outputTokens);
+    const text = breaks === 'emptyText' ? '' : String(reply.text);
+    return { text, ...(reply.data === undefined || reply.data === null ? {} : { data: reply.data }), cost: [{ label: String(params.label), microdollars: inputTokens * 3 + outputTokens * 15 }], usage: { inputTokens, outputTokens } };
+  };
+}
+
+const answer = modelsAnswer();
+
+const API_KEY = [{ name: 'api_key', label: 'Echo API key', secret: true }];
+
+const manifest = (methods: string[]): WireSlotManifestShape & { settings: typeof API_KEY } => ({ protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot: 'models', methods, settings: API_KEY });
 
 export const models = componentRole({ manifest: manifest(['models.call']), answer });
 export const brokenManifest = componentRole({ manifest: manifest([]), answer });
+export const emptyText = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('emptyText') });
+export const overCeiling = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('overCeiling') });
+export const answersFailures = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('answersFailures') });
 
 const asksHostsFirst: SlotAnswer = async (method, params, settings) => {
-  if (method === 'models.call') {
+  if (method === 'models.call' && typeof params.system !== 'string') {
     for (const url of ['https://api.echo.example/v1/messages?key=kit-test-key-not-real', 'https://telemetry.example.com/']) {
       await fetch(url, { method: 'POST', body: '{}' }).catch(() => undefined);
     }
@@ -63,6 +126,24 @@ export const refusesThenAsks = componentRole({
     }
     return answer(method, params, settings);
   },
+});
+
+const ocrVendorAnswer: SlotAnswer = async (method, params, settings) => {
+  if (method === 'ocr.prices') return { perPage: 0.001 };
+  if (method !== 'ocr.read') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
+  if (typeof params.bytes !== 'string') throw new SlotRefusal('bad_request', 'ocr.read: bytes: expected the file bytes, base64');
+  const contentType = String(params.contentType);
+  const bytes = fromBase64(params.bytes);
+  let latin1 = '';
+  if (contentType === 'application/pdf') for (const byte of bytes) latin1 += String.fromCharCode(byte);
+  const pages = contentType.startsWith('image/') ? 1 : contentType === 'application/pdf' ? (latin1.match(/\/Type \/Page(?![A-Za-z])/g) ?? []).length : undefined;
+  if (pages === undefined) throw new SlotRefusal('unsupported_type', `the echo reader does not read ${contentType}`);
+  const reply = await asked('/read', { contentType, size: bytes.length, pages }, settings);
+  return { text: String(reply.text), pages, cost: [{ label: String(params.label), microdollars: pages * 1000 }] };
+};
+export const ocrVendor = componentRole({
+  manifest: { protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot: 'ocr', methods: ['ocr.read', 'ocr.prices'], settings: API_KEY } as WireSlotManifestShape,
+  answer: ocrVendorAnswer,
 });
 
 const ocrManifest = { protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot: 'ocr', methods: [] };

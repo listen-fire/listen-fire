@@ -1,7 +1,7 @@
 // Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
 // build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|ocr-vendor]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,10 @@ export async function buildModelsEcho(which = 'good') {
     'ocr-lax': ['ocr_lax_component.ts', 'ocr-lax.wasm', 'ocr'],
     'files-lax': ['files_lax_component.ts', 'files-lax.wasm', 'files'],
     'judge-lax': ['judge_lax_component.ts', 'judge-lax.wasm', 'judge'],
+    'empty-text': ['empty_text_component.ts', 'empty-text.wasm'],
+    'over-ceiling': ['over_ceiling_component.ts', 'over-ceiling.wasm'],
+    'answers-failures': ['answers_failures_component.ts', 'answers-failures.wasm'],
+    'ocr-vendor': ['ocr_vendor_component.ts', 'ocr-vendor.wasm', 'ocr'],
   };
   const [entry, out, role = 'models'] = built[which] ?? built.good;
   await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role });

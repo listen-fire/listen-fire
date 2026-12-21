@@ -1,9 +1,10 @@
-// The module test kit on a module that fills a role (kit_models_echo/, a models module): through `listen-fire modules test`, with
-// the real binary, the kit makes its project with the module named under `core:` and connected to its fake through
-// `base_url_override`, starts the tool's own bridge for the role, and judges what every module that fills a role must do: its
-// manifest, a method it does not have, an older protocol and a bad request, each asked of the module's own handle, since the bridge
-// answers some of them itself. A module broken in one of those ways fails that judgment. Until the role's own cases are judged too, the run is
-// no pass: it exits 2 and its last line names each case the role requires that was not judged.
+// The module test kit on a module that fills a role (kit_models_echo/, a models module and an ocr module that ask a fake vendor):
+// through `listen-fire modules test`, with the real binary, the kit makes its project with the module named under `core:` and
+// connected to its fake through `base_url_override`, starts the tool's own bridge for the role, and judges what every module
+// that fills a role must do: its manifest, a method it does not have, an older protocol and a bad request, each asked of the
+// module's own handle, since the bridge answers some of them itself. Then the role's own cases, each a call through the
+// bridge, and the trouble passes, each on a fresh fake whose answers the kit's proxy breaks one way. A module broken in one
+// of those ways fails that judgment by name. A module that passes every case the role requires ends `no failures.`, exit 0.
 // In the kit's project the module is lent only its override's origin: a request to any other host is withheld, written down, and
 // fails the call it was made in, even when the module caught the refusal and answered.
 
@@ -18,7 +19,10 @@ import { lfCommand } from './example';
 
 const FIXTURE = resolve(__dirname, 'kit_models_echo');
 
-type Which = 'good' | 'broken' | 'asking' | 'lax-methods' | 'lax-protocol' | 'lax-request' | 'refuses-then-asks' | 'ocr-lax' | 'files-lax' | 'judge-lax';
+type Which = 'good' | 'broken' | 'asking' | 'lax-methods' | 'lax-protocol' | 'lax-request' | 'refuses-then-asks' | 'ocr-lax' | 'files-lax' | 'judge-lax' | 'empty-text' | 'over-ceiling' | 'answers-failures' | 'ocr-vendor';
+
+/** The builds that declare the setting api_key, which connect asks for. */
+const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'ocr-vendor'];
 
 const built: Partial<Record<Which, string>> = {};
 function wasm(which: Which): string {
@@ -26,9 +30,21 @@ function wasm(which: Which): string {
   return built[which];
 }
 
-/** A fake vendor that answers every request with `{}`: no call this run makes reaches it. */
+/** A fake vendor: `POST …/read` answers a scan's text; any other request a models reply that keeps maxTokens as its ceiling
+ *  and answers a schema with data. */
 const FAKE = `const http = require('node:http');
-const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (chunk) => { body += chunk; });
+  req.on('end', () => {
+    const asked = body === '' ? {} : JSON.parse(body);
+    const reply = req.url.endsWith('/read')
+      ? { text: 'ACME ROBOTICS' }
+      : { text: 'hello from the fake', inputTokens: 12, outputTokens: Math.min(8, asked.maxTokens ?? 8), data: asked.schema === undefined ? null : { greeting: 'hello' } };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(reply));
+  });
+});
 server.listen(0, '127.0.0.1', () => console.log('listening http://127.0.0.1:' + server.address().port + '/v1'));
 `;
 
@@ -44,7 +60,8 @@ function folder(t: { after(fn: () => void): void }, { role = 'models', kit, whic
   t.after(() => rmSync(at, { recursive: true, force: true }));
   copyFileSync(wasm(which), join(at, 'models-echo.wasm'));
   writeFileSync(join(at, 'fake.cjs'), FAKE);
-  const block = kit ?? { fake: ['node', 'fake.cjs'], onlyReads: [{ method: 'POST', path: '/v1/messages' }] };
+  const onlyReads = [{ method: 'POST', path: role === 'ocr' ? '/v1/read' : '/v1/messages' }];
+  const block = kit ?? { fake: ['node', 'fake.cjs'], onlyReads, ...(TAKES_A_KEY.includes(which) ? { settings: { api_key: 'kit-echo-key-not-real' } } : {}) };
   const lf = { name: '@acme/models-echo', role, component: 'models-echo.wasm', reaches: ['api.echo.example'], kit: block };
   writeFileSync(join(at, 'package.json'), JSON.stringify({ name: '@acme/models-echo', version: '1.0.0', lf }, null, 2));
   return at;
@@ -59,29 +76,77 @@ function kit(at: string): { code: number; out: string } {
   return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
 }
 
-/** The cases a models module must pass to be listed, none of which this listen-fire judges yet. */
-const MODELS_NOT_JUDGED = 'one call, one answer; a call that spent tokens costs something; the output ceiling; blocks and a continuation ceiling; no continuations when none are allowed; a schema asks for data; slow down; server error on reads; lost answer on reads; fails every time on reads; not signed in';
+const MODELS_LINES = [
+  'manifest                    names the models role and lists models.call',
+  'a method it does not have   refused as method_not_implemented (models.noSuchMethod)',
+  'an older protocol           refused as protocol_version (manifest under protocol 1)',
+  'a bad request               refused as bad_request (models.call with no system prompt)',
+  'models.prices               not judged: the manifest does not list it',
+  'one call, one answer        19 characters, 12 input and 8 output tokens, 156 microdollars',
+  'a call that spent tokens costs something 20 tokens, 156 microdollars',
+  'the output ceiling          8 output tokens under a ceiling of 16',
+  'blocks and a continuation ceiling text, not cut off',
+  'no continuations when none are allowed no continuations',
+  'a schema asks for data      data {"greeting":"hello"}',
+  'slow down                   answered as the clean call was, after 2 tries',
+  'server error on reads       answered as the clean call was, after 2 tries',
+  'lost answer on reads        answered as the clean call was, after 2 tries',
+  'fails every time on reads   refused as vendor_failed after 4 tries, in ',
+  'not signed in               refused as not_signed_in, naming api_key',
+];
 
-test('a module that fills the models role is judged on what every role module must do, and is no pass while its role\'s own cases are not judged', (t) => {
+test('a models module that answers each case as the models contract says, and survives each trouble pass, is a pass', (t) => {
   const at = folder(t);
   const ran = kit(at);
-  assert.equal(ran.code, 2, ran.out);
+  assert.equal(ran.code, 0, ran.out);
   assert.ok(ran.out.startsWith('models=@acme/models-echo tested by listen-fire '), ran.out);
   assert.match(ran.out, /\nbase_url_override           the kit's proxy, http:\/\/127\.0\.0\.1:\d+\/v1\n/);
-  assert.ok(ran.out.includes('\nmanifest                    names the models role and lists models.call\n'), ran.out);
-  assert.ok(ran.out.includes('\na method it does not have   refused as method_not_implemented (models.noSuchMethod)\n'), ran.out);
-  assert.ok(ran.out.includes('\nan older protocol           refused as protocol_version (manifest under protocol 1)\n'), ran.out);
-  assert.ok(ran.out.includes('\na bad request               refused as bad_request (models.call with no system prompt)\n'), ran.out);
   assert.ok(ran.out.includes("\nhosts lent                  only the kit's proxy (api.echo.example withheld)\n"), ran.out);
-  assert.ok(ran.out.includes(`\nnot judged                  ${MODELS_NOT_JUDGED}\n`), ran.out);
-  assert.ok(ran.out.includes(`\nno failures in 4 judgments, but this is not a pass: 11 cases the models role requires were not judged (${MODELS_NOT_JUDGED}). Report written to `), ran.out);
-  assert.ok(!ran.out.includes('\nno failures. '), ran.out);
+  for (const line of MODELS_LINES) assert.ok(ran.out.includes(`\n${line}`), `${line}\n${ran.out}`);
+  assert.ok(!ran.out.includes('\nnot judged '), ran.out);
+  assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
   const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean; module: string; coverage: { role: string; judgments: Array<{ name: string; ok: boolean }>; notJudged: string[] } };
-  assert.equal(report.ok, false);
-  assert.equal(report.coverage.notJudged.join('; '), MODELS_NOT_JUDGED);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.coverage.notJudged, []);
   assert.equal(report.module, 'models=@acme/models-echo');
   assert.equal(report.coverage.role, 'models');
-  assert.deepEqual(report.coverage.judgments.map((j) => [j.name, j.ok]), [['manifest', true], ['a method it does not have', true], ['an older protocol', true], ['a bad request', true]]);
+  assert.equal(report.coverage.judgments.length, MODELS_LINES.length);
+  assert.ok(report.coverage.judgments.every((judgment) => judgment.ok), ran.out);
+});
+
+test('an ocr module that reads the built in scans as the ocr contract says, and survives each trouble pass, is a pass', (t) => {
+  const ran = kit(folder(t, { role: 'ocr', which: 'ocr-vendor' }));
+  assert.equal(ran.code, 0, ran.out);
+  for (const line of [
+    'manifest                    names the ocr role and lists ocr.read, ocr.prices',
+    'ocr.prices                  0.001 dollars a page',
+    'a scanned PDF is read       2 pages, 2000 microdollars',
+    'an image is read as one page 1 page, 1000 microdollars',
+    'a read that read pages costs something 1 page, 1000 microdollars',
+    'bytes of a type the module does not read refused as unsupported_type (application/zip)',
+    "a file of exactly the host's file cap a file of 16777216 bytes read",
+    'slow down                   answered as the clean call was, after 2 tries',
+    'server error on reads       answered as the clean call was, after 2 tries',
+    'lost answer on reads        answered as the clean call was, after 2 tries',
+    'fails every time on reads   refused as vendor_failed after 4 tries, in ',
+    'not signed in               refused as not_signed_in, naming api_key',
+  ]) {
+    assert.ok(ran.out.includes(`\n${line}`), `${line}\n${ran.out}`);
+  }
+  assert.ok(ran.out.includes('\nno failures. Report written to '), ran.out);
+});
+
+test('a models module that breaks one of the role\'s cases fails that case by name', (t) => {
+  const broken: Array<[Which, string, string]> = [
+    ['empty-text', 'one call, one answer', "the answer's text is empty"],
+    ['over-ceiling', 'the output ceiling', 'the answer spent 17 output tokens under a ceiling of 16'],
+    ['answers-failures', 'fails every time on reads', 'models.call answered while the vendor failed every request: a vendor failure is refused by name, never answered'],
+  ];
+  for (const [which, judgment, failure] of broken) {
+    const ran = kit(folder(t, { which }));
+    assert.equal(ran.code, 1, ran.out);
+    assert.ok(ran.out.includes(`\n${judgment.padEnd(27)} fails\n  FAIL  ${failure}\n`), ran.out);
+  }
 });
 
 test('a module that asks a host other than its override is failed by name, though it caught the refusal and answered', (t) => {
@@ -106,12 +171,12 @@ test('a module that answers a method it does not have, a request of protocol 1, 
   const broken: Array<[Which, string, string]> = [
     ['lax-methods', 'a method it does not have', 'models.noSuchMethod was answered ({"text":"a method I do not have"}), not refused as method_not_implemented'],
     ['lax-protocol', 'an older protocol', 'manifest under protocol 1 was answered ('],
-    ['lax-request', 'a bad request', 'models.call with no system prompt was answered ({"text":"echo: x"'],
+    ['lax-request', 'a bad request', 'models.call with no system prompt was answered ({"text":"hello from the fake"'],
   ];
   for (const [which, judgment, failure] of broken) {
     const ran = kit(folder(t, { which }));
     assert.equal(ran.code, 1, ran.out);
-    assert.ok(ran.out.includes(`\n${judgment.padEnd(28)}fails\n  FAIL  ${failure}`), ran.out);
+    assert.ok(ran.out.includes(`\n${judgment.padEnd(27)} fails\n  FAIL  ${failure}`), ran.out);
     assert.ok(ran.out.includes('\n1 failure. Report written to '), ran.out);
   }
 });
@@ -141,7 +206,7 @@ test('an ocr module whose manifest lists no method and that answers whatever it 
   ]) {
     assert.ok(ran.out.includes(failure), ran.out);
   }
-  assert.ok(ran.out.includes('\n4 failures. Report written to '), ran.out);
+  // Its own cases fail too (it never asks its vendor, and reads a two page scan as one): those are not this test's.
 });
 
 // A limiter fixture is not here: the module kit builds no limiter in TypeScript, and the four judgments are one code path for every role.

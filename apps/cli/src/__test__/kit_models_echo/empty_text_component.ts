@@ -1,0 +1,3 @@
+import '../../../../../packages/module-kit/component/install';
+
+export { emptyText as models } from './models_echo';
