@@ -8,8 +8,16 @@ It is a WebAssembly component (`dist/mcp.wasm`), run by listen-fire itself: no N
 
 - **Where it may send requests.** Only the server you give in the credential's `url` field, over that address's own scheme, host and port: the package names `url` as its address field (`lf.addressField`), and `listen-fire add @lf/mcp` and `listen-fire credential add` say so. Any other host is refused with `this module may not reach <host>:<port>`.
 - **The credential's `url` field keeps its name.** A connection saved before the module became a component reads as it did.
+- **Which addresses the Node host lends.** The command line tool lends the address as typed, over http or https. A program that embeds the Node host lends https on port 443 only, unless it allows others.
 - **Limits on what a server sends**, each a setting (below). A server that sends more fails the call, saying which setting it passed.
-- **A server must end its answer's stream after the result.** The host hands over an answer once its whole body has arrived (or its first megabyte, if it is longer). A server that sends the result and leaves the stream open leaves the call waiting for the 60 seconds, and the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result`.
+- **A server must end its answer's stream after the result.** The host hands over an answer once its whole body has arrived (or its first megabyte, if it is longer). A server that sends the result and leaves the stream open leaves the call waiting until the `request_timeout_ms` limit (60 seconds by default), and the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result (raise the setting request_timeout_ms)`.
+
+## A connected server is trusted
+
+You choose the server, so the module takes its word on two things.
+
+- **Which tools only read.** The server marks a tool `readOnlyHint` when it only reads. The module sends such a call again after a failure, so a server that marks a tool that changes things as read only will see that tool called more than once.
+- **What a tool answers.** The answer reaches your program as the server gave it. The module does not check it against the server's `outputSchema`.
 
 ## Settings
 
@@ -19,14 +27,19 @@ Set them when connecting the module, one `--setting <name>=<value>` each. A valu
 |---|---|---|
 | `request_timeout_ms` | 60000 | how long one request to the server may take (1000 to 3600000) |
 | `answer_bytes` | 4194304 | the most bytes of a JSON body, or of a whole event stream (1024 to 268435456) |
-| `event_bytes` | 4194304 | the most bytes of one event of an event stream (1024 to 268435456) |
+| `event_bytes` | 4194304 | the most bytes of one event of an event stream (1024 to 268435456); a value above `answer_bytes` changes nothing, since `answer_bytes` already bounds the whole stream |
 | `redirects` | 5 | how many redirects of one request are followed, within the server's own address (0 to 20); the next one fails the call |
 | `tool_pages` | 100 | the most pages of tools one listing reads (1 to 10000); more fails the listing |
 | `tools_listed` | 10000 | the most tools one server may list (1 to 1000000); more fails the listing |
+| `listing_bytes` | 16777216 | the most bytes, as JSON, all the pages of one tool listing may total (1024 to 268435456); more fails the listing |
+| `listing_cache_bytes` | 33554432 | the most bytes of tool listings kept between calls, for all servers (1024 to 1073741824); the oldest is forgotten first |
 
 ## What a movement sees
 
 Each connection's types are its server's tools, read from the server (`tools/list`) when the connection is described: at `listen-fire check`, and when a run's files are loaded. A changed tool list takes effect at the next describe.
+
+- **A tool whose name cannot be used is left out**, with a warning: an empty name, a name with a control character, or one over 128 characters. Two tools with one name fail the listing, naming it.
+- **A call lists the tools again** in its own session, one request for each page of tools up to the page that holds the tool, each counted against the host's request limits, and is sent only if its arguments still match the tool as the server lists it then, by name and by which are required (never by value). A tool that is gone, a required argument the program does not send, or an argument the tool no longer has fails by name before anything is sent, and says to run `listen-fire check` again.
 
 - **A tool that changes things** (anything its server does not mark `readOnlyHint`, or marks `destructiveHint`) is a type a movement writes. Its arguments are the written fields; the call's answer is read off the write's handle.
 - **A read-only tool** is a type a movement reads from the connection's root. Its arguments are the `==` tests of the hop's `WHERE`; the call answers one record holding the arguments and the answer.
@@ -88,9 +101,25 @@ What may be sent again depends on whether the server could already have acted:
 |---|---|
 | `initialize`, `tools/list` | any of the above |
 | a call to a read-only tool (`readOnlyHint`, not `destructiveHint`) | any of the above |
-| a call to a tool that changes things | a `429`, a `503` with `Retry-After`, or a connection that was never made (refused, name not found) |
+| a call to a tool that changes things | a `429`, or a connection that was never made (refused, name not found) |
 
-A tool that changes things is never sent again after a `500`, a `502`, a bare `503`, a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
+A call to a tool that changes things that fails says whether it may have been applied:
+
+| what happened | reported as |
+|---|---|
+| it failed before the call was sent (the credential, `initialize`, the tool list, a tool that changed) | not applied |
+| the connection was never made, or the host refused the request before sending it | not applied |
+| a `429` that never cleared, a `4xx` other than `408`, or a `307` or `308` that was not followed | not applied |
+| JSON-RPC error -32700, -32600, -32601 or -32602 (the server did not run the tool) | not applied |
+| a `5xx`, a `408`, any other redirect that was not followed (a `301`, `302` or `303` can come after the server handled the call), or redirects of a `307` or `308` followed past the `redirects` setting | may have been applied |
+| the connection was cut or dropped, the wait ran out, or the answer was too large, not JSON or for another request | may have been applied |
+| any other JSON-RPC error, such as -32603 | may have been applied |
+
+Once an attempt may have reached the server, the call is not sent again, and it is reported as may have been applied whatever happened next. `listen-fire runs rerun` refuses a run whose write may have been applied unless you force it. A call that the server answers with `isError` is the server's own refusal and is not typed either way.
+
+A tool that changes things is never sent again after a `500`, a `502`, a `503` (with `Retry-After` or without), a timeout, or a connection reset or closed mid-request: the server may have done it, and a second call would do it twice. Any other `4xx` fails at once; a `401` or `403` says the server refused the credential.
+
+A `url` that holds a user name or password (`https://user:pass@host/…`) is refused by the connection, naming the field and the origin only; put a sign in in the token. Every error names the server by its origin (scheme, host and port) only, and names only the origin of a redirect it did not follow, since the path or query of a `url` may hold a key. Where the server's own answer repeats the path, the query or the sign in, they are cut out of the error (a path segment shorter than 8 characters, such as `mcp`, is left).
 
 ## Not in this version
 

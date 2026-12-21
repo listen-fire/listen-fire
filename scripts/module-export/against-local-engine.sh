@@ -50,7 +50,9 @@ trap finish EXIT
 
 step() { printf '\n== %s\n' "$*"; }
 # What the packing left in the engine checkout: nothing, or each path changed.
-engine_changes() { git -C "$engine" status --short; }
+# Paths already changed before the first pack (untracked build output, say) are the caller's, not the packing's.
+engine_before="$(git -C "$engine" status --short | sort)"
+engine_changes() { comm -13 <(printf '%s\n' "$engine_before") <(git -C "$engine" status --short | sort); }
 # A field of a module's package.json in the copy, the folder given as an argument.
 read_module() { node "$scratch/repo/scripts/read-module.mjs" "$scratch/repo/modules/$1" "$2"; }
 

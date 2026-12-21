@@ -1,0 +1,14 @@
+hook = connect `@lf/webhook` using kit_test
+
+node Payment {
+  id: <text>
+  amount: <number>
+  currency: <text | null>
+}
+
+function accept_payment(p: <Payment>) {
+  if (p.id != "evt_kit_1") { fail("the delivery arrived with the id ${p.id}") }
+  if (p.amount != 42) { fail("the delivery arrived with the amount ${p.amount}") }
+}
+
+listen to hook-[:Requests]-><Payment> fire accept_payment

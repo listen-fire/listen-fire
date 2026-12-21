@@ -9,7 +9,7 @@ import { OCR_METHODS, OcrPricesAnswer, OcrReadAnswer } from 'engine-contracts/sl
 import { SlotClient, commonSlotCases, ocrSlotCases, pngOf, scannedPdfOf, serveSlot, textImage, type ServedSlot } from 'module-runtime/module-wire';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import pricing from '../../../packages/anthropic/prices.json';
+import pricing from '../prices.json';
 import { BEHAVIOUR_BACKOFF } from '../gemini_read';
 import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, DEFAULT_REQUEST_TIMEOUT_MS, MANIFEST, checkInstall, ocrAnswer, type Reaching } from '../ocr';
 import { fakeGeminiApi, filePartOf, replyOf, type Fake, type Reply, type Scripted } from './fake_gemini_api';

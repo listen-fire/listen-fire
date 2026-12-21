@@ -8,9 +8,9 @@ import { PROTOCOL_VERSION } from 'engine-contracts';
 import { ModelsCallAnswer, ModelsPricesAnswer } from 'engine-contracts/slots';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../../packages/anthropic/behaviour.json';
-import costCases from '../../../packages/anthropic/fixtures/cost_cases.json';
-import pricing from '../../../packages/anthropic/prices.json';
+import behaviour from '../behaviour.json';
+import costCases from './cost_cases.json';
+import pricing from '../prices.json';
 import { BEHAVIOUR_BACKOFF } from '../anthropic';
 import { MANIFEST, costMicrodollars, modelsAnswer, type Reaching } from '../models';
 import { fakeAnthropic, streamOf, type Fake, type Scripted } from './fake_messages_api';

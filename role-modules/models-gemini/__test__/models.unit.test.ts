@@ -1,21 +1,18 @@
 // The role's answers, through the slot envelope rules the component answers by,
 // against a fake Gemini API: the request fields the host sends (E2's widened
 // contract), the prices and cost lines the shared client bills by
-// (packages/anthropic/pricing.ts), the install's model settings, the answers
-// the repository's own models module gives for the same calls, and no part of
-// the key in any failure.
+// (@listen-fire/anthropic's pricing), the install's model settings,
+// and no part of the key in any failure.
 
 import { PROTOCOL_VERSION } from 'engine-contracts';
-import { MODELS_METHODS, ModelsCallAnswer, ModelsCallRequest, ModelsPricesAnswer, type ModelsCallAnswerShape } from 'engine-contracts/slots';
+import { MODELS_METHODS, ModelsCallAnswer, ModelsPricesAnswer } from 'engine-contracts/slots';
 import { SlotClient, commonSlotCases, modelsSlotCases, serveSlot, type ServedSlot } from 'module-runtime/module-wire';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../../packages/anthropic/behaviour.json';
-import pricing from '../../../packages/anthropic/prices.json';
-import { costMicrodollars as sharedCost } from '../../../packages/anthropic/pricing';
-import { fakeGemini } from '../../../modules/models/__test__/fake_vendors';
-import { callModel as referenceCall, readInstall as referenceInstall } from '../../../modules/models/models';
-import { chatProviderOf } from '../../../packages/model-providers/chat';
+import behaviour from '../behaviour.json';
+import pricing from '../prices.json';
+import { costMicrodollars as sharedCost } from '@listen-fire/anthropic/pricing';
+import { fakeGemini } from './fake_vendor';
 import { BEHAVIOUR_BACKOFF } from '../gemini';
 import { MANIFEST, costMicrodollars, modelsAnswer, type Reaching } from '../models';
 import { fakeGeminiApi, streamOf, type Chunks, type Fake, type Scripted } from './fake_gemini_api';
@@ -288,48 +285,6 @@ describe('a schema', () => {
   test('a reply severed at the ceiling is the call\'s failure, never data', async () => {
     const api = await fake([answering({ text: '{"greeting":', finish: 'MAX_TOKENS' })]);
     expect(await ask(reachingTo(api.url), 'models.call', { ...call, schema })).toMatchObject({ ok: false, error: { code: 'model_failed' } });
-  });
-});
-
-describe('the answers are the repository\'s own models module\'s, for the same calls against the same fake', () => {
-  /** The same call through the TypeScript module built on the Google SDK and through this one. */
-  async function bothAnswer(script: Scripted[], request: Record<string, unknown>, settings: Record<string, unknown> = {}) {
-    const mine = await fake(script);
-    const theirs = await fake(script);
-    const body = await ask(reachingTo(mine.url), 'models.call', request, { api_key: 'test-key', ...settings });
-    const install = referenceInstall({ vendor: 'gemini', api_key: 'test-key', base_url: theirs.url, ...settings });
-    const reference = await referenceCall(install, ModelsCallRequest.parse(request), chatProviderOf(install.access));
-    return { mine, theirs, answer: ModelsCallAnswer.parse(resultOf(body)), reference };
-  }
-
-  const same = (answer: ModelsCallAnswerShape, reference: ModelsCallAnswerShape) => {
-    // Only the cost's label differs: this module's lines read `model:<wire>`.
-    expect({ ...answer, cost: answer.cost.map((line) => line.microdollars) }).toEqual({ ...reference, cost: reference.cost.map((line) => line.microdollars) });
-  };
-
-  test('a plain call, a continued one and a truncated one: the same text, usage, cost, requests and addresses', async () => {
-    const scripts: Array<[string, Scripted[], Record<string, unknown>]> = [
-      ['plain', [ok({ text: 'hello', usage: { prompt: 12, candidates: 5, thoughts: 7, cached: 4 } })], { ...call }],
-      ['continued', [answering({ text: 'a', finish: 'MAX_TOKENS', usage: { prompt: 5, candidates: 100 } }), ok({ text: 'b' })], { ...call }],
-      ['truncated', [answering({ text: 'a', finish: 'MAX_TOKENS' })], { ...call, maxContinuations: 2 }],
-      ['effort', [ok()], { ...call, effort: 'xhigh' }],
-      ['a Pro model', [ok()], { ...call, model: 'sonnet' }],
-    ];
-    for (const [name, script, request] of scripts) {
-      const settings = name === 'a Pro model' ? { model: 'gemini-3.1-pro-preview' } : {};
-      const { mine, theirs, answer, reference } = await bothAnswer(script, request, settings);
-      same(answer, reference);
-      expect({ name, requests: mine.seen.map((one) => [one.path, one.body, one.headers['x-goog-api-key']]) }).toEqual({ name, requests: theirs.seen.map((one) => [one.path, one.body, one.headers['x-goog-api-key']]) });
-    }
-  });
-
-  test('a schema call: the same data, usage and cost, the same forced function', async () => {
-    const schema = { type: 'object', properties: { greeting: { type: 'string' } }, required: ['greeting'], additionalProperties: false };
-    const { mine, theirs, answer, reference } = await bothAnswer([answering({ calls: [{ name: 'greet', args: { greeting: 'hello' } }] })], { ...call, schema, toolName: 'greet', toolDescription: 'Say hello.' });
-    same(answer, reference);
-    // The shared client's schema step adds `$schema` and, where none is named, `additionalProperties: {}`; the body is otherwise the same.
-    const strip = (body: unknown) => JSON.parse(JSON.stringify(body, (key, value) => (key === '$schema' ? undefined : value)));
-    expect(strip(mine.seen[0].body)).toEqual(strip(theirs.seen[0].body));
   });
 });
 

@@ -3,6 +3,8 @@
 // is sent again only when it clearly never reached the server. Waits are
 // recorded, not slept.
 
+import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+
 import { McpConnection, TOKEN_CREDENTIAL, addressOf, type RetryNote } from '../client';
 import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
 
@@ -49,17 +51,28 @@ describe('an MCP connection to a flaky server', () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '2' });
     const connected = connection();
     await connected.listTools();
-    const result = await connected.call('create_issue', { title: 'Retried', team: 'ENG' });
+    const { result } = await connected.call('create_issue', { title: 'Retried', team: 'ENG' });
     expect(JSON.stringify(result.content)).toContain('created ENG-');
     expect(waits).toEqual([2000]);
     expect(fake.calls.filter((c) => c.tool === 'create_issue')).toHaveLength(1);
   });
 
-  it('retries a 503 with Retry-After on a tool that changes things', async () => {
+  it('does not send a tool that changes things again after a 503 with Retry-After: it may have changed them', async () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 503, retryAfter: '1' });
     const connected = connection();
     await connected.listTools();
-    await connected.call('create_issue', { title: 'After a 503', team: 'OPS' });
+    const error = await connected.call('create_issue', { title: 'After a 503', team: 'OPS' }).then(() => undefined, (failed: unknown) => failed);
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(sent('tools/call:create_issue')).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
+  it('still retries a 503 with Retry-After on a read-only tool', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'search_issues', status: 503, retryAfter: '1' });
+    const connected = connection();
+    await connected.listTools();
+    await connected.call('search_issues', { query: 'slow' });
+    expect(sent('tools/call:search_issues')).toBe(2);
     expect(waits).toEqual([1000]);
   });
 
@@ -84,7 +97,7 @@ describe('an MCP connection to a flaky server', () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'search_issues', status: 500 });
     const connected = connection();
     await connected.listTools();
-    const result = await connected.call('search_issues', { query: 'slow' });
+    const { result } = await connected.call('search_issues', { query: 'slow' });
     expect(result.structuredContent).toMatchObject({ count: 1 });
     expect(sent('tools/call:search_issues')).toBe(2);
   });
@@ -112,7 +125,7 @@ describe('an MCP connection to a flaky server', () => {
   it('gives up after four attempts, saying the status, the attempts and the wait', async () => {
     fake.faults.push({ rpc: 'tools/list', status: 502, times: 10 });
     const error = await connection().listTools().catch((e: unknown) => e);
-    expect((error as Error).message).toBe(`MCP server ${fake.url}: HTTP 502 after 4 attempts (waited 0.7s): fault 502`);
+    expect((error as Error).message).toBe(`MCP server ${new URL(fake.url).origin}: HTTP 502 after 4 attempts (waited 0.7s): fault 502`);
     expect(sent('tools/list')).toBe(4);
     expect(waits).toEqual([100, 200, 400]);
   });
@@ -127,7 +140,7 @@ describe('an MCP connection to a flaky server', () => {
 
   it('does not retry a refused credential: it fails at once, naming the credential', async () => {
     const error = await connection('wrong').listTools().catch((e: unknown) => e);
-    expect((error as Error).message).toBe(`MCP server ${fake.url} refused the credential (HTTP 401).`);
+    expect((error as Error).message).toBe(`MCP server ${new URL(fake.url).origin} refused the credential (HTTP 401).`);
     expect(waits).toEqual([]);
   });
 

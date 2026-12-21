@@ -34,6 +34,9 @@ import {
 import {
   buildRfc2822Bytes,
   holdsControlCharacter,
+  lastSegmentOf,
+  refuseUnfitHeaders,
+  subjectText,
   toGmailRaw,
   type ComposeOptions,
   type GmailOutboundAttachment,
@@ -59,7 +62,9 @@ function str(value: unknown): string | undefined {
 function strings(value: unknown): string[] {
   if (value === undefined || value === null) return [];
   const raw = Array.isArray(value) ? value : [value];
-  return raw.flatMap((entry) => (typeof entry === 'string' ? splitAddressHeader(entry) : []));
+  // One address to an entry: an entry is not split, so a second address inside
+  // one is refused by name rather than becoming a second recipient.
+  return raw.flatMap((entry) => (typeof entry === 'string' && entry.trim() !== '' ? [entry.trim()] : []));
 }
 
 /** Read the reply's anchor off the parent link's payload — the Gmail message
@@ -126,7 +131,7 @@ async function composeOutbound(
   const cc = strings(fields['cc']);
   const bodyText = str(fields['body']);
   const bodyHtml = str(fields['bodyHtml']);
-  const subject = str(fields['subject']) ?? (replyTo ? replySubject(replyTo.subject) : '');
+  const subject = subjectText(str(fields['subject']) ?? (replyTo ? replySubject(replyTo.subject) : ''));
 
   if (purpose === 'send' && to.length === 0) {
     throw new Error(
@@ -149,6 +154,14 @@ async function composeOutbound(
         'Reply along a message a listener delivered or a `Messages` walk read.',
     );
   }
+  refuseUnfitHeaders({
+    from: input.client.credentials.mailbox,
+    to,
+    cc,
+    subject,
+    ...(replyTo?.rfcMessageId !== undefined ? { inReplyTo: replyTo.rfcMessageId } : {}),
+    ...(replyTo !== undefined ? { references: referenceChain(replyTo) } : {}),
+  });
   const attachments = await resolveAttachments(fields['files'], { readFile: input.readFile, limit: input.maxAttachedBytes });
 
   const raw = buildRfc2822Bytes(
@@ -312,6 +325,10 @@ function asFileValue(raw: unknown): FileValue | null {
   return raw as FileValue;
 }
 
+/** A name is written twice in a header, each time as long as 3 times its bytes when
+ *  it is percent encoded, and a header line may not pass 998 bytes. */
+const FILE_NAME_MOST_BYTES = 200;
+
 /** What is wrong with the files, said before anything is sent. */
 function refuseFiles(text: string): never {
   throw new WriteNotAppliedError(`${text} Nothing was sent.`);
@@ -326,17 +343,23 @@ async function resolveAttachments(
     .map(asFileValue)
     .filter((value): value is FileValue => value !== null);
 
+  // Every name and type is looked at before the first file is read: a bad one
+  // on the last file must not cost the reads of the others.
+  values.forEach((value, index) => {
+    if (value.name !== undefined && holdsControlCharacter(value.name)) {
+      refuseFiles(`Gmail: the name of file ${index + 1} holds a line break or control character, so it was not attached.`);
+    }
+    if (value.contentType !== undefined && holdsControlCharacter(value.contentType)) {
+      refuseFiles(`Gmail: the content type of file ${index + 1} holds a line break or control character, so it was not attached.`);
+    }
+    if (value.name !== undefined && new TextEncoder().encode(lastSegmentOf(value.name)).length > FILE_NAME_MOST_BYTES) {
+      refuseFiles(`Gmail: the name of file ${index + 1} is longer than ${FILE_NAME_MOST_BYTES} bytes, so it was not attached.`);
+    }
+  });
+
   const attachments: GmailOutboundAttachment[] = [];
   let used = 0;
   for (const [index, value] of values.entries()) {
-    // Before the name is printed in any other refusal, and before a byte is read.
-    if (value.name !== undefined && holdsControlCharacter(value.name)) {
-      // eslint-disable-next-line no-control-regex
-      refuseFiles(`Gmail: the name of file ${index + 1} ("${value.name.replace(/[\x00-\x1f\x7f]/g, '?')}", each control character shown as ?) holds a control character, so it was not attached.`);
-    }
-    if (value.contentType !== undefined && holdsControlCharacter(value.contentType)) {
-      refuseFiles(`Gmail: the content type of the file "${value.name ?? 'unnamed'}" holds a control character, so it was not attached.`);
-    }
     const named = `"${value.name ?? 'unnamed'}"`;
     const pastLimit = (): never =>
       refuseFiles(`Gmail: the file ${named} would take the files attached to this message past the ${input.limit} bytes this module attaches to one message (the setting max_attached_bytes), ${used} of them already taken.`);
@@ -373,6 +396,12 @@ function isServed(value: FileValue): boolean {
   return typeof value.url === 'string' || value.source !== undefined;
 }
 
+/** The type of a file made from text, whose bytes are UTF-8: a text type with no charset says so. */
+function inlineTextType(given: string | undefined): string {
+  const type = given ?? 'text/plain';
+  return /^\s*text\//i.test(type) && !/;\s*charset\s*=/i.test(type) ? `${type.trim()}; charset=utf-8` : type;
+}
+
 async function fileBytes(
   value: FileValue,
   input: { readFile: (ref: FileRef) => Promise<Uint8Array> },
@@ -386,7 +415,7 @@ async function fileBytes(
   if (typeof value.content === 'string') {
     return {
       body: new TextEncoder().encode(value.content),
-      contentType: value.contentType ?? 'text/plain',
+      contentType: inlineTextType(value.contentType),
     };
   }
   return null;

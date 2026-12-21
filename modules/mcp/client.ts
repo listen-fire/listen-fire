@@ -5,10 +5,13 @@
 
 import type { CredentialFields } from 'module-kit/define';
 import type { StreamingRequestInit } from 'module-kit/request_body';
-import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type RetryFetchOptions, type RetryNote } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, neverConnected, retryingFetch, type AttemptFailure, type RetryFetchOptions, type RetryNote } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
-import { isReadOnly, type McpCallResult, type McpTool } from './tools';
+import { rememberListing, rememberedListing } from './listing_cache';
+import { changesSince, isReadOnly, usableTools, type McpCallResult, type McpTool } from './tools';
+import { attemptReach, writeFailure, writeOutcomeOf, type Reach } from './write_failure';
 
 export type { RetryNote };
 
@@ -19,6 +22,8 @@ export const TOKEN_CREDENTIAL = 'mcp_token';
 /** Where a connection reaches its server, and the header it signs in with. */
 export interface ServerAddress {
   url: string;
+  /** Scheme, host and port of `url`: what every text names the server by, since a path or query may hold a key. */
+  origin: string;
   header: { name: string; value: string };
 }
 
@@ -28,27 +33,38 @@ export interface ServerAddress {
 export function addressOf(credential: string, fields: CredentialFields): ServerAddress {
   const url = fields.url?.trim() ?? '';
   if (url === '') throw new Error(`MCP: the credential holds no server url. Add it: listen-fire credential update <name>.`);
-  if (!/^https?:\/\//.test(url)) throw new Error(`MCP: the server url "${url}" is not an http(s) URL; a connection reaches its server over streamable HTTP only.`);
+  // What was typed is never repeated: a path or query may hold a key.
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('not http(s)');
+  } catch {
+    throw new Error('MCP: the credential\'s server url is not an http(s) URL; a connection reaches its server over streamable HTTP only.');
+  }
+  // Refused here, before any fetch: a library's error for such an address repeats it whole.
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(`MCP: the credential's url field holds an address (${parsed.origin}) with a user name or password; an address with a user name or password is not used. Sign in with the token field instead.`);
+  }
+  const origin = parsed.origin;
   if (credential === TOKEN_CREDENTIAL) {
     const token = fields.token ?? '';
     if (token === '') throw new Error('MCP: the credential holds no token.');
     const header = fields.header?.trim() ?? '';
-    return { url, header: header === '' ? { name: 'authorization', value: `Bearer ${token}` } : { name: header, value: token } };
+    return { url, origin, header: header === '' ? { name: 'authorization', value: `Bearer ${token}` } : { name: header, value: token } };
   }
   const token = fields.access_token ?? '';
   if (token === '') throw new Error('MCP: the credential holds no access token. Sign in again: listen-fire credential update <name>.');
-  return { url, header: { name: 'authorization', value: `Bearer ${token}` } };
+  return { url, origin, header: { name: 'authorization', value: `Bearer ${token}` } };
 }
 
 /** The most pages of tools one listing reads, and the most tools it keeps: a
  *  server that pages without end must not grow the list without end. */
 export const MAX_TOOL_PAGES = 100;
 export const MAX_TOOLS = 10_000;
-
-/** Errors that say the request never reached the server: the only network
- *  failures after which a tool that changes things may be sent again. A reset
- *  or a closed socket may come after the server acted. */
-const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+/** The most bytes (as JSON) one listing of tools may total, whatever its pages: the answer bound is for one page alone. */
+export const MAX_LISTING_BYTES = 16 * 1024 * 1024;
+/** The most bytes of tool listings kept between calls, process wide. */
+export const MAX_KEPT_LISTING_BYTES = 32 * 1024 * 1024;
 
 function isToolCall(init: StreamingRequestInit | undefined): boolean {
   if (typeof init?.body !== 'string') return false;
@@ -62,32 +78,93 @@ function isToolCall(init: StreamingRequestInit | undefined): boolean {
 
 /** Whether a failed request may be sent again. initialize, tools/list and a
  *  read-only tool's call can be, whatever failed; a call to a tool that
- *  changes things only when the server clearly did not act on it: it asked
- *  for the wait (429, 503 with a Retry-After) or was never reached. */
-function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, readOnlyCall: boolean): boolean {
-  if (readOnlyCall || !isToolCall(init)) return true;
-  if (failure.kind === 'network') return NEVER_SENT.has(networkErrorCode(failure.error) ?? '');
-  return failure.status === 429 || (failure.status === 503 && failure.retryAfterMs !== undefined);
+ *  changes things only when the attempt provably did not reach the work: the
+ *  server answered 429 (not processed, slow down) or the connection was never
+ *  made. A 503 is not one, Retry-After or not: a gateway may have passed the
+ *  call on before answering it (the kit's rule since e228da3). */
+function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, call: CallState): boolean {
+  if (call.readOnly || !isToolCall(init)) return true;
+  if (call.reach === 'may have reached') return false;
+  if (failure.kind === 'network') return neverConnected(failure.error);
+  return failure.status === 429;
 }
 
-/** What a failed exchange with the server says, the server's own words kept. */
+/** The shortest path segment taken for a key: a word like `mcp` or `v1` is not one, and cutting it would garble the server's text. */
+const KEY_SEGMENT_CHARS = 8;
+
+const safeDecode = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
+/** What a server that echoes the request in a refusal would hand back that may
+ *  hold a key: the sign-in's value and the token inside a bearer; the url's
+ *  user name and password (addressOf refuses them, but an address can be built by hand); the url's
+ *  path and query, whole, and their long segments and values. Longest first,
+ *  so a whole is cut before a part of it. */
+function secretsOf(address: ServerAddress): string[] {
+  const value = address.header.value;
+  const url = new URL(address.url);
+  const path = url.pathname === '/' ? '' : url.pathname;
+  const segments = path.split('/').filter((segment) => segment.length >= KEY_SEGMENT_CHARS);
+  const values = [...url.searchParams.values()];
+  const userInfo = [url.username, url.password].flatMap((part) => [part, safeDecode(part)]);
+  const candidates = [value, value.replace(/^bearer\s+/i, ''), ...userInfo, `${path}${url.search}`, path, url.search, ...segments, ...values];
+  return candidates.filter((secret) => secret.length >= 3).sort((a, b) => b.length - a.length);
+}
+
+/** What a failed exchange with the server says, the server's own words kept, and the sign-in left out of them. */
 function failure(address: ServerAddress, error: unknown): Error {
   if (error instanceof McpHttpError && (error.status === 401 || error.status === 403)) {
-    return new Error(`MCP server ${address.url} refused the credential (HTTP ${error.status}).`);
+    return new Error(`MCP server ${address.origin} refused the credential (HTTP ${error.status}).`);
   }
-  const message = error instanceof Error ? error.message : String(error);
-  return new Error(`MCP server ${address.url}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
+  // The kit words a write's failure for a write; here it is any request, so what is said is what failed under it.
+  const said = error instanceof WriteNotAppliedError || error instanceof WriteMayHaveAppliedError ? (error.cause ?? error) : error;
+  const message = secretsOf(address).reduce((text, secret) => text.split(secret).join('…'), said instanceof Error ? said.message : String(said));
+  return new Error(`MCP server ${address.origin}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
 }
 
-/** The tools each server last listed, by server and sign-in: a describe lists
- *  them afresh, and the calls after it read them from here. */
-const listed = new Map<string, McpTool[]>();
-/** Servers whose tool lists are kept at once; the oldest is forgotten past it. */
-const KEPT = 64;
-
-function keyOf(address: ServerAddress): string {
-  return JSON.stringify([address.url, address.header.name, address.header.value]);
+/** What a session learns while it makes one tool call: the tool's kind, and how far the call got (set only by `handedOver`). */
+interface CallState {
+  readOnly: boolean;
+  reach: Reach;
 }
+
+/** The host's fetch, telling `call` what each attempt of the tool call handed
+ *  to it shows of the work: every attempt and every redirect passes here. An
+ *  attempt still unanswered when the call fails shows nothing here; the
+ *  classifier's cautious default covers it. */
+function handedOver(fetch: typeof globalThis.fetch, call: CallState): typeof globalThis.fetch {
+  const learn = (shown: Reach): void => {
+    if (shown === 'may have reached' || call.reach === 'not sent') call.reach = shown;
+  };
+  return async (input, init) => {
+    if (!isToolCall(init)) return fetch(input, init);
+    learn('not processed');
+    try {
+      const response = await fetch(input, init);
+      learn(attemptReach({ status: response.status }));
+      return response;
+    } catch (error) {
+      learn(attemptReach({ error }));
+      throw error;
+    }
+  };
+}
+
+/** A call that did not leave: the server, the tool or the program's arguments were refused first. */
+export class McpNotSent extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'McpNotSent';
+  }
+}
+
+/** The caller's own refusal of a call once it knows the tool: said as it words it. */
+class Refused extends Error {}
 
 /**
  * One adapter call's reach to its server, through the host's fetch for that
@@ -101,6 +178,8 @@ export interface ConnectionOptions {
   retry?: Pick<RetryFetchOptions, 'attempts' | 'baseDelayMs' | 'maxDelayMs' | 'budgetMs' | 'sleep' | 'now' | 'random'>;
   /** Told before each retry's wait. */
   onRetry?: (note: RetryNote) => void;
+  /** Told what a person should read: a tool left out of the catalog. */
+  onWarn?: (text: string) => void;
   /** The longest one request may take, the most bytes it may be answered with, and the most one event of an event stream may be; the defaults of `McpHttpClient`. */
   timeoutMs?: number;
   maxAnswerBytes?: number;
@@ -109,6 +188,9 @@ export interface ConnectionOptions {
   maxRedirects?: number;
   maxToolPages?: number;
   maxTools?: number;
+  /** The bytes one listing may total, and the bytes of listings kept; the defaults `MAX_LISTING_BYTES`, `MAX_KEPT_LISTING_BYTES`. */
+  maxListingBytes?: number;
+  maxKeptListingBytes?: number;
 }
 
 export class McpConnection {
@@ -118,15 +200,18 @@ export class McpConnection {
     private readonly options: ConnectionOptions = {},
   ) {}
 
-  /** `readOnlyCall`: the one tool call this session makes (if any) is a
-   *  read-only tool's, so it may be sent again whatever failed. */
-  private async session<T>(work: (client: McpHttpClient) => Promise<T>, readOnlyCall = false): Promise<T> {
+  /** One session: initialize, `work`, close. A session that makes a tool call
+   *  tells `state` the tool's kind, and the host's fetch tells it how far the
+   *  call got, so a failure of the call is reported by what it may have done,
+   *  and a failure before it was handed to the host as a call not sent. */
+  private async session<T>(work: (client: McpHttpClient, state: CallState) => Promise<T>, calling = false): Promise<T> {
+    const state: CallState = { readOnly: false, reach: 'not sent' };
     const client = new McpHttpClient({
       url: this.address.url,
       headers: { [this.address.header.name]: this.address.header.value },
-      fetch: retryingFetch(this.fetch, {
+      fetch: retryingFetch(handedOver(this.fetch, state), {
         ...this.options.retry,
-        mayRetry: (failure, init) => mayResend(failure, init, readOnlyCall),
+        mayRetry: (failure, init) => mayResend(failure, init, state),
         ...(this.options.onRetry === undefined ? {} : { onRetry: this.options.onRetry }),
       }),
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
@@ -136,58 +221,81 @@ export class McpConnection {
     });
     try {
       await client.connect();
-      return await work(client);
+      return await work(client, state);
     } catch (error) {
-      throw failure(this.address, error);
+      if (error instanceof Refused) throw new McpNotSent(error.message, { cause: error });
+      const failed = failure(this.address, error);
+      if (!calling) throw failed;
+      // Not the error under it: the kit words every POST as a write, and a read's failure must carry no write verdict for the host to find.
+      if (state.reach === 'not sent') throw new McpNotSent(failed.message);
+      if (state.readOnly) throw failed;
+      // Under it the words as said, not the kit's error: that one names the request's path, which may hold a key.
+      throw writeFailure(failed.message, writeOutcomeOf(error, { reach: state.reach }), failed);
     } finally {
       await client.close().catch(() => undefined);
     }
   }
 
+  /** The pages of tools the server lists, read until `name` is among them when one is given. */
+  private async pages(client: McpHttpClient, name?: string): Promise<{ tools: McpTool[]; bytes: number }> {
+    const all: McpTool[] = [];
+    let bytes = 0;
+    const mostBytes = this.options.maxListingBytes ?? MAX_LISTING_BYTES;
+    const given = new Set<string>();
+    const mostPages = this.options.maxToolPages ?? MAX_TOOL_PAGES;
+    const mostTools = this.options.maxTools ?? MAX_TOOLS;
+    let cursor: string | undefined;
+    for (let pages = 1; ; pages++) {
+      const page = await client.listTools(cursor);
+      all.push(...page.tools);
+      bytes += JSON.stringify(page.tools).length;
+      if (bytes > mostBytes) throw new Error(`the server’s tool list is larger than the ${mostBytes} bytes one listing may hold (raise the setting listing_bytes)`);
+      if (all.length > mostTools) throw new Error(`the server listed more than ${mostTools} tools (raise the setting tools_listed)`);
+      cursor = page.nextCursor;
+      if (cursor === undefined || (name !== undefined && page.tools.some((t) => t.name === name))) return { tools: all, bytes };
+      if (given.has(cursor)) throw new Error('the server repeated a page cursor');
+      given.add(cursor);
+      if (pages === mostPages) throw new Error(`the server listed more than ${mostPages} pages of tools (raise the setting tool_pages)`);
+    }
+  }
+
   /** The server's tools, asked again: the start of each describe. */
   async listTools(): Promise<McpTool[]> {
-    const tools = await this.session(async (client) => {
-      const all: McpTool[] = [];
-      const given = new Set<string>();
-      const mostPages = this.options.maxToolPages ?? MAX_TOOL_PAGES;
-      const mostTools = this.options.maxTools ?? MAX_TOOLS;
-      let cursor: string | undefined;
-      for (let pages = 1; ; pages++) {
-        const page = await client.listTools(cursor);
-        all.push(...page.tools);
-        if (all.length > mostTools) throw new Error(`the server listed more than ${mostTools} tools (raise the setting tools_listed)`);
-        cursor = page.nextCursor;
-        if (cursor === undefined) return all;
-        if (given.has(cursor)) throw new Error('the server repeated a page cursor');
-        given.add(cursor);
-        if (pages === mostPages) throw new Error(`the server listed more than ${mostPages} pages of tools (raise the setting tool_pages)`);
-      }
+    const { listing, bytes } = await this.session(async (client) => {
+      const read = await this.pages(client);
+      return { listing: usableTools(read.tools), bytes: read.bytes };
     });
-    const key = keyOf(this.address);
-    listed.delete(key);
-    listed.set(key, tools);
-    if (listed.size > KEPT) {
-      const [oldest] = listed.keys();
-      if (oldest !== undefined) listed.delete(oldest);
-    }
-    return tools;
+    if (listing.leftOut !== undefined) this.options.onWarn?.(`@lf/mcp: ${listing.leftOut}`);
+    rememberListing(this.address, listing.tools, { bytes, most: this.options.maxKeptListingBytes ?? MAX_KEPT_LISTING_BYTES });
+    return listing.tools;
   }
 
   /** The tools last listed, listed now if none were. */
   async knownTools(): Promise<McpTool[]> {
-    return listed.get(keyOf(this.address)) ?? this.listTools();
+    return rememberedListing(this.address) ?? this.listTools();
   }
 
-  async tool(name: string): Promise<McpTool> {
-    const tool = (await this.knownTools()).find((t) => t.name === name);
-    if (tool === undefined) throw new Error(`MCP server ${this.address.url} has no tool "${name}" (any more).`);
-    return tool;
-  }
-
-  /** One call. A refused call (`isError`) is an answer, not a failure here. */
-  async call(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
-    // A tool not listed (yet) is taken to change things.
-    const tool = listed.get(keyOf(this.address))?.find((t) => t.name === name);
-    return this.session((client) => client.callTool(name, args), tool !== undefined && isReadOnly(tool));
+  /**
+   * One call, in one session: the tools are listed again there (up to the page
+   * that holds this one) and the call is made only if the arguments still
+   * match the tool as the server lists it now, by names and required ones
+   * only. One more request per call, and never a stale list: what `check` saw
+   * may be a long time ago. `check` may refuse the call knowing the tool. A
+   * refused call (`isError`) is an answer, not a failure here.
+   */
+  async call(name: string, args: Record<string, unknown>, check?: (tool: McpTool) => void): Promise<{ tool: McpTool; result: McpCallResult }> {
+    return this.session(async (client, state) => {
+      const tool = usableTools((await this.pages(client, name)).tools).tools.find((t) => t.name === name);
+      if (tool === undefined) throw new Error(`the server no longer has a tool "${name}": its tools changed since the program was checked; run listen-fire check again.`);
+      try {
+        check?.(tool);
+      } catch (error) {
+        throw new Refused(error instanceof Error ? error.message : String(error));
+      }
+      const changed = changesSince(tool, args);
+      if (changed !== undefined) throw new Error(`the tool "${name}" changed since the program was checked (${changed}); run listen-fire check again.`);
+      state.readOnly = isReadOnly(tool);
+      return { tool, result: await client.callTool(name, args) };
+    }, true);
   }
 }

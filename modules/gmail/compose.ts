@@ -13,8 +13,10 @@
 // carrying a whole SMTP client to format four headers.
 
 import { toBase64 } from 'module-kit/hashing';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
+import { refuseOversizeBytes } from './api_client';
+import { base64LinesLength, encodeBase64LineBytes, encodeBase64Lines, encodeBase64Url } from './base64';
 
 const CRLF = '\r\n';
 
@@ -85,7 +87,9 @@ export function encodeAddress(address: string): string {
   const display = (match[1] ?? '').replace(/^"|"$/g, '').trim();
   const mailbox = match[2] ?? '';
   if (display === '') return `<${mailbox}>`;
-  return `${headerText(display)} <${mailbox}>`;
+  // A comma or an at sign outside quotes would read as a second address.
+  const written = isAscii(display) && /[()<>[\]:;@\\,"]/.test(display) ? `"${display}"` : headerText(display);
+  return `${written} <${mailbox}>`;
 }
 
 /** An address header, folded between addresses when the line gets long. A
@@ -135,27 +139,98 @@ function textPart(input: { mimeType: string; content: string }): Part {
   };
 }
 
-/** A character below 0x20 or DEL. In a header it ends the line, adds one, or is
- *  not text a reader can show, so a name or a type that holds one is refused. */
+/** A character below 0x20, DEL, or one of the three non ASCII line separators
+ *  (U+0085, U+2028, U+2029). In a header it ends the line, adds one, or is not
+ *  text a reader can show, so a value that holds one is refused. */
 export function holdsControlCharacter(text: string): boolean {
   // eslint-disable-next-line no-control-regex
-  return /[\x00-\x1f\x7f]/.test(text);
+  return /[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(text);
+}
+
+/** What the composer writes into a header from a value a program gave or an
+ *  email carried. */
+export type HeaderValues = Pick<GmailOutboundMessage, 'from' | 'to' | 'cc' | 'subject' | 'inReplyTo' | 'references'>;
+
+/** A tab in a subject is one space: a subject taken from an email can hold one
+ *  once its folded header is unfolded, and a reply must not fail for it. */
+export const subjectText = (subject: string): string => subject.replace(/\t/g, ' ');
+
+function refuseHeader(text: string): never {
+  throw new WriteNotAppliedError(`Gmail: ${text} Nothing was sent.`);
+}
+
+/** `name <a@b>` or `a@b`, and nothing that could be read as a second address.
+ *  A quoted string is set aside first, so a comma or an @ inside a quoted name passes. */
+function isOneAddress(entry: string): boolean {
+  const outside = entry.trim().replace(/"(?:[^"\\]|\\.)*"/g, '_');
+  return /^[^<>@,;"]*<[^<>\s,;@"]+@[^<>\s,;@"]+>$/.test(outside) || /^[^<>\s,;@"]+@[^<>\s,;@"]+$/.test(outside);
+}
+
+/** Message ids in angle brackets, separated by spaces. */
+const MESSAGE_IDS = /^<[^<>\s]+>(?: <[^<>\s]+>)*$/;
+
+/**
+ * The one check every header value goes through before any file is read or
+ * request made: a line break or control character is refused by the field's
+ * name (never printing the value), an address entry is one address, and a reply
+ * reference is a message id.
+ */
+export function refuseUnfitHeaders(message: HeaderValues): void {
+  const fields: Array<{ field: string; values: string[]; kind: 'address' | 'text' | 'ids' }> = [
+    { field: 'From', values: [message.from], kind: 'address' },
+    { field: 'To', values: message.to, kind: 'address' },
+    { field: 'Cc', values: message.cc ?? [], kind: 'address' },
+    { field: 'Subject', values: message.subject === undefined ? [] : [subjectText(message.subject)], kind: 'text' },
+    { field: 'In-Reply-To', values: message.inReplyTo === undefined ? [] : [message.inReplyTo], kind: 'ids' },
+    { field: 'References', values: message.references ?? [], kind: 'ids' },
+  ];
+  for (const { field, values, kind } of fields) {
+    if (values.some(holdsControlCharacter)) refuseHeader(`"${field}" holds a line break or control character.`);
+    switch (kind) {
+      case 'address':
+        if (!values.every(isOneAddress)) {
+          refuseHeader(`an entry of "${field}" is not one address written as name <a@b> or a@b (a comma outside quotes, or a second address, is not allowed in one entry: give each address as its own entry).`);
+        }
+        break;
+      case 'ids':
+        if (!values.every((value) => MESSAGE_IDS.test(value))) {
+          refuseHeader(`"${field}" holds something other than message ids in angle brackets separated by spaces, such as <id@host>.`);
+        }
+        break;
+      case 'text':
+        break;
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
+      }
+    }
+  }
 }
 
 /** RFC 2045's token: what a type and a subtype are made of. */
 const MEDIA_TYPE = /^[A-Za-z0-9!#$%&'*+.^_`{|}~-]+\/[A-Za-z0-9!#$%&'*+.^_`{|}~-]+$/;
 
-/** The type a file goes out as: its `type/subtype`, parameters left off, or
- *  `application/octet-stream` when what was given is not one. */
+/** A charset a mail program can read: RFC 2045's token, the same as a type's. */
+const CHARSET_PARAMETER = /^\s*charset\s*=\s*"?([A-Za-z0-9!#$%&'*+.^_`{|}~-]+)"?\s*$/i;
+
+/** The type a file goes out as: its `type/subtype`, with a text file's charset
+ *  and no other parameter, or `application/octet-stream` when what was given is
+ *  not a type, or is a `multipart` or `message` type, which would need a body of
+ *  parts that a file's bytes are not. */
 export function mediaTypeOf(contentType: string): string {
-  const type = (contentType.split(';')[0] ?? '').trim();
-  return MEDIA_TYPE.test(type) ? type : 'application/octet-stream';
+  const [head = '', ...parameters] = contentType.split(';');
+  const type = head.trim();
+  if (!MEDIA_TYPE.test(type) || /^(?:multipart|message)\//i.test(type)) return 'application/octet-stream';
+  if (!/^text\//i.test(type)) return type;
+  const charset = parameters.map((parameter) => CHARSET_PARAMETER.exec(parameter)?.[1]).find((found) => found !== undefined);
+  return charset === undefined ? type : `${type}; charset=${charset}`;
 }
 
-/** The last segment of a name that is a path; a name with none left is `attachment`. */
+/** The last segment of a name that is a path; a name with none left, or only
+ *  dots or blanks, is `attachment`. */
 export function lastSegmentOf(name: string): string {
   const last = name.slice(name.lastIndexOf('/') + 1);
-  return last === '' ? 'attachment' : last;
+  return /^[\s.]*$/.test(last) ? 'attachment' : last;
 }
 
 function refuseControlCharacter(what: string): never {
@@ -218,7 +293,9 @@ function multipart(input: { subtype: string; parts: Part[]; boundary: string }):
 /** The pieces as one array of bytes, each written once. */
 function bytesOfPieces(pieces: Piece[]): Uint8Array {
   const encoded = pieces.map((piece) => (typeof piece === 'string' ? utf8(piece) : piece));
-  const out = new Uint8Array(encoded.reduce((total, piece) => total + piece.length, 0));
+  const total = encoded.reduce((sum, piece) => sum + piece.length, 0);
+  refuseOversizeBytes(total);
+  const out = new Uint8Array(total);
   let at = 0;
   for (const piece of encoded) {
     out.set(piece, at);
@@ -276,6 +353,10 @@ export function buildRfc2822Bytes(
   const boundary = options.boundary ?? defaultBoundary;
   const attachments = message.attachments ?? [];
 
+  refuseUnfitHeaders(message);
+  // Before a file is encoded: the encoded text is the largest thing held.
+  refuseOversizeBytes(attachments.reduce((sum, file) => sum + base64LinesLength(file.content.length), 0));
+
   const body = bodyPart({
     bodyText: message.bodyText,
     bodyHtml: message.bodyHtml,
@@ -294,7 +375,7 @@ export function buildRfc2822Bytes(
     addressHeader('From', [message.from]),
     addressHeader('To', message.to),
     ...(message.cc && message.cc.length > 0 ? [addressHeader('Cc', message.cc)] : []),
-    `Subject: ${headerText(message.subject ?? '')}`,
+    `Subject: ${headerText(subjectText(message.subject ?? ''))}`,
     `Date: ${(message.date ?? new Date()).toUTCString()}`,
     ...(message.inReplyTo !== undefined ? [`In-Reply-To: ${message.inReplyTo}`] : []),
     ...(message.references && message.references.length > 0

@@ -15,8 +15,9 @@ import type {
 } from 'engine-contracts';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'engine-contracts';
 import { BaseAdapter } from 'module-kit/adapter/base';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import type { McpConnection } from './client';
+import { McpNotSent, type McpConnection } from './client';
 import { MCP_ADAPTER_TYPE } from './manifest';
 import { argumentsOf, descriptorOf, entryPointOf, isReadOnly, missingArguments, resultFieldsOf } from './tools';
 
@@ -53,7 +54,8 @@ export class McpAdapter extends BaseAdapter {
   /** A record carries its fields inline, named as the tool names them. */
   async getFieldValue(input: GetFieldValueInput): Promise<unknown> {
     const data = positionData(input.position) as Record<string, unknown> | null | undefined;
-    return data?.[input.fieldId] ?? null;
+    // An own property only: a tool may have an argument called `constructor`.
+    return data !== null && data !== undefined && Object.hasOwn(data, input.fieldId) ? (data[input.fieldId] ?? null) : null;
   }
 
   /** A read-only tool, read from the connection's root: one call with the
@@ -61,28 +63,39 @@ export class McpAdapter extends BaseAdapter {
   async getRelated(input: GetRelatedInput): Promise<RelatedResult[]> {
     if (input.position.recordType !== META_RECORD_TYPE || input.direction !== 'outgoing') return [];
     const connection = await this.connection();
-    const tool = await connection.tool(input.fieldId);
-    if (!isReadOnly(tool)) {
-      throw new Error(`${tool.name} changes things, so it is written (write <connection>-[:${tool.name}]-> { … }), not read.`);
-    }
     const args = argumentsOf(input.where);
-    const missing = missingArguments(tool, args);
-    if (missing.length > 0) {
-      throw new Error(
-        `${tool.name} needs ${missing.map((m) => `"${m}"`).join(', ')}: pin ${missing.length === 1 ? 'it' : 'each'} in the read's WHERE with ==, e.g. -[r:${tool.name} WHERE r.${missing[0]} == …]->`,
-      );
-    }
-    const result = resultFieldsOf(tool, await connection.call(tool.name, args));
-    return [{ position: makeUnstablePosition({ adapterType: MCP_ADAPTER_TYPE, recordType: tool.name, data: { ...result, ...args } }) }];
+    const { tool, result } = await connection.call(input.fieldId, args, (tool) => {
+      if (!isReadOnly(tool)) {
+        throw new Error(`${tool.name} changes things, so it is written (write <connection>-[:${tool.name}]-> { … }), not read.`);
+      }
+      const missing = missingArguments(tool, args);
+      if (missing.length > 0) {
+        throw new Error(
+          `${tool.name} needs ${missing.map((m) => `"${m}"`).join(', ')}: pin ${missing.length === 1 ? 'it' : 'each'} in the read's WHERE with ==, e.g. -[r:${tool.name} WHERE r.${missing[0]} == …]->`,
+        );
+      }
+    });
+    return [{ position: makeUnstablePosition({ adapterType: MCP_ADAPTER_TYPE, recordType: tool.name, data: { ...resultFieldsOf(tool, result), ...args } }) }];
   }
 
   /** A tool that changes things, written: one call with the written fields as
-   *  its arguments; its result is what the write's handle reads. */
+   *  its arguments; its result is what the write's handle reads. A failure
+   *  before the call left did nothing, and says so. */
   async createRecord(input: WriteInput): Promise<WriteResult> {
-    const connection = await this.connection();
-    const tool = await connection.tool(input.recordType);
+    // A credential or a setting that cannot be used: nothing was sent.
+    const connection = await this.connection().catch((error: unknown) => {
+      throw new WriteNotAppliedError(error instanceof Error ? error.message : String(error));
+    });
     const args = Object.fromEntries(Object.entries(input.fields ?? {}).filter(([, value]) => value !== undefined && value !== null));
-    const data = resultFieldsOf(tool, await connection.call(tool.name, args));
+    const { tool, result } = await connection
+      .call(input.recordType, args, (tool) => {
+        if (isReadOnly(tool)) throw new Error(`${tool.name} is read only now, so it is read, not written: its tools changed since the program was checked; run listen-fire check again.`);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof McpNotSent) throw new WriteNotAppliedError(error.message, { cause: error });
+        throw error;
+      });
+    const data = resultFieldsOf(tool, result);
     return { adapterType: MCP_ADAPTER_TYPE, externalId: `${tool.name}:${crypto.randomUUID()}`, recordType: tool.name, data };
   }
 }

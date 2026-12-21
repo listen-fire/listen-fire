@@ -32,7 +32,7 @@ const CHAPTER_POINTER =
 
 export type HostChapters = NonNullable<AuthoringHost['chapters']>;
 
-/** The book: the language's chapters, its units' (`system:cron`, `system:manual`)
+/** The book: the language's chapters, its units' (`system:cron`, `system:manual`, `system:system`)
  *  and the host's; a host's chapter of a unit's id takes its place. */
 function bookOf(hostChapters: HostChapters): Readonly<Record<string, Chapter>> {
   const host = Object.values(hostChapters).filter((chapter): chapter is Chapter => chapter !== undefined);

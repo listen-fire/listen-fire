@@ -98,6 +98,11 @@ describe('an attachment Gmail answers wrongly is not stored as a whole file', ()
     await expect(adapter.download({ ref: refOf({ size: 200 }) })).rejects.toThrow(/attachment "a\.bin" of message m-1 could not be stored: Gmail answered with no bytes, and its size is 200/);
   });
 
+  it('refuses an answer whose data is empty text and has no size anywhere, as one with no data', async () => {
+    const { adapter } = adapterOver({ answers: answer({ data: '' }) });
+    await expect(adapter.download({ ref: refOf() })).rejects.toThrow(/could not be stored: Gmail answered with no bytes and no size/);
+  });
+
   it('refuses an answer with no data and no size at all, since an empty file cannot be told from a missing one', async () => {
     const { adapter } = adapterOver({ answers: answer({}) });
     await expect(adapter.download({ ref: refOf() })).rejects.toThrow(/could not be stored: Gmail answered with no bytes and no size/);

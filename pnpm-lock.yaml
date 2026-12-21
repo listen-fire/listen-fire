@@ -1793,6 +1793,30 @@ importers:
         specifier: 5.5.4
         version: 5.5.4
 
+  packages/role-parity-tests:
+    devDependencies:
+      '@listen-fire/engine-contracts':
+        specifier: workspace:^
+        version: link:../engine-contracts
+      '@listen-fire/module-runtime':
+        specifier: workspace:^
+        version: link:../module-runtime
+      '@types/jest':
+        specifier: 29.5.14
+        version: 29.5.14
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      engine-contracts:
+        specifier: workspace:@listen-fire/engine-contracts@*
+        version: link:../engine-contracts
+      module-runtime:
+        specifier: workspace:@listen-fire/module-runtime@*
+        version: link:../module-runtime
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
   role-modules/files-s3:
     devDependencies:
       '@listen-fire/engine-contracts':
@@ -1909,9 +1933,21 @@ importers:
 
   role-modules/models-gemini:
     devDependencies:
+      '@anthropic-ai/sdk':
+        specifier: ^0.126.0
+        version: 0.126.0(zod@4.6.7)
+      '@google/genai':
+        specifier: ^2.24.0
+        version: 2.24.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))
+      '@listen-fire/anthropic':
+        specifier: workspace:^
+        version: link:../../packages/anthropic
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
+      '@listen-fire/model-providers':
+        specifier: workspace:^
+        version: link:../../packages/model-providers
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit
@@ -1942,9 +1978,18 @@ importers:
 
   role-modules/models-openai:
     devDependencies:
+      '@anthropic-ai/sdk':
+        specifier: ^0.126.0
+        version: 0.126.0(zod@4.6.7)
+      '@listen-fire/anthropic':
+        specifier: workspace:^
+        version: link:../../packages/anthropic
       '@listen-fire/engine-contracts':
         specifier: workspace:^
         version: link:../../packages/engine-contracts
+      '@listen-fire/model-providers':
+        specifier: workspace:^
+        version: link:../../packages/model-providers
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit
@@ -1969,6 +2014,9 @@ importers:
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
+      openai:
+        specifier: 5.22.0
+        version: 5.22.0(ws@8.23.1)(zod@4.6.7)
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -2526,10 +2574,6 @@ packages:
     engines: {node: '>=6.9.0'}
     peerDependencies:
       '@babel/core': ^7.0.0-0
-
-  '@babel/runtime@7.25.6':
-    resolution: {integrity: sha512-VBj9MYyDb9tuLq7yzqjgzt6Q+IBQLrGZfdjOekyEirZPHxXWoTSGUTMrpsfi58Up73d13NfYLv8HT9vmznjzhQ==}
-    engines: {node: '>=6.9.0'}
 
   '@babel/runtime@7.29.10':
     resolution: {integrity: sha512-NpugTzbKgGrNe45Ui32cN8vCFFMxVtP/9rtfwv0nP5FRDAjvYBxJcLVpYA9mr1jxP6cnIT7x9LUzuDTbWYYNRA==}
@@ -5016,9 +5060,6 @@ packages:
   lodash.uniq@4.5.0:
     resolution: {integrity: sha512-xfBaXQd9ryd9dlSDvnvI0lvxfLJlYAZzXomUYzLKtUeOQvOP5piqAWuGtrhWeqaXK9hhoM/iyJc5AV+XfsX3HQ==}
 
-  long@5.2.3:
-    resolution: {integrity: sha512-lcHwpNoggQTObv5apGNCTdJrO69eHOZMi4BNC+rTLER8iHAqGrUVeLh/irVIM7zTw2bOXA8T6uNPeujwOLg/2Q==}
-
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
 
@@ -5469,9 +5510,6 @@ packages:
 
   regenerator-runtime@0.13.11:
     resolution: {integrity: sha512-kY1AZVr2Ra+t+piVaJ4gxaFaReZVH40AKNo7UCX6W+dEwBo/2oZJzqfuN1qLq1oL45o56cPaTXELwrTh8Fpggg==}
-
-  regenerator-runtime@0.14.1:
-    resolution: {integrity: sha512-dYnhHh0nJoMfnkZs6GmmhFknAGRrLznOu5nc9ML+EJxGvrx6H7teuevqVqCuPcPK//3eDrrjQhehXVx9cnkGdw==}
 
   require-directory@2.1.1:
     resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
@@ -6756,10 +6794,6 @@ snapshots:
       '@babel/core': 7.24.5
       '@babel/helper-plugin-utils': 7.24.8
 
-  '@babel/runtime@7.25.6':
-    dependencies:
-      regenerator-runtime: 0.14.1
-
   '@babel/runtime@7.29.10': {}
 
   '@babel/template@7.25.0':
@@ -7164,7 +7198,7 @@ snapshots:
   '@grpc/proto-loader@0.8.0':
     dependencies:
       lodash.camelcase: 4.3.0
-      long: 5.2.3
+      long: 5.3.2
       protobufjs: 7.6.6
       yargs: 17.7.2
 
@@ -9288,7 +9322,7 @@ snapshots:
 
   is-it-type@5.1.2:
     dependencies:
-      '@babel/runtime': 7.25.6
+      '@babel/runtime': 7.29.10
       globalthis: 1.0.4
 
   is-number@7.0.0: {}
@@ -9679,7 +9713,7 @@ snapshots:
 
   json-schema-to-ts@3.1.1:
     dependencies:
-      '@babel/runtime': 7.25.6
+      '@babel/runtime': 7.29.10
       ts-algebra: 2.0.0
 
   json-schema-traverse@1.0.0: {}
@@ -9783,8 +9817,6 @@ snapshots:
   lodash.union@4.6.0: {}
 
   lodash.uniq@4.5.0: {}
-
-  long@5.2.3: {}
 
   long@5.3.2: {}
 
@@ -10212,8 +10244,6 @@ snapshots:
 
   regenerator-runtime@0.13.11:
     optional: true
-
-  regenerator-runtime@0.14.1: {}
 
   require-directory@2.1.1: {}
 

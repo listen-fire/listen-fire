@@ -130,3 +130,22 @@ test('Gmail as a component: an attachment of 18,200,000 bytes, almost the most a
     await fake.stop();
   }
 });
+
+for (const size of [22_000_000, 24_900_000]) {
+  test(`Gmail as a component: files of ${size} bytes, past what a message holds once encoded, end in the refusal that names the cap, not in the host running out of memory`, { timeout: 8 * 60_000 }, async () => {
+    // 29.9 MB once base64 encoded with its line breaks: past the 25,000,000 a message may be, though max_attached_bytes allows the files.
+    const fake = await fakeChannels();
+    try {
+      const { dir } = await gmailProject(fake, 'gmail', 'henry_mail', { max_attached_bytes: '25000000' });
+      for (const [name, text] of Object.entries(PROGRAMS)) writeFileSync(join(dir, 'movements', `${name}.mvt`), text);
+      await fake.message({ id: 'm-big', subject: 'Big', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'big.txt', contentType: 'text/plain', contentBase64: textOf(size).toString('base64') }] });
+      const forwarded = await run(dir, 'run', 'forward');
+      assert.notEqual(forwarded.code, 0, forwarded.out);
+      assert.match(forwarded.out, /the module sends at most 25000000 bytes/);
+      assert.doesNotMatch(forwarded.out, /memory/i);
+      assert.equal((await fake.state()).outbox.length, 0, 'nothing was sent');
+    } finally {
+      await fake.stop();
+    }
+  });
+}

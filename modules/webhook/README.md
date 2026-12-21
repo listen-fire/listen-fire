@@ -52,3 +52,7 @@ listen to stripe-[:Requests]-><Payment> fire `Payment Failed`
 | unsigned, mis-signed or stale | 401, nothing runs |
 | not a JSON object | 400 `body_not_object` |
 | fits no listen's payload (a required field missing or null, or a value of another kind) | 400 `payload_mismatch`, naming the fields |
+
+## Testing the module
+
+`listen-fire modules test .`, run in this folder, runs the module against a fake sender in `__test__/serve_fake.cjs`. The fake reaches no vendor. It makes two deliveries when the kit asks, both signed with `hmac-sha256` as the kit's own connection says: one signed with the connection's secret, which the program `kit-writes/accept_payment.mvt` takes and checks the fields of, and one signed with another secret, which the kit expects the door to refuse with `signature_invalid`. The fake covers `hmac-sha256`. The `stripe` and `none` schemes are covered by the module's own tests (`pnpm --filter @listen-fire/webhook test`).

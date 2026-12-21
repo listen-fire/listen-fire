@@ -1,7 +1,7 @@
 // The client against a fake Messages API: scripted answers and what each
 // must produce. The retries' delays come from packages/anthropic/behaviour.json.
 
-import behaviour from '../../../packages/anthropic/behaviour.json';
+import behaviour from '../behaviour.json';
 import { BEHAVIOUR_BACKOFF, ChatFailure, chatDetailed, vendorWaitMs, type ChatOptions, type ChatReply, type Effort } from '../anthropic';
 import { fakeAnthropic, streamOf, transportTo, type Fake, type Scripted } from './fake_messages_api';
 

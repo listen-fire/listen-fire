@@ -220,6 +220,80 @@ test('a 500 on a tool that changes things fails the run without a second try', a
   }
 });
 
+test('a write whose answer is cut off after the server acted fails the run as may have applied, and a rerun is refused', async () => {
+  const { issues, dir, close } = await twoServers();
+  try {
+    assert.equal((await lfAsync(dir, 'check')).code, 0);
+    issues.faults.push({ rpc: 'tools/call', tool: 'create_issue', cut: true, afterActing: true });
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json', '--json');
+    assert.equal(run.code, 1, run.out);
+    const runId = (JSON.parse(run.out) as { runs: Array<{ runId: string; writeFailed: unknown }> }).runs[0]!;
+    assert.equal(runId.writeFailed, 'mayHaveApplied', run.out);
+    const refused = await lfAsync(dir, 'runs', 'rerun', runId.runId);
+    assert.equal(refused.code, 1, refused.out);
+    console.log(refused.out.trim());
+    assert.match(refused.out, new RegExp(`run ${runId.runId}: attempt 1 failed on a write that may have been applied`));
+    assert.match(refused.out, new RegExp(`rerun it anyway with listen-fire runs rerun ${runId.runId} --force`));
+    // The server acted once, and the refused rerun sent nothing.
+    assert.equal(issues.calls.filter((c) => c.tool === 'create_issue').length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test('a write the server refused with a 422 fails the run as not applied, and a rerun is allowed and completes', async () => {
+  const { issues, dir, close } = await twoServers();
+  try {
+    assert.equal((await lfAsync(dir, 'check')).code, 0);
+    issues.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 422 });
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json', '--json');
+    assert.equal(run.code, 1, run.out);
+    const first = (JSON.parse(run.out) as { runs: Array<{ runId: string; writeFailed: unknown }> }).runs[0]!;
+    assert.equal(first.writeFailed, 'notApplied', run.out);
+    assert.equal(issues.calls.filter((c) => c.tool === 'create_issue').length, 0);
+    const rerun = await lfAsync(dir, 'runs', 'rerun', first.runId);
+    assert.equal(rerun.code, 0, rerun.out);
+    assert.equal(issues.calls.filter((c) => c.tool === 'create_issue').length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test('a read that fails is no write failure: the run says none, and a rerun is allowed and completes', async () => {
+  const issues = await startFakeMcpServer({ kind: 'issues', token: 'linear-token' });
+  const dir = mcpProject(`import { acme_crm, mcp } from adapters
+import { acme, linear } from credentials
+
+crm = connect acme_crm using acme
+tracker = connect mcp using linear
+
+function look(company: <crm-[:Company]->>) {
+  tracker-[r:search_issues WHERE r.query == company.Name]-> {
+    write crm-[:Company]-> { Name: "\${r.count} found" }
+  }
+}
+
+listen to crm-[:Company]-> fire look
+`);
+  try {
+    await connectForTokens(dir);
+    await addToken(dir, 'linear', issues.url, 'linear-token');
+    assert.equal((await lfAsync(dir, 'check')).code, 0);
+    issues.faults.push({ rpc: 'tools/call', tool: 'search_issues', status: 500, times: 10 });
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json', '--json');
+    assert.equal(run.code, 1, run.out);
+    // Each retry of the read is logged as a line of its own before the run's document.
+    const document = run.out.split('\n').find((line) => line.startsWith('{"ok"')) ?? run.out;
+    const first = (JSON.parse(document) as { runs: Array<{ runId: string; writeFailed: unknown }> }).runs[0]!;
+    assert.equal(first.writeFailed, null, run.out);
+    issues.faults.length = 0;
+    const rerun = await lfAsync(dir, 'runs', 'rerun', first.runId);
+    assert.equal(rerun.code, 0, rerun.out);
+  } finally {
+    await issues.close();
+  }
+});
+
 test('listen-fire check refuses a read that does not pin a required argument in its WHERE, and accepts the pinned form', async () => {
   const { issues, dir, close } = await twoServers();
   try {

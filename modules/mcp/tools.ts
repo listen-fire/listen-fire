@@ -166,6 +166,63 @@ export function argumentsOf(where: Expression | undefined): Record<string, unkno
  *  run time, which the engine does not write into the WHERE it sends. */
 export function missingArguments(tool: McpTool, args: Record<string, unknown>): string[] {
   return propertiesOf(tool.inputSchema)
-    .filter((p) => p.required && !(p.name in args))
+    .filter((p) => p.required && !Object.hasOwn(args, p.name))
     .map((p) => p.name);
+}
+
+/** How a call's arguments differ from the tool as the server lists it now, by
+ *  names and required ones only (never values or types), or nothing when they
+ *  agree. A tool without declared properties takes none: that is how `check`
+ *  typed it. */
+export function changesSince(tool: McpTool, args: Record<string, unknown>): string | undefined {
+  const names = new Set(propertiesOf(tool.inputSchema).map((p) => p.name));
+  const unknown = Object.keys(args).filter((name) => !names.has(name));
+  const missing = missingArguments(tool, args);
+  const quoted = (list: string[]): string => list.map((n) => `"${n}"`).join(', ');
+  const parts = [
+    ...(unknown.length > 0 ? [`it has no argument ${quoted(unknown)}`] : []),
+    ...(missing.length > 0 ? [`it now requires ${quoted(missing)}`] : []),
+  ];
+  return parts.length === 0 ? undefined : parts.join(' and ');
+}
+
+/** The longest tool name MCP recommends. */
+export const MAX_TOOL_NAME_CHARS = 128;
+
+/** A name as printed: quoted, control characters escaped, and cut when long, so a name can never move a terminal or fill a screen. JSON escapes only the C0 ones, so DEL and the C1 ones (U+0080 to U+009F, which some terminals obey) are escaped here. */
+function shown(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return JSON.stringify(name.length > 40 ? `${name.slice(0, 40)}…` : name).replace(/[\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+function whyUnusable(name: string): string | undefined {
+  if (name === '') return 'empty';
+  if (name.length > MAX_TOOL_NAME_CHARS) return `longer than ${MAX_TOOL_NAME_CHARS} characters`;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return 'has a control character';
+  return undefined;
+}
+
+/**
+ * The tools a program can use: those whose names can be used, in the order the
+ * server listed them, with a sentence about those left out (a type id and a
+ * display name come from the name). Two usable tools of one name fail by name:
+ * every lookup is by name, so one of them could never be told from the other.
+ */
+export function usableTools(tools: McpTool[]): { tools: McpTool[]; leftOut: string | undefined } {
+  const usable: McpTool[] = [];
+  const leftOut: string[] = [];
+  const names = new Set<string>();
+  for (const tool of tools) {
+    const why = whyUnusable(tool.name);
+    if (why !== undefined) {
+      leftOut.push(`${shown(tool.name)} (${why})`);
+      continue;
+    }
+    if (names.has(tool.name)) throw new Error(`the server lists two tools named ${shown(tool.name)}: a program could call the wrong one`);
+    names.add(tool.name);
+    usable.push(tool);
+  }
+  const some = leftOut.slice(0, 5).join(', ');
+  return { tools: usable, leftOut: leftOut.length === 0 ? undefined : `left out ${leftOut.length} tools whose names cannot be used: ${some}${leftOut.length > 5 ? ', …' : ''}` };
 }

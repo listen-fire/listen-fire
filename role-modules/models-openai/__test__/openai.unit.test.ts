@@ -4,9 +4,9 @@
 // and the retries of packages/anthropic/behaviour.json (the numbers the shared
 // client retries by).
 
-import behaviour from '../../../packages/anthropic/behaviour.json';
-import { fakeCutOffOpenAi, fakeOpenAi, FAKE_TEXT } from '../../../modules/models/__test__/fake_vendors';
-import { assembleOpenAiMessage, toOpenAiRequest } from '../../../packages/model-providers/providers/openai';
+import behaviour from '../behaviour.json';
+import { fakeCutOffOpenAi, fakeOpenAi, FAKE_TEXT } from './fake_vendor';
+import { assembleOpenAiMessage, toOpenAiRequest } from '@listen-fire/model-providers/providers/openai';
 import { BEHAVIOUR_BACKOFF, ChatFailure, chatDetailed, chatStructured, vendorWaitMs, type ChatOptions, type ChatReply } from '../openai';
 import { fakeChatApi, streamOf, transportTo, type Fake, type Scripted } from './fake_chat_api';
 

@@ -205,7 +205,7 @@ test('MCP as its component: a credential the server refuses (401) fails by name'
     writeFileSync(join(dir, 'movements/issues.mvt'), ISSUES);
     const checked = await run(dir, ['check']);
     assert.equal(checked.code, 1, checked.out);
-    assert.match(checked.out, new RegExp(`MCP server ${fake.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} refused the credential \\(HTTP 401\\)`));
+    assert.match(checked.out, new RegExp(`MCP server ${new URL(fake.url).origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} refused the credential \\(HTTP 401\\)`));
     assert.deepEqual(fake.calls, [], 'no tool was called');
   });
 });

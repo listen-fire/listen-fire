@@ -57,7 +57,7 @@ describe('the check itself', () => {
   });
 
   it('holds a connect with no import to 0.13.1, which introduced it', () => {
-    const connected = program('sys = connect `@lf/system`\n\nfunction f(e: <sys-[:Events]->>) { return e.Reason }');
+    const connected = program('chat = connect `@lf/slack` using team_chat\n\nfunction f(c: <chat-[:Channels]->>) { return c.Name }');
     expect(breaksUnder(coreChecker([0, 13, 0]), connected)).not.toEqual([]);
     expect(breaksUnder(coreChecker([0, 13, 1]), connected)).toEqual([]);
   });

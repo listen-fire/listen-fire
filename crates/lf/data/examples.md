@@ -76,9 +76,7 @@ Run when another automation fails
 search: failure failed error alert monitor watch run failed notify on error
 
 ```file
-sys = connect `@lf/system`
-
-listen to sys-[e:Events WHERE e.Kind == "Run Failed"]-> fire Report {
+listen to system-[e:Events WHERE e.Kind == "Run Failed"]-> fire Report {
   return "${e.Automation} failed: ${e.Reason}"
 }
 ```

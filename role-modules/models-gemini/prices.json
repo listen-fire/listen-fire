@@ -1,0 +1,20 @@
+{
+  "unit": "dollars per million tokens; cost in microdollars = tokens * price",
+  "copiedFrom": "packages/anthropic/prices.json, only the keys starting with gemini/",
+  "prices": {
+    "gemini/gemini-3.1-pro-preview": {
+      "input": 2,
+      "output": 12,
+      "cacheRead": 0.2
+    },
+    "gemini/gemini-3.8-flash": {
+      "input": 1.5,
+      "output": 7.5,
+      "cacheRead": 0.15
+    },
+    "gemini/gemini-embedding-001": {
+      "input": 0.15,
+      "output": 0
+    }
+  }
+}

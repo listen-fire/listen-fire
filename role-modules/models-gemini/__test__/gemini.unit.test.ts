@@ -4,10 +4,10 @@
 // provider's assembly of the same chunks, and the retries of
 // packages/anthropic/behaviour.json (the numbers the shared client retries by).
 
-import behaviour from '../../../packages/anthropic/behaviour.json';
-import { fakeGemini, FAKE_TEXT } from '../../../modules/models/__test__/fake_vendors';
-import { chatProviderOf } from '../../../packages/model-providers/chat';
-import { assertSchemaIsNotRecursive, toAnthropicMessage } from '../../../packages/model-providers/providers/gemini';
+import behaviour from '../behaviour.json';
+import { fakeGemini, FAKE_TEXT } from './fake_vendor';
+import { chatProviderOf } from '@listen-fire/model-providers/chat';
+import { assertSchemaIsNotRecursive, toAnthropicMessage } from '@listen-fire/model-providers/providers/gemini';
 import { BEHAVIOUR_BACKOFF, ChatFailure, chatDetailed, chatStructured, vendorWaitMs, type ChatOptions } from '../gemini';
 import { fakeGeminiApi, streamOf, transportTo, type Fake, type Scripted } from './fake_gemini_api';
 

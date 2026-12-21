@@ -66,6 +66,12 @@ export function encodeBase64Lines(bytes: Uint8Array): string {
   return asText(encodeBase64LineBytes(bytes));
 }
 
+/** How many bytes `encodeBase64LineBytes` gives for this many bytes in. */
+export function base64LinesLength(byteCount: number): number {
+  const characters = Math.ceil(byteCount / 3) * 4;
+  return characters === 0 ? 0 : characters + 2 * (Math.ceil(characters / 76) - 1);
+}
+
 /** `encodeBase64Lines` as the ASCII bytes of its text, for a message built from
  *  bytes: it spares the string a large file would otherwise be turned into and
  *  copied from part to part. */
