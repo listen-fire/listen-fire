@@ -157,8 +157,9 @@ function cellsNamedAsEdges(entry: unknown): unknown {
 }
 
 /** A descriptor with what the cell read changed since the merge taken out:
- *  the words on the Cell type and on a spreadsheet's `Cells` edge, and `IN`
- *  among the operators the Cell field declares. */
+ *  the words on the Cell, Named cell and Spreadsheet types and on a
+ *  spreadsheet's `Cells` edge, which now spell a WHERE as the language does,
+ *  and `IN` among the operators the Cell field declares. */
 function cellReadAsBefore(json: string | undefined): unknown {
   if (json === undefined) return undefined;
   const descriptor: unknown = JSON.parse(json);
@@ -174,10 +175,11 @@ function cellReadAsBefore(json: string | undefined): unknown {
       fields: fields.map((field: unknown) => (Reflect.get(Object(field), 'fieldId') === 'Cell' ? { ...words(field), capability: { filterOperators: ['eq'] } } : field)),
     };
   }
+  const own = typeId === 'Named cell' || typeId === 'Spreadsheet' ? words(descriptor) : descriptor;
   if (Array.isArray(references)) {
-    return { ...descriptor, references: references.map((r: unknown) => (Reflect.get(Object(r), 'fieldId') === 'cells' ? words(r) : r)) };
+    return { ...own, references: references.map((r: unknown) => (Reflect.get(Object(r), 'fieldId') === 'cells' ? words(r) : r)) };
   }
-  return descriptor;
+  return own;
 }
 
 describe('the merged module against the two old ones', () => {
@@ -247,7 +249,8 @@ describe('the merged module against the two old ones', () => {
     const after = await surfaceOf(merged('Pipeline Sheet'), 'google_drive');
 
     expect(after.entries.map(parsed)).toEqual(before.entries.map(parsed).map(cellsNamedAsEdges));
-    expect(after.rootEdges).toEqual(before.rootEdges);
+    const edgesAsBefore = (edges: string[]) => edges.map((edge) => cellReadAsBefore(JSON.stringify({ typeId: 'root', references: [JSON.parse(edge)] })));
+    expect(edgesAsBefore(after.rootEdges)).toEqual(edgesAsBefore(before.rootEdges));
     const asBefore = (types: [string, string][]) => types.map(([typeId, json]) => [typeId, cellReadAsBefore(json)]);
     expect(asBefore(withoutTabText([...after.types.entries()].sort()))).toEqual(asBefore([...before.types.entries()].sort()));
   });

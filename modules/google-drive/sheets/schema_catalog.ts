@@ -254,7 +254,7 @@ export function cellTypeEntryPoints(): SchemaEntryPoint[] {
  * said yet. It used to answer with the union across every grant, which was
  * both a fanout (a fetch per grant just to list names) and a lie (it typed
  * ``s-[:`X (table)`]->`` against sheets holding no `X`). Naming a leaf needs a
- * spreadsheet — narrow one (`WHERE `Title` == "Foo"`) or position the instance
+ * spreadsheet — narrow one (`WHERE s.Title == "Foo"`) or position the instance
  * at one (`spreadsheet:`) — exactly as naming an Airtable table needs a base.
  *
  * Called WITH leaf names (the narrowed / positioned callers, which know the
@@ -282,9 +282,9 @@ export function describeSpreadsheetMeta(input?: {
     description:
       'One of this connection\'s granted spreadsheets. Which tabs, tables and ' +
       'named cells it holds depends on WHICH spreadsheet — narrow to one ' +
-      '(`-[s:Spreadsheet WHERE `Title` == "…"]->`, or the `spreadsheet:` ' +
+      '(`-[s:Spreadsheet WHERE s.Title == "…"]->`, or the `spreadsheet:` ' +
       'construction arg) and its leaves become the edges. Writing one creates ' +
-      'a new spreadsheet; `unique by (`Title`)` reuses an existing grant.',
+      'a new spreadsheet; `unique by (Title)` reuses an existing grant.',
     fields: [
       { fieldId: 'Title', displayName: 'Title', kind: 'string', writable: true, required: true },
     ],
@@ -304,22 +304,22 @@ export function describeSpreadsheetMeta(input?: {
         // enumerable set — a grid has no meaningful membership — but a cell
         // NAMED BY ITS ADDRESS is one `values.get`, the same call a named
         // cell's Value read makes. So the read is ADDRESSED: the hop WHERE
-        // supplies `Cell` (`-[c:Cells WHERE `Cell` == "Dashboard!B2"]->`) and
-        // the adapter fetches exactly those cells; no address, no cells.
+        // supplies `Cell` (`-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`) and
+        // the adapter fetches exactly those cells; no address fails the read.
         fieldId: CELLS_EDGE,
         name: CELLS_EDGE_NAME,
         targetTypeId: CELL_META_TYPE,
         cardinality: 'many' as const,
         writable: true,
         description:
-          'A cell of the spreadsheet, by A1 address. Reading needs the address in the hop WHERE (`WHERE `Cell` == "Dashboard!B2"`); writing overwrites that cell.',
+          'A cell of the spreadsheet, by its A1 address. A read names its cells in the WHERE: `-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`, or `c.Cell IN ["Dashboard!B2", "Dashboard!C3"]`. A write overwrites the cell.',
         capability: { filter: 'native' as const, supportsLimit: false },
       },
       {
         // Read + create (rule 3/6): the spreadsheet's named cells enumerate
         // (`listNamedRanges` + a `values.get` per range — the read counterpart
         // the sheets rule-3 pass recorded as missing), and creating one names a
-        // cell. `WHERE `Name` == …` narrows the read engine-side.
+        // cell. `WHERE n.Name == …` narrows the read engine-side.
         fieldId: NAMED_CELLS_EDGE,
         name: NAMED_CELLS_EDGE_NAME,
         targetTypeId: NAMED_CELL_META_TYPE,
@@ -458,7 +458,7 @@ export function describeNamedCellMeta(): SchemaTypeDescriptor {
     description:
       'A named cell — a stable "<Name>" handle for a single cell that survives ' +
       'inserted rows and columns. Read the spreadsheet\'s `Named Cells` for the ' +
-      'current names and values (narrow with `WHERE `Name` == …`); create one ' +
+      'current names and values (narrow with `WHERE n.Name == "FX_Rate"`); create one ' +
       'along the `Named Cells` edge to name a cell.',
     fields: [
       {
@@ -489,18 +489,19 @@ export function describeCellMeta(): SchemaTypeDescriptor {
     typeId: CELL_META_TYPE,
     displayName: CELL_META_TYPE,
     description:
-      'The explicit A1 escape hatch: read or overwrite any cell of the ' +
-      'spreadsheet by address, along the spreadsheet\'s `Cells` edge. ' +
-      'POSITIONAL — an inserted row or column shifts what the address points ' +
-      'at; prefer creating a Named cell for anything recurring. A read is ' +
-      'ADDRESSED, never enumerated: name the cell in the hop WHERE ' +
-      '(`-[c:Cells WHERE `Cell` == "Dashboard!B2"]->`), because a grid has no ' +
-      'enumerable set of "the cells".',
+      'One cell of the spreadsheet, read or overwritten by its A1 address ' +
+      'along the spreadsheet\'s `Cells` edge. A read names the cells it wants ' +
+      'in the WHERE: `-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`, ' +
+      '`c.Cell IN ["Dashboard!B2", "Dashboard!C3"]`, or an OR of those. A WHERE ' +
+      'that names no address fails the read, since a spreadsheet has no list ' +
+      'of its cells. The address is a position: an inserted row or column ' +
+      'changes which cell it points at, so for a cell you use again and again, ' +
+      'create a Named cell.',
     fields: [
       {
         fieldId: 'Cell', displayName: 'Cell', kind: 'string', writable: true, required: true,
         description:
-          'The A1 address — e.g. Dashboard!B2. Names WHICH cell to read (in the hop WHERE) or overwrite. POSITIONAL: inserting rows/columns shifts what this points at. Prefer creating a Named cell for anything recurring.',
+          'The A1 address, for example Dashboard!B2: the cell a read gets or a write overwrites. An inserted row or column changes which cell it points at.',
         // The read turns each address an `==` or `IN` names into one
         // `values.get`; any other test names no address to fetch.
         capability: { filterOperators: ['eq', 'in'] },

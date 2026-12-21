@@ -46,6 +46,21 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 
 - A file given at a url is fetched through listen-fire. The module names `www.googleapis.com`, `sheets.googleapis.com` and the host of a base URL given to it as the hosts it asks for. A url on any other host is refused by name, and nothing is sent to Drive.
 
+## Reading a cell
+
+- A program reads a cell by its address, which the walk's `WHERE` names. Each cell comes back with its `Cell` and its `Value`, and a blank cell has no `Value`.
+
+```
+sheet = only(drive-[s:Spreadsheet WHERE s.Title == "Pipeline Sheet"]->)
+if (sheet == null) { fail("no Pipeline Sheet") }
+rate = only(sheet-[c:Cells WHERE c.Cell == "Dashboard!B2"]->)
+```
+
+- Several cells are `c.Cell IN ["Dashboard!B2", "Dashboard!C3"]`, or an `OR` of `==`.
+- A connection set to one spreadsheet (`connect google_drive using acme { spreadsheet: "Pipeline Sheet" }`) reads its cells from the connection itself: `drive-[c:Cells WHERE c.Cell == "Dashboard!B2"]->`.
+- An address with no tab name (`B2`) is read only from a spreadsheet with one tab.
+- A spreadsheet has no list of its cells, so a walk whose `WHERE` names no address fails with: `Google Sheets reads the Cells of a spreadsheet only by their addresses, and this walk's WHERE names none it can read. Name them in the WHERE as …`
+
 ## Writing text to a spreadsheet
 
 - A text a program writes to a plain tab is stored as the text it is. A value that starts with `=` is not a formula, and a date written as text stays text. A number written as a number stays a number.

@@ -6,17 +6,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lf } from './example';
 import { driveFake, driveFile, driveProgram, driveProject, grantByRun, SPREADSHEET, type DriveFake } from './google_drive_fixture';
 
-/** The README's program: the spreadsheet narrowed by its title, the cell by its address. */
-const README_BODY = `  sheet = only(drive-[s:Spreadsheet WHERE s.Title == "Pipeline Sheet"]->)
-  if (sheet == null) { fail("no Pipeline Sheet") }
-  cell = only(sheet-[c:Cells WHERE c.Cell == "Companies!B6"]->)
-  if (cell == null) { fail("no cell") }
-  return cell.Value`;
+/** The module README's section on reading a cell: its program, and the walk it gives for a connection set to one spreadsheet. */
+const README = readFileSync(join(__dirname, '../../../../modules/google-drive/README.md'), 'utf8');
+const SECTION = README.slice(README.indexOf('## Reading a cell'));
+const README_BODY = (/```\n([\s\S]*?)```/.exec(SECTION)?.[1] ?? '').replace(/^/gm, '  ').trimEnd();
+const README_CHOSEN_WALK = /reads its cells from the connection itself: `([^`]+)`/.exec(SECTION)?.[1] ?? '';
 
 test('the README program that reads a cell checks with no spreadsheet chosen and with one chosen', async () => {
   const fake = await driveFake();
@@ -25,14 +24,15 @@ test('the README program that reads a cell checks with no spreadsheet chosen and
     await fake.seed([driveFile('test-spreadsheet-001', 'Pipeline Sheet', SPREADSHEET)]);
     grantByRun(dir, ['test-spreadsheet-001']);
 
-    writeFileSync(join(dir, 'movements', 'read_cell.mvt'), driveProgram('read_cell', README_BODY));
+    assert.match(README_BODY, /sheet-\[c:Cells WHERE c\.Cell == /);
+    writeFileSync(join(dir, 'movements', 'read_cell.mvt'), driveProgram('read_cell', `${README_BODY}\n  return rate?.Value`));
     const unchosen = lf(dir, 'check');
     assert.equal(unchosen.code, 0, unchosen.out);
 
     // Every granted spreadsheet's cell, as the module test kit walks it.
     writeFileSync(
       join(dir, 'movements', 'read_cell.mvt'),
-      driveProgram('read_cell', `  cells = drive-[:Spreadsheet]->-[c:Cells WHERE c.Cell == "Companies!B6"]->\n  return cells`),
+      driveProgram('read_cell', `  cells = drive-[:Spreadsheet]->-[c:Cells WHERE c.Cell == "Dashboard!B2"]->\n  return cells`),
     );
     const everySheet = lf(dir, 'check');
     assert.equal(everySheet.code, 0, everySheet.out);
@@ -40,7 +40,7 @@ test('the README program that reads a cell checks with no spreadsheet chosen and
     // The connection set to the spreadsheet: its cells are an edge of the connection itself.
     writeFileSync(
       join(dir, 'movements', 'read_cell.mvt'),
-      driveProgram('read_cell', `  cell = only(drive-[c:Cells WHERE c.Cell == "Companies!B6"]->)\n  if (cell == null) { fail("no cell") }\n  return cell.Value`).replace(
+      driveProgram('read_cell', `  cell = only(${README_CHOSEN_WALK})\n  if (cell == null) { fail("no cell") }\n  return cell.Value`).replace(
         'connect google_drive using henry_drive',
         'connect google_drive using henry_drive { spreadsheet: "Pipeline Sheet" }',
       ),

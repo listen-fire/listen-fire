@@ -174,7 +174,7 @@ async function appendTableRow(input: {
  * table's container rather than from a row: the root of a
  * spreadsheet-positioned instance (`sheets-[c:\`Companies (table)\`]->`), or a
  * spreadsheet reached by traversal
- * (`-[s:Spreadsheet WHERE \`Title\` == "Foo"]->-[c:\`Companies (table)\`]->`).
+ * (`-[s:Spreadsheet WHERE s.Title == "Foo"]->-[c:\`Companies (table)\`]->`).
  * The table entry was published READABLE and no read existed — the lie layer
  * 7 closes. Each row's address is its CURRENT row number (`rowAddress`) —
  * positional under concurrent sorts, same trade `resolveEntity` documents —

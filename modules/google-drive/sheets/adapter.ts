@@ -292,7 +292,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
     if (typeRef === SPREADSHEET_META_TYPE) {
       // Unnarrowed: Title + the universal cell edges, no leaves, NO upstream
       // calls. Which tabs/tables exist depends on WHICH spreadsheet — say
-      // that by narrowing (`WHERE `Title` == "Foo"`) or by `spreadsheet:`,
+      // that by narrowing (`WHERE s.Title == "Foo"`) or by `spreadsheet:`,
       // and the walk answers with that sheet's real surface for one fetch.
       // This used to build the union across every grant: a fetch per grant,
       // and an edge set no single spreadsheet actually had.
@@ -341,7 +341,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    * The root hop costs NO upstream call — the grants are a read of kept state — and each
    * grant's path carries its spreadsheetId, so describing one costs a single
    * fetch for that sheet. `Spreadsheet` stays POLYMORPHIC at the language
-   * surface (`-[s:Spreadsheet WHERE `Title` == "Foo"]->` reads better than a
+   * surface (`-[s:Spreadsheet WHERE s.Title == "Foo"]->` reads better than a
    * bare proper noun, and survives a rename); the walk is what makes that
    * presentation free.
    *
@@ -450,7 +450,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
       // The polymorphic edge's MEMBERS — paths without presentation rows.
       // Each member's `recordType` names the edge it belongs to (the same
       // gate `stepTo`/`membersOf` apply), its `Title` label names the member
-      // — what `WHERE \`Title\` == …` evaluates, and what the `spreadsheet:`
+      // — what `WHERE s.Title == …` evaluates, and what the `spreadsheet:`
       // arg enum shows.
       targetPositions: Object.fromEntries(
         grants.map((g) => [
@@ -609,7 +609,7 @@ export class GoogleSheetsAdapter extends BaseAdapter {
    * The `Named Cells` edge READ — the spreadsheet's named cells enumerate, each
    * carrying its `Name` and current `Value` (`listNamedRanges` names them, one
    * `values.get` per range reads the value — a named range resolves as a range
-   * verbatim). `WHERE `Name` == …` narrows engine-side, like every other read
+   * verbatim). `WHERE n.Name == …` narrows engine-side, like every other read
    * here. Its sibling `Cells` reads the same way but ADDRESSED — see
    * `cellReads`.
    */
