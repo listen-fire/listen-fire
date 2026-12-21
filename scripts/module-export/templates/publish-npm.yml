@@ -7,9 +7,11 @@ name: publish
 # a tag on a commit nobody merged publishes nothing. The checks run first, in a
 # job that can write nothing, and it uploads the npm tarball it built and
 # tested, with its sha256, and hands on the sha512 the install check passed for
-# (as a job output). The publish job downloads that file and fetches nothing from
-# any registry: it installs none of the module's packages, runs none of its code,
-# runs no install check, and scripts/publish-module.sh --checked --gate-passed
+# (as a job output). The publish job downloads that file. It installs no package
+# and runs no installer: setup-node downloads Node itself, with the npm it
+# bundles, and besides that the job runs git, Node, npm and this repository's
+# scripts. It runs none of the module's code and no install check, and
+# scripts/publish-module.sh --checked --gate-passed
 # takes its own sha512 of the file, refuses unless it equals the one handed on,
 # and stages that file on npm. Staged is not
 # published: a maintainer approves it on npmjs.com. npm authenticates by
@@ -27,7 +29,7 @@ name: publish
 # list, then npm ci, install scripts off, development packages left out) and fails the
 # release by name on any package more, less or different from the list. That run is
 # in the check job, which holds no right to publish and no secret; the job that can
-# publish fetches nothing.
+# publish installs no package and runs no installer.
 # Provenance: the publish job asks npm for a provenance statement
 # (npm_config_provenance), which names this repository, this workflow and the commit, signed
 # with the job's OIDC token (id-token: write). It needs the package.json "repository" field
@@ -131,7 +133,7 @@ jobs:
         with:
           node-version: 24.23.0
           registry-url: "https://registry.npmjs.org"
-      # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job fetches nothing from a registry, so it does not install one.
+      # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job installs no package, so it does not install a newer npm.
       - name: Download the npm tarball the check tested
         uses: actions/download-artifact@v4
         with:

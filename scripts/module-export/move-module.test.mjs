@@ -2635,7 +2635,7 @@ test('the release workflow refuses LF_OFFLINE_PROOF in both jobs before anything
   assert.ok(!/\|\|\s*true/.test(workflow));
 });
 
-test('the release workflow: the job that can publish fetches nothing from any registry (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the check job\'s gate passed for', () => {
+test('the release workflow: the job that can publish installs no package (no npm install, ci or add, no pnpm install, no gate), and takes the sha512 the check job\'s gate passed for', () => {
   const target = moveProcess(makeProcessCheckout());
   const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
   const code = (text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
@@ -2648,6 +2648,65 @@ test('the release workflow: the job that can publish fetches nothing from any re
   assert.match(check, /gate_sha512: \$\{\{ steps\.gate\.outputs\.sha512 \}\}/);
   assert.match(check, /id: gate\n[\s\S]*install-matches-shrinkwrap\.mjs/);
   assert.ok(!/id-token|environment: release/.test(check), 'the check job holds no right to publish');
+});
+
+// The publish job's own step, run as the job runs it: the written repository, a git checkout whose tag commit is on origin/main, the file
+// and record the earlier job hands on, LF_PROGRAMS unset, and a PATH on which every way to fetch or run fetched code is a stand in that
+// records its call and exits 1. npm is a stand in that records every subcommand: --version answers, stage succeeds, anything else fails.
+function runPublishStep({ change = () => {} } = {}) {
+  const target = moveProcess(makeProcessCheckout());
+  change(target);
+  const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
+  const step = workflow.slice(workflow.indexOf('- name: Stage on npm'));
+  const command = step.match(/\n\s+run: (.+)/)[1];
+  const version = JSON.parse(fs.readFileSync(path.join(target, 'modules/procy/package.json'), 'utf8')).version;
+  put(target, '.checked/procy.tgz', 'the file the earlier job checked');
+  const tarball = path.join(target, '.checked/procy.tgz');
+  put(target, '.checked/procy.sha256', `sha256:${crypto.createHash('sha256').update(fs.readFileSync(tarball)).digest('hex')}  .checked/procy.tgz\n`);
+  git(target, 'init', '--quiet', '--initial-branch=main');
+  git(target, 'add', '.');
+  git(target, 'commit', '--quiet', '-m', 'the release');
+  git(target, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const stubs = path.join(scratch(), 'bin');
+  const record = path.join(stubs, '..', 'calls');
+  for (const name of ['curl', 'wget', 'sh', 'pnpm', 'npx', 'corepack', 'yarn', 'listen-fire']) put(stubs, name, `#!/bin/bash\necho "${name} $*" >> "${record}"\nexit 1\n`);
+  put(stubs, 'npm', `#!/bin/bash\necho "npm $*" >> "${record}"\ncase "$1" in\n  --version) echo 11.21.3 ;;\n  stage) exit 0 ;;\n  *) exit 1 ;;\nesac\n`);
+  for (const name of fs.readdirSync(stubs)) fs.chmodSync(path.join(stubs, name), 0o755);
+  const sri = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(tarball)).digest('base64')}`;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(LF_|npm_config_|GITHUB_)/i.test(key) && !/token|auth|password/i.test(key)));
+  const ran = spawnSync('/bin/bash', ['-c', command], {
+    cwd: target,
+    encoding: 'utf8',
+    env: {
+      ...env,
+      HOME: path.join(stubs, '..'),
+      PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: `procy-v${version}`,
+      GITHUB_SHA: git(target, 'rev-parse', 'HEAD').trim(),
+      DEFAULT_BRANCH: 'main',
+      FOLDER: 'modules/procy',
+      GATE_SHA512: sri,
+      npm_config_ignore_scripts: 'true',
+      npm_config_provenance: 'true',
+      npm_config_registry: 'http://127.0.0.1:9/',
+      npm_config_proxy: 'http://127.0.0.1:9/',
+      npm_config_https_proxy: 'http://127.0.0.1:9/',
+    },
+  });
+  const calls = fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n') : [];
+  return { ran, calls, target, command };
+}
+
+test('the publish job\'s step, run as the job runs it with LF_PROGRAMS unset: it calls nothing that fetches or runs fetched code, and npm only for its version and the one stage', () => {
+  const { ran, calls, target, command } = runPublishStep();
+  assert.equal(command, 'scripts/publish-module.sh --checked --gate-passed "$GATE_SHA512" "$FOLDER"');
+  assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}\ncalls: ${calls.join('\n')}`);
+  assert.equal(calls.length, 2, `calls: ${calls.join('\n')}`);
+  assert.equal(calls[0], 'npm --version');
+  assert.match(calls[1], /^npm stage publish \S+\/\.checked\/procy\.tgz --access public --tag latest --ignore-scripts$/);
+  assert.ok(!fs.existsSync(path.join(target, '.programs')), 'no listen-fire was installed');
 });
 
 test('publish-module.sh --gate-passed: the gate is not run again; a file whose sha512 differs publishes nothing; it is refused outside GitHub Actions, without --checked and when malformed; by hand without it the gate runs', { skip: NO_NPM }, async () => {

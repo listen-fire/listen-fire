@@ -26,7 +26,9 @@
 # --npm-only stages the npm package and publishes nothing to the registry: for
 # a tag whose component the registry already has, when staging on npm failed.
 # LF_SKIP_NPM=1 publishes the component and stages nothing on npm.
-# The listen-fire that publishes is programs.json's newest, or LF_PROGRAMS.
+# The listen-fire that publishes is programs.json's newest, or LF_PROGRAMS. It is
+# resolved only to publish a component: a process module, and --npm-only, never
+# resolve it, so they install and run no listen-fire.
 # The registry address is publishTo in the module's package.json. LF_PUBLISH_TO,
 # when set, is given instead: scripts/against-local-engine.sh uses it to publish
 # to a registry on this machine.
@@ -44,8 +46,10 @@
 # nothing, with or without --checked and under --npm-only. One statement
 # replaces the gate here: --gate-passed <sha512> says the gate passed, in an
 # earlier job, for the file with that sha512 (as npm writes it, sha512-<base64>).
-# publish.yml's publish job gives it, so that the job that can publish fetches
-# nothing from any registry. It is accepted only with --checked, only in GitHub
+# publish.yml's publish job gives it, so that the job that can publish installs
+# no package and runs no install check (whose npm fetches the list's packages).
+# In that form, for a process module, this script runs only node, git and
+# npm (its --version and the one stage), and no installer. It is accepted only with --checked, only in GitHub
 # Actions, and only when the tarball's own sha512 equals it, checked before
 # anything is published; any other case is refused, never turned into a run of
 # the gate. It is a guard against a mistake: whoever can edit the workflow or
@@ -127,9 +131,6 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
 else
   echo "Not checked that $tag is on a commit of the default branch: that check runs only in GitHub Actions."
 fi
-
-newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
-program="$(program_for "$newest")"
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-publish-XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
@@ -219,6 +220,9 @@ if [ "$kind" = process ]; then
 elif [ "$npm_only" = true ]; then
   echo "Nothing is published to the registry (--npm-only). The registry's component came from an earlier build of this source; two builds of one source do not give the same file, so npm's file and the registry's differ."
 else
+  # Resolved only here, where a component goes to the registry: resolving it can download listen-fire's installer and run it.
+  newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
+  program="$(program_for "$newest")"
   step "publish to the registry, with listen-fire $newest"
   if "$program" modules publish "modules/$name" --to "$publish_to" --json >"$scratch/publish.json"; then
     read -r address checksum digest <<<"$(node -p 'const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); `${r.address} ${r.checksum} ${r.digest}`' "$scratch/publish.json")"
@@ -280,7 +284,7 @@ fi
 # An offline proof has no registry to read, so a run that says it is one never stages: the release is the run that reads the registry.
 [ -z "${LF_OFFLINE_PROOF:-}" ] || { echo "Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found $(shown "$LF_OFFLINE_PROOF"), which marks a run that is an offline proof, not a release." >&2; exit 1; }
 if [ "$gate_passed_given" = true ]; then
-  # Held to the file's own sha512 above, before anything was published; this job fetches nothing.
+  # Held to the file's own sha512 above, before anything was published; no install check runs in this job.
   step "the npm tarball installs exactly the list it carries: the gate passed for this file in the check job (sha512 held above)"
 else
   step "the npm tarball installs exactly the list it carries"
