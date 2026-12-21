@@ -68,19 +68,26 @@ interface LockedFields {
   role: WireCoreSlotShape | undefined;
   module: ModuleName;
   version: string;
-  source: string;
-  digest: string;
   range: string;
   /** Added by name through the modules list; `false` when the entry says nothing. */
   listed: boolean;
 }
 
-/** Told apart by the module's kind: a component entry has its checksum. */
+/** What a Node entry pins: the npm package and its file's checksum, never a registry entry. */
+interface NodePin {
+  package: string;
+  start: string;
+  integrity: string;
+  engines: string;
+}
+
+/** Told apart by the module's kind: a component entry has its checksum, a Node entry has no manifest. */
 export type LockedModule = LockedFields &
   (
-    | { runs: 'component'; checksum: string; manifest: ManifestRead & { protocol: string } }
-    | { runs: 'remote'; checksum?: string; manifest: ManifestRead & { protocol: string } }
-    | { runs: 'mcp'; checksum?: string; manifest: ManifestRead & { protocol?: string } }
+    | { runs: 'component'; source: string; digest: string; checksum: string; manifest: ManifestRead & { protocol: string } }
+    | { runs: 'remote'; source: string; digest: string; checksum?: string; manifest: ManifestRead & { protocol: string } }
+    | { runs: 'mcp'; source: string; digest: string; checksum?: string; manifest: ManifestRead & { protocol?: string } }
+    | { runs: 'node'; node: NodePin }
   );
 
 export interface Lock {
@@ -405,7 +412,9 @@ function sortedFields(fields: ReadonlyMap<string, JsonValue>): [string, JsonValu
 }
 
 const TOP_FIELDS: ReadonlySet<string> = new Set(['lockVersion', 'modules']);
-const ENTRY_FIELDS: ReadonlySet<string> = new Set(['checksum', 'digest', 'listed', 'manifest', 'range', 'source', 'version']);
+const ENTRY_FIELDS: ReadonlySet<string> = new Set(['checksum', 'digest', 'listed', 'manifest', 'node', 'range', 'source', 'version']);
+const REGISTRY_FIELDS = ['checksum', 'digest', 'manifest', 'source'] as const;
+const NODE_FIELDS: ReadonlySet<string> = new Set(['engines', 'integrity', 'package', 'start']);
 
 /** Strict UTF-8, with a byte order mark kept in the text so that the JSON
  *  reader refuses it; undefined for bytes that are not UTF-8. */
@@ -482,19 +491,35 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
   };
   const sha256 = { is: isSha256, what: 'a sha256 digest' };
   const version = checked({ key: 'version', value: text('version') }, { is: (value) => versionOf(value) !== undefined, what: 'a version' });
+  const listedValue = entry.fields.get('listed');
+  if (listedValue !== undefined && listedValue.kind !== 'boolean') throw lockUnreadable(`${name} has a "listed" that is not true or false`);
+  const listed = listedValue?.value === true;
+  const readRange = (): string => {
+    const rangeText = text('range');
+    const range = rangeOf(rangeText);
+    if (range === undefined) throw notA({ key: 'range', value: rangeText }, 'a version range');
+    if (!rangeHolds(range, version)) {
+      throw lockUnreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
+    }
+    return rangeText;
+  };
+  const nodeValue = entry.fields.get('node');
+  if (nodeValue !== undefined) {
+    const registry = REGISTRY_FIELDS.find((field) => entry.fields.has(field));
+    if (registry !== undefined) {
+      throw lockUnreadable(`${name} has both "node" and "${registry}": a Node module is pinned by its npm integrity, never by a registry entry`);
+    }
+    const pin = readNodePin({ name, value: nodeValue });
+    const rangeText = readRange();
+    // A Node module comes only through the list: nothing else names its package and checksum.
+    if (!listed) throw lockUnreadable(`${name} runs as a Node module but is not "listed": a Node module is added only through the modules list`);
+    return { name, role: module.role, module, version, range: rangeText, listed, runs: 'node', node: pin };
+  }
   const source = checked({ key: 'source', value: text('source') }, { is: isRegistryAddress, what: 'a registry address' });
   const digest = checked({ key: 'digest', value: text('digest') }, sha256);
   const checksumText = optionalText('checksum');
   const checksum = checksumText === undefined ? undefined : checked({ key: 'checksum', value: checksumText }, sha256);
-  const listedValue = entry.fields.get('listed');
-  if (listedValue !== undefined && listedValue.kind !== 'boolean') throw lockUnreadable(`${name} has a "listed" that is not true or false`);
-  const listed = listedValue?.value === true;
-  const rangeText = text('range');
-  const range = rangeOf(rangeText);
-  if (range === undefined) throw notA({ key: 'range', value: rangeText }, 'a version range');
-  if (!rangeHolds(range, version)) {
-    throw lockUnreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
-  }
+  const rangeText = readRange();
   const manifestValue = entry.fields.get('manifest');
   if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
   if (manifestValue.kind !== 'object') throw lockUnreadable(`${name} has a "manifest" that is not an object`);
@@ -512,6 +537,62 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
     default:
       return unreachable(manifest);
   }
+}
+
+/** A lock entry's `node` block, each field checked as the list's entry was. */
+function readNodePin(read: { name: string; value: JsonValue }): NodePin {
+  const { name, value } = read;
+  if (value.kind !== 'object') throw lockUnreadable(`${name} has a "node" that is not an object`);
+  for (const [field] of sortedFields(value.fields)) {
+    if (!NODE_FIELDS.has(field)) throw fieldUnknown(`modules.${name}.node.${shown(field)}`);
+  }
+  const text = (key: string): string => {
+    const found = value.fields.get(key);
+    if (found === undefined) throw lockUnreadable(`${name} has no "node.${key}"`);
+    if (found.kind !== 'string') throw lockUnreadable(`${name} has a "node.${key}" that is not text`);
+    return found.value;
+  };
+  const checked = (key: string, what: string, is: (text: string) => boolean): string => {
+    const field = text(key);
+    if (!is(field)) throw lockUnreadable(`${name} has a "node.${key}" that is not ${what} (${shown(field)})`);
+    return field;
+  };
+  return {
+    package: checked('package', 'an npm package name', isPackageName),
+    start: checked('start', 'the name of a file in the package', isInstallEntry),
+    integrity: checked('integrity', "npm's sha512 integrity", isNpmIntegrity),
+    engines: checked('engines', 'a Node version range', isEnginesRange),
+  };
+}
+
+function isPackageName(text: string): boolean {
+  const part = (piece: string) => /^[a-z0-9][a-z0-9._~-]*$/.test(piece);
+  if (text.length > 214) return false;
+  if (!text.startsWith('@')) return part(text);
+  const [scope, name, ...more] = text.slice(1).split('/');
+  return more.length === 0 && name !== undefined && part(scope) && part(name);
+}
+
+function isInstallEntry(text: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*\.yaml$/.test(text);
+}
+
+/** npm's spelling: `sha512-` and the base64 of 64 bytes, so two equal checksums are equal as text. */
+function isNpmIntegrity(text: string): boolean {
+  if (!text.startsWith('sha512-')) return false;
+  const encoded = text.slice('sha512-'.length);
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) return false;
+  const bytes = Buffer.from(encoded, 'base64');
+  return bytes.length === 64 && bytes.toString('base64') === encoded;
+}
+
+/** Comparators that each carry an operator, joined by spaces; alternatives by `||`. */
+function isEnginesRange(text: string): boolean {
+  const comparator = /^(>=|<=|>|<|=|\^|~)\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+  return text.split('||').every((alternative) => {
+    const comparators = alternative.split(/\s+/).filter((piece) => piece !== '');
+    return comparators.length > 0 && comparators.every((piece) => comparator.test(piece));
+  });
 }
 
 function readManifest(entry: { name: string; version: string; fields: ReadonlyMap<string, JsonValue>; value: JsonValue }): ManifestByKind {
