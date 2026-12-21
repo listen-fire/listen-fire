@@ -17,11 +17,13 @@ export type AddressReading = { kind: 'address'; address: Address } | { kind: 're
 const refused = (reason: string): AddressReading => ({ kind: 'refused', reason });
 
 const MAILBOX_LENGTH = 254;
+const LOCAL_PART_LENGTH = 64;
 
 /** RFC 5322's dot-atom of atext, without `%` and `!`, which route mail through
  *  another host. */
 const LOCAL_PART = /^[A-Za-z0-9#$&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9#$&'*+/=?^_`{|}~-]+)*$/;
-const DOMAIN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/;
+const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const DOMAIN = new RegExp(`^${LABEL}(?:\\.${LABEL})*$`);
 
 /** What an unquoted name cannot hold: each would end the name, start another
  *  part of the header, or be read as a second address. */
@@ -44,14 +46,62 @@ function readMailbox(text: string): MailboxReading {
   if (!LOCAL_PART.test(local)) {
     return { kind: 'refused', reason: 'its local part holds a character an address cannot hold, or a dot at its start or end or two dots together' };
   }
-  if (!DOMAIN.test(domain)) return { kind: 'refused', reason: 'its domain is not labels of letters, digits and hyphens joined by dots' };
+  if (/=\?|\?=/.test(local)) return { kind: 'refused', reason: 'its local part holds =? or ?=, which a mail program can read as an encoded word' };
+  if (local.length > LOCAL_PART_LENGTH) return { kind: 'refused', reason: `its local part is longer than ${LOCAL_PART_LENGTH} characters` };
+  if (!DOMAIN.test(domain)) {
+    return { kind: 'refused', reason: 'its domain is not labels of letters, digits and hyphens joined by dots (each at most 63 characters, with no hyphen at its start or end)' };
+  }
   if (text.length > MAILBOX_LENGTH) return { kind: 'refused', reason: `its address is longer than ${MAILBOX_LENGTH} characters` };
   return { kind: 'mailbox', local, domain };
 }
 
+/** Characters that change how a name is shown without being text: C1
+ *  controls, direction marks, overrides and isolates, zero width characters and
+ *  the byte order mark. A name holding one can pass for another address. */
+const CHANGES_HOW_SHOWN = /[\u0080-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+
+/**
+ * Whether a name, as a reader shows it, can go out so that three readers each
+ * find the one mailbox: one that follows the standard, one that decodes every
+ * encoded word before it reads addresses (even inside quotes), and one that
+ * ends a quoted string at the next quote whatever stands before it. A name that
+ * is the mailbox itself, in any letter case, goes out as the mailbox alone.
+ */
+function fitName(name: string, mailbox: { local: string; domain: string }): { kind: 'name'; name: string } | { kind: 'refused'; reason: string } {
+  if (name.toLowerCase() === `${mailbox.local}@${mailbox.domain}`.toLowerCase()) return { kind: 'name', name: '' };
+  if (/["\\]/.test(name)) {
+    return { kind: 'refused', reason: 'its name holds a " or a \\, which mail programs read differently: send the address alone, or the name without them' };
+  }
+  if (name.includes('=?')) {
+    return {
+      kind: 'refused',
+      reason:
+        'its name holds =?, the start of an encoded word this module did not write (one in quotes, in a charset other than UTF-8 or US-ASCII, or not well formed), which a mail program could decode: send the address alone, or the name as plain text',
+    };
+  }
+  if (name.includes('@')) return { kind: 'refused', reason: 'its name holds an @, which a mail program can read as a second address: send the address alone, or the name without it' };
+  if (/[^\x20-\x7e]/.test(name) && /[<>]/.test(name)) {
+    return {
+      kind: 'refused',
+      reason:
+        'its name is outside ASCII and holds < or > (it goes out encoded, and a mail program that decodes it first reads those as an address): send the address alone, or the name without them',
+    };
+  }
+  if (CHANGES_HOW_SHOWN.test(name)) {
+    return {
+      kind: 'refused',
+      reason:
+        'its name holds a character that changes how text is shown (a C1 control, a direction mark or override, a zero width character or a byte order mark): send the address alone, or the name without it',
+    };
+  }
+  return { kind: 'name', name };
+}
+
 function withName(name: string, mailbox: MailboxReading): AddressReading {
   if (mailbox.kind === 'refused') return mailbox;
-  return { kind: 'address', address: { name, local: mailbox.local, domain: mailbox.domain } };
+  const fit = fitName(name, mailbox);
+  if (fit.kind === 'refused') return fit;
+  return { kind: 'address', address: { name: fit.name, local: mailbox.local, domain: mailbox.domain } };
 }
 
 /** `<mailbox>` and nothing after it. */
@@ -63,7 +113,8 @@ function readAngled(text: string): MailboxReading {
 }
 
 /** A name in quotes: `\x` stands for `x`. The name is not decoded: an encoded
- *  word inside quotes is text (RFC 2047 section 5). */
+ *  word inside quotes is text (RFC 2047 section 5), so one there is refused
+ *  with the rest of the name's checks. */
 function readQuoted(text: string): AddressReading {
   let name = '';
   let at = 1;
@@ -94,7 +145,7 @@ function readNamed(text: string): AddressReading {
   const open = text.indexOf('<');
   const raw = text.slice(0, open).trim();
   const mailbox = readAngled(text.slice(open));
-  const unfit = NOT_IN_UNQUOTED_NAME.test(raw.replace(/@/g, '')) || (raw.includes('@') && (mailbox.kind !== 'mailbox' || raw !== `${mailbox.local}@${mailbox.domain}`));
+  const unfit = NOT_IN_UNQUOTED_NAME.test(raw.replace(/@/g, '')) || (raw.includes('@') && (mailbox.kind !== 'mailbox' || raw.toLowerCase() !== `${mailbox.local}@${mailbox.domain}`.toLowerCase()));
   if (unfit) {
     return refused('a name not in quotes holds one of " < > , ; : ( ) \\ or an @ (an @ only when the name is the address itself): put the name in quotes');
   }
