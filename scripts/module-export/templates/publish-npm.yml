@@ -13,6 +13,14 @@ name: publish
 # trusted publishing (this job's OIDC token, in the release environment), so
 # no npm token is stored. The npm package's trusted publisher names this file
 # and that environment.
+#
+# The tarball the check job builds holds npm-shrinkwrap.json (scripts/make-shrinkwrap.mjs, made
+# from the lock file of the install that honoured the engine's audit overrides, and
+# checked again by scripts/pack-module.mjs), so one published version always installs
+# the same packages. Provenance: the publish job asks npm for a provenance statement
+# (npm_config_provenance), which names this repository, this workflow and the commit, signed
+# with the job's OIDC token (id-token: write). It needs the package.json "repository" field
+# to name this repository, which the move writes.
 on:
   push:
     tags:
@@ -82,6 +90,8 @@ jobs:
     env:
       # No install script runs in the job that can write.
       npm_config_ignore_scripts: "true"
+      # A provenance statement for the published version (needs id-token: write above and npm 9.5 or later).
+      npm_config_provenance: "true"
 
     steps:
       - uses: actions/checkout@v4

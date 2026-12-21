@@ -130,6 +130,12 @@ fi
 if [ "$npm_package" = true ]; then
   # Packed now, before modules test runs the module's fake, so the tarball holds the JavaScript the tests ran.
   step "pack the npm package and check it"
+  if [ "$kind" = process ]; then
+    # The list of what a person's npm installs, fixed by this version: made from the lock file of the install above (which honoured the audit
+    # overrides), packed with the package, and removed again so the folder is as it was.
+    node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
+    trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
+  fi
   tarball="$(node "$root/scripts/pack-module.mjs" "$folder" "$scratch/packed")"
   npm_tested="$(node "$root/scripts/sha256.mjs" "$tarball")"
   echo "$(basename "$tarball"): $npm_tested"

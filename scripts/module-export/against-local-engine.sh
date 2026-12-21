@@ -173,6 +173,9 @@ export LF_CACHE_DIR="$scratch/cache"
 export LF_PROGRAMS="$lf"
 # The checks install again from the lock file step 3 wrote; that must not reach the network either.
 export npm_config_offline=true
+# A process module's check makes its npm-shrinkwrap.json from the install's lock file; here the engine's packages in that lock are the tarballs
+# packed above, which scripts/make-shrinkwrap.mjs may stand in for the registry's only when it is told this is the offline proof.
+export LF_OFFLINE_PROOF=1
 
 modules=()
 for dir in "$scratch/repo/modules"/*/; do modules+=("$(basename "$dir")"); done
@@ -191,6 +194,12 @@ prove_process() {
   unpacked="$scratch/npm-$module"
   mkdir "$unpacked"
   tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$unpacked"
+  [ -f "$unpacked/package/npm-shrinkwrap.json" ] || { echo "Expected the npm tarball of $module to carry npm-shrinkwrap.json; it carries none." >&2; exit 1; }
+  stood_in "$module: npm-shrinkwrap.json is made from the offline install's pnpm-lock.yaml (with this proof's holds and pins), the checksum of each engine package is that of the tarball packed from the checkout, and the tree is laid out by scripts/make-shrinkwrap.mjs; a release makes it from an install against the npm registry"
+  # npm itself reads the file as one consistent tree: no network, and none of this machine user's npm settings (a scratch home, cache and config).
+  mkdir -p "$scratch/npm-home"
+  (cd "$unpacked/package" && HOME="$scratch/npm-home" npm_config_userconfig="$scratch/npm-home/npmrc" npm_config_globalconfig="$scratch/npm-home/npmrc-global" npm_config_cache="$scratch/npm-home/cache" npm_config_offline=true npm ls --package-lock-only --omit=dev --omit=peer --all >"$scratch/npm-ls-$module.log" 2>&1) || { cat "$scratch/npm-ls-$module.log" >&2; echo "Expected npm ls --package-lock-only to read the npm-shrinkwrap.json of $module as a consistent tree; it did not (above)." >&2; exit 1; }
+  echo "npm reads the npm-shrinkwrap.json of $module as a consistent tree ($(grep -c 'node_modules/' "$unpacked/package/npm-shrinkwrap.json") packages)"
   project="$scratch/process-$module"
   mkdir "$project"
   (cd "$project" && "$lf" init proj)

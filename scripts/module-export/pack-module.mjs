@@ -6,6 +6,9 @@
 //   each lf-external*.yaml beside its package.json, the install entry an operator copies, and each `bin` file;
 // - every dependency is a range a registry can resolve (no workspace:, file:,
 //   link:, catalog: or portal:);
+// - a process module's tarball (no lf block) holds npm-shrinkwrap.json, which lists the runtime packages it installs, each from the npm
+//   registry with a sha512 integrity value and none of them a development package, agrees with the package file's own dependencies, and
+//   puts no package inside the engine's audit overrides (audit-overrides.json) out of them;
 // - each package its JavaScript requires is a dependency or a peer dependency.
 // Prints the tarball's path. Run it after build-npm-package.mjs and lf-build-component.
 //
@@ -13,7 +16,11 @@
 import { execFileSync } from 'node:child_process';
 import { builtinModules } from 'node:module';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { brokenText, checkShrinkwrapPackages, readOverrides } from './audit-overrides.mjs';
+import { Refusal, loadSemver } from './load-semver.mjs';
+import { checkShrinkwrap } from './make-shrinkwrap.mjs';
 
 const [givenFolder, givenOut] = process.argv.slice(2);
 if (givenFolder === undefined || givenOut === undefined) {
@@ -54,6 +61,35 @@ for (const [subpath, target] of Object.entries(packed.exports ?? {})) {
 for (const [field, file] of entries) {
   if (typeof file !== 'string') problems.push(`${field} is not set`);
   else if (!existsSync(join(unpacked, file))) problems.push(`${field} names ${file}, which the package does not hold`);
+}
+
+if (packed.lf === undefined) {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const file = join(unpacked, 'npm-shrinkwrap.json');
+  if (!existsSync(file)) {
+    problems.push('the tarball holds no npm-shrinkwrap.json: make it with scripts/make-shrinkwrap.mjs before packing, and name it in "files" of package.json');
+  } else {
+    let shrinkwrap;
+    try {
+      shrinkwrap = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (error) {
+      problems.push(`npm-shrinkwrap.json is not JSON: ${error.message}`);
+    }
+    if (shrinkwrap !== undefined) {
+      try {
+        const semver = loadSemver(root);
+        for (const problem of checkShrinkwrap({ shrinkwrap, packageJson: packed, semver })) problems.push(`npm-shrinkwrap.json: ${problem}`);
+        const audit = join(root, 'audit-overrides.json');
+        if (existsSync(audit)) {
+          const { broken } = checkShrinkwrapPackages({ shrinkwrap, overrides: readOverrides(readFileSync(audit, 'utf8'), audit).list, semver });
+          for (const each of broken) problems.push(`npm-shrinkwrap.json: ${brokenText({ ...each, cause: 'the shrinkwrap lists it' })}`);
+        }
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        problems.push(error.message);
+      }
+    }
+  }
 }
 
 const UNRESOLVABLE = /^(workspace|file|link|catalog|portal):/;

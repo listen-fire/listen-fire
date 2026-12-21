@@ -79,11 +79,35 @@ const idOf = (id) => {
  */
 export function checkInstalled({ lock, overrides, semver, pins = [] }) {
   const parsed = parseLock(lock);
-  const installed = new Map();
-  for (const id of parsed.snapshots.keys()) {
-    const { name, version } = idOf(id);
-    installed.set(name, new Set([...(installed.get(name) ?? []), version]));
+  const packages = [...parsed.snapshots.keys()].map(idOf);
+  const edges = [];
+  for (const [id, owners] of parsed.snapshots) {
+    for (const owner of owners) {
+      for (const dependency of owner.deps) {
+        if (dependency.value.startsWith('link:')) continue;
+        const reached = target(dependency, '.');
+        if (reached.name !== undefined) edges.push({ parent: idOf(id), name: reached.name, version: reached.version });
+      }
+    }
   }
+  return checkTree({ packages, edges, overrides, semver, pins });
+}
+
+/** The same check on the packages a shrinkwrap lists, which is what a person's npm will install. */
+export function checkShrinkwrapPackages({ shrinkwrap, overrides, semver }) {
+  const entries = Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '');
+  const nameOf = (at, entry) => entry.name ?? at.replace(/^(?:.*\/)?node_modules\//, '');
+  const packages = entries.map(([at, entry]) => ({ name: nameOf(at, entry), version: entry.version }));
+  const edges = entries.flatMap(([at, entry]) =>
+    Object.entries({ ...entry.dependencies, ...entry.optionalDependencies }).map(([name, version]) => ({ parent: { name: nameOf(at, entry), version: entry.version }, name, version: version.replace(/^npm:.*@/, '') })),
+  );
+  return checkTree({ packages, edges, overrides, semver });
+}
+
+/** `packages` is every installed { name, version }; `edges` each dependency line { parent: { name, version }, name, version }. */
+export function checkTree({ packages, edges, overrides, semver, pins = [] }) {
+  const installed = new Map();
+  for (const { name, version } of packages) installed.set(name, new Set([...(installed.get(name) ?? []), version]));
   const broken = [];
   const causeOf = (name, version) => {
     const pin = pins.find((each) => each.name === name && each.version === version);
@@ -93,21 +117,13 @@ export function checkInstalled({ lock, overrides, semver, pins = [] }) {
   const note = (name, version, parent) => {
     const found = brokenOverride({ name, version, parent, overrides, semver });
     if (found === undefined) return;
-    if (broken.some((each) => each.name === name && each.version === version && each.key === found.key && each.parent === (parent && `${parent.name}@${parent.version}`))) return;
+    if (broken.some((each) => each.name === name && each.version === version && each.key === found.key)) return;
     broken.push({ name, version, ...found, parent: parent === undefined ? undefined : `${parent.name}@${parent.version}`, cause: causeOf(name, version) });
   };
   for (const [name, versions] of installed) for (const version of versions) note(name, version, undefined);
   // A key with a parent is judged on each dependency line of that parent, so a copy of the package under another parent is not held to it.
-  for (const [id, owners] of parsed.snapshots) {
-    const parent = idOf(id);
-    for (const owner of owners) {
-      for (const dependency of owner.deps) {
-        if (dependency.value.startsWith('link:')) continue;
-        const reached = target(dependency, '.');
-        if (reached.name !== undefined) note(reached.name, reached.version, parent);
-      }
-    }
-  }
+  for (const { parent, name, version } of edges) note(name, version, parent);
+  broken.sort((a, b) => (a.name + a.version + a.key < b.name + b.version + b.key ? -1 : 1));
   const lines = overrides.map(({ key, value }) => {
     const name = segmentsOf(key).at(-1).name;
     const versions = [...(installed.get(name) ?? [])].sort();

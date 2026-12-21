@@ -101,6 +101,8 @@ export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json
 export const TEMPLATE_MODULE = 'airtable';
 // The engine's full list of audit overrides, as data, with the commit it was taken from.
 export const AUDIT_DATA_FILE = 'audit-overrides.json';
+// What a process module's check makes (scripts/make-shrinkwrap.mjs) and its tarball must hold.
+export const SHRINKWRAP_FILE = 'npm-shrinkwrap.json';
 // Where a module lives in the main repository: an adapter, or a module that fills a host role.
 export const SOURCE_ROOTS = ['modules', 'role-modules'];
 // A process module has no lf block and an install entry beside its package.json: the file an operator puts in a
@@ -573,6 +575,9 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
         }
       }
       out[key] = section;
+    } else if (key === 'files' && processModule && Array.isArray(value)) {
+      // npm does not publish the shrinkwrap on its own: it must be named. The check job makes it from the install's lock file just before it packs.
+      out[key] = value.includes(SHRINKWRAP_FILE) ? value : [...value, SHRINKWRAP_FILE];
     } else if (key === 'repository') {
       out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };
     } else if (fromTemplate.includes(key)) {
