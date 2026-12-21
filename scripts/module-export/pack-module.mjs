@@ -130,6 +130,13 @@ if (packed.lf === undefined) {
       problems.push(`npm-shrinkwrap.json is not JSON: ${error.message}`);
     }
     if (shrinkwrap !== undefined) {
+      // `listen-fire add` installs a Node module with every install script off, so a package of its list that needs its own would not work there.
+      const rootPackage = join(root, 'package.json');
+      const buildNamed = existsSync(rootPackage) ? JSON.parse(readFileSync(rootPackage, 'utf8')).pnpm?.onlyBuiltDependencies ?? [] : [];
+      const shipped = new Set(Object.keys(shrinkwrap.packages ?? {}).map((key) => key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)));
+      for (const each of buildNamed.filter((one) => shipped.has(one))) {
+        problems.push(`the repository's package.json names ${each} in pnpm.onlyBuiltDependencies, so its install script must run, and npm-shrinkwrap.json lists ${each} as a package the module installs: listen-fire add installs a Node module with every install script off, so ${each} would not work there. Name it only if the tests alone need it (a development dependency is not in the list), or take it out of the module's dependencies`);
+      }
       try {
         const semver = loadSemver(root);
         for (const problem of checkShrinkwrap({ shrinkwrap, packageJson: packed, semver, ...(registry === undefined ? {} : { registry }) })) problems.push(`npm-shrinkwrap.json: ${problem}`);

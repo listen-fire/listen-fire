@@ -57,10 +57,10 @@ corepack pnpm check modules/{{name}}
 ```
 
 {{#if npmPackage}}
-The check installs the packages `pnpm-lock.yaml` lists, type-checks the module and runs its unit tests. It builds the npm package and the WebAssembly file, and checks the npm package as npm would receive it. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
+The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests. It builds the npm package and the WebAssembly file, and checks the npm package as npm would receive it. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
 {{/if}}
 {{#unless npmPackage}}
-The check installs the packages `pnpm-lock.yaml` lists, type-checks the module and runs its unit tests, for each of those the module's `package.json` has a script for. It builds the WebAssembly file. Then it runs a publish dry run with the newest listen-fire.
+The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests, for each of those the module's `package.json` has a script for. It builds the WebAssembly file. Then it runs a publish dry run with the newest listen-fire.
 {{/unless}}
 {{#if hasRole}}
 {{title}} fills the host role `{{role}}`, and `listen-fire modules test` does not take a module that fills a role yet, so the check does not run it, and says so. The module's own tests and the publish dry run are what it is checked by.
@@ -103,7 +103,7 @@ A fix is a pull request to this repository. When you open a pull request, GitHub
 
 A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs four jobs, each from a fresh checkout:
 
-- The test job installs the repository's packages with install scripts off, type-checks the module and runs its unit tests. It hands nothing on.
+- The test job installs the repository's packages ({{installScripts}}), type-checks the module and runs its unit tests. It hands nothing on.
 - The verify job runs the whole check (`scripts/check-module.sh`) with no cache, which installs the listen-fire releases it uses with their installer.{{#if npmPackage}} It then judges the packed npm file with `scripts/judge-packed.mjs --component`: every file in it must be a file of the module at the tagged commit with the same bytes, the repository's `LICENSE`, or under `dist/`, its `package.json` must be the committed one but for what `pnpm pack` moves out of `publishConfig`, and the WebAssembly file in it must be the one the check built.{{/if}} It uploads the files with their checksums. It can read the repository and nothing else.
 - The push-component job takes the WebAssembly file and refuses it unless it is the file the verify job handed on. It installs listen-fire with its installer and pushes the file to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.
 {{#if npmPackage}}- The publish job starts once the WebAssembly file is in the registry. It waits until a maintainer approves it on GitHub, takes the npm tarball, refuses it unless it is the file the verify job handed on, and uploads it to npm with `scripts/publish-module.sh`. It runs Node, git and npm, and downloads no program. The npm package waits there until a maintainer approves it on npmjs.com.{{/if}}{{#unless npmPackage}}- The publish job stages nothing: {{title}} fills a role, so it has no npm package.{{/unless}}

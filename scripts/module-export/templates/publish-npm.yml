@@ -6,8 +6,10 @@ name: publish
 # tag on a commit of the default branch (scripts/tag-on-default-branch.sh), so
 # a tag on a commit nobody merged publishes nothing. Three jobs, in order:
 #
-# test: installs the repository's packages from pnpm-lock.yaml with install
-# scripts off, type-checks, runs the module's tests, builds the npm package and
+# test: installs the repository's packages from pnpm-lock.yaml (only the
+# install scripts of the packages the root package.json names in
+# pnpm.onlyBuiltDependencies run, and no other package's; CONTRIBUTING.md shows
+# the list), type-checks, runs the module's tests, builds the npm package and
 # packs it (scripts/check-module.sh). It uploads the packed file, and nothing it
 # makes is trusted further: the verify job judges the file again.
 #

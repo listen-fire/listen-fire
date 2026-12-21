@@ -1,0 +1,5 @@
+{
+  "slack": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  }
+}

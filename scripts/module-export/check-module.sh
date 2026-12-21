@@ -79,8 +79,9 @@ skip() { skipped="$skipped$1"$'\n'; }
 
 step "install"
 [ -f "$root/pnpm-lock.yaml" ] || { echo "Expected pnpm-lock.yaml in $root, which fixes every package's version; found none. Run corepack pnpm install there once, and commit the file it writes." >&2; exit 1; }
-# Install scripts off: no dependency's own install code runs, and the type check and tests run on the packages as the registry holds them.
-(cd "$root" && corepack pnpm install --frozen-lockfile --ignore-scripts)
+# The install scripts that run are those of the packages the root package.json names in pnpm.onlyBuiltDependencies (the list is empty unless a
+# module needs one built, and each is named there with its reason); no other package's install script runs.
+(cd "$root" && corepack pnpm install --frozen-lockfile)
 
 # The engine's audit overrides hold some packages to patched versions; the move copies only some into package.json, so this is what says the install
 # did not put an unpatched one in (a package that only this install reaches, say). The list is the engine's, as data, with the commit it came from.

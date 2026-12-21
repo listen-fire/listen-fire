@@ -19,7 +19,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, Refusal, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -1280,7 +1280,7 @@ test('overrides: a main repository with no overrides copies none, and one with o
   const none = makeMainCheckout();
   const target = path.join(scratch(), 'out');
   moveModule(options(none, makeTemplate(), target), quiet);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).pnpm, undefined);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8')).pnpm, { onlyBuiltDependencies: [] });
   const fixture = withAudit(makeMainCheckout(), { lock: null });
   refusal(() => moveModule(options({ ...fixture, first: fixture.audit }, makeTemplate(), path.join(scratch(), 'out')), quiet), /holds pnpm overrides.*no pnpm-lock\.yaml at that commit/);
   const noImporter = withAudit(makeMainCheckout(), { lock: "lockfileVersion: '9.0'\n\nimporters:\n\n  modules/other: {}\n" });
@@ -2159,8 +2159,9 @@ test('the release workflow of a process module: the test job tests and packs; th
 });
 
 // pack-module.mjs on a process module: `corepack pnpm pack` is a stand in that tars the folder the test names (PACK_FROM/package).
-function packRoot({ shrinkwrap, manifest = {}, files = {}, audit = {} } = {}) {
+function packRoot({ shrinkwrap, manifest = {}, files = {}, audit = {}, rootPackage } = {}) {
   const root = fs.realpathSync(scratch());
+  if (rootPackage !== undefined) put(root, 'package.json', JSON.stringify(rootPackage));
   for (const file of ['pack-module.mjs', 'audit-overrides.mjs', 'closure-overrides.mjs', 'load-semver.mjs', 'make-shrinkwrap.mjs', 'install-matches-shrinkwrap.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
   fs.mkdirSync(path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules'), { recursive: true });
   fs.symlinkSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json', { paths: [path.resolve(here, '../..'), path.resolve(here, '../../node_modules/.pnpm/node_modules')] })), path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules/semver'));
@@ -3601,4 +3602,92 @@ test('the CONTRIBUTING of a module with a component describes the release in fou
     'The log of the push-component job on GitHub holds it',
   ]) assert.ok(text.includes(said), `CONTRIBUTING.md says: ${said}`);
   assert.doesNotMatch(text, /\b(secure|safe|isolated|protected)\b/i);
+});
+
+// ---- install scripts: only the packages the repository names ---------------------------------------------------------------------------
+
+test('install scripts: a module with no entry names no package, a named one is read in name order with its reason, and a malformed entry is refused', () => {
+  assert.deepEqual(installScriptsFor('foo', { table: {} }), {});
+  assert.deepEqual(installScriptsFor('foo', { table: { foo: { zlib: 'z', '@scope/a': 'a' } } }), { '@scope/a': 'a', zlib: 'z' });
+  assert.deepEqual(installScriptsFor('slack', {}), { 'better-sqlite3': "the test fake keeps its state in SQLite, and its native part is built by the package's install script" }, 'the data file names the one package slack needs');
+  for (const bad of [{}, [], 'better-sqlite3', { 'better-sqlite3': '' }, { 'better-sqlite3': 3 }, { 'Bad Name': 'why' }]) refusal(() => installScriptsFor('foo', { table: { foo: bad } }), /install-scripts\.json gives foo an entry that is not/);
+});
+
+test('install scripts: the move writes pnpm.onlyBuiltDependencies into the root package.json (empty by default), and the written pages say which run and that no other does', () => {
+  const none = makeMainCheckout();
+  const emptied = path.join(scratch(), 'out');
+  moveModule(options(none, makeTemplate(), emptied), quiet);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(emptied, 'package.json'), 'utf8')).pnpm.onlyBuiltDependencies, []);
+  assert.match(fs.readFileSync(path.join(emptied, 'CONTRIBUTING.md'), 'utf8'), /No package's install script runs\./);
+  const named = path.join(scratch(), 'out');
+  const said = [];
+  moveModule(options(makeMainCheckout(), makeTemplate(), named, { installScriptsTable: { foo: { 'native-thing': 'the test fake needs its native part' } } }), (line) => said.push(line));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(named, 'package.json'), 'utf8')).pnpm.onlyBuiltDependencies, ['native-thing']);
+  const page = fs.readFileSync(path.join(named, 'CONTRIBUTING.md'), 'utf8');
+  assert.match(page, /Only the install scripts of this package run, named in `pnpm\.onlyBuiltDependencies` of the root `package\.json`, and no other package's does: `native-thing` \(the test fake needs its native part\)\./);
+  assert.doesNotMatch(page, /\b(secure|safe|isolated|protected)\b/i);
+  assert.ok(said.some((line) => line.includes('install scripts: pnpm.onlyBuiltDependencies names native-thing')), said.join('\n'));
+  assert.equal(installScriptsSentence({ a: 'x', b: 'y' }), "Only the install scripts of these packages run, named in `pnpm.onlyBuiltDependencies` of the root `package.json`, and no other package's does: `a` (x); `b` (y).");
+});
+
+test('install scripts: no script of the check or the offline proof turns install scripts off for every package, and the install of each relies on the list', () => {
+  for (const file of ['check-module.sh', 'offline-install.sh']) {
+    const text = fs.readFileSync(path.join(here, file), 'utf8');
+    assert.doesNotMatch(text.replace(/^\s*#.*$/gm, ''), /pnpm install[^\n]*--ignore-scripts/, `${file} installs with install scripts off for every package, so the named ones would not build`);
+    assert.match(text, /pnpm install (--frozen-lockfile|--offline)/);
+  }
+});
+
+test('install scripts: a module whose own package.json holds an install script is refused by name, since pnpm runs those whatever the list says', () => {
+  const text = '{\n  "scripts": {\n    "build": "x",\n    "postinstall": "node x.js"\n  }\n}\n';
+  refusal(() => refuseOwnInstallScripts(JSON.parse(text), { file: 'modules/foo/package.json', text }), /modules\/foo\/package\.json line 4: scripts\.postinstall is a script pnpm runs when it installs the repository/);
+  refuseOwnInstallScripts({ scripts: { build: 'x', test: 'y' } }, { file: 'f', text: '' });
+  refuseOwnInstallScripts({}, { file: 'f', text: '' });
+});
+
+// pnpm 9.5.0 (what the written repository pins) on a fixture workspace and a frozen, offline install: two packages with a postinstall that writes a marker.
+const pnpmFixture = (named) => {
+  const root = fs.realpathSync(scratch());
+  for (const dep of ['named', 'unnamed']) {
+    const dir = path.join(root, 'pk', dep);
+    put(dir, 'package.json', JSON.stringify({ name: `dep-${dep}`, version: '1.0.0', scripts: { postinstall: `node -e "require('fs').writeFileSync(process.env.INIT_CWD + '/marker-${dep}.txt', 'ran')"` } }));
+    execFileSync('npm', ['pack', '--offline', '--silent', '--pack-destination', path.join(root, 'pk')], { cwd: dir, env: { ...process.env, HOME: root, npm_config_cache: path.join(root, 'npm-cache') }, stdio: 'ignore' });
+  }
+  const ws = path.join(root, 'ws');
+  put(ws, 'package.json', JSON.stringify({ name: 'r', private: true, packageManager: 'pnpm@9.5.0', pnpm: { onlyBuiltDependencies: named } }));
+  put(ws, 'pnpm-workspace.yaml', 'packages:\n  - modules/*\n');
+  put(ws, 'modules/m/package.json', JSON.stringify({ name: 'm', version: '1.0.0', dependencies: { 'dep-named': 'file:../../../pk/dep-named-1.0.0.tgz', 'dep-unnamed': 'file:../../../pk/dep-unnamed-1.0.0.tgz' } }));
+  const env = { ...process.env, HOME: root, CI: 'true', npm_config_store_dir: path.join(root, 'store'), npm_config_cache: path.join(root, 'cache'), COREPACK_ENABLE_NETWORK: '0', COREPACK_HOME: process.env.COREPACK_HOME ?? path.join(os.homedir(), '.cache/node/corepack') };
+  const pnpm = (...args) => spawnSync('corepack', ['pnpm', ...args], { cwd: ws, env, encoding: 'utf8' });
+  return { ws, pnpm };
+};
+
+test('install scripts: a frozen install runs the install script of a package the root names and no other package\'s', (t) => {
+  const { ws, pnpm } = pnpmFixture(['dep-named']);
+  if (pnpm('--version').status !== 0) return t.skip('corepack has no pnpm 9.5.0 on this machine and fetches none');
+  const made = pnpm('install', '--offline', '--lockfile-only');
+  assert.equal(made.status, 0, made.stderr);
+  const run = pnpm('install', '--offline', '--frozen-lockfile');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(fs.readFileSync(path.join(ws, 'marker-named.txt'), 'utf8'), 'ran', 'the named package\'s install script ran');
+  assert.equal(fs.existsSync(path.join(ws, 'marker-unnamed.txt')), false, 'the unnamed package\'s install script did not run');
+  assert.match(run.stdout, /build scripts that were ignored: dep-unnamed/);
+});
+
+test('install scripts: an empty list runs no install script at all in a frozen install', (t) => {
+  const { ws, pnpm } = pnpmFixture([]);
+  if (pnpm('--version').status !== 0) return t.skip('corepack has no pnpm 9.5.0 on this machine and fetches none');
+  assert.equal(pnpm('install', '--offline', '--lockfile-only').status, 0);
+  const run = pnpm('install', '--offline', '--frozen-lockfile');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual(fs.readdirSync(ws).filter((file) => file.startsWith('marker-')), []);
+});
+
+test('pack: a Node module whose list names a package its shrinkwrap lists is refused by name, and one named only for its tests passes', () => {
+  const named = packModule(packRoot({ shrinkwrap: goodShrinkwrap(), rootPackage: { name: 'r', pnpm: { onlyBuiltDependencies: ['aws'] } } }));
+  assert.equal(named.status, 1);
+  assert.match(named.stderr, /names aws in pnpm\.onlyBuiltDependencies, so its install script must run, and npm-shrinkwrap\.json lists aws as a package the module installs: listen-fire add installs a Node module with every install script off, so aws would not work there/);
+  const forTests = packModule(packRoot({ shrinkwrap: goodShrinkwrap(), rootPackage: { name: 'r', pnpm: { onlyBuiltDependencies: ['better-sqlite3'] } } }));
+  assert.equal(forTests.status, 0, forTests.stderr);
+  assert.equal(packModule(packRoot({ shrinkwrap: goodShrinkwrap(), rootPackage: { name: 'r', pnpm: { onlyBuiltDependencies: [] } } })).status, 0);
 });

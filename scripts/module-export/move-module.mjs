@@ -484,6 +484,18 @@ export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryF
   }
 }
 
+// The scripts pnpm runs when it installs a workspace package: they run whatever `pnpm.onlyBuiltDependencies` says (that list is about the
+// packages a repository installs from a registry), so a module that carries one is refused, by name, rather than run unlooked at.
+export const OWN_INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare', 'preprepare', 'postprepare'];
+
+export function refuseOwnInstallScripts(pkg, { file, text }) {
+  for (const name of OWN_INSTALL_SCRIPTS) {
+    if (pkg.scripts?.[name] === undefined) continue;
+    const index = text.indexOf(`${JSON.stringify(name)}:`);
+    throw new Refusal(`${file}${index < 0 ? '' : ` line ${lineOf(text, index)}`}: scripts.${name} is a script pnpm runs when it installs the repository, and the list of packages whose install scripts run (${INSTALL_SCRIPTS_FILE}) is about packages from a registry, not the module's own. Move the command to another script, or build it where the check builds.`);
+  }
+}
+
 // ---- package.json -----------------------------------------------------------
 
 export function readPackageVersions(checkout, commit) {
@@ -580,6 +592,31 @@ export function nodeReachesSentence(block) {
 // They are names on the list only; the npm package keeps its own name. An empty `listed` means the module is not on the list.
 export const LIST_NAMES_FILE = 'scripts/module-export/data/list-names.json';
 const readListNames = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/list-names.json'), 'utf8'));
+
+// The packages whose install scripts run in a module's repository, one table for every module, with the reason each is named: data, read by the move.
+// pnpm builds a package only when the root package.json's `pnpm.onlyBuiltDependencies` names it, so a module with no entry has an empty list and no
+// package's install script runs. The reason is what a reviewer reads before agreeing that code a registry serves runs on their machine.
+export const INSTALL_SCRIPTS_FILE = 'scripts/module-export/data/install-scripts.json';
+const readInstallScripts = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/install-scripts.json'), 'utf8'));
+
+/** The packages of `name` whose install scripts run, `{ package: reason }`, in name order; `{}` for a module with no entry. `table` stands in for the data file in a test. */
+export function installScriptsFor(name, { table = readInstallScripts() } = {}) {
+  const entry = table[name];
+  if (entry === undefined) return {};
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const validName = (each) => /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(each);
+  if (!isObject(entry) || Object.keys(entry).length === 0 || Object.entries(entry).some(([each, reason]) => !validName(each) || typeof reason !== 'string' || reason.trim() === '')) {
+    throw new Refusal(`${INSTALL_SCRIPTS_FILE} gives ${name} an entry that is not { "<npm package name>": "<why its install script must run>", ... } with at least one package, each with a reason.`);
+  }
+  return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** The sentence the written pages say about install scripts: the named packages, each with its reason, and that no other runs. */
+export function installScriptsSentence(scripts) {
+  const entries = Object.entries(scripts);
+  if (entries.length === 0) return "No package's install script runs.";
+  return `Only the install scripts of ${entries.length === 1 ? 'this package run' : 'these packages run'}, named in \`pnpm.onlyBuiltDependencies\` of the root \`package.json\`, and no other package's does: ${entries.map(([each, reason]) => `\`${each}\` (${reason})`).join('; ')}.`;
+}
 
 /** What the entry of `name` says about the list ({ listed: { role: '@scope/name' }, holdsKey }); a process module with no entry is refused. `table` stands in for the data file in a test. */
 export function listNamesFor(name, { processModule, slots, table = readListNames() }) {
@@ -847,6 +884,7 @@ export function moveModule(options, log = console.log) {
   // A module with a Cargo.toml is Rust, and the TypeScript rules do not apply to its scripts.
   const isTypeScript = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/Cargo.toml`]).trim() === '';
   refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${sourceDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]), replacesScripts: isTypeScript });
+  refuseOwnInstallScripts(mainPackage, { file: `${sourceDir}/package.json`, text: mainPackageText });
 
   // Read the module at the commit into a scratch folder through git archive.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'move-module-'));
@@ -916,6 +954,9 @@ export function moveModule(options, log = console.log) {
     }
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
+    // Always written, empty or not: an empty list runs no install script, and the template's own root names none.
+    const installScripts = installScriptsFor(name, { table: options.installScriptsTable });
+    rootPkg.pnpm = { ...rootPkg.pnpm, onlyBuiltDependencies: Object.keys(installScripts) };
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
     const { all: allAudit, applied: audit } = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
     if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };
@@ -942,6 +983,7 @@ export function moveModule(options, log = console.log) {
         title,
         version,
         nextVersion: nextPatch(version),
+        installScripts: installScriptsSentence(installScripts),
         install: installSection({ entries, names: listNames, reaches: nodeReachesSentence(nodeReaches.block) }),
         leftOut: LEFT_OUT_OF_A_PROCESS_MODULE,
         hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/`) && file.endsWith('.unit.test.ts')),
@@ -954,6 +996,7 @@ export function moveModule(options, log = console.log) {
       const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
       values = {
         name,
+        installScripts: installScriptsSentence(installScripts),
         lfName: mainPackage.lf.name,
         npmName: mainPackage.name,
         title,
@@ -1017,6 +1060,8 @@ export function moveModule(options, log = console.log) {
     const left = Object.entries(allAudit).filter(([key]) => !copied.has(key));
     for (const [key, value] of left) log(`  not copied: "${key}": "${value}" (no package named ${overriddenName(key)} is in the lock's closure of this module)`);
     if (Object.keys(allAudit).length > 0) log(`${AUDIT_DATA_FILE} holds all ${Object.keys(allAudit).length} audit overrides of the main repository's root at ${commit.slice(0, 12)}: after every install the written repository's check, and the offline proof, check the install against all of them, so a package only a fresh install reaches is still held to its patched version, or the check fails by name.`);
+    if (Object.keys(installScripts).length === 0) log(`install scripts: ${INSTALL_SCRIPTS_FILE} names no package for ${name}, so pnpm.onlyBuiltDependencies is empty and no package's install script runs.`);
+    else for (const [each, reason] of Object.entries(installScripts)) log(`install scripts: pnpm.onlyBuiltDependencies names ${each} (from ${INSTALL_SCRIPTS_FILE}), because ${reason}; no other package's install script runs.`);
     if (npmOverride === undefined) log(`npm overrides: ${NPM_OVERRIDES_FILE} holds none for ${name}.`);
     else log(`npm overrides written into package.json from ${NPM_OVERRIDES_FILE}: ${JSON.stringify(npmOverride.overrides)}, because ${npmOverride.reason}`);
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);
