@@ -49,6 +49,11 @@
           "name": "Dealflow Log"
         }
       },
+      "where": {
+        "Cell": {
+          "Cell": "A1"
+        }
+      },
       "writes": "kit-writes",
       "stateWrites": [
         "grant"
