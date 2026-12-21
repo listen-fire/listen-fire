@@ -114,6 +114,15 @@ test('at a terminal y adds it and anything else adds nothing', { skip: SKIP_TERM
   assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
 });
 
+test('with the ordinary output sent elsewhere, the question still comes below the warning', { skip: SKIP_TERMINAL }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const added = await onATerminal(at, ['add', NAME], /Add it\? \[y\/N\]/, ['y'], true);
+  assert.equal(added.code, 0, added.out);
+  assert.equal(added.asked, 1, added.out);
+  assert.ok(added.out.search(WARNING) !== -1 && added.out.search(WARNING) < added.out.indexOf('Add it? [y/N]'), added.out);
+});
+
 test('update to a new Node version asks again', { skip: SKIP_TERMINAL }, async () => {
   const at = await world();
   const first = publishTop(at, '1.0.0');

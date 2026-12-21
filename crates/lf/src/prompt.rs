@@ -176,6 +176,17 @@ impl Prompter {
         Ok(line.is_some_and(|answer| matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")))
     }
 
+    /// `confirm_no` asked on the error stream, below a warning written there: ordinary output sent elsewhere still
+    /// leaves the warning above its question.
+    pub async fn confirm_no_below_a_warning(&mut self, question: &str) -> Result<bool, String> {
+        eprint!("{question} [y/N]: ");
+        let line = self.lines.next_line().await.map_err(|e| e.to_string())?;
+        if !self.terminal {
+            eprintln!();
+        }
+        Ok(line.is_some_and(|answer| matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")))
+    }
+
     /// Whether a person at a terminal answers, rather than piped input.
     pub fn is_terminal(&self) -> bool {
         self.terminal

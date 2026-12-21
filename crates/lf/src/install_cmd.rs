@@ -368,7 +368,7 @@ async fn warn_and_ask(prompter: &mut Prompter, asking: Asking<'_>) -> Result<Con
 async fn node_consent(prompter: &mut Prompter, question: &str, yes: bool) -> Result<Consent, String> {
     match (yes, prompter.is_terminal()) {
         (true, _) => Ok(Consent::Given),
-        (false, true) => Ok(match prompter.confirm_no(question).await? {
+        (false, true) => Ok(match prompter.confirm_no_below_a_warning(question).await? {
             true => Consent::Given,
             false => Consent::Declined,
         }),

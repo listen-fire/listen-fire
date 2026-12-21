@@ -336,6 +336,8 @@ const ON_A_TERMINAL = `
 import os, pty, sys, threading
 pid, fd = pty.fork()
 if pid == 0:
+    if os.environ.get('LF_TEST_OUT_DISCARDED'):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     os.execvp(sys.argv[1], sys.argv[1:])
 
 def feed():
@@ -361,8 +363,10 @@ export const NO_PYTHON = spawnSync('python3', ['-c', 'import pty'], { encoding: 
 
 /** listen-fire on a terminal: each time `question` is asked, the next of `answers` is typed. Both streams come
  *  through the terminal, in the order written. */
-export async function onATerminal(at: World, args: string[], question: RegExp, answers: string[]): Promise<{ code: number; out: string; asked: number }> {
-  const env = { ...at.env, NODE_NO_WARNINGS: '1' };
+/** `args` run at a pseudo terminal, each match of `question` answered in turn; `outDiscarded` sends the ordinary
+ *  output to /dev/null, as `2>` aside a person may send it, leaving the error stream at the terminal. */
+export async function onATerminal(at: World, args: string[], question: RegExp, answers: string[], outDiscarded = false): Promise<{ code: number; out: string; asked: number }> {
+  const env = { ...at.env, NODE_NO_WARNINGS: '1', ...(outDiscarded ? { LF_TEST_OUT_DISCARDED: '1' } : {}) };
   const child = spawn('python3', ['-c', ON_A_TERMINAL, lfBinary(), ...args], { cwd: at.dir, env });
   let out = '';
   let asked = 0;
@@ -378,7 +382,10 @@ export async function onATerminal(at: World, args: string[], question: RegExp, a
     answer();
   });
   child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
+  // A question never seen is never answered: closing the terminal then ends listen-fire too.
+  const stop = setTimeout(() => child.kill(), 90_000);
   const code = await new Promise<number>((done) => child.on('close', (status) => done(status ?? -1)));
+  clearTimeout(stop);
   return { code, out: out.replace(/\r\n/g, '\n'), asked };
 }
 
