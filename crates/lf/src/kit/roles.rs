@@ -205,18 +205,66 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
 /// asked of the module itself. Each call fails too for every request the host withheld from the module while it ran.
 async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) -> Result<Vec<RoleJudgment>, Stop> {
     let mut judged = Vec::new();
-    let manifest = itself.ask("manifest", Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await;
-    judged.push(withheld.judged("manifest", manifest_judged(role, &manifest))?);
-    let unknown = format!("{}.noSuchMethod", role.name());
-    let refused = itself.ask(&unknown, Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await;
-    judged.push(withheld.judged("a method it does not have", refused_as(&unknown, "method_not_implemented", &refused))?);
-    let older = itself.ask("manifest", Js::Obj(Obj::new()), "1").await;
-    judged.push(withheld.judged("an older protocol", refused_as("manifest under protocol 1", "protocol_version", &older))?);
-    if let Some((method, params, wrong)) = bad_request(role) {
-        let answered = itself.ask(method, params, crate::protocol::PROTOCOL_VERSION).await;
-        judged.push(withheld.judged("a bad request", refused_as(&format!("{method} with {wrong}"), "bad_request", &answered))?);
+    for general in General::ALL {
+        // A judgment the role has no request for is left out, and so stays not judged unless it is not applicable.
+        let Some(asked) = general.asked(role) else { continue };
+        let answered = itself.ask(&asked).await;
+        let found = match general {
+            General::Manifest => manifest_judged(role, &answered),
+            General::UnknownMethod => refused_as(&asked.method, "method_not_implemented", &answered),
+            General::OlderProtocol => refused_as("manifest under protocol 1", "protocol_version", &answered),
+            General::BadRequest => refused_as(&format!("{} with {}", asked.method, asked.wrong), "bad_request", &answered),
+        };
+        judged.push(withheld.judged(general.name(), found)?);
     }
     Ok(judged)
+}
+
+/// The only calls the module's second loading (`Itself`) is asked: section 2.0's judgments. Each is answered from the
+/// module's code alone (a manifest is static; the other three are refused before anything is read or spent), so none
+/// needs the state, files, connections or models role that loading withholds. A judgment that needs any of them goes
+/// through the bridge, never here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum General {
+    Manifest,
+    UnknownMethod,
+    OlderProtocol,
+    BadRequest,
+}
+
+/// One envelope for `Itself`: the method, its params, the protocol it is sent under, and for a bad request what is wrong.
+struct Asked {
+    method: String,
+    params: Js,
+    protocol: &'static str,
+    wrong: &'static str,
+}
+
+impl General {
+    const ALL: [General; 4] = [General::Manifest, General::UnknownMethod, General::OlderProtocol, General::BadRequest];
+
+    fn name(self) -> &'static str {
+        match self {
+            General::Manifest => GENERAL[0],
+            General::UnknownMethod => GENERAL[1],
+            General::OlderProtocol => GENERAL[2],
+            General::BadRequest => GENERAL[3],
+        }
+    }
+
+    fn asked(self, role: Slot) -> Option<Asked> {
+        let empty = || Js::Obj(Obj::new());
+        let now = crate::protocol::PROTOCOL_VERSION;
+        Some(match self {
+            General::Manifest => Asked { method: "manifest".into(), params: empty(), protocol: now, wrong: "" },
+            General::UnknownMethod => Asked { method: format!("{}.noSuchMethod", role.name()), params: empty(), protocol: now, wrong: "" },
+            General::OlderProtocol => Asked { method: "manifest".into(), params: empty(), protocol: "1", wrong: "" },
+            General::BadRequest => {
+                let (method, params, wrong) = bad_request(role)?;
+                Asked { method: method.into(), params, protocol: now, wrong }
+            }
+        })
+    }
 }
 
 /// What the module asked directly is lent: what the bridge's copy is lent in the kit's project.
@@ -243,6 +291,21 @@ struct Itself {
 /// A manifest is static and the other three are refused before anything is spent: publish's limit for its manifest call.
 const ASKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The second loading of the module, which `General`'s four judgments alone are asked: the same file as the bridge's
+/// copy, a separate instance, NOT the loading the role's own cases use. It lends no state, no files, no models role and
+/// no connection (publish's loading for a manifest), the kit's proxy as the only host, and a 30 second limit; requests
+/// it withholds are written to the kit's file as the bridge's copy writes them. These four need nothing more: each is
+/// answered from the module's code alone. What a role's own cases need (the limiter's database, the judge's models role)
+/// they get from the bridge's loading, which is the run's.
+fn itself_loading(role: Slot, reaches: module_component::Reaches, base_url: Option<&str>, log: &std::path::Path) -> module_component::Loading {
+    module_component::Loading {
+        reaches,
+        base_url_override: base_url.map(str::to_string),
+        withholding: Some(module_component::Withholding { log: log.to_path_buf(), connections: crate::kept_module::kit_lent_connections() }),
+        ..crate::publish_cmd::role_loading(role, ASKED_WITHIN)
+    }
+}
+
 impl Itself {
     fn load(facts: &Facts, lending: Lending<'_>) -> Result<Itself, Stop> {
         let Lending { role, base_url, settings, log } = lending;
@@ -254,13 +317,7 @@ impl Itself {
             address_field: folder.address_field.clone(),
             any_host: folder.reaches_any_host.is_some(),
         };
-        let loading = module_component::Loading {
-            reaches,
-            base_url_override: base_url.map(str::to_string),
-            withholding: Some(module_component::Withholding { log: log.to_path_buf(), connections: crate::kept_module::kit_lent_connections() }),
-            ..crate::publish_cmd::role_loading(role, ASKED_WITHIN)
-        };
-        let component = module_component::ComponentModule::load_bytes(&bytes, loading).map_err(|e| Stop::Module(crate::installed::shown(&e.to_string())))?;
+        let component = module_component::ComponentModule::load_bytes(&bytes, itself_loading(role, reaches, base_url, log)).map_err(|e| Stop::Module(crate::installed::shown(&e.to_string())))?;
         let mut given = Obj::new();
         for (name, value) in super::tool::settings_of(facts, settings) {
             given.insert(name, Js::str(&value));
@@ -271,13 +328,14 @@ impl Itself {
         Ok(Itself { component, settings: Js::Obj(given) })
     }
 
-    /// `method` under `protocol`: the module's result, its refusal, or why there was no answer the protocol allows.
-    async fn ask(&self, method: &str, params: Js, protocol: &str) -> Answered {
+    /// One of section 2.0's envelopes: the module's result, its refusal, or why there was no answer the protocol allows.
+    async fn ask(&self, asked: &Asked) -> Answered {
+        let Asked { method, params, protocol, .. } = asked;
         let envelope = Js::Obj(obj! {
-            "protocolVersion" => Js::str(protocol),
-            "method" => Js::str(method),
+            "protocolVersion" => Js::str(*protocol),
+            "method" => Js::str(method.as_str()),
             "cacheScopeId" => Js::str("<slot>"),
-            "params" => params,
+            "params" => params.clone(),
             "settings" => self.settings.clone(),
             "hostRelease" => Js::str(env!("CARGO_PKG_VERSION")),
         });
@@ -539,6 +597,22 @@ mod tests {
         assert_eq!(not_applicable(Slot::Limiter).iter().map(|(name, _)| *name).collect::<Vec<_>>(), vec!["a bad request"]);
         // A role the kit does not test can never pass.
         assert!(!not_judged(&required_cases(Slot::Wake), &general).is_empty());
+    }
+
+    #[test]
+    fn the_second_loading_lends_nothing_a_judgment_could_need_and_answers_only_the_four_general_judgments() {
+        // A judgment routed through `Itself` is a variant of `General`: one added here fails this list, and must not be one
+        // that needs state, files, a connection or the models role, which this loading withholds.
+        assert_eq!(General::ALL.map(General::name), GENERAL);
+        for role in [Slot::Models, Slot::Ocr, Slot::Files, Slot::Judge, Slot::Limiter] {
+            let loading = itself_loading(role, module_component::Reaches::default(), Some("http://127.0.0.1:9/v1"), std::path::Path::new("kit-withheld.jsonl"));
+            let refused = |declaration: &module_component::Declaration| matches!(declaration, module_component::Declaration::NotDeclared(_));
+            assert!(refused(&loading.declared.state) && refused(&loading.declared.files), "{}: no state, no files", role.name());
+            assert!(matches!(loading.models, module_component::AskingModels::Refused(_)), "{}: no models role", role.name());
+            assert!(matches!(loading.connecting, module_component::Connecting::Refused(_)), "{}: no connection", role.name());
+            assert_eq!(loading.call_deadline, crate::role_contract::after_deadline(ASKED_WITHIN));
+            assert!(loading.withholding.is_some(), "{}: what it withholds is written down", role.name());
+        }
     }
 
     #[test]
