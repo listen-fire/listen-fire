@@ -2508,7 +2508,7 @@ test('gate: the install listen-fire does places the list npm made exactly, the p
     const passed = await compareTarball(root, tarballOf(list), registry.url);
     assert.equal(passed.status, 0, passed.stdout + passed.stderr);
     assert.match(passed.stdout, /npm ci --ignore-scripts --omit=dev --no-audit --no-fund --install-strategy=hoisted --legacy-peer-deps=false --prefix \S+ --workspaces=false/);
-    assert.match(passed.stdout, /@listen-fire\/mod@1\.0\.0: the install listen-fire add does placed exactly the 5 packages its npm-shrinkwrap\.json lists and the package itself \(same places, versions and checksums, in npm's record and on the disk\), and nothing else/);
+    assert.match(passed.stdout, /@listen-fire\/mod@1\.0\.0: the install listen-fire add does placed exactly the 5 packages its npm-shrinkwrap\.json lists and the package itself \(same places, versions and checksums, in npm's record and on the disk\), its own package\.json and npm-shrinkwrap\.json byte for byte as the gate read them from the file, and nothing else/);
     assert.match(passed.stdout, /a bare npm install of @listen-fire\/mod@1\.0\.0 \(npm without listen-fire: .*\) puts 2 packages beside the package that the list does not hold, at the versions npm picked today: peer-p@1\.1\.0, tidy@1\.0\.0; this fails nothing/);
 
     const different = structuredClone(list);
