@@ -11,7 +11,8 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
-import { PACKAGE, SKIP, type World, closing, facts, publishTop, run, world } from './node_module_world';
+import { startFakeRegistry } from './fake_registry';
+import { NAME, PACKAGE, SKIP, type World, closing, facts, publishTop, run, world } from './node_module_world';
 
 const FAKES = resolve(__dirname);
 const TSX = require.resolve('tsx/cjs');
@@ -60,14 +61,23 @@ interface Added {
   records: string;
 }
 
+/** `version` of the package, with the install entry for `role` and the start file that notes its start. */
+const publishDoc = (at: World, role: 'ocr' | 'wake', version: string): string =>
+  publishTop(at, version, { files: { 'lf-external.yaml': installEntry(role), 'dist/serve.js': startFile(join(at.scratch, 'started.json'), join(FAKES, `${role}_module/serve.ts`)), 'dist/watch.js': WATCH } });
+
+/** The list's entry for `<role>=@acme/doc`, holding `versions` (each with its integrity). */
+const listedVersions = (at: World, role: 'ocr' | 'wake', versions: Record<string, string>): void =>
+  at.list.put(
+    `${role}=@acme/doc`,
+    JSON.stringify({ name: '@acme/doc', role, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions: Object.fromEntries(Object.entries(versions).map(([version, integrity]) => [version, facts(integrity)])) } }),
+  );
+
 /** A project with `<role>=@acme/doc` added from the list with `--yes` and named under lf.yaml's `core:`. */
 async function added(role: 'ocr' | 'wake'): Promise<Added> {
   const at = await world();
   const log = join(at.scratch, 'started.json');
-  const fake = join(FAKES, `${role}_module/serve.ts`);
-  const integrity = publishTop(at, '1.0.0', { files: { 'lf-external.yaml': installEntry(role), 'dist/serve.js': startFile(log, fake), 'dist/watch.js': WATCH } });
   const written = `${role}=@acme/doc`;
-  at.list.put(written, JSON.stringify({ name: '@acme/doc', role, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': facts(integrity) } } }));
+  listedVersions(at, role, { '1.0.0': publishDoc(at, role, '1.0.0') });
   const addition = await run(at, ['add', written, '--yes']);
   assert.equal(addition.code, 0, addition.out);
   writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\ncore:\n  ${role}: "@acme/doc"\n`);
@@ -258,4 +268,58 @@ test('the made up secret does not arrive', { skip: SKIP }, async () => {
   assert.equal(started.env.HOME, undefined, 'nor does HOME');
   // What a started Node module is given, for the report.
   console.log(`given: env ${Object.keys(started.env).sort().join(', ')}; argv ${started.argv.length}; fds ${started.fds.join(', ')}`);
+});
+
+test('remove deletes the record, so the same lock and folder put back by hand are refused', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const aside = join(at.at.scratch, 'aside');
+  mkdirSync(aside);
+  cpSync(join(at.at.dir, 'lf.lock'), join(aside, 'lf.lock'));
+  cpSync(join(at.at.dir, 'lf-modules'), join(aside, 'lf-modules'), { recursive: true });
+  const removed = await run(at.at, ['remove', at.written]);
+  assert.equal(removed.code, 0, removed.out);
+  assert.deepEqual(readdirSync(at.records), [], 'no record is left');
+  cpSync(join(aside, 'lf.lock'), join(at.at.dir, 'lf.lock'));
+  cpSync(join(aside, 'lf-modules'), join(at.at.dir, 'lf-modules'), { recursive: true });
+  const out = await refusedBeforeTheStart(at, 'NODE_MODULE_NOT_INSTALLED_HERE');
+  assert.match(out, /this machine holds no record that listen-fire installed it in /);
+});
+
+test('a component added under the name of a Node module deletes its record and its install value', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  const registry = await startFakeRegistry();
+  closing.push(() => registry.close());
+  const componentManifest = { name: NAME, version: '2.0.0', protocol: 2, protocolMinor: 0, runs: 'component', reaches: ['doc.example'] };
+  const digest = registry.push('acme/doc', '2.0.0', { manifest: componentManifest, wasm: Buffer.from('\0asm doc component bytes') });
+  at.list.put(NAME, { name: NAME, address: `${registry.address}/acme/doc`, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': facts(integrity) } } });
+  at.list.listVersion(NAME, '2.0.0', digest);
+  const records = at.env.LF_INSTALL_RECORDS_DIR ?? '';
+  const node = await run(at, ['add', `${NAME}@1`, '--yes']);
+  assert.equal(node.code, 0, node.out);
+  assert.equal(readdirSync(records).length, 1, 'the Node install is recorded');
+  assert.ok(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc', '.lf-install')));
+  const component = await run(at, ['add', `${NAME}@2`, '--yes']);
+  assert.equal(component.code, 0, component.out);
+  assert.deepEqual(readdirSync(records), [], 'the component took the name: no record is left');
+  assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc', '.lf-install')), false, 'nor the install value in the folder');
+});
+
+test('an update that fails half way keeps the record of what is still installed, and it still starts', { skip: SKIP }, async () => {
+  const at = await added('ocr');
+  const [record = ''] = readdirSync(at.records);
+  const before = readFileSync(join(at.records, record), 'utf8');
+  const value = readFileSync(join(at.folder, '.lf-install'), 'utf8');
+  listedVersions(at.at, 'ocr', { '1.0.0': JSON.parse(before).integrity, '1.7.0': publishDoc(at.at, 'ocr', '1.7.0') });
+  // A folder where listen-fire writes the new lf.lock before it renames it into place.
+  mkdirSync(join(at.at.dir, 'lf.lock.partial', 'held'), { recursive: true });
+  const refused = await run(at.at, ['update', '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /lf-modules\/ocr=@acme\/doc is as it was\./);
+  rmSync(join(at.at.dir, 'lf.lock.partial'), { recursive: true });
+  assert.deepEqual(readdirSync(at.records), [record]);
+  assert.equal(readFileSync(join(at.records, record), 'utf8'), before, 'the record still names 1.0.0, which is installed');
+  assert.equal(readFileSync(join(at.folder, '.lf-install'), 'utf8'), value, 'the folder put back carries its value');
+  const connected = await connect(at);
+  assert.equal(connected.code, 0, connected.out);
 });

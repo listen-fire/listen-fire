@@ -133,8 +133,14 @@ fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The module left `lf.lock`, or a component took its name: its record goes, so a folder left behind is not started.
 pub fn forget(root: &Path, name: &str) {
-    let (Some(records), Ok(project)) = (records_dir(), project_of(root)) else { return };
-    let _ = std::fs::remove_file(record_file(&records, &project, name));
+    if let Some(records) = records_dir() {
+        forget_in(&records, root, name);
+    }
+}
+
+fn forget_in(records: &Path, root: &Path, name: &str) {
+    let Ok(project) = project_of(root) else { return };
+    let _ = std::fs::remove_file(record_file(records, &project, name));
 }
 
 /// A Node lock entry held under `slot`: a process module whose command is read from its package's install entry
@@ -636,6 +642,9 @@ pub(crate) mod tests {
         let record: Record = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(record.role.as_deref(), Some("ocr"));
         assert_eq!(record.integrity, at.pin.integrity);
+        forget_in(at.records.path(), at.root.path(), "ocr=@acme/doc");
+        assert!(!file.exists(), "forgotten, the record is gone");
+        assert_eq!(refused(&at).code, "NODE_MODULE_NOT_INSTALLED_HERE", "and the folder left behind is not started");
     }
 
     /// What breaks a start after the client was built: the record deleted, or a `node_modules` put above the module.
