@@ -268,7 +268,11 @@ for module in "${modules[@]}"; do
   listed_at="$(grep -n "^\"$version\": \"sha256:" "$scratch/published.out" | head -1 | cut -d: -f1)"
   npm_at="$(grep -n "^Nothing is staged on npm" "$scratch/published.out" | head -1 | cut -d: -f1)"
   { [ -n "$listed_at" ] && [ -n "$npm_at" ] && [ "$listed_at" -lt "$npm_at" ]; } || { cat "$scratch/published.out" >&2; echo "Expected the line for the modules list before the npm step's first line, at output line $npm_at; found it first at line \"$listed_at\"." >&2; exit 1; }
-  echo "the line for the modules list comes before the npm step, at output line $listed_at"
+  if [ "$npm_package" = true ]; then
+    echo "the line for the modules list comes before the npm step, at output line $listed_at"
+  else
+    echo "the line for the modules list comes before the line that says nothing is staged on npm (there is no npm step for a role module), at output line $listed_at"
+  fi
   grep -qF "Until it is listed, a project adds it by its address: listen-fire add $LF_PUBLISH_TO@$version" "$scratch/published.out" || { echo "Expected the publish to say that until it is listed, the module is added by its address; it did not." >&2; exit 1; }
   step "6. $module: the same tag again, as a rerun of the same run, finds the tested file in the registry and goes on to npm"
   (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
@@ -326,7 +330,7 @@ for module in "${modules[@]}"; do
         const made_up = { bucket: "proof-bucket", region: "eu-west-1", access_key_id: "AKIAPROOFPROOFPROOF", secret_access_key: "proof-secret-not-real", api_key: "proof-api-key-not-real" };
         for (const { name, optional } of shown.settings) {
           if (optional) continue;
-          if (!(name in made_up)) { console.error(`Expected the proof to hold a made up value for the setting ${name} of ${shown.module}; it holds none: add it to the table in scripts/against-local-engine.sh.`); process.exit(1); }
+          if (!Object.hasOwn(made_up, name)) { console.error(`Expected the proof to hold a made up value for the setting ${name} of ${shown.module}; it holds none: add it to the table in scripts/against-local-engine.sh.`); process.exit(1); }
           console.log(`${name}=${made_up[name]}`);
         }
       '
