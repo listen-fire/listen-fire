@@ -14,6 +14,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
 import { packedManifestOf, problemsWith } from './judge-packed.mjs';
+import { entriesOfFolder, rawTarball } from './fixtures/npm-form-tar.mjs';
 import { bareInstallBeside, differences, filesIn, isRegistryRange, optionalLeftOut, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
@@ -2221,7 +2222,7 @@ function packRoot({ shrinkwrap, manifest = {}, files = {}, audit = {}, rootPacka
   for (const [file, content] of Object.entries(files)) put(root, `pack/package/${file}`, content);
   if (shrinkwrap !== undefined) put(root, 'pack/package/npm-shrinkwrap.json', JSON.stringify(shrinkwrap));
   if (audit !== null) put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: audit }));
-  put(root, 'bin/corepack', '#!/bin/sh\ndest=""\nwhile [ $# -gt 0 ]; do [ "$1" = "--pack-destination" ] && dest="$2"; shift; done\nCOPYFILE_DISABLE=1 tar --format ustar -czf "$dest/procy-0.12.8.tgz" -C "$PACK_FROM" package\n');
+  put(root, 'bin/corepack', `#!/bin/sh\ndest=""\nwhile [ $# -gt 0 ]; do [ "$1" = "--pack-destination" ] && dest="$2"; shift; done\nnode "${path.join(here, 'fixtures/npm-form-tar.mjs')}" "$dest/procy-0.12.8.tgz" "$PACK_FROM" package\n`);
   fs.chmodSync(path.join(root, 'bin/corepack'), 0o755);
   return root;
 }
@@ -2326,8 +2327,8 @@ async function loopbackRegistry() {
     put(dir, 'package/index.js', 'module.exports = 1;\n');
     for (const [file, content] of Object.entries(extra)) put(dir, `package/${file}`, content);
     const tarball = path.join(dir, `${manifest.name.replace('/', '-')}-${manifest.version}.tgz`);
-    // ustar, as npm and pnpm pack write it: the reader refuses the pax headers bsdtar's default format adds.
-    execFileSync('tar', ['--format', 'ustar', '-czf', tarball, '-C', dir, 'package'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+    // The form npm and pnpm pack write: the reader refuses any other header (bsdtar's, for one).
+    fs.writeFileSync(tarball, rawTarball(entriesOfFolder(dir, 'package')));
     return tarball;
   };
   const add = (manifest, extra = {}) => {
@@ -2437,32 +2438,6 @@ test('gate: before npm runs, a list that leaves a need to npm\'s choice, or hold
   for (const range of ['^1.0.0', '>=1.0.0 <2.0.0 || 3.x', 'latest', '*', '1.0.0-beta.1']) assert.ok(isRegistryRange(range), range);
 });
 
-// A gzipped tar of `entries`, each { name, type ('0' a file, '5' a folder, '2' a link, 'x' a pax header), body, prefix }, as npm packs one.
-function rawTarball(entries, { end = Buffer.alloc(1024), gzip = true } = {}) {
-  const blocks = [];
-  for (const { name, type = '0', body = '', prefix = '', checksum } of entries) {
-    const data = Buffer.from(body);
-    const header = Buffer.alloc(512);
-    header.write(name, 0, 100, 'utf8');
-    header.write('0000644\0', 100);
-    header.write('0000000\0', 108);
-    header.write('0000000\0', 116);
-    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124);
-    header.write('00000000000\0', 136);
-    header.write(type, 156);
-    header.write('ustar\0', 257);
-    header.write('00', 263);
-    header.write(prefix, 345, 155, 'utf8');
-    header.write('        ', 148);
-    let sum = 0;
-    for (const byte of header) sum += byte;
-    header.write(`${(checksum ?? sum).toString(8).padStart(6, '0')}\0 `, 148);
-    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
-  }
-  blocks.push(end);
-  return gzip ? zlib.gzipSync(Buffer.concat(blocks)) : Buffer.concat(blocks);
-}
-
 test('gate: the packed file is read the way listen-fire add reads it (files_in at f63fae2122); a name twice but for case, a node_modules folder, a link, a `..` part, a pax size that differs and a file past the limit are each refused by name', () => {
   const plain = [{ name: 'package/', type: '5' }, { name: 'package/package.json', body: '{"name":"x"}' }, { name: 'index.js', prefix: 'package', body: '1' }];
   const files = filesIn(rawTarball(plain), ['package.json', 'index.js']);
@@ -2490,7 +2465,7 @@ test('gate: the reader refuses what npm\'s tar could read otherwise: a pax exten
   refused(rawTarball([{ name: 'pax_global_header', type: 'g', body: '20 mtime=1700000000\n' }, ...plain]), /holds a pax global header \(tar type "g"/);
   refused(rawTarball([{ name: '././@LongLink', type: 'L', body: 'package/lf-external.yaml\0' }, ...plain]), /holds a GNU long name \(tar type "L"/);
   refused(rawTarball([{ name: '././@LongLink', type: 'K', body: 'package/x\0' }, ...plain]), /holds a GNU long link \(tar type "K"/);
-  refused(rawTarball([plain[0], { ...plain[1], checksum: 1 }]), /holds an entry whose header checksum is wrong \(at byte 1024\), which npm's tar skips and reads on from/);
+  refused(rawTarball([plain[0], { ...plain[1], checksum: 1 }]), /holds "package\/index\.js" with a header \(at byte 1024\) that is not what npm pack or pnpm pack write: its checksum field \(bytes 148 to 156\) holds "000001 \\u0000" where npm pack \(npm 11\.21\.3\) writes "010\d\d\d \\u0000"/);
   const hidden = rawTarball([{ name: 'package/lf-external.yaml', body: 'hidden' }], { gzip: false });
   refused(rawTarball(plain, { end: Buffer.concat([Buffer.alloc(512), hidden]) }), /holds a lone zero block followed by more of the archive, which npm's tar reads on past/);
   refused(rawTarball(plain, { end: Buffer.concat([Buffer.alloc(1024), hidden]) }), /holds more than zero blocks after the end of its archive/);
@@ -2499,6 +2474,114 @@ test('gate: the reader refuses what npm\'s tar could read otherwise: a pax exten
   refused(Buffer.concat([rawTarball(plain), rawTarball([{ name: 'package/lf-external.yaml', body: 'second' }])]), /holds \d+ bytes after its gzip stream \(a second gzip member, or other bytes\)/);
   refused(Buffer.concat([rawTarball(plain), Buffer.from('trailing')]), /holds 8 bytes after its gzip stream/);
   refused(rawTarball([...plain, { name: 'package/index.js', body: '2' }]), /holds "package\/index\.js" twice/);
+});
+
+// The three headers of the last reread's N-1, and the earlier rounds' list, each one byte or one field away from what npm pack and pnpm pack write.
+const gunzipped = (bytes) => zlib.gunzipSync(bytes);
+const headerFault = (entries, pattern) => assert.throws(() => filesIn(rawTarball(entries), null), (error) => error instanceof PinRefusal && pattern.test(error.message), `expected ${pattern}`);
+
+test('gate: the reader reads the real npm pack and the real pnpm pack of one package, whole, the same way', () => {
+  const read = (file) => filesIn(fs.readFileSync(path.join(here, 'fixtures/real-packs', file)), null);
+  const fromNpm = read('npm-11.21.3-probe.tgz');
+  const fromPnpm = read('pnpm-9.5.0-probe.tgz');
+  const deep = 'lib/a-rather-long-folder-name-for-this-test/another-long-folder-name-that-goes-on/a-file-with-a-long-name.js';
+  assert.deepEqual([...fromNpm.keys()].sort(), ['LICENSE', 'README.md', 'dist/a.js', 'dist/run.sh', deep, 'package.json'].sort());
+  assert.deepEqual([...fromPnpm.entries()].sort(), [...fromNpm.entries()].sort().map(([name, bytes]) => [name, name === 'package.json' ? fromPnpm.get(name) : bytes]), 'both tools pack the same files, the package.json aside (pnpm moves publishConfig)');
+  // The test's own writer makes both forms, and the reader takes both.
+  const plain = [{ name: 'package/package.json', body: '{"name":"x"}' }, { name: 'package/dist/run.sh', body: '#!/bin/sh\n', mode: 0o755 }, { name: 'index.js', prefix: 'package', body: '1' }];
+  for (const form of ['npm', 'pnpm']) assert.deepEqual([...filesIn(rawTarball(plain.map((entry) => ({ ...entry, form }))), null).keys()], ['package.json', 'dist/run.sh', 'index.js'], `the ${form} form`);
+});
+
+test('gate: one rule for a header: byte for byte what the reader itself writes from its name, prefix, size, type and mode; the reread\'s three cases and each field of the form are refused by name', () => {
+  const plain = [{ name: 'package/package.json', body: '{"name":"x"}' }];
+  const field = (name, from, to) => new RegExp(`with a header \\(at byte 1024\\) that is not what npm pack or pnpm pack write: its ${name} field \\(bytes ${from} to ${to}\\)`);
+  const second = (entry) => [...plain, { name: 'package/index.js', body: '1', ...entry }];
+  // 1. The checksum field of 8 octal digits and no NUL or space, which node-tar reads as 12 bytes, type byte included, and then skips the entry.
+  const trial = gunzipped(rawTarball(second({})));
+  const rightSum = parseInt(trial.subarray(1024 + 148, 1024 + 154).toString('latin1'), 8);
+  headerFault(second({ checksumField: Buffer.from(rightSum.toString(8).padStart(8, '0'), 'latin1') }), field('checksum', 148, 156));
+  headerFault(second({ checksumField: Buffer.from(`${rightSum.toString(8).padStart(6, '0')}\0 `, 'latin1') }), field('checksum', 148, 156));
+  headerFault(second({ checksumField: Buffer.from(`${rightSum.toString(8).padStart(6, '0')}  `, 'latin1') }), field('checksum', 148, 156));
+  // 2. A folder entry with a size, which node-tar reads as size 0, so that the entry in its body is one it unpacks.
+  const hiddenEntry = rawTarball([{ name: 'package/lf-external.yaml', body: 'hidden' }], { end: Buffer.alloc(0), gzip: false });
+  headerFault([...plain, { name: 'package/dist', type: '5', size: 1024, body: hiddenEntry }], field('size', 124, 136));
+  assert.deepEqual([...filesIn(rawTarball([...plain, { name: 'package/dist/', type: '5' }]), null).keys()], ['package.json'], 'a folder of size 0 is read');
+  // 3. A prefix under another magic, which node-tar does not use; and every other magic and version.
+  headerFault(second({ name: 'package/lf-external.yaml', prefix: 'package/dist/decoy', magic: 'ustar ', version: ' \0' }), field('magic', 257, 263));
+  headerFault(second({ magic: 'ustar\0', version: '01' }), field('version', 263, 265));
+  headerFault(second({ magic: '\0\0\0\0\0\0', version: '\0\0' }), field('magic', 257, 263));
+  headerFault(second({ magic: 'USTAR\0' }), field('magic', 257, 263));
+  // The other fields of the form, each bent.
+  headerFault(second({ edit: (header) => header.write('0000001\0', 108) }), field('user id', 108, 116));
+  headerFault(second({ edit: (header) => header.write('0000001\0', 116) }), field('group id', 116, 124));
+  headerFault(second({ edit: (header) => header.write('00000000001\0', 136) }), field('modification time', 136, 148));
+  headerFault(second({ edit: (header) => header.write('package/x', 157) }), field('link name', 157, 257));
+  headerFault(second({ edit: (header) => header.write('root', 265) }), field('user name', 265, 297));
+  headerFault(second({ edit: (header) => header.write('wheel', 297) }), field('group name', 297, 329));
+  headerFault(second({ edit: (header) => header.write('000001 \0', 329) }), field('device major number', 329, 337));
+  headerFault(second({ edit: (header) => header.write('000001 \0', 337) }), field('device minor number', 337, 345));
+  headerFault(second({ edit: (header) => header.write('z', 505) }), field('the padding after the prefix', 500, 512));
+  headerFault(second({ edit: (header) => header.write('z', 50) }), field('name', 0, 100));
+  headerFault(second({ edit: (header) => header.write('0644\0\0\0\0', 100) }), field('mode', 100, 108));
+  headerFault(second({ mode: 0o777 }), /holds "package\/index\.js" with a header \(at byte 1024\) that is not what npm pack or pnpm pack write: its mode field \(bytes 100 to 108\) holds mode 000777, where npm pack and pnpm pack write 000644 or 000755/);
+  headerFault(second({ mode: 0o4755 }), /its mode field .* holds mode 004755/);
+  // A size written another way: with a plus sign, a trailing NUL where pnpm writes none, a space in front, or one digit wider than either tool writes.
+  headerFault(second({ edit: (header) => header.write('+0000000001\0', 124) }), /a tar entry's size is not a number/);
+  headerFault(second({ edit: (header) => header.write(' 0000000001\0', 124) }), field('size', 124, 136));
+  headerFault(second({ edit: (header) => header.write('000000000001', 124) }), field('size', 124, 136));
+  headerFault(second({ type: '\0' }), /an entry that is neither a file nor a folder \(tar type "\\u0000"\)/);
+  // The bytes after an entry's data up to the block boundary, and after the end: zero, or refused.
+  const withPadding = gunzipped(rawTarball(plain));
+  withPadding[512 + 12] = 0x41;
+  assert.throws(() => filesIn(zlib.gzipSync(withPadding), null), (error) => error instanceof PinRefusal && /holds "package\/package\.json" with bytes after its data that are not zero, in the block it ends in/.test(error.message));
+  const longEnd = rawTarball(plain, { end: Buffer.alloc(1024 + 700) });
+  assert.deepEqual([...filesIn(longEnd, null).keys()], ['package.json'], 'only zero bytes after the two zero blocks, of any length, are read');
+  const lateByte = gunzipped(longEnd);
+  lateByte[lateByte.length - 3] = 1;
+  assert.throws(() => filesIn(zlib.gzipSync(lateByte), null), (error) => error instanceof PinRefusal && /holds more than zero blocks after the end of its archive/.test(error.message));
+});
+
+// Every byte of one valid header, each flipped to a few other values with the checksum made again: the result is refused, or it is another entry list
+// that the reader then judges whole. None is accepted as the list it was before the flip, which is the one way a reader and npm's tar could disagree.
+test('gate: a header with any one byte flipped is refused, or is read as a different entry list (never the same one)', () => {
+  const entries = [{ name: 'package/package.json', body: '{"name":"x"}' }, { name: 'package/index.js', body: '1' }];
+  const valid = gunzipped(rawTarball(entries));
+  const listOf = (tar) => JSON.stringify([...filesIn(zlib.gzipSync(tar), null)].map(([name, bytes]) => [name, bytes.toString('latin1')]));
+  const before = listOf(valid);
+  const flips = [0x00, 0x20, 0x30, 0x31, 0x37, 0x55, 0x78, 0xff];
+  let cases = 0;
+  let refused = 0;
+  let different = 0;
+  const kinds = new Set();
+  for (let position = 0; position < 512; position++) {
+    for (const value of flips) {
+      if (valid[position] === value) continue;
+      const tar = Buffer.from(valid);
+      tar[position] = value;
+      // The checksum is made again, as npm writes it, unless the flip is in the checksum field itself.
+      if (position < 148 || position >= 156) {
+        tar.fill(0x20, 148, 156);
+        let sum = 0;
+        for (let index = 0; index < 512; index++) sum += tar[index];
+        tar.write(`${sum.toString(8).padStart(6, '0')} \0`, 148, 'latin1');
+      }
+      cases += 1;
+      let after;
+      try {
+        after = listOf(tar);
+      } catch (error) {
+        if (!(error instanceof PinRefusal)) throw error;
+        refused += 1;
+        continue;
+      }
+      assert.notEqual(after, before, `byte ${position} set to ${value} was read as the list it was before`);
+      different += 1;
+      kinds.add(position);
+    }
+  }
+  console.log(`header byte flips: 512 positions x ${flips.length} values = ${cases} cases (a value equal to the byte is skipped); ${refused} refused, ${different} read as a different entry list, at ${kinds.size} positions, 0 the same`);
+  assert.equal(refused + different, cases);
+  assert.ok(refused > different, 'most flips are refused');
 });
 
 test('gate: the reader reads a real npm pack whole, a long path in its ustar prefix included', { skip: NO_NPM }, () => {
@@ -2688,25 +2771,7 @@ test('gate: the package.json and npm-shrinkwrap.json npm placed in the module\'s
 // A tar file by hand, so a test can make the two readers of it disagree: `entries` are read by every tar reader; after a single empty block
 // (which `tar -x` stops at, and node-tar, inside npm, steps over) the `hidden` entries follow.
 function gapTarball(entries, hidden) {
-  const header = (name, size) => {
-    const block = Buffer.alloc(512);
-    block.write(name, 0);
-    block.write('0000644\0', 100);
-    block.write('0000000\0', 108);
-    block.write('0000000\0', 116);
-    block.write(`${size.toString(8).padStart(11, '0')}\0`, 124);
-    block.write('00000000000\0', 136);
-    block.write('        ', 148);
-    block.write('0', 156);
-    block.write('ustar\0', 257);
-    block.write('00', 263);
-    block.write(`${[...block].reduce((a, b) => a + b, 0).toString(8).padStart(6, '0')}\0 `, 148);
-    return block;
-  };
-  const entry = ([name, text]) => {
-    const data = Buffer.from(text);
-    return Buffer.concat([header(`package/${name}`, data.length), data, Buffer.alloc((512 - (data.length % 512)) % 512)]);
-  };
+  const entry = ([name, text]) => rawTarball([{ name: `package/${name}`, body: text }], { end: Buffer.alloc(0), gzip: false });
   const empty = Buffer.alloc(512);
   const file = path.join(fs.realpathSync(scratch()), 'gap.tgz');
   fs.writeFileSync(file, zlib.gzipSync(Buffer.concat([...Object.entries(entries).map(entry), empty, ...Object.entries(hidden).map(entry), empty, empty])));
@@ -2942,8 +3007,8 @@ function verifyRoot({ registryUrl, integrity }) {
     for (const [file, content] of Object.entries(extra)) put(dir, `package/${file}`, content);
     if (link) fs.symlinkSync('..', path.join(dir, 'package/escape'));
     const file = path.join(dir, 'procy.tgz');
-    // ustar, as npm and pnpm pack write it: the reader refuses the pax headers bsdtar's default format adds.
-    execFileSync('tar', ['--format', 'ustar', '-czf', file, '-C', dir, 'package'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+    // The form npm and pnpm pack write: the reader refuses any other header (bsdtar's, for one).
+    fs.writeFileSync(file, rawTarball(entriesOfFolder(dir, 'package')));
     return file;
   };
   return { root, manifest, list, pack };

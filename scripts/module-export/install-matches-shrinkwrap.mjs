@@ -511,25 +511,98 @@ function oneGzipMember(bytes, most) {
   return tar;
 }
 
-/** Whether a tar header's checksum field holds the sum of its bytes, counting the field itself as spaces, as every tar writer computes it. */
-function checksumHolds(header) {
-  const said = header.subarray(148, 156).toString('latin1').replace(/[\0 ]+$/, '').trim();
-  if (!/^[0-7]+$/.test(said)) return false;
-  let sum = 0;
-  for (let index = 0; index < 512; index++) sum += index >= 148 && index < 156 ? 0x20 : header[index];
-  return parseInt(said, 8) === sum;
-}
-
 // The tar types a pack never writes for an ordinary package and that npm's tar reads as changing the next entry or the whole archive: a pax
-// extended header (x), a pax global header (g), a GNU long name (L) and long link (K). npm pack (11.21.3) and pnpm pack (9.5.0) of a package
-// with a long path write a ustar prefix and none of these, so each is refused by name rather than read in one of the ways readers differ on.
+// extended header (x), a pax global header (g), a GNU long name (L) and long link (K). Each is refused by name before the header is compared with
+// the form below, so that the message says what the entry is.
 const META_TYPES = { 0x78: 'a pax extended header', 0x67: 'a pax global header', 0x4c: 'a GNU long name', 0x4b: 'a GNU long link' };
 
+// The one fixed reading of a header: of the fields, only name, prefix, size, type and mode are read from the 512 bytes; every other field is a
+// constant, and the header must be byte for byte what `encodeHeader` writes from those five. A header that differs in any byte (a checksum
+// field of another width, a magic or version of another kind, a size on a folder, a name field with bytes after its end, any number written
+// another way) is refused, so no reader (npm's tar, node-tar in other versions, bsdtar, this one) can read it two ways.
+//
+// What the two packs of this release path write, read from a real `npm pack` (npm 11.21.3) and a real `pnpm pack` (pnpm 9.5.0) of a package with a
+// path longer than 100 bytes: both write ustar with the magic `ustar\0` and version `00`, no link name, no user or group name, device numbers
+// `000000 \0`, a checksum of six octal digits, a space and a NUL, the long path split between the prefix and the name, the fixed modification time
+// of 1985-10-26T08:15:00Z, mode 0644 or 0755, and no folder entries and no pax header. They differ in the written form of three fields, and exactly
+// these two forms are accepted:
+//   npm pack:  user and group id are eight NUL bytes; size and mtime are ten octal digits, a space, a NUL.
+//   pnpm pack: user and group id are `000000 \0`;     size and mtime are eleven octal digits and a space.
+export const TAR_MTIME = 499162500;
+const TAR_MODES = new Set([0o644, 0o755]);
+const octal = (value, digits) => value.toString(8).padStart(digits, '0');
+const TAR_FORMS = [
+  { tool: 'npm pack (npm 11.21.3)', id: () => Buffer.alloc(8), long: (value) => `${octal(value, 10)} \0` },
+  { tool: 'pnpm pack (pnpm 9.5.0)', id: () => Buffer.from('000000 \0', 'latin1'), long: (value) => `${octal(value, 11)} ` },
+];
+// Where each field of the 512 bytes lies, to name the one that differs.
+const TAR_FIELDS = [['name', 0, 100], ['mode', 100, 108], ['user id', 108, 116], ['group id', 116, 124], ['size', 124, 136], ['modification time', 136, 148], ['checksum', 148, 156], ['type', 156, 157], ['link name', 157, 257], ['magic', 257, 263], ['version', 263, 265], ['user name', 265, 297], ['group name', 297, 329], ['device major number', 329, 337], ['device minor number', 337, 345], ['prefix', 345, 500], ['the padding after the prefix', 500, 512]];
+
+/** The 512 bytes of a header in `form` for an entry with these fields, or null when a field does not fit in its place. */
+function encodeHeader({ name, prefix, size, type, mode }, form) {
+  const block = Buffer.alloc(512);
+  let fits = true;
+  const write = (text, at, width) => {
+    const bytes = typeof text === 'string' ? Buffer.from(text, 'utf8') : text;
+    if (bytes.length > width) fits = false;
+    else bytes.copy(block, at);
+  };
+  write(name, 0, 100);
+  write(`${octal(mode, 6)} \0`, 100, 8);
+  write(form.id(), 108, 8);
+  write(form.id(), 116, 8);
+  write(form.long(size), 124, 12);
+  write(form.long(TAR_MTIME), 136, 12);
+  block.fill(0x20, 148, 156);
+  write(String.fromCharCode(type), 156, 1);
+  write('ustar\0', 257, 6);
+  write('00', 263, 2);
+  write('000000 \0', 329, 8);
+  write('000000 \0', 337, 8);
+  write(prefix, 345, 155);
+  if (!fits) return null;
+  let sum = 0;
+  for (const byte of block) sum += byte;
+  block.write(`${octal(sum, 6)} \0`, 148, 'latin1');
+  return block;
+}
+
+/** What differs between a header and the form it is closest to, as a sentence, or null when it is exactly one of the forms. */
+function headerFault(header, fields) {
+  let closest;
+  for (const form of TAR_FORMS) {
+    const written = encodeHeader(fields, form);
+    if (written === null) continue;
+    // The checksum is made from every other byte, so it differs whenever one does: it is named only when it is the one field that differs.
+    let differing = 0;
+    let first = -1;
+    let checksum = -1;
+    for (let index = 0; index < 512; index++) {
+      if (header[index] === written[index]) continue;
+      if (index >= 148 && index < 156) {
+        if (checksum < 0) checksum = index;
+        continue;
+      }
+      differing += 1;
+      if (first < 0) first = index;
+    }
+    if (differing === 0 && checksum < 0) return null;
+    if (differing === 0) first = checksum;
+    if (closest === undefined || differing < closest.differing) closest = { form, written, first, differing };
+  }
+  if (closest === undefined) return 'a name, prefix or size that does not fit the places of a header';
+  const [field, from, to] = TAR_FIELDS.find(([, , end]) => closest.first < end);
+  const bytes = (buffer) => shown(buffer.subarray(from, to).toString('latin1'));
+  return `its ${field} field (bytes ${from} to ${to}) holds ${bytes(header)} where ${closest.form.tool} writes ${bytes(closest.written)}`;
+}
+
 /**
- * The files `wanted` names (every file when `wanted` is null) inside an npm package file, read strictly as listen-fire's files_in reads it, so that the check never reads one
- * file where npm unpacks another: only files and folders, under `package/`, each name plain (no `..`, `.` or empty part) and outside any
- * `node_modules`, no two names the same when case is ignored, every header's checksum right, no pax or GNU meta entry, the archive ended by two zero
- * blocks with only zero blocks after them, and the file one gzip member with nothing after it. A Refusal says what it holds.
+ * The files `wanted` names (every file when `wanted` is null) inside an npm package file, read strictly so that the check never reads one file
+ * where npm unpacks another. The rule is one: every 512 byte header must be byte for byte what `encodeHeader` writes from the header's own name,
+ * prefix, size, type and mode, in one of the two forms of the npm and pnpm packs above; a Refusal names the field that differs. Beyond the
+ * header: only files and folders, under `package/`, each name plain (no `..`, `.` or empty part) and outside any `node_modules`, no two names
+ * the same when case is ignored, the bytes after each entry's data up to the block boundary all zero, the archive ended by two zero blocks and
+ * only zero bytes after them, and the file one gzip member with nothing after it.
  */
 export function filesIn(bytes, wanted, most = packageMaxBytes()) {
   const tar = oneGzipMember(bytes, most);
@@ -538,34 +611,37 @@ export function filesIn(bytes, wanted, most = packageMaxBytes()) {
     const end = slice.indexOf(0);
     return slice.subarray(0, end < 0 ? slice.length : end).toString('utf8');
   };
+  const number = (slice, field) => {
+    const said = text(slice).trim();
+    if (!/^[0-7]+$/.test(said)) throw new Refusal(`could not be read: a tar entry's ${field} is not a number`);
+    return parseInt(said, 8);
+  };
   const found = new Map();
   const names = new Set();
-  const zero = (at) => tar.subarray(at, at + 512).every((byte) => byte === 0);
+  const zero = (from, to) => tar.subarray(from, to).every((byte) => byte === 0);
   for (let at = 0; ; ) {
     if (at + 512 > tar.length) throw new Refusal('could not be read: it ends without the two zero blocks that end a tar archive');
     const header = tar.subarray(at, at + 512);
-    if (zero(at)) {
+    if (zero(at, at + 512)) {
       // npm's tar ends at two zero blocks in a row and reads on past a lone one, so a lone zero block before more entries is refused.
-      if (at + 1024 > tar.length || !zero(at + 512)) throw new Refusal('holds a lone zero block followed by more of the archive, which npm\'s tar reads on past');
-      for (let after = at + 1024; after < tar.length; after += 512) {
-        if (!zero(after)) throw new Refusal('holds more than zero blocks after the end of its archive');
-      }
-      if (tar.length % 512 !== 0) throw new Refusal('holds bytes after the end of its archive that are not a whole block');
+      if (at + 1024 > tar.length || !zero(at + 512, at + 1024)) throw new Refusal('holds a lone zero block followed by more of the archive, which npm\'s tar reads on past');
+      if (!zero(at + 1024, tar.length)) throw new Refusal('holds more than zero blocks after the end of its archive');
       break;
     }
-    if (!checksumHolds(header)) throw new Refusal(`holds an entry whose header checksum is wrong (at byte ${at}), which npm's tar skips and reads on from`);
-    const sizeText = text(header.subarray(124, 136)).trim();
-    if (!/^\+?[0-7]+$/.test(sizeText)) throw new Refusal("could not be read: a tar entry's size is not a number");
-    const size = parseInt(sizeText, 8);
-    if (at + 512 + size > tar.length) throw new Refusal('could not be read: a tar entry runs past the end of the file');
-    const body = tar.subarray(at + 512, at + 512 + size);
-    at += 512 + Math.ceil(size / 512) * 512;
-    const type = header[156];
-    const prefix = text(header.subarray(345, 500));
-    const name = header.subarray(257, 262).toString('latin1') === 'ustar' && prefix !== '' ? `${prefix}/${text(header.subarray(0, 100))}` : text(header.subarray(0, 100));
-    if (type in META_TYPES) throw new Refusal(`holds ${META_TYPES[type]} (tar type ${shown(String.fromCharCode(type))}, ${shown(name)}), which an npm or pnpm pack of a package does not write and readers read differently`);
-    if (type !== 0x30 && type !== 0 && type !== 0x35) throw new Refusal(`holds ${shown(name)}, an entry that is neither a file nor a folder (tar type ${shown(String.fromCharCode(type))})`);
-    const folder = type === 0x35;
+    const fields = { name: text(header.subarray(0, 100)), prefix: text(header.subarray(345, 500)), type: header[156], mode: number(header.subarray(100, 108), 'mode'), size: number(header.subarray(124, 136), 'size') };
+    const name = fields.prefix === '' ? fields.name : `${fields.prefix}/${fields.name}`;
+    if (fields.type in META_TYPES) throw new Refusal(`holds ${META_TYPES[fields.type]} (tar type ${shown(String.fromCharCode(fields.type))}, ${shown(name)}), which an npm or pnpm pack of a package does not write and readers read differently`);
+    if (fields.type !== 0x30 && fields.type !== 0x35) throw new Refusal(`holds ${shown(name)}, an entry that is neither a file nor a folder (tar type ${shown(String.fromCharCode(fields.type))})`);
+    const folder = fields.type === 0x35;
+    // A folder carries no data in any form, so it is encoded with size 0 and a size on it differs.
+    const fault = TAR_MODES.has(fields.mode) ? headerFault(header, { ...fields, size: folder ? 0 : fields.size }) : `its mode field (bytes 100 to 108) holds mode ${octal(fields.mode, 6)}, where npm pack and pnpm pack write 000644 or 000755`;
+    if (fault !== null) throw new Refusal(`holds ${shown(name)} with a header (at byte ${at}) that is not what npm pack or pnpm pack write: ${fault}. npm's tar and other readers read such a header differently`);
+    const dataEnd = at + 512 + fields.size;
+    if (dataEnd > tar.length) throw new Refusal('could not be read: a tar entry runs past the end of the file');
+    const body = tar.subarray(at + 512, dataEnd);
+    const next = at + 512 + Math.ceil(fields.size / 512) * 512;
+    if (!zero(dataEnd, next)) throw new Refusal(`holds ${shown(name)} with bytes after its data that are not zero, in the block it ends in`);
+    at = next;
     const inside = plainName(name, folder);
     const key = name.replace(/\/+$/, '').toLowerCase();
     if (names.has(key)) throw new Refusal(`holds ${shown(name)} twice, or with another of the same name but for case`);
