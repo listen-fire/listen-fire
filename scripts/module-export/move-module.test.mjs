@@ -3586,3 +3586,19 @@ test('judge-packed.mjs --component, run as the verify job runs it: a clean file 
   assert.equal(outside.status, 2, outside.stderr);
   assert.match(outside.stderr, /Expected --component to name the component under/);
 });
+
+test('the CONTRIBUTING of a module with a component describes the release in four jobs: the push by push-component.sh, with no npm right, before the npm step, which downloads no program; and the known limit of the installer', () => {
+  const text = fs.readFileSync(path.join(here, 'templates/CONTRIBUTING.md'), 'utf8');
+  assert.doesNotMatch(text, /Pushing the tag runs the check again/);
+  for (const said of [
+    'Pushing the tag runs four jobs',
+    'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.',
+    'The publish job starts once the WebAssembly file is in the registry.',
+    'It runs Node, git and npm, and downloads no program.',
+    '`scripts/judge-packed.mjs --component`',
+    'this repository holds no checksum of its installer',
+    'A rerun of the push-component job finds the same file in the registry and passes',
+    'The log of the push-component job on GitHub holds it',
+  ]) assert.ok(text.includes(said), `CONTRIBUTING.md says: ${said}`);
+  assert.doesNotMatch(text, /\b(secure|safe|isolated|protected)\b/i);
+});

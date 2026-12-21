@@ -92,7 +92,7 @@ LF_PROGRAMS=<checkout>/target/debug/listen-fire scripts/against-local-engine.sh 
 
 It packs listen-fire's packages from your checkout into the empty folder and installs them in a copy of this repository. It runs every check on {{title}}, loads its npm package in Node, publishes it to a fake registry, and adds it by its address to a new project, all with the listen-fire that `LF_PROGRAMS` names.
 
-The script publishes to the fake registry by setting `LF_PUBLISH_TO`. When it is set, `scripts/publish-module.sh` publishes to that address instead of `publishTo`, and says so on stderr before it sends anything. Use it the same way to publish to a registry of your own while you try the scripts. GitHub Actions refuses it: if a shell of yours still exports `LF_PUBLISH_TO`, unset it before you publish for real. It fetches nothing, so every other package must already be on your machine, in pnpm's store and its cache.
+The script publishes to the fake registry by setting `LF_PUBLISH_TO`. When it is set, `scripts/push-component.sh` pushes to that address instead of `publishTo`, and says so on stderr before it sends anything. Use it the same way to publish to a registry of your own while you try the scripts. GitHub Actions refuses it: if a shell of yours still exports `LF_PUBLISH_TO`, unset it before you publish for real. It fetches nothing, so every other package must already be on your machine, in pnpm's store and its cache.
 {{/if}}
 
 ## Send a change
@@ -101,7 +101,16 @@ A fix is a pull request to this repository. When you open a pull request, GitHub
 
 ## Releases
 
-A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs the check again. If it passes, the publish waits until a maintainer approves it on GitHub. Then the WebAssembly file is published to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} {{#if npmPackage}}and the npm package is uploaded to npm. The npm package waits there until a maintainer approves it on npmjs.com.{{/if}}
+A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs four jobs, each from a fresh checkout:
+
+- The test job installs the repository's packages with install scripts off, type-checks the module and runs its unit tests. It hands nothing on.
+- The verify job runs the whole check (`scripts/check-module.sh`) with no cache, which installs the listen-fire releases it uses with their installer.{{#if npmPackage}} It then judges the packed npm file with `scripts/judge-packed.mjs --component`: every file in it must be a file of the module at the tagged commit with the same bytes, the repository's `LICENSE`, or under `dist/`, its `package.json` must be the committed one but for what `pnpm pack` moves out of `publishConfig`, and the WebAssembly file in it must be the one the check built.{{/if}} It uploads the files with their checksums. It can read the repository and nothing else.
+- The push-component job takes the WebAssembly file and refuses it unless it is the file the verify job handed on. It installs listen-fire with its installer and pushes the file to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.
+{{#if npmPackage}}- The publish job starts once the WebAssembly file is in the registry. It waits until a maintainer approves it on GitHub, takes the npm tarball, refuses it unless it is the file the verify job handed on, and uploads it to npm with `scripts/publish-module.sh`. It runs Node, git and npm, and downloads no program. The npm package waits there until a maintainer approves it on npmjs.com.{{/if}}{{#unless npmPackage}}- The publish job stages nothing: {{title}} fills a role, so it has no npm package.{{/unless}}
+
+listen-fire is fetched by version tag, in the verify and push-component jobs; this repository holds no checksum of its installer.
+
+If a run pushed the WebAssembly file and then failed on npm, re-run its failed jobs on GitHub. The rerun keeps the verify job's files. A rerun of the push-component job finds the same file in the registry and passes, and the publish job then stages on npm. Once the run's files have expired, run the publish workflow by hand from the tag with `npm_only` checked: it pushes nothing, and npm gets a second build of the same source.
 
 The file published is the file the check tested.
 
@@ -109,7 +118,7 @@ A published version is never replaced. To change a module after its release, rel
 
 ## Get a release listed
 
-A release is addable by name only when the modules list records it. The publish prints the line to add as soon as the registry holds the release, and again as its last lines. A rerun that finds the release already published prints it too. The log of the publish job on GitHub holds it:
+A release is addable by name only when the modules list records it. The push prints the line to add as soon as the registry holds the release. A rerun that finds the release already pushed prints it too, and a release by hand (`scripts/publish-module.sh`) prints it again as its last lines. The log of the push-component job on GitHub holds it:
 
 ```
 "{{nextVersion}}": "sha256:<checksum of the release>"
