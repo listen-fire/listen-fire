@@ -397,6 +397,47 @@ pub struct Loading {
     /// at once (`ComponentError::Busy`), so a module that holds its places cannot make the host hold any number of
     /// envelopes. None: no bound.
     pub calls_waiting: Option<usize>,
+    /// Set only by `listen-fire modules test`, in the project it makes, for the module it tests. None everywhere else.
+    pub withholding: Option<Withholding>,
+}
+
+/// What `listen-fire modules test` asks of the module it tests: lend it only `Reaches::origins` (the address it was
+/// given) and an origin a call is lent, withhold the hosts its package declares and `reachesAnyHost`, and write each
+/// request refused as one line of JSON to `log`. The kit reads the file, because a module may catch the refusal and
+/// answer anyway.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withholding {
+    pub log: PathBuf,
+}
+
+/// A module's withholding as loaded: the file, and the hosts it would be lent outside the kit, which a line says.
+struct Withheld {
+    log: PathBuf,
+    declared: Reaches,
+}
+
+impl Withheld {
+    /// The line for one request withheld: its address without the query (which may carry a key), its method, and
+    /// whether it would have been lent outside the kit's project.
+    fn line(&self, method: &http::Method, uri: &http::Uri, call: Option<&Origin>) -> String {
+        let address = Origin::of_uri(uri).map_or_else(|| uri.to_string(), |origin| format!("{origin}{}", uri.path()));
+        let line = serde_json::json!({ "url": address, "method": method.as_str(), "declared": self.declared.allow(uri, call) });
+        format!("{line}\n")
+    }
+
+    fn write(&self, line: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(folder) = self.log.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::OpenOptions::new().create(true).append(true).open(&self.log)?.write_all(line.as_bytes())
+    }
+}
+
+/// What the host tells a module's log when it withholds a request in the kit's project.
+fn withheld_request(uri: &http::Uri) -> String {
+    let to = Origin::of_uri(uri).map_or_else(|| "an address that is not an http or https URL with a host".to_owned(), |origin| origin.to_string());
+    format!("listen-fire refused this module's request to {to}: listen-fire modules test lends the module it tests only the origin of the address it was given (base_url_override)")
 }
 
 /// Whether a module's package declares one capability the host lends per call. The component's
@@ -436,6 +477,7 @@ impl Loading {
             request_bounds: RequestBounds::default(),
             calls_at_once: None,
             calls_waiting: None,
+            withholding: None,
         }
     }
 }
@@ -466,6 +508,7 @@ struct Loaded {
     request_bounds: RequestBounds,
     calls_at_once: Option<usize>,
     calls_waiting: Option<usize>,
+    withheld: Option<Arc<Withheld>>,
 }
 
 /// A stop asked of a module (by its host) or of one instance (the oldest of too many old ones): read by
@@ -1009,7 +1052,11 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once, calls_waiting } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once, calls_waiting, withholding } = loading;
+        let (reaches, withheld) = match withholding {
+            None => (reaches, None),
+            Some(Withholding { log }) => (Reaches { declared: Vec::new(), any_host: false, ..reaches.clone() }, Some(Arc::new(Withheld { log, declared: reaches }))),
+        };
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -1067,6 +1114,7 @@ impl ComponentModule {
             request_bounds,
             calls_at_once,
             calls_waiting,
+            withheld,
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -1120,6 +1168,7 @@ impl ComponentModule {
             request_bounds: loaded.request_bounds,
             calls_at_once: loaded.calls_at_once,
             calls_waiting: loaded.calls_waiting,
+            withheld: loaded.withheld.clone(),
         };
         Self { loaded: Rc::new(made), driver: RefCell::new(None) }
     }
@@ -1630,7 +1679,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
         http: WasiHttpCtx::new(),
-        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit, deadline: loaded.deadline, bounds: loaded.request_bounds, logs: loaded.logs.clone() },
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit, deadline: loaded.deadline, bounds: loaded.request_bounds, logs: loaded.logs.clone(), withheld: loaded.withheld.clone() },
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
@@ -1762,6 +1811,8 @@ struct Hooks {
     bounds: RequestBounds,
     /// Where a refusal to place a request is told to the module.
     logs: Arc<Mutex<Logs>>,
+    /// Set only in the kit's own project (`Loading::withholding`).
+    withheld: Option<Arc<Withheld>>,
 }
 
 /// Whose a request is, by the `lf-call` header a call's `ctx.fetch` names its id in.
@@ -1843,8 +1894,18 @@ impl WasiHttpHooks for Hooks {
         processed: Io,
     ) -> Sent {
         let named = named_call(request.headers());
-        if !self.reaches.allow(request.uri(), lent_to_the_call(&self.live, named).as_ref()) {
-            self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_request(request.uri(), &self.reaches, named));
+        let call = lent_to_the_call(&self.live, named);
+        if !self.reaches.allow(request.uri(), call.as_ref()) {
+            let mut logs = self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &self.withheld {
+                None => logs.push("warn".to_owned(), refused_request(request.uri(), &self.reaches, named)),
+                Some(withheld) => {
+                    logs.push("warn".to_owned(), withheld_request(request.uri()));
+                    if let Err(e) = withheld.write(&withheld.line(request.method(), request.uri(), call.as_ref())) {
+                        logs.push("warn".to_owned(), format!("listen-fire could not write the refused request to {}: {e}", withheld.log.display()));
+                    }
+                }
+            }
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
         if holds_user_info(request.uri()) {

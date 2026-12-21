@@ -522,6 +522,7 @@ mod tests {
             cache_dir: None,
             base_url_override: Some(lent.to_owned()),
             asking_models: module_component::AskingModels::Refused(crate::kept_module::MODELS_NOT_LENT.to_owned()),
+            withholding: None,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@acme/echo").unwrap();

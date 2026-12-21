@@ -723,6 +723,13 @@ impl Installed {
         Ok(Installed { name: parsed.written(), external_name: parsed.entry_name(), dir: module.folder.clone(), module: parsed, locked, root: root.to_path_buf(), kit_file: Some(module.wasm.clone()) })
     }
 
+    /// Where the host writes each request it withholds from this module, when it is the module `modules test` is testing,
+    /// read from its folder in the project the kit made: it is then lent only the origin of its `base_url_override`. None for a
+    /// lock entry, so every other project lends a module what it always has.
+    pub fn kit_withheld_log(&self) -> Option<PathBuf> {
+        self.kit_file.as_ref().map(|_| self.root.join(crate::externals::KIT_WITHHELD_LOG))
+    }
+
     /// The file the folder holds now, with what the manifest made from the folder declares.
     fn kit_ready(&self, wasm: &Path) -> Result<Ready, Refusal> {
         let bytes = std::fs::read(wasm).map_err(|e| not_readable(&wasm.display().to_string(), e))?;

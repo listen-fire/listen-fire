@@ -112,6 +112,7 @@ fn kept_postgres(url: &str, schema: &str) -> SlotClient {
         cache_dir: None,
         base_url_override: None,
         asking_models: module_component::AskingModels::Refused(crate::kept_module::MODELS_NOT_LENT.to_owned()),
+        withholding: None,
     })
     .unwrap();
     let module = crate::module_name::ModuleName::parse("limiter=@lf/postgres").unwrap();

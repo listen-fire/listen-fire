@@ -38,6 +38,9 @@ pub struct Keeping<'a> {
     /// What it is lent of the models role: a judge that declares `models` is handed a door the host serves
     /// (crate::llm_calls::serve_module_asks); every other module is refused at load before it could ask.
     pub asking_models: AskingModels,
+    /// Set only for the module `modules test` is testing, in the project it made (crate::installed::Installed::kit_withheld_log):
+    /// it is lent only the override's origin, and each request withheld is written down for the kit.
+    pub withholding: Option<module_component::Withholding>,
 }
 
 /// Where one call's answer goes: to a caller waiting on its own thread, or to one awaiting it.
@@ -100,7 +103,7 @@ impl KeptModule {
     /// contract and imports what its manifest declares (crate::role_contract), or why not. The one compile
     /// serves both.
     pub fn start(keeping: Keeping<'_>) -> Result<Arc<KeptModule>, String> {
-        let Keeping { written, ready, contract, connecting, cache_dir, base_url_override, asking_models } = keeping;
+        let Keeping { written, ready, contract, connecting, cache_dir, base_url_override, asking_models, withholding } = keeping;
         let crate::installed::Ready { checked, capabilities, reaches, reaches_any_host, .. } = ready;
         let label = format!("the {} module {written}", contract.slot.name());
         // A door of its own, so the host tells this copy's asks from any other module's by the door.
@@ -128,6 +131,7 @@ impl KeptModule {
             request_bounds: module_component::RequestBounds::default(),
             calls_at_once: contract.calls_at_once(),
             calls_waiting: contract.calls_waiting(),
+            withholding,
         };
         let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();
@@ -371,6 +375,7 @@ pub fn reach(role: &InstalledRole, installing: crate::core::Installing<'_>) -> R
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
         base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
         asking_models: models_lent(slot),
+        withholding: role.installed.kit_withheld_log().map(|log| module_component::Withholding { log }),
     })?;
     SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, entry, lends, hosts: Some(hosts) })
 }
@@ -435,6 +440,7 @@ mod tests {
             cache_dir: None,
             base_url_override: None,
             asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
+            withholding: None,
         })
         .unwrap()
     }
@@ -806,6 +812,7 @@ mod tests {
             cache_dir: None,
             base_url_override: None,
             asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
+            withholding: None,
         })
         .err()
         .expect("a file that imports what its manifest does not declare is refused");
@@ -901,6 +908,7 @@ data: {"type":"message_stop"}"#,
             cache_dir: None,
             base_url_override,
             asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
+            withholding: None,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@lf/anthropic").unwrap();
@@ -987,6 +995,7 @@ data: {"type":"message_stop"}"#,
             cache_dir: None,
             base_url_override: None,
             asking_models,
+            withholding: None,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("judge=@acme/asker").unwrap();
@@ -1271,6 +1280,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             cache_dir: None,
             base_url_override: None,
             asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
+            withholding: None,
         })
         .err()
         .unwrap();
@@ -1287,6 +1297,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             cache_dir: None,
             base_url_override: None,
             asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
+            withholding: None,
         })
         .err()
         .unwrap();
@@ -1308,6 +1319,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             cache_dir: None,
             base_url_override: None,
             asking_models,
+            withholding: None,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("judge=@lf/model").unwrap();
@@ -1338,6 +1350,7 @@ data: {"type":"message_stop"}"#.to_owned(),
                 cache_dir: None,
                 base_url_override: None,
                 asking_models: AskingModels::To(door),
+                withholding: None,
             })
             .unwrap();
             let module = crate::module_name::ModuleName::parse("judge=@lf/model").unwrap();

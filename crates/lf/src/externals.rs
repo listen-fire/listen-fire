@@ -1517,6 +1517,8 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         request_bounds: crate::request_gate::request_bounds(),
         calls_at_once: None,
         calls_waiting: None,
+        // An adapter's lending is the same in the kit's project as anywhere (the coordinator's ruling).
+        withholding: None,
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
@@ -1767,6 +1769,10 @@ pub const KIT_MODULE_ENV: &str = "LF_KIT_MODULE";
 /// kit makes that folder new and private each time, so a value set by hand or
 /// left in a shell names no project a person works in, and is ignored there.
 pub const KIT_PROJECT_ENV: &str = "LF_KIT_PROJECT";
+
+/// In the kit's project, where the host writes each request it withheld from a module that fills a role, one JSON line each
+/// (`{ "url", "method", "declared" }`); `modules test` reads it after every call.
+pub const KIT_WITHHELD_LOG: &str = ".lf/kit-withheld.jsonl";
 
 /// The folder of the module `modules test` is testing, for a command in the
 /// kit's own project and `module` that module, else the built-in module's
@@ -2136,6 +2142,32 @@ pub(crate) mod tests {
         assert_eq!(told.role_module(&kit_project).unwrap(), None, "an adapter is not a role module");
         std::fs::write(echo.join("package.json"), r#"{ "name": "@listen-fire/echo", "lf": { "reaches": ["api.echo.example"] } }"#).unwrap();
         assert_eq!(told.role_module(&kit_project).unwrap(), None, "an adapter's folder is never read by the publish rules here, so one with no lf.name runs as before");
+    }
+
+    #[cfg(feature = "kit")]
+    #[test]
+    fn outside_the_kit_project_a_role_module_is_lent_its_declared_hosts() {
+        let folders = KitFolders::new();
+        let kit_project = folders.0.join("kit project");
+        let elsewhere = folders.0.join("elsewhere");
+        let echo = folders.0.join("echo");
+        std::fs::create_dir_all(&echo).unwrap();
+        std::fs::write(echo.join("package.json"), r#"{ "name": "@acme/echo", "version": "1.2.3", "lf": { "name": "@acme/echo", "role": "models", "component": "echo.wasm", "reaches": ["api.echo.example"] } }"#).unwrap();
+        std::fs::write(echo.join("echo.wasm"), b"the folder's own file").unwrap();
+        let told = folders.told(&format!("@acme/echo={}", echo.display()));
+
+        let tested = told.role_module(&kit_project).unwrap().expect("the kit's project finds the module in its folder");
+        assert_eq!(tested.kit_withheld_log(), Some(kit_project.join(".lf").join("kit-withheld.jsonl")), "in the kit's project it is lent only its override, and what is withheld is written down");
+
+        // The same module as a project holds it in its lock, with the kit's variables naming another project.
+        assert_eq!(told.role_module(&elsewhere).unwrap(), None, "the kit's folder is not read in another project");
+        let lock = crate::installed::Lock { modules: [(tested.name.clone(), tested.locked.clone())].into_iter().collect() };
+        let held = lock.installed(&elsewhere).pop().unwrap();
+        assert_eq!(held.module.written(), "models=@acme/echo");
+        assert_eq!(held.kit_withheld_log(), None, "a lock entry is lent what its package declares, as before");
+        // An adapter's folder in the kit's project is never a role module, so nothing about its lending changes.
+        std::fs::write(echo.join("package.json"), r#"{ "name": "@acme/echo", "version": "1.2.3", "lf": { "name": "@acme/echo", "component": "echo.wasm", "reaches": ["api.echo.example"] } }"#).unwrap();
+        assert_eq!(told.role_module(&kit_project).unwrap(), None);
     }
 
     #[test]

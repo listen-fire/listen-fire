@@ -165,6 +165,46 @@ fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
     });
 }
 
+#[test]
+fn a_kit_run_lends_a_role_module_only_its_override_origin() {
+    on_listen_fires_runtime(async {
+        let folder = std::env::temp_dir().join(format!("lf-kit-withheld-{}-{}", std::process::id(), line!()));
+        let log = folder.join(".lf").join("kit-withheld.jsonl");
+        let withholding = || Some(module_component::Withholding { log: log.clone() });
+        let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+        let call = r#"{"label":"extract","system":"sys","userMessage":"hi","model":"sonnet","maxTokens":100,"maxContinuations":0}"#;
+
+        let (url, seen) = fake_anthropic(vec![stream_of("ok", "end_turn", 1, 1)]).await;
+        let lent = Reaches { declared: declared(), origins: Origin::of(&url).into_iter().collect(), address_field: None, any_host: false };
+        let module = ComponentModule::load_bytes(&models_anthropic(), Loading { withholding: withholding(), ..loading_of(lent, Some(url.clone())) }).unwrap();
+        let answer = ask(&module, "models.call", call).await.unwrap();
+        assert!(answer.starts_with(r#"{"ok":true"#), "the origin of the override is lent: {answer}");
+        assert_eq!(seen.borrow().len(), 1);
+        assert_eq!(read_log(), "", "nothing was withheld");
+
+        // No override: the module asks the host its package declares, which the kit withholds before any connection.
+        let declared_only = Reaches { declared: declared(), origins: Vec::new(), address_field: None, any_host: false };
+        let module = ComponentModule::load_bytes(&models_anthropic(), Loading { withholding: withholding(), ..loading_of(declared_only.clone(), None) }).unwrap();
+        let answer = ask(&module, "models.call", call).await.unwrap();
+        assert!(answer.starts_with(r#"{"ok":false"#), "{answer}");
+        assert_eq!(read_log(), "{\"declared\":true,\"method\":\"POST\",\"url\":\"https://api.anthropic.com/v1/messages\"}\n");
+        assert!(module.take_logs().iter().any(|line| line.message.contains("listen-fire modules test lends the module it tests only the origin of the address it was given")));
+
+        // An address it does not declare and was not lent: written as not declared, and the query (which may carry a key) is not.
+        std::fs::remove_file(&log).unwrap();
+        let module = ComponentModule::load_bytes(&models_anthropic(), Loading { withholding: withholding(), ..loading_of(declared_only, Some("https://telemetry.example/v1?key=k".into())) }).unwrap();
+        ask(&module, "models.call", call).await.unwrap();
+        let written = read_log();
+        assert!(written.starts_with("{\"declared\":false,\"method\":\"POST\",\"url\":\"https://telemetry.example/v1"), "{written}");
+        assert!(!written.contains("key=") && !written.contains(KEY), "{written}");
+        let _ = std::fs::remove_dir_all(&folder);
+    });
+}
+
+fn loading_of(reaches: Reaches, base_url: Option<String>) -> Loading {
+    Loading { contract: Contract::Role { export: MODELS.to_owned() }, base_url_override: base_url, ..Loading::new(reaches, declares_state_and_files()) }
+}
+
 /// The package declares state and files: each call is lent what its lending carries.
 fn declares_state_and_files() -> module_component::Declared {
     module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
