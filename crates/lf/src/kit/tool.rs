@@ -228,7 +228,10 @@ const BRIDGE_STARTS_WITHIN: Duration = Duration::from_secs(180);
 /// The tool's own bridge for a role (`listen-fire --contract-<role>-slot`), in the kit's project: it serves the module that fills
 /// the role there as a run reaches it (the same loading, counting and lending), each of the role's methods a protocol 2 call.
 pub struct Bridge {
+    // The role's own cases call the bridge (the design's tasks 3 to 6); every judgment made today asks the module itself.
+    #[allow(dead_code)]
     url: String,
+    #[allow(dead_code)]
     token: String,
     /// Held open: the bridge ends when it closes (`LF_EXIT_WITH_PARENT`), and when it is dropped.
     _stdin: tokio::process::ChildStdin,
@@ -293,6 +296,8 @@ impl Tool {
 
 impl Bridge {
     /// One protocol call: `method` with `params`, sent as `protocol_version` speaks.
+    // The role's own cases call the bridge (the design's tasks 3 to 6); every judgment made today asks the module itself.
+    #[allow(dead_code)]
     pub async fn call(&self, method: &str, params: Js, protocol_version: &str) -> Result<Answered, Stop> {
         let envelope = Js::Obj(crate::obj! { "protocolVersion" => Js::str(protocol_version), "method" => Js::str(method), "params" => params, "settings" => Js::Obj(crate::json::Obj::new()) });
         let headers = vec![("content-type".to_string(), "application/json".to_string()), ("authorization".to_string(), format!("Bearer {}", self.token))];
@@ -304,6 +309,7 @@ impl Bridge {
 }
 
 /// An envelope as protocol 2 carries it: `{ ok: true, result }` or `{ ok: false, error: { code, message } }`.
+#[allow(dead_code)]
 fn answered(status: u16, body: &[u8]) -> Answered {
     let text = String::from_utf8_lossy(body);
     let unreadable = || Answered::Unreadable(format!("{status} {}", text.trim()));

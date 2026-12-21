@@ -239,7 +239,7 @@ fn credentials_held(module: &ModuleFolder, answer: &Js) -> Result<(), String> {
 }
 
 /// `starting_loading`, for the contract of the role `slot`, lending no connection.
-fn role_loading(slot: Slot, limit: Duration) -> Loading {
+pub(crate) fn role_loading(slot: Slot, limit: Duration) -> Loading {
     Loading {
         contract: Contract::Role { export: slot.export() },
         connecting: Connecting::Refused(crate::kept_module::LENDS_NO_CONNECTIONS.to_owned()),

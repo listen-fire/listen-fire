@@ -2,6 +2,8 @@
 //! tool's own bridge for the role (`listen-fire --contract-<role>-slot`), which reaches the module as a run reaches it, and judges
 //! each answer. This file holds what every role module is judged on: its manifest, a method it does not have, an older protocol
 //! and a bad request, and, after every call, no request the host withheld (it lends the module only its override's origin here).
+//! The bridge answers the first three itself for some roles, and the host's parser the fourth, so those four ask the module's
+//! own `handle` (`Itself`): a judgment is made only of what the module answered.
 
 use crate::core::Slot;
 use crate::json::{Js, Obj};
@@ -12,7 +14,7 @@ use super::fake::start_fake;
 use super::proxy::{Proxy, Upstream};
 use super::report::{Covered, Report, RestsOn, RoleJudged, RoleJudgment, Used};
 use super::shapes::Shapes;
-use super::tool::{Answered, Bridge, Tool};
+use super::tool::{Answered, Tool};
 use super::{classify_of, report_path, reported, vouched_by, KitOptions, Stop, FAKE_STARTS_WITHIN};
 
 /// The methods a module that fills `role` offers, as its role's contract names them.
@@ -128,8 +130,10 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
     let tool = Tool::in_temp_project(facts)?;
     set_up(&tool, facts, &SetUp { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings }).await?;
     let bridge = tool.bridge(role.name()).await?;
-    let mut withheld = Withheld { file: tool.dir().join(crate::externals::KIT_WITHHELD_LOG), read: 0, module: &written, role, given_an_address: vendor.is_some() };
-    let judgments = every_role_s(&bridge, role, &mut withheld).await?;
+    let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
+    let itself = Itself::load(facts, Lending { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings, log: &log })?;
+    let mut withheld = Withheld { file: log.clone(), read: 0, module: &written, role, given_an_address: vendor.is_some() };
+    let judgments = every_role_s(&itself, role, &mut withheld).await?;
     drop(bridge);
     let lent = Used { declared: "reaches", label: "hosts lent", says: hosts_lent(role, vendor.is_some(), &facts.reaches) };
 
@@ -176,22 +180,96 @@ async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<()
     tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await.map(|_| ())
 }
 
-/// Section 2.0 of the design: the manifest, a method the module does not have, an older protocol, and a bad request. Each
-/// call fails too for every request the host withheld from the module while it ran.
-async fn every_role_s(bridge: &Bridge, role: Slot, withheld: &mut Withheld<'_>) -> Result<Vec<RoleJudgment>, Stop> {
+/// Section 2.0 of the design: the manifest, a method the module does not have, an older protocol, and a bad request, each
+/// asked of the module itself. Each call fails too for every request the host withheld from the module while it ran.
+async fn every_role_s(itself: &Itself, role: Slot, withheld: &mut Withheld<'_>) -> Result<Vec<RoleJudgment>, Stop> {
     let mut judged = Vec::new();
-    let manifest = bridge.call("manifest", Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await?;
+    let manifest = itself.ask("manifest", Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await;
     judged.push(withheld.judged("manifest", manifest_judged(role, &manifest))?);
     let unknown = format!("{}.noSuchMethod", role.name());
-    let refused = bridge.call(&unknown, Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await?;
+    let refused = itself.ask(&unknown, Js::Obj(Obj::new()), crate::protocol::PROTOCOL_VERSION).await;
     judged.push(withheld.judged("a method it does not have", refused_as(&unknown, "method_not_implemented", &refused))?);
-    let older = bridge.call("manifest", Js::Obj(Obj::new()), "1").await?;
+    let older = itself.ask("manifest", Js::Obj(Obj::new()), "1").await;
     judged.push(withheld.judged("an older protocol", refused_as("manifest under protocol 1", "protocol_version", &older))?);
     if let Some((method, params, wrong)) = bad_request(role) {
-        let answered = bridge.call(method, params, crate::protocol::PROTOCOL_VERSION).await?;
+        let answered = itself.ask(method, params, crate::protocol::PROTOCOL_VERSION).await;
         judged.push(withheld.judged("a bad request", refused_as(&format!("{method} with {wrong}"), "bad_request", &answered))?);
     }
     Ok(judged)
+}
+
+/// What the module asked directly is lent: what the bridge's copy is lent in the kit's project.
+struct Lending<'a> {
+    role: Slot,
+    /// The kit's proxy with the fake's path, given as base_url_override; None for a role that reaches no vendor.
+    base_url: Option<&'a str>,
+    /// From the command line; each wins over the block's setting of the same name.
+    settings: &'a [(String, String)],
+    /// The kit's file of withheld requests, which the bridge's copy writes too.
+    log: &'a std::path::Path,
+}
+
+/// The module's own `handle`, asked with an envelope as the kit writes it. A run never sends a module an unknown method or
+/// another protocol, and the bridge answers both (and `manifest`, and for ocr and files a request with no bytes) before the
+/// module is asked, so what the module answers them is asked here: its folder's file loaded for its role's contract as
+/// `modules publish` loads it, lent only the kit's proxy, under the kit's settings, each request it is refused written to the
+/// kit's file as the bridge's copy writes it.
+struct Itself {
+    component: module_component::ComponentModule,
+    settings: Js,
+}
+
+/// A manifest is static and the other three are refused before anything is spent: publish's limit for its manifest call.
+const ASKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Itself {
+    fn load(facts: &Facts, lending: Lending<'_>) -> Result<Itself, Stop> {
+        let Lending { role, base_url, settings, log } = lending;
+        let folder = crate::publish_cmd::read_module_folder(&facts.folder).map_err(|refusal| Stop::Module(refusal.message))?;
+        let bytes = std::fs::read(&folder.wasm).map_err(|e| Stop::Module(format!("cannot read {}: {e}", folder.wasm.display())))?;
+        let reaches = module_component::Reaches {
+            declared: folder.reaches.clone(),
+            origins: base_url.and_then(module_component::Origin::of).into_iter().collect(),
+            address_field: folder.address_field.clone(),
+            any_host: folder.reaches_any_host.is_some(),
+        };
+        let loading = module_component::Loading {
+            reaches,
+            base_url_override: base_url.map(str::to_string),
+            withholding: Some(module_component::Withholding { log: log.to_path_buf() }),
+            ..crate::publish_cmd::role_loading(role, ASKED_WITHIN)
+        };
+        let component = module_component::ComponentModule::load_bytes(&bytes, loading).map_err(|e| Stop::Module(crate::installed::shown(&e.to_string())))?;
+        let mut given = Obj::new();
+        for (name, value) in super::tool::settings_of(facts, settings) {
+            given.insert(name, Js::str(&value));
+        }
+        if let Some(base_url) = base_url {
+            given.insert(crate::externals::BASE_URL_OVERRIDE_FIELD.into(), Js::str(base_url));
+        }
+        Ok(Itself { component, settings: Js::Obj(given) })
+    }
+
+    /// `method` under `protocol`: the module's result, its refusal, or why there was no answer the protocol allows.
+    async fn ask(&self, method: &str, params: Js, protocol: &str) -> Answered {
+        let envelope = Js::Obj(obj! {
+            "protocolVersion" => Js::str(protocol),
+            "method" => Js::str(method),
+            "cacheScopeId" => Js::str("<slot>"),
+            "params" => params,
+            "settings" => self.settings.clone(),
+            "hostRelease" => Js::str(env!("CARGO_PKG_VERSION")),
+        });
+        let shown = crate::installed::shown;
+        match self.component.call_role(envelope.to_json().as_bytes()).await {
+            Err(error) => Answered::Unreadable(shown(&error.to_string())),
+            Ok(answer) => match crate::slot_client::answered(method, &answer) {
+                Ok(result) => Answered::Result(result),
+                Err(error) if error.decided() == crate::slot_client::Decided::ByTheModule => Answered::Refused { code: shown(&error.code), message: shown(&error.message) },
+                Err(error) => Answered::Unreadable(error.message),
+            },
+        }
+    }
 }
 
 /// The requests the host withheld from the module in the kit's project (crate::externals::KIT_WITHHELD_LOG), read after each
@@ -261,7 +339,7 @@ fn manifest_judged(role: Slot, answered: &Answered) -> Found {
     };
     let role_name = role.name();
     let methods = methods_of(role);
-    let listed: Vec<&str> = manifest.get("methods").and_then(Js::as_array).into_iter().flatten().filter_map(Js::as_str).collect();
+    let listed: Vec<&str> = manifest.get("methods").and_then(Js::as_array).into_iter().flatten().filter_map(Js::as_str).filter(|method| *method != "manifest").collect();
     let mut failures = Vec::new();
     match manifest.get("slot").and_then(Js::as_str) {
         Some(slot) if slot == role_name => {}
@@ -272,7 +350,8 @@ fn manifest_judged(role: Slot, answered: &Answered) -> Found {
     if !missing.is_empty() {
         failures.push(format!("the manifest does not list {}: it lists each method of the {role_name} role ({})", missing.join(", "), methods.join(", ")));
     }
-    if failures.is_empty() { Ok(format!("names the {role_name} role and lists {}", methods.join(", "))) } else { Err(failures) }
+    // What the module itself lists, its optional methods included.
+    if failures.is_empty() { Ok(format!("names the {role_name} role and lists {}", listed.join(", "))) } else { Err(failures) }
 }
 
 /// `asked` was refused with `code`; an answer, or another code, fails, quoting what came back.

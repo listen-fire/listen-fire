@@ -1,7 +1,7 @@
-// Builds models-echo.wasm (or, given `broken`, broken-manifest.wasm; given `asking`, asks-hosts.wasm) from models_echo.ts with module-kit's component
-// build, as a module that fills the models role is built. Prints its path.
+// Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
+// build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +11,18 @@ import { buildComponent } from '../../../../../packages/module-kit/component/bui
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export async function buildModelsEcho(which = 'good') {
-  const built = { good: ['component.ts', 'models-echo.wasm'], broken: ['broken_component.ts', 'broken-manifest.wasm'], asking: ['asking_component.ts', 'asks-hosts.wasm'] };
-  const [entry, out] = built[which] ?? built.good;
-  await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role: 'models' });
+  const built = {
+    good: ['component.ts', 'models-echo.wasm'],
+    broken: ['broken_component.ts', 'broken-manifest.wasm'],
+    asking: ['asking_component.ts', 'asks-hosts.wasm'],
+    'lax-methods': ['lax_methods_component.ts', 'lax-methods.wasm'],
+    'lax-protocol': ['lax_protocol_component.ts', 'lax-protocol.wasm'],
+    'lax-request': ['lax_request_component.ts', 'lax-request.wasm'],
+    'refuses-then-asks': ['refuses_then_asks_component.ts', 'refuses-then-asks.wasm'],
+    'ocr-lax': ['ocr_lax_component.ts', 'ocr-lax.wasm', 'ocr'],
+  };
+  const [entry, out, role = 'models'] = built[which] ?? built.good;
+  await buildComponent({ entry: path.join(here, entry), out: path.join(here, out), role });
   return path.join(here, out);
 }
 

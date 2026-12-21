@@ -3036,8 +3036,8 @@ A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is te
 
 - The kit makes its project, names the module under `core:` in `lf.yaml`, and runs `connect <role>=<name> --yes` with each of `lf.kit.settings`. For models, ocr and files it also starts the fake and gives the module `base_url_override`: the kit's proxy, with the fake's path.
 - The kit's project finds the module in its folder, as it finds an adapter's. The folder is read as `modules publish` reads it, so it needs a version and a built file. Only the kit's project finds it there.
-- It starts the tool's own bridge for the role (`listen-fire --contract-<role>-slot`), which reaches the module as a run reaches it, and judges four things:
-  - `manifest`: it names the role and lists each of the role's methods.
+- It starts the tool's own bridge for the role (`listen-fire --contract-<role>-slot`), which reaches the module as a run reaches it. The bridge answers `manifest` and a request of another protocol itself, and for some roles a method the module does not have and a bad request too, so the kit asks the module's own `handle` for the four judgments below: the folder's file, loaded for its role's contract as `modules publish` loads it, lent only the kit's proxy, under the kit's settings. A judgment is made only of what the module answered:
+  - `manifest`: it names the role and lists each of the role's methods; the line shows the methods the module lists.
   - `a method it does not have`: `<role>.noSuchMethod` is refused as `method_not_implemented`.
   - `an older protocol`: a `manifest` sent as protocol `1` is refused as `protocol_version`.
   - `a bad request`: a request the role's contract calls bad is refused as `bad_request` (models: no system prompt; ocr and files: no bytes; judge: candidates that are not a list). The limiter's is not judged yet.

@@ -1,7 +1,8 @@
 // The module test kit on a module that fills a role (kit_models_echo/, a models module): through `listen-fire modules test`, with
 // the real binary, the kit makes its project with the module named under `core:` and connected to its fake through
 // `base_url_override`, starts the tool's own bridge for the role, and judges what every module that fills a role must do: its
-// manifest, a method it does not have, an older protocol and a bad request. Until the role's own cases are judged too, the run is
+// manifest, a method it does not have, an older protocol and a bad request, each asked of the module's own handle, since the bridge
+// answers some of them itself. A module broken in one of those ways fails that judgment. Until the role's own cases are judged too, the run is
 // no pass: it exits 2 and its last line names each case the role requires that was not judged.
 // In the kit's project the module is lent only its override's origin: a request to any other host is withheld, written down, and
 // fails the call it was made in, even when the module caught the refusal and answered.
@@ -17,7 +18,7 @@ import { lfCommand } from './example';
 
 const FIXTURE = resolve(__dirname, 'kit_models_echo');
 
-type Which = 'good' | 'broken' | 'asking';
+type Which = 'good' | 'broken' | 'asking' | 'lax-methods' | 'lax-protocol' | 'lax-request' | 'refuses-then-asks' | 'ocr-lax';
 
 const built: Partial<Record<Which, string>> = {};
 function wasm(which: Which): string {
@@ -99,6 +100,48 @@ test('a module that asks a host other than its override is failed by name, thoug
   assert.ok(ran.out.includes('\n2 failures. Report written to '), ran.out);
   const report = JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean };
   assert.equal(report.ok, false);
+});
+
+test('a module that answers a method it does not have, a request of protocol 1, or a bad request fails that judgment, by what it answered', (t) => {
+  const broken: Array<[Which, string, string]> = [
+    ['lax-methods', 'a method it does not have', 'models.noSuchMethod was answered ({"text":"a method I do not have"}), not refused as method_not_implemented'],
+    ['lax-protocol', 'an older protocol', 'manifest under protocol 1 was answered ('],
+    ['lax-request', 'a bad request', 'models.call with no system prompt was answered ({"text":"echo: x"'],
+  ];
+  for (const [which, judgment, failure] of broken) {
+    const ran = kit(folder(t, { which }));
+    assert.equal(ran.code, 1, ran.out);
+    assert.ok(ran.out.includes(`\n${judgment.padEnd(28)}fails\n  FAIL  ${failure}`), ran.out);
+    assert.ok(ran.out.includes('\n1 failure. Report written to '), ran.out);
+  }
+});
+
+test('a models module that refuses a bad request but asks the host it declares first fails, and is no pass', (t) => {
+  const at = folder(t, { which: 'refuses-then-asks' });
+  const ran = kit(at);
+  assert.equal(ran.code, 1, ran.out);
+  assert.ok(
+    ran.out.includes(
+      '\na bad request               fails\n' +
+        '  FAIL  models=@acme/models-echo asked for https://api.echo.example/v1/messages instead of the address it was given in base_url_override: send every request to base_url_override when it is set\n',
+    ),
+    ran.out,
+  );
+  assert.equal((JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { ok: boolean }).ok, false);
+});
+
+test('an ocr module whose manifest lists no method and that answers whatever it is sent fails each judgment: none is the bridge\'s', (t) => {
+  const ran = kit(folder(t, { role: 'ocr', which: 'ocr-lax' }));
+  assert.equal(ran.code, 1, ran.out);
+  for (const failure of [
+    '\nmanifest                    fails\n  FAIL  the manifest does not list ocr.read: it lists each method of the ocr role (ocr.read)\n',
+    '\na method it does not have   fails\n  FAIL  ocr.noSuchMethod was answered (',
+    '\nan older protocol           fails\n  FAIL  manifest under protocol 1 was answered (',
+    '\na bad request               fails\n  FAIL  ocr.read with no bytes was answered (',
+  ]) {
+    assert.ok(ran.out.includes(failure), ran.out);
+  }
+  assert.ok(ran.out.includes('\n4 failures. Report written to '), ran.out);
 });
 
 test('a manifest that lists none of the role\'s methods fails by name', (t) => {
