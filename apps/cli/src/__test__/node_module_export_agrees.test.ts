@@ -3,15 +3,18 @@
 // on loopback, and are held to agree: on a package one accepts, the other installs it, and the two installed trees hold
 // the same packages at the same versions in the same places; on a package one refuses, the other refuses it too.
 //
-// Proven with the tool copy target/debug/lf-joined6 (built at f63fae2122), `--yes` given so the consent question of a
-// later `add` does not stop it. npm runs with a scratch HOME, cache and user config, and a request off loopback goes
-// to a proxy nothing listens on. node_module_install.test.ts holds the helpers this file's registry and packer are
+// The module fills the ocr role, and a package the export accepts is also started by the host (`connect`); a package
+// whose install entry a start refuses is installed by `add` and refused by `connect`, and refused by the export.
+//
+// Proven with the tool copy target/debug/lf-joined7 (built at 008ed11927), `--yes` given so the consent question of
+// `add` does not stop it. npm runs with a scratch HOME, cache and user config, and a request off loopback goes to a
+// proxy nothing listens on; the tool's install records go to the test's scratch folder (LF_INSTALL_RECORDS_DIR). node_module_install.test.ts holds the helpers this file's registry and packer are
 // cut from: that file runs its tests as it is loaded, so nothing is imported from it.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -30,6 +33,8 @@ const DEP = 'lf-fixture-dep';
 const SCOPED = '@lf-fixture/scoped';
 const PEER = 'lf-fixture-peer';
 const EXTRA = 'lf-fixture-extra';
+/** Never published: a name only an unpinned dependency gives. */
+const OPTIONAL = 'lf-fixture-optional';
 const HOSTS = ['doc.example'];
 const EXPORT_CHECK = resolve(__dirname, '../../../../scripts/module-export/install-matches-shrinkwrap.mjs');
 
@@ -60,24 +65,28 @@ after(async () => {
 
 const integrityOf = (bytes: Buffer): string => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
-/** A gzipped tar whose entries are exactly `files`, in order, each a plain file: two names a case-insensitive disk would take as one stay two. */
+/**
+ * A gzipped tar whose entries are exactly `files`, in order, each a plain file: two names a case-insensitive disk would take as one stay two.
+ * Each header is written as `npm pack` writes one (the only forms the export's strict reader accepts): mode `000644 \0`, user and group id
+ * eight NUL bytes, size and time ten octal digits, a space and a NUL, npm's fixed time, the device numbers `000000 \0`.
+ */
 function rawPack(files: [string, string][]): Buffer {
   const blocks: Buffer[] = [];
   for (const [name, text] of files) {
     const body = Buffer.from(text);
     const header = Buffer.alloc(512);
     header.write(`package/${name}`, 0, 100, 'utf8');
-    header.write('0000644\0', 100);
-    header.write('0000000\0', 108);
-    header.write('0000000\0', 116);
-    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124);
-    header.write('00000000000\0', 136);
+    header.write('000644 \0', 100);
+    header.write(`${body.length.toString(8).padStart(10, '0')} \0`, 124);
+    header.write(`${(499162500).toString(8).padStart(10, '0')} \0`, 136);
     header.write('0', 156);
     header.write('ustar\0', 257);
     header.write('00', 263);
-    header.write('        ', 148);
+    header.write('000000 \0', 329);
+    header.write('000000 \0', 337);
+    header.fill(0x20, 148, 156);
     const sum = header.reduce((total, byte) => total + byte, 0);
-    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    header.write(`${sum.toString(8).padStart(6, '0')} \0`, 148, 'latin1');
     blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
   }
   blocks.push(Buffer.alloc(1024));
@@ -186,6 +195,8 @@ async function world(options: { depFiles?: Record<string, string> } = {}): Promi
     LF_MODULES_LIST: list.base,
     LF_CACHE_DIR: join(scratch, 'lf-cache'),
     LF_NPM_PUBLIC_REGISTRY: registry.url,
+    // The tool records each install it made; the record goes in this scratch folder, never the real user's.
+    LF_INSTALL_RECORDS_DIR: join(scratch, 'install-records'),
   };
   return { dir: join(parent, 'proj'), scratch, list, registry, pinned, env };
 }
@@ -195,18 +206,46 @@ interface FixtureOptions {
   unpinned?: string[];
   /** What the module's package.json gives as its range for EXTRA. */
   extraRange?: string;
+  /** A change to the module's package.json, made before it is packed and published. */
+  manifest?: (manifest: Record<string, unknown>) => void;
+  /** The module's package.json as packed, in place of the manifest's JSON (the registry still serves the manifest). */
+  manifestText?: string;
   /** A change to the shrinkwrap's packages. */
   entries?: (packages: Record<string, Record<string, unknown>>) => void;
+  /** The install entry, lf-external.yaml, in place of the one that fills the ocr role. */
+  installEntry?: string;
   /** More files of the packed file, after the usual ones, in order. */
   files?: [string, string][];
 }
+
+const ROLE = 'ocr';
+const WRITTEN = `${ROLE}=${NAME}`;
+const FAKES = resolve(__dirname);
+const TSX = require.resolve('tsx/cjs');
+
+/** The package's install entry: it fills the ocr role, started from the start file inside the package. */
+const INSTALL_ENTRY = ['name: doc', 'kind: core', `slot: ${ROLE}`, `command: [node, node_modules/${PACKAGE}/dist/serve.js]`, 'settings:', '  - { name: watermark, label: text appended to each page }', ''].join('\n');
+
+/** The start file: it runs this repository's fake ocr module with node, the condition the fakes are written for and tsx, and ends with it. */
+const START_FILE = `
+const { spawn } = require('node:child_process');
+const watch = require('node:path').join(__dirname, 'watch.js');
+const child = spawn(process.execPath, ['--conditions=movement-engine-internals', '--require', ${JSON.stringify(TSX)}, '--require', watch, ${JSON.stringify(join(FAKES, 'ocr_module/serve.ts'))}], { stdio: 'inherit' });
+child.on('exit', (code) => process.exit(code ?? 1));
+`;
+
+/** Loaded into the fake: it ends when the start file does, as listen-fire stops a module it started. */
+const WATCH = `const parent = process.ppid;
+setInterval(() => { if (process.ppid !== parent) process.exit(0); }, 200).unref();
+`;
 
 /** The packed file of the fixture module: three dependencies (one scoped), one peer, all pinned by its shrinkwrap except what `unpinned` leaves out. */
 function packFixture(at: World, options: FixtureOptions = {}): { tarball: string; integrity: string } {
   const version = '1.0.0';
   const dependencies = { [DEP]: '^1.0.0', [SCOPED]: '^1.0.0', [EXTRA]: options.extraRange ?? '^1.0.0' };
   const peers = { [PEER]: '^1.0.0' };
-  const manifest = { name: PACKAGE, version, main: 'index.js', dependencies, peerDependencies: peers, engines: { node: '>=24' }, lfNode: { reaches: HOSTS } };
+  const manifest: Record<string, unknown> = { name: PACKAGE, version, main: 'index.js', dependencies, peerDependencies: peers, engines: { node: '>=24' }, lfNode: { reaches: HOSTS } };
+  options.manifest?.(manifest);
   const left = options.unpinned ?? [];
   const entry = (name: string, peer: boolean): Record<string, unknown> => ({ version: '1.0.0', resolved: at.registry.tarballUrl(name, '1.0.0'), integrity: at.pinned[name], ...(peer ? { peer: true } : {}) });
   const packages: Record<string, Record<string, unknown>> = { '': { name: PACKAGE, version, dependencies, peerDependencies: peers } };
@@ -214,9 +253,11 @@ function packFixture(at: World, options: FixtureOptions = {}): { tarball: string
   for (const name of Object.keys(peers)) if (!left.includes(name)) packages[`node_modules/${name}`] = entry(name, true);
   options.entries?.(packages);
   const bytes = rawPack([
-    ['package.json', JSON.stringify(manifest)],
+    ['package.json', options.manifestText ?? JSON.stringify(manifest)],
     ['index.js', 'module.exports = require("lf-fixture-dep");\n'],
-    ['lf-external.yaml', 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n'],
+    ['lf-external.yaml', options.installEntry ?? INSTALL_ENTRY],
+    ['dist/serve.js', START_FILE],
+    ['dist/watch.js', WATCH],
     ['npm-shrinkwrap.json', JSON.stringify({ name: PACKAGE, version, lockfileVersion: 3, requires: true, packages })],
     ...(options.files ?? []),
   ]);
@@ -238,11 +279,23 @@ async function exec(command: string, args: string[], options: { cwd: string; env
 /** The export's check as a release runs it: the script on the packed file, against the registry. */
 const exportCheck = (at: World, tarball: string) => exec(process.execPath, [EXPORT_CHECK, tarball, '--registry', at.registry.url], { cwd: at.scratch, env: at.env });
 
-/** `listen-fire add`, naming the module by its list entry. */
-async function listenFireAdd(at: World, integrity: string): Promise<{ code: number; out: string }> {
-  at.list.put(NAME, JSON.stringify({ name: NAME, hosts: HOSTS, node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { integrity, engines: '>=24', packages: 5, installedBytes: 4096, installScripts: [], source: 'https://github.com/acme/doc', revision: 'abc1234' } } } }));
-  return exec(lfBinary(), ['add', NAME, '--yes'], { cwd: at.dir, env: at.env });
+/** The facts the list entry gives for 1.0.0 in the tests that do not take the export's printed entry: the module and its four pinned packages. */
+const FACTS = { engines: '>=24', packages: 5, installedBytes: 4096, installScripts: [], source: 'https://github.com/acme/doc', revision: 'abc1234' };
+
+/** `listen-fire add`, naming the module by its list entry: `entry` when given (with the name and the role put before it), else one with FACTS. */
+async function listenFireAdd(at: World, integrity: string, entry?: Record<string, unknown>): Promise<{ code: number; out: string }> {
+  const listed = entry ?? { hosts: HOSTS, node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { integrity, ...FACTS } } } };
+  at.list.put(WRITTEN, JSON.stringify({ name: NAME, role: ROLE, ...listed }));
+  return exec(lfBinary(), ['add', WRITTEN, '--yes'], { cwd: at.dir, env: at.env });
 }
+
+/** The added module named under lf.yaml's `core:`, then `connect`, which starts it and reads its manifest answer; its one setting given unless `settings` is false (an entry listen-fire reads no settings from). */
+async function connectAdded(at: World, settings = true): Promise<{ code: number; out: string }> {
+  writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\ncore:\n  ${ROLE}: "${NAME}"\n`);
+  return exec(lfBinary(), ['connect', WRITTEN, '--yes', ...(settings ? ['--setting', 'watermark=W'] : [])], { cwd: at.dir, env: at.env });
+}
+
+const PLACED = (at: World) => join(at.dir, 'lf-modules', `${ROLE}=@acme`, 'doc');
 
 /** The export's install of the packed file, kept in a folder of ours: what the check's library function places, not only its verdict. */
 async function exportInstallTree(at: World, tarball: string): Promise<string> {
@@ -300,7 +353,7 @@ test('the export check passes a packed Node module and listen-fire add installs 
   assert.equal(added.code, 0, added.out);
 
   const exportTree = treeOf(await exportInstallTree(at, tarball));
-  const toolTree = treeOf(join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules'));
+  const toolTree = treeOf(join(PLACED(at), 'node_modules'));
   assert.deepEqual(Object.keys(toolTree).sort(), [PACKAGE, DEP, SCOPED, PEER, EXTRA].sort(), 'the tool placed the package and the five pinned ones');
   assert.deepEqual(toolTree, exportTree);
   assert.equal(toolTree[SCOPED], `${SCOPED}@1.0.0`);
@@ -319,13 +372,13 @@ test('a packed file the export check refuses for a dependency the list does not 
   assert.equal(added.code, 1, added.out);
   assert.match(added.out, /pins no lf-fixture-extra, which @lf-test\/doc-module depends on/);
   assert.match(added.out, /\(NODE_MODULE_TREE_DIFFERS\)/);
-  assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme')), false, 'nothing was placed');
+  assert.equal(existsSync(PLACED(at)), false, 'nothing was placed');
 });
 
-// Packed files `listen-fire add` refuses at f63fae2122 (node_install.rs: files_in, pinned_tree, every_dependency_from_the_registry,
+// Packed files `listen-fire add` refuses (node_install.rs, at f63fae2122 for these first ones: files_in, pinned_tree, every_dependency_from_the_registry,
 // compare_disk), each refused by the export's check too. Not here: a .bin link that lands on node_modules itself, which npm does not make
 // (it reads a package's bin paths inside the package), so only the checks' own disk tests reach it.
-const REFUSED_BY_BOTH: { what: string; world?: { depFiles: Record<string, string> }; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp }[] = [
+const REFUSED_BY_BOTH: { what: string; world?: { depFiles: Record<string, string> }; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp; code?: string }[] = [
   {
     what: 'two names in the packed file that differ only by case',
     fixture: { files: [['INDEX.js', 'module.exports = 2;\n']] },
@@ -369,9 +422,59 @@ const REFUSED_BY_BOTH: { what: string; world?: { depFiles: Record<string, string
     exportSays: /gives "lf-fixture-extra" in its dependencies as "https:\/\/127\.0\.0\.1:9\/extra\.tgz", which is not a version or a range of a package on the registry/,
     toolSays: /gives .*lf-fixture-extra.* in its dependencies as .*https:\/\/127\.0\.0\.1:9\/extra\.tgz.*, which is not a version or a range of a package on the registry/,
   },
+  // Rules listen-fire gained at 008ed11927 (node_install.rs pinned_tree, is_registry_range, every_dependency_pinned, hosts_agree, Tarball::read).
+  {
+    what: 'an entry of the list that bundles packages',
+    fixture: { entries: (packages) => void (packages[`node_modules/${EXTRA}`] = { ...packages[`node_modules/${EXTRA}`], bundleDependencies: true }) },
+    exportSays: /lists lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra as bundling packages inside its own file.*NODE_MODULE_TREE_DIFFERS/,
+    toolSays: /as bundling packages inside its own file/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+  },
+  {
+    what: 'an empty range',
+    fixture: { extraRange: '' },
+    exportSays: /gives "lf-fixture-extra" in its dependencies as "", which is not a version or a range of a package on the registry.*NODE_MODULE_TREE_DIFFERS/,
+    toolSays: /gives lf-fixture-extra in its dependencies as , which is not a version or a range of a package on the registry/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+  },
+  {
+    what: 'an optional dependency the list does not pin',
+    fixture: { manifest: (manifest) => void (manifest.optionalDependencies = { [OPTIONAL]: '^1.0.0' }) },
+    exportSays: /pins no lf-fixture-optional, which @lf-test\/doc-module depends on optionally.*NODE_MODULE_TREE_DIFFERS/,
+    toolSays: /pins no lf-fixture-optional, which @lf-test\/doc-module depends on optionally/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+  },
+  {
+    what: 'a dependency the list does not pin, of an entry npm may leave out',
+    fixture: { entries: (packages) => void (packages[`node_modules/${EXTRA}`] = { ...packages[`node_modules/${EXTRA}`], optional: true, dependencies: { [OPTIONAL]: '^1.0.0' } }) },
+    exportSays: /pins no lf-fixture-optional, which lf-fixture-extra depends on, so npm would choose its version by range.*NODE_MODULE_TREE_DIFFERS/,
+    toolSays: /pins no lf-fixture-optional, which lf-fixture-extra depends on, so npm would choose its version by range/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+  },
+  {
+    what: 'no lfNode block',
+    fixture: { manifest: (manifest) => void delete manifest.lfNode },
+    exportSays: /has no "lfNode" block, which says the hosts the module reaches.*NODE_MODULE_HOSTS_DIFFER/,
+    toolSays: /has no .*lfNode.* block, which says the hosts the module reaches/,
+    code: 'NODE_MODULE_HOSTS_DIFFER',
+  },
+  {
+    what: 'an lfNode reach that is not a host name',
+    fixture: { manifest: (manifest) => void (manifest.lfNode = { reaches: ['Doc.example'] }) },
+    exportSays: /"lfNode"\.reaches names "Doc\.example", which is not a host name.*NODE_MODULE_HOSTS_DIFFER/,
+    toolSays: /declares in its package\.json that it reaches Doc\.example, and the modules list says it reaches doc\.example/,
+    code: 'NODE_MODULE_HOSTS_DIFFER',
+  },
+  {
+    what: 'a package.json that is not a JSON object',
+    fixture: { manifestText: '[]' },
+    exportSays: /could not be read: its package\.json is not a JSON object.*NODE_MODULE_PACKAGE_DIFFERS/,
+    toolSays: /could not be read: its package\.json is not a JSON object/,
+    code: 'NODE_MODULE_PACKAGE_DIFFERS',
+  },
 ];
 
-for (const { what, world: worldOptions, fixture, exportSays, toolSays } of REFUSED_BY_BOTH) {
+for (const { what, world: worldOptions, fixture, exportSays, toolSays, code } of REFUSED_BY_BOTH) {
   test(`a packed file with ${what} is refused by the export check and by listen-fire add`, { skip: SKIP }, async () => {
     const at = await world(worldOptions);
     const { tarball, integrity } = packFixture(at, fixture);
@@ -383,6 +486,78 @@ for (const { what, world: worldOptions, fixture, exportSays, toolSays } of REFUS
     const added = await listenFireAdd(at, integrity);
     assert.equal(added.code, 1, added.out);
     assert.match(added.out, toolSays);
-    assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme')), false, 'nothing was placed');
+    if (code !== undefined) assert.match(added.out, new RegExp(`\\(${code}\\)`));
+    assert.equal(existsSync(PLACED(at)), false, 'nothing was placed');
+  });
+}
+
+test('what the export check passes, listen-fire add installs and the host starts in its role', { skip: SKIP }, async () => {
+  const at = await world();
+  const { tarball, integrity } = packFixture(at);
+  const checked = await exportCheck(at, tarball);
+  assert.equal(checked.code, 0, checked.out);
+  const added = await listenFireAdd(at, integrity);
+  assert.equal(added.code, 0, added.out);
+  const connected = await connectAdded(at);
+  assert.equal(connected.code, 0, connected.out);
+  assert.match(connected.out, /ocr=@acme\/doc answered as a ocr module/);
+});
+
+test('a module with a bin: the export check and listen-fire add both install it with the same command links', { skip: SKIP }, async () => {
+  const at = await world();
+  const { tarball, integrity } = packFixture(at, { manifest: (manifest) => void (manifest.bin = { 'doc-module': 'index.js' }) });
+  const checked = await exportCheck(at, tarball);
+  assert.equal(checked.code, 0, checked.out);
+  const added = await listenFireAdd(at, integrity);
+  assert.equal(added.code, 0, added.out);
+  const links = (modules: string) => (existsSync(join(modules, '.bin')) ? readdirSync(join(modules, '.bin')).map((name) => `${name} -> ${readlinkSync(join(modules, '.bin', name))}`) : []);
+  const toolLinks = links(join(PLACED(at), 'node_modules'));
+  assert.deepEqual(toolLinks, [`doc-module -> ../${PACKAGE}/index.js`]);
+  assert.deepEqual(links(await exportInstallTree(at, tarball)), toolLinks);
+});
+
+// Install entries listen-fire installs and then refuses to start (node_start.rs at 008ed11927: the role, the command's form, the file it
+// starts, the entry's env), each refused by the export's check before a release.
+const START_REFUSED: { what: string; installEntry: string; exportSays: RegExp; code: string; settings?: false }[] = [
+  {
+    what: "an adapter's install entry, which fills no role",
+    // An adapter's entry declares no settings: listen-fire refuses an adapter's entry that does, before it reads the role.
+    installEntry: ['name: doc', 'kind: adapter', `command: [node, node_modules/${PACKAGE}/dist/serve.js]`, ''].join('\n'),
+    exportSays: /lf-external\.yaml says it is a "adapter", not a module that fills a role.*NODE_MODULE_ROLE_DIFFERS/,
+    code: 'NODE_MODULE_ROLE_DIFFERS',
+    settings: false,
+  },
+  {
+    what: 'a command that is not node and a file',
+    installEntry: INSTALL_ENTRY.replace('command: [node, ', 'command: [sh, '),
+    exportSays: /gives the command \["sh", "node_modules\/@lf-test\/doc-module\/dist\/serve\.js", \.\.\.\], not \[node, <a file in the package>, \.\.\.\].*NODE_MODULE_START_UNREADABLE/,
+    code: 'NODE_MODULE_START_UNREADABLE',
+  },
+  {
+    what: 'a command that starts a file of another package',
+    installEntry: INSTALL_ENTRY.replace(`node_modules/${PACKAGE}/dist/serve.js`, `node_modules/${DEP}/index.js`),
+    exportSays: /starts "node_modules\/lf-fixture-dep\/index\.js", which leads to node_modules\/lf-fixture-dep\/index\.js, outside its package's folder.*NODE_MODULE_START_OUTSIDE/,
+    code: 'NODE_MODULE_START_OUTSIDE',
+  },
+  {
+    what: 'an env that sets NODE_OPTIONS',
+    installEntry: `${INSTALL_ENTRY}env:\n  NODE_OPTIONS: --require ./x.js\n`,
+    exportSays: /sets "NODE_OPTIONS" in `env`.*NODE_MODULE_ENV_REFUSED/,
+    code: 'NODE_MODULE_ENV_REFUSED',
+  },
+];
+
+for (const { what, installEntry, exportSays, code, settings } of START_REFUSED) {
+  test(`a packed file with ${what} is refused by the export check, and listen-fire installs it and refuses to start it`, { skip: SKIP }, async () => {
+    const at = await world();
+    const { tarball, integrity } = packFixture(at, { installEntry });
+    const checked = await exportCheck(at, tarball);
+    assert.equal(checked.code, 1, checked.out);
+    assert.match(checked.out, exportSays);
+    const added = await listenFireAdd(at, integrity);
+    assert.equal(added.code, 0, added.out);
+    const connected = await connectAdded(at, settings);
+    assert.notEqual(connected.code, 0, connected.out);
+    assert.match(connected.out, new RegExp(`\\(${code}\\)`));
   });
 }
