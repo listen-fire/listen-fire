@@ -15,6 +15,9 @@
 # A module that fills a host role (package.json gives lf.role, and says "private": true) has no npm package: the steps
 # that load or repack an npm tarball are skipped by name, and its add is followed by naming it under core: in lf.yaml for its
 # role. Whether a module is one is read from its own package.json, never from its folder's name.
+# A process module (no lf block, an lf-external*.yaml beside its package.json) has no component: its npm tarball is put in the
+# externals/ folder of a new project as each install entry it ships says, the project names it under core:, and
+# `listen-fire connect` starts it and reads its answer. Every step it has no part in is skipped by name.
 #
 # The tarball folder must be empty or missing. LF_PROGRAMS is required: the
 # listen-fire to run, built from the same checkout. Nothing is fetched, so this
@@ -174,9 +177,84 @@ export npm_config_offline=true
 modules=()
 for dir in "$scratch/repo/modules"/*/; do modules+=("$(basename "$dir")"); done
 
+# Made up values for the settings an install entry does not mark optional; a setting named here for the first time is added to the table.
+# Optional settings named in the second table are given too, so that no address of a real vendor is ever configured: a closed port on
+# this machine stands in for each vendor address, and credentials are given so no environment's own are looked for.
+PROCESS_SETTINGS='{"bucket":"proof-bucket","region":"eu-west-1","vendor":"gemini","project":"proof-project","location":"eu","processor_id":"proof-processor","queue":"projects/proof/locations/europe-west1/queues/proof","job":"projects/proof/locations/europe-west1/jobs/proof","invoker_service_account":"proof@proof.iam.gserviceaccount.com"}'
+PROCESS_OPTIONAL_SETTINGS='{"endpoint":"http://127.0.0.1:9","base_url":"http://127.0.0.1:9","storage_url":"http://127.0.0.1:9","api_key":"proof-api-key-not-real","access_key_id":"AKIAPROOFPROOFPROOF","secret_access_key":"proof-secret-not-real"}'
+
+# A process module's npm tarball, put in a new project's externals/<name>/ as each install entry it ships says, named under core:,
+# and connected: `listen-fire connect` starts the module from the entry's command and reads its manifest answer.
+prove_process() {
+  local module="$1" package unpacked project entry_file entry slot dir core_lines="" settings said
+  package="$(read_module "$module" package)"
+  unpacked="$scratch/npm-$module"
+  mkdir "$unpacked"
+  tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$unpacked"
+  project="$scratch/process-$module"
+  mkdir "$project"
+  (cd "$project" && "$lf" init proj)
+  project="$project/proj"
+  local entries=()
+  for entry_file in "$unpacked/package"/lf-external*.yaml; do [ -f "$entry_file" ] && entries+=("$entry_file"); done
+  [ "${#entries[@]}" -gt 0 ] || { echo "Expected the npm tarball of $module to carry its install entries, lf-external*.yaml; it carries none. Add them to \"files\" in modules/$module/package.json." >&2; exit 1; }
+  for entry_file in "${entries[@]}"; do
+    entry="$(sed -n 's/^name:[[:space:]]*\([a-z0-9_]*\)[[:space:]]*$/\1/p' "$entry_file")"
+    slot="$(sed -n 's/^slot:[[:space:]]*\([a-z]*\)[[:space:]]*$/\1/p' "$entry_file")"
+    [ -n "$entry" ] && [ -n "$slot" ] || { echo "Expected $(basename "$entry_file") of $module to give a top-level name: and slot:, each one word; it does not." >&2; exit 1; }
+    dir="$project/externals/$entry"
+    mkdir -p "$dir/node_modules/$(dirname "$package")"
+    cp -R "$unpacked/package" "$dir/node_modules/$package"
+    # Each dependency and peer dependency, linked from the module's own install, as npm install would provide them.
+    node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const [installedPackage, into, from] = process.argv.slice(1);
+      const packed = JSON.parse(fs.readFileSync(path.join(installedPackage, "package.json"), "utf8"));
+      for (const name of Object.keys({ ...packed.dependencies, ...packed.peerDependencies })) {
+        const link = path.join(into, "node_modules", name);
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(fs.realpathSync(path.join(from, "node_modules", name)), link);
+      }
+    ' "$dir/node_modules/$package" "$dir" "$scratch/repo/modules/$module"
+    stood_in "$module: npm install of $package into externals/$entry/ (offline, the tarball the check tested is unpacked there and each dependency and peer linked from the proof's own install)"
+    cp "$entry_file" "$dir/lf-external.yaml"
+    echo "externals/$entry/: lf-external.yaml ($(basename "$entry_file") of the tarball) and node_modules/$package"
+    core_lines="$core_lines  $slot: $entry"$'\n'
+  done
+  printf 'core:\n%s' "$core_lines" >>"$project/lf.yaml"
+  for entry_file in "${entries[@]}"; do
+    entry="$(sed -n 's/^name:[[:space:]]*\([a-z0-9_]*\)[[:space:]]*$/\1/p' "$entry_file")"
+    slot="$(sed -n 's/^slot:[[:space:]]*\([a-z]*\)[[:space:]]*$/\1/p' "$entry_file")"
+    settings="$(node -e '
+      const fs = require("node:fs");
+      const [file, made, optional] = process.argv.slice(1);
+      const madeUp = JSON.parse(made);
+      const always = JSON.parse(optional);
+      const lines = fs.readFileSync(file, "utf8").split("\n").filter((line) => /^\s*-\s*\{\s*name:/.test(line));
+      if (lines.length === 0 && /^settings:/m.test(fs.readFileSync(file, "utf8"))) { console.error(`Expected the settings of ${file} as lines of the form "  - { name: <name>, ... }"; found none.`); process.exit(1); }
+      for (const line of lines) {
+        const name = /name:\s*([a-z0-9_]+)/.exec(line)[1];
+        const isOptional = /optional:\s*true/.test(line);
+        if (!isOptional && !Object.hasOwn(madeUp, name)) { console.error(`Expected the proof to hold a made up value for the setting ${name} of ${file}; it holds none: add it to PROCESS_SETTINGS in scripts/against-local-engine.sh.`); process.exit(1); }
+        const value = isOptional ? always[name] : madeUp[name];
+        if (value !== undefined) console.log(`${name}=${value}`);
+      }
+    ' "$entry_file" "$PROCESS_SETTINGS" "$PROCESS_OPTIONAL_SETTINGS")"
+    local given=()
+    while IFS= read -r setting; do [ -z "$setting" ] || given+=(--setting "$setting"); done <<<"$settings"
+    step "5. $module: listen-fire connect $entry starts the module from externals/$entry/lf-external.yaml and reads its answer"
+    said="$(cd "$project" && "$lf" connect "$entry" --yes ${given[@]+"${given[@]}"} 2>&1)" || { echo "$said" >&2; echo "Expected listen-fire connect $entry to start $module and connect it; it failed (above)." >&2; exit 1; }
+    echo "$said"
+    grep -qxF "$entry answered as a $slot module" <<<"$said" || { echo "Expected listen-fire connect $entry to say \"$entry answered as a $slot module\", the line it prints once the started process answered its manifest; it did not." >&2; exit 1; }
+    echo "listen-fire started $entry (the $slot slot) from its install entry's command, and the process answered its manifest"
+  done
+}
+
 for module in "${modules[@]}"; do
-  # The move leaves NOTICE out, because it needs an install; a repository that already has one is checked as it is.
-  if [ ! -f "$scratch/repo/NOTICE" ]; then
+  kind="$(read_module "$module" kind)"
+  # The move leaves NOTICE out, because it needs an install; a repository that already has one is checked as it is. A process module bundles nothing.
+  if [ ! -f "$scratch/repo/NOTICE" ] && [ "$kind" != process ]; then
     echo "NOTICE: none in the folder, so it is made now with scripts/write-notice.mjs; check-module.sh then compares it with the script's output."
     (cd "$scratch/repo" && node scripts/write-notice.mjs "modules/$module")
   fi
@@ -186,6 +264,11 @@ for module in "${modules[@]}"; do
   while IFS= read -r line; do [ -z "$line" ] || skip "$module: $line"; done <"$scratch/repo/.checked/$module.skipped"
   # An assignment, so a refusal of the module (an adapter that says private) stops the proof; in a condition it would not.
   npm_package="$(read_module "$module" npm-package)"
+  if [ "$kind" = process ]; then
+    step "5. $module: a process module: its npm tarball in a new project's externals/, as its install entries say"
+    prove_process "$module"
+    continue
+  fi
   if [ "$npm_package" = false ]; then
     step "5. $module: it fills a role, so it has no npm package: step skipped"
     skip "$module: the npm build, pack, load in Node and repack (it fills a role, so it has no npm package)"
@@ -229,8 +312,32 @@ port="${address##*:}"
 export "LF_REGISTRY_TOKEN_127_0_0_1___$port=$password"
 
 for module in "${modules[@]}"; do
-  name="$(read_module "$module" name)"
   version="$(read_module "$module" version)"
+  if [ "$(read_module "$module" kind)" = process ]; then
+    # publish.yml's publish job for a process module: a fresh checkout and the tarball its check job uploaded, staged on npm and nothing else.
+    step "6. $module: a tag for another version, or for another module, is refused"
+    for case in "$module-v0.0.0-wrong|Expected the tag $module-v$version" "not-$module-v$version|Expected a tag for modules/$module"; do
+      wrong="${case%%|*}"
+      said="${case#*|}"
+      if (cd "$scratch/repo" && GITHUB_REF_NAME="$wrong" LF_SKIP_NPM=1 scripts/publish-module.sh "modules/$module") 2>"$scratch/wrong-tag.err"; then
+        echo "Expected scripts/publish-module.sh to refuse the tag $wrong; it went on." >&2
+        exit 1
+      fi
+      grep -qF "$said" "$scratch/wrong-tag.err" || { cat "$scratch/wrong-tag.err" >&2; echo "Expected the refusal of the tag $wrong to say \"$said\"; it did not." >&2; exit 1; }
+      cat "$scratch/wrong-tag.err"
+    done
+    job="$scratch/publish-job-$module"
+    mkdir "$job"
+    (cd "$here" && tar -c --exclude node_modules --exclude dist --exclude kit-report.json --exclude .programs --exclude .checked .) | tar -x -C "$job"
+    cp -R "$scratch/repo/.checked" "$job/.checked"
+    step "6. $module: the checked tarball from the tag $module-v$version, npm left out: nothing goes to a registry"
+    (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") | tee "$scratch/published.out"
+    grep -qF "Nothing is published to a registry, and no line is printed for the modules list" "$scratch/published.out" || { echo "Expected the publish of a process module to say nothing is published to a registry; it did not." >&2; exit 1; }
+    ! grep -q "^\"$version\": \"sha256:" "$scratch/published.out" || { echo "Expected no line for the modules list from the publish of a process module; it printed one." >&2; exit 1; }
+    skip "$module: the publish to the fake registry, its rerun, another build refused, the line for the modules list, and add and check in a new project (a process module has no component: listen-fire starts it from its install entry)"
+    continue
+  fi
+  name="$(read_module "$module" name)"
   component="modules/$module/$(read_module "$module" component)"
   # The module's publishTo is its real address, read before LF_PUBLISH_TO is set (an earlier module's value is still exported);
   # the publish scripts publish to the fake registry instead.
