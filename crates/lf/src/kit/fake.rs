@@ -323,6 +323,8 @@ mod tests {
             kind_by_body: vec![],
             filters: vec![],
             never_pages: vec![],
+            role: None,
+            models: vec![],
         }
     }
 

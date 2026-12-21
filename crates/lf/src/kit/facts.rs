@@ -36,6 +36,82 @@ pub struct Facts {
     pub filters: Vec<ReadFilter>,
     /// `lf.kit.neverPages`: the record types of collections whose list the vendor never pages, which the kit does not judge for a second page.
     pub never_pages: Vec<String>,
+    /// `lf.role`: the role the module fills, which the kit calls by the role's methods instead of running programs.
+    pub role: Option<crate::core::Slot>,
+    /// `lf.kit.models`: what the kit's models role answers a judge, in order, then the last again.
+    pub models: Vec<StandInAnswer>,
+}
+
+/// One entry of `lf.kit.models`: the text a models call answers, or the data a call that asked for a schema answers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StandInAnswer {
+    Text(String),
+    Data(Value),
+}
+
+/// The fields of `lf.kit` that a module filling a role has no use for, each with why: the kit calls a role's methods itself.
+const NOT_FOR_A_ROLE: &[(&str, &str)] = &[
+    ("credential", "a role module takes no credential; give its key in lf.kit.settings"),
+    ("oauth", "a role module takes no credential to sign in with"),
+    ("writes", "the kit runs no program against a role module; it calls the role's methods"),
+    ("calls", "the kit runs no program against a role module; it calls the role's methods"),
+    ("deliveries", "a role module receives no delivery"),
+    ("stateWrites", "the kit runs no program against a role module, so none writes its state"),
+    ("state", "the kit seeds no module state for a role module"),
+    ("connectWith", "no program connects a role module"),
+    ("where", "the kit reads no list from a role module"),
+    ("neverPages", "the kit reads no list from a role module"),
+];
+
+/// Whether the kit starts a fake vendor for a module that fills `role`; None for a role the kit does not test.
+pub fn role_reaches_a_vendor(role: crate::core::Slot) -> Option<bool> {
+    use crate::core::Slot;
+    match role {
+        Slot::Models | Slot::Ocr | Slot::Files => Some(true),
+        Slot::Judge | Slot::Limiter => Some(false),
+        Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => None,
+    }
+}
+
+/// What a role module's block may declare, before anything is read from it.
+fn role_block_checked(role: crate::core::Slot, kit: &Map<String, Value>) -> Result<(), String> {
+    if let Some((key, why)) = NOT_FOR_A_ROLE.iter().find(|(key, _)| kit.contains_key(*key)) {
+        return Err(format!("lf.kit.{key} has no meaning for a module that fills a role: {why}"));
+    }
+    let role_name = role.name();
+    let declares_fake = kit.get("fake").is_some();
+    match role_reaches_a_vendor(role) {
+        None => Err(format!("the kit does not test a module that fills the {role_name} role")),
+        Some(true) if !declares_fake => Err(format!("lf.kit.fake is required for a module that fills the {role_name} role: the command line that starts the fake vendor server its calls are sent to")),
+        Some(false) if declares_fake => Err(format!("lf.kit.fake has no meaning for a module that fills the {role_name} role: {}", no_vendor_why(role))),
+        Some(_) => Ok(()),
+    }
+}
+
+fn no_vendor_why(role: crate::core::Slot) -> &'static str {
+    match role {
+        crate::core::Slot::Limiter => "a limiter reaches no vendor; it keeps its count in a database",
+        _ => "a judge reaches no vendor; it asks the host's models role",
+    }
+}
+
+/// `lf.kit.models`: `[{ "text": "…" } | { "data": … }]`, read only for a judge.
+fn stand_in_answers(value: Option<&Value>, role: Option<crate::core::Slot>) -> Result<Vec<StandInAnswer>, String> {
+    const SHAPE: &str = "lf.kit.models must be a list of answers, each { \"text\": \"…\" } or { \"data\": … }";
+    let Some(value) = value else { return Ok(Vec::new()) };
+    if role != Some(crate::core::Slot::Judge) {
+        return Err("lf.kit.models is read only for a module that fills the judge role: it is what the kit's models role answers the judge".into());
+    }
+    let Value::Array(entries) = value else { return Err(SHAPE.into()) };
+    entries
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| match entry.as_object().map(|entry| entry.iter().collect::<Vec<_>>()).as_deref() {
+            Some([(key, Value::String(text))]) if key.as_str() == "text" => Ok(StandInAnswer::Text(text.clone())),
+            Some([(key, data)]) if key.as_str() == "data" => Ok(StandInAnswer::Data((*data).clone())),
+            _ => Err(format!("lf.kit.models[{at}] must be {{ \"text\": \"…\" }} or {{ \"data\": … }}")),
+        })
+        .collect()
 }
 
 /// One entry of `lf.kit.where`: a record type, and the fields and values every walk onto it is narrowed by.
@@ -213,7 +289,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody", "where", "neverPages"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries", "stateWrites", "kindByBody", "where", "neverPages", "models"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -241,6 +317,13 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
     if let Some(unknown) = kit.keys().find(|key| !KIT_KEYS.contains(&key.as_str())) {
         return Err(format!("lf.kit has \"{unknown}\", which the kit does not read (it reads: {})", KIT_KEYS.join(", ")));
     }
+    let role = match lf.and_then(|lf| lf.get("role")) {
+        None => None,
+        Some(word) => Some(word.as_str().and_then(crate::core::Slot::of).ok_or_else(|| format!("lf.role is {word}, which is not a role"))?),
+    };
+    if let Some(role) = role {
+        role_block_checked(role, kit)?;
+    }
 
     // A module with no fake calls no vendor; whether it may is known once it says what it is (crate::kit::functions).
     let fake = strings(kit.get("fake"), "lf.kit.fake")?.filter(|command| !command.is_empty());
@@ -252,7 +335,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
             })
         })
         .transpose()?;
-    if fake.is_some() && credential.is_none() {
+    if fake.is_some() && credential.is_none() && role.is_none() {
         return Err("lf.kit.credential is required: { \"answers\": [...] }".into());
     }
     if let Some(credential) = &credential {
@@ -311,6 +394,10 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         Some(Value::Object(map)) => map.iter().map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_string())).ok_or_else(|| format!("lf.kit.settings.{name} must be text"))).collect::<Result<_, String>>()?,
         Some(_) => return Err("lf.kit.settings must be an object".into()),
     };
+    if role.is_some() && settings.iter().any(|(name, _)| name == crate::externals::BASE_URL_OVERRIDE_FIELD) {
+        return Err(format!("lf.kit.settings gives {0}: the kit gives a module that fills a role the address of its fake in {0} itself; take it out", crate::externals::BASE_URL_OVERRIDE_FIELD));
+    }
+    let models = stand_in_answers(kit.get("models"), role)?;
 
     let state = match kit.get("state") {
         None => Vec::new(),
@@ -346,6 +433,8 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         kind_by_body,
         filters,
         never_pages,
+        role,
+        models,
     })
 }
 
@@ -626,6 +715,64 @@ mod tests {
         assert_eq!(facts.slow_down, Some(SlowDownAnswer { status: 429, headers: vec![("Retry-After".into(), "{seconds}".into())], body: String::new(), wait_seconds: Some(30.0) }));
         assert_eq!(facts.connect_with.as_deref(), Some("{ base: \"Pipeline Tracker\" }"));
         assert_eq!(facts.settings, vec![("name".to_string(), "value".to_string())]);
+    }
+
+    /// A module that fills `role`, its `lf.kit` the object `kit`.
+    fn role_module(role: &str, kit: &str) -> Folder {
+        folder_with(&format!(r#"{{ "name": "@acme/echo", "lf": {{ "name": "@acme/echo", "role": "{role}", "component": "echo.wasm", "kit": {kit} }} }}"#))
+    }
+
+    const ROLE_FAKE: &str = r#""fake": ["node", "fake.js"]"#;
+
+    #[test]
+    fn a_role_module_s_block_refuses_a_credential_by_name() {
+        let dir = role_module("models", &format!(r#"{{ {ROLE_FAKE}, "credential": {{ "answers": ["k"] }} }}"#));
+        assert_eq!(facts_in("@acme/echo", &dir).err().unwrap(), "lf.kit.credential has no meaning for a module that fills a role: a role module takes no credential; give its key in lf.kit.settings");
+        for (key, value) in [("oauth", "{}"), ("writes", "\"kit-writes\""), ("calls", "\"kit-calls\""), ("deliveries", "{}"), ("stateWrites", "[]"), ("state", "{}"), ("connectWith", "\"x\""), ("where", "{}"), ("neverPages", "[]")] {
+            let dir = role_module("models", &format!(r#"{{ {ROLE_FAKE}, "{key}": {value} }}"#));
+            let refused = facts_in("@acme/echo", &dir).err().unwrap();
+            assert!(refused.starts_with(&format!("lf.kit.{key} has no meaning for a module that fills a role: ")), "{refused}");
+        }
+        let taken = role_module("models", &format!(r#"{{ {ROLE_FAKE}, "settings": {{ "api_key": "kit-test-key-not-real" }}, "onlyReads": [{{ "method": "POST", "path": "/v1/messages" }}] }}"#));
+        let facts = facts_in("@acme/echo", &taken).unwrap();
+        assert_eq!(facts.role, Some(crate::core::Slot::Models));
+        assert_eq!(facts.credential, None);
+        assert_eq!(facts.settings, vec![("api_key".to_string(), "kit-test-key-not-real".to_string())]);
+    }
+
+    #[test]
+    fn a_role_module_s_block_refuses_base_url_override_by_name() {
+        let dir = role_module("models", &format!(r#"{{ {ROLE_FAKE}, "settings": {{ "api_key": "k", "base_url_override": "http://127.0.0.1:1/v1" }} }}"#));
+        assert_eq!(
+            facts_in("@acme/echo", &dir).err().unwrap(),
+            "lf.kit.settings gives base_url_override: the kit gives a module that fills a role the address of its fake in base_url_override itself; take it out"
+        );
+    }
+
+    #[test]
+    fn a_role_module_s_fake_is_required_where_it_reaches_a_vendor_and_refused_where_it_does_not() {
+        for role in ["models", "ocr", "files"] {
+            assert_eq!(
+                facts_in("@acme/echo", &role_module(role, "{}")).err().unwrap(),
+                format!("lf.kit.fake is required for a module that fills the {role} role: the command line that starts the fake vendor server its calls are sent to")
+            );
+        }
+        assert_eq!(facts_in("@acme/echo", &role_module("judge", &format!("{{ {ROLE_FAKE} }}"))).err().unwrap(), "lf.kit.fake has no meaning for a module that fills the judge role: a judge reaches no vendor; it asks the host's models role");
+        assert_eq!(facts_in("@acme/echo", &role_module("limiter", &format!("{{ {ROLE_FAKE} }}"))).err().unwrap(), "lf.kit.fake has no meaning for a module that fills the limiter role: a limiter reaches no vendor; it keeps its count in a database");
+        let limiter = facts_in("@acme/echo", &role_module("limiter", "{}")).unwrap();
+        assert_eq!((limiter.role, limiter.fake), (Some(crate::core::Slot::Limiter), None));
+    }
+
+    #[test]
+    fn lf_kit_models_is_read_for_a_judge_only() {
+        let judge = role_module("judge", r#"{ "models": [{ "text": "{\"match_index\": 1}" }, { "data": { "index": 0 } }] }"#);
+        assert_eq!(facts_in("@acme/echo", &judge).unwrap().models, vec![StandInAnswer::Text("{\"match_index\": 1}".into()), StandInAnswer::Data(serde_json::json!({ "index": 0 }))]);
+        let models = role_module("models", &format!(r#"{{ {ROLE_FAKE}, "models": [] }}"#));
+        assert_eq!(facts_in("@acme/echo", &models).err().unwrap(), "lf.kit.models is read only for a module that fills the judge role: it is what the kit's models role answers the judge");
+        let adapter = folder_with(r#"{ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] }, "models": [] } } }"#);
+        assert_eq!(facts_in("@acme/x", &adapter).err().unwrap(), "lf.kit.models is read only for a module that fills the judge role: it is what the kit's models role answers the judge");
+        let both = role_module("judge", r#"{ "models": [{ "text": "a", "data": 1 }] }"#);
+        assert_eq!(facts_in("@acme/echo", &both).err().unwrap(), "lf.kit.models[0] must be { \"text\": \"…\" } or { \"data\": … }");
     }
 
     #[test]
