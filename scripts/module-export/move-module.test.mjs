@@ -2204,7 +2204,7 @@ function packRoot({ shrinkwrap, manifest = {}, files = {}, audit = {}, rootPacka
   for (const [file, content] of Object.entries(files)) put(root, `pack/package/${file}`, content);
   if (shrinkwrap !== undefined) put(root, 'pack/package/npm-shrinkwrap.json', JSON.stringify(shrinkwrap));
   if (audit !== null) put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: audit }));
-  put(root, 'bin/corepack', '#!/bin/sh\ndest=""\nwhile [ $# -gt 0 ]; do [ "$1" = "--pack-destination" ] && dest="$2"; shift; done\ntar -czf "$dest/procy-0.12.8.tgz" -C "$PACK_FROM" package\n');
+  put(root, 'bin/corepack', '#!/bin/sh\ndest=""\nwhile [ $# -gt 0 ]; do [ "$1" = "--pack-destination" ] && dest="$2"; shift; done\nCOPYFILE_DISABLE=1 tar --format ustar -czf "$dest/procy-0.12.8.tgz" -C "$PACK_FROM" package\n');
   fs.chmodSync(path.join(root, 'bin/corepack'), 0o755);
   return root;
 }
@@ -2309,7 +2309,8 @@ async function loopbackRegistry() {
     put(dir, 'package/index.js', 'module.exports = 1;\n');
     for (const [file, content] of Object.entries(extra)) put(dir, `package/${file}`, content);
     const tarball = path.join(dir, `${manifest.name.replace('/', '-')}-${manifest.version}.tgz`);
-    execFileSync('tar', ['-czf', tarball, '-C', dir, 'package']);
+    // ustar, as npm and pnpm pack write it: the reader refuses the pax headers bsdtar's default format adds.
+    execFileSync('tar', ['--format', 'ustar', '-czf', tarball, '-C', dir, 'package'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     return tarball;
   };
   const add = (manifest, extra = {}) => {
@@ -2420,9 +2421,9 @@ test('gate: before npm runs, a list that leaves a need to npm\'s choice, or hold
 });
 
 // A gzipped tar of `entries`, each { name, type ('0' a file, '5' a folder, '2' a link, 'x' a pax header), body, prefix }, as npm packs one.
-function rawTarball(entries) {
+function rawTarball(entries, { end = Buffer.alloc(1024), gzip = true } = {}) {
   const blocks = [];
-  for (const { name, type = '0', body = '', prefix = '' } of entries) {
+  for (const { name, type = '0', body = '', prefix = '', checksum } of entries) {
     const data = Buffer.from(body);
     const header = Buffer.alloc(512);
     header.write(name, 0, 100, 'utf8');
@@ -2438,11 +2439,11 @@ function rawTarball(entries) {
     header.write('        ', 148);
     let sum = 0;
     for (const byte of header) sum += byte;
-    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    header.write(`${(checksum ?? sum).toString(8).padStart(6, '0')}\0 `, 148);
     blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
   }
-  blocks.push(Buffer.alloc(1024));
-  return zlib.gzipSync(Buffer.concat(blocks));
+  blocks.push(end);
+  return gzip ? zlib.gzipSync(Buffer.concat(blocks)) : Buffer.concat(blocks);
 }
 
 test('gate: the packed file is read the way listen-fire add reads it (files_in at f63fae2122); a name twice but for case, a node_modules folder, a link, a `..` part, a pax size that differs and a file past the limit are each refused by name', () => {
@@ -2456,9 +2457,43 @@ test('gate: the packed file is read the way listen-fire add reads it (files_in a
   refused([...plain, { name: 'package/link', type: '2' }], /holds "package\/link", an entry that is neither a file nor a folder \(tar type "2"\)/);
   refused([...plain, { name: 'package/a/../b.js' }], /a name with an empty, `\.` or `\.\.` part/);
   refused([{ name: 'other/package.json', body: '{}' }], /which is not inside its top folder package\//);
-  refused([...plain, { name: 'PaxHeader', type: 'x', body: '12 size=999\n' }, { name: 'package/c.js', body: 'abc' }], /holds "package\/c\.js", whose size its header and its extended header give differently/);
-  refused([...plain, { name: 'PaxHeader', type: 'x', body: '30 path=package/node_modules/y\n' }, { name: 'package/c.js', body: 'abc' }], /holds "package\/node_modules\/y", inside a node_modules folder/);
+  refused([...plain, { name: 'PaxHeader', type: 'x', body: '12 size=999\n' }, { name: 'package/c.js', body: 'abc' }], /holds a pax extended header \(tar type "x", "PaxHeader"\)/);
+  refused([...plain, { name: 'PaxHeader', type: 'x', body: '30 path=package/node_modules/y\n' }, { name: 'package/c.js', body: 'abc' }], /holds a pax extended header/);
   refused(plain, /unpacks to more than 1000 bytes, the most listen-fire reads of a package file \(LF_NODE_PACKAGE_MAX_BYTES\)/, 1000);
+});
+
+// Each place where npm's tar (node-tar) and a reader of tar files can read one file two ways: the reader refuses it by name rather than read it one way.
+test('gate: the reader refuses what npm\'s tar could read otherwise: a pax extended or global header, a GNU long name or long link, a wrong header checksum, a lone zero block before more entries, more than zero blocks after the end, a second gzip member, bytes after the gzip stream, and one path twice', () => {
+  const plain = [{ name: 'package/package.json', body: '{"name":"x"}' }, { name: 'package/index.js', body: '1' }];
+  const refused = (bytes, pattern) => assert.throws(() => filesIn(bytes, null), (error) => error instanceof PinRefusal && pattern.test(error.message), `expected ${pattern}`);
+  assert.deepEqual([...filesIn(rawTarball(plain), null).keys()], ['package.json', 'index.js']);
+  // The records npm's tar takes the last of (path=) and the ones it ignores alike: no pax header is read at all.
+  refused(rawTarball([{ name: 'PaxHeader/package.json', type: 'x', body: '22 path=package/dist/a.js\n30 path=package/lf-external.yaml\n' }, ...plain]), /holds a pax extended header \(tar type "x", "PaxHeader\/package\.json"\), which an npm or pnpm pack of a package does not write and readers read differently/);
+  refused(rawTarball([{ name: 'PaxHeader', type: 'x', body: '20 mtime=1700000000\n' }, ...plain]), /holds a pax extended header/);
+  refused(rawTarball([{ name: 'pax_global_header', type: 'g', body: '20 mtime=1700000000\n' }, ...plain]), /holds a pax global header \(tar type "g"/);
+  refused(rawTarball([{ name: '././@LongLink', type: 'L', body: 'package/lf-external.yaml\0' }, ...plain]), /holds a GNU long name \(tar type "L"/);
+  refused(rawTarball([{ name: '././@LongLink', type: 'K', body: 'package/x\0' }, ...plain]), /holds a GNU long link \(tar type "K"/);
+  refused(rawTarball([plain[0], { ...plain[1], checksum: 1 }]), /holds an entry whose header checksum is wrong \(at byte 1024\), which npm's tar skips and reads on from/);
+  const hidden = rawTarball([{ name: 'package/lf-external.yaml', body: 'hidden' }], { gzip: false });
+  refused(rawTarball(plain, { end: Buffer.concat([Buffer.alloc(512), hidden]) }), /holds a lone zero block followed by more of the archive, which npm's tar reads on past/);
+  refused(rawTarball(plain, { end: Buffer.concat([Buffer.alloc(1024), hidden]) }), /holds more than zero blocks after the end of its archive/);
+  refused(rawTarball(plain, { end: Buffer.alloc(0) }), /ends without the two zero blocks that end a tar archive/);
+  assert.deepEqual([...filesIn(rawTarball(plain, { end: Buffer.alloc(10240) }), null).keys()], ['package.json', 'index.js'], 'zero blocks after the end, as tar pads to a record, are read');
+  refused(Buffer.concat([rawTarball(plain), rawTarball([{ name: 'package/lf-external.yaml', body: 'second' }])]), /holds \d+ bytes after its gzip stream \(a second gzip member, or other bytes\)/);
+  refused(Buffer.concat([rawTarball(plain), Buffer.from('trailing')]), /holds 8 bytes after its gzip stream/);
+  refused(rawTarball([...plain, { name: 'package/index.js', body: '2' }]), /holds "package\/index\.js" twice/);
+});
+
+test('gate: the reader reads a real npm pack whole, a long path in its ustar prefix included', { skip: NO_NPM }, () => {
+  const folder = scratch();
+  const deep = 'lib/a-rather-long-folder-name-for-this-test/another-long-folder-name-that-goes-on/a-file-with-a-long-name.js';
+  put(folder, 'package.json', JSON.stringify({ name: 'probe', version: '1.0.0', files: ['lib'] }));
+  put(folder, deep, 'module.exports = 1;\n');
+  const home = scratch();
+  const packed = spawnSync('npm', ['pack', '--pack-destination', home, '--ignore-scripts'], { cwd: folder, encoding: 'utf8', env: { ...process.env, HOME: home, npm_config_cache: path.join(home, 'cache'), npm_config_offline: 'true', npm_config_userconfig: path.join(home, 'npmrc') } });
+  assert.equal(packed.status, 0, packed.stderr);
+  const files = filesIn(fs.readFileSync(path.join(home, 'probe-1.0.0.tgz')), null);
+  assert.deepEqual([...files.keys()].sort(), [deep, 'package.json'].sort());
 });
 
 test('pack check: a packed file is read strictly before anything is unpacked; a symbolic link entry, a hard link entry and a path that climbs out are each refused by name, and nothing is written outside the scratch folder', () => {
@@ -2685,7 +2720,8 @@ test('gate: a packed file whose package.json npm unpacks differs from the one th
       assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}: the hand made file with nothing hidden passes`);
       const hidden = await compareTarball(cleanRoot, gapTarball(entries, { 'package.json': JSON.stringify({ ...published, description: 'the one npm unpacks' }) }), clean.url);
       assert.equal(hidden.status, 1, hidden.stdout + hidden.stderr);
-      assert.match(hidden.stderr, /one file different: the package\.json npm placed in node_modules\/@listen-fire\/mod \(\d+ bytes, sha256 [0-9a-f]{64}\) is not byte for byte the package\.json the gate read out of the packed file/);
+      // The reader now refuses the file before npm unpacks it.
+      assert.match(hidden.stderr, /holds a lone zero block followed by more of the archive/);
     } finally {
       await clean.close();
     }
@@ -2889,7 +2925,8 @@ function verifyRoot({ registryUrl, integrity }) {
     for (const [file, content] of Object.entries(extra)) put(dir, `package/${file}`, content);
     if (link) fs.symlinkSync('..', path.join(dir, 'package/escape'));
     const file = path.join(dir, 'procy.tgz');
-    execFileSync('tar', ['-czf', file, '-C', dir, 'package']);
+    // ustar, as npm and pnpm pack write it: the reader refuses the pax headers bsdtar's default format adds.
+    execFileSync('tar', ['--format', 'ustar', '-czf', file, '-C', dir, 'package'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     return file;
   };
   return { root, manifest, list, pack };

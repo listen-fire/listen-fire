@@ -477,33 +477,62 @@ function plainName(name, folder) {
   return parts.join('/');
 }
 
-/** The records of a pax extended header that change how the next entry is read: lines of `<length> <key>=<value>`. */
-function extendedOf(body) {
-  const record = (key) => {
-    for (const line of body.toString('utf8').split('\n')) {
-      const space = line.indexOf(' ');
-      if (space >= 0 && line.slice(space + 1).startsWith(`${key}=`)) return line.slice(space + 1 + key.length + 1);
-    }
-    return undefined;
-  };
-  const size = record('size');
-  // A size that is not a number cannot equal the header's: it is refused as differing.
-  return { path: record('path'), size: size === undefined ? undefined : /^\d+$/.test(size) ? Number(size) : Infinity };
-}
-
 /**
- * The files `wanted` names (every file when `wanted` is null) inside an npm package file, read strictly as listen-fire's files_in reads it, so that the check never reads one
- * file where npm unpacks another: only files and folders, under `package/`, each name plain (no `..`, `.` or empty part) and outside any
- * `node_modules`, no two names the same when case is ignored, and an extended header's size the header's own. A Refusal says what it holds.
+ * The tar stream inside a gzipped file, refused unless the file is exactly one gzip member: Node's gunzip reads a second member on as more of
+ * the same stream, and another reader may stop after the first, so a file of two members, or with any byte after its member, is read only one
+ * way here by refusing it.
  */
-export function filesIn(bytes, wanted, most = packageMaxBytes()) {
-  let tar;
+function oneGzipMember(bytes, most) {
+  if (bytes.length < 18 || bytes[0] !== 0x1f || bytes[1] !== 0x8b || bytes[2] !== 8) throw new Refusal('could not be read: it is not a gzipped file');
+  const flags = bytes[3];
+  if (flags & 0xe0) throw new Refusal('could not be read: its gzip header sets reserved flags');
+  let at = 10;
+  if (flags & 4) at += 2 + bytes.readUInt16LE(at);
+  for (const flag of [8, 16]) {
+    if (!(flags & flag)) continue;
+    const end = bytes.indexOf(0, at);
+    if (end < 0) throw new Refusal('could not be read: its gzip header runs past the end of the file');
+    at = end + 1;
+  }
+  if (flags & 2) at += 2;
+  if (at > bytes.length - 8) throw new Refusal('could not be read: its gzip header runs past the end of the file');
+  let inflated;
   try {
-    tar = zlib.gunzipSync(bytes, { maxOutputLength: most + 1 });
+    inflated = zlib.inflateRawSync(bytes.subarray(at), { info: true, maxOutputLength: most + 1 });
   } catch (error) {
     if (error?.code === 'ERR_BUFFER_TOO_LARGE') throw new Refusal(`unpacks to more than ${most} bytes, the most listen-fire reads of a package file (${PACKAGE_MAX_BYTES_ENV})`);
     throw new Refusal(`could not be read: it is not a gzipped file (${error.message})`);
   }
+  const tar = inflated.buffer;
+  const trailer = at + inflated.engine.bytesWritten;
+  if (trailer + 8 > bytes.length) throw new Refusal('could not be read: its gzip stream ends without its checksum');
+  if (bytes.readUInt32LE(trailer) !== zlib.crc32(tar) || bytes.readUInt32LE(trailer + 4) !== tar.length % 2 ** 32) throw new Refusal("could not be read: its gzip checksum or length is not the stream's");
+  if (trailer + 8 !== bytes.length) throw new Refusal(`holds ${bytes.length - trailer - 8} bytes after its gzip stream (a second gzip member, or other bytes), which npm's tar and this reader could read differently`);
+  return tar;
+}
+
+/** Whether a tar header's checksum field holds the sum of its bytes, counting the field itself as spaces, as every tar writer computes it. */
+function checksumHolds(header) {
+  const said = header.subarray(148, 156).toString('latin1').replace(/[\0 ]+$/, '').trim();
+  if (!/^[0-7]+$/.test(said)) return false;
+  let sum = 0;
+  for (let index = 0; index < 512; index++) sum += index >= 148 && index < 156 ? 0x20 : header[index];
+  return parseInt(said, 8) === sum;
+}
+
+// The tar types a pack never writes for an ordinary package and that npm's tar reads as changing the next entry or the whole archive: a pax
+// extended header (x), a pax global header (g), a GNU long name (L) and long link (K). npm pack (11.21.3) and pnpm pack (9.5.0) of a package
+// with a long path write a ustar prefix and none of these, so each is refused by name rather than read in one of the ways readers differ on.
+const META_TYPES = { 0x78: 'a pax extended header', 0x67: 'a pax global header', 0x4c: 'a GNU long name', 0x4b: 'a GNU long link' };
+
+/**
+ * The files `wanted` names (every file when `wanted` is null) inside an npm package file, read strictly as listen-fire's files_in reads it, so that the check never reads one
+ * file where npm unpacks another: only files and folders, under `package/`, each name plain (no `..`, `.` or empty part) and outside any
+ * `node_modules`, no two names the same when case is ignored, every header's checksum right, no pax or GNU meta entry, the archive ended by two zero
+ * blocks with only zero blocks after them, and the file one gzip member with nothing after it. A Refusal says what it holds.
+ */
+export function filesIn(bytes, wanted, most = packageMaxBytes()) {
+  const tar = oneGzipMember(bytes, most);
   if (tar.length > most) throw new Refusal(`unpacks to more than ${most} bytes, the most listen-fire reads of a package file (${PACKAGE_MAX_BYTES_ENV})`);
   const text = (slice) => {
     const end = slice.indexOf(0);
@@ -511,11 +540,20 @@ export function filesIn(bytes, wanted, most = packageMaxBytes()) {
   };
   const found = new Map();
   const names = new Set();
-  let longName;
-  let extended = {};
-  for (let at = 0; at + 512 <= tar.length; ) {
+  const zero = (at) => tar.subarray(at, at + 512).every((byte) => byte === 0);
+  for (let at = 0; ; ) {
+    if (at + 512 > tar.length) throw new Refusal('could not be read: it ends without the two zero blocks that end a tar archive');
     const header = tar.subarray(at, at + 512);
-    if (header.every((byte) => byte === 0)) break;
+    if (zero(at)) {
+      // npm's tar ends at two zero blocks in a row and reads on past a lone one, so a lone zero block before more entries is refused.
+      if (at + 1024 > tar.length || !zero(at + 512)) throw new Refusal('holds a lone zero block followed by more of the archive, which npm\'s tar reads on past');
+      for (let after = at + 1024; after < tar.length; after += 512) {
+        if (!zero(after)) throw new Refusal('holds more than zero blocks after the end of its archive');
+      }
+      if (tar.length % 512 !== 0) throw new Refusal('holds bytes after the end of its archive that are not a whole block');
+      break;
+    }
+    if (!checksumHolds(header)) throw new Refusal(`holds an entry whose header checksum is wrong (at byte ${at}), which npm's tar skips and reads on from`);
     const sizeText = text(header.subarray(124, 136)).trim();
     if (!/^\+?[0-7]+$/.test(sizeText)) throw new Refusal("could not be read: a tar entry's size is not a number");
     const size = parseInt(sizeText, 8);
@@ -523,30 +561,11 @@ export function filesIn(bytes, wanted, most = packageMaxBytes()) {
     const body = tar.subarray(at + 512, at + 512 + size);
     at += 512 + Math.ceil(size / 512) * 512;
     const type = header[156];
-    if (type === 0x78) {
-      extended = extendedOf(body);
-      continue;
-    }
-    if (type === 0x4c) {
-      longName = text(body);
-      continue;
-    }
-    let name;
-    if (extended.path !== undefined) {
-      name = extended.path;
-      extended.path = undefined;
-    } else if (longName !== undefined) {
-      name = longName;
-      longName = undefined;
-    } else {
-      const prefix = text(header.subarray(345, 500));
-      name = header.subarray(257, 262).toString('latin1') === 'ustar' && prefix !== '' ? `${prefix}/${text(header.subarray(0, 100))}` : text(header.subarray(0, 100));
-    }
+    const prefix = text(header.subarray(345, 500));
+    const name = header.subarray(257, 262).toString('latin1') === 'ustar' && prefix !== '' ? `${prefix}/${text(header.subarray(0, 100))}` : text(header.subarray(0, 100));
+    if (type in META_TYPES) throw new Refusal(`holds ${META_TYPES[type]} (tar type ${shown(String.fromCharCode(type))}, ${shown(name)}), which an npm or pnpm pack of a package does not write and readers read differently`);
     if (type !== 0x30 && type !== 0 && type !== 0x35) throw new Refusal(`holds ${shown(name)}, an entry that is neither a file nor a folder (tar type ${shown(String.fromCharCode(type))})`);
     const folder = type === 0x35;
-    const said = extended.size;
-    extended.size = undefined;
-    if (said !== undefined && said !== size) throw new Refusal(`holds ${shown(name)}, whose size its header and its extended header give differently`);
     const inside = plainName(name, folder);
     const key = name.replace(/\/+$/, '').toLowerCase();
     if (names.has(key)) throw new Refusal(`holds ${shown(name)} twice, or with another of the same name but for case`);
