@@ -58,7 +58,7 @@ corepack pnpm --filter @lf/ocr-gemini-module build:component
 pnpm --filter @lf/ocr-gemini-module test
 ```
 
-The build writes `dist/ocr-gemini.wasm`. The tests run against a fake Gemini API on this machine (`__test__/fake_gemini_api.ts`); no test calls Google. The tool tests (`apps/cli/src/__test__/ocr_gemini.test.ts`, and the ocr cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.
+The build writes `dist/ocr-gemini.wasm`. `listen-fire modules test .`, run in this folder after the build, judges the module on the ocr role's cases against a fake Gemini API (`__test__/serve_fake.ts`, started from the `lf.kit` block of `package.json`; it needs no key or network). The tests run against a fake Gemini API on this machine (`__test__/fake_gemini_api.ts`); no test calls Google. The tool tests (`apps/cli/src/__test__/ocr_gemini.test.ts`, and the ocr cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.
 
 ## Licence
 
