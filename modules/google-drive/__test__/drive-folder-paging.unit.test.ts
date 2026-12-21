@@ -103,3 +103,11 @@ describe('the setting folder_page_size', () => {
   });
 });
 
+
+describe('the setting upload_sends', () => {
+  it('is 20 by default, and takes a whole number of at least 1', () => {
+    expect(driveSettingsFrom({}).uploadSends).toBe(20);
+    expect(driveSettingsFrom({ upload_sends: '50' }).uploadSends).toBe(50);
+    expect(() => driveSettingsFrom({ upload_sends: '0' })).toThrow(/Google Drive setting upload_sends: a whole number of at least 1 \(default 20\)/);
+  });
+});

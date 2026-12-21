@@ -9,7 +9,7 @@ import type { RequestBodySource, StreamingFetch } from 'module-kit/request_body'
 import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT } from '../settings';
+import { DRIVE_FOLDER_PAGES_DEFAULT, DRIVE_FOLDER_PAGE_SIZE_DEFAULT, DRIVE_UPLOAD_SENDS_DEFAULT } from '../settings';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 
 import { GoogleApiError, googleFetch, googleSaid, multipartRelated, queryString } from '../google_fetch';
@@ -44,6 +44,8 @@ export interface GoogleDriveClientOptions {
   folderPages?: number;
   /** The children one page of a folder asks for (`folder_page_size`). */
   folderPageSize?: number;
+  /** The most PUTs one upload sends its session (`upload_sends`). */
+  uploadSends?: number;
 }
 
 /** A text inside a quoted term of a Drive query (`name = '…'`): Drive reads
@@ -158,7 +160,8 @@ async function* chunksOf(bytes: AsyncIterable<Uint8Array> | ReadableStream<Uint8
 export class GoogleDriveClient {
   private readonly root: string;
   private readonly send: StreamingFetch;
-  /** For a request that changes nothing at Google however often it is sent. */
+  /** For a request that makes no file however often it is sent: only an
+   *  upload's open request and its status question. */
   private readonly ask: StreamingFetch;
 
   constructor(private readonly options: GoogleDriveClientOptions) {
@@ -182,7 +185,8 @@ export class GoogleDriveClient {
     stream?: { contentType: string; length: number; source: RequestBodySource };
     /** The failure's words, from Google's own; else what was asked and what Google said. */
     failed?: (said: string) => string;
-    /** Sent again after any passing failure: it changes nothing at Google twice. */
+    /** Sent again after any passing failure: only for a request that makes no
+     *  file however often it is sent (an upload's open request). */
     repeatable?: true;
     /** The write this request is part of: told what its answer showed. */
     call?: WriteCall;
@@ -370,10 +374,12 @@ export class GoogleDriveClient {
     // Each round sends what Google does not hold yet. After a send that may
     // have reached Google, the session is asked what it holds, never a second
     // session opened: a second one would make a second file. A round that
-    // moves Google no further ends the upload, so it cannot go round forever.
+    // moves Google no further ends the upload, and so does the last send the
+    // setting allows: a Google that takes a byte a round would otherwise be
+    // sent a large file a byte at a time.
     let from = 0;
     let lastHeld = -1;
-    for (;;) {
+    for (let sends = 1; ; sends++) {
       const round = await this.sendRound({
         session,
         named,
@@ -387,6 +393,9 @@ export class GoogleDriveClient {
       if ('file' in state) return state.file;
       if (state.held <= lastHeld || state.held >= length) {
         throw call.mayHaveApplied(`${round.happened}, and Google holds ${state.held} of its ${length} bytes without finishing it`, round.cause);
+      }
+      if (sends >= (this.options.uploadSends ?? DRIVE_UPLOAD_SENDS_DEFAULT)) {
+        throw call.mayHaveApplied(`${round.happened}, and Google holds ${state.held} of its ${length} bytes after ${sends} sends`, round.cause);
       }
       lastHeld = state.held;
       from = state.held;

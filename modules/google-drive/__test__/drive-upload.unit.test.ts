@@ -36,7 +36,7 @@ async function bytesOf(body: unknown): Promise<Uint8Array | null> {
 
 const SESSION = 'https://drive.test/upload/drive/v3/files?uploadType=resumable&upload_id=s-1';
 
-function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[]; log?: (line: string) => void }) {
+function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uint8Array[]; log?: (line: string) => void; uploadSends?: number }) {
   const sent: Sent[] = [];
   const opened: FileRef[] = [];
   const answers = [...input.answers];
@@ -49,7 +49,7 @@ function harness(input: { answers: Array<(sent: Sent) => Response>; chunks?: Uin
     return answer(request);
   };
   const chunks = input.chunks ?? [];
-  const client = new GoogleDriveClient({ accessToken: async () => 'tok', fetch: fetcher, baseUrl: 'https://drive.test', retry: { sleep: async () => {} } });
+  const client = new GoogleDriveClient({ accessToken: async () => 'tok', fetch: fetcher, baseUrl: 'https://drive.test', retry: { sleep: async () => {} }, ...(input.uploadSends === undefined ? {} : { uploadSends: input.uploadSends }) });
   const adapter = new GoogleDriveFilesAdapter({
     client: async () => client,
     kv: refusingKv('no grants in these tests'),
@@ -242,6 +242,24 @@ describe('an upload interrupted after it may have reached Google', () => {
     await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     await expect(upload).rejects.toThrow(/^Google Drive: uploading 'report\.pdf' may have made the file: .+\. Look in the folder before running again\.$/);
     expect(sent).toHaveLength(4);
+  });
+
+  it('stops after 20 sends, as may have made the file, when each moves Google on by a byte', async () => {
+    const long = [new Uint8Array(40)];
+    const rounds = Array.from({ length: 20 }, (_, round) => [cut, holds(`bytes=0-${round}`)]).flat();
+    const { adapter, sent } = harness({ answers: [opensSession, ...rounds, madeFile], chunks: long });
+    const upload = adapter.createRecord(write(stored(40)));
+    await expect(upload).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(upload).rejects.toThrow(/Google holds 20 of its 40 bytes after 20 sends/);
+    expect(sent).toHaveLength(41);
+  });
+
+  it('stops after the sends the upload_sends setting allows', async () => {
+    const long = [new Uint8Array(40)];
+    const rounds = Array.from({ length: 3 }, (_, round) => [cut, holds(`bytes=0-${round}`)]).flat();
+    const { adapter, sent } = harness({ answers: [opensSession, ...rounds], chunks: long, uploadSends: 3 });
+    await expect(adapter.createRecord(write(stored(40)))).rejects.toThrow(/Google holds 3 of its 40 bytes after 3 sends/);
+    expect(sent).toHaveLength(7);
   });
 
   it('stops, as may have made the file, when a resumed PUT moves Google no further', async () => {
