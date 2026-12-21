@@ -752,3 +752,15 @@ test("a person's own npm mirror serves the install with the same bytes, and one 
   assert.match(refused.out, new RegExp(`npm fetched lf-fixture-dep@1\\.0\\.0, which @lf-test/doc-module@1\\.0\\.0's npm-shrinkwrap\\.json pins with integrity ${escaped(lying.pinned[DEP] ?? '')}, and the file it got is not that one\\. Nothing from it was installed\\. Nothing was added\\. \\(NODE_MODULE_INTEGRITY_MISMATCH\\)`));
   nothingLeft(lying, undefined);
 });
+
+test('LF_NODE_PACKAGE_MAX_BYTES bounds what listen-fire reads of the package file', { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NODE_PACKAGE_MAX_BYTES: '100' });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /The file npm fetched for @lf-test\/doc-module@1\.0\.0 unpacks to more than 100 bytes, the most listen-fire reads of a package file \(LF_NODE_PACKAGE_MAX_BYTES\)\. Nothing from it was installed\. Nothing was added\. \(NODE_MODULE_PACKAGE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+  const unreadable = await run(at, ['add', NAME, '--yes'], { LF_NODE_PACKAGE_MAX_BYTES: 'lots' });
+  assert.equal(unreadable.code, 1, unreadable.out);
+  assert.match(unreadable.out, /LF_NODE_PACKAGE_MAX_BYTES="lots" is not a positive whole number\./);
+});

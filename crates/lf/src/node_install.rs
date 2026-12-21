@@ -354,7 +354,8 @@ impl Tarball {
     fn read(bytes: &[u8], install: &NodeInstall<'_>) -> Result<Tarball, Refusal> {
         let refused = |what: String| Refusal { code: "NODE_MODULE_PACKAGE_DIFFERS", message: format!("The file npm fetched for {} {what}. Nothing from it was installed. {}", wanted(install), install.outcome) };
         let unreadable = |why: String| refused(format!("could not be read: {why}"));
-        let files = files_in(bytes, &[PACKAGE_JSON, SHRINKWRAP]).map_err(refused)?;
+        let most = package_max_bytes().map_err(|why| refused(format!("was not read: {why}")))?;
+        let files = files_in(bytes, &[PACKAGE_JSON, SHRINKWRAP], most).map_err(refused)?;
         let object = |file: &str| -> Result<Option<Map<String, Value>>, Refusal> {
             match files.get(file) {
                 None => Ok(None),
@@ -390,14 +391,33 @@ impl Tarball {
     }
 }
 
-/// The files `wanted` names inside an npm package file: a gzipped tar whose first path part npm strips. When a
-/// name appears twice the last one is kept, as unpacking leaves it.
-fn files_in(tarball: &[u8], wanted: &[&str]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+/// The most bytes listen-fire reads into memory of a Node module's own package file, unpacked.
+const PACKAGE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const PACKAGE_MAX_BYTES_ENV: &str = "LF_NODE_PACKAGE_MAX_BYTES";
+
+/// `LF_NODE_PACKAGE_MAX_BYTES`, else 256 MiB.
+fn package_max_bytes() -> Result<u64, String> {
+    let raw = std::env::var(PACKAGE_MAX_BYTES_ENV).ok();
+    let what = "the most bytes listen-fire reads of a Node module's unpacked package file";
+    let number = crate::segment::positive_whole_of(crate::segment::DeploymentNumber { var: PACKAGE_MAX_BYTES_ENV, raw: raw.as_deref(), what, example: PACKAGE_MAX_BYTES })?;
+    Ok(number.unwrap_or(PACKAGE_MAX_BYTES))
+}
+
+/// The files `wanted` names inside an npm package file, a gzipped tar whose entries sit under `package/`, read
+/// strictly so that listen-fire never reads one file where npm unpacks another: only files and folders, under
+/// `package/`, each name plain (no `..`, `.` or empty part) and outside any `node_modules`, no two names the same
+/// when case is ignored, and an extended header's size the header's own. Each `Err` says what the file holds.
+fn files_in(tarball: &[u8], wanted: &[&str], most: u64) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut tar = Vec::new();
-    flate2::read::GzDecoder::new(tarball).read_to_end(&mut tar).map_err(|e| format!("could not be read: it is not a gzipped file ({e})"))?;
+    flate2::read::GzDecoder::new(tarball).take(most.saturating_add(1)).read_to_end(&mut tar).map_err(|e| format!("could not be read: it is not a gzipped file ({e})"))?;
+    if tar.len() as u64 > most {
+        return Err(format!("unpacks to more than {most} bytes, the most listen-fire reads of a package file ({PACKAGE_MAX_BYTES_ENV})"));
+    }
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
     let mut found = BTreeMap::new();
+    let mut names = std::collections::BTreeSet::new();
     let mut long_name: Option<String> = None;
+    let mut extended = Extended::default();
     let mut at = 0;
     while let Some(header) = tar.get(at..at + 512) {
         if header.iter().all(|b| *b == 0) {
@@ -405,29 +425,73 @@ fn files_in(tarball: &[u8], wanted: &[&str]) -> Result<BTreeMap<String, Vec<u8>>
         }
         let size = usize::from_str_radix(text(&header[124..136]).trim(), 8).map_err(|_| "could not be read: a tar entry's size is not a number".to_string())?;
         let body = tar.get(at + 512..at + 512 + size).ok_or("could not be read: a tar entry runs past the end of the file")?;
-        let name = long_name.take().unwrap_or_else(|| match (&header[257..262] == b"ustar", text(&header[345..500])) {
-            (true, prefix) if !prefix.is_empty() => format!("{prefix}/{}", text(&header[0..100])),
-            _ => text(&header[0..100]),
-        });
+        at += 512 + size.div_ceil(512) * 512;
         match header[156] {
-            b'x' => long_name = pax_path(body),
-            b'L' => long_name = Some(text(body)),
-            _ if name.split('/').any(|part| part == "node_modules") => return Err(format!("holds {}, inside a node_modules folder: a package file brings no packages of its own", shown(&name))),
-            b'0' | 0 => {
-                if let Some(file) = name.split_once('/').map(|(_, file)| file).filter(|file| wanted.contains(file)) {
-                    found.insert(file.to_string(), body.to_vec());
-                }
+            b'x' => {
+                extended = Extended::of(body);
+                continue;
+            }
+            b'L' => {
+                long_name = Some(text(body));
+                continue;
             }
             _ => {}
         }
-        at += 512 + size.div_ceil(512) * 512;
+        let name = extended.path.take().or_else(|| long_name.take()).unwrap_or_else(|| match (&header[257..262] == b"ustar", text(&header[345..500])) {
+            (true, prefix) if !prefix.is_empty() => format!("{prefix}/{}", text(&header[0..100])),
+            _ => text(&header[0..100]),
+        });
+        let folder = match header[156] {
+            b'0' | 0 => false,
+            b'5' => true,
+            kind => return Err(format!("holds {}, an entry that is neither a file nor a folder (tar type {})", shown(&name), shown(&char::from(kind).to_string()))),
+        };
+        if extended.size.take().is_some_and(|said| said != size) {
+            return Err(format!("holds {}, whose size its header and its extended header give differently", shown(&name)));
+        }
+        let inside = plain_name(&name, folder)?;
+        if !names.insert(name.trim_end_matches('/').to_lowercase()) {
+            return Err(format!("holds {} twice, or with another of the same name but for case", shown(&name)));
+        }
+        if !folder && wanted.contains(&inside) {
+            found.insert(inside.to_string(), body.to_vec());
+        }
     }
     Ok(found)
 }
 
-/// The `path` record of a pax extended header: lines of `<length> <key>=<value>`.
-fn pax_path(body: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(body).lines().filter_map(|line| line.split_once(' ')).find_map(|(_, record)| record.strip_prefix("path=").map(str::to_string))
+/// The name of an entry under `package/`, read as npm unpacks it; `Err` for any name npm would read otherwise.
+fn plain_name(name: &str, folder: bool) -> Result<&str, String> {
+    let trimmed = if folder { name.strip_suffix('/').unwrap_or(name) } else { name };
+    if trimmed == "package" && folder {
+        return Ok("");
+    }
+    let Some(inside) = trimmed.strip_prefix("package/") else {
+        return Err(format!("holds {}, which is not inside its top folder package/", shown(name)));
+    };
+    if inside.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(format!("holds {}, a name with an empty, `.` or `..` part", shown(name)));
+    }
+    if inside.split('/').any(|part| part == "node_modules") {
+        return Err(format!("holds {}, inside a node_modules folder: a package file brings no packages of its own", shown(name)));
+    }
+    Ok(inside)
+}
+
+/// The records of a pax extended header that change how the next entry is read: lines of `<length> <key>=<value>`.
+#[derive(Default)]
+struct Extended {
+    path: Option<String>,
+    size: Option<usize>,
+}
+
+impl Extended {
+    fn of(body: &[u8]) -> Extended {
+        let text = String::from_utf8_lossy(body);
+        let record = |key: &str| text.lines().filter_map(|line| line.split_once(' ')).find_map(|(_, record)| record.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')).map(str::to_string));
+        // A size that is not a number cannot equal the header's: it is refused as differing.
+        Extended { path: record("path"), size: record("size").map(|size| size.parse().unwrap_or(usize::MAX)) }
+    }
 }
 
 /// A package the shrinkwrap pins, at its place in the folder's `node_modules`.
@@ -803,14 +867,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_file_inside_a_package_file_is_read_whatever_its_first_folder_and_the_last_copy_wins() {
+    /// A gzipped tar of `(type, name, body)` entries.
+    fn tarball(entries: &[(u8, &str, &str)]) -> Vec<u8> {
         let mut tar = Vec::new();
-        for (name, body) in [("package/package.json", "one"), ("other/npm-shrinkwrap.json", "sw"), ("package/package.json", "two"), ("package/lib/package.json", "deep")] {
+        for (kind, name, body) in entries {
             let mut header = [0u8; 512];
             header[..name.len()].copy_from_slice(name.as_bytes());
             header[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
-            header[156] = b'0';
+            header[156] = *kind;
             tar.extend_from_slice(&header);
             tar.extend_from_slice(body.as_bytes());
             tar.resize(tar.len().div_ceil(512) * 512, 0);
@@ -818,9 +882,46 @@ mod tests {
         tar.extend_from_slice(&[0u8; 1024]);
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut gz, &tar).unwrap();
-        let found = files_in(&gz.finish().unwrap(), &[PACKAGE_JSON, SHRINKWRAP]).unwrap();
-        assert_eq!(found.get(PACKAGE_JSON).map(Vec::as_slice), Some(&b"two"[..]));
+        gz.finish().unwrap()
+    }
+
+    fn read(entries: &[(u8, &str, &str)]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        files_in(&tarball(entries), &[PACKAGE_JSON, SHRINKWRAP], PACKAGE_MAX_BYTES)
+    }
+
+    #[test]
+    fn a_package_file_is_read_as_npm_unpacks_it() {
+        let found = read(&[(b'5', "package/", ""), (b'0', "package/package.json", "one"), (b'0', "package/npm-shrinkwrap.json", "sw"), (b'0', "package/lib/package.json", "deep")]).unwrap();
+        assert_eq!(found.get(PACKAGE_JSON).map(Vec::as_slice), Some(&b"one"[..]));
         assert_eq!(found.get(SHRINKWRAP).map(Vec::as_slice), Some(&b"sw"[..]));
         assert_eq!(found.len(), 2);
+        let pax = "30 path=package/package.json\n";
+        let named = read(&[(b'x', "PaxHeader/x", pax), (b'0', "package/short", "{}")]).unwrap();
+        assert_eq!(named.get(PACKAGE_JSON).map(Vec::as_slice), Some(&b"{}"[..]), "an extended header's path names the entry");
+    }
+
+    #[test]
+    fn a_package_file_npm_would_read_otherwise_is_refused_by_name() {
+        let file = |name: &'static str| (b'0', name, "x");
+        let refused = [
+            (vec![(b'2', "package/package.json", "")], "holds package/package.json, an entry that is neither a file nor a folder (tar type 2)"),
+            (vec![(b'7', "package/package.json", "")], "holds package/package.json, an entry that is neither a file nor a folder (tar type 7)"),
+            (vec![(b'1', "package/x", "")], "holds package/x, an entry that is neither a file nor a folder (tar type 1)"),
+            (vec![file("package/../package.json")], "holds package/../package.json, a name with an empty, `.` or `..` part"),
+            (vec![file("package/./package.json")], "holds package/./package.json, a name with an empty, `.` or `..` part"),
+            (vec![file("package//package.json")], "holds package//package.json, a name with an empty, `.` or `..` part"),
+            (vec![file("/package/package.json")], "holds /package/package.json, which is not inside its top folder package/"),
+            (vec![file("other/package.json")], "holds other/package.json, which is not inside its top folder package/"),
+            (vec![file("package/package.json"), file("package/PACKAGE.JSON")], "holds package/PACKAGE.JSON twice, or with another of the same name but for case"),
+            (vec![file("package/package.json"), file("package/package.json")], "holds package/package.json twice, or with another of the same name but for case"),
+            (vec![file("package/npm-shrinkwrap.json"), file("package/npm-shrinkwrap.json")], "holds package/npm-shrinkwrap.json twice, or with another of the same name but for case"),
+            (vec![file("package/node_modules/dep/index.js")], "holds package/node_modules/dep/index.js, inside a node_modules folder: a package file brings no packages of its own"),
+            (vec![(b'x', "PaxHeader/x", "12 size=99\n"), file("package/package.json")], "holds package/package.json, whose size its header and its extended header give differently"),
+        ];
+        for (entries, said) in refused {
+            assert_eq!(read(&entries).unwrap_err(), said);
+        }
+        let big = tarball(&[(b'0', "package/package.json", &"x".repeat(4096))]);
+        assert_eq!(files_in(&big, &[PACKAGE_JSON], 2048).unwrap_err(), "unpacks to more than 2048 bytes, the most listen-fire reads of a package file (LF_NODE_PACKAGE_MAX_BYTES)");
     }
 }
