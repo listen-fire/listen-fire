@@ -2513,6 +2513,16 @@ test('gate: the facts printed for the modules list are counted from the module\'
   const rooted = structuredClone(shrinkwrap);
   rooted.packages[''].hasInstallScript = true;
   assert.deepEqual(listedCounts(rooted).installScripts, ['@listen-fire/mod@1.0.0', 'fsevents@2.3.3', 'leaf@1.0.5'], 'the root is an entry too: its own install script is listed under the module\'s name');
+  const withDev = structuredClone(shrinkwrap);
+  withDev.packages['node_modules/tooling'] = { version: '1.0.0', resolved: 'https://127.0.0.1:4873/tooling/-/tooling-1.0.0.tgz', integrity: SRI('t'), dev: true, hasInstallScript: true };
+  withDev.packages['node_modules/maybe'] = { version: '1.0.0', resolved: 'https://127.0.0.1:4873/maybe/-/maybe-1.0.0.tgz', integrity: SRI('m'), devOptional: true };
+  assert.deepEqual(listedCounts(withDev), { packages: pinned + 1, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'] }, 'only an entry marked dev: true is left out: npm never places one for an install');
+  const twice = structuredClone(shrinkwrap);
+  twice.packages['node_modules/fsevents/node_modules/leaf'] = { ...twice.packages['node_modules/leaf'] };
+  assert.deepEqual(listedCounts(twice), { packages: pinned + 1, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'] }, 'one name@version at two places counts twice and is written once');
+  const rootless = structuredClone(shrinkwrap);
+  delete rootless.packages[''];
+  assert.throws(() => listedCounts(rootless), (error) => error instanceof PinRefusal && /has no root entry \(""\) under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused/.test(error.message));
   const [printed, ...more] = listedEntries({ manifest: { name: '@listen-fire/mod', version: '1.0.0', engines: { node: '>=24.20.0 <25' } }, shrinkwrap, integrity: SRI('m'), bytes: 10, hosts: ['api.example.com'], starts: [{ file: 'lf-external.yaml', slot: 'ocr' }], source: 'https://github.com/acme/mod', revision: 'abc1234' });
   assert.equal(more.length, 0);
   assert.deepEqual(printed, { role: 'ocr', entry: { hosts: ['api.example.com'], node: { package: '@listen-fire/mod', start: 'lf-external.yaml', versions: { '1.0.0': { integrity: SRI('m'), engines: '>=24.20.0 <25', packages: pinned, installedBytes: 10, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'], source: 'https://github.com/acme/mod', revision: 'abc1234' } } } } });
@@ -2522,8 +2532,8 @@ test('gate: the facts printed for the modules list are counted from the module\'
 
 test('the module\'s CONTRIBUTING says the one counting rule, and that the list\'s check and listen-fire add hold the entry to it', () => {
   const text = fs.readFileSync(path.join(here, 'templates', 'process.CONTRIBUTING.md'), 'utf8');
-  assert.match(text, /the number of entries under `packages` of the module's own `npm-shrinkwrap\.json`, the root included, so it is the module and every package its list pins; an optional package counts, whether or not npm places it on a machine/);
-  assert.match(text, /whose entry declares install scripts \(`hasInstallScript`\), by name, sorted/);
+  assert.ok(text.includes("the number of entries under `packages` of the module's own `npm-shrinkwrap.json`, the root included, leaving out only an entry marked `dev: true` (npm never places one for an install). The root is the module itself, so the count is \"the module and every package its list pins that an install could place\". An optional package counts, whether or not npm places it on this machine. A shrinkwrap with no root entry (`\"\"`) is refused."), 'the count, in the rule\'s words');
+  assert.ok(text.includes('the SET of those counted entries whose shrinkwrap entry declares install scripts (`hasInstallScript`), each written `name@version` (one that sits at two places is written once), sorted'), 'the install script list, in the rule\'s words');
   assert.match(text, /The modules list's check and `listen-fire add` hold the entry to the same two counts \(both land in the same release\)/);
 });
 

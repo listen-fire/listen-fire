@@ -428,15 +428,20 @@ function besideNodeModules({ folder, file }) {
 /**
  * The facts a modules list entry gives for this version that listen-fire holds a listed Node module to, counted from the module's own
  * shrinkwrap, the same on every machine. The one rule (the same words in the modules list's check and in `listen-fire add`):
- * the package count of a Node version is the number of entries under `packages` of the module's own shrinkwrap, the root included. The root is
- * the module itself, so the count is "the module and every package its list pins". An optional package counts, whether or not npm places it on
- * this machine. Its install script list is the set of those entries whose shrinkwrap entry declares install scripts (`hasInstallScript`), by
- * package name, sorted (each written name@version).
+ * - The package count of a Node version is the number of entries under `packages` of the module's own shrinkwrap, the root included,
+ *   leaving out only an entry marked `dev: true` (npm never places one for an install). The root is the module itself, so the count is
+ *   "the module and every package its list pins that an install could place". An optional package counts, whether or not npm places it on
+ *   this machine. A shrinkwrap with no root entry ("") is refused.
+ * - Its install script list is the SET of those counted entries whose shrinkwrap entry declares install scripts (`hasInstallScript`), each
+ *   written `name@version` (one that sits at two places is written once), sorted.
+ * The root's name and version are the shrinkwrap's own when its entry gives none.
  */
 export function listedCounts(shrinkwrap) {
-  const entries = Object.entries(shrinkwrap.packages ?? {});
+  const listed = shrinkwrap.packages ?? {};
+  if (!Object.hasOwn(listed, '')) throw new Refusal(`the ${SHRINKWRAP} of ${shrinkwrap.name}@${shrinkwrap.version} has no root entry ("") under packages, so it does not say the module is the list's root: a shrinkwrap with no root entry is refused (the modules list's check refuses it too)`);
+  const entries = Object.entries(listed).filter(([, entry]) => entry?.dev !== true);
   const label = ([at, entry]) => (at === '' ? `${entry.name ?? shrinkwrap.name}@${entry.version ?? shrinkwrap.version}` : `${entry.name ?? lastName(at)}@${entry.version}`);
-  const installScripts = entries.filter(([, entry]) => truthy(entry.hasInstallScript)).map(label).sort();
+  const installScripts = [...new Set(entries.filter(([, entry]) => entry.hasInstallScript === true).map(label))].sort();
   return { packages: entries.length, installScripts };
 }
 
@@ -554,6 +559,8 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const bytes = fs.readFileSync(tarball);
   const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
   const tree = pinnedTree({ shrinkwrap, manifest, registry });
+  // Before npm runs: a shrinkwrap the list's count cannot be read from is refused here, not after the install.
+  listedCounts(shrinkwrap);
   fs.mkdirSync(path.join(scratch, 'staging'), { recursive: true });
   // npm names the packages it records by their real path: a folder reached through a link reads to it as a link.
   const folder = fs.realpathSync(path.join(scratch, 'staging'));
