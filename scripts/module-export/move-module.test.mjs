@@ -261,7 +261,7 @@ test('a template block is kept or dropped by its key, and a missing value is ref
 
 // A moved repository's scripts come from the folder beside the script, not from the template.
 const scriptsBesideTheScript = fs.readdirSync(here, { withFileTypes: true })
-  .filter((entry) => entry.isFile() && !/^(move-module(\.test)?|closure-overrides)\.mjs$/.test(entry.name))
+  .filter((entry) => entry.isFile() && !/^move-module(\.test)?\.mjs$/.test(entry.name))
   .map((entry) => `scripts/${entry.name}`)
   .sort();
 
@@ -1209,6 +1209,13 @@ function withAudit(fixture, { overrides = AUDIT_OVERRIDES, lock = AUDIT_LOCK } =
   git(fixture.main, 'commit', '--quiet', '-m', 'audit overrides');
   return { ...fixture, audit: git(fixture.main, 'rev-parse', 'HEAD').trim() };
 }
+
+test('every script a written repository carries finds the scripts it imports beside it', () => {
+  for (const file of scriptsBesideTheScript.filter((each) => each.endsWith('.mjs'))) {
+    const text = fs.readFileSync(path.join(here, path.basename(file)), 'utf8');
+    for (const [, imported] of text.matchAll(/from '\.\/([^']+)'/g)) assert.ok(scriptsBesideTheScript.includes(`scripts/${imported}`), `${file} imports ./${imported}, which a written repository does not get`);
+  }
+});
 
 test('overrides: the closure is the module\'s own lists, then every dependency the lock gives, through a workspace link by its runtime lists only', () => {
   const { names: closure, edges } = closureOf(parseLock(AUDIT_LOCK), 'modules/foo');

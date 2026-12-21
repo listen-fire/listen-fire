@@ -94,7 +94,7 @@ export const ROOT_FILES = [
   'LICENSE',
 ];
 // `scripts/` is copied whole, except what only the move itself uses.
-export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/closure-overrides\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
+export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
 // A module that is an npm package takes these from the template. A module that is not (a role module) keeps its own
 // tsconfig.json and jest.config.cjs, which can differ (judge-model's jest reads its prompts as text), and has no tsconfig.build.json.
 export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
