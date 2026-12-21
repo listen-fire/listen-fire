@@ -195,6 +195,8 @@ mod module_source;
 mod models;
 mod models_role;
 mod node_module;
+#[cfg(feature = "registry")]
+mod node_install;
 mod module_hosts;
 mod module_transport;
 mod movements_slot;
@@ -847,7 +849,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             [] | [_] => {
                 let project = load()?;
                 let _modules = (!args.dry_run).then(|| installed::lock_modules(&project.root));
-                install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, out: &mut out }).await
+                install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, yes: args.yes, out: &mut out }).await
             }
             _ => {
                 eprintln!("usage: listen-fire update [<module>] [--dry-run]");
@@ -872,7 +874,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             [] => {
                 let project = load()?;
                 let _modules = installed::lock_modules(&project.root);
-                install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, out: &mut out }).await
+                install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, yes: args.yes, out: &mut out }).await
             }
             _ => {
                 eprintln!("usage: listen-fire install [--frozen]");

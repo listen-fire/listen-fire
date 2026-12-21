@@ -892,7 +892,7 @@ fn linked(path: &str) -> Refusal {
 }
 
 /// What a module's folder is reached through, relative to the project, outermost first.
-fn folder_chain(module: &ModuleName) -> Vec<String> {
+pub(crate) fn folder_chain(module: &ModuleName) -> Vec<String> {
     let (scope, folder) = module.folder();
     vec![MODULES_DIR.to_string(), format!("{MODULES_DIR}/{scope}"), format!("{MODULES_DIR}/{scope}/{folder}")]
 }
@@ -908,7 +908,7 @@ enum MustBe {
 
 /// Refuses a link at any of `relative` (paths under the project, outermost first). Through one, a
 /// project cloned from a stranger could have listen-fire read, replace or delete a folder anywhere.
-fn refuse_links(root: &Path, relative: &[String]) -> Result<(), Refusal> {
+pub(crate) fn refuse_links(root: &Path, relative: &[String]) -> Result<(), Refusal> {
     let anything: Vec<_> = relative.iter().map(|path| (path.clone(), MustBe::Anything)).collect();
     refuse_links_and_kinds(root, &anything)
 }

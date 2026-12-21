@@ -14,7 +14,9 @@ use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Pin, RegistryPin, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::module_name::{role_not_supported, Doing, ModuleName};
 use crate::module_source::{pick, range_of, Address, Range};
-use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Newest, Purpose, Reading, ReleaseCheck};
+use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Newest, NodeListing, NodeVersion, Purpose, Reading, ReleaseCheck};
+use crate::node_install::{self, NodeInstall};
+use crate::node_module::NodePin;
 use crate::project::Project;
 use crate::prompt::Prompter;
 use crate::registry::{Asked, Client, Entry, FetchFailure, Mismatch, Reference, Wanted};
@@ -110,7 +112,10 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     let (picked, listed_version, at) = match &found {
         Found::Listed(listing) => match listing.newest(asked.range.as_ref()) {
             Some(Newest::Component { at, listed }) => (listed.version.clone(), Some(listed), at.clone()),
-            Some(Newest::Node(node)) => return Err(node_not_installable(&listing.name, &node.version).into()),
+            Some(Newest::Node { block, node }) => {
+                let range = asked.range.clone().unwrap_or_else(|| range_of(&node.version));
+                return add_node(project, AddingNode { listing, block, node, range, yes, prompter, out }).await;
+            }
             None => return Err(listing.no_version_fits(asked.range.as_ref(), Purpose::Adding).into()),
         },
         Found::Given(at) => {
@@ -213,6 +218,191 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
     }
 }
 
+/// A version of the other kind is `add`'s to take: it shows what the module now is and asks.
+fn kind_changes(name: &str, version: &Version, kind: &str) -> Refusal {
+    Refusal {
+        code: "UPDATE_KIND_CHANGES",
+        message: format!("{name} {version} is {kind}, and the version pinned is not. It was not updated. To take it, run listen-fire add {name}@{version}, which shows what it is and asks."),
+    }
+}
+
+/// Why `locked` may not take the place of what is pinned under the same name; `None` when it may. The same
+/// source may move to another version, and one list entry may change its kind between versions (both come through
+/// the list). Anything else would swap what a settings file naming the module runs.
+fn pinned_elsewhere(name: &str, pinned: &Locked, locked: &Locked) -> Option<Refusal> {
+    let from = match (&pinned.pin, &locked.pin) {
+        (Pin::Registry(held), Pin::Registry(coming)) if held.source == coming.source => return None,
+        (Pin::Node(held), Pin::Node(coming)) if held.package == coming.package => return None,
+        (Pin::Registry(_), Pin::Node(_)) | (Pin::Node(_), Pin::Registry(_)) if pinned.listed && locked.listed => return None,
+        (Pin::Registry(held), _) => format!("from {}", held.source),
+        (Pin::Node(held), _) => format!("as the npm package {}", held.package),
+    };
+    let coming = match &locked.pin {
+        Pin::Registry(coming) => coming.source.to_string(),
+        Pin::Node(coming) => format!("the npm package {}", coming.package),
+    };
+    Some(Refusal {
+        code: "MODULE_SOURCE_DIFFERS",
+        message: format!("{name} is already pinned {from}, and {coming} holds a module of the same name. To replace it, run listen-fire remove {name} first."),
+    })
+}
+
+struct AddingNode<'a, 'p> {
+    listing: &'a Listing,
+    block: &'a NodeListing,
+    node: &'a NodeVersion,
+    range: Range,
+    yes: bool,
+    prompter: &'p mut Prompter,
+    out: &'p mut dyn Write,
+}
+
+/// `add` of a version the list publishes as an npm package: npm and node checked, the person told and asked, then
+/// npm installs it, listen-fire checks what npm placed, and only then is `lf.lock` written.
+async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, String> {
+    let AddingNode { listing, block, node, range, yes, prompter, out } = adding;
+    let name = listing.name.as_str();
+    let pin = NodePin { package: block.package.clone(), start: block.start.clone(), integrity: node.integrity.clone(), engines: node.engines.clone() };
+    let locked = Locked { version: node.version.to_string(), range, listed: true, pin: Pin::Node(pin.clone()) };
+    let version = &locked.version;
+    let external_name = external_name_of(name);
+    if let SettingsFile::Conflicts(refusal) = settings_file_for(project, ModuleNames { name, external_name: &external_name })? {
+        return Err(refusal.into());
+    }
+    let outcome = "Nothing was added.";
+    let installing = NodeInstall { root: &project.root, name, version, pin: &pin, outcome, edits_gitignore: true };
+    if node_already_added(project, NodeAdding { name, external_name: &external_name, locked: &locked })? {
+        line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
+        return Ok(0);
+    }
+    line(out, &format!("{name} {version}, the npm package {}@{version}", pin.package))?;
+    line(out, &format!("{name} is in the modules list."))?;
+    out.flush().map_err(|e| e.to_string())?;
+    let consent = match (prompter.is_terminal(), yes) {
+        (true, false) => Consent::Asked(prompter.confirm_no("Add it?").await?),
+        _ => Consent::Flag { yes },
+    };
+    if consent == Consent::Asked(false) {
+        line(out, outcome)?;
+        return Ok(1);
+    }
+    let _modules = installed::lock_modules(&project.root);
+    // Read again under the project lock: another command may have changed lf.lock meanwhile.
+    if node_already_added(project, NodeAdding { name, external_name: &external_name, locked: &locked })? {
+        line(out, &format!("{name} {version} is already installed and pinned in {LOCK_FILE}. Nothing changed."))?;
+        return Ok(0);
+    }
+    let mut lock = Lock::read(&project.root)?.unwrap_or_default();
+    if let Some(was) = lock.modules.get(name) {
+        let forgotten = installed::forget_state_a_replacement_drops(project, Replacing { name, was, becomes: &locked }).map_err(|why| installed::state_not_deleted(name, &why, "added"))?;
+        for text in forgotten {
+            line(out, &text)?;
+        }
+    }
+    let note = install_node(installing, consent)?;
+    lock.modules.insert(name.to_string(), locked.clone());
+    if let Err(refusal) = lock.write(&project.root) {
+        say_notes(out, note)?;
+        return Err(refusal.into());
+    }
+    line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
+    say_notes(out, note)?;
+    Ok(0)
+}
+
+struct NodeAdding<'a> {
+    name: &'a str,
+    external_name: &'a str,
+    locked: &'a Locked,
+}
+
+/// The refusals `lf.lock` as it stands decides for a Node module, or whether it already holds it whole.
+fn node_already_added(project: &Project, adding: NodeAdding<'_>) -> Result<bool, String> {
+    let NodeAdding { name, external_name, locked } = adding;
+    let lock = Lock::read(&project.root)?.unwrap_or_default();
+    if let Some(refusal) = lock.modules.get(name).and_then(|pinned| pinned_elsewhere(name, pinned, locked)) {
+        return Err(refusal.into());
+    }
+    if let Some(other) = lock.modules.keys().find(|other| other.as_str() != name && external_name_of(other) == external_name) {
+        return Err(name_taken(NameClash { name, external_name, other }).into());
+    }
+    let Pin::Node(pin) = &locked.pin else { return Ok(false) };
+    Ok(lock.modules.get(name) == Some(locked) && node_install::intact(&project.root, name, pin))
+}
+
+/// What stands for the person's agreement to install a Node module.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Consent {
+    /// Their answer at a terminal.
+    Asked(bool),
+    /// `--yes`, or its absence where nothing can be asked.
+    Flag { yes: bool },
+}
+
+/// The npm step, behind what the person was told: the line goes to the error stream before npm runs, and with
+/// nothing written by a person (an answer or `--yes`) npm never runs.
+fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<Option<String>, Refusal> {
+    let NodeInstall { name, version, outcome, .. } = install;
+    eprintln!("{name} {version} is a Node module: npm installs it and its packages as your user, and listen-fire does not limit what it does.");
+    match consent {
+        Consent::Asked(true) | Consent::Flag { yes: true } => {}
+        Consent::Asked(false) | Consent::Flag { yes: false } => {
+            return Err(Refusal {
+                code: "NODE_MODULE_NOT_CONSENTED",
+                message: format!("{name} {version} is a Node module: listen-fire does not limit what it does on this machine. {outcome} Run the command at a terminal and answer, or add --yes."),
+            })
+        }
+    }
+    let npm = node_install::find_npm(&install)?;
+    node_install::check_node(&install)?;
+    node_install::install(&npm, &install)
+}
+
+struct UpdateNode<'a> {
+    module: &'a Installed,
+    pin: &'a NodePin,
+    dry_run: bool,
+    yes: bool,
+}
+
+/// `update` of a Node module: the newest Node version its list entry holds in the lock's range, installed with npm and checked.
+async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Updated, Refusal> {
+    let UpdateNode { module, pin, dry_run, yes } = updating;
+    let Installed { name, locked, .. } = module;
+    let purpose = Purpose::Updating { held: &locked.version };
+    let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose }).await?;
+    if let Some(block) = listing.node.as_ref().filter(|block| block.package != pin.package) {
+        return Err(Refusal {
+            code: "MODULE_SOURCE_DIFFERS",
+            message: format!(
+                "The modules list now names the npm package {} for {name}, but {LOCK_FILE} pins {}. It was not updated. To move to it, run listen-fire remove {name}, then listen-fire add {name}.",
+                block.package, pin.package
+            ),
+        });
+    }
+    let (block, node) = match listing.newest(Some(&locked.range)) {
+        Some(Newest::Node { block, node }) => (block, node),
+        Some(Newest::Component { listed, .. }) => return Err(kind_changes(name, &listed.version, "a WebAssembly component")),
+        None => return Err(listing.no_version_fits(Some(&locked.range), purpose)),
+    };
+    // `Lock::read` proved it a version.
+    let held = Version::parse(&locked.version).map_err(|_| unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
+    match node.version.cmp(&held) {
+        std::cmp::Ordering::Less => return Ok(Updated::Withdrawn { newest: node.version.clone() }),
+        std::cmp::Ordering::Equal => return Ok(Updated::Newest),
+        std::cmp::Ordering::Greater => {}
+    }
+    let to = node.version.to_string();
+    let new_pin = NodePin { package: block.package.clone(), start: block.start.clone(), integrity: node.integrity.clone(), engines: node.engines.clone() };
+    let kept = purpose.outcome(name);
+    let note = match dry_run {
+        true => None,
+        false => install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true }, Consent::Flag { yes })?,
+    };
+    let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(new_pin) };
+    Ok(Updated::Moved { to, locked: updated, note, forgotten: None, reason: None, unlent: None })
+}
+
 enum Decision {
     /// `lf.lock` already holds this entry; `intact` is whether its folder verifies.
     Pinned { intact: bool },
@@ -232,19 +422,8 @@ fn decide(project: &Project, deciding: Deciding<'_>) -> Result<Decision, String>
     let Deciding { name, external_name, at, locked } = deciding;
     let lock = Lock::read(&project.root)?.unwrap_or_default();
     // Taking another source's module under a pinned name would swap what a settings file naming it runs.
-    if let Some(pinned) = lock.modules.get(name) {
-        let from = match &pinned.pin {
-            Pin::Registry(registry) if &registry.source == at => None,
-            Pin::Registry(registry) => Some(format!("from {}", registry.source)),
-            Pin::Node(node) => Some(format!("as the npm package {}", node.package)),
-        };
-        if let Some(from) = from {
-            return Err(Refusal {
-                code: "MODULE_SOURCE_DIFFERS",
-                message: format!("{name} is already pinned {from}, and {at} holds a module of the same name. To replace it, run listen-fire remove {name} first."),
-            }
-            .into());
-        }
+    if let Some(refusal) = lock.modules.get(name).and_then(|pinned| pinned_elsewhere(name, pinned, locked)) {
+        return Err(refusal.into());
     }
     // Read again under the project lock: another command may have added the module by name meanwhile.
     if let Some(refusal) = added_by_name(&lock, at).filter(|_| !locked.listed) {
@@ -276,13 +455,15 @@ fn added_by_name(lock: &Lock, at: &Address) -> Option<Refusal> {
 pub struct Installing<'a> {
     /// For a build: the lock file is never written, and one this program would write differently is refused.
     pub frozen: bool,
+    /// Consent to install a Node module the folder does not hold yet.
+    pub yes: bool,
     pub out: &'a mut dyn Write,
 }
 
 /// Makes `lf-modules/` match `lf.lock`: what verifies is left, the rest is fetched by the pinned digest,
 /// and folders the lock does not name are removed.
 pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i32, String> {
-    let Installing { frozen, out } = installing;
+    let Installing { frozen, yes, out } = installing;
     let Some(read) = Lock::read_with_text(&project.root)? else {
         return Err(lock_missing(project).into());
     };
@@ -308,7 +489,20 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     let installed = async {
         for module in &pinned {
             let Installed { name, locked, .. } = module;
-            let Some(registry) = locked.registry() else { return Err(node_not_installable(name, &locked.version).into()) };
+            let registry = match &locked.pin {
+                Pin::Registry(registry) => registry,
+                Pin::Node(pin) => {
+                    if node_install::intact(&project.root, name, pin) {
+                        line(out, &format!("{name} {}: already installed", locked.version))?;
+                        continue;
+                    }
+                    let kept = format!("{LOCK_FILE} is unchanged.");
+                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen };
+                    notes.extend(install_node(installing, Consent::Flag { yes })?);
+                    line(out, &format!("{name} {}: installed", locked.version))?;
+                    continue;
+                }
+            };
             let at = &registry.source;
             if module.verify().is_ok() {
                 line(out, &format!("{name} {}: already installed", locked.version))?;
@@ -346,13 +540,15 @@ pub struct Updating<'a> {
     /// The one module to update; `None` is every module in the lock.
     pub only: Option<&'a str>,
     pub dry_run: bool,
+    /// Consent to install a new version of a Node module.
+    pub yes: bool,
     pub out: &'a mut dyn Write,
 }
 
 /// Moves each module, or the one named, to the newest version inside the range its lock entry allows.
 /// A module that cannot move prints why and stays as it is; the others go on, and the exit is 1.
 pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, String> {
-    let Updating { only, dry_run, out } = updating;
+    let Updating { only, dry_run, yes, out } = updating;
     let Some(mut lock) = Lock::read(&project.root)? else {
         return Err(match only {
             Some(name) => not_in_lock(name, &Lock::default()),
@@ -372,7 +568,7 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     let mut said: Vec<Said> = Vec::new();
     for module in &pinned {
         let range = module.locked.range.text();
-        match update_one(project, UpdateOne { client: &mut client, module, dry_run }).await {
+        match update_one(project, UpdateOne { client: &mut client, module, dry_run, yes }).await {
             Ok(Updated::Newest) => said.push(Said::plain(format!("{}: {}, the newest in {range}", module.name, module.locked.version))),
             Ok(Updated::Withdrawn { newest }) => {
                 let holder = if module.locked.listed { "the modules list's" } else { "the registry's" };
@@ -444,12 +640,16 @@ struct UpdateOne<'a> {
     client: &'a mut Client,
     module: &'a Installed,
     dry_run: bool,
+    yes: bool,
 }
 
 async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
-    let UpdateOne { client, module, dry_run } = one;
+    let UpdateOne { client, module, dry_run, yes } = one;
     let Installed { name, locked, .. } = module;
-    let Some(registry) = locked.registry() else { return Err(node_not_installable(name, &locked.version)) };
+    let registry = match &locked.pin {
+        Pin::Registry(registry) => registry,
+        Pin::Node(pin) => return update_node(project, UpdateNode { module, pin, dry_run, yes }).await,
+    };
     let at = &registry.source;
     let range = &locked.range;
     let purpose = Purpose::Updating { held: &locked.version };
@@ -581,7 +781,7 @@ async fn listed_in_range(module: &ModuleName, wanted: Listed<'_>) -> Result<(Lis
     }
     let newest = match listing.newest(Some(range)) {
         Some(Newest::Component { listed, .. }) => listed.clone(),
-        Some(Newest::Node(node)) => return Err(node_not_installable(&name, &node.version)),
+        Some(Newest::Node { node, .. }) => return Err(kind_changes(&name, &node.version, "a Node module")),
         None => return Err(listing.no_version_fits(Some(range), purpose)),
     };
     Ok((listing, newest))
@@ -682,14 +882,6 @@ fn reach_lines(entry: &Entry, found: &Found, at: &Address) -> Vec<String> {
         lines.push("It may open connections, only to addresses you give it in its settings.".to_string());
     }
     lines
-}
-
-/// Installing a Node module is the next step of this work; until then each command refuses it by name.
-fn node_not_installable(name: &str, version: &impl std::fmt::Display) -> Refusal {
-    Refusal {
-        code: "MODULE_KIND_NOT_INSTALLABLE",
-        message: format!("{name} {version} is a Node module (runs: node). This release of listen-fire cannot install that kind of module yet."),
-    }
 }
 
 struct Searched<'a> {
@@ -1147,5 +1339,50 @@ mod tests {
         assert_eq!(refused.code, "MODULE_ENTRY_UNREADABLE");
         assert!(refused.message.contains("its manifest says version x\\u{a}added @lf/airtable 9.9.9."), "{}", refused.message);
         assert!(!refused.message.contains('\n'));
+    }
+
+    #[test]
+    fn a_lock_entry_that_changes_from_node_to_component_replaces_the_folder() {
+        let node = Locked {
+            version: "1.0.0".into(),
+            range: Range::parse("1").unwrap(),
+            listed: true,
+            pin: Pin::Node(NodePin {
+                package: "@lf-test/doc-module".into(),
+                start: "lf-external.yaml".into(),
+                integrity: crate::node_module::tests::integrity(1),
+                engines: crate::node_module::Engines::parse(">=24").unwrap(),
+            }),
+        };
+        let manifest = serde_json::json!({"name": "@acme/doc", "version": "2.0.0", "protocol": 2, "runs": "component"});
+        let component = |listed: bool| Locked {
+            version: "2.0.0".into(),
+            range: Range::parse("2").unwrap(),
+            listed,
+            pin: Pin::Registry(RegistryPin { source: address(), digest: format!("sha256:{}", "a".repeat(64)), checksum: Some(format!("sha256:{}", "b".repeat(64))), manifest: manifest.clone() }),
+        };
+        // One list entry may change its kind between versions; a module from an address may not take a listed Node module's place.
+        assert_eq!(pinned_elsewhere("@acme/doc", &node, &component(true)), None);
+        assert_eq!(pinned_elsewhere("@acme/doc", &component(true), &node), None);
+        let refused = pinned_elsewhere("@acme/doc", &node, &component(false)).unwrap();
+        assert_eq!(refused.code, "MODULE_SOURCE_DIFFERS");
+        assert_eq!(refused.message, "@acme/doc is already pinned as the npm package @lf-test/doc-module, and ghcr.io/acme/crm holds a module of the same name. To replace it, run listen-fire remove @acme/doc first.");
+        let root = std::env::temp_dir().join(format!("lf-kind-change-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("lf-modules/@acme/doc");
+        std::fs::create_dir_all(folder.join("node_modules/@lf-test/doc-module")).unwrap();
+        std::fs::write(folder.join("package-lock.json"), b"{}").unwrap();
+        std::fs::write(folder.join("node_modules/@lf-test/doc-module/index.js"), b"").unwrap();
+        let mut lock = Lock::default();
+        lock.modules.insert("@acme/doc".into(), node);
+        lock.write(&root).unwrap();
+        place_module(&root, Placing { name: "@acme/doc", manifest_text: manifest.to_string().as_bytes(), wasm: Some(b"\0asm"), edits_gitignore: false }).unwrap();
+        lock.modules.insert("@acme/doc".into(), component(true));
+        lock.write(&root).unwrap();
+        let mut held: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        held.sort();
+        assert_eq!(held, ["lf-module.json", "module.wasm"], "the folder never holds both kinds");
+        let written = std::fs::read_to_string(root.join(LOCK_FILE)).unwrap();
+        assert!(!written.contains("\"node\"") && written.contains("\"digest\""), "the lock entry is written whole: {written}");
+        assert_eq!(Lock::read(&root).unwrap().unwrap().modules["@acme/doc"], component(true));
     }
 }

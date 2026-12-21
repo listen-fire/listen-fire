@@ -135,14 +135,15 @@ pub struct NodeVersion {
 pub enum Newest<'a> {
     /// A component version, and the address its block publishes it at.
     Component { at: &'a Address, listed: &'a ListedVersion },
-    Node(&'a NodeVersion),
+    /// A Node version, and the block that names its package.
+    Node { block: &'a NodeListing, node: &'a NodeVersion },
 }
 
 impl Newest<'_> {
     pub fn version(&self) -> &Version {
         match self {
             Newest::Component { listed, .. } => &listed.version,
-            Newest::Node(node) => &node.version,
+            Newest::Node { node, .. } => &node.version,
         }
     }
 }
@@ -280,7 +281,7 @@ impl Listing {
     /// The newest listed version `range` holds, as `pick` chooses among a registry's tags.
     pub fn newest(&self, range: Option<&Range>) -> Option<Newest<'_>> {
         let components = self.component.iter().flat_map(|published| published.versions.iter().map(|listed| Newest::Component { at: &published.address, listed }));
-        let nodes = self.node.iter().flat_map(|node| node.versions.iter().map(Newest::Node));
+        let nodes = self.node.iter().flat_map(|node| node.versions.iter().map(move |version| Newest::Node { block: node, node: version }));
         components.chain(nodes).filter(|newest| fits(newest.version(), range)).max_by(|a, b| a.version().cmp(b.version()))
     }
 
@@ -812,7 +813,7 @@ mod tests {
         assert_eq!(listing.holds_key.as_deref(), Some("It takes a Google service account's private key as a setting and signs with it itself."));
         let node = listing.node.as_ref().unwrap();
         assert_eq!((node.package.as_str(), node.start.as_str()), ("@listen-fire/document-ai", "lf-external.yaml"));
-        let Some(Newest::Node(newest)) = listing.newest(None) else { panic!("the newest is the node version") };
+        let Some(Newest::Node { node: newest, .. }) = listing.newest(None) else { panic!("the newest is the node version") };
         assert_eq!(
             newest,
             &NodeVersion {
@@ -834,7 +835,7 @@ mod tests {
         );
         let listing = node_parsed(&both).unwrap();
         assert!(matches!(listing.newest(None), Some(Newest::Component { listed, .. }) if listed.version == Version::new(1, 0, 0)));
-        assert!(matches!(listing.newest(Some(&Range::parse("0.13").unwrap())), Some(Newest::Node(_))));
+        assert!(matches!(listing.newest(Some(&Range::parse("0.13").unwrap())), Some(Newest::Node { .. })));
         assert_eq!(listing.no_version_fits(Some(&Range::parse("2").unwrap()), Purpose::Adding).message, "ocr=@lf/gcp-document-ai has no version matching 2 in the modules list. The list holds 0.13.0 and 1.0.0. A version is listed once its author's pull request to the list is merged. Nothing was added.");
     }
 
