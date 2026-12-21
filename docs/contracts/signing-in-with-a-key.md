@@ -83,7 +83,7 @@ listen-fire connect limiter=@acme/probe --yes
 
 ## Which modules are still sent a key
 
-- **The three older Google role modules** (`@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks`) declare no credential. A Google key reaches them as a role setting, on every call after the first (the first call asks what they declare and carries none), and they sign with it themselves.
+- **The three older Google role modules** (`@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks`, npm packages in repositories of their own) declare no credential. A Google key reaches them as a role setting, on every call after the first (the first call asks what they declare and carries none), and they sign with it themselves.
 - **A role module that runs as its own process and declares `jwtBearer` is refused** when its manifest is read: `CREDENTIAL_DECLARATION_REFUSED: module "{name}": a role module served as its own process cannot declare a jwtBearer credential; listen-fire makes that token only for a role module that runs as WebAssembly`.
 - **A module that may reach any host** (`lf.reachesAnyHost`) cannot declare the kind: it would be sent the token and could send it anywhere.
 - Every other module that declares `jwtBearer` is sent the token and never the key.

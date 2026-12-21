@@ -15,7 +15,7 @@ Start with an installed module: `listen-fire add models=@lf/anthropic`, then `li
 - `base_url_override` lends the module one origin: its scheme, host and port, on any path.
 - What the module may reach is decided from the name written in its request, before the name is looked up. A host name the module is lent is connected to even when it resolves to an internal address.
 
-Claude on Vertex and Gemini on Google Cloud are answered by `@listen-fire/models` (modules/models), which runs under Node. A module of your own is one listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
+Claude on Vertex and Gemini on Google Cloud are answered by `@listen-fire/models`, an npm package in a repository of its own that runs under Node. A module of your own is one listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
 
 ## Methods
 

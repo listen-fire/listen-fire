@@ -14,12 +14,12 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 | slot | what it decides | default | other modules |
 |---|---|---|---|
 | `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@builtin/sqlite`, in `.lf/state.db` | `@builtin/postgres` |
-| `models` | which AI models answer `extract(…)` | empty: a program that asks a model is refused before it runs, and the error names the commands that fill the slot | `models=@lf/anthropic`, `models=@lf/openai` or `models=@lf/gemini`, installed modules ([below](#a-slot-filled-by-an-installed-module)); `@listen-fire/models` for Claude on Vertex or Gemini on Google Cloud, which runs under Node |
-| `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
+| `models` | which AI models answer `extract(…)` | empty: a program that asks a model is refused before it runs, and the error names the commands that fill the slot | `models=@lf/anthropic`, `models=@lf/openai` or `models=@lf/gemini`, installed modules ([below](#a-slot-filled-by-an-installed-module)); `@listen-fire/models` for Claude on Vertex or Gemini on Google Cloud (an npm package in a repository of its own, which runs under Node) |
+| `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files` (an npm package in a repository of its own): a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO |
 | `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `judge=@lf/model`, an installed module that asks the models slot's module ([below](#a-slot-filled-by-an-installed-module)) |
 | `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers, an installed module ([below](#a-slot-filled-by-an-installed-module)) |
 | `ocr` | the text of a scanned PDF or an image, for `extract(…)`, `File.read` and a plugin's `ctx.ocr` ([ocr-slot.md](contracts/ocr-slot.md)) | empty: a file with no text can't be read, and the error says the slot is empty | `@listen-fire/document-ai` (Google Document AI), or `@listen-fire/models` on Gemini |
-| `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks`, which starts a Cloud Run job through Google Cloud Tasks ([its README](../modules/wake-cloud-tasks/README.md)) |
+| `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks` (an npm package in a repository of its own), which starts a Cloud Run job through Google Cloud Tasks |
 | `secrets` | where credentials are kept: the ones your programs use, each module's install, and each slot module's settings | `@builtin/file`: the secrets file, plain or SOPS, and its lock file | a vault module, such as the platform's credential store or a cloud secret manager |
 | `movements` | where your program files are read from | `@builtin/folder`: the movements folder `lf.yaml` names | the platform's store, one for each tenant |
 | `browser` | a real web page a module can drive, such as a deck behind a sign-in or a viewer that draws with script ([browser-slot.md](contracts/browser-slot.md)) | empty: a module that asks for a page is refused | `@lf/chromium`, in the platform's api image |
@@ -76,7 +76,7 @@ Name the vendor by the module you install: `models=@lf/anthropic` for Claude, `m
 
 - Your programs keep their model names (`sonnet`, `claude-opus-5`), and the module sends each one to a model of its vendor. With OpenAI and Gemini, every name goes to one model, `model` (by default `gpt-5-mini` or `gemini-3.8-flash`), unless `model_map` sends it elsewhere.
 - Each answer is priced, so `maxRunCostUsd` counts these calls too. listen-fire refuses a call whose prompt alone costs more than the run has left.
-- Claude on Vertex, and Gemini on Google Cloud without a key, still need `@listen-fire/models`, which runs under Node ([its README](../modules/models/README.md)). Install it as `externals/models`, name it with `core: { models: models }`, and run `listen-fire connect models`, which asks for `vendor` and its credentials.
+- Claude on Vertex, and Gemini on Google Cloud without a key, still need `@listen-fire/models`, an npm package in a repository of its own that runs under Node. Install it as its README says, into `externals/models`, name it with `core: { models: models }`, and run `listen-fire connect models`, which asks for `vendor` and its credentials.
 - The judge asks the models slot's module, so it needs no key of its own. With the judge left as `@builtin/none`, no model is asked. To have a model decide, run `listen-fire add judge=@lf/model` and write `core: { judge: "@lf/model" }`.
 
 ## The limiter
@@ -161,8 +161,8 @@ core:
 ```
 
 - listen-fire reads a PDF's own text first. A PDF goes to the OCR module only when its text is too thin: fewer than 50 non-whitespace characters a page, so page numbers stamped on a scan don't count. An image always goes.
-- `@listen-fire/document-ai` reads with Google Document AI ([its README](../modules/document-ai/README.md)). Install it as `externals/document_ai` and run `listen-fire connect document_ai`. A long file needs its `bucket` setting.
-- `@listen-fire/models` reads files on Gemini as a second install, `models_ocr` ([its README](../modules/models/README.md#reading-scanned-files-the-ocr-slot)).
+- `@listen-fire/document-ai` (an npm package in a repository of its own) reads with Google Document AI. Install it as its README says, into `externals/document_ai`, and run `listen-fire connect document_ai`. A long file needs its `bucket` setting.
+- `@listen-fire/models` reads files on Gemini as a second install, `models_ocr`.
 - Each read reports its cost, which counts against `maxRunCostUsd` as a model call does. When the module publishes a price per page, a read the run can't afford is refused before it is made.
 - A plugin asks for OCR through `ctx.ocr`. `@lf/web` reads the PDFs linked from a message this way.
 - With the slot empty, a scanned file can't be read, and the error says why.
@@ -180,7 +180,7 @@ core:
 - listen-fire tells it after the work is saved. If that call fails, listen-fire logs it and the work stays queued. Keep a worker running on a schedule, every minute, to pick up anything missed.
 - Use it with `listen-fire serve --doors-only`, which queues each webhook. The wake then starts a worker for it.
 - listen-fire has no wake built in. A module of your own speaks [the wake's wire](contracts/wake-slot.md), and the conformance cases there check it. `listen-fire --contract-wake-slot --dir <project>` serves your project's wake module for those cases.
-- `@listen-fire/wake-cloud-tasks` works on Google Cloud: each wake becomes a Cloud Tasks task that starts a Cloud Run drain job ([its README](../modules/wake-cloud-tasks/README.md)). With it, the scheduled worker only needs to run hourly.
+- `@listen-fire/wake-cloud-tasks` (an npm package in a repository of its own) works on Google Cloud: each wake becomes a Cloud Tasks task that starts a Cloud Run drain job. With it, the scheduled worker only needs to run hourly.
 
 ## Secrets
 
