@@ -1,0 +1,11 @@
+{
+  "copiedFrom": "packages/anthropic/behaviour.json, only the fields this module reads",
+  "concurrentRequests": 8,
+  "retry": {
+    "attempts": 4,
+    "initialDelayMs": 1000,
+    "multiple": 4,
+    "rateLimitWaitMs": 30000
+  },
+  "maxChatContinuations": 5
+}

@@ -18,8 +18,8 @@ import {
 } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../packages/anthropic/behaviour.json';
-import pricing from '../../packages/anthropic/prices.json';
+import behaviour from './behaviour.json';
+import pricing from './prices.json';
 
 import { ChatFailure, chatDetailed, chatStructured, type ChatOptions, type Effort, type TokenCounts, type Transport, withoutKey } from './gemini';
 
@@ -132,7 +132,7 @@ function readInstall(settings: Record<string, unknown>): Install {
   for (const name of chatModelNames) {
     const wire = own.get(name) ?? fallback;
     if (priceFor(`${PROVIDER}/${wire}`) === undefined) {
-      throw new SlotRefusal('bad_setting', `models sends ${name} to ${PROVIDER}/${wire}, which has no price: name a priced model (packages/anthropic/prices.json lists them)`);
+      throw new SlotRefusal('bad_setting', `models sends ${name} to ${PROVIDER}/${wire}, which has no price: name a priced model (prices.json, in this module's folder, lists them)`);
     }
     wireModels.set(name, wire);
   }

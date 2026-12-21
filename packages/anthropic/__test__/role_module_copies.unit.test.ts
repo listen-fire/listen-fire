@@ -17,6 +17,7 @@ const CostCases = z.object({ about: z.string(), cases: z.array(z.unknown()) });
 /** Which provider's prices each role module reads, and what else it copies. */
 const MODULES: ReadonlyArray<{ folder: string; provider: string; costCases: boolean }> = [
   { folder: 'models-anthropic', provider: 'anthropic', costCases: true },
+  { folder: 'models-gemini', provider: 'gemini', costCases: false },
 ];
 
 describe.each(MODULES)('role-modules/$folder', ({ folder, provider, costCases }) => {

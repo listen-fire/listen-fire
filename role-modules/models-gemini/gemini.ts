@@ -21,7 +21,7 @@
 // appears in the key taken out (`withoutKey`). A key rewritten in some other
 // way (reversed, spelled out, split apart) is not caught.
 
-import behaviour from '../../packages/anthropic/behaviour.json';
+import behaviour from './behaviour.json';
 
 /** A request that has not finished after this long has hung. The SDK sets no time limit of its own; this one only ends a request nothing will answer. */
 export const REQUEST_TIMEOUT_MS = 600_000;
