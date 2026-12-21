@@ -154,6 +154,20 @@ test('a shrinkwrap root that carries dev, optional, devOptional or peer is refus
   }
 });
 
+test("a shrinkwrap root whose name or version is not the package's own is refused by name before npm runs", { skip: SKIP }, async () => {
+  const at = await world();
+  for (const [field, value] of [['name', 'left-pad'], ['version', '9.9.9']]) {
+    const integrity = publishTop(at, '1.0.0', { root: { [field]: value } });
+    at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity) } }));
+    const npm = loggingNpm(at);
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    assert.equal(refused.code, 1, `${field}: ${refused.out}`);
+    assert.match(refused.out, new RegExp(`@lf-test/doc-module@1\\.0\\.0's npm-shrinkwrap\\.json names the entry "" for the package itself ${field} "${value.replace('.', '\\.')}", not "${field === 'name' ? '@lf-test/doc-module' : '1\\.0\\.0'}"\\. Nothing from it ran\\. Nothing was added\\. \\(NODE_MODULE_TREE_DIFFERS\\)`));
+    assert.ok(!npm.commands().includes('ci'), npm.commands().join(' '));
+    nothingLeft(at, undefined);
+  }
+});
+
 test("a placed package whose package.json declares an install script that its shrinkwrap does not flag is refused by name", { skip: SKIP }, async () => {
   const at = await world();
   // The shrinkwrap hides the dependency's postinstall; the list entry says what the shrinkwrap says.

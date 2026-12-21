@@ -746,6 +746,12 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
     if let Some(mark) = ["dev", "optional", "devOptional", "peer"].into_iter().find(|mark| root.get(mark).is_some()) {
         return Err(tree_differs(install, format!("{whose} marks the entry \"\" for the package itself as {mark}, which npm never writes on a root")));
     }
+    for (field, own) in [("name", top.as_str()), ("version", install.version)] {
+        if let Some(said) = root.get(field).filter(|said| said.as_str() != Some(own)) {
+            let said = said.as_str().map_or_else(|| said.to_string(), str::to_string);
+            return Err(tree_differs(install, format!("{whose} names the entry \"\" for the package itself {field} \"{}\", not \"{own}\"", shown(&said))));
+        }
+    }
     let mut packages = BTreeMap::new();
     let mut written = Map::new();
     for (path, entry) in entries.iter().filter(|(path, _)| !path.is_empty()) {
