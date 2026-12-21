@@ -98,21 +98,3 @@ export function fakeOpenAi(): Promise<FakeVendor> {
     ];
   });
 }
-
-/** An OpenAI that cuts off its first `cuts` replies at the ceiling (finish reason
- *  `length`, text `part<n>`) and then finishes (`done`); `cuts` of `Infinity` never finishes. */
-export function fakeCutOffOpenAi(cuts: number): Promise<FakeVendor> {
-  let seen = 0;
-  return serve(({ body }) => {
-    const turn = seen;
-    seen += 1;
-    const cut = turn < cuts;
-    const base = { id: 'chatcmpl-fake', object: 'chat.completion.chunk', created: 0, model: String(body.model) };
-    return [
-      JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: cut ? `part${turn}.` : 'done' }, finish_reason: null }] }),
-      JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: cut ? 'length' : 'stop' }] }),
-      JSON.stringify({ ...base, choices: [], usage: { prompt_tokens: INPUT_TOKENS, completion_tokens: OUTPUT_TOKENS, total_tokens: INPUT_TOKENS + OUTPUT_TOKENS } }),
-      '[DONE]',
-    ];
-  });
-}
