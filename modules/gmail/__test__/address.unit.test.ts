@@ -145,8 +145,12 @@ describe('an address is written from its parts', () => {
     // (the floors are about 60% of what the fixed seed gives).
     expect(made).toBe(14000);
     expect(accepted.length).toBeGreaterThan(1500);
-    expect(accepted.filter(({ line }) => line.startsWith('=?UTF-8?B?')).length).toBeGreaterThan(150);
-    expect(accepted.filter(({ line }) => line.startsWith('"')).length).toBeGreaterThan(250);
+    expect(forms.bare).toBeGreaterThan(400);
+    expect(forms.angle).toBeGreaterThan(400);
+    expect(forms.plainName).toBeGreaterThan(55);
+    expect(forms.quotedName).toBeGreaterThan(90);
+    expect(forms.nameOutsideAscii).toBeGreaterThan(110);
+    expect(forms.commentName).toBeGreaterThan(65);
   });
 
   it('writes a To of several entries that each reader splits into exactly those entries', () => {
