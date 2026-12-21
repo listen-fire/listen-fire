@@ -52,6 +52,8 @@ export interface Fault {
   answer?: string;
   /** ...or answer 200 with this as the JSON body, whatever it is. */
   body?: string;
+  /** ...or start a 200 event stream, send one event that is not the answer, then cut the connection. */
+  streamCut?: true;
   /** ...or take the request and never answer it. */
   hang?: true;
   /** A tools/call the server acted on before the fault hit: the call is recorded, as a server that did the work and then failed to say so. */
@@ -244,6 +246,11 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
           return void res.end(fault.body);
         }
         if (fault.drop) return void req.socket.destroy();
+        if (fault.streamCut) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write(': working on it\n\n');
+          return void setTimeout(() => req.socket.destroy(), 20);
+        }
         if (fault.cut) {
           res.writeHead(200, { 'content-type': 'application/json', 'content-length': '5000' });
           res.write('{"jsonrpc":"2.0","id":3,"res');

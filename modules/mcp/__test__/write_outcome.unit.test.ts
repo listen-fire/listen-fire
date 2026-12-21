@@ -51,6 +51,42 @@ describe('a failed call to a tool that changes things', () => {
     expect((error as Error).message).toContain('the write may have been applied');
   });
 
+  it.each([
+    ['a 501', { status: 501 }],
+    ['a 502', { status: 502 }],
+    ['an event stream cut before the answer', { streamCut: true as const, afterActing: true as const }],
+    ['a JSON-RPC -32603 (internal error) after the tool ran', { body: '{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"internal error"}}', afterActing: true as const }],
+    ['a JSON-RPC error of a code of the server\'s own', { body: '{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"tool crashed"}}', afterActing: true as const }],
+  ])('%s may have applied, sent once', async (_name, fault) => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', ...fault });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(fake.requests.filter((r) => r === 'tools/call:create_issue')).toHaveLength(1);
+  });
+
+  it.each([
+    ['-32700 (parse error)', -32700],
+    ['-32600 (invalid request)', -32600],
+    ['-32601 (method not found)', -32601],
+  ])('a JSON-RPC %s was not applied', async (_name, code) => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', body: `{"jsonrpc":"2.0","id":3,"error":{"code":${code},"message":"refused"}}` });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  it('a 429, then a 500 on the attempt sent again, may have applied: two requests carried the call', async () => {
+    fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', status: 429, retryAfter: '1' }, { rpc: 'tools/call', tool: 'create_issue', status: 500 });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(fake.requests.filter((r) => r === 'tools/call:create_issue')).toHaveLength(2);
+  });
+
+  it.each([
+    ['initialize answered 500 every time', 'initialize'],
+    ['the tool list read failing before the call', 'tools/list'],
+  ])('%s was not applied: the call was never sent', async (_name, rpc) => {
+    fake.faults.push({ rpc, status: 500, times: 10 });
+    expect(await failureOf(adapter().createRecord(WRITE))).toBeInstanceOf(WriteNotAppliedError);
+    expect(fake.requests.filter((r) => r === 'tools/call:create_issue')).toHaveLength(0);
+  });
+
   it('a wait that ran out may have applied', async () => {
     fake.faults.push({ rpc: 'tools/call', tool: 'create_issue', hang: true, afterActing: true });
     const error = await failureOf(adapter({ timeoutMs: 300 }).createRecord(WRITE));
