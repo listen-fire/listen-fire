@@ -33,6 +33,8 @@ const DEP = 'lf-fixture-dep';
 const SCOPED = '@lf-fixture/scoped';
 const PEER = 'lf-fixture-peer';
 const EXTRA = 'lf-fixture-extra';
+/** Published for Windows only (`os: ["win32"]`): npm places it nowhere else, and the list still pins it. */
+const OTHER_OS = 'lf-fixture-win32-only';
 /** Never published: a name only an unpinned dependency gives. */
 const OPTIONAL = 'lf-fixture-optional';
 const HOSTS = ['doc.example'];
@@ -162,14 +164,21 @@ interface World {
 
 const DEAD_PROXY = 'http://127.0.0.1:9';
 
-async function world(options: { depFiles?: Record<string, string> } = {}): Promise<World> {
+interface WorldOptions {
+  /** More files of DEP's packed file. */
+  depFiles?: Record<string, string>;
+  /** Scripts in DEP's own package.json. */
+  depScripts?: Record<string, string>;
+}
+
+async function world(options: WorldOptions = {}): Promise<World> {
   const scratch = mkdtempSync(join(tmpdir(), 'lf-export-agrees-'));
   const list = await startFakeModulesList();
   closing.push(() => list.close());
   const registry = await startNpmRegistry();
   const pinned: Record<string, string> = {};
-  for (const name of [DEP, SCOPED, PEER, EXTRA]) {
-    const manifest = { name, version: '1.0.0', main: 'index.js' };
+  for (const name of [DEP, SCOPED, PEER, EXTRA, OTHER_OS]) {
+    const manifest = { name, version: '1.0.0', main: 'index.js', ...(name === DEP && options.depScripts !== undefined ? { scripts: options.depScripts } : {}), ...(name === OTHER_OS ? { os: ['win32'] } : {}) };
     const extra = name === DEP ? (options.depFiles ?? {}) : {};
     pinned[name] = registry.publish(name, '1.0.0', manifest, pack(scratch, { 'package.json': JSON.stringify(manifest), 'index.js': 'module.exports = "1.0.0";\n', ...extra }));
   }
@@ -387,7 +396,7 @@ test('a packed file the export check refuses for a dependency the list does not 
 // Packed files `listen-fire add` refuses (node_install.rs, at f63fae2122 for these first ones: files_in, pinned_tree, every_dependency_from_the_registry,
 // compare_disk), each refused by the export's check too. Not here: a .bin link that lands on node_modules itself, which npm does not make
 // (it reads a package's bin paths inside the package), so only the checks' own disk tests reach it.
-const REFUSED_BY_BOTH: { what: string; world?: { depFiles: Record<string, string> }; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp; code?: string }[] = [
+const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOptions; exportSays: RegExp; toolSays: RegExp; code?: string }[] = [
   {
     what: 'two names in the packed file that differ only by case',
     fixture: { files: [['INDEX.js', 'module.exports = 2;\n']] },
@@ -474,6 +483,23 @@ const REFUSED_BY_BOTH: { what: string; world?: { depFiles: Record<string, string
     toolSays: /declares in its package\.json that it reaches Doc\.example, and the modules list says it reaches doc\.example/,
     code: 'NODE_MODULE_HOSTS_DIFFER',
   },
+  // as_listed and declares_install_script at 008ed11927: a placed package whose own files declare an install script the list does not flag.
+  {
+    what: 'a placed package whose package.json names a postinstall script the shrinkwrap does not flag',
+    world: { depScripts: { postinstall: 'node -e 0' } },
+    fixture: {},
+    exportSays: /lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep declares an install script \(its package\.json names postinstall\), and .* does not flag it \(hasInstallScript\).*NODE_MODULE_LISTING_DIFFERS/,
+    toolSays: /that declare an install script are none, and of the packages npm placed they are .?lf-fixture-dep@1\.0\.0/,
+    code: 'NODE_MODULE_LISTING_DIFFERS',
+  },
+  {
+    what: 'a placed package with a binding.gyp the shrinkwrap does not flag',
+    world: { depFiles: { 'binding.gyp': '{"targets":[]}\n' } },
+    fixture: {},
+    exportSays: /lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep declares an install script \(it holds a binding\.gyp, which npm builds with node-gyp\).*NODE_MODULE_LISTING_DIFFERS/,
+    toolSays: /that declare an install script are none, and of the packages npm placed they are .?lf-fixture-dep@1\.0\.0/,
+    code: 'NODE_MODULE_LISTING_DIFFERS',
+  },
   {
     what: 'a package.json that is not a JSON object',
     fixture: { manifestText: '[]' },
@@ -549,6 +575,13 @@ const START_REFUSED: { what: string; installEntry: string; exportSays: RegExp; c
     code: 'NODE_MODULE_START_OUTSIDE',
   },
   {
+    // Rust's Path::join keeps an absolute path as it is, so listen-fire reads the file from the root of the machine.
+    what: 'a command whose file is an absolute path',
+    installEntry: INSTALL_ENTRY.replace(`command: [node, node_modules/`, `command: [node, /node_modules/`),
+    exportSays: /starts "\/node_modules\/@lf-test\/doc-module\/dist\/serve\.js", which is not there when read as listen-fire reads an absolute path.*NODE_MODULE_START_UNREADABLE/,
+    code: 'NODE_MODULE_START_UNREADABLE',
+  },
+  {
     what: 'an env that sets NODE_OPTIONS',
     installEntry: `${INSTALL_ENTRY}env:\n  NODE_OPTIONS: --require ./x.js\n`,
     exportSays: /sets "NODE_OPTIONS" in `env`.*NODE_MODULE_ENV_REFUSED/,
@@ -572,8 +605,9 @@ for (const { what, installEntry, exportSays, code, settings } of START_REFUSED) 
 }
 
 // The facts the export prints for the modules list are counted by the one rule: the number of entries under `packages` of the module's own
-// shrinkwrap, the root (the module) included, an optional package counted whether or not npm places it on this machine; and the entries that
-// declare install scripts. This fixture has no optional package, so that rule and the count of what npm placed (the tool at lf-joined7) agree.
+// shrinkwrap, the root included, leaving out only an entry marked `dev: true`, an optional package counted whether or not npm places it on this
+// machine; and the set of those entries that declare install scripts. This fixture has no optional package and no development entry, so that
+// rule and the count of what npm placed (the tool at lf-joined7) agree.
 test('the entry the export check prints, put in the list as it is, is the one listen-fire add installs', { skip: SKIP }, async () => {
   const at = await world();
   const { tarball, integrity } = packFixture(at);
@@ -601,7 +635,22 @@ test('the entry the export check prints, with its package count one less, is ref
 });
 
 // Waits for the tool's change (brief NODE-LIST-fix-4): `listen-fire add` counts the entries of the module's own shrinkwrap, so a module with an
-// optional package for another system installs with the count the export prints; until then the tool counts what npm placed on this machine.
+// optional package for another system installs with the count the export prints; until then the tool counts what npm placed on this machine
+// and refuses it. Built now, so that the change lifts the todo and nothing else.
 test('the entry the export check prints for a module with an optional package for another system is the one listen-fire add installs', { skip: SKIP, todo: 'waits for the tool counting the shrinkwrap entries, not what npm placed (NODE-LIST-fix-4)' }, async () => {
-  assert.fail('no fixture with an optional package for another system yet: it is built when the tool counts the shrinkwrap entries');
+  const at = await world();
+  const { tarball, integrity } = packFixture(at, {
+    manifest: (manifest) => void (manifest.optionalDependencies = { [OTHER_OS]: '1.0.0' }),
+    entries: (packages) => {
+      packages[''] = { ...packages[''], optionalDependencies: { [OTHER_OS]: '1.0.0' } };
+      packages[`node_modules/${OTHER_OS}`] = { version: '1.0.0', resolved: at.registry.tarballUrl(OTHER_OS, '1.0.0'), integrity: at.pinned[OTHER_OS], optional: true, os: ['win32'] };
+    },
+  });
+  const checked = await exportCheck(at, tarball);
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, /npm left out 1 optional package the list holds, which fails nothing: lf-fixture-win32-only@1\.0\.0/);
+  const entry = printedEntry(checked.out);
+  assert.equal(JSON.parse(JSON.stringify(entry)).node.versions['1.0.0'].packages, 6, 'the module, its four pinned packages and the one for Windows');
+  const added = await listenFireAdd(at, integrity, entry);
+  assert.equal(added.code, 0, added.out);
 });
