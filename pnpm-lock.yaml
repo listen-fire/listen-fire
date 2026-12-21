@@ -1796,7 +1796,7 @@ importers:
         specifier: 5.5.4
         version: 5.5.4
 
-  packages/role-parity-tests:
+  packages/parity-tests:
     devDependencies:
       '@listen-fire/engine-contracts':
         specifier: workspace:^

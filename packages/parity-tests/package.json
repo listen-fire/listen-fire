@@ -1,9 +1,9 @@
 {
-  "name": "@lf/role-parity-tests",
+  "name": "@lf/parity-tests",
   "private": true,
   "version": "0.0.0",
   "license": "Apache-2.0",
-  "description": "Tests that hold a role module's answers equal to those of the older Node module it replaces. They live here, not in the role module's folder, because that folder must stand alone once it moves to a repository of its own.",
+  "description": "Tests that hold a module's answers equal to those of the older module it replaces, by reading the older one from this repository. They live here, not in the module's folder, because that folder must stand alone once it moves to a repository of its own.",
   "engines": {
     "node": ">=24.20.0 <25"
   },
