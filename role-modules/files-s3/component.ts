@@ -19,5 +19,6 @@ export const files = componentRole({
     fetch: (url, init) => fetch(url, init),
     baseUrl: baseUrlOverride() ?? undefined,
     now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   })),
 });

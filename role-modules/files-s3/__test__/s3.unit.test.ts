@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION } from 'engine-contracts';
 import { MAY_HAVE_STORED_CODE } from '@listen-fire/module-kit/component/role_entry';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import { DEFAULT_MAX_FILE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS, MANIFEST, checkInstall, filesAnswer, withoutSecrets, type Reaching } from '../s3';
+import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TRIES, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_RETRY_AFTER_CAP_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_WAIT_MS, MANIFEST, checkInstall, filesAnswer, withoutSecrets, type Reaching } from '../s3';
 import { authorization, encodedPath } from '../sigv4';
 import { TEST_ACCESS_KEY_ID, TEST_BUCKET, TEST_REGION, TEST_SECRET_ACCESS_KEY, fakeS3, type FakeS3 } from './fake_s3';
 
@@ -31,8 +31,9 @@ const settings = (more: Record<string, unknown> = {}): Record<string, unknown> =
   ...more,
 });
 
-function reaching(baseUrl: string | undefined): Reaching {
-  return { fetch: (url, init) => fetch(url, init), baseUrl, now: () => Date.now() };
+/** Waits are recorded, not made: a test of tries does not wait the seconds a real store is given. */
+function reaching(baseUrl: string | undefined, waits: number[] = []): Reaching {
+  return { fetch: (url, init) => fetch(url, init), baseUrl, now: () => Date.now(), sleep: async (ms) => void waits.push(ms) };
 }
 
 async function ask(reach: Reaching, method: string, params: Record<string, unknown>, install: Record<string, unknown> = settings()) {
@@ -131,6 +132,10 @@ describe('the manifest', () => {
       ['path_style', false, true],
       ['max_file_bytes', false, true],
       ['request_timeout_ms', false, true],
+      ['max_tries', false, true],
+      ['retry_wait_ms', false, true],
+      ['retry_growth', false, true],
+      ['retry_after_cap_ms', false, true],
     ]);
   });
 });
@@ -197,6 +202,7 @@ describe('where it reaches', () => {
     },
     baseUrl: undefined,
     now: () => Date.now(),
+    sleep: async () => undefined,
   });
 
   test('AWS\'s own address holds the bucket in its host name, or in its path with path_style', async () => {
@@ -274,9 +280,10 @@ describe('the settings', () => {
     expect(DEFAULT_MAX_FILE_BYTES).toBe(16_777_216);
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(100_000);
     expect(() => checkInstall(settings())).not.toThrow();
+    expect([DEFAULT_MAX_TRIES, DEFAULT_RETRY_WAIT_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_AFTER_CAP_MS]).toEqual([4, 1000, 4, 10_000]);
     expect(() => checkInstall(settings({ max_file_bytes: '', request_timeout_ms: '' }))).not.toThrow();
-    expect(() => checkInstall(settings({ max_file_bytes: '2048', request_timeout_ms: 5000 }))).not.toThrow();
-    for (const name of ['max_file_bytes', 'request_timeout_ms']) {
+    expect(() => checkInstall(settings({ max_file_bytes: '2048', request_timeout_ms: 5000, max_tries: '2', retry_wait_ms: 10, retry_growth: '2', retry_after_cap_ms: '50' }))).not.toThrow();
+    for (const name of ['max_file_bytes', 'request_timeout_ms', 'max_tries', 'retry_wait_ms', 'retry_growth', 'retry_after_cap_ms']) {
       for (const bad of ['0', '-1', '1.5', 'many', '1e3x']) {
         expect(() => checkInstall(settings({ [name]: bad }))).toThrow(`the ${name} setting is "${bad}", which is not a positive whole number`);
       }
@@ -315,7 +322,7 @@ describe('a put the store may have kept', () => {
   test('a cut connection after the store kept the object is answered may_have_stored', async () => {
     const fake = await store();
     fake.dropNextPutAnswer();
-    const refused = refusalOf(await put(reaching(fake.url)));
+    const refused = refusalOf(await put(reaching(fake.url), settings({ max_tries: '1' })));
     expect(refused.code).toBe(MAY_HAVE_STORED_CODE);
     expect(refused.message).toContain('was sent to the store and was not answered');
     expect(fake.objects.has(KEY)).toBe(true);
@@ -334,7 +341,7 @@ describe('a put the store may have kept', () => {
   test.each([500, 503])('a put the store answered %i is answered may_have_stored: S3 may keep the object and still answer it', async (status) => {
     const fake = await store();
     fake.failNext(status, '<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>');
-    expect(refusalOf(await put(reaching(fake.url)))).toEqual({ code: MAY_HAVE_STORED_CODE, message: `the store answered ${status} (InternalError): We encountered an internal error.` });
+    expect(refusalOf(await put(reaching(fake.url), settings({ max_tries: '1' })))).toEqual({ code: MAY_HAVE_STORED_CODE, message: `the store answered ${status} (InternalError): We encountered an internal error.` });
   });
 
   test('a put the store answered 4xx, and a put refused before it was sent, are ordinary refusals', async () => {
@@ -410,5 +417,113 @@ describe('a refusal of the keys', () => {
     const refused = refusalOf(await ask(reaching(fake.url), 'files.open', { key: KEY }));
     expect(refused.code).toBe('store_failed');
     expect(refused.message).toBe(`the store answered ${status} (AccessDenied): Access Denied: check access_key_id, secret_access_key, region and the bucket's policy`);
+  });
+});
+
+describe('a request tried again', () => {
+  const FAULT = '<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>';
+
+  test.each([429, 503])('a put answered %i once is sent again with the same key and the same bytes, signed afresh, and is stored', async (status) => {
+    const fake = await store();
+    fake.failNext(status, FAULT);
+    const waits: number[] = [];
+    expect(resultOf(await put(reaching(fake.url, waits)))).toEqual({ key: KEY });
+    expect(fake.seen).toHaveLength(2);
+    expect(fake.seen.map((request) => request.method)).toEqual(['PUT', 'PUT']);
+    expect(fake.seen.map((request) => request.path)).toEqual([fake.seen[0].path, fake.seen[0].path]);
+    expect(fake.seen.map((request) => request.body.toString())).toEqual([BYTES.toString(), BYTES.toString()]);
+    expect(fake.objects.get(KEY)?.body.toString()).toBe(BYTES.toString());
+    expect(waits).toEqual([DEFAULT_RETRY_WAIT_MS]);
+  });
+
+  test('a put whose answer was lost is sent again with its bytes', async () => {
+    const fake = await store();
+    fake.dropNextPutAnswer();
+    expect(resultOf(await put(reaching(fake.url)))).toEqual({ key: KEY });
+    expect(fake.seen.map((request) => request.body.toString())).toEqual([BYTES.toString(), BYTES.toString()]);
+  });
+
+  test('a put the store never lets through is tried the bounded number of times and answers may_have_stored', async () => {
+    const waits: number[] = [];
+    const urls: string[] = [];
+    const bodies: number[] = [];
+    const reach: Reaching = {
+      fetch: async (url, init) => {
+        urls.push(url);
+        bodies.push(init.body?.length ?? 0);
+        return { status: 503, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+      baseUrl: undefined,
+      now: () => Date.now(),
+      sleep: async (ms) => void waits.push(ms),
+    };
+    expect(refusalOf(await put(reach)).code).toBe(MAY_HAVE_STORED_CODE);
+    expect(urls).toHaveLength(DEFAULT_MAX_TRIES);
+    expect(bodies).toEqual(new Array(DEFAULT_MAX_TRIES).fill(BYTES.length));
+    expect(waits).toEqual([1000, 4000, 16000]);
+  });
+
+  test('a put answered 429 on every try is an ordinary refusal, but one answered 503 first is not', async () => {
+    const answers = (statuses: number[]): Reaching => {
+      const left = [...statuses];
+      return { ...reaching(undefined), fetch: async () => ({ status: left.shift() ?? 200, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) }), baseUrl: 'http://127.0.0.1:1' };
+    };
+    expect(refusalOf(await put(answers([429, 429, 429, 429])))).toMatchObject({ code: 'store_failed' });
+    expect(refusalOf(await put(answers([503, 429, 429, 429])))).toMatchObject({ code: MAY_HAVE_STORED_CODE });
+    expect(refusalOf(await put(answers([429, 429, 429, 403])))).toMatchObject({ code: 'store_failed' });
+  });
+
+  test('a status under 500 other than 429 is final at once', async () => {
+    const fake = await store();
+    fake.failNext(400, '<Error><Code>InvalidArgument</Code><Message>No.</Message></Error>');
+    expect(refusalOf(await put(reaching(fake.url))).code).toBe('store_failed');
+    expect(fake.seen).toHaveLength(1);
+  });
+
+  test('an open answered 429 once is sent again and answers the bytes; an open that never gets through is refused after the bounded tries', async () => {
+    const fake = await store();
+    await put(reaching(fake.url));
+    fake.failNext(429, FAULT);
+    expect(resultOf(await ask(reaching(fake.url), 'files.open', { key: KEY }))).toEqual({ key: KEY, bytes: BYTES.toString('base64') });
+    let tries = 0;
+    const failing: Reaching = { ...reaching(fake.url), fetch: async () => { tries += 1; throw new Error('connection refused'); } };
+    expect(refusalOf(await ask(failing, 'files.open', { key: KEY })).code).toBe('store_unreachable');
+    expect(tries).toBe(DEFAULT_MAX_TRIES);
+  });
+
+  test('a Retry-After of whole seconds is waited out up to the cap; anything else gets the growing wait', async () => {
+    const waits: number[] = [];
+    const answers = [{ status: 429, after: '2' }, { status: 429, after: '3600' }, { status: 429, after: 'Wed, 21 Oct 2026 07:28:00 GMT' }, { status: 200, after: null }];
+    const reach: Reaching = {
+      fetch: async () => {
+        const next = answers.shift();
+        return { status: next?.status ?? 200, headers: { get: (name) => (name === 'retry-after' ? next?.after ?? null : null) }, arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+      baseUrl: undefined,
+      now: () => Date.now(),
+      sleep: async (ms) => void waits.push(ms),
+    };
+    await put(reach);
+    expect(waits).toEqual([2000, DEFAULT_RETRY_AFTER_CAP_MS, DEFAULT_RETRY_WAIT_MS * DEFAULT_RETRY_GROWTH ** 2]);
+  });
+
+  test('the settings change the tries and the waits', async () => {
+    const waits: number[] = [];
+    const tries: number[] = [];
+    const reach: Reaching = {
+      fetch: async () => {
+        tries.push(1);
+        return { status: 500, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+      baseUrl: undefined,
+      now: () => Date.now(),
+      sleep: async (ms) => void waits.push(ms),
+    };
+    await put(reach, settings({ max_tries: '3', retry_wait_ms: '10', retry_growth: '2' }));
+    expect(tries).toHaveLength(3);
+    expect(waits).toEqual([10, 20]);
+    tries.length = 0;
+    await put(reach, settings({ max_tries: '1' }));
+    expect(tries).toHaveLength(1);
   });
 });

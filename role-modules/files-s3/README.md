@@ -34,6 +34,10 @@ Every number the module fixes has a default and an override on the connection. A
 - `path_style` (optional): `true` puts the bucket in the address path (`https://s3.<region>.amazonaws.com/<bucket>/<key>`) rather than its host name (`https://<bucket>.s3.<region>.amazonaws.com/<key>`). Default `false`. A bucket whose name has a dot needs it, as its certificate does not cover the host name.
 - `max_file_bytes` (optional): the most bytes of one file put or opened. Default 16777216, the host's own cap (`LF_ROLE_FILE_MAX_BYTES`), which applies first.
 - `request_timeout_ms` (optional): how long one request to the store may take. Default 100000, under the 120 seconds the host gives a files call (`LF_ROLE_FILES_DEADLINE_MS`).
+- `max_tries` (optional): how many times in all one request is tried (see "Tries" below). Default 4. `1` tries once.
+- `retry_wait_ms` (optional): the wait before the second try when the store sent no `Retry-After`, in milliseconds. Default 1000.
+- `retry_growth` (optional): what each wait is multiplied by after the first. Default 4, so the waits are 1, 4 and 16 seconds.
+- `retry_after_cap_ms` (optional): the longest a `Retry-After` from the store is waited out, in milliseconds. Default 10000.
 - `base_url_override` (asked by `listen-fire connect` for every role module that reaches a vendor): the address of a store that is not AWS (MinIO, Cloudflare R2, a test fake), such as `http://127.0.0.1:9000`. The bucket is then always in the path, after the address's own path. The module is lent that address's origin besides the hosts below.
 
 listen-fire runs at most 8 calls at once on one copy of a files module (`LF_ROLE_FILES_CALLS_IN_FLIGHT`). A call past that waits its turn within its 120 seconds, and fails saying it waited for its turn if the time runs out first, at that moment even while every place is held. At most 32 calls may wait (`LF_ROLE_FILES_CALLS_WAITING`); one that arrives past that is refused at once saying the module is busy.
@@ -46,12 +50,15 @@ The manifest declares `reachesAnyHost` with the sentence "An S3 bucket's address
 
 Each request carries `Authorization`, `x-amz-date` and `x-amz-content-sha256` (the SHA-256 of the body, computed by the module) and is signed with SigV4 for the `s3` service, with the kit's `sha256` and `hmacSha256`. The secret key is not sent. A failure's text holds the store's own error code and message with every run of 6 or more characters of either key taken out; a store that sends a key back in another form (encoded, reversed, split apart) is not caught.
 
-A put may have stored the object when its request was sent and not answered (the connection was cut or refused, or `request_timeout_ms` passed), or when the store answered a status of 500 or more (S3 can keep the object and still answer 500 or 503). The module cannot tell, so it answers the code `may_have_stored`, and the host keeps the file's row; `listen-fire files collect` then deletes the object. A put refused before it was sent (its request is built whole, signature and headers, before anything is sent), or one the store answered with a status under 500, is an ordinary refusal and the host forgets the row. A put is not retried.
+## Tries
+
+Every request (put, owns, open, delete) is tried again when the store answers 429 or a status of 500 or more, or does not answer (the connection was cut or refused, or `request_timeout_ms` passed). Any other answer is final at once. A try is the same request again: the same key and the same bytes, signed afresh with a new `x-amz-date`. A put of the same bytes to the same key is the same object whether or not an earlier try stored it, so trying again is sound. There are at most `max_tries` tries in all. Before the next try the module waits the store's `Retry-After` (whole seconds, up to `retry_after_cap_ms`); with none, it waits `retry_wait_ms`, then that times `retry_growth` for each try after. The waits come on top of `request_timeout_ms` for every try, so a store that never answers can hold a call past the host's 120 seconds for it.
+
+A put may have stored the object when a try was sent and not answered (the connection was cut or refused, or `request_timeout_ms` passed), or when the store answered a status of 500 or more (S3 can keep the object and still answer 500 or 503). When the tries are used up and any try of the put was like that, the module answers the code `may_have_stored`, and the host keeps the file's row; `listen-fire files collect` then deletes the object. A put refused before it was sent (its request is built whole, signature and headers, before anything is sent), one whose every try the store answered 429, or one the store answered with a status under 500 and no try was uncertain, is an ordinary refusal and the host forgets the row.
 
 ## What it does not do
 
 - It does not do a multipart upload: a file is one `PUT`, so a file past the 5 GB S3 takes for one request is not stored (the 16 MiB default is far below it).
-- It does not retry a request.
 - It does not read a temporary session token: the keys are long lived access keys.
 
 ## Building and testing
