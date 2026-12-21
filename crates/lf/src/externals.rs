@@ -616,7 +616,7 @@ impl Reach {
     pub async fn lease(&self) -> Result<Reached, String> {
         match self {
             Reach::Url(url) => Ok(Reached::Served(Lease::remote(url))),
-            Reach::Process(process) => process.lease().await.map(Reached::Served),
+            Reach::Process(process) => process.lease().await.map(Reached::Served).map_err(String::from),
             #[cfg(feature = "wasm")]
             Reach::Component(module) => Ok(Reached::Component(module.clone())),
         }

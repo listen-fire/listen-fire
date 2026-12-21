@@ -215,7 +215,7 @@ impl ModuleProcess {
     /// Its address for one call: the process started (or started again,
     /// after a crash, an idle stop, or a mount it lacks), and kept from an
     /// idle stop until the lease is dropped.
-    pub async fn lease(&self) -> Result<Lease, String> {
+    pub async fn lease(&self) -> Result<Lease, NotStarted> {
         list_unlisted();
         let _starting = self.host.starting.lock().await;
         let launch = {
@@ -245,7 +245,7 @@ impl ModuleProcess {
             HostKey::Own(_) => (launch, Vec::new()),
         };
         let (label, starting, socket) = (self.host_label(), launch.clone(), self.host.socket.clone());
-        let started = watcher().spawn(async move { spawn(&label, &starting, socket.as_deref()).await }).await.map_err(|e| format!("{}: {e}", self.host_label()))??;
+        let started = watcher().spawn(async move { spawn(&label, &starting, socket.as_deref()).await }).await.map_err(|e| NotStarted::Failed(format!("{}: {e}", self.host_label())))??;
         record(started.child_id, &launch);
         let mut state = lock(&self.host.state);
         state.generation += 1;
@@ -283,7 +283,7 @@ impl ModuleProcess {
     /// the caller's thread waits on that client.
     pub async fn start(&self) -> Result<(), String> {
         let process = self.clone();
-        watcher().spawn(async move { process.lease().await.map(drop) }).await.map_err(|e| format!("{}: {e}", self.host_label()))?
+        watcher().spawn(async move { process.lease().await.map(drop).map_err(String::from) }).await.map_err(|e| format!("{}: {e}", self.host_label()))?
     }
 
     /// Whether `other` is the same process (a module reached again, under a
@@ -508,19 +508,52 @@ pub fn stop_all() {
     }
 }
 
+/// Why a module's process was not started: a check of its start refused it, under the refusal's own name, or
+/// the start itself failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotStarted {
+    Refused(crate::installed::Refusal),
+    Failed(String),
+}
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotStarted::Refused(refusal) => refusal.fmt(f),
+            NotStarted::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for NotStarted {
+    fn from(message: String) -> NotStarted {
+        NotStarted::Failed(message)
+    }
+}
+
+impl From<NotStarted> for String {
+    fn from(not_started: NotStarted) -> String {
+        not_started.to_string()
+    }
+}
+
+/// An installed Node module's checks run first, on what is on disk now (`Launch::node`), then `start` runs the
+/// launch they produced.
+async fn spawn(label: &str, launch: &Launch, socket: Option<&std::path::Path>) -> Result<Running, NotStarted> {
+    match &launch.node {
+        Some(node) => {
+            let (node, base) = (node.clone(), launch.clone());
+            let checked = tokio::task::spawn_blocking(move || node.launch(&base)).await.map_err(|e| format!("{label}: {e}"))?.map_err(NotStarted::Refused)?;
+            Ok(start(label, &checked, socket).await?)
+        }
+        None => Ok(start(label, launch, socket).await?),
+    }
+}
+
 /// Start `launch` and learn where it answers: told to listen on `socket`
 /// (`MODULE_SOCKET`; else, or when it ignores that, loopback TCP on `PORT=0`),
 /// it prints `listening unix:<socket>` or `listening <port>`.
-async fn spawn(label: &str, launch: &Launch, socket: Option<&std::path::Path>) -> Result<Running, String> {
-    let checked;
-    let launch = match &launch.node {
-        Some(node) => {
-            let (node, base) = (node.clone(), launch.clone());
-            checked = tokio::task::spawn_blocking(move || node.launch(&base)).await.map_err(|e| format!("{label}: {e}"))??;
-            &checked
-        }
-        None => launch,
-    };
+async fn start(label: &str, launch: &Launch, socket: Option<&std::path::Path>) -> Result<Running, String> {
     if let Some(socket) = socket {
         let _ = std::fs::remove_file(socket);
     }

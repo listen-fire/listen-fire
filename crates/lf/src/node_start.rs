@@ -813,6 +813,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_the_checks_refuse_reaches_the_roles_caller_under_the_refusals_own_name() {
+        for broken in [Broken::Record, Broken::LookupAbove] {
+            let (at, starts, _) = reached("30000");
+            // As the role's lock entry gives it: no command of its own, the Node start to check.
+            let module = ProcessModule { dir: at.held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start_of(&at)) };
+            // A name of its own: the process pool is shared by every test in this binary.
+            let name = format!("ocr=@acme/doc-{}", uuid::Uuid::new_v4());
+            let client = crate::slot_client::SlotClient::start("ocr", &name, &module, &std::collections::BTreeMap::new()).unwrap();
+            broken.apply(&at);
+            let refused = client.call_async_coded("manifest", Default::default()).await.err().expect("the start is refused");
+            assert_eq!(refused.code, broken.code(), "{broken:?}: {refused:?}");
+            assert!(refused.stands_alone(), "{refused:?}");
+            assert_eq!(starts_in(&starts), 0, "{broken:?}: nothing was started");
+        }
+    }
+
+    #[tokio::test]
     async fn every_spawn_runs_the_checks_again_and_a_refused_one_starts_nothing() {
         for broken in [Broken::Record, Broken::LookupAbove] {
             // A restart after a crash.
@@ -821,14 +838,14 @@ pub(crate) mod tests {
             assert_eq!(starts_in(&starts), 1, "the first call started it");
             broken.apply(&at);
             tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            let refused = process.lease().await.err().expect("the restart is refused");
+            let refused = process.lease().await.err().expect("the restart is refused").to_string();
             assert!(refused.contains(&format!("({})", broken.code())), "{broken:?}: {refused}");
             assert_eq!(starts_in(&starts), 1, "{broken:?}: nothing was started again");
             let _ = std::fs::remove_file(&starts);
             // A first start delayed after the client was built.
             let (at, starts, process) = reached("30000");
             broken.apply(&at);
-            let refused = process.lease().await.err().expect("the delayed start is refused");
+            let refused = process.lease().await.err().expect("the delayed start is refused").to_string();
             assert!(refused.contains(&format!("({})", broken.code())), "{broken:?}: {refused}");
             assert_eq!(starts_in(&starts), 0, "{broken:?}: nothing was started");
             let _ = std::fs::remove_file(&starts);

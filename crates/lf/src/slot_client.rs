@@ -102,6 +102,17 @@ impl From<crate::secrets_family::SecretError> for SlotError {
     }
 }
 
+/// A process the checks of its start refused reaches the caller under the refusal's own name, so `runs show` names
+/// the cause; any other failed start is the module not reached.
+impl From<crate::module_hosts::NotStarted> for SlotError {
+    fn from(not_started: crate::module_hosts::NotStarted) -> SlotError {
+        match not_started {
+            crate::module_hosts::NotStarted::Refused(refusal) => SlotError::refused(refusal.code, refusal.message),
+            crate::module_hosts::NotStarted::Failed(message) => SlotError::transport(message),
+        }
+    }
+}
+
 impl SlotError {
     fn transport(message: String) -> SlotError {
         SlotError { code: TRANSPORT_CODE.into(), message, data: None, decided: Decided::Unreached }
@@ -688,7 +699,7 @@ impl Target {
     async fn lease(&self) -> Result<Address<'_>, SlotError> {
         match self {
             Target::Url { base_url, bearer } => Ok(Address::Leased(Lease::remote(base_url), bearer.as_deref())),
-            Target::Process { process, token } => Ok(Address::Leased(process.lease().await.map_err(SlotError::transport)?, Some(token.as_str()))),
+            Target::Process { process, token } => Ok(Address::Leased(process.lease().await.map_err(SlotError::from)?, Some(token.as_str()))),
             #[cfg(feature = "wasm")]
             Target::Kept(kept) => Ok(Address::Kept(kept)),
         }
