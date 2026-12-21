@@ -1562,7 +1562,7 @@ test('a process module (no lf block, an lf-external yaml beside its package.json
   assert.match(readme, /externals\/procy\//);
   assert.match(readme, /externals\/procy_ocr\//);
   assert.match(readme, /@listen-fire\/procy/);
-  assert.match(readme, /`npm-shrinkwrap\.json`, which pins every package `listen-fire add` installs for it, peers included; a person who installs the package with npm directly gets its peers at whatever version npm picks that day\./);
+  assert.match(readme, /`npm-shrinkwrap\.json`, which pins every package `listen-fire add` installs for it, peers included, at the versions the module\'s own tests ran on; a person who installs the package with npm directly gets its peers at whatever version npm picks that day\./);
   assert.ok(!/\{\{|^listen-fire add /m.test(readme), readme);
   assert.ok(!/\{\{/.test(fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8')));
   assert.ok(said.some((line) => /process module/.test(line) && /component/.test(line) && /registry/.test(line) && /modules list/.test(line) && /modules test/.test(line)), said.join('\n'));
