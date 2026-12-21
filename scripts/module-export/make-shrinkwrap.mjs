@@ -117,7 +117,8 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
   const nodes = new Map(); // path -> { key, name, version, entry, edges }
   // The lock's value for a dependency: `1.2.3`, `1.2.3(peer@1.0.0)`, an alias `real@1.2.3`, or a tarball `file:...`.
   const resolveTarget = (name, value) => {
-    const aliased = /^\d/.test(value) ? null : /^(@?[^@]+)@(.+)$/.exec(value);
+    // A tarball's address (`file:...`) holds a ':' before any '@', and a peer suffix `(x@1)` follows the value: neither is an alias.
+    const aliased = /^\d/.test(value) ? null : /^(@[^/@:()]+\/[^/@:()]+|[^/@:()]+)@/.exec(value);
     return aliased === null ? { key: `${name}@${value}`, realName: name } : { key: value, realName: aliased[1], alias: name };
   };
   const entryOf = ({ key, realName }, where) => {
@@ -268,8 +269,9 @@ export function checkShrinkwrap({ shrinkwrap, packageJson, semver }) {
 function run(args) {
   const [givenFolder, ...rest] = args;
   if (givenFolder === undefined) throw new Refusal('usage: node scripts/make-shrinkwrap.mjs <module folder> [--lock <pnpm-lock.yaml>]');
-  const folder = path.resolve(givenFolder);
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  // Real paths on both sides: a shell's path can pass through a link, as macOS's /var does to /private/var.
+  const folder = fs.realpathSync(givenFolder);
+  const root = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
   const lockAt = rest[0] === '--lock' ? path.resolve(rest[1]) : path.join(root, 'pnpm-lock.yaml');
   if (!fs.existsSync(lockAt)) throw new Refusal(`Expected ${lockAt}, the lock file of the install; found none.`);
   const offline = process.env.LF_OFFLINE_PROOF === '1';

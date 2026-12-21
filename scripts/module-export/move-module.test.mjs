@@ -1885,6 +1885,44 @@ test('shrinkwrap: a package that is a local tarball is refused, except in the of
   assert.match(standIns[0], /@listen-fire\/module-runtime@0\.12\.9: the checksum is that of the tarball packed from the engine checkout/);
 });
 
+test('shrinkwrap: a tarball dependency that carries a peer suffix, as the offline install writes it, is found by its key', () => {
+  const tgz = 'file:../../tarballs/module-runtime-0.12.9.tgz';
+  const peerTgz = 'file:../../tarballs/contracts-0.18.0.tgz';
+  const lock = `lockfileVersion: '9.0'
+
+importers:
+
+  modules/procy:
+    dependencies:
+      '@listen-fire/module-runtime':
+        specifier: file:/tarballs/module-runtime-0.12.9.tgz
+        version: ${tgz}(@listen-fire/contracts@${peerTgz})
+
+packages:
+
+  '@listen-fire/module-runtime@${tgz}':
+    resolution: {integrity: ${SRI('a')}, tarball: ${tgz}}
+    version: 0.12.9
+
+  '@listen-fire/contracts@${peerTgz}':
+    resolution: {integrity: ${SRI('b')}, tarball: ${peerTgz}}
+    version: 0.18.0
+
+snapshots:
+
+  '@listen-fire/module-runtime@${tgz}(@listen-fire/contracts@${peerTgz})':
+    dependencies:
+      '@listen-fire/contracts': ${peerTgz}
+
+  '@listen-fire/contracts@${peerTgz}': {}
+`;
+  const { shrinkwrap, standIns } = makeShrinkwrap({ lock: readFullLock(lock), importer: 'modules/procy', manifest: { name: 'x', version: '1.0.0', dependencies: { '@listen-fire/module-runtime': '^0.12.9' } }, offline: true });
+  assert.deepEqual(Object.keys(shrinkwrap.packages), ['', 'node_modules/@listen-fire/contracts', 'node_modules/@listen-fire/module-runtime']);
+  assert.equal(shrinkwrap.packages['node_modules/@listen-fire/module-runtime'].version, '0.12.9');
+  assert.deepEqual(shrinkwrap.packages['node_modules/@listen-fire/module-runtime'].dependencies, { '@listen-fire/contracts': '0.18.0' });
+  assert.equal(standIns.length, 2);
+});
+
 test('shrinkwrap: the one made for a process module carries the versions the install chose under the engine\'s audit overrides, and the check of the overrides reads the shrinkwrap too', () => {
   const lock = SHRINK_LOCK.replaceAll('shared@2.0.0', 'shared@1.4.9').replaceAll('shared: 2.0.0', 'shared: 1.4.9');
   const overrides = [{ key: 'shared@>=1.0.0 <1.5.0', value: '^1.5.0' }];
@@ -1923,6 +1961,11 @@ test('make-shrinkwrap.mjs: writes npm-shrinkwrap.json beside the package file fr
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stdout, /wrote modules\/procy\/npm-shrinkwrap\.json: 7 packages of @listen-fire\/procy 0\.12\.8, each with a sha512 checksum/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8')), shrinkOf().shrinkwrap);
+  // Through a link to the repository, as a shell's /var is to /private/var.
+  const alias = path.join(scratch(), 'alias');
+  fs.symlinkSync(root, alias);
+  const linked = spawnSync(process.execPath, [path.join(alias, 'scripts/make-shrinkwrap.mjs'), path.join(alias, 'modules/procy'), '--lock', path.join(alias, 'pnpm-lock.yaml')], { cwd: alias, encoding: 'utf8' });
+  assert.equal(linked.status, 0, linked.stderr);
   const inActions = run({ LF_OFFLINE_PROOF: '1', GITHUB_ACTIONS: 'true' });
   assert.equal(inActions.status, 1);
   assert.match(inActions.stderr, /Expected no LF_OFFLINE_PROOF in GitHub Actions/);
