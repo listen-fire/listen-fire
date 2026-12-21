@@ -4,7 +4,9 @@
 // Every test gives the client a fixed number of answers, so a read that does
 // not stop where it should fails at once ("no answer left") instead of hanging.
 
-import { lentContext, refusingFiles, refusingKv } from 'module-kit/in_process';
+import { refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
+import type { StreamingFetch } from 'module-kit/request_body';
 import { googleDriveClientFrom } from '../drive_module';
 import { GoogleDriveClient } from '../drive/drive_client';
 import { driveSettingsFrom } from '../settings';
@@ -118,7 +120,7 @@ describe('the setting upload_sends, as the module hands it to its client', () =>
   /** A Google that opens a session, cuts every PUT, and holds one byte more each time it is asked. */
   async function sendsBefore(settings: Record<string, string>): Promise<unknown> {
     let held = 0;
-    const fetch: typeof globalThis.fetch = async (_url, init) => {
+    const fetch: StreamingFetch = async (_url, init) => {
       if (init?.method === 'POST') return new Response(null, { status: 200, headers: { Location: 'https://drive.test/upload?upload_id=s' } });
       const range = new Headers(init?.headers).get('content-range') ?? '';
       if (!range.startsWith('bytes */')) throw new TypeError('fetch failed: the connection was reset');
@@ -131,7 +133,15 @@ describe('the setting upload_sends, as the module hands it to its client', () =>
         credential: { name: 'google', fields: async () => ({ access_token: 'tok' }), update: async () => {} },
         fetch,
         log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-        files: refusingFiles('no files here'),
+        files: {
+          put: async () => {
+            throw new Error('no files here');
+          },
+          read: () => {
+            throw new Error('no files here');
+          },
+        },
+        validateResults: false,
         kv: refusingKv('no store here'),
         baseUrlOverride: 'https://drive.test',
         constructionArgs: settings,
