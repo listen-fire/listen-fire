@@ -3648,11 +3648,13 @@ test('judge-packed.mjs --component, run as the verify job runs it: a clean file 
   assert.match(outside.stderr, /Expected --component to name the component under/);
 });
 
-test('the CONTRIBUTING of a module with a component describes the release in four jobs: the push by push-component.sh, with no npm right, before the npm step, which downloads no program; and the known limit of the installer', () => {
+test('the CONTRIBUTING of a module with a component describes the release in five jobs: the push by push-component.sh, with no npm right, before the npm step, which downloads no program; and the known limit of the installer', () => {
   const text = fs.readFileSync(path.join(here, 'templates/CONTRIBUTING.md'), 'utf8');
   assert.doesNotMatch(text, /Pushing the tag runs the check again/);
   for (const said of [
-    'Pushing the tag runs four jobs',
+    'Pushing the tag runs five jobs',
+    'The judge job installs nothing, restores no cache and fetches no tool',
+    'The judge does not cover the built files: the WebAssembly file and anything under `dist/` are the word of the verify job that built them.',
     'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.',
     'The publish job starts once the WebAssembly file is in the registry.',
     'It runs Node, git and npm, and downloads no program.',
