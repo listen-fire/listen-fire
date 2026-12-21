@@ -1029,7 +1029,8 @@ const checkModuleRoot = (manifest) => {
   put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
   put(root, 'NOTICE', 'notice\n');
   put(root, 'bin/corepack', '#!/bin/sh\nexit 0\n');
-  put(root, 'bin/listen-fire', '#!/bin/sh\nexit 0\n');
+  // Each call is recorded, so a test can say which commands the check ran and on which folder.
+  put(root, 'bin/listen-fire', '#!/bin/sh\necho "$@" >> "$(dirname "$0")/../listen-fire-calls.txt"\nexit 0\n');
   fs.chmodSync(path.join(root, 'bin/corepack'), 0o755);
   fs.chmodSync(path.join(root, 'bin/listen-fire'), 0o755);
   put(root, 'modules/foo/package.json', JSON.stringify({ name: '@listen-fire/foo', version: '1.0.0', publishTo: 'ghcr.io/x/foo', lf: { name: '@lf/foo', component: 'dist/foo.wasm' }, ...manifest }));
@@ -1083,6 +1084,15 @@ test('check-module: an adapter with no test script or no type check script fails
   }
 });
 
+test('check-module: a module that fills a role runs the kit (modules test) on its own folder, as an adapter does, and says nothing of skipping it', () => {
+  const root = checkModuleRoot({ private: true, lf: { name: '@lf/foo', role: 'files', component: 'dist/foo.wasm' } });
+  const result = checkModule(root);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(fs.readFileSync(path.join(root, 'listen-fire-calls.txt'), 'utf8').split('\n').includes('modules test modules/foo'), 'modules test was called with the module\'s folder');
+  assert.match(result.stdout, /== foo: modules test, with listen-fire /);
+  assert.doesNotMatch(result.stdout + result.stderr, /does not take a module/);
+});
+
 test('check-module: what a role module skips is kept, one line each, in .checked/<name>.skipped', () => {
   const root = checkModuleRoot({ private: true, lf: { name: '@lf/foo', role: 'files', component: 'dist/foo.wasm' } });
   const result = checkModule(root);
@@ -1090,7 +1100,6 @@ test('check-module: what a role module skips is kept, one line each, in .checked
   assert.deepEqual(fs.readFileSync(path.join(root, '.checked/foo.skipped'), 'utf8').split('\n').filter(Boolean), [
     'type-check (no code:type-check script; it fills the files role)',
     'unit tests (no test script; it fills the files role)',
-    'the kit run (modules test; it does not take a module that fills the files role yet)',
   ]);
 });
 
