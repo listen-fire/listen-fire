@@ -1006,6 +1006,20 @@ test('pins: a direct pin is scoped to the module that declares the package, one 
   assert.ok(overrideKeys(pin).every((key) => key.includes('>')));
 });
 
+test('pins: a prerelease satisfies a range only when the range names a prerelease of the same version', () => {
+  const lock = "lockfileVersion: '9.0'\n\npackages:\n\n  tldts-core@1.2.3-beta.1:\n    resolution: {integrity: x}\n\nsnapshots:\n\n  tldts-core@1.2.3-beta.1: {}\n";
+  const pinned = (range) => pinFor({ name: 'tldts-core', version: '9.9.9' }, { dependencies: { 'tldts-core': range } }, { lock });
+  pinRefusal(() => pinned('^1.2.0'), /"\^1\.2\.0"/);
+  assert.equal(pinned('^1.2.3-beta.0').version, '1.2.3-beta.1');
+  const manifests = manifestsOf({ dependencies: { 'tldts-core': '^1.2.0' } });
+  pinRefusal(() => checkPacked({ manifests, packed: [{ name: 'tldts-core', version: '1.2.3-beta.1' }], semver, engine: '/checkout' }), /to satisfy the range/);
+  assert.equal(checkPacked({ manifests: manifestsOf({ dependencies: { 'tldts-core': '^1.2.3-beta.0' } }), packed: [{ name: 'tldts-core', version: '1.2.3-beta.1' }], semver, engine: '/checkout' }).length, 1);
+  const root = fs.realpathSync(scratch());
+  put(root, 'foo/node_modules/tldts-core/package.json', JSON.stringify({ version: '1.2.3-beta.1' }));
+  pinRefusal(() => checkInstalled({ modulesFolder: root, manifests, packed: [{ name: 'tldts-core', version: '1.2.3-beta.1' }], semver }), /resolved to 1\.2\.3-beta\.1/);
+  assert.equal(semver.satisfies('1.2.3-beta.1', '^1.2.0'), false);
+});
+
 test('pins: a version outside the declared range is refused, naming the range and what the lock file holds', () => {
   pinRefusal(() => pinFor({ name: 'tldts-core', version: '10.1.0' }, { dependencies: { 'tldts-core': '^10.0.0' } }), /"\^10\.0\.0" \(modules\/foo\/package\.json\).*it holds 6\.1\.44, 7\.0\.1/);
 });

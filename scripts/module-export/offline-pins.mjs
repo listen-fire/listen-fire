@@ -80,7 +80,7 @@ export function checkPacked({ manifests, packed, semver, engine }) {
     }
     for (const { where, field, range } of declared) {
       rangeOf({ semver, name, range, where });
-      if (!semver.satisfies(version, range, { includePrerelease: true })) {
+      if (!semver.satisfies(version, range)) {
         throw new Refusal(`Expected ${engine}'s ${name} ${version} to satisfy the range ${where} declares for it in ${field}, "${range}"; it does not. The proof would install the checkout's package in place of the one the module asks for.`);
       }
       lines.push(`${name} ${version}: packed from ${engine}; ${where} declares "${range}" in ${field}, which it satisfies`);
@@ -105,7 +105,7 @@ export function checkInstalled({ modulesFolder, manifests, packed, semver }) {
         }
         const version = JSON.parse(fs.readFileSync(file, 'utf8')).version;
         rangeOf({ semver, name, range, where });
-        if (!semver.satisfies(version, range, { includePrerelease: true })) {
+        if (!semver.satisfies(version, range)) {
           throw new Refusal(`Expected the install to give ${where} ${name} a version in "${range}" (${field}); it resolved to ${version}.`);
         }
         lines.push(`${where} ${field} ${name} "${range}": installed ${version}, from ${packedNames.has(name) ? 'the tarball packed from the engine checkout' : 'the pnpm store'}`);
@@ -210,7 +210,7 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
       throw new Refusal(`Expected a module to declare ${name}, which the offline install could not find (${version}); none does, and pnpm names no package that asked for it, so the proof cannot say which range a pin would have to meet.`);
     }
     for (const each of declared) rangeOf({ semver, name, range: each.range, where: each.where });
-    const fits = held.filter((candidate) => declared.every(({ range }) => semver.satisfies(candidate, range, { includePrerelease: true }))).sort(semver.compare);
+    const fits = held.filter((candidate) => declared.every(({ range }) => semver.satisfies(candidate, range))).sort(semver.compare);
     if (fits.length === 0) {
       throw new Refusal(`Expected the engine's lock file to hold a ${name} in ${declared.map(({ where, range }) => `"${range}" (${where})`).join(' and ')}, for pnpm's ${version} is not in the store; it holds ${held.length === 0 ? 'none' : held.join(', ')}.`);
     }
@@ -228,7 +228,7 @@ export function decide({ missing, manifests, lock, parentDependencies, semver, e
     throw new Refusal(`Expected to read the range ${parentId} declares for ${name}, in pnpm's cached list of ${parent.name}'s versions; found none, so the proof cannot judge a held ${name} against it.`);
   }
   rangeOf({ semver, name, range, where: `${parentId}'s package.json` });
-  const fits = fromParent.filter((candidate) => semver.satisfies(candidate, range, { includePrerelease: true })).sort(semver.compare);
+  const fits = fromParent.filter((candidate) => semver.satisfies(candidate, range)).sort(semver.compare);
   if (fits.length === 0) {
     throw new Refusal(`Expected the engine's lock file to give ${parentId} a ${name} in its declared range "${range}"; it gives ${fromParent.join(', ')}, and the store lacks ${name} ${version}.`);
   }
