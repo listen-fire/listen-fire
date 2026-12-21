@@ -145,6 +145,11 @@ node -p 'JSON.stringify(require(process.argv[1]).pnpm.overrides, null, 2)' "$scr
 # A package the install names as missing is pinned (scripts/offline-pins.mjs) to the version the engine's lock file holds, and only when that version
 # satisfies the range the declaring package gives; otherwise the proof stops, naming the range. Every pin is printed and counted in the last line.
 pins="$scratch/pins.json"
+if [ -n "${LF_ENGINE_LOCK:-}" ]; then
+  [ -f "$LF_ENGINE_LOCK" ] || { echo "Expected LF_ENGINE_LOCK to name a lock file; found $LF_ENGINE_LOCK, which is not one." >&2; exit 2; }
+  export LF_ENGINE_LOCK
+  stood_in "the holds and pins read the lock file $LF_ENGINE_LOCK (from another commit of the engine) in place of the checkout's own"
+fi
 step "3. install, offline"
 "$here/scripts/offline-install.sh" "$scratch/repo" "$engine" "$pins" "$scratch"
 

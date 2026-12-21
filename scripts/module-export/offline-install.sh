@@ -6,6 +6,9 @@
 #
 #   scripts/offline-install.sh <written repository> <engine checkout> <pins record file> <scratch folder for the install log>
 #
+# LF_ENGINE_LOCK names another lock file for the holds and pins to read in place of the checkout's own: a module moved out of an older commit
+# (a ref in which the checkout's lock still held its packages) needs the lock of that commit.
+#
 # The engine's audit overrides (the checkout's package.json) bound every pin: a version one of them forbids is never pinned (offline-pins.mjs).
 set -euo pipefail
 
@@ -15,15 +18,16 @@ engine="$2"
 pins="$3"
 scratch="$4"
 here="$(cd "$(dirname "$0")/.." && pwd)"
+lock="${LF_ENGINE_LOCK:-$engine/pnpm-lock.yaml}"
 
 installed=no
-tries="$(node "$here/scripts/offline-pins.mjs" bound --lock "$engine/pnpm-lock.yaml" --modules "$repo/modules")"
+tries="$(node "$here/scripts/offline-pins.mjs" bound --lock "$lock" --modules "$repo/modules")"
 echo "the install may try $tries times (the dependency lines of the modules' closure in the engine's lock file, up to a hard cap)"
 pinned=0
 for attempt in $(seq 1 "$tries"); do
   if (cd "$repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
   pinned=0
-  node "$here/scripts/offline-pins.mjs" pin --log "$scratch/install.log" --lock "$engine/pnpm-lock.yaml" --package "$repo/package.json" --modules "$repo/modules" --engine "$engine" --pins "$pins" --audit "$engine/package.json" || pinned=$?
+  node "$here/scripts/offline-pins.mjs" pin --log "$scratch/install.log" --lock "$lock" --package "$repo/package.json" --modules "$repo/modules" --engine "$engine" --pins "$pins" --audit "$engine/package.json" || pinned=$?
   # 3: the log names no missing package, so the install's own failure is what is reported below.
   [ "$pinned" -ne 3 ] || break
   [ "$pinned" -eq 0 ] || exit 1
