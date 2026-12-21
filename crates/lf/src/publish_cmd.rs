@@ -302,7 +302,7 @@ fn regular_file_size(path: &Path) -> Result<Option<u64>, String> {
     }
 }
 
-fn read_package(folder: &Path) -> Result<Map<String, Value>, Refusal> {
+pub(crate) fn read_package(folder: &Path) -> Result<Map<String, Value>, Refusal> {
     let path = folder.join("package.json");
     match regular_file_size(&path) {
         Ok(Some(size)) if size > MOST_PACKAGE_BYTES => return Err(unreadable(folder, "it is larger than 1 MiB, the most listen-fire reads of a package.json")),

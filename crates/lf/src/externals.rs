@@ -1826,9 +1826,9 @@ pub fn kit_role_module(project_root: &Path) -> Result<Option<Installed>, Refusal
     KitTold::from_env().map_or(Ok(None), |told| told.role_module(project_root))
 }
 
-/// Whether this command runs in the project `modules test` made, with its module's folder.
-pub fn in_kit_project(project_root: &Path) -> bool {
-    KitTold::from_env().is_some_and(|told| told.module.split_once('=').is_some_and(|(name, _)| told.folder_of(project_root, name).is_some()))
+/// Whether this command runs in the project `modules test` made for a module that fills a role; an adapter's kit project is not one.
+pub fn in_kit_project_for_a_role(project_root: &Path) -> bool {
+    matches!(kit_role_module(project_root), Ok(Some(_)))
 }
 
 /// What `modules test` told the command it started.
@@ -1859,6 +1859,11 @@ impl KitTold {
         let Some(folder) = self.folder_of(project_root, name) else { return Ok(None) };
         #[cfg(feature = "kit")]
         {
+            // A folder that declares no role is an adapter's, which this path must leave exactly as it was: never read it strictly here.
+            let package = crate::publish_cmd::read_package(Path::new(&folder)).ok();
+            if package.as_ref().and_then(|package| package.get("lf")).and_then(|lf| lf.get("role")).is_none() {
+                return Ok(None);
+            }
             let module = crate::publish_cmd::read_module_folder(Path::new(&folder))?;
             if module.role.is_none() || module.name != name {
                 return Ok(None);
@@ -2129,6 +2134,8 @@ pub(crate) mod tests {
         assert_eq!(folders.told(&format!("@acme/other={}", echo.display())).role_module(&kit_project).unwrap(), None, "a name the folder does not give");
         std::fs::write(echo.join("package.json"), package("")).unwrap();
         assert_eq!(told.role_module(&kit_project).unwrap(), None, "an adapter is not a role module");
+        std::fs::write(echo.join("package.json"), r#"{ "name": "@listen-fire/echo", "lf": { "reaches": ["api.echo.example"] } }"#).unwrap();
+        assert_eq!(told.role_module(&kit_project).unwrap(), None, "an adapter's folder is never read by the publish rules here, so one with no lf.name runs as before");
     }
 
     #[test]
