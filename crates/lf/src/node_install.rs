@@ -5,7 +5,7 @@
 //! folder take the module's place. npm runs no install scripts, so nothing from the package has run when the
 //! checks are made; on any refusal the staging folder is removed and `lf.lock` is not written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,8 +41,8 @@ pub struct NodeInstall<'a> {
     pub edits_gitignore: bool,
     /// The hosts the list entry says the module reaches, which its own `lfNode` block must say too.
     pub hosts: Hosts<'a>,
-    /// The list entry's facts of this version: its count of packages and its install scripts are held to what npm
-    /// placed.
+    /// The list entry's facts of this version: its count of packages and its install scripts are held to the
+    /// package's shrinkwrap.
     pub listed: &'a NodeVersion,
 }
 
@@ -141,7 +141,7 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     };
     let mut lines = vec![
         format!("{name} {} is a Node module, not a WebAssembly component.", node.version),
-        format!("  The modules list says: npm will fetch and install {packages} on this machine, {user}: {} on disk.", on_disk(node.installed_bytes)),
+        format!("  The modules list says: npm will fetch and install up to {packages} on this machine, {user}: {} on disk.", on_disk(node.installed_bytes)),
         format!("  It runs as a program of its own, on node {} ({here}). npm {OLDEST_NPM} or later installs it.", node.engines.text()),
         "  listen-fire does not limit what it does. It can reach any address, read and write any file".to_string(),
         "  your user can, and start other programs.".to_string(),
@@ -167,7 +167,7 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
         ),
     });
     lines.push("  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.".to_string());
-    lines.push("  It checks the list's count of packages and its install scripts against what npm placed, not the size on disk.".to_string());
+    lines.push("  It checks the list's count of packages and its install scripts against the shrinkwrap, not the size on disk.".to_string());
     lines
 }
 
@@ -359,6 +359,7 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     check_bytes(&bytes, install)?;
     let tarball = Tarball::read(&bytes, install)?;
     let pinned = pinned_tree(&tarball, &registry, install)?;
+    as_listed(&pinned, install)?;
     write_lock(&folder, &tarball, &pinned, Written { file: &file, install }).map_err(not_written)?;
     let ci = ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--install-strategy=hoisted", "--legacy-peer-deps=false"];
     let (status, said) = passed_on(npm_in(npm, &ci));
@@ -368,7 +369,7 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     compare_placed(&folder, &pinned, install)?;
     compare_disk(&folder, &pinned, install)?;
     compare_unpacked(&folder, &tarball, install)?;
-    as_listed(&folder, install)?;
+    placed_scripts_flagged(&folder, &pinned, install)?;
     only_what_was_written(&folder, &file, install)?;
     // The package.json npm placed is, byte for byte, the one read here.
     hosts_agree(&tarball.package, install)?;
@@ -690,6 +691,35 @@ struct PinnedTree {
     packages: BTreeMap<String, PinnedPackage>,
     /// The shrinkwrap's own entries, written into the staging folder's lock as they are.
     entries: Map<String, Value>,
+    facts: PinnedFacts,
+}
+
+/// The two facts a list entry states of a version, read from the package's pinned list (its shrinkwrap), so they are
+/// the same on every machine. The entry's package count must equal the number of entries under `packages` of the
+/// module's own shrinkwrap, the root included, leaving out only an entry marked `dev: true` (npm never places one
+/// for an install). Its install scripts are the set of those counted entries whose shrinkwrap entry declares
+/// `hasInstallScript`, each written `name@version`, sorted.
+#[derive(Debug, Clone, PartialEq)]
+struct PinnedFacts {
+    packages: u64,
+    install_scripts: BTreeSet<String>,
+}
+
+/// The root, `""`, is the module itself, written as its package and the version being installed.
+fn pinned_facts(entries: &Map<String, Value>, top: &str, version: &str) -> PinnedFacts {
+    let mut packages = 0;
+    let mut install_scripts = BTreeSet::new();
+    for (path, entry) in entries.iter().filter(|(_, entry)| entry.get("dev") != Some(&Value::Bool(true))) {
+        packages += 1;
+        if entry.get("hasInstallScript") == Some(&Value::Bool(true)) {
+            let (name, version) = match path.as_str() {
+                "" => (top, version),
+                _ => (names_along(path).and_then(|names| names.last().copied()).unwrap_or(path), entry.get("version").and_then(Value::as_str).unwrap_or_default()),
+            };
+            install_scripts.insert(format!("{name}@{version}"));
+        }
+    }
+    PinnedFacts { packages, install_scripts }
 }
 
 fn tree_differs(install: &NodeInstall<'_>, what: String) -> Refusal {
@@ -710,6 +740,9 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
     let top = install.pin.package.clone();
     let whose = format!("{}'s {SHRINKWRAP}", wanted(install));
     let entries = tarball.shrinkwrap.get("packages").and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("{whose} has no \"packages\": it is not a lock npm 7 or later wrote")))?;
+    if !entries.contains_key("") {
+        return Err(tree_differs(install, format!("{whose} has no entry \"\" for the package itself under \"packages\"")));
+    }
     let mut packages = BTreeMap::new();
     let mut written = Map::new();
     for (path, entry) in entries.iter().filter(|(path, _)| !path.is_empty()) {
@@ -750,7 +783,8 @@ fn pinned_tree(tarball: &Tarball, registry: &str, install: &NodeInstall<'_>) -> 
         packages.insert(path.clone(), PinnedPackage { version: field("version").to_string(), integrity: field("integrity").to_string(), may_be_absent });
         written.insert(path.clone(), entry.clone());
     }
-    let tree = PinnedTree { top, packages, entries: written };
+    let facts = pinned_facts(entries, &top, install.version);
+    let tree = PinnedTree { top, packages, entries: written, facts };
     every_dependency_from_the_registry(&tree, &tarball.package, install)?;
     every_dependency_pinned(&tree, &tarball.package, install)?;
     Ok(tree)
@@ -877,41 +911,48 @@ fn compare_placed(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -
     differences(placed, expected, &whose).map_err(|what| tree_differs(install, what))
 }
 
-/// What the list entry says and the warning printed as its word, held to what npm placed, counted as the list's own
-/// check counts it: the packages in npm's record (the module included), and each of them that npm records as having
-/// an install script or whose package.json declares one (`preinstall`, `install`, `postinstall`, or node-gyp's
-/// `binding.gyp`). The size on disk is the list's word only: it is not compared.
-fn as_listed(folder: &Path, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+/// What the list entry says and the warning printed as its word, held to the package's shrinkwrap (`PinnedFacts`)
+/// before npm installs anything. The size on disk is the list's word only: it is not compared.
+fn as_listed(tree: &PinnedTree, install: &NodeInstall<'_>) -> Result<(), Refusal> {
     let differs = |what: String| Refusal { code: "NODE_MODULE_LISTING_DIFFERS", message: format!("The modules list says {what}. Nothing from it ran. {}", install.outcome) };
-    let record = std::fs::read(folder.join(PLACED_RECORD)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-    let placed = record.as_ref().and_then(|record| record.get("packages")).and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("npm left no record of what it installed ({PLACED_RECORD})")))?;
-    let count = placed.len() as u64;
-    if count != install.listed.packages {
-        return Err(differs(format!("{} {} has {} packages, and npm placed {count} (the module included)", install.name, install.version, install.listed.packages)));
+    let PinnedFacts { packages, install_scripts } = &tree.facts;
+    if *packages != install.listed.packages {
+        return Err(differs(format!("{} {} has {} packages, and its shrinkwrap pins {packages} (the module included)", install.name, install.version, install.listed.packages)));
     }
-    let mut scripted: Vec<String> = placed
-        .iter()
-        .filter(|(at, entry)| declares_install_script(&folder.join(at), entry))
-        .map(|(at, entry)| {
-            let name = entry.get("name").and_then(Value::as_str).unwrap_or_else(|| at.rsplit("node_modules/").next().unwrap_or(at));
-            format!("{name}@{}", entry.get("version").and_then(Value::as_str).unwrap_or_default())
-        })
-        .collect();
-    scripted.sort();
     let mut listed = install.listed.install_scripts.clone();
     listed.sort();
-    if scripted != listed {
+    let pinned: Vec<String> = install_scripts.iter().cloned().collect();
+    if pinned != listed {
         let named = |packages: &[String]| match packages {
             [] => "none".to_string(),
             some => some.iter().map(|package| shown(package)).collect::<Vec<_>>().join(", "),
         };
         return Err(differs(format!(
-            "the packages of {} {} that declare an install script are {}, and of the packages npm placed they are {}",
+            "the packages of {} {} that declare an install script are {}, and its shrinkwrap flags {}",
             install.name,
             install.version,
             named(&listed),
-            named(&scripted)
+            named(&pinned)
         )));
+    }
+    Ok(())
+}
+
+/// A check of this machine: every package npm placed that declares an install script (npm records one, or its
+/// package.json declares `preinstall`, `install` or `postinstall`, or it ships node-gyp's `binding.gyp`) is one
+/// its shrinkwrap flags, so a package that hides its scripts from the shrinkwrap is refused by name.
+fn placed_scripts_flagged(folder: &Path, tree: &PinnedTree, install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let record = std::fs::read(folder.join(PLACED_RECORD)).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let placed = record.as_ref().and_then(|record| record.get("packages")).and_then(Value::as_object).ok_or_else(|| tree_differs(install, format!("npm left no record of what it installed ({PLACED_RECORD})")))?;
+    for (at, entry) in placed.iter().filter(|(at, entry)| declares_install_script(&folder.join(at), entry)) {
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or_else(|| at.rsplit("node_modules/").next().unwrap_or(at));
+        let package = format!("{name}@{}", entry.get("version").and_then(Value::as_str).unwrap_or_default());
+        if !tree.facts.install_scripts.contains(&package) {
+            return Err(tree_differs(
+                install,
+                format!("npm placed {} at {}, whose package.json declares an install script, and {}'s {SHRINKWRAP} does not flag it (hasInstallScript)", shown(&package), shown(at), wanted(install)),
+            ));
+        }
     }
     Ok(())
 }
@@ -1201,7 +1242,7 @@ mod tests {
             lines.join("\n"),
             [
                 "ocr=@lf/gcp-document-ai 0.13.0 is a Node module, not a WebAssembly component.",
-                "  The modules list says: npm will fetch and install 63 packages on this machine, as your user (henry): 49 MB on disk.",
+                "  The modules list says: npm will fetch and install up to 63 packages on this machine, as your user (henry): 49 MB on disk.",
                 "  It runs as a program of its own, on node >=24 (this machine has v24.23.0). npm 10 or later installs it.",
                 "  listen-fire does not limit what it does. It can reach any address, read and write any file",
                 "  your user can, and start other programs.",
@@ -1212,7 +1253,7 @@ mod tests {
                 "  The entry says it is built from \"https://github.com/listen-fire/gcp-document-ai\" at 3f2a91c (npm's provenance statement).",
                 "  npm runs none of the packages' install scripts. The modules list says: 1 of them declares one: protobufjs@7.4.0.",
                 "  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.",
-                "  It checks the list's count of packages and its install scripts against what npm placed, not the size on disk.",
+                "  It checks the list's count of packages and its install scripts against the shrinkwrap, not the size on disk.",
             ]
             .join("\n")
         );
@@ -1229,6 +1270,38 @@ mod tests {
         let lines = warning_lines(&Warning { name: &posing.name, listing: &posing, node: &node }, &machine);
         assert!(lines.contains(&"  Its author says it holds a key: \"x.\\\" Before each start listen-fire hashes every file \\\\ again.\"".to_string()), "{lines:?}");
         assert_eq!([on_disk(999), on_disk(4096), on_disk(91_000_000)], ["999 bytes", "4 kB", "91 MB"]);
+    }
+
+    #[test]
+    fn the_lists_facts_are_read_from_the_shrinkwrap_the_same_on_every_machine() {
+        let facts = |packages: Value| pinned_facts(packages.as_object().unwrap(), "@acme/top", "1.0.0");
+        let scripts = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<BTreeSet<String>>();
+        // The root is the module; an optional package for another system counts, placed here or not.
+        let other_system = facts(json!({
+            "": { "name": "@acme/top", "version": "1.0.0", "optionalDependencies": { "w": "1.0.0" } },
+            "node_modules/dep": { "version": "1.0.0", "hasInstallScript": true },
+            "node_modules/w": { "version": "1.0.0", "optional": true, "os": ["win32"], "hasInstallScript": true },
+        }));
+        assert_eq!(other_system, PinnedFacts { packages: 3, install_scripts: scripts(&["dep@1.0.0", "w@1.0.0"]) });
+        // An entry marked dev: true is never placed by an install: it is not counted, nor its scripts.
+        let dev = facts(json!({
+            "": { "version": "1.0.0" },
+            "node_modules/lint": { "version": "2.0.0", "dev": true, "hasInstallScript": true },
+            "node_modules/both": { "version": "1.0.0", "devOptional": true },
+        }));
+        assert_eq!(dev, PinnedFacts { packages: 2, install_scripts: scripts(&[]) });
+        // One name@version with an install script at two places is written once.
+        let twice = facts(json!({
+            "": { "version": "1.0.0", "hasInstallScript": true },
+            "node_modules/x": { "version": "2.0.0" },
+            "node_modules/a/node_modules/x": { "version": "1.0.0", "hasInstallScript": true },
+            "node_modules/b/node_modules/x": { "version": "1.0.0", "hasInstallScript": true },
+            "node_modules/a": { "version": "1.0.0" },
+            "node_modules/b": { "version": "1.0.0" },
+        }));
+        assert_eq!(twice, PinnedFacts { packages: 6, install_scripts: scripts(&["@acme/top@1.0.0", "x@1.0.0"]) });
+        // Only a flag of true counts, as the list's check reads it.
+        assert_eq!(facts(json!({ "": {}, "node_modules/s": { "version": "1.0.0", "hasInstallScript": "yes" } })).install_scripts, scripts(&[]));
     }
 
     fn tree() -> BTreeMap<String, PinnedPackage> {

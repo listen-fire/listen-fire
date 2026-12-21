@@ -192,6 +192,10 @@ export interface Top {
   files?: Record<string, string>;
   /** Fields laid over the dependency's shrinkwrap entry as it is written. */
   entry?: Record<string, unknown>;
+  /** A shrinkwrap with no entry "" for the package itself. */
+  rootless?: boolean;
+  /** Fields laid over each optional dependency's shrinkwrap entry as it is written. */
+  optionalEntry?: Record<string, unknown>;
   /** The package's `lfNode` block; `null` leaves it out. By default it reaches the list entry's host. */
   lfNode?: unknown;
   /** Fields laid over the package.json inside the file. */
@@ -212,6 +216,7 @@ export function publishTop(at: World, version: string, top: Top = {}): string {
     ...(name === DEP ? { hasInstallScript: true } : {}),
     ...(peer ? { peer: true } : {}),
     ...(name === DEP ? top.entry : {}),
+    ...(name in (top.optional ?? {}) ? top.optionalEntry : {}),
   });
   const left = top.unpinned === true ? [] : (top.unpinned ?? []);
   const packages: Record<string, unknown> = { '': { name: PACKAGE, version, dependencies, ...optional, ...(top.peers ? { peerDependencies: top.peers } : {}) } };
@@ -223,6 +228,7 @@ export function publishTop(at: World, version: string, top: Top = {}): string {
     'lf-external.yaml': 'name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n',
     ...top.files,
   };
+  if (top.rootless) delete packages[''];
   if (top.unpinned !== true) files['npm-shrinkwrap.json'] = JSON.stringify({ name: PACKAGE, version, lockfileVersion: 3, requires: true, packages });
   return at.registry.publish(PACKAGE, version, { ...manifest, version }, pack(at.scratch, files));
 }

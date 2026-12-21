@@ -55,7 +55,7 @@ test('add installs the package into lf-modules and pins its integrity', { skip: 
   writeFileSync(join(at.dir, 'package.json'), '{"name": "the-persons-own"}\n');
   const added = await run(at, ['add', NAME, '--yes']);
   assert.equal(added.code, 0, added.out);
-  assert.match(added.out, /@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\.\n {2}The modules list says: npm will fetch and install 2 packages on this machine, as your user/);
+  assert.match(added.out, /@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\.\n {2}The modules list says: npm will fetch and install up to 2 packages on this machine, as your user/);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), added.out);
   assert.ok(existsSync(join(installed(at, PACKAGE), 'npm-shrinkwrap.json')), 'npm keeps the shrinkwrap in the installed package');
   assert.equal(JSON.parse(readFileSync(join(installed(at, DEP), 'package.json'), 'utf8')).version, '1.0.0', 'the dependency is the version the shrinkwrap pins, though 1.1.0 is in its range');
@@ -85,28 +85,73 @@ test("a file whose package.json names another version than the entry's is refuse
   nothingLeft(at, undefined);
 });
 
-test("a list entry whose count of packages or install scripts differs from what npm placed is refused by name", { skip: SKIP }, async () => {
+test("a list entry whose count of packages or install scripts differs from its shrinkwrap is refused by name before npm runs", { skip: SKIP }, async () => {
   const at = await world();
   const integrity = publishTop(at, '1.0.0');
+  const npm = loggingNpm(at);
   const cases: [Record<string, unknown>, RegExp][] = [
-    [{ packages: 3 }, /The modules list says @acme\/doc 1\.0\.0 has 3 packages, and npm placed 2 \(the module included\)\. Nothing from it ran\./],
+    [{ packages: 3 }, /The modules list says @acme\/doc 1\.0\.0 has 3 packages, and its shrinkwrap pins 2 \(the module included\)\. Nothing from it ran\./],
     [
       { installScripts: [] },
-      /The modules list says the packages of @acme\/doc 1\.0\.0 that declare an install script are none, and of the packages npm placed they are lf-fixture-dep@1\.0\.0\. Nothing from it ran\./,
+      /The modules list says the packages of @acme\/doc 1\.0\.0 that declare an install script are none, and its shrinkwrap flags lf-fixture-dep@1\.0\.0\. Nothing from it ran\./,
     ],
   ];
   for (const [change, says] of cases) {
     at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), ...change } }));
-    const refused = await run(at, ['add', NAME, '--yes']);
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
     assert.equal(refused.code, 1, refused.out);
     assert.match(refused.out, says);
     assert.match(refused.out, /\(NODE_MODULE_LISTING_DIFFERS\)/);
-    assert.equal(lockText(at), undefined);
-    assert.equal(existsSync(join(at.dir, 'lf-modules', '@acme', 'doc')), false, 'nothing is placed');
+    assert.ok(!npm.commands().includes('ci'), `npm ci ran: ${npm.commands().join(' ')}`);
+    nothingLeft(at, undefined);
   }
   // The size on disk is the list's word only.
   at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), installedBytes: 1 } }));
   assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+});
+
+test("an optional package for another system, which npm does not place here, is counted as its shrinkwrap pins it", { skip: SKIP }, async () => {
+  const at = await world();
+  const other = process.platform === 'win32' ? 'linux' : 'win32';
+  const integrity = publishTop(at, '1.0.0', { optional: { [EXTRA]: '1.0.0' }, optionalEntry: { optional: true, os: [other] } });
+  // The module, its dependency and the optional package: 3, placed here or not.
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), packages: 2 } }));
+  const off = await run(at, ['add', NAME, '--yes']);
+  assert.equal(off.code, 1, off.out);
+  assert.match(off.out, /The modules list says @acme\/doc 1\.0\.0 has 2 packages, and its shrinkwrap pins 3 \(the module included\)\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_LISTING_DIFFERS\)/);
+  nothingLeft(at, undefined);
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), packages: 3 } }));
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.equal(existsSync(installed(at, EXTRA)), false, `npm placed the package for ${other} here`);
+  assert.ok(existsSync(installed(at, DEP)));
+});
+
+test('a shrinkwrap with no entry for the package itself is refused before npm runs', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0', { rootless: true });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), packages: 1 } }));
+  const npm = loggingNpm(at);
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /@lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json has no entry "" for the package itself under "packages"\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  assert.ok(!npm.commands().includes('ci'), npm.commands().join(' '));
+  nothingLeft(at, undefined);
+});
+
+test("a placed package whose package.json declares an install script that its shrinkwrap does not flag is refused by name", { skip: SKIP }, async () => {
+  const at = await world();
+  // The shrinkwrap hides the dependency's postinstall; the list entry says what the shrinkwrap says.
+  const integrity = publishTop(at, '1.0.0', { entry: { hasInstallScript: undefined } });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), installScripts: [] } }));
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(
+    refused.out,
+    /npm placed lf-fixture-dep@1\.0\.0 at node_modules\/lf-fixture-dep, whose package\.json declares an install script, and @lf-test\/doc-module@1\.0\.0's npm-shrinkwrap\.json does not flag it \(hasInstallScript\)\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/,
+  );
+  assert.equal(existsSync(at.marker), false, 'the install script ran');
+  nothingLeft(at, undefined);
 });
 
 test('a version without npm-shrinkwrap.json is refused', { skip: SKIP }, async () => {
