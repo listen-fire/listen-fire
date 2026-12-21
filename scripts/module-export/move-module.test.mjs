@@ -3809,7 +3809,7 @@ test('the CONTRIBUTING of a module with a component describes the release in fiv
   assert.doesNotMatch(text, /Pushing the tag runs the check again/);
   for (const said of [
     'Pushing the tag runs five jobs',
-    'The judge job installs nothing, restores no cache and fetches no tool',
+    "The judge job runs three actions fetched by tag (`actions/checkout@v4`, `actions/setup-node@v4`, which downloads Node itself, and `actions/download-artifact@v4`), then git, Node and this repository's scripts; it installs no package, runs no installer, installs no listen-fire and restores no cache.",
     'The judge does not cover the built files: the WebAssembly file and anything under `dist/` are the word of the verify job that built them.',
     'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.',
     'The publish job starts once the WebAssembly file is in the registry.',

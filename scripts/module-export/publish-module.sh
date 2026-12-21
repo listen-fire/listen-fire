@@ -57,7 +57,7 @@
 # job's output). A process module's publish.yml gives it from the verify job, a
 # fresh checkout in which none of the repository's packages is installed. A
 # module with a component's publish.yml gives it from the judge job, which
-# installs nothing and judges the files the verify job uploaded; that verify job
+# installs no package and judges the files the verify job uploaded; that verify job
 # installs the packages and runs the whole check, so the built files are its
 # word. By hand, with no --gate-passed, the gate runs here. The gate reads the
 # npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
