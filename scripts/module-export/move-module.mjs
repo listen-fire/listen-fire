@@ -576,7 +576,7 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
       }
       out[key] = section;
     } else if (key === 'files' && processModule && Array.isArray(value)) {
-      // npm does not publish the shrinkwrap on its own: it must be named. The check job makes it from the install's lock file just before it packs.
+      // npm does not publish the shrinkwrap on its own: it must be named. The check job has npm make it just before it packs.
       out[key] = value.includes(SHRINKWRAP_FILE) ? value : [...value, SHRINKWRAP_FILE];
     } else if (key === 'repository') {
       out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };

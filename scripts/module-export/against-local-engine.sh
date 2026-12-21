@@ -195,11 +195,12 @@ prove_process() {
   mkdir "$unpacked"
   tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$unpacked"
   [ -f "$unpacked/package/npm-shrinkwrap.json" ] || { echo "Expected the npm tarball of $module to carry npm-shrinkwrap.json; it carries none." >&2; exit 1; }
-  stood_in "$module: npm-shrinkwrap.json is made from the offline install's pnpm-lock.yaml (with this proof's holds and pins), the checksum of each engine package is that of the tarball packed from the checkout, and the tree is laid out by scripts/make-shrinkwrap.mjs; a release makes it from an install against the npm registry"
-  # npm itself reads the file as one consistent tree: no network, and none of this machine user's npm settings (a scratch home, cache and config).
+  stood_in "$module: npm did not make npm-shrinkwrap.json: scripts/make-shrinkwrap.mjs --lock made it from the offline install's pnpm-lock.yaml (with this proof's holds and pins, peers included), the checksum of each engine package is that of the tarball packed from the checkout, and the tree is laid out by that script; a release has npm make it against the npm registry (--npm), and the release's install and compare step (scripts/install-matches-shrinkwrap.mjs) did not run against the real registry"
+  # npm reads the file as one tree, peers included: no network, and none of this machine user's npm settings (a scratch home, cache and config).
+  # It shows only that the file is consistent with itself: nothing is installed, so it proves nothing about what an install gives.
   mkdir -p "$scratch/npm-home"
-  (cd "$unpacked/package" && HOME="$scratch/npm-home" npm_config_userconfig="$scratch/npm-home/npmrc" npm_config_globalconfig="$scratch/npm-home/npmrc-global" npm_config_cache="$scratch/npm-home/cache" npm_config_offline=true npm ls --package-lock-only --omit=dev --omit=peer --all >"$scratch/npm-ls-$module.log" 2>&1) || { cat "$scratch/npm-ls-$module.log" >&2; echo "Expected npm ls --package-lock-only to read the npm-shrinkwrap.json of $module as a consistent tree; it did not (above)." >&2; exit 1; }
-  echo "npm reads the npm-shrinkwrap.json of $module as a consistent tree ($(grep -c 'node_modules/' "$unpacked/package/npm-shrinkwrap.json") packages)"
+  (cd "$unpacked/package" && HOME="$scratch/npm-home" npm_config_userconfig="$scratch/npm-home/npmrc" npm_config_globalconfig="$scratch/npm-home/npmrc-global" npm_config_cache="$scratch/npm-home/cache" npm_config_offline=true npm ls --package-lock-only --omit=dev --all >"$scratch/npm-ls-$module.log" 2>&1) || { cat "$scratch/npm-ls-$module.log" >&2; echo "Expected npm ls --package-lock-only to read the npm-shrinkwrap.json of $module, peers included, as a consistent tree; it did not (above)." >&2; exit 1; }
+  echo "npm ls --package-lock-only reads the npm-shrinkwrap.json of $module as one consistent tree, peers included ($(node -p 'const p = require(process.argv[1]).packages; const e = Object.values(p).slice(1); `${e.length} packages, ${e.filter((x) => x.peer).length} of them peers`' "$unpacked/package/npm-shrinkwrap.json")): the file agrees with itself; npm installed nothing, so this proves no install"
   project="$scratch/process-$module"
   mkdir "$project"
   (cd "$project" && "$lf" init proj)

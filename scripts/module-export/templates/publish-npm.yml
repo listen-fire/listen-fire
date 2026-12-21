@@ -14,10 +14,15 @@ name: publish
 # no npm token is stored. The npm package's trusted publisher names this file
 # and that environment.
 #
-# The tarball the check job builds holds npm-shrinkwrap.json (scripts/make-shrinkwrap.mjs, made
-# from the lock file of the install that honoured the engine's audit overrides, and
-# checked again by scripts/pack-module.mjs), so one published version always installs
-# the same packages. Provenance: the publish job asks npm for a provenance statement
+# The tarball the check job builds holds npm-shrinkwrap.json, the list of every package
+# a person's npm installs for it, peers included. npm makes it in the check job, against
+# the npm registry, with the engine's audit overrides (scripts/make-shrinkwrap.mjs --npm,
+# which then checks that each entry is the registry's file with a sha512 checksum, that
+# no audit override forbids one, and that it agrees with package.json; scripts/pack-module.mjs
+# checks the packed copy again). Then scripts/install-matches-shrinkwrap.mjs installs the
+# tarball with npm in an empty folder, install scripts off, development packages left out,
+# and fails the release by name on any package more, less or different from the list.
+# Provenance: the publish job asks npm for a provenance statement
 # (npm_config_provenance), which names this repository, this workflow and the commit, signed
 # with the job's OIDC token (id-token: write). It needs the package.json "repository" field
 # to name this repository, which the move writes.
@@ -70,6 +75,10 @@ jobs:
         env:
           FOLDER: ${{ steps.module.outputs.folder }}
         run: scripts/check-module.sh "$FOLDER"
+      - name: The npm tarball installs exactly the list it carries
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: node scripts/install-matches-shrinkwrap.mjs ".checked/${FOLDER#modules/}.tgz" --registry https://registry.npmjs.org/
       - name: Upload the npm tarball the check tested, with its sha256
         uses: actions/upload-artifact@v4
         with:

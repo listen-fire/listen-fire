@@ -56,12 +56,15 @@ export function brokenOverride({ name, version, parent, overrides, semver }) {
     const segments = segmentsOf(key);
     const last = segments[segments.length - 1];
     if (last.name !== name) continue;
+    // Which versions an override names includes prereleases (4.4.1-beta.1 is inside "<4.5.5"), so none passes unjudged; whether the version is
+    // inside the value does not, so a prerelease passes only when the value itself admits it (^4.5.6-beta.0 admits 4.5.6-beta.1).
+    const names = { includePrerelease: true };
     if (segments.length > 1) {
       const above = segments[segments.length - 2];
       if (parent === undefined || parent.name !== above.name) continue;
-      if (above.range !== undefined && !semver.satisfies(parent.version, rangeOf(semver, above.range, `the override "${key}"`))) continue;
+      if (above.range !== undefined && !semver.satisfies(parent.version, rangeOf(semver, above.range, `the override "${key}"`), names)) continue;
     }
-    if (last.range !== undefined && !semver.satisfies(version, rangeOf(semver, last.range, `the override "${key}"`))) continue;
+    if (last.range !== undefined && !semver.satisfies(version, rangeOf(semver, last.range, `the override "${key}"`), names)) continue;
     if (!semver.satisfies(version, rangeOf(semver, value, `the value of the override "${key}"`))) return { key, value };
   }
   return undefined;
@@ -95,11 +98,24 @@ export function checkInstalled({ lock, overrides, semver, pins = [] }) {
 
 /** The same check on the packages a shrinkwrap lists, which is what a person's npm will install. */
 export function checkShrinkwrapPackages({ shrinkwrap, overrides, semver }) {
-  const entries = Object.entries(shrinkwrap.packages ?? {}).filter(([at]) => at !== '');
+  const all = shrinkwrap.packages ?? {};
+  const entries = Object.entries(all).filter(([at]) => at !== '');
   const nameOf = (at, entry) => entry.name ?? at.replace(/^(?:.*\/)?node_modules\//, '');
   const packages = entries.map(([at, entry]) => ({ name: nameOf(at, entry), version: entry.version }));
+  // A dependency line holds a range when npm wrote the list (an exact version when this repository's converter did), so the version a
+  // parent gets is that of the copy Node finds from the parent's folder: the nearest node_modules/<name> on the way up.
+  const found = (from, name) => {
+    for (let at = from; ; at = at.replace(/\/?node_modules\/(?:@[^/]+\/)?[^/]+$/, '')) {
+      const entry = all[`${at === '' ? '' : `${at}/`}node_modules/${name}`];
+      if (entry !== undefined) return entry;
+      if (at === '') return undefined;
+    }
+  };
   const edges = entries.flatMap(([at, entry]) =>
-    Object.entries({ ...entry.dependencies, ...entry.optionalDependencies }).map(([name, version]) => ({ parent: { name: nameOf(at, entry), version: entry.version }, name, version: version.replace(/^npm:.*@/, '') })),
+    Object.keys({ ...entry.dependencies, ...entry.optionalDependencies, ...entry.peerDependencies }).flatMap((name) => {
+      const reached = found(at, name);
+      return reached === undefined ? [] : [{ parent: { name: nameOf(at, entry), version: entry.version }, name: reached.name ?? name, version: reached.version }];
+    }),
   );
   return checkTree({ packages, edges, overrides, semver });
 }

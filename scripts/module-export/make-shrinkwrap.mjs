@@ -1,30 +1,35 @@
 #!/usr/bin/env node
 // A process module is installed by npm on a person's machine, so each published version carries npm's own fixed list of what it installs:
-// npm-shrinkwrap.json. It lists every runtime package of the module's dependency tree with the version npm will place, the URL it comes from
-// and the checksum (integrity) of its file, so one published version always installs the same packages, and npm refuses a file whose checksum
-// differs. This script makes it from the pnpm-lock.yaml of the install that honoured the engine's audit overrides, and checks one.
+// npm-shrinkwrap.json. It lists every package npm installs for the package standing alone, its peer dependencies included (npm installs a
+// package's peers by itself), with the version npm will place, the URL it comes from and the checksum (integrity) of its file, so one published
+// version always installs the same packages, and npm refuses a file whose checksum differs.
 //
-//   node scripts/make-shrinkwrap.mjs <module folder> [--lock <pnpm-lock.yaml>]
-//       writes <module folder>/npm-shrinkwrap.json: the module's dependencies and optionalDependencies and everything they reach, no
-//       development package. pack-module.mjs checks the packed copy with checkShrinkwrap below.
-//
-// What it is made from, and how that differs from npm making it itself (npm install --package-lock-only), so a reader knows what the list's own
-// check (a real npm install) will test:
-//   - the packages, their versions, their checksums and what depends on what are the install's: pnpm-lock.yaml, as the install resolved it.
-//     In a release that install resolved against the npm registry; in the offline proof it resolved against this machine's pnpm store, with the
-//     proof's holds and pins (offline-pins.mjs), and the engine's own packages are the tarballs packed from the checkout (stood in below).
+//   node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]
+//       what a release publishes: npm makes the list itself (npm install --package-lock-only, install scripts off), from the module's
+//       package.json with its development packages left out and the engine's audit overrides (audit-overrides.json) as npm overrides,
+//       against the npm registry. The list is then checked (checkShrinkwrap below, and the audit overrides) and written beside package.json.
+//   node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>
+//       the offline stand in, refused in GitHub Actions: this script makes the list from the pnpm-lock.yaml of the offline install, with no
+//       network. Its file is never what a release publishes. It differs from npm's own list in ways the offline proof names:
+//   - the packages, their versions, their checksums and what depends on what are the install's: pnpm-lock.yaml, resolved against this
+//     machine's pnpm store with the proof's holds and pins (offline-pins.mjs); the engine's own packages are the tarballs packed from the
+//     checkout (stood in below).
 //   - the tree (which package sits at which node_modules path) is laid out here, the nearest place that gives every package the version that
-//     asked for it, and not by npm's own placement, so it may differ from the one npm would make.
+//     asked for it, and not by npm's own placement.
 //   - a package's `dependencies` hold the exact version the install resolved, not the range the package declares (the lock has only the former).
-//   - a peer dependency pnpm resolved is an ordinary dependency here, and the peers a package declares are not recorded.
+//   - a peer dependency pnpm resolved for a dependency is an ordinary dependency here; the module's own peers are listed with `peer: true`.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import { checkShrinkwrapPackages, brokenText, readOverrides, segmentsOf } from './audit-overrides.mjs';
+import { NPM_REGISTRY, npmEnvironment } from './install-matches-shrinkwrap.mjs';
 import { Refusal, loadSemver } from './load-semver.mjs';
 
 const unquote = (text) => text.replace(/^'|'$/g, '');
-const REGISTRY = 'https://registry.npmjs.org/';
+const REGISTRY = NPM_REGISTRY;
 
 // A flow value of pnpm's lock: `{node: '>=14', npm: '>=6'}` or `[x64, arm64]`.
 const flowMap = (text) => Object.fromEntries([...text.matchAll(/(?:^|[{,]\s*)('[^']*'|[^\s:,{}]+):\s*('[^']*'|[^,}]+)/g)].map((match) => [unquote(match[1]), unquote(match[2].trim())]));
@@ -99,7 +104,7 @@ export function readFullLock(text) {
   return { importers, packages, snapshots };
 }
 
-const registryUrl = (name, version) => `${REGISTRY}${name}/-/${name.split('/').pop()}-${version}.tgz`;
+const registryUrl = (name, version, registry = REGISTRY) => `${registry}${name}/-/${name.split('/').pop()}-${version}.tgz`;
 const sha512Of = (file) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64')}`;
 const parentPath = (at) => at.replace(/\/?node_modules\/(?:@[^/]+\/)?[^/]+$/, '');
 const sortedObject = (map) => Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -165,6 +170,14 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
   for (const [field, optional] of [['dependencies', false], ['optionalDependencies', true]]) {
     for (const [name, { version }] of own[field]) rootEdges.push({ name, at: place('', name, version), optional });
   }
+  // npm installs the module's own peer dependencies (all but those peerDependenciesMeta marks optional), so the list holds them too. pnpm
+  // installs a module's peer as one of its development packages, which is where the importer gives its version.
+  for (const name of Object.keys(manifest.peerDependencies ?? {})) {
+    if (manifest.peerDependenciesMeta?.[name]?.optional === true || rootEdges.some((edge) => edge.name === name)) continue;
+    const given = own.dependencies.get(name) ?? own.devDependencies.get(name) ?? own.optionalDependencies.get(name);
+    if (given === undefined) throw new Refusal(`${manifest.name} declares ${name} as a peer dependency, which npm installs with it, and pnpm-lock.yaml's importer ${importer} gives no version of ${name}: add it to devDependencies and install again.`);
+    rootEdges.push({ name, at: place('', name, given.version), optional: false, peer: true });
+  }
   for (let head = 0; head < queue.length; head += 1) {
     const at = queue[head];
     const node = nodes.get(at);
@@ -175,15 +188,21 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
     edges.set(at, list);
   }
   // A package is optional when every way to it passes an optional dependency.
-  const needed = new Set();
-  const walk = (list) => {
-    for (const edge of list) {
-      if (edge.optional || needed.has(edge.at)) continue;
-      needed.add(edge.at);
-      walk(edges.get(edge.at) ?? []);
-    }
+  // A package is a peer (`peer: true`, as npm writes it) when every way to it that is not optional starts at one of the module's peers.
+  const walkFrom = (list) => {
+    const reached = new Set();
+    const walk = (each) => {
+      for (const edge of each) {
+        if (edge.optional || reached.has(edge.at)) continue;
+        reached.add(edge.at);
+        walk(edges.get(edge.at) ?? []);
+      }
+    };
+    walk(list);
+    return reached;
   };
-  walk(rootEdges);
+  const needed = walkFrom(rootEdges.filter((edge) => !edge.peer));
+  const neededByPeers = walkFrom(rootEdges.filter((edge) => edge.peer));
   const packages = new Map();
   const declared = (map) => (map === undefined ? undefined : sortedObject(new Map(Object.entries(map))));
   packages.set('', {
@@ -210,7 +229,7 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
     packages.set(at, {
       ...(node.alias === undefined ? {} : { name: node.name }),
       ...node.entry,
-      ...(needed.has(at) ? {} : { optional: true }),
+      ...(needed.has(at) ? {} : neededByPeers.has(at) ? { peer: true } : { optional: true }),
       ...(dependencies ? { dependencies } : {}),
       ...(optionalDependencies ? { optionalDependencies } : {}),
     });
@@ -222,14 +241,20 @@ export function makeShrinkwrap({ lock, importer, manifest, offline = false, lock
  * What is wrong with a shrinkwrap, as lines that name the package: a list of problems, empty when it is fit to publish.
  * `packageJson` is the package.json of the same package; `semver` judges each top level version against the range it declares.
  */
-export function checkShrinkwrap({ shrinkwrap, packageJson, semver }) {
+export function checkShrinkwrap({ shrinkwrap, packageJson, semver, registry = REGISTRY }) {
   const problems = [];
+  // A bundled dependency travels inside the tarball, outside the list and its checksums.
+  for (const field of ['bundleDependencies', 'bundledDependencies']) {
+    const bundled = packageJson[field];
+    if (bundled === true || (Array.isArray(bundled) && bundled.length > 0)) problems.push(`package.json gives ${field} (${bundled === true ? 'every dependency' : bundled.join(', ')}): a bundled package is not in the list, so its file is fixed by no checksum of its own`);
+  }
   if (![2, 3].includes(shrinkwrap.lockfileVersion)) problems.push(`lockfileVersion is ${JSON.stringify(shrinkwrap.lockfileVersion)}; npm 7 and later write 2 or 3`);
   const packages = shrinkwrap.packages;
   if (packages === undefined || typeof packages !== 'object') return [...problems, 'it has no "packages" table'];
   const root = packages[''];
   if (root === undefined) problems.push('its "packages" table has no root entry ("")');
   else {
+    for (const field of ['name', 'version']) if (root[field] !== packageJson[field]) problems.push(`the root entry gives ${field} ${JSON.stringify(root[field] ?? null)} and package.json gives ${JSON.stringify(packageJson[field] ?? null)}`);
     if (root.devDependencies !== undefined) problems.push(`the root entry lists devDependencies (${Object.keys(root.devDependencies).join(', ')}): a shrinkwrap of a published package lists runtime dependencies only`);
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
       const listed = root[field] ?? {};
@@ -242,11 +267,15 @@ export function checkShrinkwrap({ shrinkwrap, packageJson, semver }) {
   for (const [at, entry] of Object.entries(packages)) {
     if (at === '') continue;
     const label = `${at.replace(/^(?:.*\/)?node_modules\//, '')}${entry.version ? ` ${entry.version}` : ''} (${at})`;
+    // An alias (`cjs: npm:real@1`) sits at its own name and gives the package it is as `name`.
+    const realName = entry.name ?? at.replace(/^(?:.*\/)?node_modules\//, '');
     if (entry.link === true) problems.push(`${label} is a link to a folder`);
     if (entry.dev === true || entry.devOptional === true) problems.push(`${label} is a development package: a shrinkwrap of a published package lists runtime packages only`);
     if (typeof entry.version !== 'string') problems.push(`${label} has no version`);
-    if (typeof entry.resolved !== 'string' || !entry.resolved.startsWith(REGISTRY)) problems.push(`${label} comes from ${entry.resolved === undefined ? 'no address' : entry.resolved}, not from ${REGISTRY} (a git repository, a web address and a local path are refused)`);
-    if (typeof entry.integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(entry.integrity)) problems.push(`${label} has no integrity value (a sha512 checksum of its file)`);
+    if (typeof entry.resolved !== 'string' || !entry.resolved.startsWith(registry)) problems.push(`${label} comes from ${entry.resolved === undefined ? 'no address' : entry.resolved}, not from ${registry} (a git repository, a web address and a local path are refused)`);
+    else if (typeof entry.version === 'string' && entry.resolved !== registryUrl(realName, entry.version, registry)) problems.push(`${label} comes from ${entry.resolved}, which is not the registry's file of ${realName} ${entry.version}`);
+    // 64 bytes of sha512 are 88 characters of base64, the last two "=".
+    if (typeof entry.integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) problems.push(`${label} has no integrity value (a sha512 checksum of its file)`);
   }
   for (const field of ['dependencies', 'optionalDependencies']) {
     for (const [name, range] of Object.entries(packageJson[field] ?? {})) {
@@ -266,25 +295,110 @@ export function checkShrinkwrap({ shrinkwrap, packageJson, semver }) {
   return problems;
 }
 
+/**
+ * npm's own overrides for the engine's audit overrides (pnpm's keys: `name`, `name@range`, `parent>name`, `parent@range>name@range`): a key
+ * with parents nests under each, as npm writes it. An override of a package the module itself depends on is left out, since npm refuses one
+ * whose value differs from the dependency's own range (EOVERRIDE); the audit check of the list still judges that package. Returns
+ * { overrides, leftOut }.
+ */
+export function npmOverrides({ list, manifest }) {
+  const direct = new Set(['dependencies', 'optionalDependencies', 'peerDependencies'].flatMap((field) => Object.keys(manifest[field] ?? {})));
+  const overrides = {};
+  const leftOut = [];
+  for (const { key, value } of list) {
+    const segments = segmentsOf(key);
+    if (segments.length === 1 && direct.has(segments[0].name)) {
+      leftOut.push(key);
+      continue;
+    }
+    let into = overrides;
+    for (const [at, { name, range }] of segments.entries()) {
+      const spec = range === undefined ? name : `${name}@${range}`;
+      if (at === segments.length - 1) {
+        if (typeof into[spec] === 'object') into[spec]['.'] = value;
+        else into[spec] = value;
+      } else {
+        if (typeof into[spec] === 'string') into[spec] = { '.': into[spec] };
+        into[spec] ??= {};
+        into = into[spec];
+      }
+    }
+  }
+  return { overrides, leftOut };
+}
+
+const UNRESOLVABLE = /^(workspace|file|link|catalog|portal|git|git\+[a-z]+|https?):/;
+
+/** npm makes the list: the release's way. Returns { shrinkwrap, leftOut }. */
+function listByNpm({ folder, manifest, audit, registry }) {
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+      if (UNRESOLVABLE.test(String(range))) throw new Refusal(`${manifest.name} gives ${field}.${name} as "${range}", which the npm registry cannot resolve: a list npm makes holds registry packages only.`);
+    }
+  }
+  const { overrides, leftOut } = npmOverrides({ list: audit, manifest });
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-npm-list-'));
+  try {
+    const project = path.join(scratch, 'project');
+    fs.mkdirSync(project);
+    const standing = { name: manifest.name, version: manifest.version };
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'engines']) if (manifest[field] !== undefined) standing[field] = manifest[field];
+    // npm applies overrides only in the root package.json of a project, and here the package is that root.
+    if (Object.keys(overrides).length > 0) standing.overrides = overrides;
+    fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify(standing, null, 2)}\n`);
+    const npmArgs = ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--no-update-notifier', '--registry', registry];
+    console.log(`npm ${npmArgs.join(' ')}   (in ${project}: the package.json of ${path.relative(process.cwd(), folder) || folder} without its development packages, with ${Object.keys(overrides).length} audit overrides as npm overrides)`);
+    const ran = spawnSync('npm', npmArgs, { cwd: project, env: npmEnvironment(path.join(scratch, 'home')), encoding: 'utf8', timeout: 15 * 60 * 1000 });
+    if (ran.status !== 0) throw new Refusal(`${ran.stdout ?? ''}${ran.stderr ?? ''}${ran.error?.message ?? ''}\nExpected npm to make the list of ${manifest.name} ${manifest.version}; npm failed (above, exit ${ran.status}).`);
+    const shrinkwrap = JSON.parse(fs.readFileSync(path.join(project, 'package-lock.json'), 'utf8'));
+    return { shrinkwrap, leftOut };
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 function run(args) {
-  const [givenFolder, ...rest] = args;
-  if (givenFolder === undefined) throw new Refusal('usage: node scripts/make-shrinkwrap.mjs <module folder> [--lock <pnpm-lock.yaml>]');
+  const [givenFolder, mode, ...rest] = args;
+  const usage = 'usage: node scripts/make-shrinkwrap.mjs <module folder> --npm [--registry <url>]   (a release: npm makes the list)\n       node scripts/make-shrinkwrap.mjs <module folder> --lock <pnpm-lock.yaml>   (the offline stand in: never in a release)';
+  if (givenFolder === undefined || !['--npm', '--lock'].includes(mode) || (mode === '--lock' && rest[0] === undefined) || (mode === '--npm' && rest.length > 0 && (rest[0] !== '--registry' || rest[1] === undefined))) throw new Refusal(usage);
   // Real paths on both sides: a shell's path can pass through a link, as macOS's /var does to /private/var.
   const folder = fs.realpathSync(givenFolder);
   const root = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
-  const lockAt = rest[0] === '--lock' ? path.resolve(rest[1]) : path.join(root, 'pnpm-lock.yaml');
-  if (!fs.existsSync(lockAt)) throw new Refusal(`Expected ${lockAt}, the lock file of the install; found none.`);
-  const offline = process.env.LF_OFFLINE_PROOF === '1';
-  if (offline && (process.env.GITHUB_ACTIONS ?? '') !== '') throw new Refusal('Expected no LF_OFFLINE_PROOF in GitHub Actions, which makes the shrinkwrap a release publishes; found LF_OFFLINE_PROOF=1. Unset it.');
+  const inActions = (process.env.GITHUB_ACTIONS ?? '') !== '';
   const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
-  const importer = path.relative(root, folder).split(path.sep).join('/');
-  const { shrinkwrap, standIns } = makeShrinkwrap({ lock: readFullLock(fs.readFileSync(lockAt, 'utf8')), importer, manifest, offline, lockFolder: path.dirname(lockAt) });
-  const problems = checkShrinkwrap({ shrinkwrap, packageJson: manifest, semver: loadSemver(root) });
-  if (problems.length > 0) throw new Refusal(`The shrinkwrap made from ${lockAt} for ${manifest.name} is not fit to publish:\n  ${problems.join('\n  ')}`);
+  const semver = loadSemver(root);
+  const auditAt = path.join(root, 'audit-overrides.json');
+  if (!fs.existsSync(auditAt)) throw new Refusal(`Expected ${auditAt}, the engine's audit overrides with the commit they were taken from; found none. The move writes it, and no list is made without it.`);
+  const audit = readOverrides(fs.readFileSync(auditAt, 'utf8'), auditAt).list;
+  let shrinkwrap;
+  let registry = REGISTRY;
+  let from;
+  const notes = [];
+  if (mode === '--npm') {
+    registry = rest[1] === undefined ? REGISTRY : rest[1].replace(/\/?$/, '/');
+    if (registry !== REGISTRY && inActions) throw new Refusal(`Expected the npm registry, ${REGISTRY}, in GitHub Actions, where a release makes its list; found --registry ${registry}.`);
+    const made = listByNpm({ folder, manifest, audit, registry });
+    shrinkwrap = made.shrinkwrap;
+    from = `npm itself, against ${registry}`;
+    for (const key of made.leftOut) notes.push(`the audit override "${key}" names a package ${manifest.name} depends on itself, so it is not given to npm (npm refuses one that differs from the dependency's range); the check below judges that package against it`);
+  } else {
+    if (inActions) throw new Refusal('Expected no --lock in GitHub Actions: the list this script makes from pnpm-lock.yaml is the offline stand in, and a release publishes only the list npm makes (--npm).');
+    const lockAt = path.resolve(rest[0]);
+    if (!fs.existsSync(lockAt)) throw new Refusal(`Expected ${lockAt}, the lock file of the install; found none.`);
+    const importer = path.relative(root, folder).split(path.sep).join('/');
+    const made = makeShrinkwrap({ lock: readFullLock(fs.readFileSync(lockAt, 'utf8')), importer, manifest, offline: process.env.LF_OFFLINE_PROOF === '1', lockFolder: path.dirname(lockAt) });
+    shrinkwrap = made.shrinkwrap;
+    from = `${lockAt}, by this script (the offline stand in for the list npm makes)`;
+    for (const standIn of made.standIns) notes.push(`stood in for: ${standIn}`);
+  }
+  for (const note of notes) console.log(note);
+  const problems = checkShrinkwrap({ shrinkwrap, packageJson: manifest, semver, registry });
+  for (const each of checkShrinkwrapPackages({ shrinkwrap, overrides: audit, semver }).broken) problems.push(brokenText({ ...each, cause: 'the list holds it' }));
+  if (problems.length > 0) throw new Refusal(`The npm-shrinkwrap.json made by ${from} for ${manifest.name} is not fit to publish:\n  ${problems.join('\n  ')}`);
   const file = path.join(folder, 'npm-shrinkwrap.json');
   fs.writeFileSync(file, `${JSON.stringify(shrinkwrap, null, 2)}\n`);
-  console.log(`wrote ${path.relative(root, file)}: ${Object.keys(shrinkwrap.packages).length - 1} packages of ${manifest.name} ${manifest.version}, each with a sha512 checksum, from ${lockAt}`);
-  for (const standIn of standIns) console.log(`stood in for: ${standIn}`);
+  const entries = Object.values(shrinkwrap.packages).slice(1);
+  console.log(`wrote ${path.relative(root, file)}: ${entries.length} packages of ${manifest.name} ${manifest.version} (${entries.filter((entry) => entry.peer === true).length} of them peers), each with a sha512 checksum and a ${registry} address, checked against ${audit.length} audit overrides, made by ${from}`);
   return 0;
 }
 

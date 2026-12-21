@@ -6,9 +6,9 @@
 //   each lf-external*.yaml beside its package.json, the install entry an operator copies, and each `bin` file;
 // - every dependency is a range a registry can resolve (no workspace:, file:,
 //   link:, catalog: or portal:);
-// - a process module's tarball (no lf block) holds npm-shrinkwrap.json, which lists the runtime packages it installs, each from the npm
-//   registry with a sha512 integrity value and none of them a development package, agrees with the package file's own dependencies, and
-//   puts no package inside the engine's audit overrides (audit-overrides.json) out of them;
+// - a process module's tarball (no lf block) holds npm-shrinkwrap.json, which lists the packages it installs, its peers included, each
+//   the npm registry's file with a sha512 integrity value and none of them a development package, agrees with the package file's own name,
+//   version and dependencies, and puts no package inside the engine's audit overrides (audit-overrides.json, refused when absent) out of them;
 // - each package its JavaScript requires is a dependency or a peer dependency.
 // Prints the tarball's path. Run it after build-npm-package.mjs and lf-build-component.
 //
@@ -67,7 +67,7 @@ if (packed.lf === undefined) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const file = join(unpacked, 'npm-shrinkwrap.json');
   if (!existsSync(file)) {
-    problems.push('the tarball holds no npm-shrinkwrap.json: make it with scripts/make-shrinkwrap.mjs before packing, and name it in "files" of package.json');
+    problems.push('the tarball holds no npm-shrinkwrap.json: make it with scripts/make-shrinkwrap.mjs --npm before packing, and name it in "files" of package.json');
   } else {
     let shrinkwrap;
     try {
@@ -80,7 +80,8 @@ if (packed.lf === undefined) {
         const semver = loadSemver(root);
         for (const problem of checkShrinkwrap({ shrinkwrap, packageJson: packed, semver })) problems.push(`npm-shrinkwrap.json: ${problem}`);
         const audit = join(root, 'audit-overrides.json');
-        if (existsSync(audit)) {
+        if (!existsSync(audit)) problems.push(`the repository holds no audit-overrides.json at ${audit}, so the list cannot be checked against the engine's audit overrides: the move writes it`);
+        else {
           const { broken } = checkShrinkwrapPackages({ shrinkwrap, overrides: readOverrides(readFileSync(audit, 'utf8'), audit).list, semver });
           for (const each of broken) problems.push(`npm-shrinkwrap.json: ${brokenText({ ...each, cause: 'the shrinkwrap lists it' })}`);
         }

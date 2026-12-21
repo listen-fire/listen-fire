@@ -2,14 +2,17 @@
 // Each test that needs a main checkout builds a small one in a scratch folder.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, readOverrides } from './audit-overrides.mjs';
+import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
+import { compareInstall, onThisSystem } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -952,7 +955,7 @@ const checkModuleRoot = (manifest) => {
   put(root, 'modules/foo/dist/foo.wasm', 'wasm');
   return root;
 };
-const checkModule = (root) => spawnSync(path.join(root, 'scripts/check-module.sh'), ['modules/foo'], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, LF_PROGRAMS: path.join(root, 'bin/listen-fire') } });
+const checkModule = (root, env = {}) => spawnSync(path.join(root, 'scripts/check-module.sh'), ['modules/foo'], { cwd: root, encoding: 'utf8', env: { ...process.env, LF_OFFLINE_PROOF: '', PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, LF_PROGRAMS: path.join(root, 'bin/listen-fire'), ...env } });
 const SCRIPTS = { 'code:type-check': 'tsc', test: 'jest' };
 
 test('read-module: "private" that is not true or false (the text "true", say) is refused by name, not read as not private', () => {
@@ -1603,12 +1606,12 @@ test('check-module: a process module skips NOTICE, the component, the publish dr
   put(root, 'modules/foo/lf-external.yaml', 'name: foo\n');
   fs.rmSync(path.join(root, 'modules/foo/dist'), { recursive: true });
   // The pack: a tarball of a few bytes in the folder it is given, its path printed, as pack-module.mjs prints it.
-  // The shrinkwrap is made before the pack, from the lock file of the install, and is gone from the folder when the check ends.
+  // The list is made before the pack, by npm (--npm), and is gone from the folder when the check ends; only the offline proof makes it from the lock.
   put(root, 'scripts/make-shrinkwrap.mjs', "import fs from 'node:fs';\nfs.writeFileSync(`${process.argv[2]}/npm-shrinkwrap.json`, '{}');\nfs.writeFileSync(new URL('../shrinkwrap-ran.txt', import.meta.url), process.argv.slice(2).join(' '));\n");
   put(root, 'scripts/pack-module.mjs', "import fs from 'node:fs';\nif (!fs.existsSync(`${process.argv[2]}/npm-shrinkwrap.json`)) { console.error('no shrinkwrap in the folder when it is packed'); process.exit(1); }\nfs.mkdirSync(process.argv[3], { recursive: true });\nfs.writeFileSync(`${process.argv[3]}/foo-1.0.0.tgz`, 'tarball');\nconsole.log(`${process.argv[3]}/foo-1.0.0.tgz`);\n");
   const result = checkModule(root);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --lock ${root}/pnpm-lock.yaml`);
+  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --npm`, 'npm makes the list a release publishes');
   assert.ok(!fs.existsSync(path.join(root, 'modules/foo/npm-shrinkwrap.json')), 'the folder is as it was when the check ends');
   assert.deepEqual(fs.readFileSync(path.join(root, '.checked/foo.skipped'), 'utf8').split('\n').filter(Boolean), [
     'NOTICE (a process module has no component, so it bundles no package: npm installs its dependencies)',
@@ -1619,6 +1622,9 @@ test('check-module: a process module skips NOTICE, the component, the publish dr
   const [line, ...rest] = fs.readFileSync(path.join(root, '.checked/foo.sha256'), 'utf8').split('\n').filter(Boolean);
   assert.match(line, /^sha256:[0-9a-f]{64} {2}\.checked\/foo\.tgz$/);
   assert.deepEqual(rest, []);
+  const offline = checkModule(root, { LF_OFFLINE_PROOF: '1' });
+  assert.equal(offline.status, 0, offline.stdout + offline.stderr);
+  assert.equal(fs.readFileSync(path.join(root, 'shrinkwrap-ran.txt'), 'utf8'), `${root}/modules/foo --lock ${root}/pnpm-lock.yaml`, 'the offline proof alone has the converter stand in');
 });
 
 // ---- the audit overrides are checked against what the install put there ------
@@ -1700,6 +1706,16 @@ test('audit check: an override value the check cannot judge is refused by name, 
   assert.throws(() => auditCheck({ lock: installedLock(['hono', '4.10.0']), overrides: [{ key: 'hono@<5', value: 'link:../hono' }], semver }), (error) => error instanceof PinRefusal && /value of the override "hono@<5".*"link:\.\.\/hono"/.test(error.message));
 });
 
+test('audit check: an installed prerelease an override names is judged, not passed over, and passes only when the override itself admits it', () => {
+  const overrides = [{ key: 'parser@>=4.0.0 <4.5.5', value: '^4.5.5' }];
+  const judged = (version, list = overrides) => checkTree({ packages: [{ name: 'parser', version }], edges: [], overrides: list, semver }).broken.map(brokenText);
+  assert.deepEqual(judged('4.4.1-beta.1'), ['parser 4.4.1-beta.1 is installed, and the audit override "parser@>=4.0.0 <4.5.5": "^4.5.5" names it; no hold or pin of the offline proof put it there: the install resolved it']);
+  assert.deepEqual(judged('4.5.6-beta.1'), [], 'a prerelease above the range the override names is not one it names');
+  assert.equal(judged('4.5.6-beta.1', [{ key: 'parser', value: '^4.5.5' }]).length, 1, 'a bare override names every version, and ^4.5.5 does not admit a prerelease');
+  assert.deepEqual(judged('4.5.6-beta.1', [{ key: 'parser', value: '^4.5.6-beta.0' }]), [], 'an override whose value names that prerelease admits it');
+  assert.equal(checkTree({ packages: [], edges: [{ parent: { name: 'aws', version: '2.0.0-rc.1' }, name: 'parser', version: '4.4.0' }], overrides: [{ key: 'aws@<3>parser', value: '^4.5.5' }], semver }).broken.length, 1, 'a prerelease parent is inside the parent range too');
+});
+
 test('audit: the move writes the engine\'s full list, with the commit it was taken from, and says which overrides it copied and which it did not, and why', () => {
   const fixture = withAudit(makeMainCheckout());
   const said = [];
@@ -1737,6 +1753,8 @@ test('audit: a written repository checks its own install against its own list, w
 // ---- a process module publishes npm's fixed list of what it installs --------
 
 const SRI = (letter) => `sha512-${letter.repeat(86)}==`;
+// A test that needs npm says so by name when it finds none.
+const NO_NPM = spawnSync('npm', ['--version'], { encoding: 'utf8' }).status !== 0 && 'npm is not on PATH here, so this test cannot run npm';
 const SHRINK_LOCK = `lockfileVersion: '9.0'
 
 importers:
@@ -1757,11 +1775,20 @@ importers:
         specifier: ^2.0.0
         version: 2.0.1
     devDependencies:
+      '@listen-fire/engine':
+        specifier: 0.18.0
+        version: 0.18.0
       jest:
         specifier: 29.7.0
         version: 29.7.0
 
 packages:
+
+  '@listen-fire/engine@0.18.0':
+    resolution: {integrity: ${SRI('i')}}
+
+  ws@8.0.0:
+    resolution: {integrity: ${SRI('j')}}
 
   '@listen-fire/module-runtime@0.12.9':
     resolution: {integrity: ${SRI('a')}}
@@ -1796,6 +1823,13 @@ packages:
 
 snapshots:
 
+  '@listen-fire/engine@0.18.0':
+    dependencies:
+      shared: 1.0.0
+      ws: 8.0.0
+
+  ws@8.0.0: {}
+
   '@listen-fire/module-runtime@0.12.9':
     dependencies:
       shared: 1.0.0
@@ -1825,7 +1859,7 @@ const realSemver = () => loadSemver(path.resolve(here, '../..'));
 
 test('shrinkwrap: it lists the runtime packages of the lock, each at the nearest place that gives every package the version that asked for it, with the registry address and the checksum', () => {
   const { shrinkwrap } = shrinkOf();
-  assert.deepEqual(Object.keys(shrinkwrap.packages), ['', 'node_modules/@listen-fire/module-runtime', 'node_modules/aws', 'node_modules/aws/node_modules/shared', 'node_modules/cjs', 'node_modules/fsx', 'node_modules/peer', 'node_modules/shared']);
+  assert.deepEqual(Object.keys(shrinkwrap.packages), ['', 'node_modules/@listen-fire/engine', 'node_modules/@listen-fire/module-runtime', 'node_modules/aws', 'node_modules/aws/node_modules/shared', 'node_modules/cjs', 'node_modules/fsx', 'node_modules/peer', 'node_modules/shared', 'node_modules/ws']);
   assert.equal(shrinkwrap.lockfileVersion, 3);
   const at = shrinkwrap.packages;
   assert.deepEqual(at['node_modules/aws'], { version: '1.0.0', resolved: 'https://registry.npmjs.org/aws/-/aws-1.0.0.tgz', integrity: SRI('b'), dependencies: { peer: '1.0.0', shared: '2.0.0' } });
@@ -1836,6 +1870,9 @@ test('shrinkwrap: it lists the runtime packages of the lock, each at the nearest
   assert.deepEqual(at['node_modules/@listen-fire/module-runtime'].engines, { node: '>=20' });
   assert.deepEqual(at['node_modules/cjs'], { name: 'real', version: '1.0.0', resolved: 'https://registry.npmjs.org/real/-/real-1.0.0.tgz', integrity: SRI('f') }, 'an alias is listed under the name the module gave it, naming the package it is');
   assert.deepEqual(at['node_modules/fsx'], { version: '2.0.1', resolved: 'https://registry.npmjs.org/fsx/-/fsx-2.0.1.tgz', integrity: SRI('g'), cpu: ['arm64'], os: ['darwin'], engines: { node: '>=14' }, optional: true }, 'an optional package says so, with the system it is for');
+  assert.deepEqual(at['node_modules/@listen-fire/engine'], { version: '0.18.0', resolved: 'https://registry.npmjs.org/@listen-fire/engine/-/engine-0.18.0.tgz', integrity: SRI('i'), peer: true, dependencies: { shared: '1.0.0', ws: '8.0.0' } }, 'npm installs the module\'s peer, so the list holds it, with the version the importer gives it (a development package to pnpm)');
+  assert.equal(at['node_modules/ws'].peer, true, 'a package only the peer reaches is a peer too');
+  assert.equal(at['node_modules/shared'].peer, undefined, 'a package the module reaches without its peer is not one');
   assert.deepEqual(at[''], { name: '@listen-fire/procy', version: '0.12.8', license: 'Apache-2.0', dependencies: SHRINK_MANIFEST.dependencies, optionalDependencies: SHRINK_MANIFEST.optionalDependencies, peerDependencies: SHRINK_MANIFEST.peerDependencies });
 });
 
@@ -1863,9 +1900,19 @@ test('shrinkwrap: what it lists passes its own check, and the check finds each f
   assert.match(mutated((p) => (p['node_modules/aws'] = { link: true, resolved: '../aws' })).join('\n'), /is a link to a folder/);
   assert.match(mutated((p) => (p[''].devDependencies = { jest: '29.7.0' })).join('\n'), /root entry lists devDependencies \(jest\)/);
   assert.match(mutated((p) => (p[''].dependencies.aws = '1.0.1')).join('\n'), /root entry's dependencies gives aws as "1\.0\.1" and package\.json declares "1\.0\.0"/);
-  assert.match(mutated((p) => delete p[''].dependencies.zod).join('\n'), /^$/, 'a name both lack is no disagreement');
+  assert.match(mutated((p) => delete p[''].optionalDependencies).join('\n'), /root entry's optionalDependencies gives fsx as null and package\.json declares "\^2\.0\.0"/, 'a field the root entry lacks is a disagreement too');
+  assert.match(mutated((p) => (p[''].version = '0.12.9')).join('\n'), /the root entry gives version "0\.12\.9" and package\.json gives "0\.12\.8"/);
+  assert.match(mutated((p) => (p['node_modules/aws'].resolved = 'https://registry.npmjs.org/evil/-/evil-1.0.0.tgz')).join('\n'), /aws 1\.0\.0 .* comes from https:\/\/registry\.npmjs\.org\/evil\/-\/evil-1\.0\.0\.tgz, which is not the registry's file of aws 1\.0\.0/);
+  assert.match(mutated((p) => (p['node_modules/aws'].integrity = 'sha512-abc')).join('\n'), /aws 1\.0\.0 .* has no integrity value/, 'a sha512 value is 88 characters');
+  assert.match(checkShrinkwrap({ shrinkwrap, packageJson: { ...SHRINK_MANIFEST, bundleDependencies: ['aws'] }, semver }).join('\n'), /package\.json gives bundleDependencies \(aws\): a bundled package is not in the list/);
   assert.match(mutated((p) => (p['node_modules/aws'].version = '0.9.0')).join('\n'), /package\.json declares aws "1\.0\.0", and the shrinkwrap places aws 0\.9\.0/);
   assert.match(mutated((p) => delete p['node_modules/@listen-fire/module-runtime']).join('\n'), /package\.json declares @listen-fire\/module-runtime "\^0\.12\.9", and the shrinkwrap places no @listen-fire\/module-runtime/);
+});
+
+test('shrinkwrap: a peer the module marks optional is not listed (npm installs none), and a peer the importer gives no version of is refused by name', () => {
+  const optional = makeShrinkwrap({ lock: readFullLock(SHRINK_LOCK), importer: 'modules/procy', manifest: { ...SHRINK_MANIFEST, peerDependenciesMeta: { '@listen-fire/engine': { optional: true } } } }).shrinkwrap;
+  assert.ok(!Object.keys(optional.packages).some((at) => at.endsWith('@listen-fire/engine') || at.endsWith('/ws')));
+  pinRefusal(() => makeShrinkwrap({ lock: readFullLock(SHRINK_LOCK), importer: 'modules/procy', manifest: { ...SHRINK_MANIFEST, peerDependencies: { '@listen-fire/engine-contracts': '>=0.12.0 <1.0.0' } } }), /@listen-fire\/procy declares @listen-fire\/engine-contracts as a peer dependency, which npm installs with it, and pnpm-lock\.yaml's importer modules\/procy gives no version/);
 });
 
 test('shrinkwrap: a package from git, a folder or a web address, or with no checksum, in the lock is refused by name, not written', () => {
@@ -1933,15 +1980,21 @@ test('shrinkwrap: the one made for a process module carries the versions the ins
   assert.deepEqual(checkShrinkwrapPackages({ shrinkwrap: shrinkOf(patched).shrinkwrap, overrides, semver: realSemver() }).broken, []);
 });
 
-test('shrinkwrap: npm itself reads the file as a consistent tree (npm ls, no network, a scratch home)', { skip: spawnSync('npm', ['--version'], { encoding: 'utf8' }).status !== 0 }, () => {
+test('shrinkwrap: npm reads the file as one consistent tree, peers included (npm ls, no network, a scratch home): the file agrees with itself, which proves no install', { skip: NO_NPM }, () => {
   const root = fs.realpathSync(scratch());
   const { shrinkwrap } = shrinkOf();
   put(root, 'npm-shrinkwrap.json', JSON.stringify(shrinkwrap, null, 2));
-  put(root, 'package.json', JSON.stringify({ ...SHRINK_MANIFEST, devDependencies: undefined, peerDependencies: undefined }));
+  put(root, 'package.json', JSON.stringify({ ...SHRINK_MANIFEST, devDependencies: undefined }));
   const ls = spawnSync('npm', ['ls', '--package-lock-only', '--omit=dev', '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, npm_config_userconfig: path.join(root, 'npmrc'), npm_config_globalconfig: path.join(root, 'npmrc-global'), npm_config_cache: path.join(root, 'cache'), npm_config_offline: 'true' } });
   assert.equal(ls.status, 0, ls.stdout + ls.stderr);
   assert.match(ls.stdout, /aws@1\.0\.0/);
   assert.match(ls.stdout, /shared@2\.0\.0/);
+  assert.match(ls.stdout, /@listen-fire\/engine@0\.18\.0/, 'the peer is in the tree npm reads');
+  // Without the peer in the list, npm finds the module's peer edge unmet.
+  const noPeer = structuredClone(shrinkwrap);
+  delete noPeer.packages['node_modules/@listen-fire/engine'];
+  put(root, 'npm-shrinkwrap.json', JSON.stringify(noPeer, null, 2));
+  assert.notEqual(spawnSync('npm', ['ls', '--package-lock-only', '--omit=dev', '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, npm_config_userconfig: path.join(root, 'npmrc'), npm_config_globalconfig: path.join(root, 'npmrc-global'), npm_config_cache: path.join(root, 'cache'), npm_config_offline: 'true' } }).status, 0);
   // The same command refuses a tree that is not consistent: the version aws asked for is not there.
   const broken = structuredClone(shrinkwrap);
   broken.packages['node_modules/aws'].dependencies.shared = '3.0.0';
@@ -1949,9 +2002,10 @@ test('shrinkwrap: npm itself reads the file as a consistent tree (npm ls, no net
   assert.notEqual(spawnSync('npm', ['ls', '--package-lock-only', '--omit=dev', '--all'], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, npm_config_userconfig: path.join(root, 'npmrc'), npm_config_globalconfig: path.join(root, 'npmrc-global'), npm_config_cache: path.join(root, 'cache'), npm_config_offline: 'true' } }).status, 0);
 });
 
-test('make-shrinkwrap.mjs: writes npm-shrinkwrap.json beside the package file from the lock file, says how many packages, and refuses the offline stand in in GitHub Actions', () => {
+test('make-shrinkwrap.mjs --lock: writes npm-shrinkwrap.json beside the package file from the lock file, says how many packages and peers and that it is the offline stand in, and is refused in GitHub Actions', () => {
   const root = fs.realpathSync(scratch());
-  for (const file of ['make-shrinkwrap.mjs', 'load-semver.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+  for (const file of ['make-shrinkwrap.mjs', 'load-semver.mjs', 'audit-overrides.mjs', 'closure-overrides.mjs', 'install-matches-shrinkwrap.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+  put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
   put(root, 'modules/procy/package.json', JSON.stringify(SHRINK_MANIFEST));
   put(root, 'pnpm-lock.yaml', SHRINK_LOCK);
   fs.mkdirSync(path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules'), { recursive: true });
@@ -1959,16 +2013,26 @@ test('make-shrinkwrap.mjs: writes npm-shrinkwrap.json beside the package file fr
   const run = (env = {}) => spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/procy'), '--lock', path.join(root, 'pnpm-lock.yaml')], { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
   const ran = run();
   assert.equal(ran.status, 0, ran.stderr);
-  assert.match(ran.stdout, /wrote modules\/procy\/npm-shrinkwrap\.json: 7 packages of @listen-fire\/procy 0\.12\.8, each with a sha512 checksum/);
+  assert.match(ran.stdout, /wrote modules\/procy\/npm-shrinkwrap\.json: 9 packages of @listen-fire\/procy 0\.12\.8 \(2 of them peers\), each with a sha512 checksum .*made by .*pnpm-lock\.yaml, by this script \(the offline stand in for the list npm makes\)/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'modules/procy/npm-shrinkwrap.json'), 'utf8')), shrinkOf().shrinkwrap);
   // Through a link to the repository, as a shell's /var is to /private/var.
   const alias = path.join(scratch(), 'alias');
   fs.symlinkSync(root, alias);
   const linked = spawnSync(process.execPath, [path.join(alias, 'scripts/make-shrinkwrap.mjs'), path.join(alias, 'modules/procy'), '--lock', path.join(alias, 'pnpm-lock.yaml')], { cwd: alias, encoding: 'utf8' });
   assert.equal(linked.status, 0, linked.stderr);
-  const inActions = run({ LF_OFFLINE_PROOF: '1', GITHUB_ACTIONS: 'true' });
-  assert.equal(inActions.status, 1);
-  assert.match(inActions.stderr, /Expected no LF_OFFLINE_PROOF in GitHub Actions/);
+  for (const env of [{ GITHUB_ACTIONS: 'true' }, { LF_OFFLINE_PROOF: '1', GITHUB_ACTIONS: 'true' }]) {
+    const inActions = run(env);
+    assert.equal(inActions.status, 1);
+    assert.match(inActions.stderr, /Expected no --lock in GitHub Actions: the list this script makes from pnpm-lock\.yaml is the offline stand in, and a release publishes only the list npm makes \(--npm\)/);
+  }
+  const noMode = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/procy')], { cwd: root, encoding: 'utf8' });
+  assert.equal(noMode.status, 1);
+  assert.match(noMode.stderr, /usage: .*--npm .*\n.*--lock/, 'no list is made without saying which way');
+  fs.rmSync(path.join(root, 'audit-overrides.json'));
+  const noAudit = run();
+  assert.equal(noAudit.status, 1);
+  assert.match(noAudit.stderr, /audit-overrides\.json, the engine's audit overrides .*found none/);
+  put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: {} }));
   put(root, 'pnpm-lock.yaml', SHRINK_LOCK.replace(`resolution: {integrity: ${SRI('b')}}`, 'resolution: {commit: abc, repo: https://github.com/x/aws, type: git}'));
   const refused = run();
   assert.equal(refused.status, 1);
@@ -1987,13 +2051,30 @@ test('the release workflow of a process module asks npm for provenance in the jo
   assert.match(publish, /id-token: write/);
   assert.match(publish, /npm_config_provenance: "true"/);
   assert.ok(!workflow.slice(workflow.indexOf('\njobs:'), workflow.indexOf('\n  publish:')).includes('npm_config_provenance'), 'the check job publishes nothing and asks for no statement');
-  assert.match(workflow, /npm-shrinkwrap\.json \(scripts\/make-shrinkwrap\.mjs/);
+  assert.match(workflow, /npm makes it in the check job/);
+});
+
+test('the release workflow of a process module has npm make the list, then installs the checked tarball and compares what npm installed with the list, before it uploads anything', () => {
+  const target = moveProcess(makeProcessCheckout());
+  const workflow = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
+  const check = workflow.slice(workflow.indexOf('\n  check:'), workflow.indexOf('\n  publish:'));
+  const steps = check.split('\n      - ').slice(1);
+  const at = (pattern) => steps.findIndex((step) => pattern.test(step));
+  const checkStep = at(/run: scripts\/check-module\.sh "\$FOLDER"/);
+  const compare = at(/run: node scripts\/install-matches-shrinkwrap\.mjs "\.checked\/\$\{FOLDER#modules\/\}\.tgz" --registry https:\/\/registry\.npmjs\.org\/$/m);
+  const upload = at(/uses: actions\/upload-artifact/);
+  assert.ok(checkStep >= 0 && compare > checkStep && upload > compare, `the check, then the compare, then the upload: found them at ${checkStep}, ${compare}, ${upload}`);
+  assert.match(steps[compare], /FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}/);
+  // The check makes the list with npm unless it is the offline proof, which GitHub Actions refuses.
+  const checkScript = fs.readFileSync(path.join(target, 'scripts/check-module.sh'), 'utf8');
+  assert.match(checkScript, /if \[ "\$\{LF_OFFLINE_PROOF:-\}" = 1 \]; then\n\s+node "\$root\/scripts\/make-shrinkwrap\.mjs" "\$folder" --lock "\$root\/pnpm-lock\.yaml"\n\s+else\n\s+node "\$root\/scripts\/make-shrinkwrap\.mjs" "\$folder" --npm\n/);
+  assert.ok(fs.existsSync(path.join(target, 'scripts/install-matches-shrinkwrap.mjs')), 'the written repository carries the compare script the workflow calls');
 });
 
 // pack-module.mjs on a process module: `corepack pnpm pack` is a stand in that tars the folder the test names (PACK_FROM/package).
-function packRoot({ shrinkwrap, manifest = {}, files = {}, audit } = {}) {
+function packRoot({ shrinkwrap, manifest = {}, files = {}, audit = {} } = {}) {
   const root = fs.realpathSync(scratch());
-  for (const file of ['pack-module.mjs', 'audit-overrides.mjs', 'closure-overrides.mjs', 'load-semver.mjs', 'make-shrinkwrap.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+  for (const file of ['pack-module.mjs', 'audit-overrides.mjs', 'closure-overrides.mjs', 'load-semver.mjs', 'make-shrinkwrap.mjs', 'install-matches-shrinkwrap.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
   fs.mkdirSync(path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules'), { recursive: true });
   fs.symlinkSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json', { paths: [path.resolve(here, '../..'), path.resolve(here, '../../node_modules/.pnpm/node_modules')] })), path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules/semver'));
   const pkg = { ...SHRINK_MANIFEST, devDependencies: undefined, main: 'dist/index.js', types: 'dist/index.d.ts', bin: { 'lf-procy': './dist/serve.js' }, ...manifest };
@@ -2006,7 +2087,7 @@ function packRoot({ shrinkwrap, manifest = {}, files = {}, audit } = {}) {
   put(root, 'pack/package/dist/index.d.ts', '\n');
   for (const [file, content] of Object.entries(files)) put(root, `pack/package/${file}`, content);
   if (shrinkwrap !== undefined) put(root, 'pack/package/npm-shrinkwrap.json', JSON.stringify(shrinkwrap));
-  if (audit !== undefined) put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: audit }));
+  if (audit !== null) put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides: audit }));
   put(root, 'bin/corepack', '#!/bin/sh\ndest=""\nwhile [ $# -gt 0 ]; do [ "$1" = "--pack-destination" ] && dest="$2"; shift; done\ntar -czf "$dest/procy-0.12.8.tgz" -C "$PACK_FROM" package\n');
   fs.chmodSync(path.join(root, 'bin/corepack'), 0o755);
   return root;
@@ -2023,7 +2104,7 @@ test('pack: a process module\'s tarball holds npm-shrinkwrap.json, and a shrinkw
 test('pack: a process module\'s tarball with no npm-shrinkwrap.json is refused, naming the file and what makes it', () => {
   const packed = packModule(packRoot({}));
   assert.equal(packed.status, 1);
-  assert.match(packed.stderr, /the tarball holds no npm-shrinkwrap\.json: make it with scripts\/make-shrinkwrap\.mjs before packing, and name it in "files" of package\.json/);
+  assert.match(packed.stderr, /the tarball holds no npm-shrinkwrap\.json: make it with scripts\/make-shrinkwrap\.mjs --npm before packing, and name it in "files" of package\.json/);
 });
 
 test('pack: a shrinkwrap that lists a package with no integrity value is refused, naming the package', () => {
@@ -2063,13 +2144,227 @@ test('pack: a shrinkwrap that carries a package the engine\'s audit overrides fo
   assert.match(bad.stderr, /npm-shrinkwrap\.json: shared 1\.0\.0 is installed, and the audit override "shared@>=1\.0\.0 <1\.5\.0": "\^1\.5\.0" names it; the shrinkwrap lists it/);
   const patched = goodShrinkwrap();
   patched.packages['node_modules/shared'].version = '1.5.1';
+  patched.packages['node_modules/shared'].resolved = 'https://registry.npmjs.org/shared/-/shared-1.5.1.tgz';
   patched.packages['node_modules/@listen-fire/module-runtime'].dependencies.shared = '1.5.1';
   patched.packages['node_modules/aws/node_modules/shared'].version = '2.0.0';
   assert.equal(packModule(packRoot({ shrinkwrap: patched, audit })).status, 0);
+});
+
+test('pack: a process module in a repository with no audit-overrides.json is refused by name, not packed unchecked', () => {
+  const packed = packModule(packRoot({ shrinkwrap: goodShrinkwrap(), audit: null }));
+  assert.equal(packed.status, 1);
+  assert.match(packed.stderr, /the repository holds no audit-overrides\.json at .*audit-overrides\.json, so the list cannot be checked against the engine's audit overrides/);
 });
 
 test('pack: a module with an lf block (an adapter) is not asked for a shrinkwrap', () => {
   const root = packRoot({ manifest: { lf: { name: '@lf/procy', component: 'dist/procy.wasm' }, main: 'dist/index.js', bin: undefined }, files: { 'dist/procy.wasm': 'wasm' } });
   const packed = packModule(root);
   assert.equal(packed.status, 0, packed.stderr);
+});
+
+// ---- npm makes the list, and an install of the tarball is compared with it, against a registry on this machine's loopback ----
+
+// A registry of the packages a test adds, on loopback: each package's record and tarball, and `_hasShrinkwrap` for a version whose tarball holds
+// npm-shrinkwrap.json, as the npm registry writes it. Nothing else answers, so no request leaves the machine.
+async function loopbackRegistry() {
+  const records = new Map();
+  const files = new Map();
+  const folder = fs.realpathSync(scratch());
+  const server = http.createServer((request, response) => {
+    const asked = decodeURIComponent(request.url.split('?')[0]).replace(/^\//, '');
+    const base = `http://127.0.0.1:${server.address().port}/`;
+    if (files.has(asked)) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      return response.end(fs.readFileSync(files.get(asked)));
+    }
+    const record = records.get(asked);
+    if (record === undefined) {
+      response.writeHead(404, { 'content-type': 'application/json' });
+      return response.end('{"error":"not found"}');
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(record).replaceAll('BASE/', base));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const pack = (manifest, extra = {}) => {
+    const dir = fs.mkdtempSync(path.join(folder, 'pkg-'));
+    put(dir, 'package/package.json', JSON.stringify(manifest));
+    put(dir, 'package/index.js', 'module.exports = 1;\n');
+    for (const [file, content] of Object.entries(extra)) put(dir, `package/${file}`, content);
+    const tarball = path.join(dir, `${manifest.name.replace('/', '-')}-${manifest.version}.tgz`);
+    execFileSync('tar', ['-czf', tarball, '-C', dir, 'package']);
+    return tarball;
+  };
+  const add = (manifest, extra = {}) => {
+    const tarball = pack(manifest, extra);
+    const file = `${manifest.name}/-/${manifest.name.split('/').pop()}-${manifest.version}.tgz`;
+    files.set(file, tarball);
+    const record = records.get(manifest.name) ?? { name: manifest.name, 'dist-tags': {}, versions: {} };
+    const integrity = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(tarball)).digest('base64')}`;
+    record.versions[manifest.version] = { ...manifest, ...('npm-shrinkwrap.json' in extra ? { _hasShrinkwrap: true } : {}), dist: { tarball: `BASE/${file}`, integrity } };
+    record['dist-tags'].latest = manifest.version;
+    records.set(manifest.name, record);
+    return tarball;
+  };
+  return { url, add, pack, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+// A child process the loopback registry in this process can answer while it runs.
+const runAsync = (command, args, options = {}) =>
+  new Promise((resolve) => {
+    const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    const timer = setTimeout(() => child.kill('SIGTERM'), 120000);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+  });
+
+// leaf 1.0.0 is the version an audit override forbids; dep-a asks for it exactly, peer-p is a peer, opt-o an optional dependency.
+const FIXTURE_PACKAGES = [
+  { name: 'leaf', version: '1.0.0' },
+  { name: 'leaf', version: '1.0.5' },
+  { name: 'dep-a', version: '1.0.0', dependencies: { leaf: '1.0.0' } },
+  { name: 'tidy', version: '1.0.0' },
+  { name: 'peer-p', version: '1.0.0', dependencies: { tidy: '^1.0.0' } },
+  { name: 'opt-o', version: '1.0.0' },
+];
+const MOD = { name: '@listen-fire/mod', version: '1.0.0', main: 'index.js', dependencies: { 'dep-a': '^1.0.0' }, optionalDependencies: { 'opt-o': '^1.0.0' }, devDependencies: { jest: '29.7.0' } };
+const WITH_PEER = { ...MOD, peerDependencies: { 'peer-p': '^1.0.0' } };
+
+// A written repository with the module at modules/mod, the scripts that make and check its list, and its audit overrides.
+function npmListRoot(manifest, overrides = { 'leaf@<1.0.5': '^1.0.5' }) {
+  const root = fs.realpathSync(scratch());
+  for (const file of ['make-shrinkwrap.mjs', 'load-semver.mjs', 'audit-overrides.mjs', 'closure-overrides.mjs', 'install-matches-shrinkwrap.mjs']) put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file), 'utf8'));
+  fs.mkdirSync(path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules'), { recursive: true });
+  fs.symlinkSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json', { paths: [path.resolve(here, '../..'), path.resolve(here, '../../node_modules/.pnpm/node_modules')] })), path.join(root, 'node_modules/.pnpm/semver@7.9.9/node_modules/semver'));
+  put(root, 'modules/mod/package.json', JSON.stringify(manifest));
+  put(root, 'audit-overrides.json', JSON.stringify({ takenFrom: 'a commit', overrides }));
+  return root;
+}
+const makeList = (root, registry, env = {}) => runAsync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/mod'), '--npm', '--registry', registry], { cwd: root, env: { ...process.env, LF_OFFLINE_PROOF: '', ...env } });
+const compareTarball = (root, tarball, registry) => runAsync(process.execPath, [path.join(root, 'scripts/install-matches-shrinkwrap.mjs'), tarball, '--registry', registry], { cwd: root, env: process.env });
+
+test('compare: each package npm installed is compared with the list by path, name, version and checksum; one more, one less, one different, a peer beside the package, and one for another system are each named', () => {
+  const entry = (version, letter, extra = {}) => ({ version, resolved: `https://registry.npmjs.org/x/-/x-${version}.tgz`, integrity: SRI(letter), ...extra });
+  const shrinkwrap = { packages: { '': { name: 'mod' }, 'node_modules/a': entry('1.0.0', 'a'), 'node_modules/b': entry('1.0.0', 'b'), 'node_modules/c': entry('1.0.0', 'c'), 'node_modules/fsx': entry('2.0.0', 'f', { optional: true, os: ['!' + process.platform] }) } };
+  const installed = { 'node_modules/mod': entry('1.0.0', 'm', { dependencies: { a: '1', b: '1', c: '1', d: '1' }, peerDependencies: { p: '3' } }), 'node_modules/mod/node_modules/a': entry('1.0.0', 'a'), 'node_modules/mod/node_modules/c': entry('1.0.0', 'z'), 'node_modules/mod/node_modules/d': entry('1.0.0', 'd'), 'node_modules/p': entry('3.0.0', 'p') };
+  const { problems, notes, compared } = compareInstall({ name: 'mod', shrinkwrap, installed, peers: ['p'] });
+  assert.equal(compared, 2);
+  assert.deepEqual(problems, [
+    'one package less: the list holds b@1.0.0 at node_modules/b, and npm did not install it there',
+    `one package different: the list holds c@1.0.0 at node_modules/c, and npm installed checksum ${SRI('z')}, not ${SRI('c')}`,
+    'one package more: npm installed d@1.0.0 at node_modules/mod/node_modules/d, and the list does not hold it',
+    'one package less: mod@1.0.0 (node_modules/mod) needs b, and npm installed no b it can reach',
+    'one package more: npm installed p@3.0.0 beside the package, at node_modules/p, because mod declares it as a peer dependency; npm resolves a peer beside the package when the person installs, so the list inside the package cannot fix it',
+  ]);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /fsx@2\.0\.0 \(node_modules\/fsx\) is listed for another system/);
+  assert.equal(onThisSystem({ os: ['!' + process.platform] }), false);
+  assert.equal(onThisSystem({ os: [process.platform], cpu: [process.arch] }), true);
+});
+
+test('npm makes the list: from the package.json without development packages, with the audit overrides as npm overrides, peers included; it is checked and written, and a forbidden version is refused', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of FIXTURE_PACKAGES) registry.add(manifest);
+    const root = npmListRoot(WITH_PEER);
+    const made = await makeList(root, registry.url);
+    assert.equal(made.status, 0, made.stdout + made.stderr);
+    assert.match(made.stdout, new RegExp(`wrote modules/mod/npm-shrinkwrap\\.json: 5 packages of @listen-fire/mod 1\\.0\\.0 \\(2 of them peers\\), each with a sha512 checksum .*checked against 1 audit overrides, made by npm itself, against ${registry.url.replace(/[./]/g, '\\$&')}`));
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    assert.deepEqual(Object.keys(list.packages).sort(), ['', 'node_modules/dep-a', 'node_modules/leaf', 'node_modules/opt-o', 'node_modules/peer-p', 'node_modules/tidy']);
+    assert.equal(list.packages['node_modules/leaf'].version, '1.0.5', 'npm honoured the audit override over dep-a\'s exact 1.0.0');
+    assert.equal(list.packages['node_modules/peer-p'].peer, true, 'the peer is in the list, as npm installs it');
+    assert.equal(list.packages['node_modules/tidy'].peer, true);
+    assert.equal(list.packages['node_modules/opt-o'].optional, true);
+    assert.equal(list.packages[''].devDependencies, undefined, 'no development package');
+    // With no override npm keeps the forbidden version, and the check of the list refuses it by name.
+    const forbidden = npmListRoot(WITH_PEER, { leaf: '^1.0.5' });
+    fs.writeFileSync(path.join(forbidden, 'audit-overrides.json'), JSON.stringify({ takenFrom: 'a commit', overrides: { 'dep-a>leaf': '1.0.0', 'leaf@<1.0.0': '^1.0.5' } }));
+    const kept = await makeList(forbidden, registry.url);
+    assert.equal(kept.status, 0, `${kept.stdout}${kept.stderr}: an override that keeps 1.0.0 is no fault of the list`);
+    const direct = npmListRoot({ ...WITH_PEER, dependencies: { ...WITH_PEER.dependencies, leaf: '1.0.0' } });
+    const refused = await makeList(direct, registry.url);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stdout, /the audit override "leaf@<1\.0\.5" names a package @listen-fire\/mod depends on itself, so it is not given to npm/);
+    assert.match(refused.stderr, /leaf 1\.0\.0 is installed, and the audit override "leaf@<1\.0\.5": "\^1\.0\.5" names it; the list holds it/);
+    assert.ok(!fs.existsSync(path.join(direct, 'modules/mod/npm-shrinkwrap.json')), 'a list that is not fit is not written');
+  } finally {
+    await registry.close();
+  }
+});
+
+test('npm makes the list: any registry but the npm registry is refused in GitHub Actions, before npm runs', () => {
+  const root = npmListRoot(WITH_PEER);
+  const ran = spawnSync(process.execPath, [path.join(root, 'scripts/make-shrinkwrap.mjs'), path.join(root, 'modules/mod'), '--npm', '--registry', 'http://127.0.0.1:9/'], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' } });
+  assert.equal(ran.status, 1);
+  assert.match(ran.stderr, /Expected the npm registry, https:\/\/registry\.npmjs\.org\/, in GitHub Actions, where a release makes its list; found --registry http:\/\/127\.0\.0\.1:9\//);
+  const compare = spawnSync(process.execPath, [path.join(root, 'scripts/install-matches-shrinkwrap.mjs'), path.join(root, 'none.tgz'), '--registry', 'http://127.0.0.1:9/'], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' } });
+  assert.equal(compare.status, 1);
+  assert.match(compare.stderr, /Expected the npm registry, https:\/\/registry\.npmjs\.org\/, in GitHub Actions, where a release is proved/);
+});
+
+test('compare: npm installs the tarball by name in an empty folder and reads its list; an honest list passes, and a need the list leaves unmet, a package npm leaves out and one different checksum each fail by name (one more: the peer, below)', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of FIXTURE_PACKAGES) registry.add(manifest);
+    const root = npmListRoot(MOD);
+    const made = await makeList(root, registry.url);
+    assert.equal(made.status, 0, made.stdout + made.stderr);
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    const { devDependencies: _dev, ...published } = MOD;
+    const tarballOf = (shrinkwrap) => registry.pack(published, { 'npm-shrinkwrap.json': JSON.stringify(shrinkwrap) });
+
+    const honest = await compareTarball(root, tarballOf(list), registry.url);
+    assert.equal(honest.status, 0, honest.stdout + honest.stderr);
+    assert.match(honest.stdout, /@listen-fire\/mod@1\.0\.0: npm installed exactly the 3 packages its npm-shrinkwrap\.json lists \(same paths, versions and checksums\), and nothing else/);
+    assert.match(honest.stdout, /--ignore-scripts --omit=dev/);
+
+    // npm installs a dependency's list as written: an entry the list lacks is not fetched, and an entry nothing needs is left out.
+    const unmet = structuredClone(list);
+    delete unmet.packages['node_modules/leaf'];
+    const unmetRan = await compareTarball(root, tarballOf(unmet), registry.url);
+    assert.equal(unmetRan.status, 1, unmetRan.stdout + unmetRan.stderr);
+    assert.match(unmetRan.stderr, /one package less: dep-a@1\.0\.0 \(node_modules\/@listen-fire\/mod\/node_modules\/dep-a\) needs leaf, and npm installed no leaf it can reach/);
+
+    const less = structuredClone(list);
+    less.packages['node_modules/tidy'] = { version: '1.0.0', resolved: `${registry.url}tidy/-/tidy-1.0.0.tgz`, integrity: list.packages['node_modules/leaf'].integrity };
+    const lessRan = await compareTarball(root, tarballOf(less), registry.url);
+    assert.equal(lessRan.status, 1, lessRan.stdout + lessRan.stderr);
+    assert.match(lessRan.stderr, /one package less: the list holds tidy@1\.0\.0 at node_modules\/tidy, and npm did not install it there/);
+
+    const different = structuredClone(list);
+    different.packages['node_modules/leaf'].integrity = SRI('q');
+    const differentRan = await compareTarball(root, tarballOf(different), registry.url);
+    assert.equal(differentRan.status, 1, differentRan.stdout + differentRan.stderr);
+    assert.match(differentRan.stderr, /leaf/);
+    assert.match(differentRan.stderr, /npm refused|one package different/);
+  } finally {
+    await registry.close();
+  }
+});
+
+test('compare: a package with a peer dependency fails, naming the peer npm installs beside it, outside the list, even when the list holds the peer', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of FIXTURE_PACKAGES) registry.add(manifest);
+    const root = npmListRoot(WITH_PEER);
+    const made = await makeList(root, registry.url);
+    assert.equal(made.status, 0, made.stdout + made.stderr);
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    const { devDependencies: _dev, ...published } = WITH_PEER;
+    const ran = await compareTarball(root, registry.pack(published, { 'npm-shrinkwrap.json': JSON.stringify(list) }), registry.url);
+    assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    assert.match(ran.stderr, /one package more: npm installed peer-p@1\.0\.0 beside the package, at node_modules\/peer-p, because @listen-fire\/mod declares it as a peer dependency/);
+    assert.match(ran.stderr, /one package more: npm installed tidy@1\.0\.0 beside the package, at node_modules\/tidy/);
+    assert.doesNotMatch(ran.stderr, /one package (less|different)/, 'the list itself is installed as written, peer included, inside the package');
+  } finally {
+    await registry.close();
+  }
 });

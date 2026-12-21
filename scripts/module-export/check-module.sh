@@ -131,9 +131,14 @@ if [ "$npm_package" = true ]; then
   # Packed now, before modules test runs the module's fake, so the tarball holds the JavaScript the tests ran.
   step "pack the npm package and check it"
   if [ "$kind" = process ]; then
-    # The list of what a person's npm installs, fixed by this version: made from the lock file of the install above (which honoured the audit
-    # overrides), packed with the package, and removed again so the folder is as it was.
-    node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
+    # The list of what a person's npm installs, fixed by this version, packed with the package, and removed again so the folder is as it was.
+    # npm makes it, against the npm registry, with the engine's audit overrides. Only the offline proof (LF_OFFLINE_PROOF=1, refused in GitHub
+    # Actions) has no network: there scripts/make-shrinkwrap.mjs stands in, from the lock file of the offline install above.
+    if [ "${LF_OFFLINE_PROOF:-}" = 1 ]; then
+      node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
+    else
+      node "$root/scripts/make-shrinkwrap.mjs" "$folder" --npm
+    fi
     trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
   fi
   tarball="$(node "$root/scripts/pack-module.mjs" "$folder" "$scratch/packed")"
