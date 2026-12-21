@@ -175,9 +175,12 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     Ok(staged)
 }
 
+/// npm in `folder`, and nowhere else: `--prefix` stops its search above the folder for a project, a workspace
+/// root or a project `.npmrc`, and `--workspaces=false` keeps it from reading any folder as a workspace. The
+/// person's own user and global npm settings still apply.
 fn npm_in(npm: &Path, folder: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(npm);
-    command.args(args).current_dir(folder).stdin(Stdio::null());
+    command.args(args).arg("--prefix").arg(folder).arg("--workspaces=false").current_dir(folder).stdin(Stdio::null());
     command
 }
 

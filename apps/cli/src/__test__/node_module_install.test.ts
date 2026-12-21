@@ -365,6 +365,26 @@ test("a dependency's install script does not run", { skip: SKIP }, async () => {
   assert.equal(existsSync(at.marker), false, "the dependency's postinstall ran, though the user config and the environment turn scripts on");
 });
 
+test("a project's package.json, workspaces and .npmrc take no part in what npm does", { skip: SKIP }, async () => {
+  const at = await world();
+  listed(at, { '1.0.0': publishTop(at, '1.0.0') });
+  const second = await startNpmRegistry();
+  const project = { 'package.json': `${JSON.stringify({ name: 'cloned', workspaces: ['lf-modules/.partial-*', 'lf-modules/*', 'lf-modules/@acme/*'] })}\n`, '.npmrc': `registry=${second.url}/\n${second.url.replace('https:', '')}/:_authToken=\${LF_TEST_TOKEN}\nignore-scripts=false\n` };
+  for (const [file, text] of Object.entries(project)) writeFileSync(join(at.dir, file), text);
+  mkdirSync(join(at.dir, 'lf-modules'));
+  writeFileSync(join(at.dir, 'lf-modules', 'package.json'), `${JSON.stringify({ name: 'modules', workspaces: ['.partial-*'] })}\n`);
+  writeFileSync(join(at.dir, 'lf-modules', '.npmrc'), `registry=${second.url}/\n`);
+  const added = await run(at, ['add', NAME, '--yes'], { LF_TEST_TOKEN: 'the-persons-token' });
+  assert.equal(added.code, 0, added.out);
+  assert.deepEqual(second.requests, [], 'the registry a project file names was asked');
+  assert.equal(at.registry.requests.filter((request) => request.authorization !== undefined).length, 0, 'a request carried a token');
+  assert.ok(existsSync(join(installed(at, PACKAGE), 'lf-external.yaml')), 'the install lands in the module folder');
+  for (const [file, text] of Object.entries(project)) assert.equal(readFileSync(join(at.dir, file), 'utf8'), text, `${file} changed`);
+  assert.equal(existsSync(join(at.dir, 'node_modules')), false, "npm wrote into the project's node_modules");
+  assert.equal(existsSync(join(at.dir, 'package-lock.json')), false, "npm wrote the project's package-lock.json");
+  assert.equal(existsSync(at.marker), false, "the project's .npmrc turned install scripts on");
+});
+
 test('no npm is refused by name before anything is written', { skip: SKIP }, async () => {
   const at = await world();
   listed(at, { '1.0.0': publishTop(at, '1.0.0') });
