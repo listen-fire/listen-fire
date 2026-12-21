@@ -645,6 +645,9 @@ pub struct Installed {
     pub dir: PathBuf,
     pub locked: Locked,
     root: PathBuf,
+    /// The file of the module `modules test` is testing, read from the folder it was given instead of from `lf-modules/`
+    /// (crate::externals::kit_role_module); None for a lock entry.
+    kit_file: Option<PathBuf>,
 }
 
 /// What a module needs to start, once its folder matches the lock.
@@ -686,9 +689,50 @@ fn module_dir(root: &Path, module: &ModuleName) -> PathBuf {
     root.join(MODULES_DIR).join(scope).join(folder)
 }
 
-/// One per lock entry, not verified; empty when the project has no lock.
+/// One per lock entry, not verified; empty when the project has no lock. In the project `modules test` made for a module that
+/// fills a role, that module too, read from its folder.
 pub fn installed_modules(root: &Path) -> Result<Vec<Installed>, Refusal> {
-    Ok(Lock::read(root)?.map(|lock| lock.installed(root)).unwrap_or_default())
+    let mut held = Lock::read(root)?.map(|lock| lock.installed(root)).unwrap_or_default();
+    if let Some(tested) = crate::externals::kit_role_module(root)? {
+        held.retain(|locked| locked.module != tested.module);
+        held.push(tested);
+    }
+    Ok(held)
+}
+
+impl Installed {
+    /// The module `modules test` is testing, as its folder states it. Nothing pins its file: what is tested is what the folder
+    /// holds when a command reads it. The folder states no protocol, so its manifest is given the one this host speaks; the
+    /// module's own manifest answer is still held to this host's range as it is read (crate::slot_client::role_answer).
+    #[cfg(feature = "kit")]
+    pub fn of_kit_folder(root: &Path, module: &crate::publish_cmd::ModuleFolder) -> Result<Installed, Refusal> {
+        let stated = crate::publish_cmd::Stated { protocol: SPEAKS_MAJOR, protocol_minor: SPEAKS_MINOR, named: crate::publish_cmd::Named::RoleAndName };
+        let text = crate::publish_cmd::manifest_text(crate::publish_cmd::ManifestParts { module, stated: &stated })?;
+        let manifest: Value = serde_json::from_str(&text).map_err(|e| unreadable(format!("the manifest made from {}: {e}", module.folder.display())))?;
+        let parsed = ModuleName::parse(&module.written())?;
+        let version = module.version.to_string();
+        let locked = Locked {
+            range: Range::parse(&version).map_err(unreadable)?,
+            version,
+            source: Address { registry: "the folder modules test was given".into(), repository: module.folder.display().to_string() },
+            digest: String::new(),
+            checksum: None,
+            listed: false,
+            manifest,
+        };
+        Ok(Installed { name: parsed.written(), external_name: parsed.entry_name(), dir: module.folder.clone(), module: parsed, locked, root: root.to_path_buf(), kit_file: Some(module.wasm.clone()) })
+    }
+
+    /// The file the folder holds now, with what the manifest made from the folder declares.
+    fn kit_ready(&self, wasm: &Path) -> Result<Ready, Refusal> {
+        let bytes = std::fs::read(wasm).map_err(|e| not_readable(&wasm.display().to_string(), e))?;
+        let manifest = ModuleManifest::parse(&self.locked.manifest).map_err(|why| unreadable(format!("the manifest for {} is not a module manifest: {why}", self.name)))?;
+        let Runs::Component { reaches, reaches_any_host, address_field, capabilities } = manifest.runs else {
+            return Err(unreadable(format!("the manifest for {} does not run a component", self.name)));
+        };
+        let checksum = checksum_of(&bytes);
+        Ok(Ready { wasm: wasm.to_path_buf(), reaches, reaches_any_host, address_field, capabilities, checked: Checked { bytes, checksum } })
+    }
 }
 
 impl Lock {
@@ -706,6 +750,7 @@ impl Lock {
                     module,
                     locked: locked.clone(),
                     root: root.to_path_buf(),
+                    kit_file: None,
                 }
             })
             .collect()
@@ -807,6 +852,9 @@ impl Installed {
 
     /// Checks the folder against the lock with no network.
     pub fn verify(&self) -> Result<Ready, Refusal> {
+        if let Some(wasm) = &self.kit_file {
+            return self.kit_ready(wasm);
+        }
         let not_installed = || Refusal {
             code: "MODULE_NOT_INSTALLED",
             message: format!(

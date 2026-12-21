@@ -1820,6 +1820,17 @@ pub fn kit_module_folder(project_root: &Path, module: &str) -> Option<String> {
     KitTold::from_env().and_then(|told| told.folder_of(project_root, module))
 }
 
+/// The module `modules test` is testing, when it fills a role and the command runs in the project the kit made for it: the role
+/// loader and `connect` find it as if the lock held it, read from its folder. None anywhere else, and for an adapter.
+pub fn kit_role_module(project_root: &Path) -> Result<Option<Installed>, Refusal> {
+    KitTold::from_env().map_or(Ok(None), |told| told.role_module(project_root))
+}
+
+/// Whether this command runs in the project `modules test` made, with its module's folder.
+pub fn in_kit_project(project_root: &Path) -> bool {
+    KitTold::from_env().is_some_and(|told| told.module.split_once('=').is_some_and(|(name, _)| told.folder_of(project_root, name).is_some()))
+}
+
 /// What `modules test` told the command it started.
 struct KitTold {
     project: String,
@@ -1840,6 +1851,25 @@ impl KitTold {
         let given_whole = !name.is_empty() && name == module && kit_project.is_absolute() && folder.is_absolute() && folder.is_dir();
         let in_kit_project = given_whole && kit_project.canonicalize().ok()? == project_root.canonicalize().ok()?;
         in_kit_project.then(|| folder.display().to_string())
+    }
+
+    /// The module it names, read by `modules publish`'s rules, when it fills a role and `project_root` is the kit's project.
+    fn role_module(&self, project_root: &Path) -> Result<Option<Installed>, Refusal> {
+        let Some((name, _)) = self.module.split_once('=') else { return Ok(None) };
+        let Some(folder) = self.folder_of(project_root, name) else { return Ok(None) };
+        #[cfg(feature = "kit")]
+        {
+            let module = crate::publish_cmd::read_module_folder(Path::new(&folder))?;
+            if module.role.is_none() || module.name != name {
+                return Ok(None);
+            }
+            Installed::of_kit_folder(project_root, &module).map(Some)
+        }
+        #[cfg(not(feature = "kit"))]
+        {
+            let _ = folder;
+            Ok(None)
+        }
     }
 }
 
@@ -2071,6 +2101,34 @@ pub(crate) mod tests {
         assert_eq!(relative.folder_of(Path::new("kit project"), "@acme/weather"), None, "a relative project");
         let gone = KitTold { project: folders.at("gone"), module: told.module.clone() };
         assert_eq!(gone.folder_of(&folders.0.join("gone"), "@acme/weather"), None, "a kit project that no longer exists");
+    }
+
+    #[cfg(feature = "kit")]
+    #[test]
+    fn a_role_module_is_loaded_from_the_kit_folder_only_in_the_kit_project() {
+        let folders = KitFolders::new();
+        let kit_project = folders.0.join("kit project");
+        let package = |role: &str| format!(r#"{{ "name": "@acme/echo", "version": "1.2.3", "lf": {{ "name": "@acme/echo", {role} "component": "echo.wasm", "reaches": ["api.echo.example"] }} }}"#);
+        let echo = folders.0.join("echo");
+        std::fs::create_dir_all(&echo).unwrap();
+        std::fs::write(echo.join("package.json"), package(r#""role": "models","#)).unwrap();
+        std::fs::write(echo.join("echo.wasm"), b"the folder's own file").unwrap();
+        let told = folders.told(&format!("@acme/echo={}", echo.display()));
+
+        let held = told.role_module(&kit_project).unwrap().expect("the kit's project finds the module in its folder");
+        assert_eq!(held.module.written(), "models=@acme/echo");
+        assert_eq!(held.locked.version, "1.2.3");
+        let ready = held.verify().unwrap();
+        assert_eq!(ready.wasm, echo.join("echo.wasm"));
+        assert_eq!(ready.checked.bytes, b"the folder's own file");
+        assert_eq!(ready.reaches, vec!["api.echo.example".to_string()]);
+        std::fs::write(echo.join("echo.wasm"), b"rebuilt").unwrap();
+        assert_eq!(held.verify().unwrap().checked.bytes, b"rebuilt", "what is tested is what the folder holds now");
+
+        assert_eq!(told.role_module(&folders.0.join("elsewhere")).unwrap(), None, "a project that is not the kit's");
+        assert_eq!(folders.told(&format!("@acme/other={}", echo.display())).role_module(&kit_project).unwrap(), None, "a name the folder does not give");
+        std::fs::write(echo.join("package.json"), package("")).unwrap();
+        assert_eq!(told.role_module(&kit_project).unwrap(), None, "an adapter is not a role module");
     }
 
     #[test]

@@ -414,9 +414,9 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
     let externals_dir = dir.join(&file.externals);
     // The externals folder and the lock are read only when `core:` names a module listen-fire does not
     // build in, so a broken lf.lock fails only a project that needs it. A built in part's old name may
-    // now be an installed module's in a role that runs one (`models: "@lf/anthropic"`), so with a lock
-    // it is looked up there.
-    let locked = dir.join(crate::installed::LOCK_FILE).exists();
+    // now be an installed module's in a role that runs one (`models: "@lf/anthropic"`), so with a lock,
+    // or in the project `modules test` made for a module that fills a role, it is looked up there.
+    let locked = dir.join(crate::installed::LOCK_FILE).exists() || crate::externals::in_kit_project(&dir);
     let built_in = |role: &str, name: &str| {
         let slot = crate::core::Slot::of(role);
         let may_be_installed = locked && slot.is_some_and(|slot| crate::role_contract::runs(slot).is_some());
