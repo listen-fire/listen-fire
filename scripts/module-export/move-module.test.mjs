@@ -2462,6 +2462,18 @@ test('gate: before npm runs, a list that leaves a need to npm\'s choice, or hold
   refused((p) => (p['node_modules/leaf'].version = 'v1.0.5'), /its "version" is not a version/);
   refused((p) => (p['node_modules/leaf'].link = 1), /lists leaf@1\.0\.5 at node_modules\/leaf as a link/);
   refused((p) => (p['node_modules/leaf'].inBundle = true), /lists leaf@1\.0\.5 at node_modules\/leaf as bundled inside another package, which npm takes from that package's file, not from the registry/);
+  // npm unpacks an entry marked hasShrinkwrap first and reads that package's own list, whose packages this list does not pin.
+  const own = (at, mark, value) => (p) => (p[at][mark] = value);
+  refused(own('node_modules/leaf', 'hasShrinkwrap', true), /lists leaf@1\.0\.5 at node_modules\/leaf as carrying hasShrinkwrap, so npm would read that package's own list of packages, which this list does not pin/);
+  refused(own('node_modules/leaf', '_hasShrinkwrap', true), /lists leaf@1\.0\.5 at node_modules\/leaf as carrying _hasShrinkwrap, so npm would read/);
+  refused(own('node_modules/leaf', 'hasShrinkwrap', 1), /as carrying hasShrinkwrap/);
+  refused(own('', 'hasShrinkwrap', true), /lists the module itself as carrying hasShrinkwrap, so npm would read/);
+  {
+    const shrinkwrap = fixtureFile('npm-shrinkwrap.json');
+    shrinkwrap.packages['node_modules/leaf'].hasShrinkwrap = false;
+    shrinkwrap.packages[''].hasShrinkwrap = false;
+    assert.doesNotThrow(() => pinnedTree({ shrinkwrap, manifest, registry }));
+  }
   refused((p) => (p['node_modules/leaf'].name = 'other'), /lists leaf@1\.0\.5 at node_modules\/leaf under the name "other": an npm alias names another package than its place/);
   refused((p) => (p['node_modules/dep-a'].dependencies = { leaf: 'git+https://example.com/leaf.git' }), /dep-a gives "leaf" in its dependencies as "git\+https:\/\/example\.com\/leaf\.git", which is not a version or a range of a package on the registry/);
   refused((p) => (p['node_modules/dep-a'].dependencies = { leaf: 'npm:other@1.0.0' }), /dep-a gives "leaf" in its dependencies as "npm:other@1\.0\.0"/);

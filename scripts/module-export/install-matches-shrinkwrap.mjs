@@ -108,6 +108,14 @@ function everyDependencyFromTheRegistry({ entries, manifest, whose }) {
   }
 }
 
+// npm unpacks an entry marked hasShrinkwrap first and reads that package's own npm-shrinkwrap.json, whose packages come from any
+// address and are held to no checksum of this list; the registry record's _hasShrinkwrap is a different thing and is not read here.
+function refuseOwnShrinkwrap(entry, whose) {
+  for (const mark of ['hasShrinkwrap', '_hasShrinkwrap']) {
+    if (entry[mark] !== undefined && entry[mark] !== false) throw refusedAs(TREE_DIFFERS, `${whose} as carrying ${mark}, so npm would read that package's own list of packages, which this list does not pin`);
+  }
+}
+
 export function pinnedTree({ shrinkwrap, manifest, registry }) {
   const top = manifest.name;
   const whose = `${top}@${manifest.version}'s ${SHRINKWRAP}`;
@@ -118,7 +126,10 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
   const packages = new Map();
   const entries = {};
   for (const [at, entry] of Object.entries(listed)) {
-    if (at === '') continue;
+    if (at === '') {
+      refuseOwnShrinkwrap(entry, `${whose} lists the module itself`);
+      continue;
+    }
     const names = namesAlong(at);
     if (names === undefined) throw refusedAs(TREE_DIFFERS, `${whose} places a package at ${at}, which is not a place in node_modules`);
     if (at === `node_modules/${top}`) throw refusedAs(TREE_DIFFERS, `${whose} lists ${top} itself`);
@@ -126,6 +137,7 @@ export function pinnedTree({ shrinkwrap, manifest, registry }) {
     if (!isVersion(entry.version)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at}, and its "version" is not a version`);
     if (truthy(entry.link)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} as a link to ${entry.resolved ?? ''}, not a package from the registry`);
     if (truthy(entry.bundleDependencies) || truthy(entry.bundledDependencies)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} as bundling packages inside its own file, which npm takes from that file, not from the registry`);
+    refuseOwnShrinkwrap(entry, `${whose} lists ${label} at ${at}`);
     if (truthy(entry.inBundle)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} at ${at} as bundled inside another package, which npm takes from that package's file, not from the registry`);
     if ((entry.integrity ?? '') === '') throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} with no integrity value`);
     if (!isIntegrity(entry.integrity)) throw refusedAs(TREE_DIFFERS, `${whose} lists ${label} with the integrity value ${entry.integrity}, which is not one sha512 value`);

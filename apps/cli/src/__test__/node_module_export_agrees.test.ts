@@ -429,6 +429,15 @@ const REFUSED_BY_BOTH: { what: string; world?: WorldOptions; fixture: FixtureOpt
     toolSays: /lists lf-fixture-extra@.*1\.0\.0.* at node_modules\/lf-fixture-extra as bundled inside another package/,
   },
   {
+    // EXPORT-24: the tool copy this runs against does not refuse the mark yet; drop `todo` when it does.
+    what: 'an entry of the list marked hasShrinkwrap',
+    fixture: { entries: (packages) => void (packages[`node_modules/${EXTRA}`] = { ...packages[`node_modules/${EXTRA}`], hasShrinkwrap: true }) },
+    exportSays: /lists lf-fixture-extra@1\.0\.0 at node_modules\/lf-fixture-extra as carrying hasShrinkwrap, so npm would read that package's own list of packages, which this list does not pin/,
+    toolSays: /lists lf-fixture-extra@.*1\.0\.0.* at node_modules\/lf-fixture-extra as carrying hasShrinkwrap/,
+    code: 'NODE_MODULE_TREE_DIFFERS',
+    todo: 'listen-fire add does not refuse hasShrinkwrap yet (EXPORT-24, the Rust half)',
+  },
+  {
     what: 'a git range',
     fixture: { extraRange: 'git+https://127.0.0.1:9/extra.git' },
     exportSays: /gives "lf-fixture-extra" in its dependencies as "git\+https:\/\/127\.0\.0\.1:9\/extra\.git", which is not a version or a range of a package on the registry/,
