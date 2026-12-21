@@ -120,13 +120,34 @@ export function stagingFiles({ manifest, file, integrity, tree }) {
   return { packageJson: { name: STAGING_NAME, private: true, dependencies }, lock: { name: STAGING_NAME, lockfileVersion: 3, requires: true, packages } };
 }
 
-/** The packages under a node_modules folder, by place, as their own package.json gives them: { name, version }. Links are named as links. */
-export function packagesOnDisk(folder, under = 'node_modules') {
+/**
+ * What is under a node_modules folder, by place. A package's folder is named by its own package.json: { name, version }; a link is { link: true };
+ * anything else a node_modules folder may not hold is { stray: <what it is> }. Node looks a name up in a node_modules folder as a file before it
+ * tries the folder, so a stray file such as node_modules/lodash.js, or a folder whose name starts with a dot, would run in place of a pinned
+ * package. Only these may sit directly in a node_modules folder: a package's folder, a scope folder (@name) of packages, `.bin` (links that
+ * point inside the top node_modules folder), and, at the top, npm's own record file.
+ */
+export function packagesOnDisk(folder, under = 'node_modules', top = path.join(folder, 'node_modules')) {
   const found = new Map();
   const at = path.join(folder, under);
   if (!fs.existsSync(at)) return found;
+  const stray = (place, what) => found.set(place, { stray: what });
   for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue;
+    const here = `${under}/${entry.name}`;
+    if (entry.name === '.bin') {
+      if (!entry.isDirectory()) stray(here, 'a .bin that is not a folder');
+      else
+        for (const bin of fs.readdirSync(path.join(at, '.bin'), { withFileTypes: true })) {
+          const inside = bin.isSymbolicLink() && `${path.resolve(path.join(at, '.bin'), fs.readlinkSync(path.join(at, '.bin', bin.name)))}${path.sep}`.startsWith(`${top}${path.sep}`);
+          if (!inside) stray(`${here}/${bin.name}`, 'a .bin entry that is not a link pointing inside node_modules');
+        }
+      continue;
+    }
+    if (entry.name === '.package-lock.json' && under === 'node_modules' && entry.isFile()) continue;
+    if (entry.name.startsWith('.')) {
+      stray(here, entry.isDirectory() ? 'a folder whose name starts with a dot' : 'a file whose name starts with a dot');
+      continue;
+    }
     const scoped = entry.name.startsWith('@') && entry.isDirectory();
     const names = scoped ? fs.readdirSync(path.join(at, entry.name), { withFileTypes: true }).map((inner) => ({ entry: inner, name: `${entry.name}/${inner.name}` })) : [{ entry, name: entry.name }];
     for (const { entry: each, name } of names) {
@@ -135,14 +156,38 @@ export function packagesOnDisk(folder, under = 'node_modules') {
         found.set(place, { link: true });
         continue;
       }
-      if (!each.isDirectory()) continue;
+      if (each.name.startsWith('.')) {
+        stray(place, each.isDirectory() ? 'a folder whose name starts with a dot' : 'a file whose name starts with a dot');
+        continue;
+      }
+      if (!each.isDirectory()) {
+        stray(place, 'a file');
+        continue;
+      }
       const manifestAt = path.join(folder, place, 'package.json');
       const own = fs.existsSync(manifestAt) ? JSON.parse(fs.readFileSync(manifestAt, 'utf8')) : {};
       found.set(place, { name: own.name, version: own.version });
-      for (const [inner, value] of packagesOnDisk(folder, `${place}/node_modules`)) found.set(inner, value);
+      for (const [inner, value] of packagesOnDisk(folder, `${place}/node_modules`, top)) found.set(inner, value);
     }
   }
   return found;
+}
+
+/**
+ * The module's own package.json and npm-shrinkwrap.json as npm placed them in the staging folder, held to the bytes the gate read out of the
+ * packed file (`read`: { 'package.json': Buffer, 'npm-shrinkwrap.json': Buffer }). The gate judges the list from what it read; this is what
+ * makes that the list npm unpacked. Returns the differences, each by file name.
+ */
+export function placedFilesDiffer({ folder, name, read }) {
+  const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+  const problems = [];
+  for (const [file, expected] of Object.entries(read)) {
+    const at = path.join(folder, 'node_modules', name, file);
+    const placed = fs.existsSync(at) ? fs.readFileSync(at) : undefined;
+    if (placed === undefined) problems.push(`one file different: npm placed no ${file} in node_modules/${name}, and the gate read one out of the packed file`);
+    else if (!placed.equals(expected)) problems.push(`one file different: the ${file} npm placed in node_modules/${name} (${placed.length} bytes, sha256 ${sum(placed)}) is not byte for byte the ${file} the gate read out of the packed file (${expected.length} bytes, sha256 ${sum(expected)})`);
+  }
+  return problems;
 }
 
 /**
@@ -171,7 +216,8 @@ export function differences({ placed, onDisk, expected, whose }) {
   for (const [at, pinned] of left) if (!pinned.mayBeAbsent) problems.push(`one package less: ${whose} pins ${lastName(at)}@${pinned.version} at ${at}, and npm did not install it`);
   for (const [at, found] of onDisk) {
     const pinned = expected.get(at);
-    if (found.link === true) problems.push(`one package different: the disk holds a link at ${at}, which ${whose} does not pin`);
+    if (found.stray !== undefined) problems.push(`one entry more: the disk holds ${found.stray} at ${at}, which ${whose} does not account for (a node_modules folder holds only the folders of pinned packages, scope folders of them, .bin links that point inside, and npm's own record file)`);
+    else if (found.link === true) problems.push(`one package different: the disk holds a link at ${at}, which ${whose} does not pin`);
     else if (pinned === undefined) problems.push(`one package more: the disk holds ${found.name ?? '?'}@${found.version ?? '?'} at ${at}, which ${whose} does not list`);
     else if (found.version !== pinned.version || found.name !== pinned.name) problems.push(`one package different: the disk holds ${found.name ?? '?'}@${found.version ?? '?'} at ${at}, and ${whose} pins ${pinned.name}@${pinned.version}`);
   }
@@ -262,10 +308,11 @@ function semverIfHeld() {
  * - Every list entry must come from the registry given (the npm registry in a release), where listen-fire takes the origin of the address the
  *   registry gives for the package's file. http is accepted on 127.0.0.1 only, for the tests' loopback registry; listen-fire accepts https only.
  * - npm runs with a scratch home and a user config that names the registry and bounds npm's retries; listen-fire passes the person's own.
+ * - The module's own package.json and npm-shrinkwrap.json that npm placed are compared byte for byte with what the gate read from the file.
  * - After npm's record the folders on the disk are compared too, and every difference is named; listen-fire reads npm's record only, and
  *   stops at the first difference.
  */
-export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch }) {
+export async function installLikeListenFire({ tarball, manifest, shrinkwrap, registry, scratch, read }) {
   const bytes = fs.readFileSync(tarball);
   const integrity = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
   const tree = pinnedTree({ shrinkwrap, manifest, registry });
@@ -292,7 +339,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   const placed = JSON.parse(fs.readFileSync(recordAt, 'utf8')).packages ?? {};
   const expected = new Map([...tree.packages].map(([at, pinned]) => [at, { ...pinned, name: tree.entries[at].name ?? lastName(at) }]));
   expected.set(`node_modules/${manifest.name}`, { version: manifest.version, integrity, mayBeAbsent: false, name: manifest.name });
-  const problems = differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` });
+  const problems = [...differences({ placed, onDisk: packagesOnDisk(folder), expected, whose: `${manifest.name}@${manifest.version}'s ${SHRINKWRAP}` }), ...placedFilesDiffer({ folder, name: manifest.name, read })];
   return { problems, packages: Object.keys(placed).length, bytes: bytesUnder(path.join(folder, 'node_modules')), command };
 }
 
@@ -351,7 +398,7 @@ export async function bareInstallBeside({ tarball, manifest, upstream, scratch }
 
 const readFromTarball = (tarball, file) => {
   try {
-    return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('tar', ['-xzOf', tarball, `package/${file}`], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
   } catch {
     return undefined;
   }
@@ -365,13 +412,13 @@ async function run(args) {
   if (!fs.existsSync(tarball)) throw new Refusal(`Expected the npm tarball at ${tarball}; found no such file.`);
   const manifestText = readFromTarball(tarball, 'package.json');
   if (manifestText === undefined) throw new Refusal(`Expected ${tarball} to be an npm tarball holding package/package.json; it holds none.`);
-  const manifest = JSON.parse(manifestText);
+  const manifest = JSON.parse(manifestText.toString('utf8'));
   const listText = readFromTarball(tarball, SHRINKWRAP);
   if (listText === undefined) throw new Refusal(`Expected ${tarball} to hold ${SHRINKWRAP}, the list of what it installs; it holds none.`);
-  const shrinkwrap = JSON.parse(listText);
+  const shrinkwrap = JSON.parse(listText.toString('utf8'));
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-install-check-'));
   try {
-    const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch });
+    const gate = await installLikeListenFire({ tarball, manifest, shrinkwrap, registry: upstream, scratch, read: { 'package.json': manifestText, [SHRINKWRAP]: listText } });
     console.log(gate.command);
     console.log(await bareInstallBeside({ tarball, manifest, upstream, scratch }));
     console.log(`npm installed ${gate.packages} packages, the package included: ${gate.bytes} bytes on disk`);
@@ -380,7 +427,7 @@ async function run(args) {
       for (const problem of gate.problems) console.error(`  ${problem}`);
       return 1;
     }
-    console.log(`${manifest.name}@${manifest.version}: the install listen-fire add does placed exactly the ${gate.packages - 1} packages its ${SHRINKWRAP} lists and the package itself (same places, versions and checksums, in npm's record and on the disk), and nothing else, from ${upstream}; ${gate.bytes} bytes on disk`);
+    console.log(`${manifest.name}@${manifest.version}: the install listen-fire add does placed exactly the ${gate.packages - 1} packages its ${SHRINKWRAP} lists and the package itself (same places, versions and checksums, in npm's record and on the disk), its own package.json and ${SHRINKWRAP} byte for byte as the gate read them from the file, and nothing else, from ${upstream}; ${gate.bytes} bytes on disk`);
     return 0;
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

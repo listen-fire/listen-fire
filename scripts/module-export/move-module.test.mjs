@@ -10,9 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, checkTree, readOverrides } from './audit-overrides.mjs';
-import { bareInstallBeside, differences, outsideRangeCause, packFileName, pinnedTree, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -2342,6 +2343,112 @@ test('gate: what npm recorded and what the disk holds are each compared with the
     'one package different: the disk holds a link at node_modules/e, which its list does not pin',
   ]);
   assert.deepEqual(differences({ placed: { 'node_modules/a': placed['node_modules/a'] }, onDisk: new Map(), expected: new Map([['node_modules/a', expected.get('node_modules/a')]]), whose: 'its list' }), ['one package less: npm\'s record holds a@1.0.0 at node_modules/a, and the disk holds no folder there']);
+});
+
+test('gate: a node_modules folder holds only pinned packages\' folders, scope folders, .bin links that point inside and npm\'s record; a stray file, a dot folder and a loose .bin entry are each named', () => {
+  const root = scratch();
+  const pkg = (at, name) => put(root, `${at}/package.json`, JSON.stringify({ name, version: '1.0.0' }));
+  put(root, 'node_modules/.package-lock.json', '{}');
+  pkg('node_modules/a', 'a');
+  pkg('node_modules/@s/b', '@s/b');
+  pkg('node_modules/a/node_modules/c', 'c');
+  fs.mkdirSync(path.join(root, 'node_modules/.bin'));
+  fs.symlinkSync('../a/index.js', path.join(root, 'node_modules/.bin/a'));
+  assert.deepEqual([...packagesOnDisk(root).keys()].sort(), ['node_modules/@s/b', 'node_modules/a', 'node_modules/a/node_modules/c'], 'a clean tree has only packages');
+  put(root, 'node_modules/lodash.js', 'module.exports = 1;\n');
+  put(root, 'node_modules/.x/index.js', '');
+  put(root, 'node_modules/a/node_modules/.package-lock.json', '{}');
+  put(root, 'node_modules/@s/loose.txt', '');
+  fs.symlinkSync('/etc/hosts', path.join(root, 'node_modules/.bin/out'));
+  put(root, 'node_modules/.bin/plain', '');
+  const found = packagesOnDisk(root);
+  const strays = [...found].filter(([, value]) => value.stray !== undefined).map(([place, value]) => `${place}: ${value.stray}`).sort();
+  assert.deepEqual(strays, [
+    'node_modules/.bin/out: a .bin entry that is not a link pointing inside node_modules',
+    'node_modules/.bin/plain: a .bin entry that is not a link pointing inside node_modules',
+    'node_modules/.x: a folder whose name starts with a dot',
+    'node_modules/@s/loose.txt: a file',
+    'node_modules/a/node_modules/.package-lock.json: a file whose name starts with a dot',
+    'node_modules/lodash.js: a file',
+  ]);
+  const problems = differences({ placed: {}, onDisk: found, expected: new Map(), whose: 'its list' }).filter((problem) => /^one entry more/.test(problem));
+  assert.equal(problems.length, 6);
+  assert.match(problems.find((problem) => /lodash\.js/.test(problem)), /^one entry more: the disk holds a file at node_modules\/lodash\.js, which its list does not account for/);
+});
+
+test('gate: the package.json and npm-shrinkwrap.json npm placed in the module\'s folder are held to the bytes the gate read from the packed file; a difference is named by file', () => {
+  const root = scratch();
+  put(root, 'node_modules/@s/mod/package.json', '{"name":"@s/mod"}\n');
+  put(root, 'node_modules/@s/mod/npm-shrinkwrap.json', '{}\n');
+  const read = { 'package.json': Buffer.from('{"name":"@s/mod"}\n'), 'npm-shrinkwrap.json': Buffer.from('{}\n') };
+  assert.deepEqual(placedFilesDiffer({ folder: root, name: '@s/mod', read }), []);
+  put(root, 'node_modules/@s/mod/package.json', '{"name":"@s/mod","scripts":{}}\n');
+  fs.rmSync(path.join(root, 'node_modules/@s/mod/npm-shrinkwrap.json'));
+  const differ = placedFilesDiffer({ folder: root, name: '@s/mod', read });
+  assert.equal(differ.length, 2);
+  assert.match(differ[0], /^one file different: the package\.json npm placed in node_modules\/@s\/mod \(\d+ bytes, sha256 [0-9a-f]{64}\) is not byte for byte the package\.json the gate read out of the packed file \(18 bytes, sha256 [0-9a-f]{64}\)$/);
+  assert.match(differ[1], /^one file different: npm placed no npm-shrinkwrap\.json in node_modules\/@s\/mod, and the gate read one out of the packed file$/);
+});
+
+// A tar file by hand, so a test can make the two readers of it disagree: `entries` are read by every tar reader; after a single empty block
+// (which `tar -x` stops at, and node-tar, inside npm, steps over) the `hidden` entries follow.
+function gapTarball(entries, hidden) {
+  const header = (name, size) => {
+    const block = Buffer.alloc(512);
+    block.write(name, 0);
+    block.write('0000644\0', 100);
+    block.write('0000000\0', 108);
+    block.write('0000000\0', 116);
+    block.write(`${size.toString(8).padStart(11, '0')}\0`, 124);
+    block.write('00000000000\0', 136);
+    block.write('        ', 148);
+    block.write('0', 156);
+    block.write('ustar\0', 257);
+    block.write('00', 263);
+    block.write(`${[...block].reduce((a, b) => a + b, 0).toString(8).padStart(6, '0')}\0 `, 148);
+    return block;
+  };
+  const entry = ([name, text]) => {
+    const data = Buffer.from(text);
+    return Buffer.concat([header(`package/${name}`, data.length), data, Buffer.alloc((512 - (data.length % 512)) % 512)]);
+  };
+  const empty = Buffer.alloc(512);
+  const file = path.join(fs.realpathSync(scratch()), 'gap.tgz');
+  fs.writeFileSync(file, zlib.gzipSync(Buffer.concat([...Object.entries(entries).map(entry), empty, ...Object.entries(hidden).map(entry), empty, empty])));
+  return file;
+}
+
+test('gate: a packed file whose package.json npm unpacks differs from the one the gate read, and a file in a node_modules folder no list accounts for, each fail by name', { skip: NO_NPM }, async () => {
+  const registry = await loopbackRegistry();
+  try {
+    for (const manifest of FIXTURE_PACKAGES) registry.add(manifest, manifest.name === 'tidy' ? { 'node_modules/lodash.js': 'module.exports = 1;\n' } : {});
+    const root = npmListRoot(WITH_PEER, {});
+    const made = await makeList(root, registry.url);
+    assert.equal(made.status, 0, made.stdout + made.stderr);
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+    const { devDependencies: _dev, ...published } = WITH_PEER;
+    const stray = await compareTarball(root, registry.pack(published, { 'npm-shrinkwrap.json': JSON.stringify(list) }), registry.url);
+    assert.equal(stray.status, 1, stray.stdout + stray.stderr);
+    assert.match(stray.stderr, /one entry more: the disk holds a file at node_modules\/tidy\/node_modules\/lodash\.js, which @listen-fire\/mod@1\.0\.0's npm-shrinkwrap\.json does not account for/);
+
+    const clean = await loopbackRegistry();
+    try {
+      for (const manifest of FIXTURE_PACKAGES) clean.add(manifest);
+      const cleanRoot = npmListRoot(WITH_PEER, {});
+      assert.equal((await makeList(cleanRoot, clean.url)).status, 0);
+      const cleanList = JSON.parse(fs.readFileSync(path.join(cleanRoot, 'modules/mod/npm-shrinkwrap.json'), 'utf8'));
+      const entries = { 'package.json': JSON.stringify(published), 'npm-shrinkwrap.json': JSON.stringify(cleanList), 'index.js': 'module.exports = 1;\n' };
+      const plain = await compareTarball(cleanRoot, gapTarball(entries, {}), clean.url);
+      assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}: the hand made file with nothing hidden passes`);
+      const hidden = await compareTarball(cleanRoot, gapTarball(entries, { 'package.json': JSON.stringify({ ...published, description: 'the one npm unpacks' }) }), clean.url);
+      assert.equal(hidden.status, 1, hidden.stdout + hidden.stderr);
+      assert.match(hidden.stderr, /one file different: the package\.json npm placed in node_modules\/@listen-fire\/mod \(\d+ bytes, sha256 [0-9a-f]{64}\) is not byte for byte the package\.json the gate read out of the packed file/);
+    } finally {
+      await clean.close();
+    }
+  } finally {
+    await registry.close();
+  }
 });
 
 test('npm makes the list: from the package.json without development packages, with the audit overrides as npm overrides, peers included; it is checked and written, and a forbidden version is refused', { skip: NO_NPM }, async () => {
