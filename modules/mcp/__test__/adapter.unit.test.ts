@@ -6,6 +6,8 @@
 import { META_RECORD_TYPE, makeStablePosition } from 'engine-contracts';
 import type { Expression } from 'engine-contracts/expression/expression';
 
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
+
 import { McpAdapter } from '../adapter';
 import { McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
 import { startFakeMcpServer, type FakeMcpServer } from './fake_server';
@@ -74,7 +76,11 @@ describe('the MCP adapter against a fake server', () => {
   });
 
   it('names the module in a write the server refused the credential for, as in a read', async () => {
-    await expect(adapterFor({ url: fake.url, token: 'wrong' }).createRecord({ recordType: 'create_issue', fields: { title: 'x', team: 'ENG' } } as never)).rejects.toThrow('Reconnect the @lf/mcp credential.');
+    const error = await adapterFor({ url: fake.url, token: 'wrong' })
+      .createRecord({ recordType: 'create_issue', fields: { title: 'x', team: 'ENG' } } as never)
+      .then(() => undefined, (failed: unknown) => failed);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect((error as Error).message).toContain('Reconnect the @lf/mcp credential.');
   });
 
   it('says the server refused the credential', async () => {
