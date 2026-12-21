@@ -4,20 +4,25 @@
 # is installed, so no package's code has run here before the verdict. It runs
 # only git's checkout, Node, npm and these scripts; it unpacks the file with no tar.
 #   1. makes npm-shrinkwrap.json from the committed pnpm-lock.yaml
-#      (scripts/make-shrinkwrap.mjs --lock) and holds the list inside the file
-#      to it byte for byte;
-#   2. holds each install entry (lf-external*.yaml) inside the file to the
-#      committed one byte for byte, and lfNode, the hosts it declares, to the
-#      committed package.json's;
-#   3. runs the pack check on the file (scripts/pack-module.mjs --packed);
-#   4. runs the install check on it (scripts/install-matches-shrinkwrap.mjs:
+#      (scripts/make-shrinkwrap.mjs --lock), reads the file with the strict reader
+#      (every entry a plain file or a folder, no absolute or climbing name; nothing
+#      is unpacked) and refuses it unless every file in it is one of: a file of
+#      the module's folder in this checkout with the same bytes; the list made
+#      here, byte for byte; a file under dist/, which the committed package.json
+#      names in "files"; or package.json, which must equal the committed one in
+#      every field (name, version, scripts, lfNode and the rest) but the
+#      publishConfig fields pnpm pack moves, and has no lf block
+#      (scripts/judge-packed.mjs). An extra install entry or a script at the top
+#      is refused by name;
+#   2. runs the pack check on the file (scripts/pack-module.mjs --packed);
+#   3. runs the install check on it (scripts/install-matches-shrinkwrap.mjs:
 #      the install listen-fire add does, npm with install scripts off, which
 #      fetches the list's packages and runs none of their code), and with
 #      --sha512-to appends sha512=<the file's sha512> to the file named;
-#   5. keeps the file as .checked/<folder name>.tgz with its sha256 in
+#   4. keeps the file as .checked/<folder name>.tgz with its sha256 in
 #      .checked/<folder name>.sha256, which scripts/publish-module.sh --checked
 #      takes.
-# What it cannot judge: the JavaScript inside the file. The build that makes it
+# What it cannot judge: the JavaScript under dist/. The build that makes it
 # runs among the repository's installed packages, in the test job, so code run
 # there can shape it.
 #
@@ -58,29 +63,9 @@ fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-verify-XXXXXX")"
 trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
 step() { printf '\n== %s: %s\n' "$name" "$*"; }
-# Reads one file of the packed file after the strict reader has judged every entry of it; nothing is unpacked, so no tool follows a link or a name the file chose.
-from_file() { node "$root/scripts/read-packed.mjs" "$tested" "$1"; }
-
-step "the list, made from the committed pnpm-lock.yaml, is the one the file carries"
+step "the packed file holds the commit's files, the list made here, and built output"
 node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml" "${lock_registry[@]+"${lock_registry[@]}"}"
-from_file npm-shrinkwrap.json >"$scratch/carried.json" || exit 1
-cmp -s "$scratch/carried.json" "$folder/npm-shrinkwrap.json" || { echo "Expected the npm-shrinkwrap.json inside the tarball the test job packed to be byte for byte the one made here from the committed pnpm-lock.yaml; it differs. Nothing is kept." >&2; exit 1; }
-
-step "the install entries and the hosts it declares are the committed ones"
-for entry in "$folder"/lf-external*.yaml; do
-  file="$(basename "$entry")"
-  from_file "$file" >"$scratch/entry" || exit 1
-  cmp -s "$scratch/entry" "$entry" || { echo "Expected package/$file inside the tarball the test job packed to be byte for byte modules/$name/$file; it differs. Nothing is kept." >&2; exit 1; }
-done
-from_file package.json >"$scratch/package.json" || exit 1
-node -e '
-  const fs = require("node:fs");
-  const [packed, committed] = process.argv.slice(1).map((file) => JSON.parse(fs.readFileSync(file, "utf8")).lfNode);
-  if (JSON.stringify(packed) !== JSON.stringify(committed)) {
-    console.error(`Expected lfNode inside the tarball the test job packed to be the committed one, ${JSON.stringify(committed)}; it is ${JSON.stringify(packed)}. Nothing is kept.`);
-    process.exit(1);
-  }
-' "$scratch/package.json" "$folder/package.json"
+node "$root/scripts/judge-packed.mjs" "$folder" "$tested" --list "$folder/npm-shrinkwrap.json"
 
 step "the pack check, on the file the test job packed"
 node "$root/scripts/pack-module.mjs" "$folder" "$scratch/pack-check" --packed "$tested" "${lock_registry[@]+"${lock_registry[@]}"}" >/dev/null

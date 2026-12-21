@@ -13,24 +13,33 @@ name: publish
 #
 # verify: holds no right to publish and no secret. A fresh checkout in which
 # none of the repository's packages is installed, so no package's code has run
-# in it before its verdict (scripts/verify-module.sh). It makes
+# in it before its verdict (scripts/verify-module.sh). It works out which module
+# the tag names itself and takes nothing from the test job but the packed file.
+# It makes
 # npm-shrinkwrap.json, the list of every package listen-fire add installs for
 # the package, peers included, from the committed pnpm-lock.yaml
 # (scripts/make-shrinkwrap.mjs --lock, which checks each entry is the
 # registry's file with a sha512 checksum, that no audit override forbids one,
-# and that it agrees with package.json), and refuses the file unless the list
-# inside it is that one byte for byte, its install entries are the committed
-# ones and its lfNode is the committed one. It runs the pack check on the file
-# (scripts/pack-module.mjs --packed), then the install check
-# (scripts/install-matches-shrinkwrap.mjs: the install listen-fire add does, a
-# staging folder whose lock is written from the list, then npm ci with install
-# scripts off, development packages left out), which fails the release by name
-# on any package more, less or different from the list. It uploads the file
-# with its sha256 and hands on its sha512 (as a job output).
-# What the verify job cannot judge: the JavaScript inside the file. The build
-# needs the repository's installed packages (the TypeScript compiler), so it
-# runs in the test job, and code run there (a dependency's, a development
-# package's) can shape that JavaScript.
+# and that it agrees with package.json). It reads the file with a strict reader
+# that refuses any entry that is not a plain file or a folder and any name that
+# is absolute or climbs out (nothing is unpacked with a tool), and refuses it
+# unless every file in it is one of: a file of the module's folder in this
+# checkout with the same bytes; the list made here, byte for byte; a file under
+# dist/, the folder the build writes, when the committed package.json names it in
+# "files"; or package.json, which must equal the committed one in every field,
+# name and version included, except the publishConfig fields pnpm pack moves
+# (scripts/judge-packed.mjs; a package.json with an lf block is refused). An
+# extra install entry, or a script at the top of the file, fails by name. It
+# runs the pack check on the file (scripts/pack-module.mjs --packed), then the
+# install check (scripts/install-matches-shrinkwrap.mjs: the install listen-fire
+# add does, a staging folder whose lock is written from the list, then npm ci
+# with install scripts off, development packages left out), which fails the
+# release by name on any package more, less or different from the list. It
+# uploads the file with its sha256 and hands on its sha512 (as a job output).
+# What the verify job cannot judge: the files under dist/. The build needs the
+# repository's installed packages (the TypeScript compiler), so it runs in the
+# test job, and code run there (a dependency's, a development package's) can
+# shape those files. Everything else in the file is tied to the commit.
 #
 # publish: downloads the file the verify job kept. It installs no package and
 # runs no installer: setup-node downloads Node itself, with the npm it
@@ -67,8 +76,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      folder: ${{ steps.module.outputs.folder }}
 
     steps:
       - uses: actions/checkout@v4
@@ -116,7 +123,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      folder: ${{ needs.test.outputs.folder }}
+      folder: ${{ steps.module.outputs.folder }}
       gate_sha512: ${{ steps.verify.outputs.sha512 }}
 
     steps:
@@ -134,6 +141,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.23.0
+      - name: Which module the tag names
+        id: module
+        run: |
+          folder="modules/${GITHUB_REF_NAME%-v*}"
+          kind="$(node scripts/read-module.mjs "$folder" kind)"
+          [ "$kind" = process ] || { echo "Expected $folder to be a process module, which this workflow publishes; it is $kind."; exit 1; }
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
       - name: Download the packed file the test job made
         uses: actions/download-artifact@v4
         with:
@@ -142,7 +156,7 @@ jobs:
       - name: The packed file carries the committed list and installs exactly it
         id: verify
         env:
-          FOLDER: ${{ needs.test.outputs.folder }}
+          FOLDER: ${{ steps.module.outputs.folder }}
         run: scripts/verify-module.sh "$FOLDER" "tested/${FOLDER#modules/}.tgz" --sha512-to "$GITHUB_OUTPUT"
       - name: Upload the npm tarball the verify job judged, with its sha256
         uses: actions/upload-artifact@v4
