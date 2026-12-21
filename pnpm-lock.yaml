@@ -1789,6 +1789,9 @@ importers:
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4

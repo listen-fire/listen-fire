@@ -17,7 +17,12 @@
     "name": "@lf/gemini",
     "role": "models",
     "component": "dist/models-gemini.wasm",
-    "reaches": ["generativelanguage.googleapis.com"]
+    "reaches": ["generativelanguage.googleapis.com"],
+    "kit": {
+      "fake": ["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"],
+      "settings": { "api_key": "kit-test-key-not-real" },
+      "onlyReads": [{ "method": "POST", "path": "/v1beta/models/{name}" }]
+    }
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.126.0",
@@ -34,6 +39,7 @@
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
     "esbuild": "0.27.4",
     "module-runtime": "workspace:@listen-fire/module-runtime@*",
+    "tsx": "4.21.0",
     "typescript": "5.5.4"
   }
 }
