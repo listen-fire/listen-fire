@@ -128,7 +128,8 @@ test('at a terminal with the error stream sent elsewhere, nothing is asked: it i
   listed(at, { '1.0.0': publishTop(at, '1.0.0') });
   const npm = loggingNpm(at);
   const errors = join(at.scratch, 'errors.txt');
-  // A y typed blind, as a person would at a question they cannot see.
+  // The question goes to the error stream, which is a file here, so the helper never sees it and types no y. Without the fix the tool waits for an answer
+  // that never comes until the helper stops it, and the exit code is not 1.
   const refused = await onATerminal(at, ['add', NAME], /Add it\? \[y\/N\]/, ['y'], { errTo: errors, env: { LF_NPM: npm.npm } });
   const written = readFileSync(errors, 'utf8');
   assert.equal(refused.code, 1, `${refused.out}${written}`);
