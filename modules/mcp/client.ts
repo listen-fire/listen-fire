@@ -34,14 +34,18 @@ export function addressOf(credential: string, fields: CredentialFields): ServerA
   const url = fields.url?.trim() ?? '';
   if (url === '') throw new Error(`MCP: the credential holds no server url. Add it: listen-fire credential update <name>.`);
   // What was typed is never repeated: a path or query may hold a key.
-  let origin: string;
+  let parsed: URL;
   try {
-    const parsed = new URL(url);
+    parsed = new URL(url);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('not http(s)');
-    origin = parsed.origin;
   } catch {
     throw new Error('MCP: the credential\'s server url is not an http(s) URL; a connection reaches its server over streamable HTTP only.');
   }
+  // Refused here, before any fetch: a library's error for such an address repeats it whole.
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(`MCP: the credential's url field holds an address (${parsed.origin}) with a user name or password; an address with a user name or password is not used. Sign in with the token field instead.`);
+  }
+  const origin = parsed.origin;
   if (credential === TOKEN_CREDENTIAL) {
     const token = fields.token ?? '';
     if (token === '') throw new Error('MCP: the credential holds no token.');
@@ -88,8 +92,17 @@ function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefin
 /** The shortest path segment taken for a key: a word like `mcp` or `v1` is not one, and cutting it would garble the server's text. */
 const KEY_SEGMENT_CHARS = 8;
 
+const safeDecode = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
 /** What a server that echoes the request in a refusal would hand back that may
  *  hold a key: the sign-in's value and the token inside a bearer; the url's
+ *  user name and password (addressOf refuses them, but an address can be built by hand); the url's
  *  path and query, whole, and their long segments and values. Longest first,
  *  so a whole is cut before a part of it. */
 function secretsOf(address: ServerAddress): string[] {
@@ -98,7 +111,8 @@ function secretsOf(address: ServerAddress): string[] {
   const path = url.pathname === '/' ? '' : url.pathname;
   const segments = path.split('/').filter((segment) => segment.length >= KEY_SEGMENT_CHARS);
   const values = [...url.searchParams.values()];
-  const candidates = [value, value.replace(/^bearer\s+/i, ''), `${path}${url.search}`, path, url.search, ...segments, ...values];
+  const userInfo = [url.username, url.password].flatMap((part) => [part, safeDecode(part)]);
+  const candidates = [value, value.replace(/^bearer\s+/i, ''), ...userInfo, `${path}${url.search}`, path, url.search, ...segments, ...values];
   return candidates.filter((secret) => secret.length >= 3).sort((a, b) => b.length - a.length);
 }
 

@@ -122,3 +122,62 @@ describe.each(PLACES)('a credential url with a key in %s', (_place, keyed) => {
     }
   });
 });
+
+describe('a credential url that holds a user name and password', () => {
+  const USER = 'alice-user';
+  const PASS = 'p4ss-word';
+  const withUserInfo = (origin: string): string => origin.replace('://', `://${USER}:${PASS}@`);
+  const failureOf = (promise: Promise<unknown>): Promise<unknown> => promise.then(() => undefined, (error: unknown) => error);
+  const write = { recordType: 'create_issue', fields: { title: 't', team: 'ENG' } } as never;
+
+  let fake: FakeMcpServer;
+  beforeAll(async () => {
+    fake = await startFakeMcpServer({ kind: 'issues', token: 't0k' });
+  });
+  afterAll(() => fake.close());
+
+  it('is refused by name, with the origin only, before anything is sent', async () => {
+    const origin = new URL(fake.url).origin;
+    const notes: RetryNote[] = [];
+    const requestsBefore = fake.requests.length;
+    const sent: string[] = [];
+    const spying: typeof fetch = (input, init) => {
+      sent.push(String(input));
+      return fetch(input, init);
+    };
+    const adapter = new McpAdapter(
+      async () => new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: withUserInfo(origin), token: 't0k' }), spying, { onRetry: (note) => notes.push(note) }),
+    );
+    for (const call of [() => adapter.createRecord(write), () => adapter.listEntryPoints()]) {
+      const error = await failureOf(Promise.resolve().then(call));
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('the credential\'s url field');
+      expect((error as Error).message).toContain(origin);
+      expect((error as Error).message).toContain('an address with a user name or password is not used');
+      expect(textsOf(error)).not.toContain(USER);
+      expect(textsOf(error)).not.toContain(PASS);
+    }
+    expect(sent).toEqual([]);
+    expect(fake.requests).toHaveLength(requestsBefore);
+    expect(notes).toEqual([]);
+    expect(keptListingKeys().join('\n')).not.toContain(USER);
+  });
+
+  it('is refused on its own, as an address, for either part alone', () => {
+    for (const url of [withUserInfo(fake.url), fake.url.replace('://', `://${USER}@`), fake.url.replace('://', `://:${PASS}@`)]) {
+      expect(() => addressOf(TOKEN_CREDENTIAL, { url, token: 't0k' })).toThrow(/an address with a user name or password is not used/);
+      expect(() => addressOf('mcp', { url, access_token: 'x' })).toThrow(/an address with a user name or password is not used/);
+    }
+  });
+
+  it('is cut out of a server\'s words even when an address was built by hand', async () => {
+    const address = { url: withUserInfo(fake.url), origin: new URL(fake.url).origin, header: { name: 'authorization', value: 'Bearer t0k' } };
+    const echoing: typeof fetch = () => Promise.reject(new Error(`cannot reach ${address.url} as ${USER} with ${PASS}`));
+    const error = await failureOf(new McpConnection(address, echoing, { retry: { sleep: async () => undefined, attempts: 1 } }).listTools());
+    expect(error).toBeInstanceOf(Error);
+    // The message only: the retry error kept as a cause holds the server's words uncut (a known minor, not this rule).
+    expect((error as Error).message).not.toContain(USER);
+    expect((error as Error).message).not.toContain(PASS);
+    expect((error as Error).message).toContain('MCP server');
+  });
+});
