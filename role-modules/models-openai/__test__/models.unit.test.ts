@@ -8,9 +8,9 @@ import { PROTOCOL_VERSION } from 'engine-contracts';
 import { ModelsCallAnswer, ModelsPricesAnswer } from 'engine-contracts/slots';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../../packages/anthropic/behaviour.json';
-import pricing from '../../../packages/anthropic/prices.json';
-import { costMicrodollars as sharedCost } from '../../../packages/anthropic/pricing';
+import behaviour from '../behaviour.json';
+import pricing from '../prices.json';
+import { costMicrodollars as sharedCost } from '@listen-fire/anthropic/pricing';
 import { BEHAVIOUR_BACKOFF } from '../openai';
 import { MANIFEST, costMicrodollars, modelsAnswer, type Reaching } from '../models';
 import { fakeChatApi, streamOf, type Chunks, type Fake, type Scripted } from './fake_chat_api';

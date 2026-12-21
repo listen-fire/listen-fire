@@ -18,6 +18,7 @@ const CostCases = z.object({ about: z.string(), cases: z.array(z.unknown()) });
 const MODULES: ReadonlyArray<{ folder: string; provider: string; costCases: boolean }> = [
   { folder: 'models-anthropic', provider: 'anthropic', costCases: true },
   { folder: 'models-gemini', provider: 'gemini', costCases: false },
+  { folder: 'models-openai', provider: 'openai', costCases: false },
 ];
 
 describe.each(MODULES)('role-modules/$folder', ({ folder, provider, costCases }) => {
