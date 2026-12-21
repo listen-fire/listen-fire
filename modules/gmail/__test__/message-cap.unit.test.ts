@@ -28,6 +28,19 @@ describe('a message past the cap', () => {
     }
   });
 
+  it('is refused before a body is encoded when the bodies and files together pass it', () => {
+    const encoder = jest.spyOn(base64, 'encodeBase64Lines');
+    try {
+      const text = 'a'.repeat(9_000_000);
+      expect(() => buildRfc2822Bytes({ ...base, bodyText: text, bodyHtml: text, attachments: [file(1_000_000)] })).toThrow(
+        expect.objectContaining({ writeOutcome: 'not_applied', message: expect.stringContaining(`the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes`) }),
+      );
+      expect(encoder).not.toHaveBeenCalled();
+    } finally {
+      encoder.mockRestore();
+    }
+  });
+
   it('is refused on the exact total when the files alone fit', () => {
     let length = 18_000_000;
     while (base64.base64LinesLength(length + 1) <= GMAIL_MAX_MESSAGE_BYTES - 50) length += 1;

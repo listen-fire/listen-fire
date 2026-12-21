@@ -342,8 +342,9 @@ export function buildRfc2822Bytes(
   const attachments = message.attachments ?? [];
 
   const addresses = refuseUnfitHeaders(message);
-  // Before a file is encoded: the encoded text is the largest thing held.
-  refuseOversizeBytes(attachments.reduce((sum, file) => sum + base64LinesLength(file.content.length), 0));
+  // Before a body or a file is encoded: the encoded text is the largest thing held.
+  const bodies = [message.bodyText, message.bodyHtml].flatMap((body) => (body === undefined ? [] : [utf8(body).length]));
+  refuseOversizeBytes([...bodies, ...attachments.map((file) => file.content.length)].reduce((sum, length) => sum + base64LinesLength(length), 0));
 
   const body = bodyPart({
     bodyText: message.bodyText,
