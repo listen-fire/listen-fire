@@ -15,7 +15,7 @@ use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, n
 use crate::module_name::{role_not_supported, Doing, ModuleName};
 use crate::module_source::{pick, range_of, Address, Range};
 use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Newest, NodeListing, NodeVersion, Purpose, Reading, ReleaseCheck};
-use crate::node_install::{self, NodeInstall};
+use crate::node_install::{self, Machine, NodeInstall, Warning};
 use crate::node_module::NodePin;
 use crate::project::Project;
 use crate::prompt::Prompter;
@@ -279,13 +279,13 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     line(out, &format!("{name} {version}, the npm package {}@{version}", pin.package))?;
     line(out, &format!("{name} is in the modules list."))?;
     out.flush().map_err(|e| e.to_string())?;
-    let consent = match (prompter.is_terminal(), yes) {
-        (true, false) => Consent::Asked(prompter.confirm_no("Add it?").await?),
-        _ => Consent::Flag { yes },
-    };
-    if consent == Consent::Asked(false) {
-        line(out, outcome)?;
-        return Ok(1);
+    match warn_and_ask(prompter, Asking { warning: Warning { name, listing, node }, question: "Add it?", yes }).await? {
+        Consent::Given => {}
+        Consent::Declined => {
+            line(out, outcome)?;
+            return Ok(1);
+        }
+        Consent::Unanswerable => return Err(not_consented(name, version, outcome).into()),
     }
     let _modules = installed::lock_modules(&project.root);
     // Read again under the project lock: another command may have changed lf.lock meanwhile.
@@ -293,7 +293,7 @@ async fn add_node(project: &Project, adding: AddingNode<'_, '_>) -> Result<i32, 
     let mut lock = Lock::read(&project.root)?.unwrap_or_default();
     // What is replaced, its folder, state and lock entry, goes only once the new install has passed every check;
     // the old folder stays aside until lf.lock pins the new one, and the old state goes last.
-    let staged = install_node(installing, consent)?;
+    let staged = install_node(installing)?;
     let swapped = staged.swap()?;
     lock.modules.insert(name.to_string(), locked.clone());
     if let Err(refusal) = lock.write(&project.root) {
@@ -335,29 +335,52 @@ fn lock_refusals(project: &Project, adding: NodeAdding<'_>) -> Result<(), String
     Ok(())
 }
 
-/// What stands for the person's agreement to install a Node module.
+/// What stands for the person's agreement to install a Node module: an answer typed at a terminal, or `--yes`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Consent {
-    /// Their answer at a terminal.
-    Asked(bool),
-    /// `--yes`, or its absence where nothing can be asked.
-    Flag { yes: bool },
+    Given,
+    /// They answered anything but yes.
+    Declined,
+    /// No terminal to ask at and no `--yes`: piped input is never taken as an answer to this question.
+    Unanswerable,
 }
 
-/// The npm step, behind what the person was told: the line goes to the error stream before npm runs, and with
-/// nothing written by a person (an answer or `--yes`) npm never runs. The checked install is not yet in place.
-fn install_node(install: NodeInstall<'_>, consent: Consent) -> Result<node_install::Staged, Refusal> {
-    let NodeInstall { name, version, outcome, .. } = install;
-    eprintln!("{name} {version} is a Node module: npm installs it and its packages as your user, and listen-fire does not limit what it does.");
-    match consent {
-        Consent::Asked(true) | Consent::Flag { yes: true } => {}
-        Consent::Asked(false) | Consent::Flag { yes: false } => {
-            return Err(Refusal {
-                code: "NODE_MODULE_NOT_CONSENTED",
-                message: format!("{name} {version} is a Node module: listen-fire does not limit what it does on this machine. {outcome} Run the command at a terminal and answer, or add --yes."),
-            })
-        }
+struct Asking<'a> {
+    warning: Warning<'a>,
+    /// `Add it?` or `Install it?`
+    question: &'a str,
+    yes: bool,
+}
+
+/// The warning goes to the error stream every time, `--yes` or not, so a script that sends the ordinary output
+/// elsewhere still shows it; then the person answers. It comes before any npm command, `npm --version` included.
+async fn warn_and_ask(prompter: &mut Prompter, asking: Asking<'_>) -> Result<Consent, String> {
+    for text in node_install::warning_lines(&asking.warning, &Machine::here()) {
+        eprintln!("{text}");
     }
+    node_consent(prompter, asking.question, asking.yes).await
+}
+
+async fn node_consent(prompter: &mut Prompter, question: &str, yes: bool) -> Result<Consent, String> {
+    match (yes, prompter.is_terminal()) {
+        (true, _) => Ok(Consent::Given),
+        (false, true) => Ok(match prompter.confirm_no(question).await? {
+            true => Consent::Given,
+            false => Consent::Declined,
+        }),
+        (false, false) => Ok(Consent::Unanswerable),
+    }
+}
+
+fn not_consented(name: &str, version: &str, outcome: &str) -> Refusal {
+    Refusal {
+        code: "NODE_MODULE_NOT_CONSENTED",
+        message: format!("{name} {version} is a Node module: listen-fire does not limit what it does on this machine. {outcome} Run the command at a terminal and answer, or add --yes."),
+    }
+}
+
+/// The npm step, run only once the person agreed. The checked install is not yet in place.
+fn install_node(install: NodeInstall<'_>) -> Result<node_install::Staged, Refusal> {
     let npm = node_install::find_npm(&install)?;
     node_install::check_node(&install)?;
     node_install::stage(&npm, &install)
@@ -371,16 +394,22 @@ fn hosts_of(listing: &Listing) -> node_install::Hosts<'_> {
     }
 }
 
-struct UpdateNode<'a> {
-    module: &'a Installed,
-    pin: &'a NodePin,
-    dry_run: bool,
-    yes: bool,
+/// What `update` knows of a module before it moves any: a component is read as it is reached; a Node module is
+/// planned first.
+enum Planned<'a> {
+    Component(&'a RegistryPin),
+    Node(Result<NodeUpdate, Refusal>),
 }
 
-/// `update` of a Node module: the newest Node version its list entry holds in the lock's range, installed with npm and checked.
-async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Updated, Refusal> {
-    let UpdateNode { module, pin, dry_run, yes } = updating;
+/// What `update` does with a Node module, decided before anything is installed, so that every question is
+/// asked, and a refusal for want of one made, while the project is still as it was.
+enum NodeUpdate {
+    Stays(Updated),
+    Moves { listing: Listing, node: NodeVersion, pin: NodePin },
+}
+
+/// `update` of a Node module: the newest Node version its list entry holds in the lock's range.
+async fn plan_node_update(module: &Installed, pin: &NodePin) -> Result<NodeUpdate, Refusal> {
     let Installed { name, locked, .. } = module;
     let purpose = Purpose::Updating { held: &locked.version };
     let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose }).await?;
@@ -402,19 +431,34 @@ async fn update_node(project: &Project, updating: UpdateNode<'_>) -> Result<Upda
     // `Lock::read` proved it a version.
     let held = Version::parse(&locked.version).map_err(|_| unreadable(format!("{name} has a \"version\" that is not a version ({})", shown(&locked.version))))?;
     match node.version.cmp(&held) {
-        std::cmp::Ordering::Less => return Ok(Updated::Withdrawn { newest: node.version.clone() }),
-        std::cmp::Ordering::Equal => return Ok(Updated::Newest),
+        std::cmp::Ordering::Less => return Ok(NodeUpdate::Stays(Updated::Withdrawn { newest: node.version.clone() })),
+        std::cmp::Ordering::Equal => return Ok(NodeUpdate::Stays(Updated::Newest)),
         std::cmp::Ordering::Greater => {}
     }
+    let pin = NodePin { package: block.package.clone(), start: block.start.clone(), integrity: node.integrity.clone(), engines: node.engines.clone() };
+    let node = node.clone();
+    Ok(NodeUpdate::Moves { listing, node, pin })
+}
+
+struct MovingNode<'a> {
+    module: &'a Installed,
+    listing: &'a Listing,
+    node: &'a NodeVersion,
+    pin: NodePin,
+    dry_run: bool,
+}
+
+/// The new version installed with npm and checked; the old folder stays aside until `update` has written lf.lock.
+fn move_node(project: &Project, moving: MovingNode<'_>) -> Result<Updated, Refusal> {
+    let MovingNode { module, listing, node, pin, dry_run } = moving;
+    let Installed { name, locked, .. } = module;
     let to = node.version.to_string();
-    let new_pin = NodePin { package: block.package.clone(), start: block.start.clone(), integrity: node.integrity.clone(), engines: node.engines.clone() };
-    let kept = purpose.outcome(name);
-    // The old folder stays aside until `update` has written lf.lock.
+    let kept = Purpose::Updating { held: &locked.version }.outcome(name);
     let swapped = match dry_run {
         true => None,
-        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &new_pin, outcome: &kept, edits_gitignore: true, hosts: hosts_of(&listing) }, Consent::Flag { yes })?.swap()?),
+        false => Some(install_node(NodeInstall { root: &project.root, name, version: &to, pin: &pin, outcome: &kept, edits_gitignore: true, hosts: hosts_of(listing) })?.swap()?),
     };
-    let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(new_pin) };
+    let updated = Locked { version: to.clone(), range: locked.range.clone(), listed: true, pin: Pin::Node(pin) };
     Ok(Updated::Moved { to, locked: updated, note: None, forgotten: None, reason: None, unlent: None, swapped })
 }
 
@@ -426,22 +470,21 @@ struct HeldPin<'a> {
 }
 
 /// A Node lock entry is installed only as the modules list holds it, field for field: `listed: true` in a lock
-/// written by hand buys nothing.
-fn holds_pin(listing: &Listing, held: HeldPin<'_>) -> Result<(), Refusal> {
+/// written by hand buys nothing. The version as the list holds it is returned, for its facts.
+fn holds_pin<'l>(listing: &'l Listing, held: HeldPin<'_>) -> Result<&'l NodeVersion, Refusal> {
     let HeldPin { name, version, pin, outcome } = held;
-    let holds = listing.node.as_ref().filter(|block| block.package == pin.package && block.start == pin.start).is_some_and(|block| {
-        block.versions.iter().any(|listed| listed.version.to_string() == version && listed.integrity == pin.integrity && listed.engines == pin.engines)
-    });
-    match holds {
-        true => Ok(()),
-        false => Err(Refusal {
-            code: "MODULE_NOT_LISTED",
-            message: format!(
-                "{name} {version} is pinned in {LOCK_FILE} as the npm package {} with integrity {}, and the modules list does not hold that version with that integrity. {outcome} A Node module is installed only as the modules list holds it: run listen-fire add {name} to take a version it holds.",
-                pin.package, pin.integrity
-            ),
-        }),
-    }
+    let holds = listing
+        .node
+        .as_ref()
+        .filter(|block| block.package == pin.package && block.start == pin.start)
+        .and_then(|block| block.versions.iter().find(|listed| listed.version.to_string() == version && listed.integrity == pin.integrity && listed.engines == pin.engines));
+    holds.ok_or_else(|| Refusal {
+        code: "MODULE_NOT_LISTED",
+        message: format!(
+            "{name} {version} is pinned in {LOCK_FILE} as the npm package {} with integrity {}, and the modules list does not hold that version with that integrity. {outcome} A Node module is installed only as the modules list holds it: run listen-fire add {name} to take a version it holds.",
+            pin.package, pin.integrity
+        ),
+    })
 }
 
 enum Decision {
@@ -496,15 +539,23 @@ fn added_by_name(lock: &Lock, at: &Address) -> Option<Refusal> {
 pub struct Installing<'a> {
     /// For a build: the lock file is never written, and one this program would write differently is refused.
     pub frozen: bool,
-    /// Consent to install a Node module the folder does not hold yet.
+    /// Consent to install every Node module the lock pins.
     pub yes: bool,
+    pub prompter: &'a mut Prompter,
     pub out: &'a mut dyn Write,
+}
+
+/// One module `install` places, in the lock's order.
+enum Step<'a> {
+    Component { module: &'a Installed, registry: &'a RegistryPin },
+    /// A Node module the person agreed to, with the list entry that holds its pin.
+    Node { module: &'a Installed, pin: &'a NodePin, listing: Listing },
 }
 
 /// Makes `lf-modules/` match `lf.lock`: what verifies is left, the rest is fetched by the pinned digest,
 /// and folders the lock does not name are removed.
 pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i32, String> {
-    let Installing { frozen, yes, out } = installing;
+    let Installing { frozen, yes, prompter, out } = installing;
     let Some(read) = Lock::read_with_text(&project.root)? else {
         return Err(lock_missing(project).into());
     };
@@ -524,26 +575,50 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     for module in &pinned {
         module.check_protocol()?;
     }
+    // Every Node module is agreed to before anything is placed, so a no, or no one to ask, leaves the project as it
+    // was. Each run asks again: nothing a project can ship (the lock, a folder) stands for the person's consent.
+    let mut steps = Vec::with_capacity(pinned.len());
+    for module in &pinned {
+        let Installed { name, locked, .. } = module;
+        let pin = match &locked.pin {
+            Pin::Registry(registry) => {
+                steps.push(Step::Component { module, registry });
+                continue;
+            }
+            Pin::Node(pin) => pin,
+        };
+        let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose: Purpose::Installing }).await?;
+        let node = holds_pin(&listing, HeldPin { name, version: &locked.version, pin, outcome: &format!("{LOCK_FILE} is unchanged.") })?;
+        let outcome = "Nothing was installed.";
+        match warn_and_ask(prompter, Asking { warning: Warning { name, listing: &listing, node }, question: "Install it?", yes }).await? {
+            Consent::Given => {}
+            Consent::Declined => {
+                line(out, outcome)?;
+                return Ok(1);
+            }
+            Consent::Unanswerable => return Err(not_consented(name, &locked.version, outcome).into()),
+        }
+        steps.push(Step::Node { module, pin, listing });
+    }
     let mut client = Client::new();
     let mut notes = BTreeSet::new();
     // The notes are printed whether or not a later step fails: the modules placed so far are on disk either way.
     let installed = async {
-        for module in &pinned {
-            let Installed { name, locked, .. } = module;
-            let registry = match &locked.pin {
-                Pin::Registry(registry) => registry,
+        for step in &steps {
+            let (module, registry) = match step {
+                Step::Component { module, registry } => (*module, *registry),
                 // Never "already installed": a folder this run did not check may be one a project shipped.
-                Pin::Node(pin) => {
+                Step::Node { module, pin, listing } => {
+                    let Installed { name, locked, .. } = module;
                     let kept = format!("{LOCK_FILE} is unchanged.");
-                    let listing = listing(Reading { name: &module.module, base: &list_base()?, purpose: Purpose::Installing }).await?;
-                    holds_pin(&listing, HeldPin { name, version: &locked.version, pin, outcome: &kept })?;
-                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen, hosts: hosts_of(&listing) };
+                    let installing = NodeInstall { root: &project.root, name, version: &locked.version, pin, outcome: &kept, edits_gitignore: !frozen, hosts: hosts_of(listing) };
                     // lf.lock already pins what was checked: the old folder can go at once.
-                    notes.extend(install_node(installing, Consent::Flag { yes })?.swap()?.keep());
+                    notes.extend(install_node(installing)?.swap()?.keep());
                     line(out, &format!("{name} {}: installed", locked.version))?;
                     continue;
                 }
             };
+            let Installed { name, locked, .. } = module;
             let at = &registry.source;
             if module.verify().is_ok() {
                 line(out, &format!("{name} {}: already installed", locked.version))?;
@@ -586,13 +661,14 @@ pub struct Updating<'a> {
     pub dry_run: bool,
     /// Consent to install a new version of a Node module.
     pub yes: bool,
+    pub prompter: &'a mut Prompter,
     pub out: &'a mut dyn Write,
 }
 
 /// Moves each module, or the one named, to the newest version inside the range its lock entry allows.
 /// A module that cannot move prints why and stays as it is; the others go on, and the exit is 1.
 pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, String> {
-    let Updating { only, dry_run, yes, out } = updating;
+    let Updating { only, dry_run, yes, prompter, out } = updating;
     let Some(mut lock) = Lock::read(&project.root)? else {
         return Err(match only {
             Some(name) => not_in_lock(name, &Lock::default()),
@@ -611,9 +687,41 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     // What the loop says is held until `lf.lock` is written, so the screen never claims a change that was not saved.
     let mut said: Vec<Said> = Vec::new();
     let mut swaps = Vec::new();
+    // Each Node module that would move is agreed to before any module moves, so a no, or no one to ask, leaves
+    // every module as it was.
+    let mut planned = Vec::with_capacity(pinned.len());
     for module in &pinned {
+        let pin = match &module.locked.pin {
+            Pin::Registry(registry) => {
+                planned.push(Planned::Component(registry));
+                continue;
+            }
+            Pin::Node(pin) => pin,
+        };
+        let plan = plan_node_update(module, pin).await;
+        if let (Ok(NodeUpdate::Moves { listing, node, .. }), false) = (&plan, dry_run) {
+            let outcome = "Nothing was updated.";
+            match warn_and_ask(prompter, Asking { warning: Warning { name: &module.name, listing, node }, question: "Install it?", yes }).await? {
+                Consent::Given => {}
+                Consent::Declined => {
+                    line(out, outcome)?;
+                    return Ok(1);
+                }
+                Consent::Unanswerable => return Err(not_consented(&module.name, &node.version.to_string(), outcome).into()),
+            }
+        }
+        planned.push(Planned::Node(plan));
+    }
+    for (module, plan) in pinned.iter().zip(planned) {
         let range = module.locked.range.text();
-        match update_one(project, UpdateOne { client: &mut client, module, dry_run, yes }).await {
+        let updated = match plan {
+            Planned::Node(plan) => plan.and_then(|plan| match plan {
+                NodeUpdate::Stays(updated) => Ok(updated),
+                NodeUpdate::Moves { listing, node, pin } => move_node(project, MovingNode { module, listing: &listing, node: &node, pin, dry_run }),
+            }),
+            Planned::Component(registry) => update_one(project, UpdateOne { client: &mut client, module, registry, dry_run }).await,
+        };
+        match updated {
             Ok(Updated::Newest) => said.push(Said::plain(format!("{}: {}, the newest in {range}", module.name, module.locked.version))),
             Ok(Updated::Withdrawn { newest }) => {
                 let holder = if module.locked.listed { "the modules list's" } else { "the registry's" };
@@ -702,17 +810,13 @@ enum Updated {
 struct UpdateOne<'a> {
     client: &'a mut Client,
     module: &'a Installed,
+    registry: &'a RegistryPin,
     dry_run: bool,
-    yes: bool,
 }
 
 async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Refusal> {
-    let UpdateOne { client, module, dry_run, yes } = one;
+    let UpdateOne { client, module, registry, dry_run } = one;
     let Installed { name, locked, .. } = module;
-    let registry = match &locked.pin {
-        Pin::Registry(registry) => registry,
-        Pin::Node(pin) => return update_node(project, UpdateNode { module, pin, dry_run, yes }).await,
-    };
     let at = &registry.source;
     let range = &locked.range;
     let purpose = Purpose::Updating { held: &locked.version };
@@ -1163,6 +1267,25 @@ mod tests {
         assert!(!should_ask(true, true));
         assert!(!should_ask(false, false));
         assert!(!should_ask(false, true));
+    }
+
+    #[tokio::test]
+    async fn a_node_module_needs_a_terminal_answer_or_yes() {
+        let answered = |input: &'static str, terminal: bool, yes: bool| async move { node_consent(&mut Prompter::from_lines(input, terminal), "Add it?", yes).await.unwrap() };
+        assert_eq!(answered("y\n", true, false).await, Consent::Given);
+        assert_eq!(answered("yes\n", true, false).await, Consent::Given);
+        assert_eq!(answered("n\n", true, false).await, Consent::Declined);
+        assert_eq!(answered("\n", true, false).await, Consent::Declined, "enter is no");
+        assert_eq!(answered("", true, false).await, Consent::Declined, "a terminal closed before the answer is no");
+        assert_eq!(answered("y\n", false, false).await, Consent::Unanswerable, "piped input is never an answer to this question");
+        assert_eq!(answered("", false, true).await, Consent::Given);
+        assert_eq!(answered("n\n", true, true).await, Consent::Given, "--yes is the answer, and nothing is asked");
+        let refused = not_consented("ocr=@lf/gcp-document-ai", "0.13.0", "Nothing was added.");
+        assert_eq!(refused.code, "NODE_MODULE_NOT_CONSENTED");
+        assert_eq!(
+            refused.to_string(),
+            "ocr=@lf/gcp-document-ai 0.13.0 is a Node module: listen-fire does not limit what it does on this machine. Nothing was added. Run the command at a terminal and answer, or add --yes. (NODE_MODULE_NOT_CONSENTED)"
+        );
     }
 
     fn address() -> Address {

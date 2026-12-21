@@ -17,6 +17,7 @@ use sha2::{Digest, Sha512};
 
 use crate::installed::{folder_chain, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
 use crate::module_name::ModuleName;
+use crate::modules_list::{Listing, NodeVersion};
 use crate::node_module::{is_integrity, is_package_name, NodePin};
 
 /// npm 10 is the oldest that reads a published shrinkwrap and `--omit=dev` as this module relies on; Node 24 ships 11.
@@ -81,6 +82,96 @@ pub fn check_node(install: &NodeInstall<'_>) -> Result<(), Refusal> {
         Ok(Some(version)) if install.pin.engines.holds(&version) => Ok(()),
         Ok(Some(version)) => Err(refused(format!("this machine has v{version}"))),
         Ok(None) => Err(refused("`node --version` printed no version".to_string())),
+    }
+}
+
+/// What a person is told before they agree to a Node module: the facts of its list entry, then what listen-fire
+/// does and does not do around it. The lines on what it does not limit are this code's, never the entry's, so
+/// they cannot drift from what the host does.
+pub struct Warning<'a> {
+    /// The module's written name, as the command names it.
+    pub name: &'a str,
+    pub listing: &'a Listing,
+    pub node: &'a NodeVersion,
+}
+
+/// Who installs and what runs it on this machine, as the warning names them.
+pub struct Machine {
+    pub user: Option<String>,
+    pub node: Option<Version>,
+}
+
+impl Machine {
+    /// Read from the system: the user this command runs as, and the node on the path (`node --version`, which is
+    /// not npm and reads no project file).
+    pub fn here() -> Machine {
+        Machine { user: user_name(), node: on_path("node").and_then(|node| version_of(&node).ok().flatten()) }
+    }
+}
+
+#[cfg(unix)]
+fn user_name() -> Option<String> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; its name is copied out at once, before any
+    // other call could overwrite it.
+    unsafe {
+        let entry = libc::getpwuid(libc::geteuid());
+        if entry.is_null() || (*entry).pw_name.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr((*entry).pw_name).to_str().ok().map(str::to_string)
+    }
+}
+
+#[cfg(not(unix))]
+fn user_name() -> Option<String> {
+    std::env::var("USERNAME").ok()
+}
+
+/// The warning's lines, the first unindented.
+pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
+    let Warning { name, listing, node } = warning;
+    let user = machine.user.as_deref().map_or("as your user".to_string(), |user| format!("as your user ({})", shown(user)));
+    let here = machine.node.as_ref().map_or("this machine has no node on its path".to_string(), |version| format!("this machine has v{version}"));
+    let packages = match node.packages {
+        1 => "1 package".to_string(),
+        count => format!("{count} packages"),
+    };
+    let mut lines = vec![
+        format!("{name} {} is a Node module, not a WebAssembly component.", node.version),
+        format!("  npm will fetch and install {packages} on this machine, {user}: {} on disk.", on_disk(node.installed_bytes)),
+        format!("  It runs as a program of its own, on node {} ({here}). npm {OLDEST_NPM} or later installs it.", node.engines.text()),
+        "  listen-fire does not limit what it does. It can reach any address, read and write any file".to_string(),
+        "  your user can, and start other programs. listen-fire does not check its files again before it starts it.".to_string(),
+    ];
+    let hosts = listing.hosts.iter().map(|host| shown(host)).collect::<Vec<_>>().join(", ");
+    lines.push(match (&listing.reaches_any_host, listing.hosts.is_empty()) {
+        (Some(sentence), _) => format!("  Its author says it may reach any host: \"{}\"", shown(sentence)),
+        (None, true) => "  It declares no host: its author says it reaches none. listen-fire does not hold it to that.".to_string(),
+        (None, false) => format!("  It declares these hosts: {hosts}. That is what its author says it reaches; listen-fire does not hold it to that."),
+    });
+    if let Some(sentence) = &listing.holds_key {
+        lines.push(format!("  {}", shown(sentence)));
+    }
+    lines.push(format!("  Built from {} at {} (npm's provenance statement).", shown(&node.source), shown(&node.revision)));
+    lines.push(match node.install_scripts.as_slice() {
+        [] => "  npm runs none of the packages' install scripts, and none declares one.".to_string(),
+        scripts => format!(
+            "  npm runs none of the packages' install scripts; {} one: {}.",
+            if scripts.len() == 1 { "1 of them declares".to_string() } else { format!("{} of them declare", scripts.len()) },
+            scripts.iter().map(|script| shown(script)).collect::<Vec<_>>().join(", ")
+        ),
+    });
+    lines.push("  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.".to_string());
+    lines
+}
+
+/// A size as a person reads it, in powers of ten as npm and the list give it.
+fn on_disk(bytes: u64) -> String {
+    let rounded = |unit: u64| (bytes + unit / 2) / unit;
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{} kB", rounded(1_000)),
+        _ => format!("{} MB", rounded(1_000_000)),
     }
 }
 
@@ -1007,6 +1098,55 @@ fn differences(placed: &Map<String, Value>, mut expected: BTreeMap<String, Pinne
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_warning_gives_the_entrys_facts_and_says_what_listen_fire_does_not_limit() {
+        let node = NodeVersion {
+            version: Version::new(0, 13, 0),
+            integrity: "sha512-x".to_string(),
+            engines: crate::node_module::Engines::parse(">=24").unwrap(),
+            packages: 63,
+            installed_bytes: 49_400_000,
+            install_scripts: vec!["protobufjs@7.4.0".to_string()],
+            source: "https://github.com/listen-fire/gcp-document-ai".to_string(),
+            revision: "3f2a91c".to_string(),
+        };
+        let listing = Listing {
+            name: "ocr=@lf/gcp-document-ai".to_string(),
+            hosts: Vec::new(),
+            reaches_any_host: Some("It reaches the Google endpoints of the region its settings name.".to_string()),
+            holds_key: Some("It takes a Google service account's private key as a setting and signs with it itself.".to_string()),
+            component: None,
+            node: None,
+        };
+        let machine = Machine { user: Some("henry".to_string()), node: Some(Version::new(24, 23, 0)) };
+        let lines = warning_lines(&Warning { name: &listing.name, listing: &listing, node: &node }, &machine);
+        assert_eq!(
+            lines.join("\n"),
+            [
+                "ocr=@lf/gcp-document-ai 0.13.0 is a Node module, not a WebAssembly component.",
+                "  npm will fetch and install 63 packages on this machine, as your user (henry): 49 MB on disk.",
+                "  It runs as a program of its own, on node >=24 (this machine has v24.23.0). npm 10 or later installs it.",
+                "  listen-fire does not limit what it does. It can reach any address, read and write any file",
+                "  your user can, and start other programs. listen-fire does not check its files again before it starts it.",
+                "  Its author says it may reach any host: \"It reaches the Google endpoints of the region its settings name.\"",
+                "  It takes a Google service account's private key as a setting and signs with it itself.",
+                "  Built from https://github.com/listen-fire/gcp-document-ai at 3f2a91c (npm's provenance statement).",
+                "  npm runs none of the packages' install scripts; 1 of them declares one: protobufjs@7.4.0.",
+                "  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.",
+            ]
+            .join("\n")
+        );
+        let named = Listing { hosts: vec!["doc.example".to_string()], reaches_any_host: None, holds_key: None, ..listing.clone() };
+        let lines = warning_lines(&Warning { name: &named.name, listing: &named, node: &node }, &Machine { user: None, node: None });
+        assert!(lines.contains(&"  It declares these hosts: doc.example. That is what its author says it reaches; listen-fire does not hold it to that.".to_string()), "{lines:?}");
+        assert!(lines.iter().all(|line| !line.contains("private key")), "the key line only when the entry holds one");
+        assert!(lines[1].contains(", as your user: "), "{}", lines[1]);
+        assert!(lines[2].contains("(this machine has no node on its path)"), "{}", lines[2]);
+        let none = Listing { hosts: Vec::new(), reaches_any_host: None, ..named.clone() };
+        assert!(warning_lines(&Warning { name: &none.name, listing: &none, node: &node }, &machine).contains(&"  It declares no host: its author says it reaches none. listen-fire does not hold it to that.".to_string()));
+        assert_eq!([on_disk(999), on_disk(4096), on_disk(91_000_000)], ["999 bytes", "4 kB", "91 MB"]);
+    }
 
     fn tree() -> BTreeMap<String, PinnedPackage> {
         let pinned = |version: &str, may_be_absent| PinnedPackage { version: version.to_string(), integrity: format!("sha512-{version}"), may_be_absent };

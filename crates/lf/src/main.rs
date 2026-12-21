@@ -847,9 +847,10 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         "update" => match args.rest.as_slice() {
             _ if args.json => Err(no_json_form("update")),
             [] | [_] => {
+                let mut prompter = prompt::Prompter::terminal();
                 let project = load()?;
                 let _modules = (!args.dry_run).then(|| installed::lock_modules(&project.root));
-                install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, yes: args.yes, out: &mut out }).await
+                install_cmd::update(&project, install_cmd::Updating { only: args.rest.first().map(String::as_str), dry_run: args.dry_run, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
             }
             _ => {
                 eprintln!("usage: listen-fire update [<module>] [--dry-run] [--yes]");
@@ -872,9 +873,10 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         "install" => match args.rest.as_slice() {
             _ if args.json => Err(no_json_form("install")),
             [] => {
+                let mut prompter = prompt::Prompter::terminal();
                 let project = load()?;
                 let _modules = installed::lock_modules(&project.root);
-                install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, yes: args.yes, out: &mut out }).await
+                install_cmd::install(&project, install_cmd::Installing { frozen: args.frozen, yes: args.yes, prompter: &mut prompter, out: &mut out }).await
             }
             _ => {
                 eprintln!("usage: listen-fire install [--frozen] [--yes]");
