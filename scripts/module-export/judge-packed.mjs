@@ -10,11 +10,10 @@
 // repository's installed packages, in the test job, so code run there can shape those files.
 //
 //   node scripts/judge-packed.mjs <module folder> <packed file> --list <the npm-shrinkwrap.json made here>
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
 import { filesIn } from './install-matches-shrinkwrap.mjs';
 import { Refusal } from './load-semver.mjs';
 

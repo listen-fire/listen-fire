@@ -336,6 +336,9 @@ for module in "${modules[@]}"; do
       grep -qF "$said" "$scratch/wrong-tag.err" || { cat "$scratch/wrong-tag.err" >&2; echo "Expected the refusal of the tag $wrong to say \"$said\"; it did not." >&2; exit 1; }
       cat "$scratch/wrong-tag.err"
     done
+    step "6. $module: the verify job's judge reads the packed file: every file in it is a committed file, the list made again here or built output, and its package.json is the committed one"
+    # The folder is the checkout the file was packed from (its dist/ holds the build), so this is the judge on a file a real pnpm pack made.
+    (cd "$scratch/repo" && trap 'rm -f "modules/$module/npm-shrinkwrap.json"' EXIT && node scripts/make-shrinkwrap.mjs "modules/$module" --lock pnpm-lock.yaml && node scripts/judge-packed.mjs "modules/$module" ".checked/$module.tgz" --list "modules/$module/npm-shrinkwrap.json")
     job="$scratch/publish-job-$module"
     mkdir "$job"
     (cd "$here" && tar -c --exclude node_modules --exclude dist --exclude kit-report.json --exclude .programs --exclude .checked .) | tar -x -C "$job"
