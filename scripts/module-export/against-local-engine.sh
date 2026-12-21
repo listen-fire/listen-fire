@@ -93,8 +93,38 @@ node -e '
 ' "$scratch/repo/package.json" "$overrides"
 node -p 'JSON.stringify(require(process.argv[1]).pnpm.overrides, null, 2)' "$scratch/repo/package.json"
 
+# Without a lock file, pnpm picks the newest version its cached metadata names, and the store may hold only the older one the engine's own lock file chose.
+# A package the install names as missing is pinned to the version the engine's lock file holds, when it holds exactly one, and the install runs again.
+pin_missing_to_engine_lock() {
+  node -e '
+    const fs = require("node:fs");
+    const [log, lock, packageFile] = process.argv.slice(1);
+    const missing = [...fs.readFileSync(log, "utf8").matchAll(/registry\.npmjs\.org\/((?:@[^/]+\/)?[^/]+)\/-\//g)].map((m) => m[1]);
+    const held = new Map();
+    for (const m of fs.readFileSync(lock, "utf8").matchAll(/^  \x27?((?:@[^/\s]+\/)?[^@\s\x27]+)@([^\s\x27:(]+)(?:\([^\x27:]*)?\x27?:$/gm)) {
+      held.set(m[1], new Set([...(held.get(m[1]) ?? []), m[2]]));
+    }
+    const root = JSON.parse(fs.readFileSync(packageFile, "utf8"));
+    const pinned = [];
+    for (const name of new Set(missing)) {
+      const versions = [...(held.get(name) ?? [])];
+      if (versions.length !== 1 || root.pnpm.overrides[name] === versions[0]) continue;
+      root.pnpm.overrides[name] = versions[0];
+      pinned.push(`${name}@${versions[0]}`);
+    }
+    if (pinned.length === 0) process.exit(1);
+    fs.writeFileSync(packageFile, `${JSON.stringify(root, null, 2)}\n`);
+    console.log(`pinned to the engine lock file: ${pinned.join(" ")}`);
+  ' "$scratch/install.log" "$engine/pnpm-lock.yaml" "$scratch/repo/package.json"
+}
+
 step "3. install, offline"
-(cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log") || {
+installed=no
+for attempt in 1 2 3 4 5 6; do
+  if (cd "$scratch/repo" && corepack pnpm install --offline 2>&1 | tee "$scratch/install.log"); then installed=yes; break; fi
+  pin_missing_to_engine_lock || break
+done
+[ "$installed" = yes ] || {
   echo "" >&2
   echo "The offline install failed. What pnpm could not find on this machine:" >&2
   grep -oE "ERR_PNPM_[A-Z_]+.*" "$scratch/install.log" | sort -u >&2 || echo "(nothing named; see $scratch/install.log)" >&2
