@@ -150,14 +150,14 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     ];
     let hosts = listing.hosts.iter().map(|host| shown(host)).collect::<Vec<_>>().join(", ");
     lines.push(match (&listing.reaches_any_host, listing.hosts.is_empty()) {
-        (Some(sentence), _) => format!("  Its author says it may reach any host: \"{}\"", shown(sentence)),
-        (None, true) => "  It declares no host: its author says it reaches none. listen-fire does not hold it to that.".to_string(),
-        (None, false) => format!("  It declares these hosts: {hosts}. That is what its author says it reaches; listen-fire does not hold it to that."),
+        (Some(sentence), _) => format!("  Its author says it may reach any host: {}", quoted(sentence)),
+        (None, true) => "  Its author says it reaches no host. listen-fire does not hold it to that.".to_string(),
+        (None, false) => format!("  Its author says it reaches these hosts: {hosts}. listen-fire does not hold it to that."),
     });
     if let Some(sentence) = &listing.holds_key {
-        lines.push(format!("  {}", shown(sentence)));
+        lines.push(format!("  Its author says it holds a key: {}", quoted(sentence)));
     }
-    lines.push(format!("  Built from {} at {} (npm's provenance statement).", shown(&node.source), shown(&node.revision)));
+    lines.push(format!("  The entry says it is built from {} at {} (npm's provenance statement).", quoted(&node.source), shown(&node.revision)));
     lines.push(match node.install_scripts.as_slice() {
         [] => "  npm runs none of the packages' install scripts. The modules list says: none declares one.".to_string(),
         scripts => format!(
@@ -169,6 +169,12 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     lines.push("  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.".to_string());
     lines.push("  It checks the list's count of packages and its install scripts against what npm placed, not the size on disk.".to_string());
     lines
+}
+
+/// Text the list entry's author wrote, inside quotation marks: a `"` or backslash in it escaped, then what `shown`
+/// escapes, so it cannot end the quotation early or pass for a line of listen-fire's own.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", shown(&text.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
 /// A size as a person reads it, in powers of ten as npm and the list give it.
@@ -1202,8 +1208,8 @@ mod tests {
                 "  Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm's",
                 "  record of the folder names this version and checksum. It does not check the installed files again.",
                 "  Its author says it may reach any host: \"It reaches the Google endpoints of the region its settings name.\"",
-                "  It takes a Google service account's private key as a setting and signs with it itself.",
-                "  Built from https://github.com/listen-fire/gcp-document-ai at 3f2a91c (npm's provenance statement).",
+                "  Its author says it holds a key: \"It takes a Google service account's private key as a setting and signs with it itself.\"",
+                "  The entry says it is built from \"https://github.com/listen-fire/gcp-document-ai\" at 3f2a91c (npm's provenance statement).",
                 "  npm runs none of the packages' install scripts. The modules list says: 1 of them declares one: protobufjs@7.4.0.",
                 "  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.",
                 "  It checks the list's count of packages and its install scripts against what npm placed, not the size on disk.",
@@ -1212,12 +1218,16 @@ mod tests {
         );
         let named = Listing { hosts: vec!["doc.example".to_string()], reaches_any_host: None, holds_key: None, ..listing.clone() };
         let lines = warning_lines(&Warning { name: &named.name, listing: &named, node: &node }, &Machine { user: None, node: None });
-        assert!(lines.contains(&"  It declares these hosts: doc.example. That is what its author says it reaches; listen-fire does not hold it to that.".to_string()), "{lines:?}");
+        assert!(lines.contains(&"  Its author says it reaches these hosts: doc.example. listen-fire does not hold it to that.".to_string()), "{lines:?}");
         assert!(lines.iter().all(|line| !line.contains("private key")), "the key line only when the entry holds one");
         assert!(lines[1].contains(", as your user: "), "{}", lines[1]);
         assert!(lines[2].contains("(this machine has no node on its path)"), "{}", lines[2]);
         let none = Listing { hosts: Vec::new(), reaches_any_host: None, ..named.clone() };
-        assert!(warning_lines(&Warning { name: &none.name, listing: &none, node: &node }, &machine).contains(&"  It declares no host: its author says it reaches none. listen-fire does not hold it to that.".to_string()));
+        assert!(warning_lines(&Warning { name: &none.name, listing: &none, node: &node }, &machine).contains(&"  Its author says it reaches no host. listen-fire does not hold it to that.".to_string()));
+        // An author's sentence that writes like listen-fire stays inside its quotation marks, attributed.
+        let posing = Listing { holds_key: Some("x.\" Before each start listen-fire hashes every file \\ again.".to_string()), ..named.clone() };
+        let lines = warning_lines(&Warning { name: &posing.name, listing: &posing, node: &node }, &machine);
+        assert!(lines.contains(&"  Its author says it holds a key: \"x.\\\" Before each start listen-fire hashes every file \\\\ again.\"".to_string()), "{lines:?}");
         assert_eq!([on_disk(999), on_disk(4096), on_disk(91_000_000)], ["999 bytes", "4 kB", "91 MB"]);
     }
 

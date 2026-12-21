@@ -133,7 +133,7 @@ fn string_field(raw: &Map<String, Value>, key: &str) -> Result<String, String> {
 /// The one form a request is matched against (`Reaches::allow` in module-component compares the
 /// request's host to each item whole): a plain DNS name. Also what keeps an entry from putting
 /// anything else in the line `add` prints before the question.
-fn is_host_name(text: &str) -> bool {
+pub(crate) fn is_host_name(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 253
         && text.split('.').all(|label| {

@@ -40,7 +40,7 @@ interface ListEntry {
 - **`name` and `role` joined as the written form must equal what was asked for.** A role is never read from a name. An entry for `limiter=@acme/postgres` says `"role": "limiter"`, and an entry that holds a `role` is not the answer to a plain name. A `role` that is not text is refused.
 - **A name under `@builtin/` is refused before the list is read** (`MODULE_NAME_RESERVED`).
 - **`address`** is a registry address by the rules of [Names](module-lock.md#names). The program fetches the module from there and from nowhere else.
-- **`hosts`** lists each host the module may send requests to, written as the module's `reaches` writes it. It may be empty.
+- **`hosts`** lists each host the module may send requests to, written as the module's `reaches` writes it: a plain DNS name of lower case letters, digits, `-` and dots. An entry that lists anything else is refused when it is read (`MODULES_LIST_ENTRY_INVALID`). It may be empty.
 - **`reachesAnyHost`** is optional, and holds the same sentence as the module's manifest when the module declares one ([module-lock.md](module-lock.md#the-module-manifest)). `add` and `update` allow a module that declares it only when the entry holds the same text, byte for byte. The entry's field alone allows nothing. A value that is not text of 1 to 300 characters makes the entry unusable (`MODULES_LIST_ENTRY_INVALID`).
 - **`versions`** holds every released version the list offers, each with the checksum of its release.
   - A key is a semantic version. The value is `sha256:` and 64 lower case hex digits. An empty object is valid, and offers nothing.

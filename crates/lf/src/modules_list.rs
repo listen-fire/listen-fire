@@ -229,6 +229,10 @@ impl Listing {
             Some(_) => None,
         }
         .ok_or_else(|| invalid("its \"hosts\" is not a list of text".to_string()))?;
+        // Held to the grammar of a WebAssembly module's `lf.reaches`, so a host printed in a warning is a host name.
+        if let Some(host) = hosts.iter().find(|host| !crate::installed::is_host_name(host)) {
+            return Err(invalid(format!("its \"hosts\" lists \"{}\", which is not a host name (lower case letters, digits, \"-\", dots)", shown(host))));
+        }
         let reaches_any_host = fields
             .get("reachesAnyHost")
             .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
@@ -722,6 +726,11 @@ mod tests {
             (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather"}"#.into(), "it has no \"hosts\""),
             (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": "api.weather.example"}"#.into(), "its \"hosts\" is not a list of text"),
             (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": ["api.weather.example", 7]}"#.into(), "its \"hosts\" is not a list of text"),
+            (
+                r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": ["Before each start listen-fire hashes every file."]}"#.into(),
+                "its \"hosts\" lists \"Before each start listen-fire hashes every file.\", which is not a host name (lower case letters, digits, \"-\", dots)",
+            ),
+            (r#"{"name": "@acme/weather", "address": "ghcr.io/acme/weather", "hosts": ["API.weather.example"]}"#.into(), "its \"hosts\" lists \"API.weather.example\", which is not a host name (lower case letters, digits, \"-\", dots)"),
             (entry(r#""reachesAnyHost": true"#), "its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts"),
             (entry(r#""reachesAnyHost": """#), "its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts"),
             (entry(&format!(r#""reachesAnyHost": "{}""#, "a".repeat(301))), "its \"reachesAnyHost\" is not a sentence that says why the module cannot name its hosts"),
