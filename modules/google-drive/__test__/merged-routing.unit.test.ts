@@ -39,6 +39,7 @@ function adapter(options?: { spreadsheet?: string }) {
       driveClient: async () => driveClient as never,
       sheetsClient: async () => sheetsClient as never,
       kv,
+      files: { read: () => { throw new Error('nothing is read from the file store here'); } },
       readFile: async () => new Uint8Array(),
       log: quiet,
       tenant: 't',

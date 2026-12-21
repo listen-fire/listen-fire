@@ -46,6 +46,7 @@ function makeAdapter(spreadsheet?: string): { adapter: GoogleDriveAdapter; held:
       throw new Error('no spreadsheet in these tests');
     },
     kv,
+    files: { read: () => { throw new Error('nothing is read from the file store here'); } },
     readFile: async () => {
       throw new Error('no files in these tests');
     },

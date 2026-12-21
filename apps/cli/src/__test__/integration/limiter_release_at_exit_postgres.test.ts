@@ -13,15 +13,13 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { after, test } from 'node:test';
 import { parse, stringify } from 'yaml';
 
 import { lf } from '../interactive';
 import { postgresLimiterProject, type RoleModuleProject } from '../role_module';
+import { after, POSTGRES_URL, test } from './pg';
 
-const given = process.env.LF_TEST_POSTGRES_URL;
-if (given === undefined || given === '') throw new Error('LF_TEST_POSTGRES_URL is not set: these tests run only against a throwaway Postgres named by it');
-const URL_GIVEN: string = given;
+const URL_GIVEN: string = POSTGRES_URL;
 
 const CACHE = mkdtempSync(join(tmpdir(), 'lf-limiter-exit-cache-'));
 /** A second run held by a place left behind waits for its lapse: minutes, not seconds. */
@@ -42,13 +40,18 @@ function placesHeld(schema: string): number {
 }
 
 const projects: RoleModuleProject[] = [];
+const schemas: string[] = [];
+// Runs whether the tests passed or not: the collector's scan reads every schema of the database, and a schema left
+// here breaks a scan made by a role that cannot read it.
 after(async () => {
   await Promise.all(projects.map((at) => at.close()));
+  for (const schema of schemas) psql(`drop schema if exists "${schema}" cascade`);
 });
 
 /** The limiter project, with the counted module written to by a listen on the example's companies. */
 async function countedProject(): Promise<{ at: RoleModuleProject; schema: string }> {
   const schema = `lf_limiter_exit_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  schemas.push(schema);
   const at = await postgresLimiterProject(URL_GIVEN, { schema, cacheDir: CACHE });
   projects.push(at);
   const folder = join(at.dir, 'externals/notes');

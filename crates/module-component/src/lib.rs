@@ -261,8 +261,34 @@ impl Origin {
             None | Some("") => default,
             Some(written) => written.parse::<u16>().ok().filter(|port| *port != 0)?,
         };
-        Some(Origin { host: uri.host()?.to_ascii_lowercase(), port, scheme })
+        Some(Origin { host: normal_host(uri.host()?)?, port, scheme })
     }
+}
+
+/// A host in the one form it is compared in: lower case, and an IPv6 literal written as `std::net::Ipv6Addr`
+/// writes it, so `[0:0:0:0:0:0:0:1]` and `[::1]` are one host. A literal that does not parse (a zone id
+/// included) is None: it lends nothing and reaches nothing. An IPv4 address inside an IPv6 literal stays an
+/// IPv6 host.
+fn normal_host(host: &str) -> Option<String> {
+    let Some(inner) = host.strip_prefix('[') else { return Some(host.to_ascii_lowercase()) };
+    let address: std::net::Ipv6Addr = inner.strip_suffix(']')?.parse().ok()?;
+    Some(format!("[{address}]"))
+}
+
+/// Whether `uri` holds a user name or password. Such a request is never sent: the platform's own fetch refuses
+/// it with a message that repeats the address, and a module may build one from a stored address.
+pub fn holds_user_info(uri: &http::Uri) -> bool {
+    uri.authority().is_some_and(|authority| authority.as_str().contains('@'))
+}
+
+/// What is said, naming only the origin, of a request or file URL that holds a user name or password.
+const USER_INFO_NOT_SENT: &str = "a URL with a user name or password is not sent";
+
+/// What the host tells a module's log when it refuses a request whose address holds a user name or password:
+/// the origin only, never the user name, the password, the path or the query.
+fn refused_user_info(uri: &http::Uri) -> String {
+    let to = Origin::of_uri(uri).map_or_else(|| "an address that is not an http or https URL with a host".to_owned(), |origin| origin.to_string());
+    format!("listen-fire refused this module's request to {to}: {USER_INFO_NOT_SENT}")
 }
 
 /// The text an authority writes after its host's colon, if it writes one.
@@ -290,7 +316,7 @@ impl Reaches {
         let Some(origin) = Origin::of_uri(uri) else { return false };
         let https_default = origin.scheme == "https" && origin.port == 443;
         let lent_origin = self.origins.contains(&origin) || call == Some(&origin);
-        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| allowed.eq_ignore_ascii_case(&origin.host))))
+        lent_origin || (https_default && (self.any_host || self.declared.iter().any(|allowed| normal_host(allowed).as_deref() == Some(origin.host.as_str()))))
     }
 }
 
@@ -1821,6 +1847,10 @@ impl WasiHttpHooks for Hooks {
             self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_request(request.uri(), &self.reaches, named));
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
+        if holds_user_info(request.uri()) {
+            self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused_user_info(request.uri()));
+            return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
+        }
         let host = request.uri().host().unwrap_or_default().to_owned();
         let declared = match declared_length(request.headers()) {
             LengthHeaders::None => None,
@@ -1959,7 +1989,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 mod tests {
     use super::{
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        gating_of, lent_to_the_call, refused_request, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
+        gating_of, holds_user_info, lent_to_the_call, refused_request, refused_user_info, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2298,6 +2328,60 @@ mod tests {
         assert_eq!(seen, rows);
         assert_eq!(Origin::of("ftp://127.0.0.1:21/"), None);
         assert_eq!(Origin::of("/v1"), None);
+    }
+
+    /// An IPv6 literal is one host however it is written, on both sides of every comparison.
+    #[test]
+    fn an_ipv6_literal_is_one_host_however_it_is_written() {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (Origin::of(a).unwrap_or_else(|| panic!("{a} is not an origin")), Origin::of(b).unwrap_or_else(|| panic!("{b} is not an origin")));
+            assert_eq!(a, b);
+            assert_eq!(a.to_string(), b.to_string());
+        };
+        same("https://[0:0:0:0:0:0:0:1]:8443", "https://[::1]:8443");
+        same("https://[2001:0db8::1]", "https://[2001:db8::1]");
+        same("https://[2001:DB8::1]/x", "https://[2001:db8:0:0:0:0:0:1]/y");
+        assert_eq!(Origin::of("https://[0:0:0:0:0:0:0:1]:8443").unwrap().to_string(), "https://[::1]:8443");
+        assert_ne!(Origin::of("https://[::1]:8443"), Origin::of("https://[::2]:8443"));
+        // An IPv4 address inside an IPv6 literal is still an IPv6 host.
+        assert_ne!(Origin::of("http://[::ffff:127.0.0.1]:9"), Origin::of("http://127.0.0.1:9"));
+        assert!(Origin::of("http://[::ffff:127.0.0.1]:9").is_some());
+        // A literal that does not parse, a zone id included, lends nothing.
+        assert_eq!(Origin::of("http://[fe80::1%25en0]:9/"), None);
+        assert_eq!(Origin::of("http://[not:an:address]:9/"), None);
+
+        let lent = |url: &str| Reaches { declared: Vec::new(), origins: Origin::of(url).into_iter().collect(), address_field: None, any_host: false };
+        // What a credential lends, typed long, reaches the request the URL libraries write short, and the other way round.
+        assert!(lent("http://[0:0:0:0:0:0:0:1]:9001/mcp").allow(&"http://[::1]:9001/x".parse().unwrap(), None));
+        assert!(lent("http://[::1]:9001/mcp").allow(&"http://[0:0:0:0:0:0:0:1]:9001/x".parse().unwrap(), None));
+        assert!(!lent("http://[::1]:9001/mcp").allow(&"http://[::2]:9001/x".parse().unwrap(), None));
+        assert!(!lent("http://[::ffff:127.0.0.1]:9001/mcp").allow(&"http://127.0.0.1:9001/x".parse().unwrap(), None));
+        let call = Origin::of("http://[0:0:0:0:0:0:0:1]:9001/mcp");
+        assert!(Reaches::default().allow(&"http://[::1]:9001/x".parse().unwrap(), call.as_ref()));
+        // The declared hosts of a package are read the same way.
+        let declared = Reaches { declared: vec!["[0:0:0:0:0:0:0:1]".to_owned()], origins: Vec::new(), address_field: None, any_host: false };
+        assert!(declared.allow(&"https://[::1]/x".parse().unwrap(), None));
+        let unparsed = Reaches { declared: vec!["[fe80::1%25en0]".to_owned()], origins: Vec::new(), address_field: None, any_host: false };
+        assert!(!unparsed.allow(&"https://[fe80::1]/x".parse().unwrap(), None));
+    }
+
+    #[test]
+    fn the_refusal_of_a_user_name_or_password_names_the_origin_only() {
+        let said = refused_user_info(&"https://ann:hunter2@api.example:8443/path/x?key=secret-query".parse().unwrap());
+        assert_eq!(said, "listen-fire refused this module's request to https://api.example:8443: a URL with a user name or password is not sent");
+        for held in ["ann", "hunter2", "/path", "secret-query"] {
+            assert!(!said.contains(held), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_a_user_name_or_password_is_known_by_its_authority_only() {
+        for held in ["https://user:pw@api.example/x?k=v", "http://someone@127.0.0.1:9/", "https://:pw@api.example/"] {
+            assert!(holds_user_info(&held.parse().unwrap()), "{held}");
+        }
+        for clean in ["https://api.example/a@b", "https://api.example/x?mail=a@b", "http://[::1]:9/"] {
+            assert!(!holds_user_info(&clean.parse().unwrap()), "{clean}");
+        }
     }
 
     /// An address a person types is read by the parser that reads each request, so what is printed as lent

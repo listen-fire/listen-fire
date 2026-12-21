@@ -4,16 +4,19 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "description": "The files role filled by an S3 compatible store (`files=@lf/s3`): a TypeScript module the module kit builds into a WebAssembly component.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "jest --config jest.config.cjs",
-    "build:component": "node build.mjs"
+    "build:component": "lf-build-component"
   },
   "type": "commonjs",
   "lf": {
     "name": "@lf/s3",
     "role": "files",
-    "component": "files-s3.wasm",
+    "component": "dist/files-s3.wasm",
     "reaches": [],
     "reachesAnyHost": "An S3 bucket's address holds its bucket and region, which the operator chooses."
   },

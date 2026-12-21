@@ -6,6 +6,17 @@ The limiter role kept in Postgres, as a WebAssembly module written in Rust. Ever
 - It speaks Postgres through tokio-postgres, over byte connections listen-fire lends it (`lf:module/net@0.1.0`). listen-fire lends a connection only to the host and port its `url` setting gives.
 - A declared rate (`calls` per `perMs`) is a token bucket, sized as every limiter sizes it: 95% of `calls` usable, a bucket of the limit's `burst` or a quarter of that, the rest refilled evenly over each `perMs`.
 
+## Adding it
+
+Add it, then connect it with the Postgres address every worker shares. Its settings are below.
+
+```
+listen-fire add limiter=@lf/postgres
+listen-fire connect limiter=@lf/postgres
+```
+
+Then name it in `lf.yaml`: `core: { limiter: "@lf/postgres" }`.
+
 ## Settings
 
 - `url` (secret): `postgres://user:password@host:port/database?sslmode=…`. One host, one port (5432 when none is given).
@@ -86,11 +97,11 @@ The URL begins with `postgres://` or `postgresql://`; any other is refused. A re
 ## Building
 
 ```
-node role-modules/limiter-postgres/build.mjs
+corepack pnpm --filter @lf/postgres-limiter-module build:component
 ```
 
-It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
+It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
-cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --target-dir target --lib
+cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --lib
 ```

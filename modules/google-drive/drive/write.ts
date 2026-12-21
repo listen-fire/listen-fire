@@ -9,7 +9,8 @@
 //              the source file's `Copies` edge (`files.copy`).
 //   • file   — ONE type, two byte channels, the write choosing by which
 //              field arrives: `File` (a FileRef descriptor, or inline
-//              text) uploads bytes as-is; `Content`
+//              text) uploads bytes as-is, a file listen-fire holds streamed
+//              from the host's file store; `Content`
 //              (a string) imports text as a Google Doc. Exactly one of the
 //              two — both or neither is a loud error, never a guess.
 //
@@ -23,8 +24,10 @@
 // the API's `files.update`/`files.delete` are a recorded capability gap).
 
 import type { ModuleLog } from 'module-kit';
+import type { ModuleFileStreams } from 'module-kit/define';
+import type { RequestBodySource } from 'module-kit/request_body';
 import type { DriveGrants } from '../grants';
-import type { GoogleDriveClient } from './drive_client';
+import { holdsControlCharacter, shown, type GoogleDriveClient } from './drive_client';
 import type {
   DeleteInput,
   DeleteResult,
@@ -37,7 +40,9 @@ import type {
   WriteResult,
 } from 'movement-engine/public/adapter';
 
+import { DOCUMENT_STORE_OWNER } from 'engine-contracts';
 import { singleParentLink, writeParentLinks } from 'engine-contracts/adapter';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 import { GoogleApiError } from '../google_fetch';
 import { DRIVE_FILE_COPIES_EDGE, DRIVE_FOLDER_EDGE_NAMES } from './schema_catalog';
 import {
@@ -46,9 +51,11 @@ import {
   requireStructuredId,
 } from './types';
 
-/** The bytes of a file the write was handed (at its url, else through the
- *  host: module-kit `readHandedFile`). */
-export type ReadHandedFile = (ref: FileRef) => Promise<Uint8Array>;
+/** The bytes of a file the write was handed at its url. */
+export type ReadHandedFile = (ref: FileRef & { url: string }) => Promise<Uint8Array>;
+
+/** How a file listen-fire holds is read: the host's file store, as a stream. */
+export type HandedFileStreams = Pick<ModuleFileStreams, 'read'>;
 
 /** What a create hands back for the write's handle. The engine keeps this bag
  *  on the handle keyed by the catalog's field names, so the new record reads
@@ -67,8 +74,10 @@ const DRIVE_DOC_MIME = 'application/vnd.google-apps.document';
 
 export async function createRecord(input: {
   client: GoogleDriveClient;
-  /** How a `File` value's bytes are read. */
+  /** How a `File` value at a url is read. */
   readFile: ReadHandedFile;
+  /** How a `File` value listen-fire holds is read. */
+  files: HandedFileStreams;
   grants: DriveGrants;
   log: ModuleLog;
   write: WriteInput;
@@ -188,10 +197,11 @@ async function createFolder(input: {
 async function createFile(input: {
   client: GoogleDriveClient;
   readFile: ReadHandedFile;
+  files: HandedFileStreams;
   log: ModuleLog;
   write: WriteInput;
 }): Promise<WriteResult> {
-  const { client, readFile, log, write } = input;
+  const { client, readFile, files, log, write } = input;
   const copySource = writeParentLinks(write).find((l) => l.edgeName === DRIVE_FILE_COPIES_EDGE.name);
   if (copySource) return copyFile({ client, log, write, sourceId: copySource.externalId });
   const parentId = resolveParentId(write);
@@ -221,7 +231,7 @@ async function createFile(input: {
 
   return hasContent
     ? createDocument({ client, log, write, parentId })
-    : createUpload({ client, readFile, log, write, parentId });
+    : createUpload({ client, readFile, files, log, write, parentId });
 }
 
 /** Copy a file the app was granted into a folder (`files.copy`). The copy is
@@ -314,6 +324,7 @@ function asFileValue(raw: unknown): FileValue | string | null {
 async function createUpload(input: {
   client: GoogleDriveClient;
   readFile: ReadHandedFile;
+  files: HandedFileStreams;
   log: ModuleLog;
   write: WriteInput;
   parentId: string;
@@ -327,19 +338,20 @@ async function createUpload(input: {
     );
   }
 
-  const resolved = await resolveUploadBody(fileValue, input.readFile);
   const name =
     String(write.fields.name ?? '') ||
     (typeof fileValue === 'object' ? fileValue.name : undefined) ||
     'file';
+  const resolved = await resolveUploadBody({ fileValue, name, readFile: input.readFile, files: input.files });
 
   const result = await client.uploadFile({
     name,
     parentId,
     body: resolved.body,
+    length: resolved.length,
     mimeType: resolved.contentType,
   });
-  log.info(`[GDrive] Uploaded "${name}" → ${result.id}`);
+  log.info(`[GDrive] Uploaded ${JSON.stringify(name)} → ${result.id}`);
   return {
     adapterType: GOOGLE_DRIVE_ADAPTER_TYPE,
     externalId: result.id,
@@ -347,25 +359,64 @@ async function createUpload(input: {
   };
 }
 
-/** Resolve a `file` field value to the bytes to upload + mime type.
- *  Preferred: the file's bytes (at its url, or redeemed by the host).
- *  Fallback: inline string content composed in the program body. */
-async function resolveUploadBody(
-  fileValue: FileValue | string,
-  readFile: ReadHandedFile,
-): Promise<{ body: Uint8Array | string; contentType: string | undefined }> {
+/** Whether a file value's bytes are read from the host's file store: every
+ *  file a write is handed in a run is stored there first, and one that carries
+ *  only a link (a vendor answered a url and nothing else) is read at it. */
+function heldByStore(ref: FileValue): boolean {
+  if (ref.source === undefined) return false;
+  if (typeof ref.url !== 'string' || ref.url === '') return true;
+  return 'ownerAdapterType' in ref.source && ref.source.ownerAdapterType === DOCUMENT_STORE_OWNER;
+}
+
+function textBody(text: string): { body: Uint8Array; length: number } {
+  const body = new TextEncoder().encode(text);
+  return { body, length: body.byteLength };
+}
+
+/** What a `file` field value is uploaded as: a body that opens again for each
+ *  send, its length (declared before it is sent) and its type. A file
+ *  listen-fire holds is streamed from the host's file store; a file at a url
+ *  is fetched; inline text composed in the program body is sent as it is. */
+async function resolveUploadBody(input: {
+  fileValue: FileValue | string;
+  name: string;
+  readFile: ReadHandedFile;
+  files: HandedFileStreams;
+}): Promise<{ body: RequestBodySource; length: number; contentType: string | undefined }> {
+  const contentType = typeof input.fileValue === 'string' ? undefined : (input.fileValue.contentType ?? undefined);
+  if (contentType !== undefined && holdsControlCharacter(contentType)) {
+    throw new WriteNotAppliedError(`Google Drive cannot upload '${shown(input.name)}': its content type holds a control character, and the type is sent in a header. Nothing was sent.`);
+  }
+  return uploadBody(input);
+}
+
+async function uploadBody(input: {
+  fileValue: FileValue | string;
+  name: string;
+  readFile: ReadHandedFile;
+  files: HandedFileStreams;
+}): Promise<{ body: RequestBodySource; length: number; contentType: string | undefined }> {
+  const { fileValue, files } = input;
   if (typeof fileValue === 'string') {
-    return { body: fileValue, contentType: 'text/plain' };
+    return { ...textBody(fileValue), contentType: 'text/plain' };
   }
 
-  // A source names where listen-fire holds the bytes; the engine's own test
-  // for one is not part of what a component can bundle.
-  if (typeof fileValue.url === 'string' || fileValue.source != null) {
-    return { body: await readFile(fileValue), contentType: fileValue.contentType ?? undefined };
+  if (heldByStore(fileValue)) {
+    const { size } = fileValue;
+    if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+      throw new WriteNotAppliedError(`Google Drive cannot upload '${shown(input.name)}': the file value carries no length, and the upload declares the file's length before it sends it. Nothing was sent.`);
+    }
+    return { body: () => files.read(fileValue), length: size, contentType: fileValue.contentType ?? undefined };
+  }
+
+  const url = fileValue.url;
+  if (typeof url === 'string' && url !== '') {
+    const bytes = await input.readFile({ ...fileValue, url });
+    return { body: bytes, length: bytes.byteLength, contentType: fileValue.contentType ?? undefined };
   }
 
   if (typeof fileValue.content === 'string') {
-    return { body: fileValue.content, contentType: fileValue.contentType ?? 'text/plain' };
+    return { ...textBody(fileValue.content), contentType: fileValue.contentType ?? 'text/plain' };
   }
 
   throw new Error(

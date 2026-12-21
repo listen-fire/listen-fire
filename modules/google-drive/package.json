@@ -14,7 +14,8 @@
       "www.googleapis.com"
     ],
     "capabilities": [
-      "state"
+      "state",
+      "files"
     ],
     "kit": {
       "fake": [

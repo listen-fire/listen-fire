@@ -32,8 +32,13 @@ seedDefaults(store);
 const app = express();
 
 // 200 MB: a Gmail attachment of 100 MiB seeded as base64 is 133 MB of JSON.
-app.use(express.json({ limit: '200mb' }));
-app.use(express.urlencoded({ extended: true }));
+// The bytes of a Drive upload's PUT are a file's, whatever type it states, so
+// no body parser reads them before Drive's route keeps them as they came.
+const json = express.json({ limit: '200mb' });
+const form = express.urlencoded({ extended: true });
+const keepsBytes = (req: express.Request): boolean => req.method === 'PUT' && req.path === '/upload/drive/v3/files';
+app.use((req, res, next) => (keepsBytes(req) ? next() : json(req, res, next)));
+app.use((req, res, next) => (keepsBytes(req) ? next() : form(req, res, next)));
 
 // Mount fake service routes
 app.use('/affinity', affinityRoutes(store));

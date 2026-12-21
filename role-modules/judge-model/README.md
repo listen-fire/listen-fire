@@ -10,6 +10,14 @@ The judge role answered by a language model, as a TypeScript module that the mod
 - A model call that fails declines the match (a new record is created) and says why, in the answer's `judgeUnavailable`.
 - It reads no settings, no environment and no files: the prompts are bundled into the component as text when it is built.
 
+## Adding it
+
+```
+listen-fire add judge=@lf/model
+```
+
+Then name it in `lf.yaml`: `core: { judge: "@lf/model" }`. It has no settings to connect. The models role it asks must be filled and connected ([the judge slot](../../docs/contracts/judge-slot.md)).
+
 ## What it leaves out of the recording
 
 - It has no client of Jev, the outside service the Node judge could ask whether two records are the same. A language model decides every question.
@@ -17,5 +25,5 @@ The judge role answered by a language model, as a TypeScript module that the mod
 
 ## Build and test
 
-- `node build.mjs` writes `judge-model.wasm` beside this file.
+- `corepack pnpm build:component` writes `dist/judge-model.wasm`.
 - `pnpm test` plays the recording through this module's rules, and serves the judge slot's conformance cases.

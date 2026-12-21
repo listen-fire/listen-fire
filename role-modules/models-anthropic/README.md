@@ -40,8 +40,8 @@ listen-fire ends a call at 600 seconds, with `the module did not answer within 6
 ## Building and testing
 
 ```
-node role-modules/models-anthropic/build.mjs
+corepack pnpm --filter @lf/models-anthropic-module build:component
 pnpm --filter @lf/models-anthropic-module test
 ```
 
-The build writes `models-anthropic.wasm` beside this file. The tests run against a fake Messages API on this machine; no test calls Anthropic. `crates/module-component/tests/models_anthropic.rs` loads the built component with the module runtime's own loader.
+The build writes `dist/models-anthropic.wasm`. The tests run against a fake Messages API on this machine; no test calls Anthropic. `crates/module-component/tests/models_anthropic.rs` loads the built component with the module runtime's own loader.

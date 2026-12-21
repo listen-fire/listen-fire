@@ -19,6 +19,21 @@ The module is built as a WebAssembly component (`dist/google-drive.wasm`) and re
 
 - A folder's children are read page by page, 200 to a page (`folder_page_size`, 1 to 1000), up to the `folder_pages` setting (50, so 10,000 children). A folder with more fails the read by name, and a page token Google gives twice does too. A short list is never answered.
 
+## Moving a file
+
+- A Drive file's `File` holds its bytes. Write it into a folder, or into another system's file field, and listen-fire downloads it from Drive into its file store as the bytes arrive.
+- A Google Doc, Sheet, Slides presentation or other Google Workspace file has no bytes to download. Moving one fails before Google is asked, with: `Google Drive cannot download 'Acme brief' (<id>): it is a Google Doc, which has no bytes to download, and exporting it to another format is not supported yet.`
+- A download is checked against the file's length, so a download cut short is refused, not stored. The length is the one Google's answer states, else the size Drive listed. A file granted by itself (not through its folder) has its size read from Drive first: one more request. A file with no length anywhere is refused by name.
+- A file Google will not let the connection download fails with Google's own reason, for example: `Google Drive cannot download 'setup.exe' (<id>): Google answered HTTP 403, cannotDownloadAbusiveFile: …`.
+- A file you write into a folder's `File` is sent in Google's resumable upload: one request opens the upload with the file's name, folder and type, and one request sends the whole file with its length. Google's documentation describes its one request upload for files of 5 MB or less and the resumable upload for larger ones. A file another system gave you (a Gmail attachment, a Dropbox file) is uploaded the same way.
+- A file whose length listen-fire does not know is refused before anything is sent: `Google Drive cannot upload '<name>': the file value carries no length, and the upload declares the file's length before it sends it. Nothing was sent.`
+- An upload Google refuses fails with Google's own words, for example: `Google Drive: uploading '<name>' failed: Google answered HTTP 403, storageQuotaExceeded: …`.
+- If an upload times out, is cut off or meets a server error, the module asks the same upload what Google holds. A file Google finished is the write's result; a file it holds part of gets the rest sent to the same upload. Either way the folder ends up with one file.
+- If Google cannot be asked either, the run fails with `Google Drive: uploading '<name>' may have made the file: …`, and `listen-fire runs rerun` refuses to run it again. Look in the folder: the file may be there.
+- The largest file you can move is the largest one listen-fire's file store holds. The module adds no limit or setting of its own.
+- Text you write as `Content` is imported as a Google Doc. Text you write as `File` is uploaded as a text file.
+- `Copies` of a file is only for making a copy (`write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }`). Drive has no list of a file's copies, so a read of it is refused by `listen-fire check`.
+
 ## Files at a url
 
 - A file given at a url is fetched through listen-fire. The module names `www.googleapis.com`, `sheets.googleapis.com` and the host of a base URL given to it as the hosts it asks for. A url on any other host is refused by name, and nothing is sent to Drive.

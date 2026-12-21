@@ -15,6 +15,17 @@ The models role answered by OpenAI's Chat Completions API, as a TypeScript modul
 - OpenAI's prompt count includes tokens read from its cache; the answer's `inputTokens` leaves them out and counts them as `cacheReadTokens`, so no token is priced twice.
 - The prompt's blocks are joined into one user message. OpenAI caches a prompt prefix by itself, so the blocks' cache marks are dropped.
 
+## Adding it
+
+Add it, then connect it with an OpenAI API key. Its settings are below.
+
+```
+listen-fire add models=@lf/openai
+listen-fire connect models=@lf/openai
+```
+
+Then name it in `lf.yaml`: `core: { models: "@lf/openai" }`.
+
 ## Settings
 
 - `api_key` (secret): the OpenAI API key.
@@ -49,8 +60,8 @@ listen-fire ends a call at 600 seconds, with `the module did not answer within 6
 ## Building and testing
 
 ```
-node role-modules/models-openai/build.mjs
+corepack pnpm --filter @lf/models-openai-module build:component
 pnpm --filter @lf/models-openai-module test
 ```
 
-The build writes `models-openai.wasm` beside this file. The tests run against a fake Chat Completions API on this machine, and against the repository's own fake OpenAI (`modules/models/__test__/fake_vendors.ts`); no test calls OpenAI. `crates/module-component/tests/models_openai.rs` loads the built component with the module runtime's own loader.
+The build writes `dist/models-openai.wasm`. The tests run against a fake Chat Completions API on this machine, and against the repository's own fake OpenAI (`modules/models/__test__/fake_vendors.ts`); no test calls OpenAI. `crates/module-component/tests/models_openai.rs` loads the built component with the module runtime's own loader.

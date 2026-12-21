@@ -178,6 +178,8 @@ function describeFile(): SchemaTypeDescriptor {
           'Write-only: a copy of this file. Write along it together with the ' +
           'destination folder\'s `Files` edge: `write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }`.',
         writable: true,
+        // Drive has no read of a file's copies: a walk along it would answer nothing.
+        readable: false,
       },
     ],
     uniquenessConstraints: undefined,

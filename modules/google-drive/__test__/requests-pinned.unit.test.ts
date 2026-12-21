@@ -5,7 +5,10 @@
 // fixtures/old_requests.json. This test runs the same calls, in the same order,
 // against the same fake, and compares every request: its method, its path, its
 // query (values decoded), its type, its token and its body. A multipart body
-// is compared byte for byte, its random boundary read as BOUNDARY.
+// is compared byte for byte, its random boundary read as BOUNDARY. One change
+// is deliberate: a file's bytes go in Google's resumable upload (a request
+// that opens the session, then a PUT of the bytes), not in one multipart body,
+// so those two calls are pinned as the module sends them now.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -95,8 +98,8 @@ it('sends what the old clients sent, request for request', async () => {
     ['findFolder', () => drive.findFolder({ name: "Bob's folder", parentId: 'fold-briefs' })],
     ['createFolder', () => drive.createFolder({ name: 'Clients', parentId: 'fold-briefs' })],
     ['createDocument', () => drive.createDocument({ name: 'Notes', content: 'hello\nworld', parentId: 'fold-briefs' })],
-    ['uploadFile', () => drive.uploadFile({ name: 'report.pdf', parentId: 'fold-briefs', body: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x0d, 0x0a]), mimeType: 'application/pdf' })],
-    ['uploadFile untyped', () => drive.uploadFile({ name: 'blob', parentId: 'fold-briefs', body: 'plain text' })],
+    ['uploadFile', () => drive.uploadFile({ name: 'report.pdf', parentId: 'fold-briefs', body: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x0d, 0x0a]), length: 8, mimeType: 'application/pdf' })],
+    ['uploadFile untyped', () => drive.uploadFile({ name: 'blob', parentId: 'fold-briefs', body: new TextEncoder().encode('plain text'), length: 10 })],
     ['copyFile', () => drive.copyFile({ fileId: 'doc-template', name: 'Acme brief', parentId: 'fold-briefs' })],
     ['copyFile unnamed', () => drive.copyFile({ fileId: 'doc-template', parentId: 'fold-briefs' })],
     ['listChildren folder', () => drive.listChildren({ parentId: 'fold-briefs', kind: 'folder' })],
@@ -105,7 +108,7 @@ it('sends what the old clients sent, request for request', async () => {
     ['getFile', () => drive.getFile({ fileId: 'doc-template' })],
     ['getFile missing', () => drive.getFile({ fileId: 'nope' })],
     ['downloadFile', async () => {
-      const body = await drive.downloadFile({ fileId: 'doc-template' });
+      const { body } = await drive.downloadFile({ fileId: 'doc-template' });
       return new TextDecoder().decode(await new Response(body).arrayBuffer());
     }],
   ];

@@ -5,7 +5,6 @@
 // The workers run from their own copies of the project, as two machines
 // would, so each one's external keeps its own writes.
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,7 +13,7 @@ import { join } from 'node:path';
 import { companies, project } from '../example';
 import { edgePolls, withFeed } from '../feed';
 import { lfBinary } from '../lf_bin';
-import { freshTeam, POSTGRES_URL, psql } from './pg';
+import { freshTeam, POSTGRES_URL, psql, test } from './pg';
 
 const RUNS = 6;
 const TWO_HOURS_MS = String(2 * 60 * 60_000);

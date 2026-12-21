@@ -1,3 +1,2 @@
-# Built by build.mjs.
-files-s3.wasm
-files-s3.wasm.*
+# Built by `corepack pnpm build:component`.
+dist

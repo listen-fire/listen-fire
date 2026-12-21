@@ -2,12 +2,11 @@
 // lf.event_receipt, its second migration): one idempotencyKey runs a listen
 // once, per tenant, asked over the store wire's `events.claim`.
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { RpcStoreBackend } from 'movement-engine/services/run_host/rpc_store';
 import { lfBinary } from '../lf_bin';
-import { freshTeam, POSTGRES_URL } from './pg';
+import { freshTeam, POSTGRES_URL, test } from './pg';
 
 /** Each request's result, in order, from one `listen-fire --contract-store` process. */
 async function claims(team: string, asks: Array<[listen: string, key: string]>): Promise<unknown[]> {

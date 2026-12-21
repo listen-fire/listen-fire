@@ -7,6 +7,30 @@ import type { AdapterManifest } from 'movement-engine/public/adapter';
 import { GOOGLE_DRIVE_ADAPTER_TYPE } from './drive/types';
 import { SPREADSHEET_META_TYPE } from './sheets/types';
 
+/** What an author reads before connecting Google Drive: what it holds, how a
+ *  file moves, and what refuses. */
+const GOOGLE_DRIVE_HANDBOOK_CONTENT = `Google Drive with Google Sheets inside it. A connection reads only what it was granted or what it created: grant a folder, file or spreadsheet by its Drive id in a run (\`write drive-[:Grants]-> { Id: "…" }\`). The granted folders and files are the \`Folders\` and \`Files\` collections, and the granted spreadsheets are the \`Spreadsheet\` collection.
+
+### Moving a file
+
+A Drive file's \`File\` holds its bytes. Write it into a folder, or into another system's file field, and listen-fire downloads it from Drive as the bytes arrive. A file from another system, such as a Gmail attachment, is written into a Drive folder the same way.
+
+\`\`\`
+function archive_report(run: <manual-[:Invocations]->>) {
+  report = only(drive-[f:Files WHERE f.Name == "Q3 report.pdf"]->)
+  archive = only(drive-[f:Folders WHERE f.Name == "Archive"]->)
+  if (report != null && archive != null) {
+    write archive-[:Files]-> { Name: "Q3 report.pdf", File: report.File }
+  }
+}
+\`\`\`
+
+- A Google Doc, Sheet or Slides presentation has no bytes to download, so moving one fails and says which kind it is. Exporting it to another format is not supported yet.
+- A file Google will not let the connection download fails with Google's reason.
+- If an upload times out or is cut off, the module checks with Google how much of the file arrived and finishes the same upload, so the folder gets one file. If that check fails too, the run fails as a write that may have been applied, and \`listen-fire runs rerun\` will not repeat it.
+- Text written as \`Content\` is imported as a Google Doc.
+- \`Copies\` of a file is only for making a copy: \`write (folder-[:Files]->, file-[:Copies]->) { Name: "…" }\`.`;
+
 /**
  * Static manifest. No inbound triggers. Two halves over one Google sign in:
  *
@@ -46,6 +70,10 @@ export const GOOGLE_DRIVE_MANIFEST: AdapterManifest = {
     'handle: `write ss-[:Cells]->` / `write ss-[:`Named Cells`]->`. One ' +
     'spreadsheet per instance: to reach a second one, narrow to it or ' +
     'construct a second instance.',
+  handbookSection: {
+    title: 'Google Drive — folders, files and spreadsheets',
+    content: GOOGLE_DRIVE_HANDBOOK_CONTENT,
+  },
   supportedTriggers: [],
   methods: [
     'listEntryPoints', 'describe', 'edgesFrom', 'resolveEntity', 'createRecord', 'updateRecord',

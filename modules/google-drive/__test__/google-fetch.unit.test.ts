@@ -124,7 +124,7 @@ describe('each source of a wait', () => {
     const { retry } = noWaiting();
     const { sent, fetch } = scripted([lostConnection()]);
     const drive = new GoogleDriveClient({ accessToken: async () => 't', fetch, retry });
-    await expect(drive.uploadFile({ name: 'n', parentId: 'p', body: 'x' })).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(drive.createDocument({ name: 'n', parentId: 'p', content: 'x' })).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
     expect(sent.length).toBe(1);
   });
 });

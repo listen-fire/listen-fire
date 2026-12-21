@@ -2,14 +2,13 @@
 // is refused, then rerun with --force as attempt 2 of the same run, kept on
 // its one `trigger_run` row. Needs a Postgres (pg.ts) and psql.
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lfCommand } from '../example';
 import { FIXED, rerunProject, type RerunShown, WRITES_THEN_BOOM } from '../runs_rerun_fixture';
-import { freshTeam, POSTGRES_URL, psql } from './pg';
+import { freshTeam, POSTGRES_URL, psql, test } from './pg';
 
 test('a failed run with a committed write is refused, then rerun with --force as its next attempt', () => {
   const { team, clear } = freshTeam();

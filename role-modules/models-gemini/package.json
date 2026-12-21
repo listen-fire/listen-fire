@@ -2,17 +2,21 @@
   "name": "@lf/models-gemini-module",
   "private": true,
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "The models role filled by Google's Gemini API with an API key (`models=@lf/gemini`): a TypeScript module the module kit builds into a WebAssembly component.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "jest --config jest.config.cjs",
-    "build:component": "node build.mjs"
+    "build:component": "lf-build-component"
   },
   "type": "commonjs",
   "lf": {
     "name": "@lf/gemini",
     "role": "models",
-    "component": "models-gemini.wasm",
+    "component": "dist/models-gemini.wasm",
     "reaches": ["generativelanguage.googleapis.com"]
   },
   "devDependencies": {

@@ -47,6 +47,7 @@ describe('GoogleDriveFilesAdapter meta-root — granted items as entry points', 
         throw new Error('the meta root never reaches the client');
       },
       kv,
+      files: { read: () => { throw new Error('nothing is read from the file store here'); } },
       readFile: async () => {
         throw new Error('no files');
       },

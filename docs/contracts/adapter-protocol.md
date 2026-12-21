@@ -2180,7 +2180,9 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   A setting without `optional` is asked for when the module is set up
   (`listen-fire connect`, the platform's install screen) and is sent on every
   request as `"settings": { "base": "app123" }`. `optional` says the module has
-  a default for it: `listen-fire connect` does not ask about it, and the setting
+  a default for it: `listen-fire connect` does not ask about it (unless it is also
+  `secret`, which has no default to leave it at: at a terminal `connect` asks with
+  hidden input, and return skips it), and the setting
   is not stored, and not sent, until a person gives it with
   `--setting <name>=<value>`. Read an absent one as your default. A person
   changes or removes one later by connecting again with the same flag

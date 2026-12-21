@@ -47,7 +47,11 @@ const grants: ModuleKv = {
 
 /** The one sentence the plain tab's description has gained since the merge: a text is stored as the text it is. */
 const TAB_TEXT_ADDED = ' A text is stored as the text it is: a value starting with `=` is not a formula, and a date written as text stays text.';
-const withoutTabText = <T>(descriptor: T): T => JSON.parse(JSON.stringify(descriptor).split(TAB_TEXT_ADDED).join(''));
+/** And the one flag File's `Copies` edge has gained: Drive has no read of a file's copies, so the edge says it is write only. */
+// The descriptors are kept as JSON text, so the flag is matched as that text reads once more encoded.
+const COPIES_WRITE_ONLY = ['\\"writable\\":true,\\"readable\\":false}', '\\"writable\\":true}'] as const;
+const withoutTabText = <T>(descriptor: T): T =>
+  JSON.parse(JSON.stringify(descriptor).split(TAB_TEXT_ADDED).join('').split(COPIES_WRITE_ONLY[0]).join(COPIES_WRITE_ONLY[1]));
 
 const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
@@ -162,6 +166,7 @@ describe('the merged module against the two old ones', () => {
       },
       sheetsClient: async () => sheetsClient as never,
       kv: grants,
+      files: { read: () => { throw new Error('nothing is read from the file store here'); } },
       readFile: async () => {
         throw new Error('a walk reads no file');
       },

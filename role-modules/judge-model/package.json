@@ -2,17 +2,21 @@
   "name": "@lf/judge-model-module",
   "private": true,
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "The judge role filled by a language model (`judge=@lf/model`): the identity judge's rules and prompts, asking the host's models role, as a TypeScript module the module kit builds into a WebAssembly component.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "jest --config jest.config.cjs",
-    "build:component": "node build.mjs"
+    "build:component": "lf-build-component"
   },
   "type": "commonjs",
   "lf": {
     "name": "@lf/model",
     "role": "judge",
-    "component": "judge-model.wasm",
+    "component": "dist/judge-model.wasm",
     "capabilities": ["models"]
   },
   "dependencies": {

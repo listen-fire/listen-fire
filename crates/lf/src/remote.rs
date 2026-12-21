@@ -1398,10 +1398,15 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
         }
         _ => false,
     };
-    match connected && module.may_reach(&uri, lent) {
-        true => Ok(()),
-        false => Err(refused(host)),
+    // Said only of an origin the module may reach, so a refusal of a host it may not reach says what it always did.
+    if module_component::holds_user_info(&uri) && module.may_reach(&uri, lent) {
+        let origin = module_component::Origin::of(url).map_or_else(|| host.to_owned(), |origin| origin.to_string());
+        return Err(format!("the file module \"{adapter_type}\" answered: the file at {origin} has a user name or password in its url, so it is not fetched"));
     }
+    if !(connected && module.may_reach(&uri, lent)) {
+        return Err(refused(host));
+    }
+    Ok(())
 }
 
 /// A plain `GET` (over HTTP, HTTPS, or a module's socket: `http+unix://…`):
@@ -1708,6 +1713,25 @@ mod tests {
             assert_eq!(accepted.get(), 2);
             // A served module's file is fetched as before.
             assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", reading(&url)).await.unwrap().0, b"hi");
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_file_whose_url_holds_a_user_name_or_password_is_not_fetched_and_the_refusal_names_the_origin_only() {
+        on_one_thread(async {
+            let listener = std::rc::Rc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+            let port = listener.local_addr().unwrap().port();
+            let accepted = answering(move || {
+                let listener = listener.clone();
+                Box::pin(async move { listener.accept().await.unwrap().0 })
+            });
+            let url = format!("http://ann:hunter2@127.0.0.1:{port}/file?sig=k");
+            let own = format!("http://127.0.0.1:{port}");
+            let refused: String = fetch_owned_file(&hello(&[&own]), "hello", reading(&url)).await.unwrap_err().into();
+            assert_eq!(refused, format!("the file module \"hello\" answered: the file at {own} has a user name or password in its url, so it is not fetched"));
+            assert!(!refused.contains("ann") && !refused.contains("hunter2") && !refused.contains("sig=k") && !refused.contains("/file"), "{refused}");
+            assert_eq!(accepted.get(), 0);
         });
     }
 

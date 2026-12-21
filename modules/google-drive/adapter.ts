@@ -21,15 +21,15 @@ import type {
   RelatedResult,
   ResolveEntityInput,
   ResolveEntityResult,
-  ResolveFileRefResult,
   UpdateInput,
   UpdateResult,
   WriteInput,
   WriteResult,
 } from 'movement-engine/public/adapter';
+import type { ResolvedFileSource } from 'module-kit/define';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { GoogleDriveClientSource } from './drive/adapter';
-import type { ReadHandedFile } from './drive/write';
+import type { HandedFileStreams, ReadHandedFile } from './drive/write';
 import type { GoogleSheetsClientSource } from './sheets/adapter';
 
 import { META_RECORD_TYPE } from 'movement-engine/public/catalog';
@@ -72,12 +72,13 @@ export class GoogleDriveAdapter extends BaseAdapter {
     sheetsClient: GoogleSheetsClientSource;
     kv: ModuleKv;
     readFile: ReadHandedFile;
+    files: HandedFileStreams;
     log: ModuleLog;
     tenant: string;
     spreadsheet?: string;
   }) {
     super();
-    this.files = new GoogleDriveFilesAdapter({ client: input.driveClient, kv: input.kv, readFile: input.readFile, log: input.log });
+    this.files = new GoogleDriveFilesAdapter({ client: input.driveClient, kv: input.kv, readFile: input.readFile, files: input.files, log: input.log });
     this.sheets = new GoogleSheetsAdapter({
       client: input.sheetsClient,
       kv: input.kv,
@@ -147,7 +148,7 @@ export class GoogleDriveAdapter extends BaseAdapter {
   }
 
   /** Only Drive's files carry bytes. */
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  async resolveFileRef(input: { ref: FileRef }): Promise<ResolvedFileSource> {
     return this.files.resolveFileRef(input);
   }
 

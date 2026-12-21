@@ -12,6 +12,17 @@ The files role (the store behind stored and fired files) filled by an S3 compati
 
 Under the bucket named by `bucket`, at `<key_prefix>/<tenant>/<uuid>/<name>`, where the part after the prefix is the host's key. Without a `key_prefix` the key begins at the bucket's top. The content type is the file's, sent in `Content-Type`.
 
+## Adding it
+
+Add it, then connect it with a bucket, a region and a key pair. Its settings are below.
+
+```
+listen-fire add files=@lf/s3
+listen-fire connect files=@lf/s3
+```
+
+Then name it in `lf.yaml`: `core: { files: "@lf/s3" }`.
+
 ## Settings
 
 Every number the module fixes has a default and an override on the connection. An override that is not a positive whole number fails the connection by the setting's name (at `listen-fire connect` and `check`); it is never replaced by the default. An empty one is the default.
@@ -46,8 +57,8 @@ A put may have stored the object when its request was sent and not answered (the
 ## Building and testing
 
 ```
-node role-modules/files-s3/build.mjs
+corepack pnpm --filter @lf/files-s3-module build:component
 pnpm --filter @lf/files-s3-module test
 ```
 
-The build writes `files-s3.wasm` beside this file. The tests run against a fake S3 on this machine (`__test__/fake_s3.ts`) that checks every request's signature against made up keys; no test calls AWS. The signing is checked against the worked examples of the S3 API reference. The tool tests (`apps/cli/src/__test__/files_s3.test.ts`, and the files cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.
+The build writes `dist/files-s3.wasm`. The tests run against a fake S3 on this machine (`__test__/fake_s3.ts`) that checks every request's signature against made up keys; no test calls AWS. The signing is checked against the worked examples of the S3 API reference. The tool tests (`apps/cli/src/__test__/files_s3.test.ts`, and the files cases in `slot_conformance.test.ts`) run `listen-fire` against the built component and the same fake.

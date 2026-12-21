@@ -1,10 +1,10 @@
 // Google Drive's performance gate (plan 22 #1: hosted p50/p99/RSS/boot within
 // +5%), as Sheets': the same Drive calls made the way the legacy line makes
 // them (the adapter driven directly over a client, the grants and a file
-// reader, its files named as the install's) and the way the module line does
-// (the module loaded in process over a host context, answers unvalidated as
-// in hosted production, its files named the same way; `validated` adds the
-// development validation for reference). Each mode runs in its own process
+// reader) and the way the module line does (the module's `create` run over a
+// host context, answers unvalidated as in hosted production; a module that declares
+// `files` cannot be loaded through the kit's in process validation, so there
+// is no `validated` mode). Each mode runs in its own process
 // against one local fake Drive, constructing the adapter per round as the
 // hosted resolver does.
 //
@@ -14,12 +14,12 @@
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Readable } from 'node:stream';
 
 import type { FileRef } from 'movement-engine/public/adapter';
 import type { ModuleKv } from 'module-kit';
+import type { FileBytes } from 'module-kit/define';
 
-const MODES = ['legacy', 'module', 'validated'] as const;
+const MODES = ['legacy', 'module'] as const;
 type Mode = (typeof MODES)[number];
 const ROUNDS = 1500;
 /** tsx, from the module kit (this package runs its sources as serve-module does). */
@@ -68,9 +68,15 @@ const grants: ModuleKv = {
   list: async () => [{ key: 'granted/fold-deals', value: { mimeType: 'application/vnd.google-apps.folder', name: 'Deals' } }],
 };
 
-async function bytesOf(stream: Readable): Promise<number> {
+async function bytesOf(source: FileBytes): Promise<number> {
+  if (source instanceof Uint8Array) return source.byteLength;
   let length = 0;
-  for await (const chunk of stream) length += Buffer.byteLength(chunk);
+  if (source instanceof ReadableStream) {
+    const reader = source.getReader();
+    for (let read = await reader.read(); !read.done; read = await reader.read()) length += read.value.byteLength;
+    return length;
+  }
+  for await (const chunk of source) length += chunk.byteLength;
   return length;
 }
 
@@ -79,13 +85,14 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   const rssBefore = process.memoryUsage().rss;
   /* eslint-disable @typescript-eslint/no-require-imports */
   const drive: typeof import('../index') = require('../index');
-  const kit: typeof import('module-kit') = require('module-kit');
-  const { ownedFilesAdapter } = require('movement-engine/public/modules') as typeof import('movement-engine/public/modules');
+  const inProcess: typeof import('module-kit/in_process') = require('module-kit/in_process');
   const { makeMetaPosition } = require('movement-engine/public/catalog') as typeof import('movement-engine/public/catalog');
   const fake = await fakeDrive();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
-  const files = kit.refusingFiles('none');
-  const owner = { adapterType: 'google_drive', credentialsId: 'cred-1' };
+  const files = {
+    put: async () => ({ __brand: 'FileRef' as const }),
+    read: async function* (): AsyncGenerator<Uint8Array> {},
+  };
 
   const adapterFor = (token: string) => {
     if (mode === 'legacy') {
@@ -96,24 +103,26 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
           throw new Error('the Drive bench reaches no spreadsheet');
         },
         kv: grants,
-        readFile: (ref) => files.read(ref),
+        files: { read: () => { throw new Error('nothing is read from the file store here'); } },
+        readFile: async () => {
+          throw new Error('the bench uploads no file listen-fire holds');
+        },
         log: quiet,
         tenant: 't',
       });
-      return ownedFilesAdapter(adapter, owner);
+      return adapter;
     }
     // As the platform's secrets family answers: the same fields until they change.
     const fields = { access_token: token, refresh_token: 'r', expires_at: '2099-01-01T00:00:00.000Z' };
-    const loaded = kit.adapterInProcess(drive.googleDriveModule, {
+    return drive.googleDriveModule.create(inProcess.lentContext({
       tenant: 't',
       credential: { name: 'google', fields: async () => fields, update: async () => {} },
       log: quiet,
       files,
       kv: grants,
       baseUrlOverride: fake.url,
-      validateResults: mode === 'validated',
-    });
-    return ownedFilesAdapter(loaded.adapter, owner);
+      validateResults: false,
+    }));
   };
   // Boot: the code loaded and the first adapter constructed.
   adapterFor('boot');
@@ -131,7 +140,7 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
     if (file === undefined) throw new Error('no file in the folder');
     const ref = (await adapter.getFieldValue({ position: file.position, fieldId: 'File' })) as FileRef;
     const resolved = await adapter.resolveFileRef?.({ ref });
-    if (resolved === undefined || (await bytesOf(resolved.stream)) !== BYTES.length) throw new Error('the bytes did not come back');
+    if (resolved === undefined || (await bytesOf(resolved.source)) !== BYTES.length) throw new Error('the bytes did not come back');
     await adapterFor(`token-${round}-b`).createRecord({
       recordType: 'File',
       fields: { Name: 'Deal notes', Content: 'Acme: term sheet signed.' },

@@ -1,2 +1,2 @@
-# Built by `node build.mjs`.
-judge-model.wasm
+# Built by `corepack pnpm build:component`.
+dist

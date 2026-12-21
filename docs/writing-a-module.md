@@ -631,7 +631,7 @@ A module can fill one of the ten roles listen-fire has: `models`, `judge`, `stor
 
 The module is then written `limiter=@acme/pg-limiter` wherever a module's name is typed or stored: `listen-fire add limiter=@acme/pg-limiter`, a key in `lf.lock`, a folder under `lf-modules/`. `lf.name` stays `@acme/pg-limiter`: the role is `lf.role`'s, never part of the name. A module with no `lf.role` fills no role, and is written `@acme/weather`.
 
-This release runs and publishes a module that fills the limiter, models or judge role. It can add and store a module that fills any other role, and refuses to run or publish it. The module kit builds a models or judge module from TypeScript. A limiter is written in Rust.
+This release runs and publishes a module that fills the limiter, models, judge, ocr or files role. It can add and store a module that fills any other role, and refuses to run or publish it. The module kit builds a models, judge, ocr or files module from TypeScript. A limiter is written in Rust.
 
 ### A models or judge module in TypeScript
 
@@ -748,7 +748,7 @@ it('answers the judge slot cases', async () => {
 
 For a models module use `modelsSlotCases`, and point the module at a fake vendor on this machine. Then run the built file the way listen-fire runs it: `listen-fire --contract-judge-slot` (or `--contract-models-slot`) over a project that added your module serves it to the same cases.
 
-**Build and add it.** In the module's folder, `npx lf-build-component` writes the file named in `lf.component` (this repository's own modules do it with a `build.mjs` that calls the same build). The build refuses a role it does not know and a capability the role may not have. Publish it with `listen-fire modules publish`, then a project runs `listen-fire add judge=@acme/yours`, `listen-fire connect judge=@acme/yours` if the module has settings, and `core: { judge: "@acme/yours" }`.
+**Build and add it.** In the module's folder, `npx lf-build-component` writes the file named in `lf.component` (this repository's own role modules declare `"build:component": "lf-build-component"`). The build refuses a role it does not know and a capability the role may not have. Publish it with `listen-fire modules publish`, then a project runs `listen-fire add judge=@acme/yours`, `listen-fire connect judge=@acme/yours` if the module has settings, and `core: { judge: "@acme/yours" }`.
 
 ### A limiter in Rust
 
@@ -757,7 +757,7 @@ For a models module use `modelsSlotCases`, and point the module at a fake vendor
 1. **Build against the world.** `packages/module-kit/wit/module.wit` has the world `limiter-component`: it imports `host` and `net` and exports `limiter`. With wit-bindgen, `wit_bindgen::generate!({ world: "limiter-component", path: "../../packages/module-kit/wit" })` gives you the trait to implement, whose one function is `handle(envelope: String) -> String`.
 2. **Answer the envelope.** Each request is a JSON text with its `method`. Answer `manifest` (its name, `"kind": "core"`, `"slot": "limiter"`, the methods and the settings it declares), `limiter.open`, `limiter.acquire`, `limiter.release` and `limiter.throttle`, as [the limiter slot](contracts/limiter-slot.md) says. A request's `protocolVersion` is the text `"2"`; the manifest's is the number `2`. `module-kit`'s Rust crate has the sizing of a token bucket (`core::bucket_of`), so you size a rate as listen-fire does.
 3. **Reach your service through the lent connection.** A module that declares `connect` is given `lf:module/net`: `connect(host, port)` answers a connection you `write` to, `read` from and upgrade with `start-tls`. It reaches only the address a setting you marked with `"address": { "defaultPort": … }` gives. [The lent connection](contracts/lent-connection.md) has every limit and refusal.
-4. **Build with a `build.mjs`.** It runs `cargo build --locked --release --target wasm32-wasip2 --manifest-path <your Cargo.toml> --target-dir <a target folder>` and copies the `.wasm` file beside your sources, as `role-modules/limiter-postgres/build.mjs` does. Name the file in `lf.component`.
+4. **Build with a `build.mjs`.** It runs `cargo build --locked --release --target wasm32-wasip2 --manifest-path <your Cargo.toml> --target-dir <a target folder>` and copies the `.wasm` file to the path `lf.component` names, as `role-modules/limiter-postgres/build.mjs` does.
 5. **Check it.** `listen-fire --contract-limiter-slot` over a project that added and connected your module runs the contract's cases ([the limiter slot](contracts/limiter-slot.md#the-contract-suite)). A module that is sent a second call while one is in flight can answer it at once with a `module_error` that may be tried again: listen-fire sends one call at a time to a loaded limiter ([A module that fills a role](contracts/role-modules.md#how-it-is-loaded-and-kept)).
 6. **Publish it** with `listen-fire modules publish`, which loads the module's manifest and prints what it is and what it may reach. [A module that fills a role](contracts/role-modules.md) lists the three checks that run first. [The module lock contract](contracts/module-lock.md#the-module-manifest) says how it is stored.
 

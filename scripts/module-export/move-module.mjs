@@ -6,6 +6,10 @@
 //        [--title <display name>] [--publish-to <address>] [--release <x.y.z>]
 //        [--repository <url>] --template <repository root> [--author "Name <address>"]
 //
+// The module is `modules/<name>` or, when it fills a host role, `role-modules/<name>`;
+// either way it lands at `modules/<name>` in the new repository, where every script
+// of that repository expects it.
+//
 // It reads the module and the packages' versions at the commit, through git, so
 // nothing untracked and nothing half written comes along. It writes the folder
 // and one commit. It adds no remote, pushes nothing, fetches nothing, installs
@@ -24,6 +28,7 @@ export const IMPORT_MAP = [
   { alias: 'module-kit', to: '@listen-fire/module-kit' },
   { alias: 'movement-engine/public', to: '@listen-fire/engine/public' },
   { alias: 'engine-contracts', to: '@listen-fire/engine-contracts' },
+  { alias: 'module-runtime', to: '@listen-fire/module-runtime' },
   { alias: 'movement-lang', to: '@listen-fire/movement-lang' },
   { alias: 'handbook', to: '@listen-fire/handbook' },
 ];
@@ -61,7 +66,9 @@ export const LEFT_OUT_OF_THE_MODULE = ['node_modules', 'dist', 'bench', 'kit-rep
 // Step 5. The `package.json` rules.
 export const PACKAGE_RULES = {
   dropScripts: ['bench', 'prepack', 'postpack'],
+  // Set only on a module that is TypeScript (no Cargo.toml), so a Rust module keeps its own scripts or none.
   setScripts: { 'code:type-check': 'tsc --pretty --noEmit' },
+  // Added only to a module that is an npm package (its package.json does not say "private": true).
   addScripts: { after: 'test', scripts: { 'build:npm': 'node ../../scripts/build-npm-package.mjs .' } },
   dependencySections: ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'],
   // `workspace:<range>` becomes this prefix before the version of the package at the commit.
@@ -83,8 +90,12 @@ export const ROOT_FILES = [
 ];
 // `scripts/` is copied whole, except what only the move itself uses.
 export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
+// A module that is an npm package takes these from the template. A module that is not (a role module) keeps its own
+// tsconfig.json and jest.config.cjs, which can differ (judge-model's jest reads its prompts as text), and has no tsconfig.build.json.
 export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
 export const TEMPLATE_MODULE = 'airtable';
+// Where a module lives in the main repository: an adapter, or a module that fills a host role.
+export const SOURCE_ROOTS = ['modules', 'role-modules'];
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
 // that only looks like an import. `{ file, line }` entries here are let through;
@@ -366,7 +377,8 @@ function codeOfLine(line, previous) {
 // a package.json field, the same word without quotes.
 const QUOTED_UP = /(['"`])((?:\.\/)?\.\.(?:\/[^'"`\n]*)?)\1/g;
 const UNQUOTED_UP = /(?<![\w./-])((?:\.\/)?\.\.(?:\/[^\s'"`;|&()<>]*)?)(?![\w.-])/g;
-const PATH_FILE_EXTENSIONS = ['.json', '.mvt', '.sh'];
+// Rust source and Cargo.toml name files by quoted paths too (`include_str!`, `path = `).
+const PATH_FILE_EXTENSIONS = ['.json', '.mvt', '.sh', '.rs', '.toml'];
 
 const stringsIn = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(stringsIn) : []);
 // The fields of a module's package.json that hold a path or a command.
@@ -398,7 +410,12 @@ export function checkResult(written, { moduleDir, allow = ALLOWED_TEXT }) {
     const extension = path.extname(file);
     const folder = path.posix.dirname(file);
     if (SOURCE_EXTENSIONS.includes(extension) || PATH_FILE_EXTENSIONS.includes(extension)) {
-      for (const match of text.matchAll(QUOTED_UP)) leaves(file, lineOf(text, match.index), match[2], folder);
+      for (const match of text.matchAll(QUOTED_UP)) {
+        // A bare `..` is a path where it is an argument, an element, a value or an assignment's right side. In `segment === '..'`
+        // it is compared, and in a sentence (`holds a ".." part`) it is text.
+        if (match[2] === '..' && !/[(,[:]\s*$|(?<![=!<>])=\s*$/.test(text.slice(0, match.index))) continue;
+        leaves(file, lineOf(text, match.index), match[2], folder);
+      }
     }
     if (extension === '.sh') {
       for (const match of text.matchAll(UNQUOTED_UP)) leaves(file, lineOf(text, match.index), match[1], folder);
@@ -436,9 +453,9 @@ export function checkResult(written, { moduleDir, allow = ALLOWED_TEXT }) {
 // command that names a path above the module's folder is refused too. A script
 // the move drops or replaces is not carried over, and is not looked at.
 // `repositoryFiles`, when given, is the set of files the new repository has.
-export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryFiles }) {
+export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryFiles, replacesScripts = true }) {
   for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
-    if (PACKAGE_RULES.dropScripts.includes(name) || name in PACKAGE_RULES.setScripts) continue;
+    if (PACKAGE_RULES.dropScripts.includes(name) || (replacesScripts && name in PACKAGE_RULES.setScripts)) continue;
     for (const match of command.matchAll(/(?<![\w./-])(\.\.(?:\/[^\s'"`;|&()<>]*)?)(?![\w.-])/g)) {
       const resolved = path.posix.normalize(path.posix.join(moduleDir, match[1]));
       if (insideModule(resolved, moduleDir)) continue;
@@ -472,7 +489,9 @@ export function readPackageVersions(checkout, commit) {
 }
 
 // Returns { pkg, aliasNames }.
-export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName }) {
+export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true }) {
+  // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
+  const npmPackage = pkg.private !== true;
   const aliasNames = new Set();
   const out = {};
   for (const [key, value] of Object.entries(pkg)) {
@@ -480,10 +499,10 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
       const scripts = {};
       for (const [name, command] of Object.entries(value)) {
         if (PACKAGE_RULES.dropScripts.includes(name)) continue;
-        scripts[name] = PACKAGE_RULES.setScripts[name] ?? command;
-        if (name === PACKAGE_RULES.addScripts.after) Object.assign(scripts, PACKAGE_RULES.addScripts.scripts);
+        scripts[name] = (isTypeScript && PACKAGE_RULES.setScripts[name]) || command;
+        if (npmPackage && name === PACKAGE_RULES.addScripts.after) Object.assign(scripts, PACKAGE_RULES.addScripts.scripts);
       }
-      for (const [name, command] of Object.entries(PACKAGE_RULES.setScripts)) scripts[name] ??= command;
+      if (isTypeScript) for (const [name, command] of Object.entries(PACKAGE_RULES.setScripts)) scripts[name] ??= command;
       out[key] = scripts;
     } else if (PACKAGE_RULES.dependencySections.includes(key)) {
       const section = {};
@@ -513,14 +532,14 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
     } else if (key === 'repository') {
       out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };
     } else if (PACKAGE_RULES.fromTemplate.includes(key)) {
-      out[key] = templatePkg[key];
+      if (npmPackage) out[key] = templatePkg[key];
     } else {
       out[key] = value;
     }
     if (key === 'version' && publishTo) out.publishTo = publishTo;
   }
   if (!('repository' in out)) out.repository = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-  for (const key of PACKAGE_RULES.fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
+  if (npmPackage) for (const key of PACKAGE_RULES.fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
   return { pkg: out, aliasNames };
 }
 
@@ -531,8 +550,12 @@ export function render(template, values) {
   const blocks = /^\{\{#(if|unless) (\w+)\}\}\n([\s\S]*?)^\{\{\/\1\}\}\n/gm;
   const inline = /\{\{#(if|unless) (\w+)\}\}([^\n]*?)\{\{\/\1\}\}/g;
   const keep = (kind, key) => (kind === 'if' ? Boolean(values[key]) : !values[key]);
-  let text = template.replace(blocks, (_, kind, key, body) => (keep(kind, key) ? body : ''));
-  text = text.replace(inline, (_, kind, key, body) => (keep(kind, key) ? body : ''));
+  // Again until nothing changes, so a block may hold another.
+  let text = template;
+  for (let before = ''; before !== text; ) {
+    before = text;
+    text = text.replace(blocks, (_, kind, key, body) => (keep(kind, key) ? body : '')).replace(inline, (_, kind, key, body) => (keep(kind, key) ? body : ''));
+  }
   return text.replace(/\{\{(\w+)\}\}/g, (_, key) => {
     if (!(key in values)) throw new Refusal(`a template names {{${key}}} and the script has no value for it.`);
     return String(values[key]);
@@ -581,6 +604,7 @@ export function moveModule(options, log = console.log) {
   const target = path.resolve(options.target);
   if (!options.template) throw new Refusal(`--template is required: the repository that holds the workflows and root files.\n${USAGE}`);
   const templateRoot = path.resolve(options.template);
+  // Where the module lands, which is where every script of the new repository looks for it.
   const moduleDir = `modules/${name}`;
 
   let identity;
@@ -609,24 +633,28 @@ export function moveModule(options, log = console.log) {
     commit = '';
   }
   if (!commit) throw new Refusal(`--ref ${options.ref} is not a commit in ${checkout}. Name a commit, or a tag that points at one.`);
-  let moduleListing = '';
-  try {
-    moduleListing = gitText(checkout, ['ls-tree', '--name-only', commit, `${moduleDir}/`]).trim();
-  } catch {
-    moduleListing = '';
-  }
-  if (!moduleListing) throw new Refusal(`there is no folder ${moduleDir} at commit ${commit.slice(0, 12)} in ${checkout}. Check the module's name against \`git ls-tree ${commit.slice(0, 12)} modules/\`.`);
+  const folderAtCommit = (dir) => {
+    try {
+      return gitText(checkout, ['ls-tree', '--name-only', commit, `${dir}/`]).trim() !== '';
+    } catch {
+      return false;
+    }
+  };
+  const found = SOURCE_ROOTS.map((root) => `${root}/${name}`).filter(folderAtCommit);
+  if (found.length > 1) throw new Refusal(`both ${found.join(' and ')} exist at commit ${commit.slice(0, 12)} in ${checkout}, so --module ${name} does not say which module to move. Rename one in main.`);
+  if (found.length === 0) throw new Refusal(`there is no folder ${SOURCE_ROOTS.map((root) => `${root}/${name}`).join(' or ')} at commit ${commit.slice(0, 12)} in ${checkout}. Check the module's name against \`git ls-tree ${commit.slice(0, 12)} ${SOURCE_ROOTS.join(' ')}\`.`);
+  const sourceDir = found[0];
 
   let mainPackage;
   let mainPackageText;
   try {
-    mainPackageText = git(checkout, ['show', `${commit}:${moduleDir}/package.json`]).toString('utf8');
+    mainPackageText = git(checkout, ['show', `${commit}:${sourceDir}/package.json`]).toString('utf8');
     mainPackage = JSON.parse(mainPackageText);
   } catch (error) {
-    throw new Refusal(`${moduleDir}/package.json at commit ${commit.slice(0, 12)} cannot be read as JSON (${error.message}).`);
+    throw new Refusal(`${sourceDir}/package.json at commit ${commit.slice(0, 12)} cannot be read as JSON (${error.message}).`);
   }
   if (!mainPackage.lf || typeof mainPackage.lf !== 'object') {
-    throw new Refusal(`${moduleDir}/package.json has no "lf" block, so it is not a module. Check the name, or add the block in main first.`);
+    throw new Refusal(`${sourceDir}/package.json has no "lf" block, so it is not a module. Check the name, or add the block in main first.`);
   }
 
   // The template repository: tracked files only.
@@ -638,16 +666,19 @@ export function moveModule(options, log = console.log) {
   const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
   const copiedScripts = scriptsBesideThisOne();
   const readScript = (file) => fs.readFileSync(path.join(folderOfThisScript, path.basename(file)));
-  refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${moduleDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]) });
+  const npmPackage = mainPackage.private !== true;
+  // A module with a Cargo.toml is Rust, and the TypeScript rules do not apply to its scripts.
+  const isTypeScript = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/Cargo.toml`]).trim() === '';
+  refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${sourceDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]), replacesScripts: isTypeScript });
 
   // Read the module at the commit into a scratch folder through git archive.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'move-module-'));
   const written = new Map(); // path in the new repository -> Buffer
   try {
     const archive = path.join(scratch, 'module.tar');
-    fs.writeFileSync(archive, git(checkout, ['archive', '--format=tar', commit, moduleDir]));
+    fs.writeFileSync(archive, git(checkout, ['archive', '--format=tar', commit, sourceDir]));
     execFileSync('tar', ['-xf', archive, '-C', scratch], { stdio: 'pipe' });
-    const sourceRoot = path.join(scratch, moduleDir);
+    const sourceRoot = path.join(scratch, sourceDir);
     const modes = new Map();
     const walk = (dir, relative) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
@@ -672,6 +703,7 @@ export function moveModule(options, log = console.log) {
       publishTo: options['publish-to'],
       repository,
       moduleName: name,
+      isTypeScript,
     });
     written.set(`${moduleDir}/package.json`, Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`));
 
@@ -687,7 +719,7 @@ export function moveModule(options, log = console.log) {
     checkResult(written, { moduleDir });
 
     // Step 5, files the template carries.
-    for (const file of MODULE_FILES_FROM_TEMPLATE) written.set(`${moduleDir}/${file}`, fromTemplate(`modules/${TEMPLATE_MODULE}/${file}`));
+    if (npmPackage) for (const file of MODULE_FILES_FROM_TEMPLATE) written.set(`${moduleDir}/${file}`, fromTemplate(`modules/${TEMPLATE_MODULE}/${file}`));
 
     // Step 2, root files.
     const rootFiles = [...ROOT_FILES, ...copiedScripts];
@@ -723,6 +755,9 @@ export function moveModule(options, log = console.log) {
       hasHosts: reaches.length > 0,
       publishTo: options['publish-to'] ?? '',
       componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
+      npmPackage,
+      hasRole: typeof mainPackage.lf.role === 'string',
+      role: mainPackage.lf.role ?? '',
       hasFake: Boolean(fakeFile) && has(fakeFile),
       fakeFile: fakeFile ?? '',
       hasKitWrites: hasDir('kit-writes'),
@@ -746,7 +781,7 @@ export function moveModule(options, log = console.log) {
     git(target, ['init', '--quiet', '--initial-branch=main']);
     const addList = [...written.keys()].sort();
     git(target, ['add', '--', ...addList]);
-    const message = `${values.title} as a repository of its own\n\nThe module is ${moduleDir} at commit ${commit} of the main repository, version ${version}. Nothing of that repository's history comes with it.\n`;
+    const message = `${values.title} as a repository of its own\n\nThe module is ${sourceDir} at commit ${commit} of the main repository, version ${version}. Nothing of that repository's history comes with it.\n`;
     // The identity goes through git's own environment for this one call; no config is written.
     const identityEnv = identity
       ? { GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email }
@@ -755,7 +790,7 @@ export function moveModule(options, log = console.log) {
     const [author, committer] = gitText(target, ['log', '-1', '--format=%an <%ae>%n%cn <%ce>']).trim().split('\n');
 
     log(`Wrote ${target}: ${written.size} files, one commit, no remote.`);
-    log(`The module is ${moduleDir} at ${commit} (version ${version}).`);
+    log(`The module is ${sourceDir} at ${commit} (version ${version})${sourceDir === moduleDir ? '' : `, written as ${moduleDir}`}.`);
     if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
     log('NOTICE is made by scripts/write-notice.mjs once the packages are installed; the template\'s list names another repository\'s packages, so it is not copied.');
