@@ -54,7 +54,7 @@ The platform keeps its own Document AI reader (`GOOGLE_*` environment) for its o
 
 ## Conformance
 
-`ocrSlotCases` and `commonSlotCases('ocr', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: a two-page scanned PDF and an image (drawn from a bitmap font, `scannedPdfOf`, `pngOf`) are read, a read that read pages reports a cost unless the module is published free, `ocr.prices` prices a page when listed, and the two refusals. `modules/document-ai` runs them against itself before a fake Document AI and Cloud Storage; `modules/models` against its OCR install before a fake Gemini; `apps/cli/src/__test__/ocr.test.ts` against listen-fire's own client of both (`listen-fire --contract-ocr-slot --dir <project>`, the project's ocr slot served through listen-fire).
+`ocrSlotCases` and `commonSlotCases('ocr', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: a two-page scanned PDF and an image (drawn from a bitmap font, `scannedPdfOf`, `pngOf`) are read, a read that read pages reports a cost unless the module is published free, `ocr.prices` prices a page when listed, and the two refusals. `apps/cli/src/__test__/ocr.test.ts` runs them against listen-fire's own client of a test ocr module (`apps/cli/src/__test__/ocr_module`, a process module; `listen-fire --contract-ocr-slot --dir <project>`, the project's ocr slot served through listen-fire).
 
 ## Changes
 
