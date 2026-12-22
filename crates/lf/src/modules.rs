@@ -347,7 +347,10 @@ fn declared_by(project: &Project, held: &crate::installed::Installed, role: crat
     let settings = crate::core::settings_of(credentials, &module)?;
     let installed = crate::core::InstalledRole { module: held.module.clone(), installed: held.clone() };
     let installing = crate::core::Installing { settings: &settings, entry: crate::core::InstallEntry::of(credentials, &module), lends: crate::core::Lends::Nothing };
-    let declared = crate::core::reach_installed(&installed, installing).and_then(|reached| reached.declared_settings()).map_err(|why| crate::installed::shown(&why));
+    let declared = crate::core::reach_installed(&installed, installing)
+        .and_then(|reached| reached.declared_settings())
+        .map(|declared| declared.into_iter().chain(crate::connect::host_settings_of_a_role(role)).collect())
+        .map_err(|why| crate::installed::shown(&why));
     let set_up = crate::secrets::install_of(credentials, &held.module.written()).map(|entry| entry.name.clone());
     Ok(Declares { connects, settings: declared, set_up })
 }

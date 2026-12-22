@@ -314,7 +314,7 @@ test('modules show of an installed limiter says the role it fills, where it conn
     assert.match(before.out, /^connects to: the addresses in its setting target$/m);
     assert.match(before.out, /^set up: no: listen-fire connect limiter=@acme\/probe$/m);
     // An address setting is listed as a secret whatever the module declares.
-    assert.match(before.out, /^settings: target \(secret, optional\), probe_token \(secret, optional\)$/m);
+    assert.match(before.out, /^settings: target \(secret, optional\), probe_token \(secret, optional\), lf_tls_roots \(optional\)$/m);
     assert.ok(!before.out.includes('This release of listen-fire') && !before.out.includes('does not work with'), before.out);
 
     const value = 'tcp://probe-user:made-up-password@127.0.0.1:9';
@@ -335,6 +335,7 @@ test('modules show of an installed limiter says the role it fills, where it conn
     assert.deepEqual(shown.settings, [
       { name: 'target', secret: true, optional: true },
       { name: 'probe_token', secret: true, optional: true },
+      { name: 'lf_tls_roots', secret: false, optional: true },
     ]);
     assert.equal(shown.install, 'limiter_probe');
     assert.equal(shown.runs, true);

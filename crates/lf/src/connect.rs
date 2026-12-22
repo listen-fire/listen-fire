@@ -1133,9 +1133,8 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if options.oauth_token_url.is_some() && token.is_none() {
         return Err(format!("--oauth-token-url: {written} declares no jwtBearer credential, so it has no token address to replace").into());
     }
-    // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
-    let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
-    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
+    let host_settings = reading.as_ref().map(|_| host_settings_of_a_role(module.slot)).unwrap_or_default();
+    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(host_settings).collect();
     let given_settings = settings_with_base_url(&written, options, asked.iter().any(|s| s.name == BASE_URL_OVERRIDE_FIELD))?;
     let given = Given { settings: &given_settings, ..Given::default() };
     given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
@@ -1254,7 +1253,14 @@ fn settings_with_base_url(written: &str, options: &ConnectOptions<'_>, takes_one
     Ok(settings)
 }
 
-/// The question an installed module that fills a role is asked beside its own settings.
+/// What `connect` asks an installed module that fills `role` beside the settings it declares, which `modules show`
+/// lists with them: the roots its TLS connections are checked against, and, for a role whose module reaches its vendor
+/// over the web, the address it reaches in place of the vendor's own (a proxy, a fake), as an adapter may.
+pub(crate) fn host_settings_of_a_role(role: crate::core::Slot) -> Vec<crate::core::Setting> {
+    let base_url = matches!(role, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
+    std::iter::once(tls_roots_setting()).chain(base_url).collect()
+}
+
 fn base_url_override_setting() -> crate::core::Setting {
     crate::core::Setting {
         name: std::borrow::Cow::Borrowed(BASE_URL_OVERRIDE_FIELD),

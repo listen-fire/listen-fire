@@ -205,6 +205,21 @@ test('connect refuses --base-url by name for a part that takes no address, and w
   assert.ok(!existsSync(join(judged.dir, '.lf/secrets.yaml')) || !readFileSync(join(judged.dir, '.lf/secrets.yaml'), 'utf8').includes('judge'), 'nothing was written');
 });
 
+test('modules show of the installed models module lists every setting connect takes for it, its address setting among them', async () => {
+  const at = await anthropicProject(undefined, { reaches: [] });
+  const text = await at.run('modules', 'show', 'models=@lf/anthropic');
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.out, /^settings: api_key \(secret\), lf_tls_roots \(optional\), base_url_override \(optional\)$/m);
+  const json = await at.run('modules', 'show', 'models=@lf/anthropic', '--json');
+  assert.equal(json.code, 0, json.out);
+  const Shown = z.object({ settings: z.array(z.object({ name: z.string(), secret: z.boolean(), optional: z.boolean() })) });
+  assert.deepEqual(Shown.parse(JSON.parse(json.out)).settings, [
+    { name: 'api_key', secret: true, optional: false },
+    { name: 'lf_tls_roots', secret: false, optional: true },
+    { name: 'base_url_override', secret: false, optional: true },
+  ]);
+});
+
 test('check loads the installed models module and asks nothing of its vendor', async () => {
   const fake = await fakeMessagesApi();
   const at = await anthropicProject({ api_key: KEY, base_url_override: fake.url });
