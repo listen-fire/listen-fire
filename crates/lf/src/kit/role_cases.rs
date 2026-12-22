@@ -215,7 +215,8 @@ pub(super) fn pass_judged(seen: &PassSeen<'_>) -> Found {
         return Err(vec![format!("the kit troubled no request of this call, so the pass proves nothing ({why})")]);
     };
     let hit = &exchanges[at];
-    let tries = exchanges.iter().filter(|exchange| exchange.method == hit.method && exchange.path == hit.path && exchange.query == hit.query).count();
+    // A query changed on each try does not make the request another one.
+    let tries = exchanges.iter().filter(|exchange| exchange.method == hit.method && exchange.path == hit.path).count();
     match pass {
         Pass::SlowDown | Pass::ServerErrorReads | Pass::LostAnswerReads => {
             let mut failures = match answered {
@@ -774,6 +775,9 @@ mod tests {
         assert_eq!(pass_judged(&seen(Pass::FailsEveryTimeReads, &refused, &failing, &[])), Ok("refused as model_failed after 3 tries, in 1.0 s".to_string()));
         let forever: Vec<Exchange> = (0..MOST_TRIES + 1).map(|_| exchange(failed(now), now)).collect();
         assert_eq!(pass_judged(&seen(Pass::FailsEveryTimeReads, &refused, &forever, &[])), Err(vec![format!("the vendor was asked {} times for one call while it failed every request: at most {MOST_TRIES}", MOST_TRIES + 1)]));
+        // A query changed on each try is the same request tried again.
+        let requeried: Vec<Exchange> = (0..MOST_TRIES + 1).map(|at| Exchange { query: format!("try={at}"), ..exchange(failed(now), now) }).collect();
+        assert_eq!(pass_judged(&seen(Pass::FailsEveryTimeReads, &refused, &requeried, &[])), Err(vec![format!("the vendor was asked {} times for one call while it failed every request: at most {MOST_TRIES}", MOST_TRIES + 1)]));
         let long = PassSeen { took: LONGEST_RUN + Duration::from_secs(1), ..seen(Pass::FailsEveryTimeReads, &refused, &failing, &[]) };
         assert!(pass_judged(&long).is_err());
     }

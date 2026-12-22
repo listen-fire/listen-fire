@@ -318,7 +318,8 @@ fn pass_judged(seen: &FilesPassSeen<'_>) -> Found {
     };
     let tries_of = |at: usize| {
         let hit = &exchanges[at];
-        exchanges.iter().filter(|exchange| exchange.method == hit.method && exchange.path == hit.path && exchange.query == hit.query).count()
+        // A query changed on each try does not make the request another one.
+        exchanges.iter().filter(|exchange| exchange.method == hit.method && exchange.path == hit.path).count()
     };
     let tries = hits.iter().map(|at| tries_of(*at)).max().unwrap_or(0);
     match pass {
@@ -619,6 +620,8 @@ mod tests {
         assert!(pass_judged(&seen(Pass::FailsEveryTimeReads, &open_refused, &reads, &[], "")).is_ok());
         let forever: Vec<Exchange> = (0..MOST_TRIES + 1).map(|_| exchange("PUT", failed(now), now)).collect();
         assert_eq!(pass_judged(&seen(Pass::FailsEveryTimeWrites, &refused_put, &forever, &[], "")), Err(vec![format!("the vendor was asked {} times for one call while it failed every request: at most {MOST_TRIES}", MOST_TRIES + 1)]));
+        let requeried: Vec<Exchange> = (0..MOST_TRIES + 1).map(|at| Exchange { query: format!("try={at}"), ..exchange("PUT", failed(now), now) }).collect();
+        assert_eq!(pass_judged(&seen(Pass::FailsEveryTimeWrites, &refused_put, &requeried, &[], "")), Err(vec![format!("the vendor was asked {} times for one call while it failed every request: at most {MOST_TRIES}", MOST_TRIES + 1)]));
         let long = FilesPassSeen { took: LONGEST_RUN + Duration::from_secs(1), ..seen(Pass::FailsEveryTimeWrites, &refused_put, &failing, &[], "") };
         assert!(pass_judged(&long).is_err());
     }
