@@ -307,6 +307,23 @@ test('a WebAssembly component from the list says what the host does for it', { s
   assert.match(packages.out, /--packages lists the packages of a Node module\. @acme\/weather 1\.2\.0 is a WebAssembly component, which installs none\./);
 });
 
+test("a component that reaches any host is not said to reach only the hosts it declares, and its author's reason is quoted", { skip: SKIP }, async () => {
+  const at = await world();
+  const reason = 'It calls the address each user lends it, "https://their.example". Nothing here is only theirs.';
+  at.list.put('@acme/relay', JSON.stringify({ name: '@acme/relay', hosts: ['api.relay.example'], reachesAnyHost: reason, address: 'registry.example/acme/relay', versions: { '1.0.0': `sha256:${'b'.repeat(64)}` } }));
+  const shown = await run(at, ['modules', 'show', '@acme/relay']);
+  assert.equal(shown.code, 0, shown.out);
+  assert.doesNotMatch(shown.stdout, /only to the hosts it declares/);
+  assert.ok(
+    shown.stdout.includes(
+      '@acme/relay 1.0.0 is a WebAssembly component. listen-fire runs it inside its own process and\nlets it send web requests to any host. Its author says why: "It calls the address each user lends it, \\"https://their.example\\". Nothing here is only theirs." It also names: api.relay.example.\n',
+    ),
+    shown.stdout,
+  );
+  const asJson = json((await run(at, ['modules', 'show', '@acme/relay', '--json'])).stdout);
+  assert.equal(asJson.reachesAnyHost, reason);
+});
+
 test('a name the list does not hold is refused as before', { skip: SKIP }, async () => {
   const at = await world();
   const refused = await run(at, ['modules', 'show', '@acme/nope']);

@@ -106,9 +106,20 @@ pub fn not_node(name: &str, version: &str) -> String {
     format!("--packages lists the packages of a Node module. {name} {version} is a WebAssembly component, which installs none.")
 }
 
-/// What the host does for a component, from the hosts it declares.
+/// What the host does for a component: it lends the hosts the component declares, or any host when the component says
+/// why it cannot name them, in the author's words, quoted.
 pub(crate) fn component_sentence(name: &str, version: &str, reaching: Reaching<'_>) -> String {
-    format!("{name} {version} is a WebAssembly component. listen-fire runs it inside its own process and\nsends its web requests only to the hosts it declares ({}).", crate::installed::reaches_text(reaching))
+    let own = format!("{name} {version} is a WebAssembly component. listen-fire runs it inside its own process and");
+    match reaching.any_host {
+        None => format!("{own}\nsends its web requests only to the hosts it declares ({}).", crate::installed::reaches_text(reaching)),
+        Some(why) => {
+            let names = match reaching.hosts {
+                [] => String::new(),
+                hosts => format!(" It also names: {}.", hosts.join(", ")),
+            };
+            format!("{own}\nlets it send web requests to any host. Its author says why: {}{names}", crate::node_install::quoted(why))
+        }
+    }
 }
 
 /// The packages the listed version's file pins, fetched by the person's own npm and installed nowhere.
@@ -308,6 +319,10 @@ mod tests {
             "@acme/weather 1.2.0 is a WebAssembly component. listen-fire runs it inside its own process and\nsends its web requests only to the hosts it declares (api.example, cdn.example)."
         );
         assert!(component_sentence("@acme/weather", "1.2.0", Reaching { hosts: &[], any_host: None }).ends_with("declares (nothing)."));
+        assert_eq!(
+            component_sentence("@acme/relay", "1.0.0", Reaching { hosts: &[], any_host: Some("It calls \"any\" address.") }),
+            "@acme/relay 1.0.0 is a WebAssembly component. listen-fire runs it inside its own process and\nlets it send web requests to any host. Its author says why: \"It calls \\\"any\\\" address.\""
+        );
     }
 
     #[test]

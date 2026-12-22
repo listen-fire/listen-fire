@@ -181,7 +181,7 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
 
 /// Text the list entry's author wrote, inside quotation marks: a `"` or backslash in it escaped, then what `shown`
 /// escapes, so it cannot end the quotation early or pass for a line of listen-fire's own.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", shown(&text.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
