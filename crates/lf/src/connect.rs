@@ -1133,15 +1133,17 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if options.oauth_token_url.is_some() && token.is_none() {
         return Err(format!("--oauth-token-url: {written} declares no jwtBearer credential, so it has no token address to replace").into());
     }
+    // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
+    let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
+    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
+    let given_settings = settings_with_base_url(&written, options, asked.iter().any(|s| s.name == BASE_URL_OVERRIDE_FIELD))?;
+    let given = Given { settings: &given_settings, ..Given::default() };
+    given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     // The credential's questions come before the module's settings, as `connect` asks an adapter's.
     let RoleCredentialFields { fields: credential_fields, after: credential_notes } = match &token {
         Some((token, pin)) => role_credential_fields(RoleCredentialAsking { written: &written, entry: &install_name, token, pin, existing }, interview, options).await?,
         None => RoleCredentialFields { fields: Vec::new(), after: Vec::new() },
     };
-    // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
-    let base_url = matches!(module.slot, crate::core::Slot::Models | crate::core::Slot::Ocr | crate::core::Slot::Files).then(base_url_override_setting);
-    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
-    options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
     let mut left_at_default = LeftUnasked::default();
     for setting in &asked {
@@ -1149,7 +1151,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
         let secret = setting.secret || setting.address.is_some();
         // Only a declared secret is asked about: an optional address has a default, as any optional setting does.
-        if setting.optional && options.given.setting(&setting.name).is_none() && !interview.asks_about_optional(setting.secret) {
+        if setting.optional && given.setting(&setting.name).is_none() && !interview.asks_about_optional(setting.secret) {
             // This entry is written whole from the answers, so what it holds of a setting not asked about is kept.
             match now {
                 Some(held) => fields.push((setting.name.to_string(), held)),
@@ -1160,7 +1162,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         let question = Question {
             text: format!("{label} (setting \"{}\")", setting.name),
             flag: format!("--setting {}=<value>", setting.name),
-            given: options.given.setting(&setting.name),
+            given: given.setting(&setting.name),
             // An address may hold a password, whatever the module declares.
             ask: Ask { secret, optional: setting.optional, default: now.as_deref(), flag: None },
         };
@@ -1183,6 +1185,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         && let Err(why) = crate::externals::typed_address_origin(url)
     {
         return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} {why}").into());
+    }
+    if let Some(origin) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD).and_then(|(_, url)| crate::externals::lent_origin(url)) {
+        interview.prompter.print(&base_url_line(&written, &origin));
     }
     let settings = fields.iter().cloned().collect();
     print_left_out(&module, &settings, interview);
@@ -1225,6 +1230,28 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&format!("to use it, name it in lf.yaml: core: {{ {}: \"{}\" }}", module.slot.name(), module.name));
     }
     Ok(())
+}
+
+/// The settings a part is given: `--setting`, and `--base-url` as its setting `base_url_override`, the field an adapter's
+/// `--base-url` fills too. A part that has no such setting refuses the flag rather than drop it, and so does one given
+/// two addresses.
+fn settings_with_base_url(written: &str, options: &ConnectOptions<'_>, takes_one: bool) -> Result<Vec<(String, String)>, String> {
+    let mut settings = options.given.settings.to_vec();
+    let Some(url) = options.base_url else { return Ok(settings) };
+    if !takes_one {
+        return Err(format!("--base-url: {written} takes no address: it reaches no provider over the web, so there is nothing to point elsewhere (nothing was written)"));
+    }
+    if !url.is_empty() {
+        http_url_given("--base-url", url)?;
+    }
+    if let Some(other) = options.given.setting(BASE_URL_OVERRIDE_FIELD)
+        && other != url
+    {
+        // Neither value is shown: an address may hold a password.
+        return Err(format!("--base-url and --setting {BASE_URL_OVERRIDE_FIELD}=<url> give {written} two different addresses: give one (nothing was written)"));
+    }
+    settings.push((BASE_URL_OVERRIDE_FIELD.to_string(), url.to_string()));
+    Ok(settings)
 }
 
 /// The question an installed module that fills a role is asked beside its own settings.

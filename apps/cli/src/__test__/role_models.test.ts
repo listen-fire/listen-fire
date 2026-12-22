@@ -10,6 +10,7 @@ import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
+import { parse } from 'yaml';
 import { z } from 'zod';
 
 import { companies } from './example';
@@ -132,6 +133,76 @@ test('a run asks the installed models module, which reaches the operator base UR
   const shown = await at.run('runs', 'show', '--last');
   assert.ok(!run.out.includes(KEY) && !shown.out.includes(KEY), 'the key is in no output');
   assert.ok(!everythingKept(at.dir).includes(KEY), 'the key is in no run record or log, only its secrets entry');
+});
+
+/** The install entry of models=@lf/anthropic in the project's secrets file. */
+function anthropicEntry(dir: string): Record<string, unknown> {
+  const file = join(dir, '.lf/secrets.yaml');
+  if (!existsSync(file)) return {};
+  const parsed: unknown = parse(readFileSync(file, 'utf8')) ?? {};
+  const Entries = z.record(z.string(), z.record(z.string(), z.unknown()));
+  return Entries.parse(parsed).models_anthropic ?? {};
+}
+
+const MAY_REACH = (url: string) => `models=@lf/anthropic may reach ${url}, the address given at --base-url (listen-fire connect models=@lf/anthropic --base-url '' goes back to the provider's own)`;
+
+test('connect --base-url points the installed models module at the stand in: the entry holds the address, the may reach line is printed, and a run asks the stand in', async () => {
+  const fake = await fakeMessagesApi();
+  // Lent no vendor host: had the address been dropped, the run would be refused before any request left.
+  const at = await anthropicProject(undefined, { reaches: [] });
+  const connected = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', `api_key=${KEY}`, '--base-url', fake.url);
+  assert.equal(connected.code, 0, connected.out);
+  assert.ok(connected.out.includes(MAY_REACH(fake.url)), connected.out);
+  assert.equal(anthropicEntry(at.dir).base_url_override, fake.url, connected.out);
+  writeFileSync(join(at.dir, 'movements/named.mvt'), EXTRACTING);
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(fake.received.length, 1, run.out);
+  assert.equal(fake.received[0]?.headers['x-api-key'], KEY);
+
+  // A later connect keeps the address and says so again; --base-url '' goes back to the provider's own.
+  const again = await at.run('connect', 'models=@lf/anthropic', '--yes');
+  assert.equal(again.code, 0, again.out);
+  assert.ok(again.out.includes(MAY_REACH(fake.url)), again.out);
+  const back = await at.run('connect', 'models=@lf/anthropic', '--yes', '--base-url', '');
+  assert.equal(back.code, 0, back.out);
+  assert.ok(!('base_url_override' in anthropicEntry(at.dir)), JSON.stringify(Object.keys(anthropicEntry(at.dir))));
+  assert.doesNotMatch(back.out, /may reach/);
+});
+
+test('connect refuses --base-url beside a different --setting base_url_override, and an address it cannot read, by name, writing nothing', async () => {
+  const at = await anthropicProject(undefined, { reaches: [] });
+  const two = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', `api_key=${KEY}`, '--base-url', 'http://127.0.0.1:9', '--setting', 'base_url_override=http://127.0.0.1:10');
+  assert.equal(two.code, 1, two.out);
+  assert.match(two.out, /--base-url and --setting base_url_override=<url> give models=@lf\/anthropic two different addresses: give one \(nothing was written\)/);
+  const unread = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', `api_key=${KEY}`, '--base-url', 'ftp://127.0.0.1');
+  assert.equal(unread.code, 1, unread.out);
+  assert.match(unread.out, /--base-url must be an http or https URL with a host/);
+  assert.deepEqual(anthropicEntry(at.dir), {}, 'nothing was written');
+  // The same address twice is one address.
+  const same = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', `api_key=${KEY}`, '--base-url', 'http://127.0.0.1:9', '--setting', 'base_url_override=http://127.0.0.1:9');
+  assert.equal(same.code, 0, same.out);
+  assert.equal(anthropicEntry(at.dir).base_url_override, 'http://127.0.0.1:9');
+});
+
+test('connect refuses --base-url by name for a part that takes no address, and writes nothing', async () => {
+  const at = await anthropicProject(undefined, { reaches: [] });
+  const before = existsSync(join(at.dir, '.lf/secrets.yaml')) ? readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8') : '';
+  const store = await at.run('connect', 'store=@builtin/sqlite', '--yes', '--base-url', 'http://127.0.0.1:9');
+  assert.equal(store.code, 1, store.out);
+  assert.match(store.out, /--base-url: store=@builtin\/sqlite takes no address: it reaches no provider over the web, so there is nothing to point elsewhere \(nothing was written\)/);
+  const after = existsSync(join(at.dir, '.lf/secrets.yaml')) ? readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8') : '';
+  assert.equal(after, before);
+
+  // An installed module whose role reaches no provider: judge=@lf/model asks the models role.
+  const judgeWasm = join(resolve(__dirname, '../../../..'), 'role-modules/judge-model/dist/judge-model.wasm');
+  assert.ok(existsSync(judgeWasm), `${judgeWasm} is not built: run corepack pnpm build:component in role-modules/judge-model`);
+  const judged = await roleModuleProject({ wasm: judgeWasm, written: 'judge=@lf/model', manifest: { name: '@lf/model', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], role: 'judge', capabilities: ['models'] } });
+  opened.push(judged);
+  const judge = await judged.run('connect', 'judge=@lf/model', '--yes', '--base-url', 'http://127.0.0.1:9');
+  assert.equal(judge.code, 1, judge.out);
+  assert.match(judge.out, /--base-url: judge=@lf\/model takes no address: it reaches no provider over the web, so there is nothing to point elsewhere \(nothing was written\)/);
+  assert.ok(!existsSync(join(judged.dir, '.lf/secrets.yaml')) || !readFileSync(join(judged.dir, '.lf/secrets.yaml'), 'utf8').includes('judge'), 'nothing was written');
 });
 
 test('check loads the installed models module and asks nothing of its vendor', async () => {
