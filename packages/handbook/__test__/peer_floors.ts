@@ -5,7 +5,7 @@
 // handbook section) are read by that core's checker.
 
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import path from 'path';
 
 import { LANGUAGE_VERSION, checkSourceInRust, pluginKey, type CatalogSnapshot } from 'movement-lang';
@@ -14,6 +14,8 @@ import { pluginSpecsOf } from 'engine-contracts/plugin_spec';
 import { CONTROL_FORMS, CORE_CHAPTERS, controlFormClaims, exampleText, frontEntries, frontPageClaims } from '../index';
 import { HANDBOOK_CATALOG, checkExemption } from '../testing';
 import { JEV_HANDBOOK_SECTION, JEV_PLUGINS } from '../../../modules/jev';
+import type { AdapterManifest } from 'movement-engine/public/adapter';
+
 import { FENCE, MODULES } from './module_manifests';
 
 const REPO = path.resolve(__dirname, '../../..');
@@ -114,13 +116,26 @@ function handbookPackage(): ShippedPackage {
   return { ...pkg, floor: peerFloor(pkg), manifestPath: 'packages/handbook/package.json', programs };
 }
 
-function modulePackage(dir: string): ShippedPackage {
-  const section = MODULES[dir].handbookSection;
-  const pkg = readPackage(`modules/${dir}`);
+/** The folder under `modules/` whose `manifest.ts` exports `manifest`. The table names a module by the section it
+ *  adds (`google_drive`), and its folder may be spelled otherwise (`google-drive`). */
+function moduleFolder(manifest: AdapterManifest): string {
+  const folders = readdirSync(path.join(REPO, 'modules')).filter((folder) => {
+    const file = path.join(REPO, 'modules', folder, 'manifest.ts');
+    return existsSync(file) && Object.values(require(file) as Record<string, unknown>).includes(manifest);
+  });
+  if (folders.length !== 1) throw new Error(`${manifest.adapterType}: ${folders.length} folders under modules/ export its manifest (${folders.join(', ')})`);
+  return `modules/${folders[0]}`;
+}
+
+function modulePackage(name: string): ShippedPackage {
+  const manifest = MODULES[name];
+  const section = manifest.handbookSection;
+  const dir = moduleFolder(manifest);
+  const pkg = readPackage(dir);
   return {
     ...pkg,
     floor: peerFloor(pkg),
-    manifestPath: `modules/${dir}/package.json`,
+    manifestPath: `${dir}/package.json`,
     programs: section ? [...fences(section.content, `${pkg.name} section`, HANDBOOK_CATALOG), ...probes(section.engineClaims ?? [], `${pkg.name} section`, HANDBOOK_CATALOG)] : [],
   };
 }

@@ -13,11 +13,12 @@
 // packages/handbook/__test__/peer_floors.{check,}.ts; they stay out of the
 // handbook's unit tests because those run offline.
 // Run from the repository root: node scripts/release/check-peer-floors.mjs
+// Arguments after it go to the test runner (its test proves the package list with a name pattern).
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 const root = process.cwd();
-const result = spawnSync(join(root, 'node_modules/.bin/jest'), ['--config', 'jest.peer_floors.config.cjs'], {
+const result = spawnSync(join(root, 'node_modules/.bin/jest'), ['--config', 'jest.peer_floors.config.cjs', ...process.argv.slice(2)], {
   cwd: join(root, 'packages/handbook'),
   stdio: 'inherit',
 });
