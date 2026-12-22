@@ -75,6 +75,14 @@ fn one_instance_answers_calls_one_after_another() {
 }
 
 #[test]
+fn a_limiter_is_lent_a_clock_it_can_wait_on() {
+    on_listen_fires_runtime(async {
+        let module = limiter(Loading::new(Reaches::default(), declares_state_and_files()));
+        assert_eq!(ask(&module, "probe.clock", "{}").await.unwrap(), r#"{"ok":true,"result":{"waited":true}}"#);
+    });
+}
+
+#[test]
 fn a_trap_fails_the_call_and_the_next_call_gets_a_fresh_instance() {
     on_listen_fires_runtime(async {
         let module = limiter(Loading::new(Reaches::default(), declares_state_and_files()));

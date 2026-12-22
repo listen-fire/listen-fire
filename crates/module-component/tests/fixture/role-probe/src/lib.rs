@@ -258,6 +258,13 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             while_waiting(first, then).await.map_err(Refused::net)?;
             Ok(Value::Null)
         }
+        // Waits on the clock the host lends a limiter, and answers whether it waited at least as long as asked.
+        "probe.clock" => {
+            use wasi::clocks::monotonic_clock::{now, wait_for};
+            let before = now();
+            wait_for(5_000_000).await;
+            Ok(json!({ "waited": now() - before >= 5_000_000 }))
+        }
         "probe.trap" => panic!("the probe was asked to trap"),
         "probe.allocate" => {
             let bytes = params.get("bytes").and_then(Value::as_u64).unwrap_or(0) as usize;
