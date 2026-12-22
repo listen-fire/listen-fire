@@ -1,0 +1,7 @@
+# The toolchain listen-fire builds this module with (the repository's own
+# rust-toolchain.toml names the same channel): a rebuild in this module's own
+# repository then gives the component the same toolchain, not whatever "stable" is that day.
+[toolchain]
+channel = "1.99.0"
+targets = ["wasm32-wasip2"]
+profile = "minimal"

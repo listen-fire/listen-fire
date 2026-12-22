@@ -1270,6 +1270,18 @@ for (const { copy, original } of COPIES) {
   });
 }
 
+test('the Rust limiter pins the toolchain the repository builds with: its rust-toolchain.toml channel equals the repository\'s', () => {
+  const channelOf = (file) => {
+    const found = fs.readFileSync(path.join(repositoryRoot, file), 'utf8').match(/^channel\s*=\s*"([^"]+)"/m);
+    assert.ok(found, `${file} names a channel`);
+    return found[1];
+  };
+  const own = channelOf('role-modules/limiter-postgres/rust-toolchain.toml');
+  assert.match(own, /^\d+\.\d+\.\d+$/, 'an exact version, never stable');
+  assert.equal(own, channelOf('rust-toolchain.toml'), 'role-modules/limiter-postgres/rust-toolchain.toml names a channel other than the repository\'s rust-toolchain.toml: write the same one');
+  assert.match(fs.readFileSync(path.join(repositoryRoot, 'role-modules/limiter-postgres/rust-toolchain.toml'), 'utf8'), /^targets = \["wasm32-wasip2"\]$/m);
+});
+
 // ---- the offline pins stay inside what the modules declare ------------------
 
 const semver = loadSemver(path.resolve(here, '../..'));
