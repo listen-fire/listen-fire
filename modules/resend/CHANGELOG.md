@@ -36,6 +36,7 @@
   - `fetchResendAttachment` answers `{ source, size, contentType }` (the response body) and no longer a Node `Readable`. The shared email adapter's `resolveFileRef` is now `download`, and `EmailSources.fetchAttachment` answers a file source; both email modules change together.
   - `resendModule` is built by `defineResendModule()`; `ResendAdapter` and `resendSourcesFrom` moved out of `index.ts` (`resendSourcesFrom` is gone).
 - 6e95d08: A Svix signed delivery to Resend, and a Stripe style signed delivery to the webhook module, were refused when their signed time was more than 5 minutes from the module's clock, with no way to change the 5 minutes. Both now take the setting `signature_max_age_seconds` (default 300, a whole number of at least 1), the one Mailgun already has. Give it at connect with `--setting`. A value that is not a whole number of at least 1 fails the check naming the setting.
+- 18d53e8: Inbound email is one module per provider. `@listen-fire/resend` (`@lf/resend`) receives mail through Resend: it checks the Svix signature on each notification and fetches the message with the connection's API key. `@listen-fire/mailgun` (`@lf/mailgun`) receives the form Mailgun posts and checks its signature. Both give a program the same `Emails` edge, `Email` record and `Attachments` edge `@listen-fire/email` gave, and neither reads the process environment. Released with listen-fire 0.18, which removes `@lf/email`. The handbook and the Jev chapter connect `@lf/resend`. This is the first release of `@listen-fire/resend` and `@listen-fire/mailgun`.
 
 ### Patch Changes
 
@@ -60,15 +61,6 @@
 - Updated dependencies [585ff7e]
 - Updated dependencies [86c3563]
   - @listen-fire/module-kit@0.18.0
-
-## 0.18.0
-
-### Minor Changes
-
-- 18d53e8: Inbound email is one module per provider. `@listen-fire/resend` (`@lf/resend`) receives mail through Resend: it checks the Svix signature on each notification and fetches the message with the connection's API key. `@listen-fire/mailgun` (`@lf/mailgun`) receives the form Mailgun posts and checks its signature. Both give a program the same `Emails` edge, `Email` record and `Attachments` edge `@listen-fire/email` gave, and neither reads the process environment. Released with listen-fire 0.18, which removes `@lf/email`. The handbook and the Jev chapter connect `@lf/resend`. This is the first release of `@listen-fire/resend` and `@listen-fire/mailgun`.
-
-### Patch Changes
-
 - Updated dependencies [a8f72ad]
 - Updated dependencies [3486df5]
 - Updated dependencies [dcfea4c]
@@ -77,3 +69,4 @@
 - Updated dependencies [f620748]
 - Updated dependencies [5f367c4]
   - @listen-fire/module-kit@0.17.0
+

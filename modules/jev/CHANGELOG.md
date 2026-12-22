@@ -22,11 +22,6 @@
 - Updated dependencies [585ff7e]
 - Updated dependencies [86c3563]
   - @listen-fire/module-kit@0.18.0
-
-## 0.12.14
-
-### Patch Changes
-
 - 18d53e8: Inbound email is one module per provider. `@listen-fire/resend` (`@lf/resend`) receives mail through Resend: it checks the Svix signature on each notification and fetches the message with the connection's API key. `@listen-fire/mailgun` (`@lf/mailgun`) receives the form Mailgun posts and checks its signature. Both give a program the same `Emails` edge, `Email` record and `Attachments` edge `@listen-fire/email` gave, and neither reads the process environment. Released with listen-fire 0.18, which removes `@lf/email`. The handbook and the Jev chapter connect `@lf/resend`. This is the first release of `@listen-fire/resend` and `@listen-fire/mailgun`: `changeset version` takes each from 0.17.0 to 0.18.0.
 - 6d0fee4: listen-fire now runs `jev.score` and `jev.classify` inside itself as a WebAssembly module, so a project that uses `@lf/jev` no longer needs Node to run it. The answers are the same as before.
   

@@ -42,6 +42,8 @@
   
   - A read of `Interactions` that returned the last year now returns five years, or fails. It makes 20 requests (4 for each window) where it made 4.
   - A record with an interaction in its fifth year back fails the read until `interaction_windows` is raised, even when nothing is older.
+- 923f115: Breaking, released with listen-fire 0.18: the module asks no model. It finds a company by its domain, then by its exact name in the workspace, and a person by an email they hold, then by their exact first and last name. Anything else creates a new record, so a near name such as "Acme Ltd" next to "Acme Limited" makes a second company. A name is searched as written. `Full name` is read only: a program reads it and filters by it, and a write names `First name` and `Last name`, in a set and in a match. A location field takes a record of `street_address`, `city`, `state`, `country` and `continent`, and text is refused before that write changes anything; earlier writes of the run stand. The module no longer takes `ctx.models` and no longer depends on `@listen-fire/anthropic`.
+- Breaking, released with listen-fire 0.18: three rules no longer land a write on a record that may be the wrong one. A domain finds the company holding that host or its parent domain (`app.acme.com` finds the one holding `acme.com`), never one holding another site on the same host (`acme.substack.com` does not find `other.substack.com`); the public suffix list's private section is on, so `x.github.io` is its own domain. A first and last name do not find a person who holds only emails other than the written one. More than one record fitting the rule that decides refuses the write before it changes anything, saying how many records have that name and what to add (a domain, an email); before, the first record Affinity's search answered was taken. A `match` by such a name fails the run the same way. A Person or Organization valued field written by name follows the same rules.
 
 ### Patch Changes
 
@@ -63,16 +65,6 @@
 - Updated dependencies [585ff7e]
 - Updated dependencies [86c3563]
   - @listen-fire/module-kit@0.18.0
-
-## 0.15.0
-
-### Minor Changes
-
-- 923f115: Breaking, released with listen-fire 0.18: the module asks no model. It finds a company by its domain, then by its exact name in the workspace, and a person by an email they hold, then by their exact first and last name. Anything else creates a new record, so a near name such as "Acme Ltd" next to "Acme Limited" makes a second company. A name is searched as written. `Full name` is read only: a program reads it and filters by it, and a write names `First name` and `Last name`, in a set and in a match. A location field takes a record of `street_address`, `city`, `state`, `country` and `continent`, and text is refused before that write changes anything; earlier writes of the run stand. The module no longer takes `ctx.models` and no longer depends on `@listen-fire/anthropic`.
-- Breaking, released with listen-fire 0.18: three rules no longer land a write on a record that may be the wrong one. A domain finds the company holding that host or its parent domain (`app.acme.com` finds the one holding `acme.com`), never one holding another site on the same host (`acme.substack.com` does not find `other.substack.com`); the public suffix list's private section is on, so `x.github.io` is its own domain. A first and last name do not find a person who holds only emails other than the written one. More than one record fitting the rule that decides refuses the write before it changes anything, saying how many records have that name and what to add (a domain, an email); before, the first record Affinity's search answered was taken. A `match` by such a name fails the run the same way. A Person or Organization valued field written by name follows the same rules.
-
-### Patch Changes
-
 - f8e6e25: Affinity's handbook section cleans a name with extraction before a write, reading the answer with `?.` and `??`, which only a 0.16.5 core reads. The core peer floor is now 0.16.5.
 - dde1d33: A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. The check warns on one (`MOV_HOP_FILTER_ENGINE`) where the module says the collection holds 10,000 records or more, or does not say how many, for every module, including one that declares no abilities. A module says it with `expectedRecords` on the collection's entry point, and a rough order of magnitude is enough; the catalog snapshot carries it on the collection and stays at contract version 3. Slack states about 1,000 channels and 1,000 users, so a walk over either is not warned. Affinity states 100,000 organizations and 100,000 persons, so a walk over either is. Affinity's opportunities, reminders and list entries, and Airtable's bases and tables, are stated small; an Airtable table's rows state no size. The handbook's traversal chapter says when the check warns.
 - Updated dependencies [a8f72ad]

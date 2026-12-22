@@ -27,6 +27,11 @@
   - `telegramSourcesFrom` is gone. `telegramSourcesWith` replaces it and takes a module context that lends file streams.
   - `node_stream.ts` is gone, and so is the Node stream the module made from a download.
   - A module served by Node cannot read or create a file from a file argument in this release. The first use fails with `files are served to a module built as a component in this release`.
+- e69ae62: Breaking, released with listen-fire 0.18: the module no longer has linked identities. The `Linked User` type, the `Linked Users` collection, a message's `Sender` edge and its `Sender Email` field are removed, and so is writing a message to a Linked User. A program that names one fails `listen-fire check` with the ordinary error for an unknown name.
+  
+  A direct message is written to the connection's `Messages` edge and names its chat: `write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`. A reply takes its chat from the message and refuses a `Chat Id`. A message keeps `Sender Id`, `Sender Username` and `Sender First Name`. The module no longer reads the host's `ctx.identities`.
+  
+  Why: the feature needed a table that links a Telegram id to an email, and only the hosted platform runs the handshake that fills it. A host that has such a table can offer it in a module of its own.
 
 ### Patch Changes
 
@@ -55,19 +60,6 @@
 - Updated dependencies [585ff7e]
 - Updated dependencies [86c3563]
   - @listen-fire/module-kit@0.18.0
-
-## 0.15.0
-
-### Minor Changes
-
-- e69ae62: Breaking, released with listen-fire 0.18: the module no longer has linked identities. The `Linked User` type, the `Linked Users` collection, a message's `Sender` edge and its `Sender Email` field are removed, and so is writing a message to a Linked User. A program that names one fails `listen-fire check` with the ordinary error for an unknown name.
-  
-  A direct message is written to the connection's `Messages` edge and names its chat: `write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`. A reply takes its chat from the message and refuses a `Chat Id`. A message keeps `Sender Id`, `Sender Username` and `Sender First Name`. The module no longer reads the host's `ctx.identities`.
-  
-  Why: the feature needed a table that links a Telegram id to an email, and only the hosted platform runs the handshake that fills it. A host that has such a table can offer it in a module of its own.
-
-### Patch Changes
-
 - 1fe4c38: The handbook, the Telegram chapter and the WhatsApp chapter no longer teach `@lf/forms`, which is removed in listen-fire 0.18. A link a person opens to answer is a page served by a module of your own. The `Reply Markup` field of a Telegram message and the `Interactive` field of a WhatsApp message no longer say to open a form from a button.
 - Updated dependencies [a8f72ad]
 - Updated dependencies [3486df5]

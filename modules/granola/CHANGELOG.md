@@ -22,11 +22,6 @@
 - Updated dependencies [585ff7e]
 - Updated dependencies [86c3563]
   - @listen-fire/module-kit@0.18.0
-
-## 0.14.2
-
-### Patch Changes
-
 - a37cbdb: listen-fire now runs Granola inside itself as a WebAssembly module, so a project that connects `@lf/granola` no longer needs Node to run it. Your programs read and listen to Granola as before, with these changes:
   
   - A request that fails with a server error, a lost connection or "too many requests" is now asked again, up to four tries in all.

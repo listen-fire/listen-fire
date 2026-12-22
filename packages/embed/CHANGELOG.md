@@ -28,6 +28,7 @@
   - `@listen-fire/module-kit`: `ComponentLoading` gains `reachesAnyHost?: boolean`, `ReachableHosts` gains `anyHost`, and `componentImports` takes `reachesAnyHost`. A copy of a component loaded for named hosts never answers a load that asks for any host, or the reverse.
   - `@listen-fire/engine-contracts` ships `conformance/module-reach.json`, the cases both hosts decide a request by, and `module-lock.json` gains cases for `reachesAnyHost`.
 - b696de5: `LF_TOKEN_CALL_TIMEOUT_MS` (or `tokenSettings`) now takes any positive value in a Node host. It stopped the start by name at 25000 or more, because the secrets module client (`SecretsSlotBackend`) holds a lock lease of a fixed 30 seconds. The client now takes `{ leaseMs }`, and `SecretsSlotBackend.leaseFor(callTimeoutMs)` gives one a token call of that time limit ends well inside. An embedder that keeps secrets in a secrets module and sets a time limit of 25000 or more passes it.
+- 71687b0: The embed reader reads `lf.lock` formats 1 and 2, and a module's written name, `role=@scope/name`, as a lock key and as a folder under `lf-modules/`. A manifest may hold `role`. A key under `@builtin/` is refused, and a format 1 lock with a role key is refused. `loadInstalledModules` refuses to start a module that fills a role (`MODULE_ROLE_NOT_SUPPORTED`), since this release has no contract for one. `MODULE_LOCK_VERSION` is 2, and the `module-lock` contract supports formats 1 and 2. A reader of an earlier release refuses a format 2 lock with `LOCK_FORMAT_UNKNOWN`.
 
 ### Patch Changes
 
@@ -65,15 +66,6 @@
 - Updated dependencies [585ff7e]
 - Updated dependencies [86c3563]
   - @listen-fire/module-kit@0.18.0
-
-## 0.16.0
-
-### Minor Changes
-
-- 71687b0: The embed reader reads `lf.lock` formats 1 and 2, and a module's written name, `role=@scope/name`, as a lock key and as a folder under `lf-modules/`. A manifest may hold `role`. A key under `@builtin/` is refused, and a format 1 lock with a role key is refused. `loadInstalledModules` refuses to start a module that fills a role (`MODULE_ROLE_NOT_SUPPORTED`), since this release has no contract for one. `MODULE_LOCK_VERSION` is 2, and the `module-lock` contract supports formats 1 and 2. A reader of an earlier release refuses a format 2 lock with `LOCK_FORMAT_UNKNOWN`.
-
-### Patch Changes
-
 - Updated dependencies [a8f72ad]
 - Updated dependencies [3486df5]
 - Updated dependencies [dcfea4c]
