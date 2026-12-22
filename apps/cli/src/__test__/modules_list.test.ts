@@ -200,14 +200,14 @@ test('a reason with a line break and an escape code prints them as escapes', asy
   assert.equal(added.out.split('\n').filter((line) => line.startsWith('added ')).length, 1, added.out);
 });
 
-test('a host listed in another case is not that host', async () => {
+test('a host listed in another case is not a host name, so the entry is refused when it is read', async () => {
   const at = await world();
   at.list.put(NAME, entryFor(at.registry, NAME, ['API.weather.example']));
   release(at, '1.0.0');
   const refused = await run(at, 'add', NAME, '--yes');
   assert.equal(refused.code, 1, refused.out);
-  assert.ok(refused.out.includes(`does not allow: ${HOST}. The entry allows: API.weather.example.`), refused.out);
-  assert.match(refused.out, /\(MODULE_HOST_NOT_LISTED\)/);
+  assert.ok(refused.out.includes('its "hosts" lists "API.weather.example", which is not a host name (lower case letters, digits, "-", dots).'), refused.out);
+  assert.match(refused.out, /\(MODULES_LIST_ENTRY_INVALID\)/);
   nothingAdded(at.dir);
 });
 
