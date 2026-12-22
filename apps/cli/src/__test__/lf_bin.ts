@@ -6,6 +6,10 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
 const REPO = resolve(__dirname, '../../../..');
+
+/** A loopback address nothing listens on: a test that does not name a modules list reaches no public host. */
+export const NO_MODULES_LIST = 'http://127.0.0.1:9/list';
+process.env.LF_MODULES_LIST ??= NO_MODULES_LIST;
 let built: string | undefined;
 
 export function lfBinary(): string {
