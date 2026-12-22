@@ -81,3 +81,13 @@ fn a_text_choice_is_read_through_the_string_literal_escape_rule() {
     let declared = declared("type Nails = <\"6\\\" nails\" | \"say \\\"hi\\\"\" | \"back\\\\slash\" | \"line\\nbreak\">\n");
     assert_eq!(declared["options"], json!(["6\" nails", "say \"hi\"", "back\\slash", "line\nbreak"]));
 }
+
+#[test]
+fn a_text_choice_can_hold_an_interpolation_opener() {
+    let escaped = declared("type Cost = <\"cost \\${x}\" | \"B\">\n");
+    assert_eq!(escaped["options"], json!(["cost ${x}", "B"]));
+    // Written raw it is an interpolation's opener, which must close.
+    assert_eq!(declared("type Cost = <\"cost ${x}\">\n")["options"], json!(["cost ${x}"]));
+    assert!(refused("type Cost = <\"a ${ b\">\n").contains("Unterminated"));
+    assert_eq!(declared("type Cost = <\"a \\${ b\">\n")["options"], json!(["a ${ b"]));
+}

@@ -1528,7 +1528,9 @@ function insideMetaEdgeBracket(
 
 /** A value as the text between a string literal's quotes: the one escape rule (`translateStringEscape`) reads it back. */
 function escapeForQuote(value: string, quote: string): string {
-  return value.replace(/\\/g, '\\\\').split(quote).join('\\' + quote);
+  const escaped = value.replace(/\\/g, '\\\\').split(quote).join('\\' + quote);
+  // Only a double quoted string interpolates, and only the Rust lexer reads `${` there: `\${` reads back to the same text.
+  return quote === '"' ? escaped.split('${').join('\\${') : escaped;
 }
 
 /**

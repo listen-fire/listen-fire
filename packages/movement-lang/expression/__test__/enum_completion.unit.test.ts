@@ -25,4 +25,10 @@ describe('a completion of a choice that holds a quote or a backslash', () => {
       .map(c => c.insert);
     expect(inserted).toEqual(["'it\\'s'", "'back\\\\slash'"]);
   });
+
+  it('inside a double quoted string escapes an interpolation opener, and in a single quoted one leaves it', () => {
+    const interpolating = ['cost ${x}'];
+    expect(getCompletions('"', 1, [], undefined, undefined, undefined, interpolating).map(c => c.insert)).toEqual(['cost \\${x}"']);
+    expect(getCompletions("'", 1, [], undefined, undefined, undefined, interpolating).map(c => c.insert)).toEqual(["cost ${x}'"]);
+  });
 });
