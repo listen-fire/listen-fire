@@ -151,6 +151,27 @@ The judge is added the same way, with `listen-fire add judge=@lf/model` and `cor
 
 Every installed module is held to 1 GiB of memory for each loaded copy, and to at most 1,000 log lines for each call. A call that passes its deadline leaves its copy to finish its other calls, and the next call starts in a fresh copy ([what every loaded module is held to](contracts/role-modules.md#what-every-loaded-module-is-held-to)).
 
+### A slot filled by a Node module
+
+A few modules are not WebAssembly: each is a Node program that listen-fire starts as a process of its own. The modules list holds one as an npm package, and `add` installs it with your own npm.
+
+```
+listen-fire add ocr=@acme/doc        # prints what it is and asks; --yes answers for a script
+listen-fire connect ocr=@acme/doc
+```
+
+```yaml
+core:
+  ocr: "@acme/doc"
+```
+
+- Before it asks, `add` prints a warning: how many packages npm will install and how large they are, the Node it needs, the hosts its author says it reaches, where it was built, and that listen-fire does not limit what it does. It can reach any address, read and write any file your user can, and start other programs ([the warning, line by line](contracts/module-lock.md#the-warning)).
+- With no terminal and no `--yes`, `add` is refused before npm runs.
+- `listen-fire modules show ocr=@acme/doc` prints the same facts without the question, and `--packages` lists every package.
+- A module that signs with a Google service account's key itself says so in that warning. `@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks` do.
+- What is and is not held for a role filled this way: [a role filled by a Node module](contracts/role-modules.md#a-role-filled-by-a-node-module).
+- The modules this page names as npm packages in a repository of their own are installed as their README says until the list holds them.
+
 ## OCR
 
 A deck of screenshots saved as a PDF has no text of its own. Name an OCR module, and `extract(…)` reads it with no change to your program:
