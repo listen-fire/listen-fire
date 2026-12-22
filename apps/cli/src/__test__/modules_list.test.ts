@@ -167,6 +167,22 @@ test('add shows any host and the reason before anything is fetched', { skip: SKI
   nothingAdded(at.dir);
 });
 
+test('add asks on an any host reason of the most the list takes, whole, with no ellipsis', { skip: SKIP_WITHOUT_PYTHON }, async () => {
+  const at = await world();
+  const reason = 'Maps are elsewhere. '.repeat(15).slice(0, 300);
+  assert.equal(reason.length, 300);
+  at.list.put(NAME, { ...entryFor(at.registry, NAME, [HOST]), reachesAnyHost: reason });
+  release(at, '1.0.0', { reachesAnyHost: reason });
+  const child = spawn('python3', ['-c', ON_A_TERMINAL, lfBinary(), 'add', NAME, '--dir', at.dir], { env: { ...process.env, ...at.env } });
+  let out = '';
+  child.stdout.on('data', (c) => (out += c));
+  child.stderr.on('data', (c) => (out += c));
+  child.stdin.end('n\n');
+  await new Promise<number>((resolve) => child.on('close', (c) => resolve(c ?? -1)));
+  assert.ok(out.split(/\r?\n/).includes(`It may send requests to any host. The module says why: "${reason}"`), out);
+  assert.ok(!out.includes('…'), out);
+});
+
 test('a listed module that reaches any host is refused when its entry does not say so', async () => {
   const at = await world();
   at.list.put(NAME, entryFor(at.registry, NAME, [HOST]));

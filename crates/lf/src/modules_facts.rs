@@ -117,7 +117,7 @@ pub(crate) fn component_sentence(name: &str, version: &str, reaching: Reaching<'
                 [] => String::new(),
                 hosts => format!(" It also names: {}.", hosts.join(", ")),
             };
-            format!("{own}\nlets it send web requests to any host. Its author says why: {}{names}", crate::node_install::quoted(why))
+            format!("{own}\nlets it send web requests to any host. Its author says why: {}{names}", crate::installed::quoted_reason(why))
         }
     }
 }

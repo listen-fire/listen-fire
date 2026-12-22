@@ -950,8 +950,8 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
             "{name}: {version} gives another reason than {} for sending requests to any host. {} said: {} {version} says: {}",
             locked.version,
             locked.version,
-            node_install::quoted(was),
-            node_install::quoted(now)
+            installed::quoted_reason(was),
+            installed::quoted_reason(now)
         )),
         _ => None,
     };

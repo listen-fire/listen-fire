@@ -85,9 +85,13 @@ fn prints_as_nothing(c: char) -> bool {
 
 /// Text a registry chose, escaped as the module-lock contract says. Cut at 120 characters because a refusal names a value, not the whole of it.
 pub fn shown(text: &str) -> String {
-    const MOST: usize = 120;
+    shown_up_to(text, 120)
+}
+
+/// `shown`, cut at `most` characters instead.
+pub fn shown_up_to(text: &str, most: usize) -> String {
     let mut rest = text.chars();
-    let kept: String = rest.by_ref().take(MOST).collect();
+    let kept: String = rest.by_ref().take(most).collect();
     let mut out = escape_where(&kept, escaped_by_the_contract);
     if rest.next().is_some() {
         out.push('…');
@@ -188,6 +192,11 @@ pub(crate) struct Reaching<'a> {
     pub any_host: Option<&'a str>,
 }
 
+/// A module's reason for reaching any host, in quotation marks as its author's, whole up to the length the list and the package may give it.
+pub(crate) fn quoted_reason(why: &str) -> String {
+    crate::node_install::quoted_up_to(why, REACHES_ANY_HOST_MOST_CHARACTERS)
+}
+
 /// What a person reads of the hosts a module may reach before it is added or published. The
 /// module's sentence is escaped, not cut: the readers hold it to `REACHES_ANY_HOST_MOST_CHARACTERS`.
 pub(crate) fn request_lines(reaching: Reaching<'_>) -> Vec<String> {
@@ -195,8 +204,8 @@ pub(crate) fn request_lines(reaching: Reaching<'_>) -> Vec<String> {
     match (any_host, hosts) {
         (None, []) => vec!["It may send requests to no host of its own.".to_string()],
         (None, hosts) => vec![format!("It may send requests to: {}", hosts.join(", "))],
-        (Some(why), []) => vec![format!("It may send requests to any host. The module says why: {}", crate::node_install::quoted(why))],
-        (Some(why), hosts) => vec![format!("It may send requests to any host. The module says why: {}", crate::node_install::quoted(why)), format!("It names: {}", hosts.join(", "))],
+        (Some(why), []) => vec![format!("It may send requests to any host. The module says why: {}", quoted_reason(why))],
+        (Some(why), hosts) => vec![format!("It may send requests to any host. The module says why: {}", quoted_reason(why)), format!("It names: {}", hosts.join(", "))],
     }
 }
 
@@ -206,8 +215,8 @@ pub(crate) fn reaches_text(reaching: Reaching<'_>) -> String {
     match (any_host, hosts) {
         (None, []) => "nothing".to_string(),
         (None, hosts) => hosts.join(", "),
-        (Some(why), []) => format!("any host ({})", crate::node_install::quoted(why)),
-        (Some(why), hosts) => format!("any host ({}); names {}", crate::node_install::quoted(why), hosts.join(", ")),
+        (Some(why), []) => format!("any host ({})", quoted_reason(why)),
+        (Some(why), hosts) => format!("any host ({}); names {}", quoted_reason(why), hosts.join(", ")),
     }
 }
 
@@ -2108,6 +2117,16 @@ mod tests {
     fn add_says_what_a_module_may_reach_beyond_its_hosts() {
         assert_eq!(address_line(Some("url")), "It may also send requests to the address you give in its credential field \"url\", over that address's own scheme and port, in the calls made with that credential, and to an address you give at listen-fire connect --base-url.");
         assert_eq!(address_line(None), "It may also send requests to an address you give at listen-fire connect --base-url.");
+    }
+
+    #[test]
+    fn a_reason_of_the_most_characters_is_quoted_whole_and_another_callers_text_is_cut_at_120() {
+        let reason = "ab\"".repeat(100);
+        assert_eq!(reason.chars().count(), REACHES_ANY_HOST_MOST_CHARACTERS);
+        assert_eq!(quoted_reason(&reason), format!("\"{}\"", reason.replace('"', "\\\"")));
+        let long = "x".repeat(300);
+        assert_eq!(crate::node_install::quoted(&long), format!("\"{}…\"", "x".repeat(120)));
+        assert_eq!(quoted_reason(&long), format!("\"{long}\""));
     }
 
     #[test]

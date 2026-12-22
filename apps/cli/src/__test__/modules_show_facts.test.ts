@@ -324,6 +324,17 @@ test("a component that reaches any host is not said to reach only the hosts it d
   assert.equal(asJson.reachesAnyHost, reason);
 });
 
+test('an any host reason of the most the list takes is printed whole, with no ellipsis', { skip: SKIP }, async () => {
+  const at = await world();
+  const reason = `${'Maps are elsewhere. '.repeat(15)}`.slice(0, 300);
+  assert.equal(reason.length, 300);
+  at.list.put('@acme/relay', JSON.stringify({ name: '@acme/relay', hosts: ['api.relay.example'], reachesAnyHost: reason, address: 'registry.example/acme/relay', versions: { '1.0.0': `sha256:${'b'.repeat(64)}` } }));
+  const shown = await run(at, ['modules', 'show', '@acme/relay']);
+  assert.equal(shown.code, 0, shown.out);
+  assert.ok(shown.stdout.includes(`Its author says why: "${reason}" It also names`), shown.stdout);
+  assert.ok(!shown.stdout.includes('…'), shown.stdout);
+});
+
 test('a name the list does not hold is refused as before', { skip: SKIP }, async () => {
   const at = await world();
   const refused = await run(at, ['modules', 'show', '@acme/nope']);
