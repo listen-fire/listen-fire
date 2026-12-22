@@ -1448,7 +1448,7 @@ if [ "$1 $2 $3 $4" = "modules test modules/foo " ]; then
 fi
 exit 0
 `;
-const NO_DATABASE = JSON.stringify({ coverage: { role: 'limiter', notJudgedBecause: 'no database (give one with --setting url=postgres://…?sslmode=disable)' } });
+const NO_DATABASE = JSON.stringify({ coverage: { role: 'limiter', notJudgedBecause: 'no database (a sentence the check does not read)', databaseSetting: 'url' } });
 const limiterCheckRoot = () => {
   const root = checkModuleRoot({ private: true, lf: { name: '@lf/foo', role: 'limiter', component: 'dist/foo.wasm' } });
   put(root, 'bin/listen-fire', LIMITER_KIT);
@@ -1483,6 +1483,23 @@ test('check-module: an exit 2 that names no database setting is the kit\'s own e
     assert.equal(result.status, 2, result.stdout + result.stderr);
     assert.match(result.stderr, /Expected listen-fire 0\.18\.0 modules test to judge modules\/foo; it ended with exit 2, the kit's own error \(above\)\./);
     assert.deepEqual(kitCalls(root), ['modules test modules/foo']);
+  }
+});
+
+test('check-module: the setting is the report\'s databaseSetting field alone; the sentence about it is not read', () => {
+  const root = limiterCheckRoot();
+  const result = checkModule(root, { KIT_REPORT: JSON.stringify({ coverage: { notJudgedBecause: 'no database (give one with --setting url=postgres://…?sslmode=disable)' } }), LF_KIT_DATABASE_URL: 'postgres://a@127.0.0.1:1/b?sslmode=disable' });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /Expected listen-fire 0\.18\.0 modules test to judge modules\/foo; it ended with exit 2, the kit's own error \(above\)\./);
+  assert.deepEqual(kitCalls(root), ['modules test modules/foo']);
+});
+
+test('check-module: a databaseSetting that is not a plain name (spaces, empty, a number, an =, a line break) is treated as absent', () => {
+  for (const databaseSetting of ['a b', '', 7, 'url=x', 'url\nother', null, ['url']]) {
+    const root = limiterCheckRoot();
+    const result = checkModule(root, { KIT_REPORT: JSON.stringify({ coverage: { databaseSetting } }), LF_KIT_DATABASE_URL: 'postgres://a@127.0.0.1:1/b?sslmode=disable' });
+    assert.equal(result.status, 2, `${JSON.stringify(databaseSetting)}: ${result.stdout}${result.stderr}`);
+    assert.deepEqual(kitCalls(root), ['modules test modules/foo'], JSON.stringify(databaseSetting));
   }
 });
 

@@ -192,16 +192,16 @@ step "modules publish --dry-run, with listen-fire $newest"
 "$newest_program" modules publish "modules/$name" --dry-run --to "$(read_module publish-to)"
 
 # A module whose manifest marks a setting as a database's address (a limiter) is judged against a database the person gives: the kit never has a
-# default one. The manifest is inside the component, so the kit says which setting that is: a run without one ends with exit 2 and names it.
+# default one. The manifest is inside the component, so the kit says which setting that is: a run without a database ends with exit 2 and writes
+# the setting's name alone in the report's coverage.databaseSetting. Only a plain name is taken; anything else counts as absent, and no sentence is read.
 # The address comes from LF_KIT_DATABASE_URL; without it the step fails here, by name. It is never skipped.
 database_setting() {
   node -e '
     const fs = require("node:fs");
     let report;
     try { report = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(0); }
-    const because = report?.coverage?.notJudgedBecause;
-    const setting = typeof because === "string" ? /^no database \(give one with --setting ([A-Za-z0-9_]+)=/.exec(because)?.[1] : undefined;
-    if (setting !== undefined) console.log(setting);
+    const setting = report?.coverage?.databaseSetting;
+    if (typeof setting === "string" && /^[A-Za-z0-9_]+$/.test(setting)) console.log(setting);
   ' "$folder/kit-report.json"
 }
 while read -r release _ <&3; do
