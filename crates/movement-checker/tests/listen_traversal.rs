@@ -645,3 +645,11 @@ fn list_membership_written_as_the_call_is_taken_as_contains_was() {
     assert_eq!(host.0, taken("m.Folders CONTAINS \"deals\"").0);
     assert_eq!(check("function message(x: <chat-[:Message]->>) { return x.Text }\nlisten to chat-[:Channels]->-[m:Messages WHERE List.includes(m.Labels, \"INBOX\")]-> fire message\n"), Vec::<String>::new());
 }
+
+#[test]
+fn an_alias_is_read_through_the_escape_rule_so_two_spellings_of_one_name_collide() {
+    let found = check("listen as \"aq\" to chat-[:Channels]->-[:Messages]->-[:Interactions]-> fire f\nlisten as \"a\\q\" to chat-[h:Channels WHERE h.Name == \"office\"]->-[:Messages]->-[:Interactions]-> fire f\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].starts_with("MOV_LISTEN_ALIAS_DUPLICATE "), "{found:#?}");
+    assert!(found[0].contains("both named \"aq\""), "{found:#?}");
+}
