@@ -55,7 +55,7 @@ pub async fn run(project: &Project, rest: &[String], flags: Flags) -> Result<i32
                         return Ok(0);
                     }
                     Found::NotListed => {}
-                    Found::Unreachable(why) => return Err(format!("{} {why}", unknown_module(reference))),
+                    Found::Unreachable(why) => return Err(format!("{}\n{why}", unknown_module(reference))),
                 }
             }
             refuse_packages(flags, reference)?;

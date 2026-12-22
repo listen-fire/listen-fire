@@ -332,4 +332,7 @@ test('a name the list does not hold is refused as before', { skip: SKIP }, async
   const away = await run(at, ['modules', 'show', '@acme/nope'], { LF_MODULES_LIST: 'http://127.0.0.1:9/list' });
   assert.equal(away.code, 1, away.out);
   assert.match(away.out, /no module "@acme\/nope" is installed here or bundled with this listen-fire; listen-fire modules lists them/);
+  // The old refusal is whole on its own line; the reason the list could not be asked comes after it.
+  assert.match(away.out, /^listen-fire: no module "@acme\/nope" is installed here or bundled with this listen-fire; listen-fire modules lists them$/m);
+  assert.match(away.out, /\nThe modules list could not be read at /);
 });
