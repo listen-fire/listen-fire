@@ -517,7 +517,7 @@ pub fn spell_value_type(type_: &ValueType) -> String {
             _ => format!("{}[]", spell_value_type(of)),
         },
         ValueType::Nullable { of, .. } => format!("{} | null", spell_value_type(of)),
-        ValueType::Choices { options, .. } => options.iter().map(|option| format!("{option:?}")).collect::<Vec<_>>().join(" | "),
+        ValueType::Choices { options, .. } => options.iter().map(|option| movement_parser::catalog::written_type::string_literal(option)).collect::<Vec<_>>().join(" | "),
         ValueType::RecordOf { of, .. } => spell_param_type(&ParamTypeRef::from(of)),
         ValueType::Branded { of, brands, .. } => {
             movement_parser::catalog::written_type::WrittenType::branded(movement_parser::catalog::written_type::WrittenType::Words(spell_value_type(of)), brands.iter().cloned()).spell()

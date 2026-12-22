@@ -29,3 +29,11 @@ fn a_literal_that_is_no_value_is_refused_with_both_sides_spelled_as_literals() {
     assert!(message.starts_with("\"6\\\" bolts\" isn't a value of "), "{message}");
     assert!(message.contains("\"6\\\" nails\""), "{message}");
 }
+
+#[test]
+fn a_return_type_of_choices_is_spelled_with_the_printer_that_escapes_an_interpolation() {
+    let found = found("function a(): <\"cost \\${x}\" | \"B\"> {\n  x = 1\n}\n");
+    let [(code, message)] = found.as_slice() else { panic!("{found:#?}") };
+    assert_eq!(code, "MOV_RETURN_TYPE");
+    assert!(message.starts_with("'a' declares it returns <\"cost \\${x}\" | \"B\">"), "{message}");
+}
