@@ -138,6 +138,8 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
 
 /// `hidden` is filled as soon as the module's manifest says which settings are secret.
 async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> Result<i32, Stop> {
+    // Until the manifest says which settings are secret, every value given is hidden: an error before then may show any of them.
+    *hidden = SecretValues::of_all_given(&super::tool::settings_of(facts, &options.settings));
     let role = facts.role.ok_or_else(|| Stop::Kit("the kit took a module that fills no role for one that does".into()))?;
     if role == Slot::Limiter {
         return super::limiter_cases::tested(facts, options).await;
@@ -158,10 +160,11 @@ async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> 
     };
     let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
     let mut tool = Tool::in_temp_project(facts)?;
+    tool.hiding_settings(super::tool::settings_of(facts, &options.settings).into_iter().map(|(name, _)| name).collect());
     prepared(&tool, facts, role).await?;
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
     let itself = Itself::load(facts, Lending { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings, log: &log, relay: None })?;
-    // Before connect, whose command line an error shows: the settings the manifest marks secret are not shown in it.
+    // Before connect, whose command line an error shows: from here only the settings the manifest marks secret are hidden in it.
     if let Answered::Result(manifest) = itself.ask_now("manifest", &Js::Obj(crate::json::Obj::new())).await {
         tool.hiding_settings(secret_names(Some(&manifest)));
         *hidden = SecretValues::of_manifest(Some(&manifest), &super::tool::settings_of(facts, &options.settings));
@@ -303,10 +306,14 @@ fn passwords_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(Strin
         .filter_map(|setting| setting.get("name").and_then(Js::as_str))
         .filter_map(|name| {
             let value = &given.iter().find(|(given, _)| given == name)?.1;
-            let password = url::Url::parse(value).ok()?.password()?.to_string();
-            Some((name.to_string(), password))
+            Some((name.to_string(), password_of(value)?))
         })
         .collect()
+}
+
+/// The password of `value` read as an address, when it is one that holds one.
+fn password_of(value: &str) -> Option<String> {
+    Some(url::Url::parse(value).ok()?.password()?.to_string())
 }
 
 /// The values a role run never prints or writes: those of the settings the module's manifest marks secret, and the password
@@ -325,6 +332,13 @@ impl SecretValues {
         values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         values.dedup();
         SecretValues { values }
+    }
+
+    /// Every value given, and the password of any that is an address: what is hidden until the module's manifest says which
+    /// settings are secret, since the kit cannot know before then.
+    pub(super) fn of_all_given(given: &[(String, String)]) -> SecretValues {
+        let passwords: Vec<(String, String)> = given.iter().filter_map(|(name, value)| Some((name.clone(), password_of(value)?))).collect();
+        SecretValues::of(given, &passwords)
     }
 
     /// The values of what the module's manifest marks secret or as an address, among the settings the kit `given` it.
@@ -687,6 +701,14 @@ mod tests {
     fn the_password_of_an_address_is_replaced_in_both_forms_it_is_written_in() {
         let secrets = SecretValues::of(&[], &[pair("url", "p%40ss")]);
         assert_eq!(secrets.hide("password p%40ss or p@ss"), "password <hidden> or <hidden>");
+    }
+
+    #[test]
+    fn before_the_manifest_says_which_settings_are_secret_every_value_given_and_every_address_password_is_hidden() {
+        let given = [pair("api_key", "kit-key"), pair("region", "eu-west"), pair("database", "postgres://app:p%40ss@db.example/app"), pair("unset", "")];
+        let hidden = SecretValues::of_all_given(&given);
+        assert_eq!(hidden.hide("kit-key in eu-west, password p%40ss or p@ss"), "<hidden> in <hidden>, password <hidden> or <hidden>");
+        assert_eq!(SecretValues::of_all_given(&[]).hide("anything"), "anything");
     }
 
     #[test]

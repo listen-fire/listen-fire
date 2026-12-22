@@ -11,6 +11,7 @@
 // than maxTokens allows, and an empty answer where a vendor that fails every time is refused.
 // `forgetsSecret` marks no setting secret and prints its key when the vendor refuses it. `leaksSecret` marks it secret and
 // still prints it, without naming the setting.
+// `refusesSettings` refuses the settings it is given, quoting the key, before it answers a manifest.
 // `ocrVendor` fills the ocr role as `models` fills models (its vendor answers `POST /read`).
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
 // `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
@@ -116,6 +117,15 @@ export const leaksSecret = componentRole({
       if (error instanceof SlotRefusal && error.code === 'not_signed_in') throw new SlotRefusal('not_signed_in', `the echo vendor refused the key ${String(settings.api_key)}`);
       throw error;
     }
+  },
+});
+
+/** Refuses its settings before it answers a manifest, quoting the key it was given: connect then fails before the kit knows which setting is secret. */
+export const refusesSettings = componentRole({
+  manifest: manifest(['models.call']),
+  answer,
+  checkSettings: (settings) => {
+    throw new Error(`the settings are refused, the api_key being ${String(settings.api_key)}`);
   },
 });
 

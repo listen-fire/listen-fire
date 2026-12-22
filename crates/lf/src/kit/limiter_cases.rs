@@ -162,8 +162,11 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
 /// `hidden` is filled as soon as the module's manifest says which settings are secret.
 async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> Result<i32, Stop> {
     let role = Slot::Limiter;
+    // Until the manifest says which settings are secret, every value given is hidden: an error before then may show any of them.
+    *hidden = SecretValues::of_all_given(&super::tool::settings_of(facts, &options.settings));
     let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
     let mut tool = Tool::in_temp_project(facts)?;
+    tool.hiding_settings(super::tool::settings_of(facts, &options.settings).into_iter().map(|(name, _)| name).collect());
     super::roles::prepared(&tool, facts, role).await?;
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
     // Which setting is the address is the manifest's to say: asked under the block's settings alone, before anything is given.
@@ -172,9 +175,12 @@ async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> 
         Answered::Result(manifest) => Some(manifest),
         Answered::Refused { .. } | Answered::Unreadable(_) | Answered::Unrecorded(_) => None,
     };
-    *hidden = SecretValues::of_manifest(manifest.as_ref(), &super::tool::settings_of(facts, &options.settings));
+    // Narrowed only by a manifest that was read: a module whose manifest is refused still has every value given hidden.
+    if manifest.is_some() {
+        *hidden = SecretValues::of_manifest(manifest.as_ref(), &super::tool::settings_of(facts, &options.settings));
+        tool.hiding_settings(super::roles::secret_names(manifest.as_ref()));
+    }
     let given = database_of(manifest.as_ref(), &facts.settings, &options.settings)?;
-    tool.hiding_settings(super::roles::secret_names(manifest.as_ref()));
     let mut withheld = Withheld::new(log.clone(), &written, role, false);
     let lent = Used { declared: "reaches", label: "hosts lent", says: format!("none: a module that fills the limiter role reaches no vendor{}", if matches!(given, Given::Database(_)) { "; one connection, to the kit's database relay" } else { "" }) };
 

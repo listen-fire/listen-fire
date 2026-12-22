@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -35,6 +35,7 @@ type Which =
   | 'answers-failures'
   | 'forgets-secret'
   | 'leaks-secret'
+  | 'refuses-settings'
   | 'ocr-vendor'
   | 'files-vendor'
   | 'files-empty-open'
@@ -53,7 +54,7 @@ const ASKS_MODELS: Which[] = ['judge-asker', 'judge-picks-anyway', 'judge-never-
 const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put', 'files-stores-anyway'];
 
 /** The builds that declare the setting api_key, which connect asks for. */
-const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'forgets-secret', 'leaks-secret', 'ocr-vendor'];
+const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'forgets-secret', 'leaks-secret', 'refuses-settings', 'ocr-vendor'];
 
 const built: Partial<Record<Which, string>> = {};
 function wasm(which: Which): string {
@@ -255,6 +256,16 @@ test('a module that marks its key secret and prints it in a refusal fails by nam
   const report = readFileSync(join(at, 'kit-report.json'), 'utf8');
   assert.ok(report.includes('the echo vendor refused the key <hidden>'), report);
   assert.ok(!report.includes('kit-echo-key-not-real'), report);
+});
+
+test('a module that fails to connect before its manifest is read does not have the key it was given shown, in the output or in the report', (t) => {
+  const at = folder(t, { which: 'refuses-settings' });
+  const ran = kit(at);
+  assert.equal(ran.code, 1, ran.out);
+  assert.ok(ran.out.includes('api_key=<hidden>'), ran.out);
+  assert.ok(!ran.out.includes('kit-echo-key-not-real'), ran.out);
+  const written = join(at, 'kit-report.json');
+  if (existsSync(written)) assert.ok(!readFileSync(written, 'utf8').includes('kit-echo-key-not-real'));
 });
 
 /** What the kit's stand-in models role answers a judge: the second candidate. */
