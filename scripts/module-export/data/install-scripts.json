@@ -2,7 +2,37 @@
   "airtable": {
     "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
   },
+  "attio": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "dealroom": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "dropbox": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "evertrace": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "gmail": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "google-drive": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "granola": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "resend": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
   "slack": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "telegram": {
+    "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
+  },
+  "whatsapp": {
     "better-sqlite3": "the test fake keeps its state in SQLite, and its native part is built by the package's install script"
   }
 }
