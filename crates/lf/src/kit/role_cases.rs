@@ -410,18 +410,48 @@ fn carries_data(answer: &Js) -> Found {
     }
 }
 
-/// "models: models.prices, when listed, prices the names a call writes": `sonnet`, a name every host writes.
+/// "models: models.prices, when listed, prices the names a call writes": `sonnet`, a name every host writes. The whole
+/// table is read as engine-contracts' `ModelsPricesAnswer` reads it: every model's `input` and `output` rates, and any
+/// cache rate it gives, are numbers of 0 or more.
 fn prices_judged(answered: &Answered) -> Found {
     let prices = answer_of("models.prices", answered)?;
-    match prices.get("prices").and_then(|prices| prices.get("sonnet")) {
-        Some(_) => Ok("prices sonnet".into()),
-        None => Err(vec!["models.prices does not price sonnet, a name every host writes".into()]),
+    let Some(Js::Obj(table)) = prices.get("prices") else { return Err(vec![format!("models.prices answered no table of prices by model name (prices): {}", shortened(&prices.to_json()))]) };
+    let mut failures: Vec<String> = table.iter().flat_map(|(model, price)| price_failures(model, price)).collect();
+    if !table.contains_key("sonnet") {
+        failures.push("models.prices does not price sonnet, a name every host writes".into());
     }
+    if failures.is_empty() { Ok("prices sonnet".into()) } else { Err(failures) }
 }
 
+/// What makes `price` other than a `ModelPrice`.
+fn price_failures(model: &str, price: &Js) -> Vec<String> {
+    let shown = shortened(&price.to_json());
+    let Js::Obj(_) = price else { return vec![format!("models.prices prices {model} with no rates: {shown}")] };
+    let mut failures = Vec::new();
+    for (rate, required) in [("input", true), ("output", true), ("cacheRead", false), ("cacheCreation", false)] {
+        let article = if rate.starts_with(['i', 'o']) { "an" } else { "a" };
+        match price.get(rate) {
+            None if required => failures.push(format!("models.prices prices {model} with no {rate} rate (a number of 0 or more dollars per million tokens): {shown}")),
+            None => {}
+            Some(value) if rate_of(Some(value)).is_some() => {}
+            Some(_) => failures.push(format!("models.prices prices {model} with {article} {rate} rate that is not a number of 0 or more dollars per million tokens: {shown}")),
+        }
+    }
+    failures
+}
+
+fn rate_of(value: Option<&Js>) -> Option<f64> {
+    number(value).filter(|rate| rate.is_finite() && *rate >= 0.0)
+}
+
+/// engine-contracts' `isFreePrice`, on a price the contract reads: its input and output rates present and 0, and any
+/// cache rate it gives 0. A price the contract would not read is never free.
 fn sonnet_is_free(prices: &Js) -> bool {
     let Some(sonnet) = prices.get("prices").and_then(|prices| prices.get("sonnet")) else { return false };
-    ["input", "output", "cacheRead", "cacheCreation"].iter().all(|rate| number(sonnet.get(rate)).unwrap_or(0.0) == 0.0)
+    if !price_failures("sonnet", sonnet).is_empty() {
+        return false;
+    }
+    ["input", "output", "cacheRead", "cacheCreation"].iter().all(|rate| rate_of(sonnet.get(rate)).unwrap_or(0.0) == 0.0)
 }
 
 /// "ocr: ocr.prices, when listed, prices a page in dollars".
@@ -521,6 +551,36 @@ mod tests {
         assert!(sonnet_is_free(&answer(r#"{ "prices": { "sonnet": { "input": 0, "output": 0 } } }"#)));
         assert!(!sonnet_is_free(&answer(r#"{ "prices": { "sonnet": { "input": 3, "output": 15 } } }"#)));
         assert_eq!(prices_judged(&Answered::Result(answer(r#"{ "prices": { "haiku": { "input": 1, "output": 5 } } }"#))), Err(vec!["models.prices does not price sonnet, a name every host writes".to_string()]));
+    }
+
+    #[test]
+    fn a_price_table_is_read_as_the_contract_reads_it_and_free_means_rates_present_and_0() {
+        let unpriced = answer(r#"{ "text": "x", "cost": [{ "label": "x", "microdollars": 0 }], "usage": { "inputTokens": 5, "outputTokens": 2 } }"#);
+        // The attack's input: a model with no rates, and a call that spent tokens at a cost of 0.
+        let empty = answer(r#"{ "prices": { "sonnet": {} } }"#);
+        assert_eq!(prices_judged(&Answered::Result(empty.clone())), Err(vec!["models.prices prices sonnet with no input rate (a number of 0 or more dollars per million tokens): {}".to_string(), "models.prices prices sonnet with no output rate (a number of 0 or more dollars per million tokens): {}".to_string()]));
+        assert!(!sonnet_is_free(&empty));
+        assert!(spent_costs(&unpriced, sonnet_is_free(&empty)).is_err());
+        let text = answer(r#"{ "prices": { "sonnet": { "input": "3", "output": 15 } } }"#);
+        assert_eq!(prices_judged(&Answered::Result(text.clone())), Err(vec![r#"models.prices prices sonnet with an input rate that is not a number of 0 or more dollars per million tokens: {"input":"3","output":15}"#.to_string()]));
+        assert!(!sonnet_is_free(&text));
+        let other = answer(r#"{ "prices": { "sonnet": { "input": 3, "output": 15 }, "haiku": { "input": 1, "output": -5, "cacheRead": "x" } } }"#);
+        assert_eq!(
+            prices_judged(&Answered::Result(other)),
+            Err(vec![
+                r#"models.prices prices haiku with an output rate that is not a number of 0 or more dollars per million tokens: {"input":1,"output":-5,"cacheRead":"x"}"#.to_string(),
+                r#"models.prices prices haiku with a cacheRead rate that is not a number of 0 or more dollars per million tokens: {"input":1,"output":-5,"cacheRead":"x"}"#.to_string(),
+            ])
+        );
+        for shape in [r#"{ "prices": [] }"#, r#"{ "prices": { "sonnet": 0 } }"#, r#"{}"#] {
+            assert!(prices_judged(&Answered::Result(answer(shape))).is_err(), "{shape}");
+        }
+        let honest = answer(r#"{ "prices": { "sonnet": { "input": 3, "output": 15, "cacheRead": 0.3 } } }"#);
+        assert_eq!(prices_judged(&Answered::Result(honest.clone())), Ok("prices sonnet".to_string()));
+        assert!(spent_costs(&unpriced, sonnet_is_free(&honest)).is_err());
+        let free = answer(r#"{ "prices": { "sonnet": { "input": 0, "output": 0 } } }"#);
+        assert_eq!(prices_judged(&Answered::Result(free.clone())), Ok("prices sonnet".to_string()));
+        assert_eq!(spent_costs(&unpriced, sonnet_is_free(&free)), Ok("7 tokens, priced free by models.prices".to_string()));
     }
 
     #[test]
