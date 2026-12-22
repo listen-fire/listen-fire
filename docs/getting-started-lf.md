@@ -68,9 +68,11 @@ Run `listen-fire check` after every edit. It lists each mistake with its file an
 Each system you connect is a module: a small separate program that listen-fire starts for you. A module is installed as a folder in `externals/`, holding an `lf-external.yaml` that says how to start it or where to reach it. `listen-fire connect` writes that folder.
 
 ```
-listen-fire modules                  # the modules you can install, and the ones this project has
+listen-fire modules search           # the modules the modules list holds
+listen-fire add <module>             # fetch a module into the project and pin it (see Modules from a registry, below)
+listen-fire modules                  # the modules this project has
 listen-fire modules show <module>    # what a program can read, write and listen to through one module
-listen-fire connect <module>         # install it, and answer its setup questions
+listen-fire connect <module>         # answer its setup questions and write its folder in externals/
 listen-fire modules test <folder>    # for a module's author: run it against its fake, with the vendor's answers broken one way at a time
 ```
 
@@ -127,9 +129,9 @@ To point a module at a fake or a proxy instead of the real provider, add `--base
 
 ### Modules from a registry
 
-No module is published to the registry yet, and the modules that come with listen-fire need no `add`. This section describes the commands as they work for a published module.
+Every adapter, and every plugin except `web`, comes from the modules list: run `listen-fire add <name>` before `listen-fire connect <name>`. `listen-fire modules search` shows what the list holds.
 
-A module that is not bundled with listen-fire comes from a container registry. `listen-fire add` fetches it into the project and pins it. Give it a name, and it finds the registry address in the modules list. Give it a registry address, and it needs no list. `@0.14` takes the newest 0.14 release; with no version, `add` takes the newest release.
+A module comes from a container registry. `listen-fire add` fetches it into the project and pins it. Give it a name, and it finds the registry address in the modules list. Give it a registry address, and it needs no list. `@0.14` takes the newest 0.14 release; with no version, `add` takes the newest release.
 
 ```
 $ listen-fire add @lf/airtable@0.14
@@ -154,7 +156,7 @@ next: listen-fire connect @lf/airtable
 - `install`, `check` and `run` never read the list. If the list cannot be reached, or a module's file is removed from it, the project keeps running what `lf.lock` pins. Only `add` of that name and `update` of that module stop, and they say why.
 - `lf.lock` marks a module added by name with `listed: true`. To take such a module from its address instead, run `listen-fire remove` on it first.
 - `listen-fire remove <module>` takes a module out of `lf-modules/` and `lf.lock`.
-- A bundled module needs no `add`. Adding one pins that version in place of the bundled copy.
+- `web` is the one module that ships with listen-fire, and it needs no `add`.
 - A module can need a newer listen-fire than yours. `add` refuses it before fetching the file, and says to upgrade listen-fire or add an earlier version.
 - A private registry needs a token in `LF_REGISTRY_TOKEN_<HOST>`: the registry's host in upper case, with `.` written `_`, `-` written `__`, and the `:` before a port written `___`. For `ghcr.io` it is `LF_REGISTRY_TOKEN_GHCR_IO`.
 - To read a copy of the list, such as your company's own, set `LF_MODULES_LIST` to its address wherever `add` or `update` run. It is an `https` address, or an `http` address on this machine.
@@ -167,7 +169,7 @@ The file formats are in [the lock contract](contracts/module-lock.md) and [the m
 
 ### Plugins
 
-A plugin adds functions a program can call. `@lf/pdf` turns text into a PDF file and needs no credential. `listen-fire connect @lf/pdf` installs it:
+A plugin adds functions a program can call. `@lf/pdf` turns text into a PDF file and needs no credential. `listen-fire add @lf/pdf` fetches it and `listen-fire connect @lf/pdf` writes its folder:
 
 ```
 # externals/pdf/lf-external.yaml

@@ -20,6 +20,7 @@ URI, and the scopes for records and webhooks (read-write).
 
 ```
 listen-fire init attio-sync && cd attio-sync
+listen-fire add @lf/attio              # fetch the module from the modules list
 listen-fire connect @lf/attio          # client id, client secret, 8976 (Attio issues the webhook secret itself)
 listen-fire credential add --module @lf/attio henry_attio --credential attio     # enter, enter; signs you in in the browser
 cp <this folder>/movements/sync.mvt movements/
