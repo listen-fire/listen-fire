@@ -314,3 +314,43 @@ pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Opt
     let readable = schema.positions.get(root).and_then(|p| p.properties.get(field));
     writable.or(readable).cloned()
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::extract::validate::read_call_reply;
+
+    struct NoFiring;
+
+    impl Firing for NoFiring {
+        type Error = ();
+
+        fn instance_schema(&self, _name: &str) -> Option<&InstanceSchema> {
+            None
+        }
+
+        async fn describe(&self, _slot: &ExprSlot, _scope: &WordsScope) -> Result<String, ()> {
+            Ok(String::new())
+        }
+    }
+
+    const SOURCE: &str = "type Nails = <\"6\\\" nails\" | \"B\">\nnode Pick: \"a pick\" {\n  Kind: <Nails> \"which\"\n}\n";
+
+    #[test]
+    fn a_choice_holding_a_quote_is_offered_and_matched_as_the_value() {
+        let checked = crate::program::join_check(crate::program::parse(SOURCE).unwrap(), &json!({ "diagnostics": [], "stamps": [] })).unwrap();
+        let shape = checked.declarations.root.shapes.get("Pick").unwrap();
+        let spec = crate::executor::ready(build_declaration_spec("Pick", &ShapeLink::declared(shape), &checked.declarations, &NoFiring)).unwrap();
+        let Some(FieldType::Composite(Composite::Enum { options, .. })) = &spec.stages[0].fields[0].type_ else { panic!("{spec:?}") };
+        assert_eq!(options, &["6\" nails".to_string(), "B".to_string()]);
+        // The model answers with the choice it was offered.
+        let reply = crate::env::js_of_serialized(
+            &serde_json::from_str::<Box<serde_json::value::RawValue>>(r#"{"record": {"Kind": {"value": "6\" nails", "evidence": {"item": 0, "quote": "x"}}}}"#).unwrap(),
+        );
+        let read = read_call_reply(&spec, true, &reply).unwrap_or_else(|issues| panic!("{issues:?}"));
+        assert!(read.coercions.values.is_empty(), "{:?}", read.coercions);
+        assert!(format!("{:?}", read.value).contains("6\\\" nails"), "{:?}", read.value);
+    }
+}
