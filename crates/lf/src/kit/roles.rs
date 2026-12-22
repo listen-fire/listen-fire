@@ -190,7 +190,7 @@ async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> 
             });
             // The clean calls' requests, which the vendor's description is checked against; each pass starts its own fake.
             let exchanges = proxy.take();
-            fake.stop().await;
+            fake.stop(hidden).await;
             judgments.extend(match role {
                 Slot::Files => super::files_cases::trouble_passes(&mut asking).await?,
                 Slot::Models | Slot::Ocr | Slot::Judge | Slot::Limiter | Slot::Store | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements => super::role_cases::trouble_passes(&mut asking, role).await?,

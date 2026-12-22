@@ -109,7 +109,7 @@ impl Bench<'_> {
             },
         };
         let exchanges = self.proxy.take();
-        fake.stop().await;
+        fake.stop(&roles::SecretValues::default()).await;
         if let Err(NoRun::Kit(why)) = result {
             return Err(Stop::Kit(why));
         }
@@ -129,7 +129,7 @@ impl Bench<'_> {
             let signed_in = tool::signed_in_again(self.tool, self.facts, &format!("{}{}", self.proxy.url, fake.path)).await;
             self.proxy.take();
             if let Err(stop) = signed_in {
-                fake.stop().await;
+                fake.stop(&roles::SecretValues::default()).await;
                 return Err(match stop {
                     Stop::Module(why) => Stop::Module(format!("the kit could not sign in again on a fresh fake: {why}")),
                     Stop::Kit(why) => Stop::Kit(why),
@@ -153,7 +153,7 @@ impl Bench<'_> {
             Err(no_run) => Err(no_run),
         };
         let exchanges = self.proxy.take();
-        fake.stop().await;
+        fake.stop(&roles::SecretValues::default()).await;
         match answered {
             Err(NoRun::Kit(why)) => Err(Stop::Kit(why)),
             Err(no_run) => Ok(reported(vec![no_run.why().to_string()], None)),
@@ -195,7 +195,7 @@ impl Bench<'_> {
             Err(stop) => Err(stop),
         };
         self.proxy.take();
-        fake.stop().await;
+        fake.stop(&roles::SecretValues::default()).await;
         checked
     }
 }
@@ -444,7 +444,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let show = modules_show(&tool, module).await?;
     if functions::offers_functions(&show) {
         let fake_path = fake.path.clone();
-        fake.stop().await;
+        fake.stop(&roles::SecretValues::default()).await;
         proxy.take();
         let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool, external: None };
         let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
@@ -454,7 +454,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     coverage::never_paging_checked(&plan, &facts.never_pages)?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
-    fake.stop().await;
+    fake.stop(&roles::SecretValues::default()).await;
     proxy.take();
 
     let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool, external: Some(&adapter) };
@@ -658,7 +658,7 @@ async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &facts.filters).await?;
     programs_in_place(&tool, &InPlace { facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: true }).await?;
     let fake_path = fake.path.clone();
-    fake.stop().await;
+    fake.stop(&roles::SecretValues::default()).await;
     proxy.take();
     let run = Bench { facts, proxy: &proxy, tool: &tool, external: None }.run(programs::READ_FUNCTION, None).await?;
     if let Err(no_run) = &run.result {

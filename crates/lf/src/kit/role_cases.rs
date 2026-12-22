@@ -58,6 +58,13 @@ pub(super) fn leaked(secrets: &[(String, String)], passwords: &[(String, String)
         .or_else(|| passwords.iter().find(|(_, password)| holds(password) || holds(&super::description::percent_decoded(password))).map(|(name, _)| format!("the password in the address setting {name}")))
 }
 
+impl Asking<'_, '_> {
+    /// The values of the settings the module's manifest marks secret or as an address.
+    pub(super) fn hidden(&self) -> super::roles::SecretValues {
+        super::roles::SecretValues::of(&self.secrets, &self.passwords)
+    }
+}
+
 /// A role module refused for its key that marks no setting secret: nothing says which value is its key.
 pub(super) fn marks_no_secret(refused: &str) -> String {
     format!("{refused} for the key the vendor refused, and the module's manifest marks no setting secret: mark the setting that holds the key `secret: true`")
@@ -169,7 +176,7 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>, role: Slot) -> R
         let took = started.elapsed();
         let exchanges = asking.proxy.take();
         asking.proxy.trouble(None);
-        fake.stop().await;
+        fake.stop(&asking.hidden()).await;
         let answered = answered?;
         let found = pass_judged(&PassSeen { pass, method, answered: &answered, exchanges: &exchanges, took, answer_ok, secrets: &asking.secrets, passwords: &asking.passwords });
         judged.push(asking.withheld.judged(pass.label(), found)?);
@@ -182,7 +189,7 @@ pub(super) async fn troubling(asking: &Asking<'_, '_>, pass: Pass) -> Result<sup
     let fake = start_fake(asking.facts, FAKE_STARTS_WITHIN).await?;
     if fake.path != asking.fake_path {
         let printed = fake.path.clone();
-        fake.stop().await;
+        fake.stop(&asking.hidden()).await;
         return Err(Stop::Module(format!("the fake printed the path {printed} on a fresh start, {} the first time: base_url_override holds the first, so a fake prints the same path each time", asking.fake_path)));
     }
     asking.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });

@@ -14,6 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 use super::facts::Facts;
+use super::roles::SecretValues;
 
 /// The most lines of what a fake printed that the kit keeps to show.
 const KEPT_LINES: usize = 200;
@@ -112,20 +113,21 @@ impl Drop for Fake {
 }
 
 impl Fake {
-    /// Shows what the fake said when it had already exited: the kit was not done with it.
-    pub async fn stop(self) {
-        if let Some(said) = self.stopped().await {
+    /// Shows what the fake said when it had already exited: the kit was not done with it. A fake sees the module's requests, so
+    /// it may have printed a secret; the text goes through the same hiding as every other text the kit prints.
+    pub async fn stop(self, hidden: &SecretValues) {
+        if let Some(said) = self.stopped(hidden).await {
             eprintln!("{said}");
         }
     }
 
-    async fn stopped(mut self) -> Option<String> {
+    async fn stopped(mut self, hidden: &SecretValues) -> Option<String> {
         let exited = self.child.try_wait().ok().flatten();
         kill_group(&self.child);
         let _ = self.child.kill().await;
         let status = exited?;
         let code = status.code().map_or("no status".to_string(), |code| format!("status {code}"));
-        Some(format!("the fake exited ({code}) before the kit was done with it; it said:\n{}", self.said.text()))
+        Some(hidden.hide(&format!("the fake exited ({code}) before the kit was done with it; it said:\n{}", self.said.text())))
     }
 }
 
@@ -384,13 +386,13 @@ mod tests {
         let fake = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {slow}/v1; sleep 30")]), Duration::from_secs(10)).await.unwrap();
         let error = fake.made_delivery_within(&ask, Duration::from_millis(300)).await.err().unwrap();
         assert_eq!(error, format!("the fake did not make the delivery \"signed\" within 0.3 s (POST {slow}/lf-kit/deliveries/signed)"));
-        fake.stop().await;
+        fake.stop(&SecretValues::default()).await;
 
         let long = door_answering(|| async { hyper::Response::new(Full::new(bytes::Bytes::from(vec![b'a'; MOST_MADE_BYTES + 1]))) }).await;
         let fake = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {long}/v1; sleep 30")]), Duration::from_secs(10)).await.unwrap();
         let error = fake.made_delivery(&ask).await.err().unwrap();
         assert_eq!(error, format!("the fake's delivery \"signed\" is longer than 1 MiB (POST {long}/lf-kit/deliveries/signed): a webhook body is small, so make a smaller one"));
-        fake.stop().await;
+        fake.stop(&SecretValues::default()).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -421,7 +423,7 @@ mod tests {
         assert_eq!(asked[0].0, "/lf-kit/deliveries/signed");
         let told = crate::json::Js::parse(asked[0].1.as_bytes()).unwrap();
         assert_eq!((told.get("baseUrl").and_then(crate::json::Js::as_str), told.get("webhookSecret").and_then(crate::json::Js::as_str)), (Some("http://127.0.0.1:7/v1"), Some("kit-secret")));
-        fake.stop().await;
+        fake.stop(&SecretValues::default()).await;
     }
 
     #[tokio::test]
@@ -429,7 +431,7 @@ mod tests {
         let fake = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:4567/v1; sleep 30"]), Duration::from_secs(10)).await.unwrap();
         assert_eq!(fake.origin, "http://127.0.0.1:4567");
         assert_eq!(fake.path, "/v1");
-        fake.stop().await;
+        fake.stop(&SecretValues::default()).await;
     }
 
     #[tokio::test]
@@ -440,7 +442,7 @@ mod tests {
         }
         for address in ["http://127.0.0.2:4567", "http://localhost:4567", "http://[::1]:4567"] {
             let fake = start_fake(&facts_running(&["sh", "-c", &format!("echo listening {address}; sleep 30")]), Duration::from_secs(10)).await.unwrap_or_else(|e| panic!("{address}: {e}"));
-            fake.stop().await;
+            fake.stop(&SecretValues::default()).await;
         }
     }
 
@@ -498,7 +500,7 @@ mod tests {
             let fake = start_fake(&with_helper(&file), Duration::from_secs(10)).await.unwrap();
             let helper = std::fs::read_to_string(&file).unwrap().trim().to_string();
             assert!(alive(&helper));
-            if drop_it { drop(fake) } else { fake.stop().await }
+            if drop_it { drop(fake) } else { fake.stop(&SecretValues::default()).await }
             gone_within_a_second(&helper).await;
             let _ = std::fs::remove_file(&file);
         }
@@ -514,12 +516,22 @@ mod tests {
     async fn what_a_fake_says_is_shown_only_when_it_exits_before_the_kit_is_done_with_it() {
         let quiet = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; echo seeding >&2; echo seeded; sleep 30"]), Duration::from_secs(10)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(quiet.stopped().await, None);
+        assert_eq!(quiet.stopped(&SecretValues::default()).await, None);
         let early = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; echo out of memory >&2; exit 7"]), Duration::from_secs(10)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let said = early.stopped().await.unwrap();
+        let said = early.stopped(&SecretValues::default()).await.unwrap();
         assert!(said.starts_with("the fake exited (status 7) before the kit was done with it; it said:\n"), "{said}");
         assert!(said.contains("out of memory"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn what_a_fake_said_when_it_exited_early_does_not_quote_a_secret() {
+        let early = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; echo authorization: Bearer kit-key-not-real >&2; exit 7"]), Duration::from_secs(10)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let hidden = SecretValues::of(&[("api_key".to_string(), "kit-key-not-real".to_string())], &[]);
+        let said = early.stopped(&hidden).await.unwrap();
+        assert!(said.contains("authorization: Bearer <hidden>"), "{said}");
+        assert!(!said.contains("kit-key-not-real"), "{said}");
     }
 
     #[tokio::test]
@@ -538,14 +550,14 @@ mod tests {
     async fn a_fake_that_prints_a_line_that_is_not_utf8_before_listening_is_still_reached() {
         let fake = start_fake(&facts_running(&["sh", "-c", "printf 'caf\\351 ready\\n'; echo listening http://127.0.0.1:4567; sleep 30"]), Duration::from_secs(10)).await.unwrap();
         assert_eq!(fake.origin, "http://127.0.0.1:4567");
-        fake.stop().await;
+        fake.stop(&SecretValues::default()).await;
     }
 
     #[tokio::test]
     async fn a_fake_that_prints_a_line_that_is_not_utf8_after_listening_stays_alive() {
         let fake = start_fake(&facts_running(&["sh", "-c", "echo listening http://127.0.0.1:1; sleep 0.2; printf '\\351\\n'; sleep 0.2; echo more; echo more >&2; sleep 30"]), Duration::from_secs(10)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
-        assert_eq!(fake.stopped().await, None, "the fake died after a line that is not UTF-8");
+        assert_eq!(fake.stopped(&SecretValues::default()).await, None, "the fake died after a line that is not UTF-8");
     }
 
     #[tokio::test]
@@ -561,6 +573,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(600)).await;
         let alive = std::process::Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success();
         assert!(alive, "the fake died after printing past its listening line");
-        fake.stop().await;
+        fake.stop(&SecretValues::default()).await;
     }
 }

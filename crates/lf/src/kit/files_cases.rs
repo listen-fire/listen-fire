@@ -219,7 +219,7 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>) -> Result<Vec<Ro
             };
             let exchanges = asking.proxy.take();
             asking.proxy.trouble(None);
-            fake.stop().await;
+            fake.stop(&asking.hidden()).await;
             let trip = trip?;
             let logged = asking.bridge.said_since(mark).await;
             let found = pass_judged(&FilesPassSeen { pass, trip: &trip, exchanges: &exchanges, took, secrets: &asking.secrets, passwords: &asking.passwords, logged: &logged });
