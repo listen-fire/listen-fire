@@ -17,6 +17,16 @@ import { authorization, encodedPath } from './sigv4';
 export const DEFAULT_MAX_FILE_BYTES = 16_777_216;
 /** How long one request to the store may take before the module stops waiting; under the host's 120 s for a files call (`request_timeout_ms`). */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 100_000;
+/** Tries of one request in all (`max_tries`): the same number as the models modules' `retry.attempts`. */
+export const DEFAULT_MAX_TRIES = 4;
+/** The wait before the second try (`retry_wait_ms`), as the models modules' `retry.initialDelayMs`. */
+export const DEFAULT_RETRY_WAIT_MS = 1_000;
+/** What each wait is multiplied by after the first (`retry_growth`), as the models modules' `retry.multiple`. */
+export const DEFAULT_RETRY_GROWTH = 4;
+/** The longest one call may take from its first request to its answer, tries and waits together (`call_budget_ms`); under the host's 120 s for a files call, so the module answers before the host gives up. */
+export const DEFAULT_CALL_BUDGET_MS = 100_000;
+/** The longest a `Retry-After` is waited out (`retry_after_cap_ms`): three waits at the cap stay under the kit's 60 seconds for a store that fails every time. */
+export const DEFAULT_RETRY_AFTER_CAP_MS = 10_000;
 
 export const MANIFEST: WireSlotManifestShape & { settings: WireModuleSettingShape[] } = {
   protocolVersion: 2,
@@ -33,6 +43,11 @@ export const MANIFEST: WireSlotManifestShape & { settings: WireModuleSettingShap
     { name: 'path_style', label: 'true to put the bucket in the address path (MinIO, a bare address) instead of its host name (default false); a base_url_override always uses the path', optional: true },
     { name: 'max_file_bytes', label: `The most bytes of one file put or opened (default ${DEFAULT_MAX_FILE_BYTES})`, optional: true },
     { name: 'request_timeout_ms', label: `How many milliseconds one request to the store may take (default ${DEFAULT_REQUEST_TIMEOUT_MS})`, optional: true },
+    { name: 'max_tries', label: `How many times in all a request is tried when the store answers 429 or 500 and over, or does not answer (default ${DEFAULT_MAX_TRIES}; 1 tries once)`, optional: true },
+    { name: 'retry_wait_ms', label: `How many milliseconds to wait before the second try when the store gave no Retry-After (default ${DEFAULT_RETRY_WAIT_MS})`, optional: true },
+    { name: 'retry_growth', label: `What each wait is multiplied by after the first (default ${DEFAULT_RETRY_GROWTH})`, optional: true },
+    { name: 'retry_after_cap_ms', label: `The longest a Retry-After from the store is waited out, in milliseconds (default ${DEFAULT_RETRY_AFTER_CAP_MS})`, optional: true },
+    { name: 'call_budget_ms', label: `The longest one call may take from its first request to its answer, tries and waits together, in milliseconds; at least request_timeout_ms (default ${DEFAULT_CALL_BUDGET_MS})`, optional: true },
   ],
 };
 
@@ -64,6 +79,11 @@ interface Install {
   secretAccessKey: string;
   maxFileBytes: number;
   requestTimeoutMs: number;
+  maxTries: number;
+  retryWaitMs: number;
+  retryGrowth: number;
+  retryAfterCapMs: number;
+  callBudgetMs: number;
 }
 
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
@@ -94,6 +114,11 @@ function readInstall(settings: Record<string, unknown>): Install {
     const refused = whyRefusedKey(folder);
     if (refused !== undefined) throw new SlotRefusal('bad_setting', `the key_prefix setting ${refused}`);
   }
+  const requestTimeoutMs = whole(settings, 'request_timeout_ms', DEFAULT_REQUEST_TIMEOUT_MS);
+  const callBudgetMs = whole(settings, 'call_budget_ms', DEFAULT_CALL_BUDGET_MS);
+  if (requestTimeoutMs > callBudgetMs) {
+    throw new SlotRefusal('bad_setting', `the request_timeout_ms setting (${requestTimeoutMs}) is more than the call_budget_ms setting (${callBudgetMs}): one request may not be given longer than the whole call`);
+  }
   return {
     bucket,
     region,
@@ -102,7 +127,12 @@ function readInstall(settings: Record<string, unknown>): Install {
     accessKeyId,
     secretAccessKey,
     maxFileBytes: whole(settings, 'max_file_bytes', DEFAULT_MAX_FILE_BYTES),
-    requestTimeoutMs: whole(settings, 'request_timeout_ms', DEFAULT_REQUEST_TIMEOUT_MS),
+    requestTimeoutMs,
+    maxTries: whole(settings, 'max_tries', DEFAULT_MAX_TRIES),
+    retryWaitMs: whole(settings, 'retry_wait_ms', DEFAULT_RETRY_WAIT_MS),
+    retryGrowth: whole(settings, 'retry_growth', DEFAULT_RETRY_GROWTH),
+    retryAfterCapMs: whole(settings, 'retry_after_cap_ms', DEFAULT_RETRY_AFTER_CAP_MS),
+    callBudgetMs,
   };
 }
 
@@ -148,11 +178,14 @@ export interface Reaching {
   /** The host's `base_url_override` for this install: a store that is not AWS (MinIO, R2, a test fake). */
   baseUrl: string | undefined;
   now(): number;
+  /** Waits between two tries of a request. */
+  sleep(ms: number): Promise<void>;
 }
 
 interface Reply {
   status: number;
   contentLength: number | undefined;
+  retryAfter: string | null;
   body(): Promise<Uint8Array>;
 }
 
@@ -181,12 +214,12 @@ const DEFAULT_PORT: Record<string, string> = { http: ':80', https: ':443' };
 const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 
 /**
- * One signed request. The request is built whole, its address, headers and signature, before anything is sent, so a
+ * One signed request, sent once. The request is built whole, its address, headers and signature, before anything is sent, so a
  * throw while building is an ordinary refusal; a request that was then not answered in time, or whose sending
  * failed, throws `NoAnswer`; any answer, a failure too, is handed to `read`. `request_timeout_ms` holds until `read` ends, its
  * reading of the answer's body included.
  */
-async function send<T>(install: Install, reaching: Reaching, request: { method: string; key: string; body?: Uint8Array; contentType?: string }, read: (reply: Reply) => Promise<T>): Promise<T> {
+async function sendOnce<T>(install: Install, reaching: Reaching, request: Request, limit: { ms: number; setting: string }, read: (reply: Reply) => Promise<T>): Promise<T> {
   const { scheme, host, root } = address(install, reaching.baseUrl);
   const path = `${root}/${encodedPath(request.key)}`;
   const payloadHash = toHex(sha256(request.body ?? new Uint8Array(0)));
@@ -206,7 +239,7 @@ async function send<T>(install: Install, reaching: Reaching, request: { method: 
   const url = `${scheme}://${host}${path}`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new NoAnswer(`no answer within the request_timeout_ms setting, ${install.requestTimeoutMs} ms`)), install.requestTimeoutMs);
+    timer = setTimeout(() => reject(new NoAnswer(`no answer within the ${limit.setting} setting, ${limit.ms} ms`)), limit.ms);
   });
   // Raced again by every body read; one nobody races still settles without an unhandled rejection.
   timedOut.catch(() => undefined);
@@ -223,6 +256,7 @@ async function send<T>(install: Install, reaching: Reaching, request: { method: 
     return await read({
       status: fetched.status,
       contentLength: Number.isSafeInteger(length) && fetched.headers.get('content-length') !== null ? length : undefined,
+      retryAfter: fetched.headers.get('retry-after'),
       body: async () => new Uint8Array(await Promise.race([fetched.arrayBuffer(), timedOut])),
     });
   } finally {
@@ -231,6 +265,72 @@ async function send<T>(install: Install, reaching: Reaching, request: { method: 
 }
 
 class NoAnswer extends Error {}
+
+interface Request {
+  method: string;
+  key: string;
+  body?: Uint8Array;
+  contentType?: string;
+}
+
+/** A try that is to be made again, after `waitMs`. */
+class Again {
+  constructor(readonly status: number, readonly waitMs: number) {}
+}
+
+/** Whether a try that got this answer is made again; any other status is final. */
+const triedAgainAfter = (status: number): boolean => status === 429 || status >= 500;
+
+/** The wait after the `failed`th try: the store's whole seconds of `Retry-After` up to the cap, else a short wait that grows. */
+function waitAfter(install: Install, failed: number, retryAfter: string | null): number {
+  const seconds = retryAfter !== null && /^\d{1,6}$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) : undefined;
+  if (seconds !== undefined) return Math.min(seconds * 1000, install.retryAfterCapMs);
+  return install.retryWaitMs * install.retryGrowth ** (failed - 1);
+}
+
+/**
+ * One request, tried again while the store answers 429 or 500 and over, or does not answer, up to `max_tries` tries in
+ * all and within `call_budget_ms` from the first request to the answer. A try is the same request again (the same key, the
+ * same body bytes), signed afresh. Trying a put again is sound whether or not an earlier try stored it: the same bytes
+ * under the same key are the same object. `read` is told whether an earlier try may have stored the object (it was
+ * answered 500 or over, or not answered), since a final answer of any kind then no longer proves the object is not there.
+ * A try is cut at what is left of the budget; a wait that would leave none is not made, and the call answers as when the
+ * tries are used up, saying the budget was reached.
+ */
+async function send<T>(install: Install, reaching: Reaching, request: Request, read: (reply: Reply, earlierMayHaveStored: boolean) => Promise<T>): Promise<T> {
+  const began = reaching.now();
+  const budgetEnds = (waitMs: number) => reaching.now() - began + waitMs >= install.callBudgetMs;
+  const budgetNote = (tried: number) => `the call_budget_ms setting, ${install.callBudgetMs} ms, was reached after ${tried} ${tried === 1 ? 'try' : 'tries'}`;
+  let earlierMayHaveStored = false;
+  for (let tried = 1; ; tried += 1) {
+    const left = install.callBudgetMs - (reaching.now() - began);
+    const limit = left < install.requestTimeoutMs ? { ms: Math.max(1, left), setting: 'call_budget_ms' } : { ms: install.requestTimeoutMs, setting: 'request_timeout_ms' };
+    const last = tried >= install.maxTries;
+    let outcome: T | Again;
+    try {
+      outcome = await sendOnce(install, reaching, request, limit, async (reply) => {
+        if (last || !triedAgainAfter(reply.status)) return read(reply, earlierMayHaveStored);
+        const waitMs = waitAfter(install, tried, reply.retryAfter);
+        if (!budgetEnds(waitMs)) return new Again(reply.status, waitMs);
+        try {
+          return await read(reply, earlierMayHaveStored);
+        } catch (error) {
+          throw error instanceof SlotRefusal ? new SlotRefusal(error.code, `${error.message}; ${budgetNote(tried)}`, error.data) : error;
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof NoAnswer) || last) throw error;
+      earlierMayHaveStored = true;
+      const waitMs = waitAfter(install, tried, null);
+      if (budgetEnds(waitMs)) throw new NoAnswer(`${error.message}; ${budgetNote(tried)}`);
+      await reaching.sleep(waitMs);
+      continue;
+    }
+    if (!(outcome instanceof Again)) return outcome;
+    earlierMayHaveStored ||= outcome.status >= 500;
+    await reaching.sleep(outcome.waitMs);
+  }
+}
 
 /** The text of a store's failure answer: its status, its error code and message. */
 async function failureText(reply: Reply): Promise<string> {
@@ -244,7 +344,7 @@ async function failureText(reply: Reply): Promise<string> {
   }
   const code = /<Code>([^<]{1,100})<\/Code>/.exec(body)?.[1];
   const message = /<Message>([^<]{1,500})<\/Message>/.exec(body)?.[1];
-  const hint = reply.status === 403 ? ': check access_key_id, secret_access_key, region and the bucket\'s policy' : '';
+  const hint = reply.status === 401 || reply.status === 403 ? ': check access_key_id, secret_access_key, region and the bucket\'s policy' : '';
   return `the store answered ${reply.status}${code !== undefined ? ` (${code})` : ''}${message !== undefined ? `: ${message}` : ''}${hint}`;
 }
 
@@ -269,10 +369,11 @@ async function put(params: Record<string, unknown>, install: Install, reaching: 
   if (body === undefined) throw new SlotRefusal('bad_request', 'files.put: bytes: expected the file, base64');
   const contentType = typeof params.contentType === 'string' && params.contentType !== '' ? params.contentType : 'application/octet-stream';
   try {
-    await send(install, reaching, { method: 'PUT', key, body, contentType }, async (reply) => {
-      // S3 can keep the object and still answer 500 or 503.
-      if (reply.status >= 500) throw new SlotRefusal(MAY_HAVE_STORED_CODE, await failureText(reply));
-      if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
+    await send(install, reaching, { method: 'PUT', key, body, contentType }, async (reply, earlierMayHaveStored) => {
+      if (reply.status >= 200 && reply.status < 300) return;
+      // S3 can keep the object and still answer 500 or 503; an earlier try that was answered so or not answered may have kept it too.
+      if (reply.status >= 500 || earlierMayHaveStored) throw new SlotRefusal(MAY_HAVE_STORED_CODE, await failureText(reply));
+      throw await refused(reply);
     });
   } catch (error) {
     if (!(error instanceof NoAnswer)) throw error;

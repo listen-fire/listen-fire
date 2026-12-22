@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The offline proof's install (scripts/against-local-engine.sh, step 3): `pnpm install --offline` in the written repository, pinning what the
+# The offline proof's install (scripts/against-local-engine.sh, step 3): `pnpm install --offline` (as the release's test job installs: the install scripts of the packages the root package.json names in pnpm.onlyBuiltDependencies run, no other) in the written repository, pinning what the
 # store lacks, one package for each try (scripts/offline-pins.mjs). A pin is never made twice, so the tries are bounded by the dependency lines
 # of the modules' closure in the engine's lock file, up to a hard cap. Exits 0 when an install finished, 1 when the tries ran out while it was
 # still pinning, or when pnpm failed for a reason a pin cannot mend (what it could not find is printed).

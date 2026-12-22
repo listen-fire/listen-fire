@@ -39,7 +39,7 @@ interface net {
 }
 ```
 
-- The file is `packages/module-kit/wit/module.wit`. The world `limiter-component` imports `host` and `net`.
+- The file is `packages/module-kit/wit/module.wit`. The world `limiter-component` imports `host`, `net` and a monotonic clock (`wasi:clocks/monotonic-clock@0.3.0`), which only counts forward and lets a limiter bound the time its database takes.
 - Every function answers an error as text. The refusals are listed [below](#what-each-refusal-says).
 - A module speaks the database's protocol over `write` and `read` itself. `limiter=@lf/postgres` uses tokio-postgres for that.
 - A connection is two halves. A read can wait for the server while a write goes, which a database driver needs.

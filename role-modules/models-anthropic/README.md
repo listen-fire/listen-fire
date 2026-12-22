@@ -44,4 +44,4 @@ corepack pnpm --filter @lf/models-anthropic-module build:component
 pnpm --filter @lf/models-anthropic-module test
 ```
 
-The build writes `dist/models-anthropic.wasm`. The tests run against a fake Messages API on this machine; no test calls Anthropic. `crates/module-component/tests/models_anthropic.rs` loads the built component with the module runtime's own loader.
+The build writes `dist/models-anthropic.wasm`. `listen-fire modules test .`, run in this folder after the build, judges the module on the models role's cases against a fake Messages API (`__test__/serve_fake.ts`, started from the `lf.kit` block of `package.json`; it needs no key or network). The tests run against a fake Messages API on this machine; no test calls Anthropic. `crates/module-component/tests/models_anthropic.rs` loads the built component with the module runtime's own loader.

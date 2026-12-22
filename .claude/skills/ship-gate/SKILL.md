@@ -46,6 +46,9 @@ Gates everything accumulated on local main since the last gate.
    - `pnpm docs:build`.
    - `node scripts/check-engine-boundary.cjs` and
      `node scripts/check-module-boundary.cjs`: both exit 0.
+   - The export scripts' tests: `node --test scripts/module-export/move-module.test.mjs < /dev/null`
+     (the whole set; it holds the copies of the Rust limiter equal to their
+     originals and its toolchain pin equal to the repository's).
 2. **Green** → report gate-passed; push only if the user has asked for a push,
    and only on the exact commit the gate passed.
 3. **Red** → dispatch a fix-up agent (the `implementer` agent) carrying ONLY:

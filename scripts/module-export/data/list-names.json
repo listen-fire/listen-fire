@@ -1,0 +1,18 @@
+{
+  "wake-cloud-tasks": {
+    "listed": { "wake": "@lf/gcp-cloud-tasks" },
+    "holdsKey": true
+  },
+  "document-ai": {
+    "listed": { "ocr": "@lf/gcp-document-ai" },
+    "holdsKey": true
+  },
+  "models": {
+    "listed": { "models": "@lf/gcp-vertex-ai", "ocr": "@lf/gcp-vertex-ai" },
+    "holdsKey": true
+  },
+  "s3-files": {
+    "listed": {},
+    "holdsKey": false
+  }
+}

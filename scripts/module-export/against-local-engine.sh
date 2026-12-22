@@ -2,13 +2,15 @@
 # Proves the modules here against an engine checkout on this machine, with no
 # network: the engine's packages as npm would receive them (packed from the
 # checkout), every module's checks (scripts/check-module.sh), its tested npm
-# tarball loaded in Node, its publish from a version tag
-# (scripts/publish-module.sh --checked, npm left out) to the engine's fake
-# registry from a copy that holds only the files the check tested, as
-# publish.yml's publish job does, the same tag again, and `listen-fire add` of
-# the published address and `check` in a new project. The publish goes to the
-# fake registry because the script sets LF_PUBLISH_TO, which
-# scripts/publish-module.sh uses in place of the module's publishTo.
+# tarball loaded in Node, the push of its component from a version tag
+# (scripts/push-component.sh) to the engine's fake registry from a copy that
+# holds only the files the check tested, as publish.yml's push-component job
+# does, then the npm step (scripts/publish-module.sh --checked, npm left out)
+# with no listen-fire to resolve, as publish.yml's publish job runs it, the
+# same tag again, and `listen-fire add` of the published address and `check` in
+# a new project. The push goes to the fake registry because the script sets
+# LF_PUBLISH_TO, which scripts/push-component.sh uses in place of the module's
+# publishTo.
 #
 #   LF_PROGRAMS=<listen-fire built from the engine checkout> scripts/against-local-engine.sh <engine checkout> <tarball folder>
 #
@@ -40,6 +42,22 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 lf="${LF_PROGRAMS:-}"
 [ -n "$lf" ] || { echo "Expected LF_PROGRAMS to name the listen-fire built from $engine (cargo build there writes target/debug/listen-fire); found it unset." >&2; exit 2; }
 [ -x "$lf" ] || { echo "Expected LF_PROGRAMS to name a listen-fire program; found $lf, which is not a program." >&2; exit 2; }
+
+# The tests of the move write modules from fixtures/release-template, which copy the template's two workflows; a proof on a template that has
+# moved on would pass on text the tests never saw. LF_MODULE_TEMPLATE names the template repository the move was given.
+fixtures="$engine/scripts/module-export/fixtures/release-template"
+template_unnamed=""
+if [ -z "${LF_MODULE_TEMPLATE:-}" ]; then
+  template_unnamed=1
+else
+  for workflow in check.yml publish.yml; do
+    copy="$LF_MODULE_TEMPLATE/.github/workflows/$workflow"
+    [ -f "$fixtures/$workflow" ] || { echo "$fixtures/$workflow is missing: the fixtures must hold the template's $workflow." >&2; exit 2; }
+    [ -f "$copy" ] || { echo "$copy is missing: LF_MODULE_TEMPLATE must name the template repository." >&2; exit 2; }
+    cmp -s "$fixtures/$workflow" "$copy" || { echo "$workflow differs between the fixtures ($fixtures/$workflow) and the template ($copy): either the fixtures or the template copy is old. Copy the template's file into the fixtures (and change the commit in the fixtures' README.md), or bring the template copy up to date." >&2; exit 2; }
+  done
+  echo "the fixtures of the move's tests equal the template's check.yml and publish.yml"
+fi
 
 # The engine's packages a module installs, packed in dependency order.
 PACKAGES=(handbook movement-lang engine-contracts module-runtime movement-engine module-kit fake-channels)
@@ -92,6 +110,7 @@ stand_ins="$scratch/stand-ins.txt"
 : >"$stand_ins"
 skip() { echo "skipped: $1"; echo "$1" >>"$skips"; }
 stood_in() { echo "stood in for: $1"; echo "$1" >>"$stand_ins"; }
+[ -z "$template_unnamed" ] || skip "release-template: LF_MODULE_TEMPLATE named no template, so the fixtures of the move's tests were not compared with the template's workflows"
 # What the packing left in the engine checkout: nothing, or each path changed.
 # Paths already changed before the first pack (untracked build output, say) are the caller's, not the packing's.
 engine_before="$(git -C "$engine" status --short | sort)"
@@ -336,6 +355,9 @@ for module in "${modules[@]}"; do
       grep -qF "$said" "$scratch/wrong-tag.err" || { cat "$scratch/wrong-tag.err" >&2; echo "Expected the refusal of the tag $wrong to say \"$said\"; it did not." >&2; exit 1; }
       cat "$scratch/wrong-tag.err"
     done
+    step "6. $module: the verify job's judge reads the packed file: every file in it is a committed file, the list made again here or built output, and its package.json is the committed one"
+    # The folder is the checkout the file was packed from (its dist/ holds the build), so this is the judge on a file a real pnpm pack made.
+    (cd "$scratch/repo" && trap 'rm -f "modules/$module/npm-shrinkwrap.json"' EXIT && node scripts/make-shrinkwrap.mjs "modules/$module" --lock pnpm-lock.yaml && node scripts/judge-packed.mjs "modules/$module" ".checked/$module.tgz" --list "modules/$module/npm-shrinkwrap.json")
     job="$scratch/publish-job-$module"
     mkdir "$job"
     (cd "$here" && tar -c --exclude node_modules --exclude dist --exclude kit-report.json --exclude .programs --exclude .checked .) | tar -x -C "$job"
@@ -377,8 +399,11 @@ for module in "${modules[@]}"; do
   mkdir "$job/modules/$module/dist"
   cp "$scratch/repo/$component" "$job/$component"
   [ ! -e "$job/node_modules" ] || { echo "Expected no node_modules in $job, as in the publish job; found one." >&2; exit 1; }
-  step "6. $module: publish the checked files from the tag $module-v$version to the fake registry, npm left out"
-  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") | tee "$scratch/published.out"
+  step "6. $module: push the checked component from the tag $module-v$version to the fake registry, as the push-component job does"
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") | tee "$scratch/published.out"
+  step "6. $module: the npm step as the publish job runs it, npm left out, with no listen-fire to resolve"
+  # A program that does not exist: the npm step must never resolve listen-fire, so naming none it could run makes any attempt fail.
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 LF_PROGRAMS="$scratch/no-listen-fire-here" scripts/publish-module.sh --checked "modules/$module") | tee -a "$scratch/published.out"
   listed="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/published.out" | sort -u)"
   [ -n "$listed" ] || { echo "Expected the publish to end with the line to add to the modules list, \"$version\": \"sha256:…\"; found none." >&2; exit 1; }
   # LF_SKIP_NPM ends the run at "Nothing is staged on npm", so that line stands for the npm step's start: the line for the list must come before it, or a failing npm step would leave the person without it.
@@ -392,7 +417,7 @@ for module in "${modules[@]}"; do
   fi
   grep -qF "Until it is listed, a project adds it by its address: listen-fire add $LF_PUBLISH_TO@$version" "$scratch/published.out" || { echo "Expected the publish to say that until it is listed, the module is added by its address; it did not." >&2; exit 1; }
   step "6. $module: the same tag again, as a rerun of the same run, finds the tested file in the registry and goes on to npm"
-  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
   grep -qF "the file this run's check tested. An earlier attempt of this run published it" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected the same tag again to say the registry holds the file this run's check tested; it did not." >&2; exit 1; }
   tail -3 "$scratch/again.out"
   listed_again="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/again.out" | sort -u)"
@@ -415,19 +440,14 @@ for module in "${modules[@]}"; do
   # end is not a component, and publish refuses that before it asks the registry.
   printf '\000\006\005other' >>"$other/$component"
   rebuilt="$(node "$here/scripts/sha256.mjs" "$other/$component")"
+  # The push reads the component and the first line of the record; a role module's record holds that line alone.
   if [ "$npm_package" = false ]; then
-    # A role module has no npm tarball: its record holds the component alone.
     printf '%s  %s\n' "$rebuilt" "$component" >"$other/.checked/$module.sha256"
   else
-    # Its npm tarball carries that file, so the publish gets as far as the registry.
-    mkdir "$scratch/repack-$module"
-    tar -xzf "$other/.checked/$module.tgz" -C "$scratch/repack-$module"
-    cp "$other/$component" "$scratch/repack-$module/package/${component#modules/$module/}"
-    tar -czf "$other/.checked/$module.tgz" -C "$scratch/repack-$module" package
-    repacked="$(node "$here/scripts/sha256.mjs" "$other/.checked/$module.tgz")"
-    printf '%s  %s\n%s  %s\n' "$rebuilt" "$component" "$repacked" ".checked/$module.tgz" >"$other/.checked/$module.sha256"
+    printf '%s  %s\n%s\n' "$rebuilt" "$component" "$(sed -n 2p "$other/.checked/$module.sha256")" >"$other/.checked/$module.sha256.new"
+    mv "$other/.checked/$module.sha256.new" "$other/.checked/$module.sha256"
   fi
-  if (cd "$other" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 scripts/publish-module.sh --checked "modules/$module") >"$scratch/other.out" 2>&1; then
+  if (cd "$other" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/other.out" 2>&1; then
     echo "Expected a publish of another build of $name $version to stop; it went through." >&2
     exit 1
   fi
@@ -445,8 +465,15 @@ for module in "${modules[@]}"; do
       cd "$scratch/project/proj" && "$lf" modules show "$written" --json | node -e '
         const shown = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
         const made_up = { bucket: "proof-bucket", region: "eu-west-1", access_key_id: "AKIAPROOFPROOFPROOF", secret_access_key: "proof-secret-not-real", api_key: "proof-api-key-not-real" };
+        // A database the module opens on connect (a limiter), by its setting: the one the check ran the kit against, never a made up one.
+        const database = ["url"];
         for (const { name, optional } of shown.settings) {
           if (optional) continue;
+          if (database.includes(name)) {
+            if (!process.env.LF_KIT_DATABASE_URL) { console.error(`Expected LF_KIT_DATABASE_URL to give the database ${shown.module} opens on connect (its setting ${name}); found it unset.`); process.exit(1); }
+            console.log(`${name}=${process.env.LF_KIT_DATABASE_URL}`);
+            continue;
+          }
           if (!Object.hasOwn(made_up, name)) { console.error(`Expected the proof to hold a made up value for the setting ${name} of ${shown.module}; it holds none: add it to the table in scripts/against-local-engine.sh.`); process.exit(1); }
           console.log(`${name}=${made_up[name]}`);
         }
@@ -468,7 +495,7 @@ for module in "${modules[@]}"; do
       stand_in_sha="$(node "$here/scripts/sha256.mjs" "$stand_in_built")"
       stand_in_version="$(node -p 'require(process.argv[1]).version' "$stand_in_folder/package.json")"
       stand_in_date="$(date -r "$stand_in_built" '+%Y-%m-%d %H:%M')"
-      stood_in "$module: the models role is filled by the engine's built $stand_in, which is not part of this module ($stand_in_built, $stand_in_sha, built $stand_in_date), and no judge call was made: the kit does not run for a role module"
+      stood_in "$module: the models role is filled by the engine's built $stand_in, which is not part of this module ($stand_in_built, $stand_in_sha, built $stand_in_date), and no judge call was made in this project: the kit run asks its own stand in"
       "$lf" modules publish "$stand_in_folder" --to "$stand_in_address"
       (cd "$scratch/project/proj" \
         && "$lf" add "$stand_in_address@$stand_in_version" --yes \

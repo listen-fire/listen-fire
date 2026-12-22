@@ -1,0 +1,106 @@
+name: check
+# Checks each module a change touches, as scripts/check-module.sh does: its
+# types, unit tests, npm package and component, a publish dry run, and
+# listen-fire's module tests with the releases scripts/programs.mjs names.
+# The modules are the folders of modules/. A change outside modules/ (programs.json,
+# a script, the root package files) checks every module in modules/. Nothing
+# here reads a secret. The last job, "modules checked", passes only when the
+# check of each touched module passed, or when the change touched no module:
+# it is the one check a branch rule requires. Its first job also runs the
+# template's own tests (test/ and scripts/move-module.test.mjs), with Node and
+# git only; a module's repository written from this template has neither file.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run; each push to main runs to the end.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  touched:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      folders: ${{ steps.touched.outputs.folders }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+      # The template's own tests (the release workflow run against stand ins, and the move script). They need only Node and git.
+      # A module's repository written from this template carries neither, so there the steps are skipped.
+      - name: The template's own tests
+        if: hashFiles('test/*.test.mjs') != ''
+        run: node --test 'test/*.test.mjs'
+      - name: The move script's tests
+        if: hashFiles('scripts/move-module.test.mjs') != ''
+        run: node --test scripts/move-module.test.mjs
+      - id: touched
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            folders="$(node scripts/touched-modules.mjs --all)"
+          else
+            # --no-renames: a file moved from one module to another lists both paths, so both modules are checked.
+            folders="$(git diff --no-renames --name-only "$BASE" HEAD | node scripts/touched-modules.mjs)"
+          fi
+          echo "$folders"
+          echo "folders=$folders" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: touched
+    if: needs.touched.outputs.folders != '[]'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: ${{ fromJSON(needs.touched.outputs.folders) }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v3.0.0
+        with:
+          version: 9
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+          cache: "pnpm"
+      - name: Check ${{ matrix.folder }}
+        env:
+          FOLDER: ${{ matrix.folder }}
+        run: scripts/check-module.sh "$FOLDER"
+
+  checked:
+    name: modules checked
+    needs: [touched, check]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Every module the change touched passed its check
+        env:
+          TOUCHED: ${{ needs.touched.result }}
+          CHECKED: ${{ needs.check.result }}
+        run: |
+          [ "$TOUCHED" = success ] || { echo "Expected the job that lists the touched modules to succeed; it ended $TOUCHED."; exit 1; }
+          case "$CHECKED" in
+            success) echo "Every module the change touched passed its check." ;;
+            skipped) echo "The change touched no module, so no module needed a check." ;;
+            *) echo "Expected every module's check to pass; the checks ended $CHECKED."; exit 1 ;;
+          esac

@@ -8,13 +8,15 @@
     "node": ">=24.20.0 <25"
   },
   "scripts": {
-    "build:component": "node build.mjs"
+    "build:component": "node build.mjs",
+    "test": "cargo test --locked --lib"
   },
   "lf": {
     "name": "@lf/postgres",
     "role": "limiter",
     "component": "dist/limiter-postgres.wasm",
     "capabilities": ["connect"],
-    "reaches": []
+    "reaches": [],
+    "kit": {}
   }
 }

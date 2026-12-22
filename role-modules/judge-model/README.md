@@ -18,6 +18,10 @@ listen-fire add judge=@lf/model
 
 Then name it in `lf.yaml`: `core: { judge: "@lf/model" }`. It has no settings to connect. The models role it asks must be filled and connected ([the judge slot](../../docs/contracts/judge-slot.md)).
 
+## The kit's test run
+
+`listen-fire modules test .` gives this judge a stand-in models role that answers what `lf.kit.models` in `package.json` declares, and judges four things. A question is answered with a candidate or with none. The judge asks through the host, and each call is charged once. It declines, naming why, when the models role fails every call. It picks none when the models role answers text it did not ask for. The run never judges whether a verdict picks the right record, because the stand-in answers whatever the block says; that stays with the recording above.
+
 ## What it leaves out of the recording
 
 - It has no client of Jev, the outside service the Node judge could ask whether two records are the same. A language model decides every question.

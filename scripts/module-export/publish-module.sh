@@ -4,6 +4,11 @@
 # tested. Two builds of one source do not give the same file, so nothing here
 # builds: without --checked, it runs the check first and publishes what the
 # check built. A module that fills a role (lf.role) has no npm package.
+# This script never resolves listen-fire. The component is pushed by
+# scripts/push-component.sh, its own script: by hand (no --checked) this
+# script runs it after the check and before npm; with --checked it never runs
+# it, because publish.yml's push-component job pushed the component before
+# this script's job started, and this script's job holds the npm right.
 #
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh <module folder>
 #   GITHUB_REF_NAME=<tag> scripts/publish-module.sh --checked <module folder>
@@ -16,27 +21,21 @@
 # GitHub Actions it also stops unless the tag is on a commit of the default
 # branch (scripts/tag-on-default-branch.sh); elsewhere it says it did not check.
 #
-# --checked publishes the files a check already made in this run: the
-# component and the npm tarball, whose sha256s the check wrote to
-# .checked/<folder name>.sha256. It installs none of the module's packages and
-# runs none of its code. publish.yml's publish job uses it, with the files its
-# check job uploaded. If the registry already has the version, it compares the
-# registry's file with the tested one: the same file means an earlier attempt
-# published it, so it goes on to npm; any other file stops it.
-# --npm-only stages the npm package and publishes nothing to the registry: for
-# a tag whose component the registry already has, when staging on npm failed.
-# LF_SKIP_NPM=1 publishes the component and stages nothing on npm.
-# The listen-fire that publishes is programs.json's newest, or LF_PROGRAMS.
-# The registry address is publishTo in the module's package.json. LF_PUBLISH_TO,
-# when set, is given instead: scripts/against-local-engine.sh uses it to publish
-# to a registry on this machine.
-# A published version is not yet listed. A run that finds the registry holding
-# the version, by publishing it or by finding it already there, says which line
-# to add to the modules list and that until then the module is added by its
-# address. It says so right then, before npm, and again as its last lines.
-# LF_PUBLISH_TO is refused in GitHub Actions; elsewhere the script says, before
-# it sends anything, where it publishes and what publishTo says (not under
-# --npm-only, which sends nothing to the registry).
+# --checked stages the npm tarball a check already made in this run, whose
+# sha256 the check wrote to .checked/<folder name>.sha256 with the
+# component's. It installs none of the module's packages and runs none of its
+# code. publish.yml's publish job uses it, with the files the job before it
+# uploaded (the verify job's). For a module with a component it checks that
+# the tarball carries the tested component, read from the tarball by the
+# strict reader (filesIn in scripts/install-matches-shrinkwrap.mjs, the way
+# listen-fire add reads a package file), with nothing unpacked and no tar;
+# it pushes nothing.
+# --npm-only stages the npm package and pushes nothing: for a tag whose
+# component the registry already has, when staging on npm failed.
+# LF_SKIP_NPM=1 stages nothing on npm (by hand, after the push).
+# A published version is not yet listed. scripts/push-component.sh says which
+# line to add to the modules list as soon as the registry holds the version;
+# by hand this script says it again as its last lines.
 # Every route that stages the npm tarball goes through this script's one `npm
 # stage`, and just before it the tarball is run through
 # scripts/install-matches-shrinkwrap.mjs (the install listen-fire add does,
@@ -44,13 +43,23 @@
 # nothing, with or without --checked and under --npm-only. One statement
 # replaces the gate here: --gate-passed <sha512> says the gate passed, in an
 # earlier job, for the file with that sha512 (as npm writes it, sha512-<base64>).
-# publish.yml's publish job gives it, so that the job that can publish fetches
-# nothing from any registry. It is accepted only with --checked, only in GitHub
-# Actions, and only when the tarball's own sha512 equals it, checked before
-# anything is published; any other case is refused, never turned into a run of
-# the gate. It is a guard against a mistake: whoever can edit the workflow or
-# set GITHUB_ACTIONS can state it falsely, and that is the publisher's own
-# right. By hand, with no --gate-passed, the gate runs here. The gate reads the
+# publish.yml's publish job gives it, so that the job that can publish installs
+# no package and runs no install check (whose npm fetches the list's packages).
+# In that form this script runs node, git, npm (its --version and the one
+# stage) and the shell's own tools (mktemp, tee, grep, cat), and no installer,
+# for a module with a component as for a process module. It is accepted only
+# with --checked, only in GitHub Actions, and only when the tarball's own sha512
+# equals it, checked before anything is published; any other case is refused,
+# never turned into a run of the gate. It is a guard against a mistake: whoever
+# can edit the workflow or set GITHUB_ACTIONS can state it falsely, and that is
+# the publisher's own right. Code that runs in the job that gives it, before the
+# gate, could state it falsely too (by changing the file, the gate script or the
+# job's output). A process module's publish.yml gives it from the verify job, a
+# fresh checkout in which none of the repository's packages is installed. A
+# module with a component's publish.yml gives it from the judge job, which
+# installs no package and judges the files the verify job uploaded; that verify job
+# installs the packages and runs the whole check, so the built files are its
+# word. By hand, with no --gate-passed, the gate runs here. The gate reads the
 # npm registry; LF_NPM_REGISTRY names another, for a test, as an http address
 # on 127.0.0.1, and is refused in GitHub Actions. LF_OFFLINE_PROOF=1 marks a
 # run that is an offline proof, which cannot reach the registry: such a run
@@ -85,7 +94,6 @@ fi
 folder="$(cd "$1" && pwd)"
 name="$(basename "$folder")"
 [ "$folder" = "$root/modules/$name" ] && [ -f "$folder/package.json" ] || { echo "Expected a module folder with a package.json in $root/modules; found $1." >&2; exit 1; }
-source "$root/scripts/program.sh"
 read_module() { node "$root/scripts/read-module.mjs" "$folder" "$1"; }
 
 kind="$(read_module kind)"
@@ -93,19 +101,11 @@ version="$(read_module version)"
 package="$(read_module package)"
 if [ "$kind" = process ]; then
   module="$package"
-  publish_to=""
 else
   module="$(read_module name)"
-  publish_to="$(read_module publish-to)"
 fi
 # Text from outside (an address from the environment or a package.json) is shown as a JSON string, so a control character in it cannot drive the terminal.
 shown() { node -p 'JSON.stringify(process.argv[1])' "$1"; }
-# Under --npm-only nothing goes to the registry, so there is no address to announce.
-if [ -n "${LF_PUBLISH_TO:-}" ] && [ "$npm_only" = false ] && [ "$kind" != process ]; then
-  # Its own statement, so that a failed read stops the script with the reader's message.
-  declared="$(env -u LF_PUBLISH_TO node "$root/scripts/read-module.mjs" "$folder" publish-to)"
-  echo "Publishing to $(shown "$publish_to") (LF_PUBLISH_TO), not to $(shown "$declared"), which is publishTo in modules/$name/package.json." >&2
-fi
 # The registry the gate installs from: npm's, or, for a test, an http address on this machine's loopback.
 gate_registry="https://registry.npmjs.org/"
 if [ -n "${LF_NPM_REGISTRY:-}" ]; then
@@ -127,9 +127,6 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
 else
   echo "Not checked that $tag is on a commit of the default branch: that check runs only in GitHub Actions."
 fi
-
-newest="$(node -p 'require(process.argv[1]).newest' "$root/programs.json")"
-program="$(program_for "$newest")"
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lf-modules-publish-XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
@@ -161,56 +158,44 @@ if [ "$npm_package" = true ]; then
   found="$(node "$root/scripts/sha256.mjs" "$tarball")"
   [ "$found" = "$npm_tested" ] || { echo "Expected .checked/$name.tgz to be the npm tarball the check tested, $npm_tested; found $found." >&2; exit 1; }
   if [ "$kind" != process ]; then
-    mkdir "$scratch/unpacked"
-    tar -xzf "$tarball" -C "$scratch/unpacked"
-    in_package="$(node "$root/scripts/sha256.mjs" "$scratch/unpacked/package/${component#modules/$name/}")"
-    [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested; it carries $in_package." >&2; exit 1; }
+    # Read by the strict reader, the way listen-fire add reads a package file, with nothing unpacked. The reader's path is the last argument
+    # because the reader runs its own command when the first one names it.
+    in_package="$(node --input-type=module -e '
+      const [tarball, inside, reader] = process.argv.slice(1);
+      const { readFileSync } = await import("node:fs");
+      const { createHash } = await import("node:crypto");
+      const { pathToFileURL } = await import("node:url");
+      const { filesIn } = await import(pathToFileURL(reader).href);
+      const { Refusal } = await import(new URL("load-semver.mjs", pathToFileURL(reader)).href);
+      let files;
+      try {
+        files = filesIn(readFileSync(tarball), [inside]);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        console.error(`Expected .checked/${tarball.split("/").pop()} to be a package file listen-fire add reads; it ${error.message}. Nothing was published.`);
+        process.exit(1);
+      }
+      console.log(files.has(inside) ? `sha256:${createHash("sha256").update(files.get(inside)).digest("hex")}` : "no file");
+    ' "$tarball" "${component#modules/$name/}" "$root/scripts/install-matches-shrinkwrap.mjs")"
+    [ "$in_package" = "$tested" ] || { echo "Expected the npm tarball to carry the component the check tested, $tested, as package/${component#modules/$name/}; it carries $in_package. Nothing was published." >&2; exit 1; }
   fi
   echo ".checked/$name.tgz: $npm_tested, the tarball the check tested"
   if [ "$gate_passed_given" = true ]; then
     own_sha512="$(node -p 'const c = require("node:crypto"); `sha512-${c.createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$tarball")"
-    [ "$own_sha512" = "$gate_passed" ] || { echo "Expected .checked/$name.tgz to be the file the gate passed for in the check job, $gate_passed; its sha512 is $own_sha512. Nothing was published." >&2; exit 1; }
-    echo ".checked/$name.tgz: sha512 $own_sha512, the file the gate passed for in the check job"
+    [ "$own_sha512" = "$gate_passed" ] || { echo "Expected .checked/$name.tgz to be the file the gate passed for in an earlier job, $gate_passed; its sha512 is $own_sha512. Nothing was published." >&2; exit 1; }
+    echo ".checked/$name.tgz: sha512 $own_sha512, the file the gate passed for in an earlier job"
   fi
 fi
 
-ways_on() {
-  cat >&2 <<EOF
-- If an earlier run for $tag published the component and then failed on npm, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's check tested, finds them in the registry, and goes on to npm.
-- If that run's files have expired, run GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name. npm then gets a second build of the same source, a different file from the registry's.
-- Otherwise, raise version in modules/$name/package.json and push a new tag.
-EOF
-}
-
-# The line a person adds to the modules list, as listen-fire gave it, once the registry is known to hold this release.
-listing_line=""
+# The line for the modules list, written by scripts/push-component.sh when this script runs it (by hand), said again as the last lines.
+listing="$scratch/listing"
 say_listing() {
-  [ -n "$listing_line" ] || return 0
-  cat <<EOF
+  [ -s "$listing" ] || return 0
+  cat <<LISTING
 
-$module $version is published, and it is not in the modules list yet. To list it, add this line to "versions" in the module's entry in the modules list, https://github.com/listen-fire/modules. It is the checksum of the release, which covers the module's file and its manifest.
-$listing_line
-Until it is listed, a project adds it by its address: listen-fire add $publish_to@$version
-EOF
-}
-
-# The checksum of the file the registry holds for this version and the digest of its release, read the way a project reads them: listen-fire add in a scratch project, then its lf.lock.
-registry_checksum() {
-  # The lock's key is the written name: a module that fills a role is role=@scope/name.
-  local role written
-  role="$(read_module role)"
-  written="${role:+$role=}$module"
-  mkdir "$scratch/read-back"
-  (cd "$scratch/read-back" && "$program" init project && cd project && "$program" add "$publish_to@$version" --yes) >"$scratch/read-back.log" 2>&1 || return 1
-  node -e '
-    const [file, name, version] = process.argv.slice(1);
-    const entry = JSON.parse(require("node:fs").readFileSync(file, "utf8")).modules?.[name];
-    if (entry?.version !== version || typeof entry.checksum !== "string" || !/^sha256:[0-9a-f]{64}$/.test(entry.digest)) {
-      console.error(`Expected lf.lock to pin ${name} ${version} with a checksum and a digest; found ${JSON.stringify(entry ?? null)}.`);
-      process.exit(1);
-    }
-    console.log(`${entry.checksum} ${entry.digest}`);
-  ' "$scratch/read-back/project/lf.lock" "$written" "$version" 2>>"$scratch/read-back.log"
+$module $version is not in the modules list yet. The line to add to "versions" in its entry in the modules list, https://github.com/listen-fire/modules, as the push gave it above:
+$(cat "$listing")
+LISTING
 }
 
 cd "$root"
@@ -218,52 +203,11 @@ if [ "$kind" = process ]; then
   echo "Nothing is published to a registry, and no line is printed for the modules list: modules/$name is a process module, which has no component (listen-fire starts it from its lf-external.yaml)."
 elif [ "$npm_only" = true ]; then
   echo "Nothing is published to the registry (--npm-only). The registry's component came from an earlier build of this source; two builds of one source do not give the same file, so npm's file and the registry's differ."
+elif [ "$checked" = true ]; then
+  echo "Nothing is pushed to the registry here (--checked): scripts/push-component.sh pushes the component, in publish.yml's push-component job, which ends before this job starts."
 else
-  step "publish to the registry, with listen-fire $newest"
-  if "$program" modules publish "modules/$name" --to "$publish_to" --json >"$scratch/publish.json"; then
-    read -r address checksum digest <<<"$(node -p 'const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); `${r.address} ${r.checksum} ${r.digest}`' "$scratch/publish.json")"
-    [ "$checksum" = "$tested" ] || { echo "Expected listen-fire to publish the file the check tested, $tested; it published $checksum." >&2; exit 1; }
-    echo "published $module $version to $address"
-    echo "checksum $checksum, the file the check tested"
-    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Expected listen-fire modules publish --json to give digest, the checksum of the release, as sha256: and 64 lower case hex digits; found \"$digest\"." >&2; exit 1; }
-    listing_line="\"$version\": \"$digest\""
-    say_listing
-  else
-    read_field() { node -p 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? "" } catch { "" }' "$scratch/publish.json" "$1"; }
-    error="$(read_field error)"
-    code="$(read_field code)"
-    if [ -z "$error" ]; then
-      cat "$scratch/publish.json" >&2
-      echo "Expected listen-fire modules publish --json to print one JSON object with an error; found the text above." >&2
-      exit 1
-    fi
-    echo "$error ($code)" >&2
-    [ "$code" = PUBLISH_VERSION_EXISTS ] || exit 1
-    if [ "$checked" = false ]; then
-      echo "" >&2
-      echo "The registry already has $module $version, and a published version is never replaced, so this run stops." >&2
-      ways_on
-      exit 1
-    fi
-    step "the registry already has this version: compare its file with the tested one"
-    if ! read_back="$(registry_checksum)"; then
-      cat "$scratch/read-back.log" >&2
-      echo "" >&2
-      echo "The registry already has $module $version. Expected listen-fire add $publish_to@$version to give the file the registry holds and the checksum of its release, to compare the file with the tested one. It could not: either the file could not be read back, or the lock entry holds no checksum of the release (its output is above). A published version is never replaced, so this run stops." >&2
-      ways_on
-      exit 1
-    fi
-    read -r held held_digest <<<"$read_back"
-    if [ "$held" != "$tested" ]; then
-      echo "" >&2
-      echo "The registry already has $module $version, and its file is $held. This run's check tested $tested, so the registry's file is another build. A published version is never replaced, so this run stops." >&2
-      ways_on
-      exit 1
-    fi
-    echo "The registry already has $module $version, and its file is $held, the file this run's check tested. An earlier attempt of this run published it, so this run goes on to npm."
-    listing_line="\"$version\": \"$held_digest\""
-    say_listing
-  fi
+  # By hand, the push comes after the check and before npm, as the release workflow orders its jobs.
+  "$root/scripts/push-component.sh" --listing-to "$listing" "modules/$name"
 fi
 
 if [ "$npm_package" = false ]; then
@@ -280,8 +224,8 @@ fi
 # An offline proof has no registry to read, so a run that says it is one never stages: the release is the run that reads the registry.
 [ -z "${LF_OFFLINE_PROOF:-}" ] || { echo "Expected LF_OFFLINE_PROOF to be unset when a package is staged on npm; found $(shown "$LF_OFFLINE_PROOF"), which marks a run that is an offline proof, not a release." >&2; exit 1; }
 if [ "$gate_passed_given" = true ]; then
-  # Held to the file's own sha512 above, before anything was published; this job fetches nothing.
-  step "the npm tarball installs exactly the list it carries: the gate passed for this file in the check job (sha512 held above)"
+  # Held to the file's own sha512 above, before anything was published; no install check runs in this job.
+  step "the npm tarball installs exactly the list it carries: the gate passed for this file in an earlier job (sha512 held above)"
 else
   step "the npm tarball installs exactly the list it carries"
   # The gate every route without --gate-passed passes, on the file that is staged next.
@@ -292,8 +236,9 @@ npm_version="$(npm --version)"
 node -e 'const [a, b] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && b >= 15) ? 0 : 1)' "$npm_version" ||
   { echo "Expected npm 11.15.0 or later, which has npm stage; found npm $npm_version." >&2; exit 1; }
 npm_tag="$(read_module npm-tag)"
-# Staged as the engine's own release stages it: no --provenance, because trusted publishing adds provenance itself; --ignore-scripts, because nothing in the tarball runs again.
-# From the scratch folder, so that npm reads no .npmrc or package.json of this repository.
+# Staged as the engine's own release stages it: no --provenance flag, because the release workflow sets npm_config_provenance and trusted publishing adds provenance itself; --ignore-scripts, because nothing in the tarball runs again.
+# From the scratch folder, so that the stage reads no .npmrc or package.json of this repository (the npm --version above runs in the checkout and so
+# reads the repository's own .npmrc: that is the publisher's right).
 if ! (cd "$scratch" && npm stage publish "$tarball" --access public --tag "$npm_tag" --ignore-scripts) 2>&1 | tee "$scratch/stage.log"; then
   if grep -qE 'E409|409 Conflict|already staged|already exists' "$scratch/stage.log"; then
     echo "" >&2

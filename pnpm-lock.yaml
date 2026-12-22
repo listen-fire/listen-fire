@@ -1657,6 +1657,9 @@ importers:
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -1738,6 +1741,9 @@ importers:
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -1786,6 +1792,9 @@ importers:
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -1834,6 +1843,9 @@ importers:
       openai:
         specifier: 5.22.0
         version: 5.22.0(ws@8.23.1)(zod@4.6.7)
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4
@@ -1867,6 +1879,9 @@ importers:
       module-runtime:
         specifier: workspace:@listen-fire/module-runtime@*
         version: link:../../packages/module-runtime
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: 5.5.4
         version: 5.5.4

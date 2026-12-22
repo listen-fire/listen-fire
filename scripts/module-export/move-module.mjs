@@ -20,7 +20,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
+import { parseWorkflow } from './workflow-yaml.mjs';
 
 // ---- the rewrites, as data -------------------------------------------------
 
@@ -111,6 +113,315 @@ export const PROCESS_ENTRY = /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/;
 // What a process module's repository leaves out, as the move says it and the proof's last line names it.
 // Its release workflow, which publishes the npm package alone, is scripts/module-export/templates/publish-npm.yml.
 const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
+// The jobs of the template's release workflow that the scripts the move writes are called by (a module with a component). A template without
+// them gives the release before the split: one job that holds both rights and calls publish-module.sh in a form that no longer pushes.
+export const RELEASE_JOBS = ['verify', 'judge', 'push-component', 'publish'];
+// What each job of that workflow may hold, and nothing more: only publish holds id-token (npm's trusted publishing), only push-component holds packages (the
+// registry). A job the table does not name holds contents: read.
+const RELEASE_RIGHTS = { 'push-component': { contents: 'read', packages: 'write' }, publish: { contents: 'read', 'id-token': 'write' } };
+const READ_ONLY = { contents: 'read' };
+
+// The one line of the template's publish.yml header that says which packages' install scripts run: the move writes it from the data.
+const INSTALL_SCRIPTS_LINE = /^# The packages it names: .*$/gm;
+
+/** The template's publish.yml with its install scripts line saying the module's own list, refused when the template has not exactly one such line. */
+export function releaseWorkflowWith(text, installScripts, templateRoot) {
+  const found = text.match(INSTALL_SCRIPTS_LINE) ?? [];
+  if (found.length !== 1) throw new Refusal(`the template's ${templateRoot}/.github/workflows/publish.yml has ${found.length} lines that begin "# The packages it names: "; the move writes the module's list of packages whose install scripts run on exactly one. The template must carry the release workflow patch (template-release-workflow.patch).`);
+  const names = Object.keys(installScripts);
+  return text.replace(INSTALL_SCRIPTS_LINE, `# The packages it names: ${names.length === 0 ? 'none' : Object.entries(installScripts).map(([each, reason]) => `${each} (${reason})`).join('; ')}.`);
+}
+
+/** Refuses a template whose release workflow, read as YAML, lacks a job of RELEASE_JOBS or gives any job rights other than its own. */
+export function refuseOldReleaseWorkflow(text, templateRoot) {
+  const file = `${templateRoot}/.github/workflows/publish.yml`;
+  const remedy = 'The template must carry the release workflow patch (template-release-workflow.patch) before a module with a component is moved.';
+  let document;
+  try {
+    document = parseWorkflow(text);
+  } catch (error) {
+    throw new Refusal(`the template's ${file} cannot be read as a workflow (${error.message}). ${remedy}`);
+  }
+  const jobs = document?.jobs !== null && typeof document?.jobs === 'object' && !Array.isArray(document.jobs) ? document.jobs : {};
+  const missing = RELEASE_JOBS.filter((job) => !Object.hasOwn(jobs, job));
+  if (missing.length > 0) {
+    throw new Refusal(`the template's ${file} has no job ${missing.join(', ')} (its jobs: ${Object.keys(jobs).join(', ') || 'none'}); a module with a component is released by the jobs ${RELEASE_JOBS.join(', ')}, which the scripts the move writes are called by. ${remedy}`);
+  }
+  for (const [job, each] of Object.entries(jobs)) {
+    const wanted = RELEASE_RIGHTS[job] ?? READ_ONLY;
+    const held = each?.permissions;
+    if (!isDeepStrictEqual(held, wanted)) throw new Refusal(`the template's ${file} gives the job ${job} ${held === undefined ? 'no permissions block' : `the permissions ${JSON.stringify(held)}`}; it must hold ${JSON.stringify(wanted)} and nothing more (only publish holds id-token: write, only push-component holds packages: write). ${remedy}`);
+  }
+}
+// A reference that cannot be moved: a local action, an action or reusable workflow at a commit, or a docker image by its digest.
+const isPinnedUse = (value) => typeof value === 'string' && (value.startsWith('./') || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[0-9a-f]{40}$/.test(value) || /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/.test(value));
+// A job's service or container image, which GitHub names without docker://: by its digest, never by a tag alone.
+const isPinnedImage = (value) => typeof value === 'string' && /^[^@\s]+@sha256:[0-9a-f]{64}$/.test(value);
+
+/**
+ * Every `uses` of a workflow, read as YAML (workflow-yaml.mjs), of every job (a reusable workflow) and of every step, that names an action by
+ * anything that can be moved: each as { job, step, action }, `step` counted from 1 and absent for a job's own. A workflow in a form the reader
+ * does not read throws, so it is refused, never read past.
+ */
+export function actionsNotPinned(text) {
+  const document = parseWorkflow(text);
+  const isMapping = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const jobs = document?.jobs ?? {};
+  if (!isMapping(jobs)) throw new Error('its "jobs" is not a mapping');
+  const found = [];
+  for (const [job, fields] of Object.entries(jobs)) {
+    if (!isMapping(fields)) throw new Error(`its job ${job} is not a mapping`);
+    if (Object.hasOwn(fields, 'uses') && !isPinnedUse(fields.uses)) found.push({ job, action: fields.uses });
+    if (Object.hasOwn(fields, 'container')) {
+      const image = isMapping(fields.container) ? fields.container.image : fields.container;
+      if (!isPinnedImage(image)) found.push({ job, container: true, action: image });
+    }
+    const services = fields.services ?? {};
+    if (!isMapping(services)) throw new Error(`the services of its job ${job} are not a mapping`);
+    for (const [service, each] of Object.entries(services)) {
+      if (!isMapping(each)) throw new Error(`the service ${service} of its job ${job} is not a mapping`);
+      if (!isPinnedImage(each.image)) found.push({ job, service, action: each.image });
+    }
+    const steps = fields.steps ?? [];
+    if (!Array.isArray(steps)) throw new Error(`the steps of its job ${job} are not a list`);
+    steps.forEach((step, index) => {
+      if (!isMapping(step)) throw new Error(`step ${index + 1} of its job ${job} is not a mapping`);
+      if (Object.hasOwn(step, 'uses') && !isPinnedUse(step.uses)) found.push({ job, step: index + 1, action: step.uses });
+    });
+  }
+  return found;
+}
+
+/** Refuses a template workflow, or one the move writes, with a `uses` that names an action by anything that can be moved, by file, job and step. */
+export function refuseTaggedActions(text, file) {
+  let tagged;
+  try {
+    tagged = actionsNotPinned(text);
+  } catch (error) {
+    throw new Refusal(`${file} cannot be read as a workflow by this check (${error.message}), so its actions cannot be held to commit hashes. Write it in block mappings and lists with quoted or plain values, in the template repository, before a module is moved.`);
+  }
+  if (tagged.length === 0) return;
+  const where = ({ job, step, service, container }) => `job ${job}${step === undefined ? '' : ` step ${step}`}${service === undefined ? '' : ` service ${service}`}${container ? ' container' : ''}`;
+  throw new Refusal(`${file} names ${tagged.length === 1 ? 'an action' : 'actions'} by a name that can move, not by a 40 character commit hash (a docker image by its sha256 digest): ${tagged.map((each) => `${where(each)} ${typeof each.action === 'string' ? each.action : JSON.stringify(each.action)}`).join('; ')}. A tag can be moved to other code; pin each \`uses\` by commit hash, with the version in the comment after it (\`owner/name@<hash> # v4.4.0\`), and each service or container image by its digest (\`postgres@sha256:<64 hex>\`), in the template repository before a module is moved.`);
+}
+
+// The kit run of a module that fills the limiter role needs a database the person gives (scripts/check-module.sh reads it from the variable).
+// In the written repository's check job it is a throwaway Postgres service on the runner: no password (trust), on loopback, without TLS,
+// as the kit asks. The image is postgres:16, named by the digest it had on 2026-12-22.
+export const KIT_DATABASE = {
+  role: 'limiter',
+  variable: 'LF_KIT_DATABASE_URL',
+  image: 'postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a',
+  tag: 'postgres:16',
+  address: 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable',
+};
+const CHECK_WORKFLOW = '.github/workflows/check.yml';
+// The jobs that run scripts/check-module.sh, each with the expression its step gives FOLDER: both run the kit, so both need the database.
+const DATABASE_PLACES = {
+  [CHECK_WORKFLOW]: { job: 'check', folder: '${{ matrix.folder }}' },
+  [PROCESS_PUBLISH_WORKFLOW]: { job: 'verify', folder: '${{ steps.module.outputs.folder }}' },
+};
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const JOBS_LINE = /^jobs:[ \t]*\n/gm;
+const JOB_NAME_LINE = /^ {2}([A-Za-z0-9_-]+):[ \t]*(?:#.*)?\n/gm;
+
+/** A workflow cut into its top (everything before its first job, the `jobs:` line included) and its jobs, each from its two space indented name line to the next one; the parts joined are the text. */
+export function cutWorkflow(text, file, templateRoot) {
+  const lines = [...text.matchAll(JOBS_LINE)];
+  if (lines.length !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${lines.length} lines "jobs:"; the move cuts a workflow at exactly one.`);
+  const after = lines[0].index + lines[0][0].length;
+  const names = [...text.slice(after).matchAll(JOB_NAME_LINE)].map((each) => ({ name: each[1], at: after + each.index }));
+  const top = text.slice(0, names[0]?.at ?? text.length);
+  const jobs = names.map(({ name, at }, index) => ({ name, text: text.slice(at, names[index + 1]?.at) }));
+  return { top, jobs };
+}
+const joinedWorkflow = ({ top, jobs }) => top + jobs.map((job) => job.text).join('');
+
+/** The text of a workflow with `change` applied to the text of the one job named, and nowhere else; a job not found once is refused by name. */
+function changedInJob(text, { file, templateRoot, job, change }) {
+  const cut = cutWorkflow(text, file, templateRoot);
+  const at = cut.jobs.flatMap((each, index) => (each.name === job ? [index] : []));
+  if (at.length !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${at.length} jobs named "${job}" (its jobs: ${cut.jobs.map((each) => each.name).join(', ') || 'none'}); the move writes into the job "${job}" of it and nowhere else, so it needs exactly one.`);
+  cut.jobs[at[0]] = { name: job, text: change(cut.jobs[at[0]].text) };
+  return joinedWorkflow(cut);
+}
+
+/** The template's workflow with a Postgres service in the job that runs the check, and the service's address given to the check: refused when the job, or either place in it, is not found once. */
+export function workflowWithDatabase(text, file, templateRoot) {
+  const { job, folder } = DATABASE_PLACES[file];
+  const where = `${templateRoot}/${file}`;
+  const remedy = `The move writes them into the job "${job}" before its "steps:", and into the env of its step that runs scripts/check-module.sh "$FOLDER" after FOLDER.`;
+  const jobSteps = /^(  [A-Za-z0-9_-]+:[ \t]*(?:#.*)?\n(?: {4}\S.*\n| {6,}.*\n|\n)*?)( {4}steps:\n)/;
+  const stepEnv = new RegExp(`(\\n {10}FOLDER: ${escaped(folder)}\\n)( {8}run: scripts/check-module\\.sh "\\$FOLDER"\\n)`);
+  const written = changedInJob(text, {
+    file,
+    templateRoot,
+    job,
+    change: (jobText) => {
+      for (const [pattern, what] of [[new RegExp(jobSteps.source, 'g'), `a "steps:" in the job "${job}"`], [new RegExp(stepEnv.source, 'g'), `a step with "FOLDER: ${folder}" in its env, then "run: scripts/check-module.sh \"$FOLDER\"", in the job "${job}"`]]) {
+        const found = jobText.match(pattern)?.length ?? 0;
+        if (found !== 1) throw new Refusal(`the template's ${where} has ${found} places of ${what}; a module that fills the ${KIT_DATABASE.role} role needs a database service in its ${job} job and its address given to the check, at exactly one. ${remedy}`);
+      }
+      const service = [
+        `    # The kit run of a ${KIT_DATABASE.role} needs a database: a throwaway Postgres on the runner (${KIT_DATABASE.tag}, by its digest), given to the check as ${KIT_DATABASE.variable}.`,
+        '    services:',
+        '      postgres:',
+        `        image: ${KIT_DATABASE.image}`,
+        '        env:',
+        '          POSTGRES_HOST_AUTH_METHOD: trust',
+        '        ports:',
+        '          - "127.0.0.1:5432:5432"',
+        '        options: "--health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30"',
+        '',
+        '',
+      ].join('\n');
+      return jobText.replace(jobSteps, (_, before, steps) => `${before}${service}${steps}`).replace(stepEnv, (_, from, run) => `${from}          ${KIT_DATABASE.variable}: "${KIT_DATABASE.address}"\n${run}`);
+    },
+  });
+  const read = parseWorkflow(written).jobs[job];
+  const step = read.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
+  if (read.services?.postgres?.image !== KIT_DATABASE.image || step?.env?.[KIT_DATABASE.variable] !== KIT_DATABASE.address) {
+    throw new Refusal(`the template's ${where}, with the database service written in, does not read back with the service in the job "${job}" and ${KIT_DATABASE.variable} in its check step. ${remedy}`);
+  }
+  return written;
+}
+
+// A module with a Cargo.toml builds with the toolchain its own rust-toolchain.toml pins, and a runner has rustup but not that toolchain.
+// Written before the step that builds, in every job of the template's workflows that builds: a rustup that installs on first use finds it
+// present, and one that does not (1.28 on) installs what the file names (`rustup toolchain install` with no name installs the active one).
+const RUST_TOOLCHAIN_STEP = 'The Rust toolchain the module pins is present';
+const RUST_TOOLCHAIN_COMMAND = 'rustup show active-toolchain || rustup toolchain install';
+const RUST_TOOLCHAIN_PLACES = {
+  '.github/workflows/check.yml': [{ job: 'check', before: 'Check ${{ matrix.folder }}', directory: { key: 'working-directory', value: '${{ matrix.folder }}' } }],
+  [PROCESS_PUBLISH_WORKFLOW]: [
+    { job: 'test', before: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests', directory: { key: 'shell', value: 'cd "modules/${GITHUB_REF_NAME%-v*}"' } },
+    { job: 'verify', before: 'Check, build and pack, from this checkout', directory: { key: 'working-directory', value: '${{ steps.module.outputs.folder }}' } },
+  ],
+};
+
+/** The template's workflow with the toolchain step written before each step that builds, refused when a place is not found exactly once or the result does not read back. */
+export function workflowWithRustToolchain(text, file, templateRoot) {
+  const places = RUST_TOOLCHAIN_PLACES[file];
+  const remedy = `The move writes the step "${RUST_TOOLCHAIN_STEP}" before the step that builds in each of the jobs ${places.map(({ job }) => `"${job}"`).join(', ')}.`;
+  let written = text;
+  for (const { job, before, directory } of places) {
+    const line = `      - name: ${before}\n`;
+    written = changedInJob(written, {
+      file,
+      templateRoot,
+      job,
+      change: (jobText) => {
+        const found = jobText.split(`\n${line}`).length - 1;
+        if (found !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${found} steps named "${before}" in its job "${job}"; a module with a Cargo.toml needs its pinned Rust toolchain made present before that step, at exactly one. ${remedy}`);
+        const step = directory.key === 'shell'
+          ? [`      - name: ${RUST_TOOLCHAIN_STEP}`, '        run: |', `          ${directory.value}`, `          ${RUST_TOOLCHAIN_COMMAND}`]
+          : [`      - name: ${RUST_TOOLCHAIN_STEP}`, `        working-directory: ${directory.value}`, `        run: ${RUST_TOOLCHAIN_COMMAND}`];
+        return jobText.replace(`\n${line}`, () => `\n${step.join('\n')}\n${line}`);
+      },
+    });
+  }
+  const jobs = parseWorkflow(written).jobs;
+  for (const { job, before } of places) {
+    const steps = jobs?.[job]?.steps ?? [];
+    const at = steps.findIndex((each) => each.name === RUST_TOOLCHAIN_STEP);
+    const run = steps[at]?.run;
+    if (at < 0 || steps[at + 1]?.name !== before || typeof run !== 'string' || !run.trimEnd().endsWith(RUST_TOOLCHAIN_COMMAND)) {
+      throw new Refusal(`the template's ${templateRoot}/${file}, with the toolchain step written in, does not read back with it directly before "${before}" in the job "${job}". ${remedy}`);
+    }
+  }
+  return written;
+}
+
+// The release workflow's test job ends with a step that type checks and runs the TypeScript test runner with a flag. A module with a Cargo.toml has
+// no type check script and a test script that is cargo's, which reads no such flag (scripts/check-module.sh runs it as `corepack pnpm test`).
+const RELEASE_TEST_STEP = {
+  name: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests',
+  tail: ['          corepack pnpm code:type-check', '          corepack pnpm test -- --maxWorkers=2'],
+};
+const RUST_RELEASE_TEST_STEP_NAME = 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), unit tests';
+
+/** The template's release workflow with the test job's step for a module with a Cargo.toml: the install, then `corepack pnpm test`. Refused when the step is not found once, or does not read back. */
+export function releaseWorkflowWithCargoTest(text, templateRoot) {
+  const file = `${templateRoot}/${PROCESS_PUBLISH_WORKFLOW}`;
+  const remedy = `The move writes the step "${RUST_RELEASE_TEST_STEP_NAME}" in the job "test" in its place.`;
+  const head = `\n      - name: ${RELEASE_TEST_STEP.name}\n`;
+  const oldLines = `${RELEASE_TEST_STEP.tail.join('\n')}\n`;
+  const written = changedInJob(text, {
+    file: PROCESS_PUBLISH_WORKFLOW,
+    templateRoot,
+    job: 'test',
+    change: (jobText) => {
+      const found = jobText.split(oldLines).length - 1;
+      if (found !== 1 || jobText.split(head).length - 1 !== 1) {
+        throw new Refusal(`the template's ${file} has ${found} places of the step "${RELEASE_TEST_STEP.name}" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2" in its job "test"; a module with a Cargo.toml runs cargo's tests, which read no such flag, at exactly one. ${remedy}`);
+      }
+      return jobText.replace(head, () => `\n      - name: ${RUST_RELEASE_TEST_STEP_NAME}\n`).replace(oldLines, () => '          corepack pnpm test\n');
+    },
+  });
+  const step = parseWorkflow(written).jobs?.test?.steps?.at(-1);
+  if (step?.name !== RUST_RELEASE_TEST_STEP_NAME || typeof step.run !== 'string' || !step.run.trimEnd().endsWith('\ncorepack pnpm test') || /code:type-check|--maxWorkers/.test(step.run)) {
+    throw new Refusal(`the template's ${file}, with the cargo test step written in, does not read back with it as the last step of the job "test". ${remedy}`);
+  }
+  return written;
+}
+
+// The lines of a job that hold its rights and its conditions: its `permissions` block, and every `environment`, `uses` and `if` line, as { line, text }.
+function guardedLines(jobText, firstLine) {
+  const lines = jobText.split('\n');
+  const guarded = [];
+  let block = null;
+  lines.forEach((text, at) => {
+    const indent = text.length - text.trimStart().length;
+    if (block !== null && (text.trim() === '' || indent > block)) {
+      if (text.trim() !== '') guarded.push({ line: firstLine + at, text });
+      return;
+    }
+    block = null;
+    const bare = text.trim().replace(/^- +/, '');
+    if (bare.startsWith('permissions:')) block = indent;
+    if (block !== null || /^(environment|uses|if):/.test(bare)) guarded.push({ line: firstLine + at, text });
+  });
+  return guarded;
+}
+
+/**
+ * Compares a workflow the move wrote with the template's own, before anything is written to disk: the top and every job other than the `jobs` named must be
+ * byte for byte the template's, and in the named jobs no `permissions` line, `environment` line, `uses` line or `if` line may differ. A difference is a
+ * refusal that names the workflow, the part and the first differing line. The header line that says which packages' install scripts run is written for
+ * every module, so it is compared as a place, not as text.
+ */
+export function refuseUnnamedWorkflowChanges({ template, written, file, templateRoot, jobs: named }) {
+  const refuse = (where, line, was, now) => {
+    throw new Refusal(`the workflow the move wrote, ${file}, differs from the template's ${templateRoot}/${file} in ${where}, at line ${line}: the template has ${was === undefined ? 'no line' : `"${was}"`} and the written file has ${now === undefined ? 'no line' : `"${now}"`}. The move changes the ${named.length === 1 ? 'job' : 'jobs'} ${named.length === 0 ? '(none)' : named.map((job) => `"${job}"`).join(', ')} of this workflow and nothing else, and in ${named.length === 1 ? 'it' : 'them'} no permissions, environment, uses or if line.`);
+  };
+  const firstDifference = (where, firstLine, was, now) => {
+    const [a, b] = [was.split('\n'), now.split('\n')];
+    const at = a.findIndex((line, index) => line !== b[index]);
+    if (at >= 0 || a.length !== b.length) refuse(where, firstLine + (at >= 0 ? at : a.length), a[at >= 0 ? at : a.length], b[at >= 0 ? at : a.length]);
+  };
+  const [before, after] = [cutWorkflow(template, file, templateRoot), cutWorkflow(written, file, templateRoot)];
+  const place = (text) => text.replace(INSTALL_SCRIPTS_LINE, '# The packages it names: <the module\'s list>.');
+  firstDifference('its top (everything before its first job)', 1, place(before.top), place(after.top));
+  const names = (cut) => cut.jobs.map((job) => job.name);
+  for (const missing of names(before).filter((name) => !names(after).includes(name))) refuse(`the job ${missing}, which the written workflow does not have`, 1, missing, undefined);
+  for (const added of names(after).filter((name) => !names(before).includes(name))) refuse(`the job ${added}, which the template does not have`, 1, undefined, added);
+  if (!isDeepStrictEqual(names(before), names(after))) refuse('the order of its jobs', 1, names(before).join(', '), names(after).join(', '));
+  for (const job of named) if (!names(before).includes(job)) refuse(`the job ${job}, which the move names and the template does not have`, 1, undefined, job);
+  let line = before.top.split('\n').length;
+  before.jobs.forEach((each, index) => {
+    const now = after.jobs[index].text;
+    if (!named.includes(each.name)) firstDifference(`the job ${each.name}`, line, each.text, now);
+    else {
+      const [was, is] = [guardedLines(each.text, line), guardedLines(now, line)];
+      const at = was.findIndex((entry, i) => entry.text !== is[i]?.text);
+      if (at >= 0) refuse(`the job ${each.name}, a line of its rights or conditions`, was[at].line, was[at].text, is[at]?.text);
+      if (is.length > was.length) refuse(`the job ${each.name}, a line of its rights or conditions`, is[was.length].line, undefined, is[was.length].text);
+    }
+    line += each.text.split('\n').length - 1;
+  });
+}
+
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
@@ -484,6 +795,18 @@ export function refuseScriptsThatLeave(pkg, { moduleDir, file, text, repositoryF
   }
 }
 
+// The scripts pnpm runs when it installs a workspace package: they run whatever `pnpm.onlyBuiltDependencies` says (that list is about the
+// packages a repository installs from a registry), so a module that carries one is refused, by name, rather than run unlooked at.
+export const OWN_INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare', 'preprepare', 'postprepare'];
+
+export function refuseOwnInstallScripts(pkg, { file, text }) {
+  for (const name of OWN_INSTALL_SCRIPTS) {
+    if (pkg.scripts?.[name] === undefined) continue;
+    const index = text.indexOf(`${JSON.stringify(name)}:`);
+    throw new Refusal(`${file}${index < 0 ? '' : ` line ${lineOf(text, index)}`}: scripts.${name} is a script pnpm runs when it installs the repository, and the list of packages whose install scripts run (${INSTALL_SCRIPTS_FILE}) is about packages from a registry, not the module's own. Move the command to another script, or build it where the check builds.`);
+  }
+}
+
 // ---- package.json -----------------------------------------------------------
 
 export function readPackageVersions(checkout, commit) {
@@ -574,6 +897,95 @@ export function nodeReachesFor(name, { processModule, pkg, table = readNodeReach
 export function nodeReachesSentence(block) {
   const what = block.reachesAnyHost === true ? 'it reaches any host' : `it reaches these hosts: ${block.reaches.map((host) => `\`${host}\``).join(', ')}`;
   return `The module declares in its \`package.json\` (\`lfNode\`) that ${what}, which is what a reviewer checks against its source, and listen-fire does not limit the hosts a Node module reaches.`;
+}
+
+// The names a process module has on the modules list, by the role each of its install entries fills, as data read by the move: the owner decided them.
+// They are names on the list only; the npm package keeps its own name. An empty `listed` means the module is not on the list.
+export const LIST_NAMES_FILE = 'scripts/module-export/data/list-names.json';
+const readListNames = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/list-names.json'), 'utf8'));
+
+// The packages whose install scripts run in a module's repository, one table for every module, with the reason each is named: data, read by the move.
+// pnpm builds a package only when the root package.json's `pnpm.onlyBuiltDependencies` names it, so a module with no entry has an empty list and no
+// package's install script runs. The reason is what a reviewer reads before agreeing that code a registry serves runs on their machine.
+export const INSTALL_SCRIPTS_FILE = 'scripts/module-export/data/install-scripts.json';
+const readInstallScripts = () => JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'data/install-scripts.json'), 'utf8'));
+
+/** The packages of `name` whose install scripts run, `{ package: reason }`, in name order; `{}` for a module with no entry. `table` stands in for the data file in a test. */
+export function installScriptsFor(name, { table = readInstallScripts() } = {}) {
+  const entry = table[name];
+  if (entry === undefined) return {};
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const validName = (each) => /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(each);
+  if (!isObject(entry) || Object.keys(entry).length === 0 || Object.entries(entry).some(([each, reason]) => !validName(each) || typeof reason !== 'string' || reason.trim() === '')) {
+    throw new Refusal(`${INSTALL_SCRIPTS_FILE} gives ${name} an entry that is not { "<npm package name>": "<why its install script must run>", ... } with at least one package, each with a reason.`);
+  }
+  return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** The sentence the written pages say about install scripts: the named packages, each with its reason, and that no other runs. */
+export function installScriptsSentence(scripts) {
+  const entries = Object.entries(scripts);
+  if (entries.length === 0) return "No package's install script runs.";
+  return `Only the install scripts of ${entries.length === 1 ? 'this package run' : 'these packages run'}, named in \`pnpm.onlyBuiltDependencies\` of the root \`package.json\`, and no other package's does: ${entries.map(([each, reason]) => `\`${each}\` (${reason})`).join('; ')}.`;
+}
+
+/** What the entry of `name` says about the list ({ listed: { role: '@scope/name' }, holdsKey }); a process module with no entry is refused. `table` stands in for the data file in a test. */
+export function listNamesFor(name, { processModule, slots, table = readListNames() }) {
+  if (!processModule) return undefined;
+  const entry = table[name];
+  if (entry === undefined) throw new Refusal(`${LIST_NAMES_FILE} has no entry for ${name}, a process module: it must say its name on the modules list for each role it fills ({ "listed": { "<role>": "@scope/name" }, "holdsKey": false }), or { "listed": {} } when it is not listed.`);
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(entry) || !isObject(entry.listed) || typeof entry.holdsKey !== 'boolean') throw new Refusal(`${LIST_NAMES_FILE} gives ${name} an entry that is not { "listed": { "<role>": "@scope/name" }, "holdsKey": true or false }.`);
+  const roles = Object.keys(entry.listed);
+  for (const role of roles) {
+    if (!slots.includes(role)) throw new Refusal(`${LIST_NAMES_FILE} lists ${name} as ${role}=${entry.listed[role]}, and none of its install entries fills the ${role} role (${slots.join(', ')}).`);
+    if (typeof entry.listed[role] !== 'string' || !/^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/.test(entry.listed[role])) throw new Refusal(`${LIST_NAMES_FILE} gives ${name} the name ${JSON.stringify(entry.listed[role])} for ${role}, which is not @scope/name.`);
+  }
+  if (roles.length > 0) {
+    const unlisted = slots.filter((slot) => !roles.includes(slot));
+    if (unlisted.length > 0) throw new Refusal(`${LIST_NAMES_FILE} lists ${name} for ${roles.join(', ')} and leaves out its ${unlisted.join(', ')} install entry; list every entry, or none.`);
+  }
+  return { listed: entry.listed, holdsKey: entry.holdsKey };
+}
+
+/** The `listen-fire add` command line for one listed role. */
+export const addCommand = ({ role, listName }) => `listen-fire add ${role}=${listName}`;
+
+/** The README's install section: how to install from the list, what listen-fire does around a Node module, and, for a module not on the list, how to install it by hand. */
+export function installSection({ entries, names, reaches }) {
+  const roles = Object.keys(names.listed);
+  const around = [
+    '- Before anything from the package runs, `add` checks that npm placed exactly the packages `npm-shrinkwrap.json` pins, each with the checksum it pins, and that the hosts the package declares are the ones its modules list entry gives.',
+    "- Before each start of the module, listen-fire checks that it recorded installing the module on this machine, in this project folder, and that npm's record of the folder still names this version and checksum. It does not check the installed files again.",
+    '- It starts the module as a Node process, as your user.',
+    '- It does not limit what that process reads, writes, starts or reaches.',
+    '- One copy of the module serves every tenant that connects it, so the module is trusted with all of them.',
+    ...(names.holdsKey ? ['- The module holds the Google service account key itself when one is given: `listen-fire connect` hands the key to the module as a setting, and the module signs its own requests to Google with it. Without one it uses the Google credentials of the environment it runs in. listen-fire makes no token for it.'] : []),
+  ];
+  const lines = [];
+  if (roles.length > 0) {
+    lines.push(
+      'Run this in your listen-fire project:',
+      '',
+      '```',
+      ...roles.map((role) => addCommand({ role, listName: names.listed[role] })),
+      '```',
+      '',
+      'listen-fire prints a warning that it is about to install a Node module, and asks before it does. Answer `y`. In a script, `--yes` answers the question, and the warning is still printed. Without `--yes` and without a terminal, `add` refuses.',
+      '',
+      "`add` runs your own `npm` to install the package and every package under it, at the versions `npm-shrinkwrap.json` pins, with npm's install scripts off. Then name the module in `lf.yaml` and run `connect`, which asks for its settings:",
+      '',
+      ...roles.map((role) => `- \`core: { ${role}: "${names.listed[role]}" }\`, then \`listen-fire connect ${role}=${names.listed[role]}\`.`),
+    );
+  } else {
+    lines.push(
+      'This module is not on the modules list, so `listen-fire add` does not install it. You install it by hand. The package ships an install entry for each place it can fill:',
+      '',
+      ...entries.map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`),
+    );
+  }
+  lines.push('', '## What listen-fire does with it', '', ...around, '', reaches);
+  return lines.join('\n');
 }
 
 export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
@@ -778,6 +1190,8 @@ export function moveModule(options, log = console.log) {
     if (!templateFiles.includes(file)) throw new Refusal(`the template ${templateRoot} has no tracked file ${file}.`);
     return fs.readFileSync(path.join(templateRoot, file));
   };
+  if (!processModule) refuseOldReleaseWorkflow(fromTemplate(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot);
+  for (const file of processModule ? ['.github/workflows/check.yml'] : ['.github/workflows/check.yml', PROCESS_PUBLISH_WORKFLOW]) refuseTaggedActions(fromTemplate(file).toString('utf8'), `the template's ${templateRoot}/${file}`);
   const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
   const copiedScripts = scriptsBesideThisOne();
   const readScript = (file) => fs.readFileSync(path.join(folderOfThisScript, path.basename(file)));
@@ -785,6 +1199,7 @@ export function moveModule(options, log = console.log) {
   // A module with a Cargo.toml is Rust, and the TypeScript rules do not apply to its scripts.
   const isTypeScript = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/Cargo.toml`]).trim() === '';
   refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${sourceDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]), replacesScripts: isTypeScript });
+  refuseOwnInstallScripts(mainPackage, { file: `${sourceDir}/package.json`, text: mainPackageText });
 
   // Read the module at the commit into a scratch folder through git archive.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'move-module-'));
@@ -854,6 +1269,30 @@ export function moveModule(options, log = console.log) {
     }
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
+    // Always written, empty or not: an empty list runs no install script, and the template's own root names none.
+    const installScripts = installScriptsFor(name, { table: options.installScriptsTable });
+    rootPkg.pnpm = { ...rootPkg.pnpm, onlyBuiltDependencies: Object.keys(installScripts) };
+    if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWith(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), installScripts, templateRoot)));
+    const needsDatabase = !processModule && mainPackage.lf.role === KIT_DATABASE.role;
+    if (needsDatabase) {
+      for (const file of [CHECK_WORKFLOW, PROCESS_PUBLISH_WORKFLOW]) written.set(file, Buffer.from(workflowWithDatabase(written.get(file).toString('utf8'), file, templateRoot)));
+    }
+    if (!isTypeScript) {
+      written.set(CHECK_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(CHECK_WORKFLOW).toString('utf8'), CHECK_WORKFLOW, templateRoot)));
+      if (!processModule) {
+        written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), PROCESS_PUBLISH_WORKFLOW, templateRoot)));
+        written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWithCargoTest(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot)));
+      }
+    }
+    // Whatever the template says, the move changes only the jobs it names (see the changes above), and in them no right or condition.
+    const databaseJobs = needsDatabase ? { [CHECK_WORKFLOW]: ['check'], [PROCESS_PUBLISH_WORKFLOW]: ['verify'] } : {};
+    const rustJobs = isTypeScript ? {} : { [CHECK_WORKFLOW]: ['check'], [PROCESS_PUBLISH_WORKFLOW]: ['test', 'verify'] };
+    for (const file of processModule ? [CHECK_WORKFLOW] : [CHECK_WORKFLOW, PROCESS_PUBLISH_WORKFLOW]) {
+      const jobs = [...new Set([...(databaseJobs[file] ?? []), ...(rustJobs[file] ?? [])])];
+      refuseUnnamedWorkflowChanges({ template: fromTemplate(file).toString('utf8'), written: written.get(file).toString('utf8'), file, templateRoot, jobs });
+    }
+    // Each workflow the move writes is held to the rule as it is written, the one it brings for a process module included.
+    for (const file of [...written.keys()].filter((each) => each.startsWith('.github/workflows/'))) refuseTaggedActions(written.get(file).toString('utf8'), `the workflow the export writes, ${file},`);
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
     const { all: allAudit, applied: audit } = auditOverridesFor({ checkout, commit, sourceDir, mainPackage });
     if (audit.length > 0) rootPkg.pnpm = { ...rootPkg.pnpm, overrides: { ...rootPkg.pnpm?.overrides, ...Object.fromEntries(audit.map(({ key, value }) => [key, value])) } };
@@ -873,17 +1312,16 @@ export function moveModule(options, log = console.log) {
     let values;
     if (processModule) {
       const entries = processEntries.map((file) => ({ file, ...installEntryOf(written.get(`${moduleDir}/${file}`).toString('utf8'), `${sourceDir}/${file}`) }));
+      const listNames = listNamesFor(name, { processModule, slots: entries.map(({ slot }) => slot), table: options.listNames });
       values = {
         name,
         npmName: mainPackage.name,
         title,
         version,
         nextVersion: nextPatch(version),
-        entries: entries
-          .map(({ file, entry, slot }) => `- \`${file}\`: put it in \`<project>/externals/${entry}/\` as \`lf-external.yaml\`, with the npm package installed in that folder, and name it in \`lf.yaml\` as \`core: { ${slot}: ${entry} }\`. Then \`listen-fire connect ${entry}\` asks for its settings.`)
-          .join('\n'),
+        installScripts: installScriptsSentence(installScripts),
+        install: installSection({ entries, names: listNames, reaches: nodeReachesSentence(nodeReaches.block) }),
         leftOut: LEFT_OUT_OF_A_PROCESS_MODULE,
-        reaches: nodeReachesSentence(nodeReaches.block),
         hasUnitTests: [...written.keys()].some((file) => file.startsWith(`${moduleDir}/`) && file.endsWith('.unit.test.ts')),
       };
     } else {
@@ -894,6 +1332,7 @@ export function moveModule(options, log = console.log) {
       const hasDir = (rel) => [...written.keys()].some((file) => file.startsWith(`${moduleDir}/${rel}/`));
       values = {
         name,
+        installScripts: installScriptsSentence(installScripts),
         lfName: mainPackage.lf.name,
         npmName: mainPackage.name,
         title,
@@ -906,6 +1345,8 @@ export function moveModule(options, log = console.log) {
         npmPackage,
         hasRole: typeof mainPackage.lf.role === 'string',
         role: mainPackage.lf.role ?? '',
+        needsDatabase,
+        databaseVariable: KIT_DATABASE.variable,
         hasFake: Boolean(fakeFile) && has(fakeFile),
         fakeFile: fakeFile ?? '',
         hasKitWrites: hasDir('kit-writes'),
@@ -943,6 +1384,7 @@ export function moveModule(options, log = console.log) {
       log(`${name} is a process module (no "lf" block; ${processEntries.join(' and ')} beside its package.json, which listen-fire starts it from). Its repository publishes its npm package and nothing else. Left out: ${LEFT_OUT_OF_A_PROCESS_MODULE}.`);
     }
     log(`The module is ${sourceDir} at ${commit} (version ${version})${sourceDir === moduleDir ? '' : `, written as ${moduleDir}`}.`);
+    if (needsDatabase) log(`${CHECK_WORKFLOW}: its check job, and the release workflow's verify job, have a Postgres service (${KIT_DATABASE.tag}, ${KIT_DATABASE.image}), given to the check as ${KIT_DATABASE.variable}, because the kit run of a module that fills the ${KIT_DATABASE.role} role needs a database.`);
     if (processModule) log('publishTo is not set: a process module publishes to no registry.');
     else if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
@@ -957,6 +1399,8 @@ export function moveModule(options, log = console.log) {
     const left = Object.entries(allAudit).filter(([key]) => !copied.has(key));
     for (const [key, value] of left) log(`  not copied: "${key}": "${value}" (no package named ${overriddenName(key)} is in the lock's closure of this module)`);
     if (Object.keys(allAudit).length > 0) log(`${AUDIT_DATA_FILE} holds all ${Object.keys(allAudit).length} audit overrides of the main repository's root at ${commit.slice(0, 12)}: after every install the written repository's check, and the offline proof, check the install against all of them, so a package only a fresh install reaches is still held to its patched version, or the check fails by name.`);
+    if (Object.keys(installScripts).length === 0) log(`install scripts: ${INSTALL_SCRIPTS_FILE} names no package for ${name}, so pnpm.onlyBuiltDependencies is empty and no package's install script runs.`);
+    else for (const [each, reason] of Object.entries(installScripts)) log(`install scripts: pnpm.onlyBuiltDependencies names ${each} (from ${INSTALL_SCRIPTS_FILE}), because ${reason}; no other package's install script runs.`);
     if (npmOverride === undefined) log(`npm overrides: ${NPM_OVERRIDES_FILE} holds none for ${name}.`);
     else log(`npm overrides written into package.json from ${NPM_OVERRIDES_FILE}: ${JSON.stringify(npmOverride.overrides)}, because ${npmOverride.reason}`);
     if (options.release) log(`programs.json has newest and tooling set to ${options.release}.`);

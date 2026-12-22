@@ -40,6 +40,9 @@ interface ModuleLockCases {
 
 const CASES: ModuleLockCases = JSON.parse(readFileSync(join(__dirname, '../../engine-contracts/conformance/module-lock.json'), 'utf8'));
 
+// The Node kind's cases live beside the Rust tool's tests until they join the shared file; this reader is held to the same ones.
+const NODE_CASES: ModuleLockCases = JSON.parse(readFileSync(join(__dirname, '../../../crates/lf/testdata/node_lock_cases.json'), 'utf8'));
+
 const made: string[] = [];
 afterEach(() => jest.restoreAllMocks());
 afterAll(() => {
@@ -82,7 +85,11 @@ describe('the shared lock cases', () => {
     expect(names.filter((name, at) => names.indexOf(name) !== at)).toEqual([]);
   });
 
-  it.each(CASES.cases)('$case', async (shared) => {
+  it.each(CASES.cases)('$case', runSharedCase);
+
+  it.each(NODE_CASES.cases)('node: $case', runSharedCase);
+
+  async function runSharedCase(shared: ModuleLockCase) {
     const dir = writeCase(shared);
     const expected = shared.expect;
     if ('lock' in expected) {
@@ -109,7 +116,7 @@ describe('the shared lock cases', () => {
       const capabilities = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.capabilities]]] : [])));
       expect(capabilities).toEqual(expected.capabilities);
     }
-  });
+  }
 
   it.each(CASES.shown)('shown $input', ({ input, output }) => {
     expect(shown(input)).toBe(output);
@@ -239,6 +246,27 @@ describe('verifyInstalled', () => {
       message:
         '@lf/hello 0.1.0 is settings for an MCP server (runs: mcp). This release of @listen-fire/embed cannot load that kind of module yet. (MODULE_KIND_NOT_INSTALLABLE)',
     });
+  });
+
+  it('a Node module from the lock is refused by name, naming its npm package', async () => {
+    const dir = freshFolder();
+    const entry = {
+      listed: true,
+      node: { engines: '>=24.20.0 <25', integrity: `sha512-${Buffer.alloc(64, 3).toString('base64')}`, package: '@listen-fire/document-ai', start: 'lf-external.yaml' },
+      range: '0.13',
+      version: '0.13.0',
+    };
+    writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { 'ocr=@lf/gcp-document-ai': entry } }));
+    // No lf-modules folder at all: a Node entry is refused before any folder is looked at.
+    const verdict = (await verifyProject(dir)).get('ocr=@lf/gcp-document-ai');
+    expect(verdict).toMatchObject({
+      refused: {
+        code: 'MODULE_KIND_NOT_INSTALLABLE',
+        message:
+          'ocr=@lf/gcp-document-ai 0.13.0 runs as a Node process (runs: node, npm package @listen-fire/document-ai). @listen-fire/embed does not start Node modules. (MODULE_KIND_NOT_INSTALLABLE)',
+      },
+    });
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'MODULE_KIND_NOT_INSTALLABLE' });
   });
 
   it('a protocol this package does not speak names the remedy for its direction', async () => {

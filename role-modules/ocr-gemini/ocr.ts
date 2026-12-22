@@ -40,7 +40,7 @@ const DEFAULT_MAX_FILE_BYTES = 15_000_000;
 /** How long one request to the API may take before it is abandoned (`request_timeout_ms`). */
 const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
 
-/** Where each page's text begins, as Document AI's reader marks it (packages/ocr-google). */
+/** Where each page's text begins: the line the Document AI OCR module writes too (its own repository, @listen-fire/document-ai), so a program reads either module's text the same way. */
 const PAGE_START = '>>PAGE_START<<';
 
 const SYSTEM = [

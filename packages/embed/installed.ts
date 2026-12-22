@@ -144,6 +144,13 @@ interface Place {
 }
 
 async function verifyModule(locked: LockedModule, paths: { modulesFolder: string }): Promise<VerifiedModule> {
+  // A Node entry has no lf-module.json and no module.wasm, so it is refused before any folder is looked at.
+  if (locked.runs === 'node') {
+    throw new InstalledModuleRefused({
+      code: 'MODULE_KIND_NOT_INSTALLABLE',
+      text: `${locked.name} ${locked.version} runs as a Node process (runs: node, npm package ${locked.node.package}). @listen-fire/embed does not start Node modules.`,
+    });
+  }
   const { name, version, manifest } = locked;
   const [scope, bare] = moduleFolder(locked.module);
   // The folder is the caller's text and is shown escaped; the rest of each path

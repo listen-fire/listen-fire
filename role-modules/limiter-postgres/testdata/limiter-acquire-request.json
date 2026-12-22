@@ -1,0 +1,1 @@
+{"protocolVersion":"2","method":"limiter.acquire","cacheScopeId":"<slot>","params":{"key":"k:alice","cost":1,"limits":[{"key":"rate","calls":900,"perMs":60000,"burst":200},{"key":"place","concurrent":2}],"holdMs":60000},"settings":{"schema":"lf_limiter_fixture","url":"postgres://lf:lf-test@127.0.0.1:55432/postgres?sslmode=disable"},"hostRelease":"0.18.0"}

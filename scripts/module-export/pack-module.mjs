@@ -13,19 +13,35 @@
 // Prints the tarball's path. Run it after build-npm-package.mjs and lf-build-component.
 //
 //   node scripts/pack-module.mjs <module folder> <empty folder for the tarball>
+//   node scripts/pack-module.mjs <module folder> <empty folder> --packed <tarball> [--registry <url>]
+//       checks a file packed earlier (a release's verify job: the test job's file), with the module folder's install entries; packs nothing,
+//       so it runs neither pnpm nor npm.
 import { execFileSync } from 'node:child_process';
 import { builtinModules } from 'node:module';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brokenText, checkShrinkwrapPackages, readOverrides } from './audit-overrides.mjs';
 import { Refusal, loadSemver } from './load-semver.mjs';
+import { filesIn } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap } from './make-shrinkwrap.mjs';
 
-const [givenFolder, givenOut] = process.argv.slice(2);
-if (givenFolder === undefined || givenOut === undefined) {
-  console.error('usage: node scripts/pack-module.mjs <module folder> <empty folder for the tarball>');
+const [givenFolder, givenOut, ...rest] = process.argv.slice(2);
+const options = {};
+for (let at = 0; at < rest.length; at += 2) {
+  if (!['--packed', '--registry'].includes(rest[at]) || rest[at + 1] === undefined || rest[at] in options) options.bad = true;
+  else options[rest[at]] = rest[at + 1];
+}
+if (givenFolder === undefined || givenOut === undefined || options.bad) {
+  console.error('usage: node scripts/pack-module.mjs <module folder> <empty folder for the tarball> [--packed <tarball>] [--registry <url>]');
   process.exit(2);
+}
+const givenPacked = options['--packed'];
+// The registry every entry of the list must come from: the npm registry's, or, for a test, an http address on 127.0.0.1 outside GitHub Actions.
+const registry = options['--registry'];
+if (registry !== undefined && (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(registry) || (process.env.GITHUB_ACTIONS ?? '') !== '')) {
+  console.error(`Expected --registry to be an http address on 127.0.0.1, for a test, and only outside GitHub Actions; found ${registry}.`);
+  process.exit(1);
 }
 const folder = resolve(givenFolder);
 const out = resolve(givenOut);
@@ -35,16 +51,40 @@ if (readdirSync(out).length > 0) {
   process.exit(1);
 }
 
-// The module is already built: a prepack or prepare script would build it again, and the file would no longer be the one the check tested.
-execFileSync('corepack', ['pnpm', 'pack', '--pack-destination', out], { cwd: folder, env: { ...process.env, npm_config_ignore_scripts: 'true' }, stdio: ['ignore', 'ignore', 'inherit'] });
+if (givenPacked === undefined) {
+  // The module is already built: a prepack or prepare script would build it again, and the file would no longer be the one the check tested.
+  execFileSync('corepack', ['pnpm', 'pack', '--pack-destination', out], { cwd: folder, env: { ...process.env, npm_config_ignore_scripts: 'true' }, stdio: ['ignore', 'ignore', 'inherit'] });
+} else {
+  if (!existsSync(givenPacked)) {
+    console.error(`Expected a packed file at ${givenPacked}; found none.`);
+    process.exit(1);
+  }
+  copyFileSync(givenPacked, join(out, 'packed.tgz'));
+}
 const tarballs = readdirSync(out).filter((file) => file.endsWith('.tgz'));
 if (tarballs.length !== 1) {
   console.error(`Expected pnpm pack to make one tarball in ${out}; found ${tarballs.length}.`);
   process.exit(1);
 }
 const tarball = join(out, tarballs[0]);
-execFileSync('tar', ['-xzf', tarball, '-C', out]);
+// The file is read by the strict reader and nothing else: it refuses every entry that is not a plain file or a folder, and every name that is
+// absolute, climbs out with `..` or lies outside package/, before one byte is written; then each file is written under `out` by this script, so
+// no tool follows a link or a name the file chose.
 const unpacked = join(out, 'package');
+try {
+  for (const [inside, bytes] of filesIn(readFileSync(tarball), null)) {
+    mkdirSync(dirname(join(unpacked, inside)), { recursive: true });
+    writeFileSync(join(unpacked, inside), bytes);
+  }
+} catch (error) {
+  if (!(error instanceof Refusal)) throw error;
+  console.error(`The packed file ${tarball} ${error.message}, so listen-fire add refuses it (it reads a package file this way). Nothing was unpacked.`);
+  process.exit(1);
+}
+if (!existsSync(join(unpacked, 'package.json'))) {
+  console.error(`Expected ${tarball} to hold package/package.json; it holds none.`);
+  process.exit(1);
+}
 const packed = JSON.parse(readFileSync(join(unpacked, 'package.json'), 'utf8'));
 
 const problems = [];
@@ -66,13 +106,16 @@ for (const [field, file] of entries) {
 if (packed.lf === undefined) {
   // The hosts it reaches are declared in its own package, as a statement the list shows and a reviewer checks against the source; the host limits nothing.
   const node = packed.lfNode;
-  const isHosts = (value) => Array.isArray(value) && value.length > 0 && value.every((host) => typeof host === 'string' && host.trim() !== '');
+  const isHostName = (host) => typeof host === 'string' && /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(host);
+  const isHosts = (value) => Array.isArray(value) && value.length > 0 && value.every(isHostName);
   if (node === null || typeof node !== 'object' || Array.isArray(node)) problems.push('package.json has no "lfNode" block: a process module declares the hosts it reaches, as { "reaches": [...] } or { "reachesAnyHost": true }');
   else {
     const named = node.reaches !== undefined;
     const any = node.reachesAnyHost !== undefined;
-    if (named === any) problems.push(`lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds ${named ? 'both' : 'neither'}`);
-    else if (named && !isHosts(node.reaches)) problems.push('lfNode.reaches must be a list of host names, at least one');
+    const others = Object.keys(node).filter((key) => key !== 'reaches' && key !== 'reachesAnyHost');
+    if (others.length > 0) problems.push(`lfNode holds ${others.map((key) => JSON.stringify(key)).join(', ')}, which listen-fire does not read: it holds exactly one of "reaches" and "reachesAnyHost"`);
+    else if (named === any) problems.push(`lfNode must hold exactly one of "reaches" and "reachesAnyHost"; it holds ${named ? 'both' : 'neither'}`);
+    else if (named && !isHosts(node.reaches)) problems.push('lfNode.reaches must be a list of host names (lower case letters, digits, hyphens and dots, such as api.example.com), at least one');
     else if (any && node.reachesAnyHost !== true) problems.push('lfNode.reachesAnyHost must be true');
   }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -87,9 +130,16 @@ if (packed.lf === undefined) {
       problems.push(`npm-shrinkwrap.json is not JSON: ${error.message}`);
     }
     if (shrinkwrap !== undefined) {
+      // `listen-fire add` installs a Node module with every install script off, so a package of its list that needs its own would not work there.
+      const rootPackage = join(root, 'package.json');
+      const buildNamed = existsSync(rootPackage) ? JSON.parse(readFileSync(rootPackage, 'utf8')).pnpm?.onlyBuiltDependencies ?? [] : [];
+      const shipped = new Set(Object.keys(shrinkwrap.packages ?? {}).map((key) => key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)));
+      for (const each of buildNamed.filter((one) => shipped.has(one))) {
+        problems.push(`the repository's package.json names ${each} in pnpm.onlyBuiltDependencies, so its install script must run, and npm-shrinkwrap.json lists ${each} as a package the module installs: listen-fire add installs a Node module with every install script off, so ${each} would not work there. Name it only if the tests alone need it (a development dependency is not in the list), or take it out of the module's dependencies`);
+      }
       try {
         const semver = loadSemver(root);
-        for (const problem of checkShrinkwrap({ shrinkwrap, packageJson: packed, semver })) problems.push(`npm-shrinkwrap.json: ${problem}`);
+        for (const problem of checkShrinkwrap({ shrinkwrap, packageJson: packed, semver, ...(registry === undefined ? {} : { registry }) })) problems.push(`npm-shrinkwrap.json: ${problem}`);
         const audit = join(root, 'audit-overrides.json');
         if (!existsSync(audit)) problems.push(`the repository holds no audit-overrides.json at ${audit}, so the list cannot be checked against the engine's audit overrides: the move writes it`);
         else {

@@ -17,7 +17,12 @@
     "name": "@lf/openai",
     "role": "models",
     "component": "dist/models-openai.wasm",
-    "reaches": ["api.openai.com"]
+    "reaches": ["api.openai.com"],
+    "kit": {
+      "fake": ["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"],
+      "settings": { "api_key": "kit-test-key-not-real" },
+      "onlyReads": [{ "method": "POST", "path": "/v1/chat/completions" }]
+    }
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.126.0",
@@ -34,6 +39,7 @@
     "esbuild": "0.27.4",
     "module-runtime": "workspace:@listen-fire/module-runtime@*",
     "openai": "5.22.0",
+    "tsx": "4.21.0",
     "typescript": "5.5.4"
   }
 }
