@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// Builds the built-in modules bundle a release ships beside the listen-fire binary:
-//   modules/node_modules/   module-kit and the workspace packages it needs,
+// Builds the bundle a release ships beside the listen-fire binary. It holds the
+// web plugins and nothing else from modules/: every adapter, and every other
+// plugin, is installed with `listen-fire add` from the modules list.
+//   modules/node_modules/   module-kit and the workspace packages web needs,
 //                           plus their third-party dependencies (tsx, zod, ...)
-//   modules/<name>/         one folder per module under repo modules/, with
-//                           its WebAssembly component when it declares one
+//   modules/web/            the web plugins, as TypeScript
 //   VERSIONS                `name version` per shipped package and module
-// so `module: "@lf/<name>"` in an external's manifest runs offline after
-// install. The modules are TypeScript served by serve-module under tsx, so the
-// user's machine needs node. Run from the repo root: node scripts/dist/build-modules-bundle.mjs <outDir> [os cpu libc]
+// so `module: "@lf/web"` in an external's manifest runs offline after
+// install. web is TypeScript served by serve-module under tsx, so the user's
+// machine needs node. Run from the repo root: node scripts/dist/build-modules-bundle.mjs <outDir> [os cpu libc]
 // Writes <outDir>/modules/... (the folder a release archive carries at
 // share/lf/modules). esbuild (under tsx) ships a native binary per platform, so
 // a bundle is for one platform: pass os/cpu/libc (npm's names: linux x64
@@ -35,13 +36,10 @@ const WORKSPACE = {
   'file-text': 'packages/file-text',
   // web asks a model through the shared Anthropic client.
   '@listen-fire/anthropic': 'packages/anthropic',
-  // gmail reuses google-drive's OAuth code by its package name.
-  '@listen-fire/google-drive': 'modules/google-drive',
 };
-// A module marked private is never shipped.
-const modules = readdirSync('modules', { withFileTypes: true })
-  .filter((e) => e.isDirectory() && JSON.parse(readFileSync(join('modules', e.name, 'package.json'), 'utf8')).private !== true)
-  .map((e) => e.name);
+// The owner ruled the web plugins stay a Node service in core; every other
+// module is installed with `listen-fire add`, so none ships here.
+const modules = ['web'];
 const sources = [...new Set([...Object.values(WORKSPACE), ...modules.map((m) => `modules/${m}`)])];
 
 const thirdParty = {};
