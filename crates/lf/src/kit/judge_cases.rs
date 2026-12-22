@@ -93,6 +93,7 @@ fn not_an_answer(answered: &Answered) -> String {
 /// null when the judge says `judgeUnavailable`.
 pub(super) fn answered_judged(answered: &Answered, candidates: usize) -> Found {
     let Answered::Result(answer) = answered else { return Err(vec![not_an_answer(answered)]) };
+    whole_answer(answer)?;
     match (index_of(answer, candidates), unavailable_of(answer)) {
         (Index::None, None) => Ok("picked none (index null): the write creates".into()),
         (Index::None, Some(why)) => Ok(format!("picked none, judgeUnavailable: {why}")),
@@ -100,6 +101,21 @@ pub(super) fn answered_judged(answered: &Answered, candidates: usize) -> Found {
         (Index::Candidate(at), Some(why)) => Err(vec![format!("the judge said judgeUnavailable ({why}) and picked candidate {at}: a judge that could not be asked picks none, with index null")]),
         (Index::Other(index), _) => Err(vec![format!("judge.arbitrate answered index {index}, which names none of the {candidates} candidates: index is a candidate's place from 0, or null")]),
     }
+}
+
+/// What makes `answer` other than a `JudgeArbitrateAnswer` beside its `index`, which `index_of` reads: `judgeUnavailable`, when
+/// present, a text, and `cost`, when present, cost lines. The bridge reads only the cost lines, and only in a build that runs
+/// components (`contract_judge.rs`), so the kit reads the whole answer here.
+fn whole_answer(answer: &Js) -> Result<(), Vec<String>> {
+    const NOT: &str = "judge.arbitrate's answer is not as the contract reads it";
+    let mut failures = Vec::new();
+    if let Some(value) = answer.get("judgeUnavailable").filter(|value| !matches!(value, Js::Str(_))) {
+        failures.push(format!("{NOT}: judgeUnavailable is not a text: {}", shortened(&value.to_json())));
+    }
+    if let Some(lines) = answer.get("cost").and_then(|cost| super::role_cases::cost_lines_failures(Some(cost))) {
+        failures.extend(lines.into_iter().map(|why| format!("{NOT}: {why}")));
+    }
+    if failures.is_empty() { Ok(()) } else { Err(failures) }
 }
 
 /// "it asks through the host": the stand-in was sent a call, and the answer's cost charges each call once (the host
@@ -159,6 +175,21 @@ pub(super) fn picked_none_of_text(answered: &Answered) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_is_answered_with_an_answer_read_whole_as_the_contract_reads_it() {
+        let answered = |json: &str| Answered::Result(Js::parse(json.as_bytes()).unwrap());
+        assert!(answered_judged(&answered(r#"{ "index": 1, "cost": [{ "label": "x", "microdollars": 2 }] }"#), 3).is_ok());
+        assert!(answered_judged(&answered(r#"{ "index": null }"#), 3).is_ok(), "cost defaults to none");
+        assert_eq!(
+            answered_judged(&answered(r#"{ "index": 1, "judgeUnavailable": 3, "cost": [{ "label": "", "microdollars": -1 }] }"#), 3),
+            Err(vec![
+                "judge.arbitrate's answer is not as the contract reads it: judgeUnavailable is not a text: 3".to_string(),
+                r#"judge.arbitrate's answer is not as the contract reads it: a cost line is not a label and whole microdollars of 0 or more: {"label":"","microdollars":-1}"#.to_string(),
+            ])
+        );
+        assert!(answered_judged(&answered(r#"{ "index": 0, "cost": "none" }"#), 3).is_err());
+    }
 
     fn answer(json: &str) -> Answered {
         Answered::Result(Js::parse(json.as_bytes()).unwrap())

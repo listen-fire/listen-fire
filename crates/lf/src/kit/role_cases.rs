@@ -99,19 +99,19 @@ pub(super) async fn models(asking: &mut Asking<'_, '_>) -> Result<Vec<RoleJudgme
     };
     judged.push(asking.withheld.judged("models.prices", prices)?);
     let text = models_call(obj! { "label" => Js::str("kit.text") });
-    judged.push(asking.judged("one call, one answer", &text, |answered| answer_of("models.call", answered).and_then(one_answer)).await?);
+    judged.push(asking.judged("one call, one answer", &text, |answered| call_answer_of(answered).and_then(one_answer)).await?);
     let priced = models_call(obj! { "label" => Js::str("kit.priced") });
-    judged.push(asking.judged("a call that spent tokens costs something", &priced, |answered| answer_of("models.call", answered).and_then(|answer| spent_costs(answer, free))).await?);
+    judged.push(asking.judged("a call that spent tokens costs something", &priced, |answered| call_answer_of(answered).and_then(|answer| spent_costs(answer, free))).await?);
     let ceiling = models_call(obj! { "label" => Js::str("kit.ceiling"), "system" => Js::str("Answer at length."), "userMessage" => Js::str("Tell a long story."), "maxTokens" => int(16) });
-    judged.push(asking.judged("the output ceiling", &ceiling, |answered| answer_of("models.call", answered).and_then(|answer| within_ceiling(answer, 16))).await?);
+    judged.push(asking.judged("the output ceiling", &ceiling, |answered| call_answer_of(answered).and_then(|answer| within_ceiling(answer, 16))).await?);
     let blocks = Js::Arr(vec![Js::Obj(obj! { "text" => Js::str("Say "), "cacheBreakpoint" => Js::Bool(true) }), Js::Obj(obj! { "text" => Js::str("hello.") })]);
     let blocked = models_call(obj! { "label" => Js::str("kit.blocks"), "blocks" => blocks, "maxContinuations" => int(1) });
-    judged.push(asking.judged("blocks and a continuation ceiling", &blocked, |answered| answer_of("models.call", answered).and_then(not_cut_off)).await?);
+    judged.push(asking.judged("blocks and a continuation ceiling", &blocked, |answered| call_answer_of(answered).and_then(not_cut_off)).await?);
     let none = models_call(obj! { "label" => Js::str("kit.continuations"), "system" => Js::str("Answer at length."), "userMessage" => Js::str("Tell a long story."), "maxTokens" => int(16), "maxContinuations" => int(0) });
-    judged.push(asking.judged("no continuations when none are allowed", &none, |answered| answer_of("models.call", answered).and_then(no_continuations)).await?);
+    judged.push(asking.judged("no continuations when none are allowed", &none, |answered| call_answer_of(answered).and_then(no_continuations)).await?);
     let schema = Js::parse(br#"{ "type": "object", "properties": { "greeting": { "type": "string" } }, "required": ["greeting"] }"#).map_err(Stop::Kit)?;
     let data = models_call(obj! { "label" => Js::str("kit.data"), "system" => Js::str("Answer as asked."), "userMessage" => Js::str("Greet."), "schema" => schema, "toolName" => Js::str("greet"), "toolDescription" => Js::str("a greeting") });
-    judged.push(asking.judged("a schema asks for data", &data, |answered| answer_of("models.call", answered).and_then(carries_data)).await?);
+    judged.push(asking.judged("a schema asks for data", &data, |answered| call_answer_of(answered).and_then(carries_data)).await?);
     Ok(judged)
 }
 
@@ -147,7 +147,7 @@ pub(super) fn troubled_call(role: Slot) -> Option<(&'static str, Js, fn(&Js) -> 
     match role {
         Slot::Models => {
             let call = models_call(obj! { "label" => Js::str("kit.troubled") });
-            Some((call.method, call.params, one_answer))
+            Some((call.method, call.params, |answer| whole_answer(answer).and_then(|()| one_answer(answer))))
         }
         Slot::Ocr => {
             let call = ocr_read(ONE_PAGE_PNG, "image/png", "kit.troubled");
@@ -297,6 +297,69 @@ fn answer_of<'a>(method: &str, answered: &'a Answered) -> Result<&'a Js, Vec<Str
         Answered::Result(answer) => Ok(answer),
         other => Err(vec![not_answered(method, other)]),
     }
+}
+
+/// A models.call answer, read whole as engine-contracts' `ModelsCallAnswer` reads it, or why it is not one. The bridge
+/// passes the module's answer on unread (`contract_models.rs`), so the kit reads it here.
+fn call_answer_of(answered: &Answered) -> Result<&Js, Vec<String>> {
+    let answer = answer_of("models.call", answered)?;
+    whole_answer(answer)?;
+    Ok(answer)
+}
+
+/// What makes `answer` other than a `ModelsCallAnswer`: an object whose `text` is a text, whose `cost` is cost lines, whose
+/// `usage` counts the tokens, and whose optional fields, when present, are of their types. Other fields are let through.
+fn whole_answer(answer: &Js) -> Result<(), Vec<String>> {
+    const NOT: &str = "the answer is not a models.call answer as the contract reads it";
+    let Js::Obj(_) = answer else { return Err(vec![format!("{NOT}: it is not an object: {}", shortened(&answer.to_json()))]) };
+    let shown = |value: Option<&Js>| value.map_or_else(|| "none".to_string(), |value| shortened(&value.to_json()));
+    let mut failures = Vec::new();
+    if !matches!(answer.get("text"), Some(Js::Str(_))) {
+        failures.push(format!("{NOT}: text is not a text: {}", shown(answer.get("text"))));
+    }
+    if let Some(lines) = cost_lines_failures(answer.get("cost")) {
+        failures.extend(lines.into_iter().map(|why| format!("{NOT}: {why}")));
+    }
+    let usage = answer.get("usage");
+    match usage {
+        Some(Js::Obj(_)) if counts(usage.and_then(|u| u.get("inputTokens"))) && counts(usage.and_then(|u| u.get("outputTokens"))) => {
+            for field in ["cacheReadTokens", "cacheCreationTokens"] {
+                if let Some(value) = usage.and_then(|u| u.get(field)).filter(|value| !counts(Some(value))) {
+                    failures.push(format!("{NOT}: usage.{field} is not a whole number of 0 or more: {}", shortened(&value.to_json())));
+                }
+            }
+        }
+        _ => failures.push(format!("{NOT}: usage is not {{ inputTokens, outputTokens }}, each a whole number of 0 or more: {}", shown(usage))),
+    }
+    if let Some(value) = answer.get("truncated").filter(|value| !matches!(value, Js::Bool(_))) {
+        failures.push(format!("{NOT}: truncated is not true or false: {}", shortened(&value.to_json())));
+    }
+    if let Some(value) = answer.get("continuations").filter(|value| !counts(Some(value))) {
+        failures.push(format!("{NOT}: continuations is not a whole number of 0 or more: {}", shortened(&value.to_json())));
+    }
+    if let Some(value) = answer.get("effortSteppedDown") {
+        let texts = matches!(value.get("from"), Some(Js::Str(_))) && matches!(value.get("to"), Some(Js::Str(_)));
+        if !texts {
+            failures.push(format!("{NOT}: effortSteppedDown is not {{ from, to }}, each a text: {}", shortened(&value.to_json())));
+        }
+    }
+    if failures.is_empty() { Ok(()) } else { Err(failures) }
+}
+
+/// A whole number of 0 or more, as zod's `int().nonnegative()` reads one (2.0 is one).
+pub(super) fn counts(value: Option<&Js>) -> bool {
+    number(value).is_some_and(|n| n.is_finite() && n >= 0.0 && n.fract() == 0.0)
+}
+
+/// Why `cost` is not a list of `WireCostLine`s (a label of one character or more, whole microdollars of 0 or more); None when it is.
+pub(super) fn cost_lines_failures(cost: Option<&Js>) -> Option<Vec<String>> {
+    let Some(lines) = cost.and_then(Js::as_array) else { return Some(vec![format!("cost is not a list of cost lines: {}", cost.map_or_else(|| "none".to_string(), |cost| shortened(&cost.to_json())))]) };
+    let failures: Vec<String> = lines
+        .iter()
+        .filter(|line| !(line.get("label").and_then(Js::as_str).is_some_and(|label| !label.is_empty()) && counts(line.get("microdollars"))))
+        .map(|line| format!("a cost line is not a label and whole microdollars of 0 or more: {}", shortened(&line.to_json())))
+        .collect();
+    (!failures.is_empty()).then_some(failures)
 }
 
 fn models_call(mut params: Obj) -> Call {
@@ -603,6 +666,29 @@ mod tests {
         let free = answer(r#"{ "prices": { "sonnet": { "input": 0, "output": 0 } } }"#);
         assert_eq!(prices_judged(&Answered::Result(free.clone())), Ok("prices sonnet".to_string()));
         assert_eq!(spent_costs(&unpriced, sonnet_is_free(&free)), Ok("7 tokens, priced free by models.prices".to_string()));
+    }
+
+    #[test]
+    fn a_models_call_answer_is_read_whole_as_the_contract_reads_it() {
+        let good = Answered::Result(answer(GOOD));
+        assert!(call_answer_of(&good).is_ok());
+        let with_extras = Answered::Result(answer(r#"{ "text": "hi", "data": null, "cost": [], "usage": { "inputTokens": 1, "outputTokens": 1, "cacheReadTokens": 0 }, "truncated": false, "continuations": 0, "effortSteppedDown": { "from": "high", "to": "low" }, "vendor": "x" }"#));
+        assert!(call_answer_of(&with_extras).is_ok(), "fields the contract does not name are let through, as zod's object does");
+        // A wrong typed field the named checks never read.
+        let wrong = Answered::Result(answer(r#"{ "text": "hi", "cost": [], "usage": { "inputTokens": 1, "outputTokens": 1, "cacheReadTokens": -1 }, "truncated": "no", "continuations": 1.5, "effortSteppedDown": { "from": "high" } }"#));
+        assert_eq!(
+            call_answer_of(&wrong).err(),
+            Some(vec![
+                "the answer is not a models.call answer as the contract reads it: usage.cacheReadTokens is not a whole number of 0 or more: -1".to_string(),
+                r#"the answer is not a models.call answer as the contract reads it: truncated is not true or false: "no""#.to_string(),
+                "the answer is not a models.call answer as the contract reads it: continuations is not a whole number of 0 or more: 1.5".to_string(),
+                r#"the answer is not a models.call answer as the contract reads it: effortSteppedDown is not { from, to }, each a text: {"from":"high"}"#.to_string(),
+            ])
+        );
+        let no_usage = Answered::Result(answer(r#"{ "text": "hi", "cost": [] }"#));
+        assert_eq!(call_answer_of(&no_usage).err(), Some(vec!["the answer is not a models.call answer as the contract reads it: usage is not { inputTokens, outputTokens }, each a whole number of 0 or more: none".to_string()]));
+        assert!(call_answer_of(&Answered::Result(answer(r#"{ "text": 3, "cost": [], "usage": { "inputTokens": 1, "outputTokens": 1 } }"#))).is_err());
+        assert!(whole_answer(&answer(r#"{ "text": "hi", "cost": [], "usage": { "inputTokens": 1, "outputTokens": 1 }, "truncated": null }"#)).is_err(), "an optional field is absent, never null");
     }
 
     #[test]
