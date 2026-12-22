@@ -1692,7 +1692,10 @@ impl DeclaredComponent {
         format!(
             "external \"{external}\": {}",
             match component.starts_with("@lf/") {
-                true => format!("{component} is not among this release's modules ({})", bundled_modules_root().map_or("none found".to_string(), |root| root.display().to_string())),
+                true => format!(
+                    "{component} is not among this release's modules ({}). Run listen-fire add {component}, then run the command again.",
+                    bundled_modules_root().map_or("none found".to_string(), |root| root.display().to_string())
+                ),
                 false => format!("`component:` names a built-in module (`@lf/<name>`), not \"{component}\""),
             }
         )

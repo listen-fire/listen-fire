@@ -5,13 +5,14 @@
 // how to install it without a terminal.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 
-import { lf as lfSync } from './example';
+import { lf as lfSync, lfCommand } from './example';
 import { lf, ok } from './interactive';
 import { withAnthropicModels } from './role_module';
 
@@ -232,4 +233,17 @@ test('listen-fire connect without --yes whose input ends names the flag that wou
   assert.match(ended.out, /the input ended before "your app's client id" was answered; pass --client-id <your OAuth app's client id>/);
   assert.doesNotMatch(ended.out, /^installed/m);
   assert.deepEqual(installed(dir), []);
+});
+
+test('a project that names a module this release does not carry is told to add it, then run the command again', () => {
+  const dir = freshProject();
+  const noModules = mkdtempSync(join(tmpdir(), 'lf-no-modules-'));
+  mkdirSync(join(dir, 'externals', 'airtable'), { recursive: true });
+  // What a project connected under 0.17 holds: the external names the module the download used to carry, and lf.lock has no entry.
+  writeFileSync(join(dir, 'externals', 'airtable', 'lf-external.yaml'), 'name: airtable\ncomponent: "@lf/airtable"\n');
+  writeFileSync(join(dir, 'movements', 'uses_airtable.mvt'), 'import { airtable } from adapters\n\nfunction uses_airtable(run: <manual-[:Invocations]->>) {\n  return 1\n}\n\nlisten to manual-[:Invocations]-> fire uses_airtable\n');
+  const checked = spawnSync(...lfCommand(['check']), { cwd: dir, env: { ...process.env, LF_MODULES_DIR: noModules, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+  const out = `${checked.stdout}${checked.stderr}`;
+  assert.equal(checked.status, 1, out);
+  assert.ok(out.includes(`external "airtable": @lf/airtable is not among this release's modules (${noModules}). Run listen-fire add @lf/airtable, then run the command again.`), out);
 });
