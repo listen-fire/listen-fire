@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.13.3 - 2026-12-22
 
-- `PROTOCOL_MINOR` is 12: adapter protocol 2.12 names an answer's `requests`, a page's `more`, an edge's `ceiling` and the host's answer cap. A host behaviour, so `PROTOCOL_MINORS` gains no row.
+- `PROTOCOL_MINOR` is 14. Adapter protocol 2.12 names an answer's `requests`, a page's `more`, an edge's `ceiling` and the host's answer cap; 2.13 lets a `resolveEntity` candidate carry `exact`; 2.14 adds the `jwtBearer` credential declaration. Each is a host behaviour or a manifest declaration, so `PROTOCOL_MINORS` gains no row.
 - `REQUESTS_MEMBER` and `answered_requests`: read the `requests` an answer states, a whole number of 0 or more, and nothing else. Additive, within adapter protocol 2.
-- The results check takes `more: true` on the last page of a related page. Additive, within adapter protocol 2.
+- The results check takes `more: true` on the last page of a related page, `fields` on a related record, `exact` on a `resolveEntity` candidate (a boolean), and `{ stored }` as a `resolveFileRef` answer. Additive, within adapter protocol 2.
 
 ## 0.13.2 - 2026-12-12
 

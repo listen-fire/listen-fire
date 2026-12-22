@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 - 2026-12-22
 
 - Breaking (listen-fire 0.18.0): the store slot's `Store` trait gains `requests` and `add_requests`, both required, which answer and add to the number of requests to outside systems a run has made (`runs.requests`, `runs.addRequests`). Why: a run's request limit is kept across its waits, as its spend is. A store module written in Rust adds the two methods; a run fails by name when the store module does not answer them.
 
