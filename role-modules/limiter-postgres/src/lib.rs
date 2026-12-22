@@ -18,7 +18,7 @@ mod connection;
 mod lent;
 
 #[cfg(target_arch = "wasm32")]
-wit_bindgen::generate!({ world: "limiter-component", path: "../../packages/module-kit/wit" });
+wit_bindgen::generate!({ world: "limiter-timed", path: "wit", generate_all });
 
 #[cfg(target_arch = "wasm32")]
 struct Component;
@@ -45,7 +45,7 @@ mod served {
 
     use crate::connection::Database;
     use crate::limiter::{self, Tables};
-    use crate::{InFlight, Method, Refused, Request, manifest, settings};
+    use crate::{InFlight, Method, Refused, Request, bounded, manifest, settings};
 
     struct Opened {
         database: Database,
@@ -64,7 +64,14 @@ mod served {
             method => method,
         };
         let _in_flight = InFlight::take()?;
-        let opened = opened(&request).await?;
+        let bound = settings::database_timeout(&request.opening_settings())?;
+        // One bound for every round trip of the request (connect, set up, count): a limiter that cannot
+        // count refuses, and never grants on silence.
+        bounded(serve(&request, method), timer(bound), bound).await
+    }
+
+    async fn serve(request: &Request, method: Method) -> Result<Value, Refused> {
+        let opened = opened(request).await?;
         let (database, tables) = (&opened.database, &opened.tables);
         let params = &request.params;
         let text = |key: &str| params.get(key).and_then(Value::as_str).ok_or_else(|| Refused::bad_request(format!("{}: {key} is not a text", request.method)));
@@ -88,6 +95,12 @@ mod served {
             OPEN.with_borrow_mut(Option::take);
         }
         answer
+    }
+
+    /// Ends once `bound` has passed, by the host's monotonic clock.
+    async fn timer(bound: std::time::Duration) {
+        let nanoseconds = u64::try_from(bound.as_nanos()).unwrap_or(u64::MAX);
+        crate::wasi::clocks::monotonic_clock::wait_for(nanoseconds).await;
     }
 
     /// The instance, open for the settings `request` carries: every method opens when the
@@ -116,6 +129,7 @@ mod served {
 }
 
 use std::fmt;
+use std::future::Future;
 
 use serde_json::{Map, Value, json};
 use tokio_postgres::error::SqlState;
@@ -137,6 +151,7 @@ pub fn manifest() -> Value {
         "settings": [
             { "name": "url", "label": "the Postgres URL (postgres://user:password@host:port/database?sslmode=…)", "secret": true, "optional": false, "address": { "defaultPort": 5432 } },
             { "name": "schema", "label": "the schema holding the limiter's tables (default lf_postgres_limiter)", "secret": false, "optional": true },
+            { "name": "database_timeout_ms", "label": "how long the database may take for one request, in milliseconds, 1000 to 25000 (default 12000); past it the call is refused", "secret": false, "optional": true },
         ],
     })
 }
@@ -200,6 +215,16 @@ impl Refused {
     /// Whether the connection that met this is to be dropped.
     pub fn lost_connection(&self) -> bool {
         self.code == "transport"
+    }
+}
+
+/// `work`, unless `timer` ends first: then the database did not answer in time, and the call is refused,
+/// never granted. The work is dropped, which lets its connection go.
+pub async fn bounded<T>(work: impl Future<Output = Result<T, Refused>>, timer: impl Future<Output = ()>, bound: std::time::Duration) -> Result<T, Refused> {
+    use futures::future::{Either, select};
+    match select(std::pin::pin!(work), std::pin::pin!(timer)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(((), _)) => Err(Refused::transport(format!("did not answer within {} ms", bound.as_millis()))),
     }
 }
 
@@ -569,6 +594,7 @@ pub(crate) mod tests {
                 "settings": [
                     { "name": "url", "label": "the Postgres URL (postgres://user:password@host:port/database?sslmode=…)", "secret": true, "optional": false, "address": { "defaultPort": 5432 } },
                     { "name": "schema", "label": "the schema holding the limiter's tables (default lf_postgres_limiter)", "secret": false, "optional": true },
+                    { "name": "database_timeout_ms", "label": "how long the database may take for one request, in milliseconds, 1000 to 25000 (default 12000); past it the call is refused", "secret": false, "optional": true },
                 ],
             })
         );
@@ -596,6 +622,22 @@ pub(crate) mod tests {
             let refused = Request::of(malformed).unwrap_err();
             assert_eq!((refused.code, refused.message.as_str()), ("bad_request", "the request is not the protocol's envelope"), "{malformed}");
         }
+    }
+
+    #[test]
+    fn work_that_outlasts_its_bound_is_refused_as_the_database_not_answering_and_work_in_time_is_answered() {
+        use std::future::{pending, ready};
+        use std::time::Duration;
+
+        use futures::executor::block_on;
+
+        let bound = Duration::from_millis(12_000);
+        let refused = block_on(bounded(pending::<Result<u8, Refused>>(), ready(()), bound)).unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str(), refused.retryable), ("transport", "the database: did not answer within 12000 ms", true));
+        assert!(refused.lost_connection());
+        assert_eq!(block_on(bounded(ready(Ok(7u8)), pending(), bound)), Ok(7));
+        let failed = block_on(bounded(ready(Err::<u8, _>(Refused::module_error("x"))), pending(), bound)).unwrap_err();
+        assert_eq!(failed.code, "module_error");
     }
 
     #[test]

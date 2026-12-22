@@ -21,6 +21,13 @@ Then name it in `lf.yaml`: `core: { limiter: "@lf/postgres" }`.
 
 - `url` (secret): `postgres://user:password@host:port/database?sslmode=…`. One host, one port (5432 when none is given).
 - `schema` (optional): the schema holding the limiter's tables, created when the module opens. Default `lf_postgres_limiter`.
+- `database_timeout_ms` (optional): how long the database may take, in all, to answer one request, in whole milliseconds from 1000 to 25000. Default 12000. Past it the call is refused, never granted (below).
+
+## When the database does not answer
+
+A request's work in the database (opening a connection, setting the schema up, counting) is bounded as a whole by `database_timeout_ms`. When the bound passes, or the connection is cut, the module refuses the call as `transport`, which may be tried again: `the database: did not answer within 12000 ms`. It never grants a call it could not count, so a database that falls silent stops the calls it guards instead of letting them through.
+
+The default is under the 30 s listen-fire gives a limiter call, and above the 10 s a statement may run (`statement_timeout`), so a statement the server cuts is still the server's refusal. A call whose statement the module gave up on may already have been counted: a permit it was granted is lost, and lapses after its `holdMs`.
 
 ## One call at a time
 

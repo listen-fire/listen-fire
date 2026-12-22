@@ -12,6 +12,14 @@ use crate::Refused;
 
 pub const DEFAULT_SCHEMA: &str = "lf_postgres_limiter";
 
+/// How long the database's work for one request may take before the module gives up and refuses:
+/// the host gives a limiter call 30 s, a statement may run 10 s (`statement_timeout`), and the
+/// kit's silent database answers after 15 s, which a limiter must not outwait and then grant.
+pub const DEFAULT_DATABASE_TIMEOUT_MS: u64 = 12_000;
+/// The most the setting may say: under the host's 30 s, with room to answer after it.
+pub const LONGEST_DATABASE_TIMEOUT_MS: u64 = 25_000;
+pub const SHORTEST_DATABASE_TIMEOUT_MS: u64 = 1_000;
+
 /// The module's connection says so, which is how a database's own count finds them.
 pub const APPLICATION_NAME: &str = "listen-fire limiter=@lf/postgres";
 
@@ -105,6 +113,22 @@ pub fn opening(settings: &Map<String, Value>) -> Result<Option<Opening>, Refused
     });
     config.application_name(APPLICATION_NAME);
     Ok(Some(Opening { given: (url.to_string(), schema.to_string()), config, host, port, tls, schema: schema.to_string() }))
+}
+
+/// The `database_timeout_ms` setting, a whole number of milliseconds (a text, as a host sends
+/// settings, or a number): the bound on the database's work for one request. Absent, or empty, it
+/// is the default.
+pub fn database_timeout(settings: &Map<String, Value>) -> Result<std::time::Duration, Refused> {
+    let ms = match settings.get("database_timeout_ms") {
+        None | Some(Value::Null) => DEFAULT_DATABASE_TIMEOUT_MS,
+        Some(Value::String(text)) if text.is_empty() => DEFAULT_DATABASE_TIMEOUT_MS,
+        Some(Value::String(text)) => text.parse().unwrap_or(0),
+        Some(number) => number.as_u64().unwrap_or(0),
+    };
+    if !(SHORTEST_DATABASE_TIMEOUT_MS..=LONGEST_DATABASE_TIMEOUT_MS).contains(&ms) {
+        return Err(Refused::bad_settings(format!("the database_timeout_ms setting is not a whole number of milliseconds from {SHORTEST_DATABASE_TIMEOUT_MS} to {LONGEST_DATABASE_TIMEOUT_MS}")));
+    }
+    Ok(std::time::Duration::from_millis(ms))
 }
 
 /// A setting given as a text that is not empty, as the Node limiter read one.
@@ -466,6 +490,22 @@ mod tests {
         assert_eq!(opening(&settings(json!({ "url": "postgres://u:p@h/x", "schema": "" }))).unwrap().unwrap().schema, DEFAULT_SCHEMA);
         let message = refused(json!({ "url": "postgres://u:p@h/x", "schema": "x\"; drop table y; --" })).message;
         assert_eq!(message, "the schema setting is not a schema name: lowercase letters, digits and underscores, not starting with a digit, at most 63");
+    }
+
+    #[test]
+    fn the_database_timeout_defaults_and_is_a_whole_number_of_milliseconds_in_range() {
+        let timeout = |given: Value| database_timeout(&settings(given));
+        let ms = |given: Value| timeout(given).map(|bound| bound.as_millis());
+        assert_eq!(ms(json!({})), Ok(12_000));
+        assert_eq!(ms(json!({ "database_timeout_ms": "" })), Ok(12_000));
+        assert_eq!(ms(json!({ "database_timeout_ms": "5000" })), Ok(5_000));
+        assert_eq!(ms(json!({ "database_timeout_ms": 1000 })), Ok(1_000));
+        assert_eq!(ms(json!({ "database_timeout_ms": "25000" })), Ok(25_000));
+        for bad in [json!("999"), json!("25001"), json!("0"), json!("-5"), json!("1.5"), json!("soon"), json!(1.5), json!(true), json!(30_000)] {
+            let refused = timeout(json!({ "database_timeout_ms": bad })).unwrap_err();
+            assert_eq!(refused.code, "bad_settings", "{bad}");
+            assert_eq!(refused.message, "the database_timeout_ms setting is not a whole number of milliseconds from 1000 to 25000", "{bad}");
+        }
     }
 
     #[test]
