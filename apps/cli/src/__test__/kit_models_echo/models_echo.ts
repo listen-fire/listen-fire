@@ -93,8 +93,9 @@ export const brokenManifest = componentRole({ manifest: manifest([]), answer });
 export const emptyText = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('emptyText') });
 export const overCeiling = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('overCeiling') });
 export const answersFailures = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('answersFailures') });
+const keyNotSecret = { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo API key' }] };
 export const forgetsSecret = componentRole({
-  manifest: { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo API key' }] },
+  manifest: keyNotSecret,
   answer: async (method, params, settings) => {
     try {
       return await answer(method, params, settings);
