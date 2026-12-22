@@ -148,6 +148,26 @@ pub fn translate_string_escape(next: u16) -> u16 {
     }
 }
 
+/// The text a quoted string's raw contents stand for: every backslash escape
+/// read by the one rule above, as a string literal reads it (`lex_string`).
+pub fn decode_string_escapes(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            // The rule's three translations are all ASCII, so a character
+            // outside the BMP is never one of them and passes through.
+            Some(next) => text.push(u16::try_from(u32::from(next)).ok().and_then(|unit| char::from_u32(u32::from(translate_string_escape(unit)))).unwrap_or(next)),
+            None => text.push(c),
+        }
+    }
+    text
+}
+
 /// The refusal of a character no expression grammar reads, with the
 /// spelling the author most likely meant (formula.ts
 /// `unrecognisedCharacterMessage`).

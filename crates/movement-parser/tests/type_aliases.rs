@@ -75,3 +75,9 @@ fn text_choices_are_written_in_place() {
     assert!(refused("function f(s: <\"A\" | \"B\"[]>) {\n}\n").contains("with a grouping"));
     assert!(refused("function f(s: <\"A\" | number>) {\n}\n").contains("written as text"));
 }
+
+#[test]
+fn a_text_choice_is_read_through_the_string_literal_escape_rule() {
+    let declared = declared("type Nails = <\"6\\\" nails\" | \"say \\\"hi\\\"\" | \"back\\\\slash\" | \"line\\nbreak\">\n");
+    assert_eq!(declared["options"], json!(["6\" nails", "say \"hi\"", "back\\slash", "line\nbreak"]));
+}

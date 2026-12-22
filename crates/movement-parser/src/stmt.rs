@@ -1006,7 +1006,7 @@ impl Parser {
         }
         let start = self.pos;
         self.scan_string()?;
-        Ok((self.text(start + 1, self.pos - 1), self.span_from(start)))
+        Ok((crate::lexer::decode_string_escapes(&self.text(start + 1, self.pos - 1)), self.span_from(start)))
     }
 
     /// The same double-quoted string, read as an ordinary expression slot:
