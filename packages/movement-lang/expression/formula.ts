@@ -1526,6 +1526,11 @@ function insideMetaEdgeBracket(
   return { metaEdge: kind, inside, inConfig };
 }
 
+/** A value as the text between a string literal's quotes: the one escape rule (`translateStringEscape`) reads it back. */
+function escapeForQuote(value: string, quote: string): string {
+  return value.replace(/\\/g, '\\\\').split(quote).join('\\' + quote);
+}
+
 /**
  * Given the current text and cursor position, determine what completions to offer.
  * Uses a lightweight heuristic: look at the tokens before the cursor.
@@ -1536,11 +1541,6 @@ function insideMetaEdgeBracket(
  * @param tgOptions - Optional TG-mode completion config (alias bindings + `#extract`
  *   scope). When omitted, behavior is identical to legacy non-TG mode.
  */
-/** A value as the text between a string literal's quotes: the one escape rule (`translateStringEscape`) reads it back. */
-function escapeForQuote(value: string, quote: string): string {
-  return value.replace(/\\/g, '\\\\').split(quote).join('\\' + quote);
-}
-
 export function getCompletions(
   input: string,
   cursorPos: number,
