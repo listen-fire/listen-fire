@@ -1063,6 +1063,8 @@ struct RoleCredentialFields {
 /// A built-in core module (crate::core): its settings asked for and written
 /// to its install entry, then its setup run (a store's schema created).
 async fn connect_core(project: &Project, module: &crate::core::CoreModule, interview: &mut Interview<'_>, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
+    let written = module.written();
+    unread_flags_refused(&written, options)?;
     let env = process_env();
     // A secrets or movements module's own settings are kept where it is not
     // (crate::secrets_slot, crate::movements_slot).
@@ -1071,7 +1073,6 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         _ => Secrets::open(project, &env)?,
     };
     let credentials = secrets.credentials();
-    let written = module.written();
     let existing = install_of(credentials, &written);
     // An entry under a built in part's old name is refused rather than left beside a new one.
     let settings = crate::core::settings_of(credentials, module)?;
@@ -1091,6 +1092,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
+        if options.base_url.is_some() || !options.given.settings.is_empty() {
+            return Err(format!("the settings of {written} (\"{}\") come from the environment, which listen-fire cannot write; change them there (nothing was written)", existing.name).into());
+        }
         for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None, entry: crate::core::InstallEntry::BeingWritten })? {
             interview.prompter.print(&line);
         }
@@ -1229,6 +1233,25 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&format!("to use it, name it in lf.yaml: core: {{ {}: \"{}\" }}", module.slot.name(), module.name));
     }
     Ok(())
+}
+
+/// The flags of an adapter's setup that a part filling a role has nothing to set with: each is refused by name rather
+/// than dropped. None of their values is shown.
+fn unread_flags_refused(written: &str, options: &ConnectOptions<'_>) -> Result<(), String> {
+    let no_oauth_app = "signs no user in with OAuth, so it has no OAuth app";
+    let unread = [
+        ("--url", options.url.is_some(), "is no module run separately at a server URL"),
+        ("--oauth-authorize-url", options.oauth_authorize_url.is_some(), "signs no user in with OAuth, so it has no sign in page to replace"),
+        ("--server-secret", options.given.server_secret.is_some(), "is no module run separately, so no server checks a secret"),
+        ("--webhook-secret", options.given.webhook_secret.is_some(), "takes no webhooks"),
+        ("--client-id", options.given.client_id.is_some(), no_oauth_app),
+        ("--client-secret", options.given.client_secret.is_some(), no_oauth_app),
+        ("--redirect-port", options.given.redirect_port.is_some(), no_oauth_app),
+    ];
+    match unread.into_iter().find(|(_, given, _)| *given) {
+        Some((flag, _, why)) => Err(format!("{flag}: {written} {why} (nothing was written)")),
+        None => Ok(()),
+    }
 }
 
 /// The settings a part is given: `--setting`, and `--base-url` as its setting `base_url_override`, the field an adapter's

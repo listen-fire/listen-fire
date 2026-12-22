@@ -205,6 +205,35 @@ test('connect refuses --base-url by name for a part that takes no address, and w
   assert.ok(!existsSync(join(judged.dir, '.lf/secrets.yaml')) || !readFileSync(join(judged.dir, '.lf/secrets.yaml'), 'utf8').includes('judge'), 'nothing was written');
 });
 
+test('connect refuses by name each flag a module that fills a role does not read, and writes nothing', async () => {
+  const at = await anthropicProject(undefined, { reaches: [] });
+  const flags: Array<[string, string, RegExp]> = [
+    ['--url', 'http://127.0.0.1:9', /--url: models=@lf\/anthropic is no module run separately at a server URL/],
+    ['--oauth-authorize-url', 'http://127.0.0.1:9/authorize', /--oauth-authorize-url: models=@lf\/anthropic signs no user in with OAuth/],
+    ['--server-secret', 'made-up', /--server-secret: models=@lf\/anthropic is no module run separately, so no server checks a secret/],
+    ['--webhook-secret', 'made-up', /--webhook-secret: models=@lf\/anthropic takes no webhooks/],
+    ['--client-id', 'made-up', /--client-id: models=@lf\/anthropic signs no user in with OAuth, so it has no OAuth app/],
+    ['--client-secret', 'made-up', /--client-secret: models=@lf\/anthropic signs no user in with OAuth, so it has no OAuth app/],
+    ['--redirect-port', '0', /--redirect-port: models=@lf\/anthropic signs no user in with OAuth, so it has no OAuth app/],
+  ];
+  for (const [flag, value, said] of flags) {
+    const refused = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', `api_key=${KEY}`, flag, value);
+    assert.equal(refused.code, 1, `${flag}: ${refused.out}`);
+    assert.match(refused.out, said);
+    assert.match(refused.out, /\(nothing was written\)/);
+    assert.ok(!refused.out.includes('made-up'), refused.out);
+  }
+  assert.deepEqual(anthropicEntry(at.dir), {}, 'nothing was written');
+
+  // Settings the environment supplies are not listen-fire's to write: a flag that would change them is refused.
+  const fromEnvironment = { LF_SECRET__MODELS_ANTHROPIC__MODULE: 'models=@lf/anthropic', LF_SECRET__MODELS_ANTHROPIC__API_KEY: KEY };
+  for (const given of [['--base-url', 'http://127.0.0.1:9'], ['--setting', 'base_url_override=http://127.0.0.1:9']]) {
+    const refused = await lf(at.dir, ['connect', 'models=@lf/anthropic', '--yes', ...given], { env: { ...at.env, ...fromEnvironment } }).done;
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, /the settings of models=@lf\/anthropic \("models_anthropic"\) come from the environment, which listen-fire cannot write; change them there \(nothing was written\)/);
+  }
+});
+
 test('modules show of the installed models module lists every setting connect takes for it, its address setting among them', async () => {
   const at = await anthropicProject(undefined, { reaches: [] });
   const text = await at.run('modules', 'show', 'models=@lf/anthropic');
