@@ -188,7 +188,44 @@ mod schema_view;
 mod lsp;
 mod member_walk;
 mod modules;
+#[cfg(feature = "registry")]
 mod modules_facts;
+/// Without the `registry` feature there is no modules list to read and no npm to install a Node module with;
+/// `modules show` refuses a name only the list could answer, and a Node module `lf.lock` pins.
+#[cfg(not(feature = "registry"))]
+mod modules_facts {
+    use crate::project::Project;
+
+    pub const NOT_BUILT: &str = "this listen-fire was built without the `registry` feature, so it cannot read the modules list or show a Node module (install the full listen-fire)";
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Flags {
+        pub json: bool,
+        pub packages: bool,
+    }
+
+    pub enum Found {
+        Shown(String),
+        NotListed,
+        Unreachable(String),
+    }
+
+    pub fn locked_node(project: &Project, reference: &str, _: Flags) -> Result<Option<String>, String> {
+        let Ok(name) = crate::module_name::ModuleName::parse(reference) else { return Ok(None) };
+        let held = crate::installed::installed_modules(&project.root)?;
+        match held.iter().any(|held| held.module == name && matches!(held.locked.pin, crate::installed::Pin::Node(_))) {
+            true => Err(NOT_BUILT.to_string()),
+            false => Ok(None),
+        }
+    }
+
+    pub async fn from_list(_: &Project, reference: &str, _: Flags) -> Result<Found, String> {
+        match crate::module_name::ModuleName::parse(reference) {
+            Err(_) => Ok(Found::NotListed),
+            Ok(_) => Err(NOT_BUILT.to_string()),
+        }
+    }
+}
 mod module_argument;
 mod module_log;
 mod module_name;

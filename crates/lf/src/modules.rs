@@ -355,7 +355,7 @@ fn declared_by(project: &Project, held: &crate::installed::Installed, role: crat
 impl RoleModule {
     fn to_text(&self) -> String {
         let reaches = crate::installed::reaches_text(crate::installed::Reaching { hosts: &self.reaches, any_host: self.reaches_any_host.as_deref() });
-        let kind = if self.is_component { format!("\n{}", modules_facts::component_sentence(&self.written, &self.version, crate::installed::Reaching { hosts: &self.reaches, any_host: self.reaches_any_host.as_deref() })) } else { String::new() };
+        let kind = if self.is_component { format!("\n{}", crate::installed::component_sentence(&self.written, &self.version, crate::installed::Reaching { hosts: &self.reaches, any_host: self.reaches_any_host.as_deref() })) } else { String::new() };
         let head = format!("{} ({} role module)\nversion {}, from {}\nreaches: {reaches}{kind}", self.written, self.role, self.version, self.source);
         let text = match &self.standing {
             RoleStanding::NotRun(note) => format!("{head}\n\n{note}"),
@@ -519,7 +519,7 @@ fn component_line(external: &External) -> Option<String> {
     let held = external.installed.as_ref()?;
     let registry = held.locked.registry()?;
     match crate::installed::ModuleManifest::parse(&registry.manifest).ok()?.runs {
-        crate::installed::Runs::Component { reaches, reaches_any_host, .. } => Some(modules_facts::component_sentence(&held.module.written(), &held.locked.version, crate::installed::Reaching { hosts: &reaches, any_host: reaches_any_host.as_deref() })),
+        crate::installed::Runs::Component { reaches, reaches_any_host, .. } => Some(crate::installed::component_sentence(&held.module.written(), &held.locked.version, crate::installed::Reaching { hosts: &reaches, any_host: reaches_any_host.as_deref() })),
         crate::installed::Runs::Remote { .. } | crate::installed::Runs::Mcp { .. } => None,
     }
 }

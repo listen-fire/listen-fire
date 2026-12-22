@@ -194,7 +194,36 @@ pub(crate) struct Reaching<'a> {
 
 /// A module's reason for reaching any host, in quotation marks as its author's, whole up to the length the list and the package may give it.
 pub(crate) fn quoted_reason(why: &str) -> String {
-    crate::node_install::quoted_up_to(why, REACHES_ANY_HOST_MOST_CHARACTERS)
+    quoted_up_to(why, REACHES_ANY_HOST_MOST_CHARACTERS)
+}
+
+/// Text the list entry's author wrote, inside quotation marks: a `"` or backslash in it escaped, then what `shown`
+/// escapes, so it cannot end the quotation early or pass for a line of listen-fire's own.
+pub(crate) fn quoted(text: &str) -> String {
+    quoted_up_to(text, 120)
+}
+
+/// `quoted`, cut at `most` characters instead.
+pub(crate) fn quoted_up_to(text: &str, most: usize) -> String {
+    // The escapes this adds to a quote or backslash are not the author's characters, so they do not count towards the cut.
+    let added = text.chars().filter(|c| matches!(c, '"' | '\\')).count();
+    format!("\"{}\"", shown_up_to(&text.replace('\\', "\\\\").replace('"', "\\\""), most + added))
+}
+
+/// What the host does for a component: it lends the hosts the component declares, or any host when the component says
+/// why it cannot name them, in the author's words, quoted.
+pub(crate) fn component_sentence(name: &str, version: &str, reaching: Reaching<'_>) -> String {
+    let own = format!("{name} {version} is a WebAssembly component. listen-fire runs it inside its own process and");
+    match reaching.any_host {
+        None => format!("{own}\nsends its web requests only to the hosts it declares ({}).", reaches_text(reaching)),
+        Some(why) => {
+            let names = match reaching.hosts {
+                [] => String::new(),
+                hosts => format!(" It also names: {}.", hosts.join(", ")),
+            };
+            format!("{own}\nlets it send web requests to any host. Its author says why: {}{names}", quoted_reason(why))
+        }
+    }
 }
 
 /// What a person reads of the hosts a module may reach before it is added or published. The
@@ -2125,7 +2154,7 @@ mod tests {
         assert_eq!(reason.chars().count(), REACHES_ANY_HOST_MOST_CHARACTERS);
         assert_eq!(quoted_reason(&reason), format!("\"{}\"", reason.replace('"', "\\\"")));
         let long = "x".repeat(300);
-        assert_eq!(crate::node_install::quoted(&long), format!("\"{}…\"", "x".repeat(120)));
+        assert_eq!(quoted(&long), format!("\"{}…\"", "x".repeat(120)));
         assert_eq!(quoted_reason(&long), format!("\"{long}\""));
     }
 

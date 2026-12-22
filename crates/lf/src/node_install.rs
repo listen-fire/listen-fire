@@ -15,7 +15,7 @@ use semver::Version;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 
-use crate::installed::{folder_chain, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
+use crate::installed::{folder_chain, quoted, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
 use crate::module_name::ModuleName;
 use crate::modules_list::{Listing, NodeVersion};
 use crate::node_module::{is_integrity, is_package_name, on_path, version_of, NodePin};
@@ -177,19 +177,6 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     lines.push("  It checks the list's count of packages and its install scripts against the shrinkwrap, not the size on disk.".to_string());
     lines.push(format!("  listen-fire modules show {name} --packages lists every package."));
     lines
-}
-
-/// Text the list entry's author wrote, inside quotation marks: a `"` or backslash in it escaped, then what `shown`
-/// escapes, so it cannot end the quotation early or pass for a line of listen-fire's own.
-pub(crate) fn quoted(text: &str) -> String {
-    quoted_up_to(text, 120)
-}
-
-/// `quoted`, cut at `most` characters instead.
-pub(crate) fn quoted_up_to(text: &str, most: usize) -> String {
-    // The escapes this adds to a quote or backslash are not the author's characters, so they do not count towards the cut.
-    let added = text.chars().filter(|c| matches!(c, '"' | '\\')).count();
-    format!("\"{}\"", crate::installed::shown_up_to(&text.replace('\\', "\\\\").replace('"', "\\\""), most + added))
 }
 
 /// A size as a person reads it, in powers of ten as npm and the list give it.

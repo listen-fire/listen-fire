@@ -6,7 +6,7 @@
 //! A fact is printed only from the place it is read from: a folder that is not the one `lf.lock` pins shows no fact
 //! read from it, and the list's source, revision and key sentence, which `lf.lock` does not record, are not guessed.
 
-use crate::installed::{installed_modules, shown, Reaching, MODULES_DIR};
+use crate::installed::{component_sentence, installed_modules, shown, Reaching, MODULES_DIR};
 use crate::json::Js;
 use crate::module_name::ModuleName;
 use crate::modules_list::{list_base, listing, Listing, Newest, NodeListing, NodeVersion, Purpose, Reading};
@@ -104,22 +104,6 @@ pub async fn from_list(project: &Project, reference: &str, flags: Flags) -> Resu
 /// `--packages` of something that is not a Node module.
 pub fn not_node(name: &str, version: &str) -> String {
     format!("--packages lists the packages of a Node module. {name} {version} is a WebAssembly component, which installs none.")
-}
-
-/// What the host does for a component: it lends the hosts the component declares, or any host when the component says
-/// why it cannot name them, in the author's words, quoted.
-pub(crate) fn component_sentence(name: &str, version: &str, reaching: Reaching<'_>) -> String {
-    let own = format!("{name} {version} is a WebAssembly component. listen-fire runs it inside its own process and");
-    match reaching.any_host {
-        None => format!("{own}\nsends its web requests only to the hosts it declares ({}).", crate::installed::reaches_text(reaching)),
-        Some(why) => {
-            let names = match reaching.hosts {
-                [] => String::new(),
-                hosts => format!(" It also names: {}.", hosts.join(", ")),
-            };
-            format!("{own}\nlets it send web requests to any host. Its author says why: {}{names}", crate::installed::quoted_reason(why))
-        }
-    }
 }
 
 /// The packages the listed version's file pins, fetched by the person's own npm and installed nowhere.
