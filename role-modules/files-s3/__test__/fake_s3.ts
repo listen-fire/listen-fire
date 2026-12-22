@@ -31,6 +31,8 @@ export interface FakeS3 {
   objects: Map<string, { body: Buffer; contentType: string | undefined }>;
   /** The next PUT is stored and its connection is cut before any answer. */
   dropNextPutAnswer(): void;
+  /** Every PUT from now on is stored and its connection is cut before any answer. */
+  dropEveryPutAnswer(): void;
   /** The next request, whatever it is, is answered with this status and body (nothing is stored or read). */
   failNext(status: number, body: string): void;
   /** Every request is left unanswered until the fake is closed: no limit is a race against a clock. */
@@ -76,6 +78,7 @@ export async function fakeS3(): Promise<FakeS3> {
   const seen: Seen[] = [];
   const objects = new Map<string, { body: Buffer; contentType: string | undefined }>();
   let dropPut = false;
+  let dropAllPuts = false;
   let failing: { status: number; body: string } | undefined;
   let release: () => void = () => undefined;
   const closing = new Promise<void>((resolve) => void (release = resolve));
@@ -112,7 +115,7 @@ export async function fakeS3(): Promise<FakeS3> {
         switch (request.method) {
           case 'PUT':
             objects.set(key, { body, contentType: request.headers['content-type'] });
-            if (dropPut) {
+            if (dropPut || dropAllPuts) {
               dropPut = false;
               return request.socket.destroy();
             }
@@ -145,6 +148,7 @@ export async function fakeS3(): Promise<FakeS3> {
     seen,
     objects,
     dropNextPutAnswer: () => void (dropPut = true),
+    dropEveryPutAnswer: () => void (dropAllPuts = true),
     failNext: (status, body) => void (failing = { status, body }),
     holdAnswers: () => void (holdingAnswers = true),
     holdBodies: () => void (holdingBodies = true),

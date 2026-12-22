@@ -152,10 +152,11 @@ test('a request with a wrong signature fails by name, and no run text or trace h
   }
 });
 
-test('a put that was sent and not answered keeps its row, and files collect deletes the object', async () => {
+test('a put whose every try went unanswered keeps its row, and files collect deletes the object', async () => {
   const s3 = await store();
-  const project = await withS3(s3);
-  s3.dropNextPutAnswer();
+  // Two quick tries instead of the default four with waits of 1, 4 and 16 seconds.
+  const project = await withS3(s3, { max_tries: '2', retry_wait_ms: '10' });
+  s3.dropEveryPutAnswer();
   const ran = await runs(project, 'made', '  write far-[:Notes]-> { Text: "put:hello there" }');
   assert.ok(ran.out.includes('the file may have been stored, so its row is kept and `listen-fire files collect` deletes it'), ran.out);
   assert.equal(s3.objects.size, 1, 'the store kept the object whose answer was lost');
@@ -169,6 +170,22 @@ test('a put that was sent and not answered keeps its row, and files collect dele
   assert.equal(second.code, 0, second.out);
   assert.equal(s3.objects.size, 0, 'the collector deleted the object through the module');
   assert.equal(inTheDatabase(project, (db) => db.prepare('select count(*) as n from stored_file').all())[0]?.n, 0);
+});
+
+test('one lost answer followed by a try that is answered ends ok, with one object stored', async () => {
+  const s3 = await store();
+  const project = await withS3(s3, { max_tries: '2', retry_wait_ms: '10' });
+  s3.dropNextPutAnswer();
+  const ran = await runs(project, 'made', '  write far-[:Notes]-> { Text: "put:hello there" }');
+  assert.equal(ran.code, 0, ran.out);
+  const [put] = logged(ran.out, 'put');
+  assert.ok(put?.startsWith('ok:{'), ran.out);
+  assert.equal(s3.objects.size, 1);
+  const [key] = [...s3.objects.keys()];
+  assert.deepEqual(
+    s3.seen.map((seen) => `${seen.method} ${seen.path} signed=${seen.signed}`),
+    [`PUT /lf-test-bucket/${key} signed=true`, `PUT /lf-test-bucket/${key} signed=true`],
+  );
 });
 
 test('a setting that cannot be read fails at connect by name, and a missing key fails by its text', async () => {
