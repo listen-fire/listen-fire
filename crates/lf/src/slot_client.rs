@@ -1331,6 +1331,12 @@ mod tests {
 
     #[cfg(feature = "serve")]
     #[test]
+    fn a_wake_module_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("wake");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
     fn a_process_role_module_s_answer_exactly_at_the_limit_is_taken() {
         let exactly = crate::role_contract::answer_max_bytes() as usize - envelope_without_padding();
         let taken = started_as_production_does("files", exactly).call("files.ask", Obj::new()).ok().expect("an answer exactly at the limit is taken");
