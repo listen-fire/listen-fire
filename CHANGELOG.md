@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [0.18.1] - Unreleased
 
-A patch of the 0.18 key with one fix: a text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It is a narrow break, shipped in a patch while few programs use the language: five places read a backslash differently, listed below, and no check warns about it. No `.mvt` file in this repository holds a backslash in any of them.
+A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It is a narrow break, shipped in a patch while few programs use the language: five places read a backslash differently, listed below, and no check warns about it. No `.mvt` file in this repository holds a backslash in any of them.
 
 ### Changed
 
@@ -33,6 +33,12 @@ A patch of the 0.18 key with one fix: a text written between double quotes in a 
   - A listen's alias: `listen as "a\q"` is the alias `aq`. Two listens of one movement written `as "aq"` and `as "a\q"` were two aliases, and are now one name twice (`LISTEN_ALIAS_DUPLICATE`).
   - An extract's tier: `extract "qu\ick" from [...]` is the tier `quick`. It was the text `qu\ick`, which no tier is, so the check refused it.
 - Messages that name a value print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. Only the text of a message changes, never its code.
+
+### Fixed
+
+- **`listen-fire connect <role>=<module> --base-url <url>` stores the address.** In 0.18.0 the flag was dropped without a word for a module that fills a role: `connect models=@lf/anthropic --base-url http://127.0.0.1:8080` answered as a success, the entry held no address, and the next run sent its request, with the stored key, to the vendor. Now `--base-url` sets the module's `base_url_override`, as it sets an adapter's address, and prints the same `may reach` line. A module of a role that reaches no vendor over the web (a judge, a limiter, a built in part) refuses the flag by name and writes nothing. So does `--base-url` beside a different `--setting base_url_override=`.
+- **`connect` refuses, by name, the flags a module that fills a role does not read.** `--url`, `--oauth-authorize-url`, `--server-secret`, `--webhook-secret`, `--client-id`, `--client-secret` and `--redirect-port` were dropped without a word; each now fails the command and nothing is written. A role module's settings that come from the environment refuse `--setting` and `--base-url` too, since listen-fire cannot write them.
+- **`listen-fire modules show <role>=<module>` lists every setting `connect` takes for it.** It listed only the settings the module declares. It now lists `lf_tls_roots`, and `base_url_override` for the models, ocr and files roles, after them.
 
 ## [0.18.0] - 2026-12-22
 
