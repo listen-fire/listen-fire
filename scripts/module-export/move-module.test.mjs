@@ -121,22 +121,25 @@ function makeMainCheckout() {
 
 // A release workflow with the jobs named, each a job of one step: the shape the move reads the template's publish.yml for.
 const RIGHTS_OF_RELEASE_JOBS = { 'push-component': ['contents: read', 'packages: write'], publish: ['contents: read', 'id-token: write'] };
+const BUILD_STEP_OF_RELEASE_JOB = { test: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests', verify: 'Check, build and pack, from this checkout' };
 // `rights` replaces the permissions of the jobs it names (a list of lines, or null for no block).
 const releaseWorkflowOf = (jobs, rights = {}) => `name: publish\n# The packages it names: none.\non:\n  push:\n    tags:\n      - "*-v*"\njobs:\n${jobs.map((job) => {
   const lines = job in rights ? rights[job] : (RIGHTS_OF_RELEASE_JOBS[job] ?? ['contents: read']);
-  return `  ${job}:\n    runs-on: ubuntu-latest\n${lines === null ? '' : `    permissions:\n${lines.map((line) => `      ${line}\n`).join('')}`}    steps:\n      - run: echo ${job}\n`;
+  // The step the real template builds in, which the move writes a Rust module's toolchain step before.
+  const step = job in BUILD_STEP_OF_RELEASE_JOB ? `      - name: ${BUILD_STEP_OF_RELEASE_JOB[job]}\n        run: echo ${job}\n` : `      - run: echo ${job}\n`;
+  return `  ${job}:\n    runs-on: ubuntu-latest\n${lines === null ? '' : `    permissions:\n${lines.map((line) => `      ${line}\n`).join('')}`}    steps:\n${step}`;
 }).join('')}`;
 
 // The shape of the real template's check job, where the move writes a limiter's database: a service before steps, the address beside FOLDER.
 const CHECK_WITH_FOLDER = 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n\n    steps:\n      - name: Check ${{ matrix.folder }}\n        env:\n          FOLDER: ${{ matrix.folder }}\n        run: scripts/check-module.sh "$FOLDER"\n';
 
-function makeTemplate({ checkWorkflow = 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n' } = {}) {
+function makeTemplate({ publishWorkflow = null, checkWorkflow = 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n' } = {}) {
   const template = scratch();
   git(template, 'init', '--quiet', '--initial-branch=main');
   for (const file of ['.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
   // A workflow the move reads as YAML, for its actions.
   put(template, '.github/workflows/check.yml', checkWorkflow);
-  put(template, '.github/workflows/publish.yml', releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']));
+  put(template, '.github/workflows/publish.yml', publishWorkflow ?? releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']));
   put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true, scripts: { check: 'scripts/check-module.sh', release: 'scripts/publish-module.sh' } }, null, 2)}\n`);
   put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
   put(template, 'scripts/check-module.sh', '#!/bin/sh\n');
@@ -1004,7 +1007,7 @@ test('a module that fills the limiter role gets a Postgres service, by its diges
   assert.match(KIT_DATABASE.image, /^postgres@sha256:[0-9a-f]{64}$/);
   assert.equal(check.services.postgres.env.POSTGRES_HOST_AUTH_METHOD, 'trust', 'no password is written into the workflow');
   assert.deepEqual(check.services.postgres.ports, ['127.0.0.1:5432:5432']);
-  assert.equal(check.steps[0].env.LF_KIT_DATABASE_URL, 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable');
+  assert.equal(check.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"').env.LF_KIT_DATABASE_URL, 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable');
   assert.deepEqual(actionsNotPinned(written), []);
   assert.match(fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8'), /give its address in `LF_KIT_DATABASE_URL`: the run leaves its rows there\..*Without `LF_KIT_DATABASE_URL` the check fails at `modules test` and says so\./);
   const rolly = path.join(scratch(), 'rolly');
@@ -1012,6 +1015,64 @@ test('a module that fills the limiter role gets a Postgres service, by its diges
   assert.equal(fs.readFileSync(path.join(rolly, '.github/workflows/check.yml'), 'utf8'), CHECK_WITH_FOLDER);
   assert.doesNotMatch(fs.readFileSync(path.join(rolly, 'CONTRIBUTING.md'), 'utf8'), /LF_KIT_DATABASE_URL/);
   refusal(() => moveModule({ module: 'rusty', from: fixture.main, ref, target: path.join(scratch(), 'o'), template: makeTemplate() }, quiet), /check\.yml has 0 places of a step with "FOLDER: \$\{\{ matrix\.folder \}\}" in its env.*a module that fills the limiter role needs a database service in its check job/);
+});
+
+const TOOLCHAIN_STEP = 'The Rust toolchain the module pins is present';
+const TOOLCHAIN_RUN = 'rustup show active-toolchain || rustup toolchain install';
+
+test('a module with a Cargo.toml gets one step that makes its pinned Rust toolchain present, directly before the step that builds, in the check job and in the release workflow\'s test and verify jobs', () => {
+  const fixture = makeRoleCheckout();
+  const rust = { name: '@lf/rusty-module', private: true, version: '0.1.0', scripts: { 'build:component': 'node build.mjs' }, lf: { name: '@lf/rusty', role: 'models', component: 'dist/rusty.wasm', reaches: [] } };
+  put(fixture.main, 'role-modules/rusty/package.json', `${JSON.stringify(rust, null, 2)}\n`);
+  put(fixture.main, 'role-modules/rusty/Cargo.toml', '[package]\nname = "rusty"\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'a rust module');
+  const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
+  const target = path.join(scratch(), 'rusty');
+  moveModule({ module: 'rusty', from: fixture.main, ref, target, template: makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER }) }, quiet);
+  const stepsOf = (file, job) => parseWorkflow(fs.readFileSync(path.join(target, file), 'utf8')).jobs[job].steps;
+  const check = stepsOf('.github/workflows/check.yml', 'check');
+  assert.equal(check.filter((each) => each.name === TOOLCHAIN_STEP).length, 1);
+  assert.deepEqual(check.map((each) => each.name), [TOOLCHAIN_STEP, 'Check ${{ matrix.folder }}']);
+  assert.equal(check[0].run, TOOLCHAIN_RUN);
+  assert.equal(check[0]['working-directory'], '${{ matrix.folder }}');
+  const test = stepsOf('.github/workflows/publish.yml', 'test');
+  assert.deepEqual(test.map((each) => each.name), [TOOLCHAIN_STEP, BUILD_STEP_OF_RELEASE_JOB.test]);
+  assert.match(test[0].run, /^cd "modules\/\$\{GITHUB_REF_NAME%-v\*\}"\n/);
+  assert.ok(test[0].run.trimEnd().endsWith(TOOLCHAIN_RUN));
+  const verify = stepsOf('.github/workflows/publish.yml', 'verify');
+  assert.deepEqual(verify.map((each) => each.name), [TOOLCHAIN_STEP, BUILD_STEP_OF_RELEASE_JOB.verify]);
+  assert.equal(verify[0].run, TOOLCHAIN_RUN);
+  assert.equal(verify[0]['working-directory'], '${{ steps.module.outputs.folder }}');
+  assert.deepEqual(actionsNotPinned(fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8')), []);
+});
+
+test('a TypeScript module\'s written workflows do not change by one byte: no toolchain step, check.yml and publish.yml as the template has them', () => {
+  const fixture = makeRoleCheckout();
+  const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
+  const template = makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER });
+  const target = path.join(scratch(), 'rolly');
+  moveModule({ module: 'rolly', from: fixture.main, ref, target, template }, quiet);
+  for (const file of ['.github/workflows/check.yml', '.github/workflows/publish.yml']) {
+    assert.ok(fs.readFileSync(path.join(target, file)).equals(fs.readFileSync(path.join(template, file))), `${file} equals the template's`);
+  }
+});
+
+test('a template without the step to write the toolchain step before is refused by name, for the check job and for each job of the release workflow', () => {
+  const fixture = makeRoleCheckout();
+  const rust = { name: '@lf/rusty-module', private: true, version: '0.1.0', scripts: { 'build:component': 'node build.mjs' }, lf: { name: '@lf/rusty', role: 'models', component: 'dist/rusty.wasm', reaches: [] } };
+  put(fixture.main, 'role-modules/rusty/package.json', `${JSON.stringify(rust, null, 2)}\n`);
+  put(fixture.main, 'role-modules/rusty/Cargo.toml', '[package]\nname = "rusty"\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'a rust module');
+  const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
+  const attempt = (template) => () => moveModule({ module: 'rusty', from: fixture.main, ref, target: path.join(scratch(), 'o'), template }, quiet);
+  refusal(attempt(makeTemplate()), /check\.yml has 0 steps named "Check \$\{\{ matrix\.folder \}\}"; a module with a Cargo\.toml needs its pinned Rust toolchain made present before that step, at exactly one/);
+  const twice = `${CHECK_WITH_FOLDER}${CHECK_WITH_FOLDER.slice(CHECK_WITH_FOLDER.indexOf('      - name: Check'))}`;
+  refusal(attempt(makeTemplate({ checkWorkflow: twice })), /check\.yml has 2 steps named "Check \$\{\{ matrix\.folder \}\}"/);
+  const without = (name) => releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace(`      - name: ${name}\n        run: echo ${name === BUILD_STEP_OF_RELEASE_JOB.test ? 'test' : 'verify'}\n`, '      - run: echo renamed\n');
+  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.test) })), /publish\.yml has 0 steps named "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests"/);
+  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.verify) })), /publish\.yml has 0 steps named "Check, build and pack, from this checkout"/);
 });
 
 test('a service or container image is held to its digest as an action is: a tag alone, a short digest or a digest in capitals is refused by name', () => {

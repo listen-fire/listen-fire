@@ -249,6 +249,45 @@ export function checkWorkflowWithDatabase(text, templateRoot) {
   return written;
 }
 
+// A module with a Cargo.toml builds with the toolchain its own rust-toolchain.toml pins, and a runner has rustup but not that toolchain.
+// Written before the step that builds, in every job of the template's workflows that builds: a rustup that installs on first use finds it
+// present, and one that does not (1.28 on) installs what the file names (`rustup toolchain install` with no name installs the active one).
+const RUST_TOOLCHAIN_STEP = 'The Rust toolchain the module pins is present';
+const RUST_TOOLCHAIN_COMMAND = 'rustup show active-toolchain || rustup toolchain install';
+const RUST_TOOLCHAIN_PLACES = {
+  '.github/workflows/check.yml': [{ job: 'check', before: 'Check ${{ matrix.folder }}', directory: { key: 'working-directory', value: '${{ matrix.folder }}' } }],
+  [PROCESS_PUBLISH_WORKFLOW]: [
+    { job: 'test', before: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests', directory: { key: 'shell', value: 'cd "modules/${GITHUB_REF_NAME%-v*}"' } },
+    { job: 'verify', before: 'Check, build and pack, from this checkout', directory: { key: 'working-directory', value: '${{ steps.module.outputs.folder }}' } },
+  ],
+};
+
+/** The template's workflow with the toolchain step written before each step that builds, refused when a place is not found exactly once or the result does not read back. */
+export function workflowWithRustToolchain(text, file, templateRoot) {
+  const places = RUST_TOOLCHAIN_PLACES[file];
+  const remedy = `The move writes the step "${RUST_TOOLCHAIN_STEP}" before the step that builds in each of the jobs ${places.map(({ job }) => `"${job}"`).join(', ')}.`;
+  let written = text;
+  for (const { job, before, directory } of places) {
+    const line = `      - name: ${before}\n`;
+    const found = written.split(`\n${line}`).length - 1;
+    if (found !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${found} steps named "${before}"; a module with a Cargo.toml needs its pinned Rust toolchain made present before that step, at exactly one. ${remedy}`);
+    const step = directory.key === 'shell'
+      ? [`      - name: ${RUST_TOOLCHAIN_STEP}`, '        run: |', `          ${directory.value}`, `          ${RUST_TOOLCHAIN_COMMAND}`]
+      : [`      - name: ${RUST_TOOLCHAIN_STEP}`, `        working-directory: ${directory.value}`, `        run: ${RUST_TOOLCHAIN_COMMAND}`];
+    written = written.replace(`\n${line}`, () => `\n${step.join('\n')}\n${line}`);
+  }
+  const jobs = parseWorkflow(written).jobs;
+  for (const { job, before } of places) {
+    const steps = jobs?.[job]?.steps ?? [];
+    const at = steps.findIndex((each) => each.name === RUST_TOOLCHAIN_STEP);
+    const run = steps[at]?.run;
+    if (at < 0 || steps[at + 1]?.name !== before || typeof run !== 'string' || !run.trimEnd().endsWith(RUST_TOOLCHAIN_COMMAND)) {
+      throw new Refusal(`the template's ${templateRoot}/${file}, with the toolchain step written in, does not read back with it directly before "${before}" in the job "${job}". ${remedy}`);
+    }
+  }
+  return written;
+}
+
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
@@ -1102,6 +1141,10 @@ export function moveModule(options, log = console.log) {
     if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWith(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), installScripts, templateRoot)));
     const needsDatabase = !processModule && mainPackage.lf.role === KIT_DATABASE.role;
     if (needsDatabase) written.set(CHECK_WORKFLOW, Buffer.from(checkWorkflowWithDatabase(written.get(CHECK_WORKFLOW).toString('utf8'), templateRoot)));
+    if (!isTypeScript) {
+      written.set(CHECK_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(CHECK_WORKFLOW).toString('utf8'), CHECK_WORKFLOW, templateRoot)));
+      if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), PROCESS_PUBLISH_WORKFLOW, templateRoot)));
+    }
     // Each workflow the move writes is held to the rule as it is written, the one it brings for a process module included.
     for (const file of [...written.keys()].filter((each) => each.startsWith('.github/workflows/'))) refuseTaggedActions(written.get(file).toString('utf8'), `the workflow the export writes, ${file},`);
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
