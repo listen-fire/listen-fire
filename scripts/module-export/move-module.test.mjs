@@ -1127,6 +1127,51 @@ test('a module that fills the limiter role gets the check job\'s Postgres servic
   refusal(movedRustModule({ role: 'limiter', publishWorkflow: noEnv }).attempt(), /publish\.yml has 0 places of a step with "FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}" in its env.*a module that fills the limiter role needs a database service in its verify job/);
 });
 
+test('the release workflow of the Rust limiter differs from a TypeScript module\'s in the test and verify jobs alone: the top, the jobs judge, push-component and publish, and every permissions block are the same', () => {
+  const rust = movedRustModule({ role: 'limiter', real: true });
+  const limiter = fs.readFileSync(path.join(rust.moved(), '.github/workflows/publish.yml'), 'utf8');
+  const typescript = fs.readFileSync(path.join(rust.movedTypeScript(), '.github/workflows/publish.yml'), 'utf8');
+  const top = (text) => text.slice(0, text.indexOf('\njobs:\n'));
+  const jobText = (text, job) => text.slice(text.indexOf(`\n  ${job}:\n`), text.indexOf(`\n  ${RELEASE_JOB_AFTER[job]}:\n`));
+  const RELEASE_JOB_AFTER = { test: 'verify', verify: 'judge', judge: 'push-component', 'push-component': 'publish', publish: null };
+  assert.equal(top(limiter), top(typescript), 'name, triggers, top level permissions, concurrency and env');
+  assert.match(top(limiter), /\npermissions: \{\}\n/);
+  assert.match(top(limiter), /\nconcurrency:\n/);
+  for (const job of ['judge', 'push-component']) assert.equal(jobText(limiter, job), jobText(typescript, job), `${job} is byte for byte equal`);
+  assert.equal(limiter.slice(limiter.indexOf('\n  publish:\n')), typescript.slice(typescript.indexOf('\n  publish:\n')), 'publish, to the end of the file, is byte for byte equal');
+  const [a, b] = [parseWorkflow(limiter), parseWorkflow(typescript)];
+  assert.deepEqual(a.permissions, b.permissions);
+  assert.deepEqual(Object.keys(a.jobs), Object.keys(b.jobs));
+  for (const job of Object.keys(a.jobs)) assert.deepEqual(a.jobs[job].permissions, b.jobs[job].permissions, `${job} holds the same rights`);
+  assert.deepEqual(a.jobs.publish, b.jobs.publish);
+  assert.deepEqual(a.jobs.judge, b.jobs.judge);
+  assert.deepEqual(a.jobs['push-component'], b.jobs['push-component']);
+  const permissionLines = (text) => text.split('\n').flatMap((line, at) => (/^\s*permissions:/.test(line) ? [`${at}:${line}`] : []));
+  assert.deepEqual(permissionLines(limiter).map((each) => each.replace(/^\d+:/, '')), permissionLines(typescript).map((each) => each.replace(/^\d+:/, '')));
+  // The lines that differ at all lie in the test and verify jobs.
+  const lines = limiter.split('\n');
+  const start = lines.indexOf('  judge:');
+  assert.ok(start > 0);
+  assert.equal(lines.slice(start).join('\n'), typescript.split('\n').slice(typescript.split('\n').indexOf('  judge:')).join('\n'));
+});
+
+test('the written release workflow of a TypeScript module is the real template\'s, byte for byte, for any role', () => {
+  const rust = movedRustModule({ role: 'limiter', real: true });
+  for (const file of ['.github/workflows/publish.yml', '.github/workflows/check.yml']) {
+    assert.ok(fs.readFileSync(path.join(rust.movedTypeScript(), file)).equals(fs.readFileSync(path.join(rust.template, file))), `${file} equals the template's`);
+  }
+});
+
+test('the rule on images and actions (a digest, a 40 character hash) passes over the written Rust limiter\'s release workflow, and names the verify job\'s service when its image is a tag', () => {
+  const written = fs.readFileSync(path.join(movedRustModule({ role: 'limiter', real: true }).moved(), '.github/workflows/publish.yml'), 'utf8');
+  assert.deepEqual(actionsNotPinned(written), []);
+  refuseTaggedActions(written, 'the workflow');
+  assert.ok(written.includes(`image: ${KIT_DATABASE.image}`));
+  const tagged = written.replace(`image: ${KIT_DATABASE.image}`, 'image: postgres:16');
+  assert.deepEqual(actionsNotPinned(tagged), [{ job: 'verify', service: 'postgres', action: 'postgres:16' }]);
+  refusal(() => refuseTaggedActions(tagged, 'the workflow'), /job verify service postgres postgres:16/);
+});
+
 test('a template without the step to write the toolchain step before is refused by name, for the check job and for each job of the release workflow', () => {
   const fixture = makeRoleCheckout();
   const rust = { name: '@lf/rusty-module', private: true, version: '0.1.0', scripts: { 'build:component': 'node build.mjs' }, lf: { name: '@lf/rusty', role: 'models', component: 'dist/rusty.wasm', reaches: [] } };
