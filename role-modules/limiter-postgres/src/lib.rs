@@ -163,6 +163,10 @@ impl Refused {
         Refused { code: "bad_request", message: message.into(), retryable: false, tables_changed: false }
     }
 
+    pub fn method_not_implemented(message: impl Into<String>) -> Self {
+        Refused { code: "method_not_implemented", message: message.into(), retryable: false, tables_changed: false }
+    }
+
     /// The connection to the database failed: the client that met it is dropped, and the next
     /// call connects again.
     pub fn transport(what: impl fmt::Display) -> Self {
@@ -423,7 +427,7 @@ impl Method {
             "limiter.acquire" => Method::Acquire,
             "limiter.release" => Method::Release,
             "limiter.throttle" => Method::Throttle,
-            other => return Err(Refused::bad_request(format!("no method {}", Value::from(other)))),
+            other => return Err(Refused::method_not_implemented(format!("no method {}", Value::from(other)))),
         })
     }
 }
@@ -592,6 +596,13 @@ pub(crate) mod tests {
             let refused = Request::of(malformed).unwrap_err();
             assert_eq!((refused.code, refused.message.as_str()), ("bad_request", "the request is not the protocol's envelope"), "{malformed}");
         }
+    }
+
+    #[test]
+    fn a_method_the_module_does_not_have_is_refused_as_method_not_implemented_as_the_role_names_it() {
+        let request = Request::of(r#"{"protocolVersion":"2","method":"limiter.noSuchMethod","params":{}}"#).unwrap();
+        let refused = Method::of(&request).unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str(), refused.retryable), ("method_not_implemented", "no method \"limiter.noSuchMethod\"", false));
     }
 
     /// The bytes listen-fire sends a limiter module for one acquire; crates/lf's
