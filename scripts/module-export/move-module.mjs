@@ -366,6 +366,62 @@ export function releaseWorkflowWithCargoTest(text, templateRoot) {
   return written;
 }
 
+// The lines of a job that hold its rights and its conditions: its `permissions` block, and every `environment`, `uses` and `if` line, as { line, text }.
+function guardedLines(jobText, firstLine) {
+  const lines = jobText.split('\n');
+  const guarded = [];
+  let block = null;
+  lines.forEach((text, at) => {
+    const indent = text.length - text.trimStart().length;
+    if (block !== null && (text.trim() === '' || indent > block)) {
+      if (text.trim() !== '') guarded.push({ line: firstLine + at, text });
+      return;
+    }
+    block = null;
+    const bare = text.trim().replace(/^- +/, '');
+    if (bare.startsWith('permissions:')) block = indent;
+    if (block !== null || /^(environment|uses|if):/.test(bare)) guarded.push({ line: firstLine + at, text });
+  });
+  return guarded;
+}
+
+/**
+ * Compares a workflow the move wrote with the template's own, before anything is written to disk: the top and every job other than the `jobs` named must be
+ * byte for byte the template's, and in the named jobs no `permissions` line, `environment` line, `uses` line or `if` line may differ. A difference is a
+ * refusal that names the workflow, the part and the first differing line. The header line that says which packages' install scripts run is written for
+ * every module, so it is compared as a place, not as text.
+ */
+export function refuseUnnamedWorkflowChanges({ template, written, file, templateRoot, jobs: named }) {
+  const refuse = (where, line, was, now) => {
+    throw new Refusal(`the workflow the move wrote, ${file}, differs from the template's ${templateRoot}/${file} in ${where}, at line ${line}: the template has ${was === undefined ? 'no line' : `"${was}"`} and the written file has ${now === undefined ? 'no line' : `"${now}"`}. The move changes the ${named.length === 1 ? 'job' : 'jobs'} ${named.length === 0 ? '(none)' : named.map((job) => `"${job}"`).join(', ')} of this workflow and nothing else, and in ${named.length === 1 ? 'it' : 'them'} no permissions, environment, uses or if line.`);
+  };
+  const firstDifference = (where, firstLine, was, now) => {
+    const [a, b] = [was.split('\n'), now.split('\n')];
+    const at = a.findIndex((line, index) => line !== b[index]);
+    if (at >= 0 || a.length !== b.length) refuse(where, firstLine + (at >= 0 ? at : a.length), a[at >= 0 ? at : a.length], b[at >= 0 ? at : a.length]);
+  };
+  const [before, after] = [cutWorkflow(template, file, templateRoot), cutWorkflow(written, file, templateRoot)];
+  const place = (text) => text.replace(INSTALL_SCRIPTS_LINE, '# The packages it names: <the module\'s list>.');
+  firstDifference('its top (everything before its first job)', 1, place(before.top), place(after.top));
+  const names = (cut) => cut.jobs.map((job) => job.name);
+  for (const missing of names(before).filter((name) => !names(after).includes(name))) refuse(`the job ${missing}, which the written workflow does not have`, 1, missing, undefined);
+  for (const added of names(after).filter((name) => !names(before).includes(name))) refuse(`the job ${added}, which the template does not have`, 1, undefined, added);
+  if (!isDeepStrictEqual(names(before), names(after))) refuse('the order of its jobs', 1, names(before).join(', '), names(after).join(', '));
+  for (const job of named) if (!names(before).includes(job)) refuse(`the job ${job}, which the move names and the template does not have`, 1, undefined, job);
+  let line = before.top.split('\n').length;
+  before.jobs.forEach((each, index) => {
+    const now = after.jobs[index].text;
+    if (!named.includes(each.name)) firstDifference(`the job ${each.name}`, line, each.text, now);
+    else {
+      const [was, is] = [guardedLines(each.text, line), guardedLines(now, line)];
+      const at = was.findIndex((entry, i) => entry.text !== is[i]?.text);
+      if (at >= 0) refuse(`the job ${each.name}, a line of its rights or conditions`, was[at].line, was[at].text, is[at]?.text);
+      if (is.length > was.length) refuse(`the job ${each.name}, a line of its rights or conditions`, is[was.length].line, undefined, is[was.length].text);
+    }
+    line += each.text.split('\n').length - 1;
+  });
+}
+
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
@@ -1227,6 +1283,13 @@ export function moveModule(options, log = console.log) {
         written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), PROCESS_PUBLISH_WORKFLOW, templateRoot)));
         written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWithCargoTest(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot)));
       }
+    }
+    // Whatever the template says, the move changes only the jobs it names (see the changes above), and in them no right or condition.
+    const databaseJobs = needsDatabase ? { [CHECK_WORKFLOW]: ['check'], [PROCESS_PUBLISH_WORKFLOW]: ['verify'] } : {};
+    const rustJobs = isTypeScript ? {} : { [CHECK_WORKFLOW]: ['check'], [PROCESS_PUBLISH_WORKFLOW]: ['test', 'verify'] };
+    for (const file of processModule ? [CHECK_WORKFLOW] : [CHECK_WORKFLOW, PROCESS_PUBLISH_WORKFLOW]) {
+      const jobs = [...new Set([...(databaseJobs[file] ?? []), ...(rustJobs[file] ?? [])])];
+      refuseUnnamedWorkflowChanges({ template: fromTemplate(file).toString('utf8'), written: written.get(file).toString('utf8'), file, templateRoot, jobs });
     }
     // Each workflow the move writes is held to the rule as it is written, the one it brings for a process module included.
     for (const file of [...written.keys()].filter((each) => each.startsWith('.github/workflows/'))) refuseTaggedActions(written.get(file).toString('utf8'), `the workflow the export writes, ${file},`);

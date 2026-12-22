@@ -21,7 +21,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, cratesOf, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { actionsNotPinned, addCommand, ALLOWED_TEXT, KIT_DATABASE, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS, releaseWorkflowWithCargoTest, workflowWithDatabase, workflowWithRustToolchain } from './move-module.mjs';
+import { actionsNotPinned, addCommand, ALLOWED_TEXT, KIT_DATABASE, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS, refuseUnnamedWorkflowChanges, releaseWorkflowWithCargoTest, workflowWithDatabase, workflowWithRustToolchain } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -1234,6 +1234,46 @@ test('the database address is found inside the verify job: a check step of that 
   const written = workflowWithDatabase(other, '.github/workflows/publish.yml', 'T');
   assert.equal(jobTextOf(written, 'publish'), jobTextOf(other, 'publish'));
   assert.ok(jobTextOf(written, 'verify').includes(KIT_DATABASE.variable));
+});
+
+// ---- the move holds what must not change, for any template -------------------
+
+const PUBLISH_FILE = '.github/workflows/publish.yml';
+const guard = (written, { template = REAL_PUBLISH, jobs = ['test', 'verify'], file = PUBLISH_FILE } = {}) => () => refuseUnnamedWorkflowChanges({ template, written, file, templateRoot: 'T', jobs });
+
+test('the move refuses a written workflow whose top or any job it does not name differs from the template\'s, by workflow, job and first differing line', () => {
+  guard(REAL_PUBLISH)();
+  const changedPublish = REAL_PUBLISH.replace('      - name: Stage on npm\n', '      - name: Stage on npm\n        if: always()\n');
+  refusal(guard(changedPublish), /publish\.yml.*job publish.*line \d+.*if: always\(\)/s);
+  const lineOfStage = REAL_PUBLISH.split('\n').indexOf('      - name: Stage on npm') + 2;
+  refusal(guard(changedPublish), new RegExp(`line ${lineOfStage}\\b`));
+  refusal(guard(REAL_PUBLISH.replace('permissions: {}\n', 'permissions: write-all\n')), /publish\.yml.*its top.*permissions: \{\}/s);
+  refusal(guard(REAL_PUBLISH.replace('\n  judge:\n', '\n  judging:\n')), /publish\.yml.*job judge/s);
+  refusal(guard(REAL_PUBLISH.replace('\n  verify:\n', '\n  checking:\n')), /publish\.yml.*job verify/s);
+  refusal(guard(REAL_PUBLISH, { jobs: ['test', 'verfy'] }), /job verfy/);
+  // The header line that says which packages' install scripts run is written for every module.
+  guard(REAL_PUBLISH.replace(/^# The packages it names: .*$/m, '# The packages it names: sharp (reason).'))();
+});
+
+test('in the jobs the move names, no permissions line, environment line, uses line or if line may differ; the other lines may', () => {
+  const verify = jobTextOf(REAL_PUBLISH, 'verify');
+  const inVerify = (from, to) => REAL_PUBLISH.replace(verify, verify.replace(from, to));
+  const permissionsLine = verify.match(/\n( +permissions:.*)\n/)[1];
+  assert.ok(verify.includes(permissionsLine));
+  refusal(guard(inVerify(permissionsLine, `${permissionsLine}\n      id-token: write`)), /job verify.*permissions/s);
+  refusal(guard(inVerify('contents: read', 'contents: write')), /job verify.*contents: (read|write)/s);
+  refusal(guard(inVerify('    steps:\n', '    environment: production\n    steps:\n')), /job verify.*environment: production/s);
+  refusal(guard(inVerify('    steps:\n', '    if: always()\n    steps:\n')), /job verify.*if: always\(\)/s);
+  const uses = verify.match(/\n( +- uses: .*)\n/)[1];
+  refusal(guard(inVerify(uses, uses.replace(/@[0-9a-f]{40}.*/, '@v4'))), /job verify.*uses: /s);
+  guard(inVerify('    steps:\n', '    services:\n      x:\n        image: y\n    steps:\n'))();
+  guard(inVerify('        run: scripts/check-module.sh "$FOLDER"\n', '        run: scripts/check-module.sh "$FOLDER" --more\n'))();
+});
+
+test('a limiter moved with a template whose verify job is renamed is refused by name, and the reread\'s template is refused whole', () => {
+  const renamed = REAL_PUBLISH.replace('\n  verify:\n', '\n  verification:\n');
+  refusal(movedRustModule({ role: 'limiter', publishWorkflow: renamed }).attempt(), /publish\.yml.*verify/s);
+  refusal(movedRustModule({ role: 'limiter', publishWorkflow: PUBLISH_HOLDING_THE_OLD_TEST_LINES }).attempt(), /publish\.yml/);
 });
 
 test('a service or container image is held to its digest as an action is: a tag alone, a short digest or a digest in capitals is refused by name', () => {
