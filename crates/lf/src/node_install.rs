@@ -1319,6 +1319,31 @@ mod tests {
         }
     }
 
+    /// The disk walk refuses a package it finds with a `package.json` it cannot read, so this branch is reached only for a
+    /// place npm's record names and the walk never met: an optional package the shrinkwrap pins, left off the disk.
+    #[test]
+    fn a_placed_package_whose_package_json_cannot_be_read_is_an_error_never_no_scripts() {
+        let scratch = std::env::temp_dir().join(format!("lf-declares-install-script-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let package = |name: &str, manifest: Option<&[u8]>| {
+            let folder = scratch.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            if let Some(manifest) = manifest {
+                std::fs::write(folder.join(PACKAGE_JSON), manifest).unwrap();
+            }
+            folder
+        };
+        let recorded = json!({ "version": "1.0.0" });
+        let says = |folder: &Path| declares_install_script(folder, &recorded);
+        assert!(says(&package("no-file", None)).unwrap_err().starts_with("could not be read: "));
+        assert_eq!(says(&package("array", Some(b"[]"))), Err("is not a JSON object".to_string()));
+        assert_eq!(says(&package("broken", Some(b"{"))), Err("is not a JSON object".to_string()));
+        assert_eq!(says(&scratch.join("not-placed")).unwrap_err().split(':').next(), Some("could not be read"));
+        assert_eq!(says(&package("plain", Some(b"{}"))), Ok(false));
+        assert_eq!(says(&package("scripted", Some(b"\xEF\xBB\xBF{\"scripts\":{\"install\":\"x\"}}"))), Ok(true));
+        assert_eq!(declares_install_script(&scratch.join("not-placed"), &json!({ "hasInstallScript": true })), Ok(true), "npm's own record is believed before the file is read");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
     #[test]
     fn the_lists_facts_are_read_from_the_shrinkwrap_the_same_on_every_machine() {
         let facts = |packages: Value| pinned_facts(packages.as_object().unwrap(), "@acme/top", "1.0.0");
