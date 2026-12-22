@@ -68,7 +68,6 @@ Run `listen-fire check` after every edit. It lists each mistake with its file an
 Each system you connect is a module: a small separate program that listen-fire starts for you. A module is installed as a folder in `externals/`, holding an `lf-external.yaml` that says how to start it or where to reach it. `listen-fire connect` writes that folder.
 
 ```
-listen-fire modules search           # the modules the modules list holds
 listen-fire add <module>             # fetch a module into the project and pin it (see Modules from a registry, below)
 listen-fire modules                  # the modules this project has
 listen-fire modules show <module>    # what a program can read, write and listen to through one module
@@ -129,7 +128,7 @@ To point a module at a fake or a proxy instead of the real provider, add `--base
 
 ### Modules from a registry
 
-Every adapter, and every plugin except `web`, comes from the modules list: run `listen-fire add <name>` before `listen-fire connect <name>`. `listen-fire modules search` shows what the list holds.
+Every adapter, and every plugin except `web`, comes from the modules list: run `listen-fire add <name>` before `listen-fire connect <name>`. The list is the public repository [`listen-fire/modules`](https://github.com/listen-fire/modules), and `listen-fire modules show <name>` prints what a listed module is before you install it.
 
 A module comes from a container registry. `listen-fire add` fetches it into the project and pins it. Give it a name, and it finds the registry address in the modules list. Give it a registry address, and it needs no list. `@0.14` takes the newest 0.14 release; with no version, `add` takes the newest release.
 

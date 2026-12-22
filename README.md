@@ -154,7 +154,7 @@ The platform exposes the same handbook, the search, and save, run and inspect to
 
 ## Connect anything
 
-Every system connects through a module: a small separate program that presents the system as records joined by links, and handles its sign-in, rate limits and paging. A project installs the modules it needs (`listen-fire add @lf/attio`, then `listen-fire connect @lf/attio`; `listen-fire modules search` shows what the modules list holds), and a program imports only what is installed. Two sources are built in and need nothing: `manual`, a run you start by hand, and `cron`, a schedule.
+Every system connects through a module: a small separate program that presents the system as records joined by links, and handles its sign-in, rate limits and paging. A project installs the modules it needs (`listen-fire add @lf/attio`, then `listen-fire connect @lf/attio`), and a program imports only what is installed. Two sources are built in and need nothing: `manual`, a run you start by hand, and `cron`, a schedule.
 
 The ready-made modules in this repository today, each a starting point rather than a fixture of the language:
 
