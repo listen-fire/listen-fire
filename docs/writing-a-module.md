@@ -761,4 +761,36 @@ For a models module use `modelsSlotCases`, and point the module at a fake vendor
 5. **Check it.** `listen-fire --contract-limiter-slot` over a project that added and connected your module runs the contract's cases ([the limiter slot](contracts/limiter-slot.md#the-contract-suite)). A module that is sent a second call while one is in flight can answer it at once with a `module_error` that may be tried again: listen-fire sends one call at a time to a loaded limiter ([A module that fills a role](contracts/role-modules.md#how-it-is-loaded-and-kept)).
 6. **Publish it** with `listen-fire modules publish`, which loads the module's manifest and prints what it is and what it may reach. [A module that fills a role](contracts/role-modules.md) lists the three checks that run first. [The module lock contract](contracts/module-lock.md#the-module-manifest) says how it is stored.
 
+### Run the kit on a module that fills a role
+
+A module is listed publicly only when `listen-fire modules test` of its folder ends with `no failures.`, and that holds for a module that fills a role too. For `role-modules/models-anthropic` it is:
+
+```
+listen-fire modules test role-modules/models-anthropic
+```
+
+No program runs the module. The kit starts your fake vendor, makes a project of its own that connects the module with the settings of `lf.kit`, and calls the role's methods one at a time through the same bridge listen-fire uses for `--contract-models-slot`. It judges each answer, breaks the fake's answers one way at a time, and calls again. [The adapter protocol](contracts/adapter-protocol.md#a-module-that-fills-a-role) lists every case and refusal.
+
+What it judges, by the names its report prints:
+
+| Role | Judgments |
+|---|---|
+| Every role | `manifest`, `a method it does not have`, `an older protocol`, and `a bad request` (a limiter's bad requests are its own case, `the 35 refused requests`) |
+| `models` | `one call, one answer`, `the output ceiling`, `a schema asks for data`, then the passes `slow down`, `server error on reads`, `lost answer on reads`, `fails every time on reads`, `not signed in` |
+| `ocr` | `a scanned PDF is read`, `an image is read as one page`, `bytes of a type the module does not read`, then the same passes as `models` |
+| `files` | `a round trip of bytes`, `a round trip at the cap`, `a file never stored`, `a delete`, then the passes `lost answer on writes` and `a put that never reaches the store` as well |
+| `judge` | `a question is answered`, `it asks through the host`, `the models role fails every time` |
+| `limiter` | the 17 cases of the limiter contract, `the 35 refused requests`, `the bucket sizes`, `two callers at once`, `the database goes away`, `the database never answers` |
+
+**The block.** A role module declares what the run needs in `lf.kit`, as an adapter does. Copy the block of the module closest to yours: `role-modules/models-anthropic` for a vendor over HTTP, `role-modules/files-s3` for a file store, `role-modules/judge-model` for a judge, `role-modules/limiter-postgres` for a limiter. A module that fills a role takes no credential, so its key goes in `settings`, as a test value the fake accepts. The kit gives the module `base_url_override` itself; a block that sets it is refused.
+
+**What your fake must do.** It is a small server in your folder that prints `listening <url>` and the same path each time it starts.
+
+- models: answer every request, keep `max_tokens` as the output ceiling, answer a request that names a tool with that tool's input, and report tokens above 0.
+- ocr: answer a request to read a file with text, for any file.
+- files: keep each object under its path, give it back on a read, and answer a read of an object it does not hold as the vendor does, for example with 404.
+- A judge and a limiter have no fake. When a judge asks the models role, the kit answers with the next answer listed in `lf.kit.models`, then the last again. A limiter is given a database by whoever runs the kit.
+
+**How the run ends.** Exit 0 and `no failures.`: it passed. Exit 1: a judgment failed. Exit 2: no verdict, for two reasons. A limiter run without a database ends `the kit's own error, not a verdict on the module: 22 judgments need a database, and none was given`; run it again with `--setting <the setting your manifest marks address>=postgres://user:password@host:port/database?sslmode=disable`, which `kit-report.json` names in `coverage.databaseSetting`. A run with an `LF_ROLE_` variable set in the environment (the file cap, a deadline, a number of calls) stops before judging, since it changes what the bridge does. [What the kit hides](contracts/adapter-protocol.md#testing-a-module-listen-fire-modules-test) from its output before you paste it into a pull request is described there.
+
 [The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry, and [the modules list contract](contracts/modules-list.md) has the file you add to the list.
