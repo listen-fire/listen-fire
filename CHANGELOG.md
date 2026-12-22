@@ -22,11 +22,17 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [0.18.1] - Unreleased
 
-A patch of the 0.18 key with one fix: a text choice written in a program's type can hold a double quote or a backslash. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. One narrow change in meaning is below; no `.mvt` file in this repository is touched by it.
+A patch of the 0.18 key with one fix: a text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It is a narrow break, shipped in a patch while few programs use the language: five places read a backslash differently, listed below, and no check warns about it. No `.mvt` file in this repository holds a backslash in any of them.
 
-### Fixed
+### Changed
 
-- A text choice written in a type is read through the same escape rule as a string literal. `<"6\" nails">` is the choice `6" nails`; before this it was the text `6\" nails`, backslash included, so a literal `"6\" nails"` written against it was refused (`MOV_ENUM_UNKNOWN_VALUE`) and an extraction or a `fire` could never match the value. The same rule now reads the other quoted texts a statement holds: an import path, a brand's name, a listen's alias and an extract's tier. Messages that name a value print it as a string literal, so a value with a quote or a backslash is shown the way a program writes it. **Narrow break:** a program that wrote a backslash inside one of these quoted texts and relied on it staying in the text now has the character it escapes instead (`"\n"` is a newline). Why: one spelling for a quoted text, as a string literal already had, and no new syntax.
+- **Narrow break, from 0.18.1: a quoted text in a statement is read through the escape rule a string literal uses.** The rule: `\"` is a double quote, `\\` is a backslash, `\n` is a newline, `\t` is a tab, `\r` is a return, and a backslash before any other character is that character. Before, five places kept the backslashes in the text as written. A program that wrote a backslash inside one of them and relied on it staying now has the character it escapes. A program with none is not changed.
+  - A text choice in a type: `<"6\" nails">` is the choice `6" nails`. It was the text `6\" nails`, backslash included, so a literal `"6\" nails"` written against it was refused (`MOV_ENUM_UNKNOWN_VALUE`), and an extraction or a `fire` could never match the value.
+  - An import path: `import { A } from "./a\nb.mvt"` names a file whose name holds a newline. It named a file whose name holds a backslash and an `n`.
+  - A brand's name: `Brand<"claim:a\\b">` is the claim `claim:a\b` with one backslash. It was `claim:a\\b` with two, so it matched a module claim of that spelling and no longer does.
+  - A listen's alias: `listen as "a\q"` is the alias `aq`. Two listens of one movement written `as "aq"` and `as "a\q"` were two aliases, and are now one name twice (`LISTEN_ALIAS_DUPLICATE`).
+  - An extract's tier: `extract "qu\ick" from [...]` is the tier `quick`. It was the text `qu\ick`, which no tier is, so the check refused it.
+- Messages that name a value print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. Only the text of a message changes, never its code.
 
 ## [0.18.0] - 2026-12-22
 
