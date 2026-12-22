@@ -223,31 +223,62 @@ const DATABASE_PLACES = {
 };
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The template's workflow with a Postgres service in the job that runs the check, and the service's address given to the check: refused when either place is not found once. */
+const JOBS_LINE = /^jobs:[ \t]*\n/gm;
+const JOB_NAME_LINE = /^ {2}([A-Za-z0-9_-]+):[ \t]*(?:#.*)?\n/gm;
+
+/** A workflow cut into its top (everything before its first job, the `jobs:` line included) and its jobs, each from its two space indented name line to the next one; the parts joined are the text. */
+export function cutWorkflow(text, file, templateRoot) {
+  const lines = [...text.matchAll(JOBS_LINE)];
+  if (lines.length !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${lines.length} lines "jobs:"; the move cuts a workflow at exactly one.`);
+  const after = lines[0].index + lines[0][0].length;
+  const names = [...text.slice(after).matchAll(JOB_NAME_LINE)].map((each) => ({ name: each[1], at: after + each.index }));
+  const top = text.slice(0, names[0]?.at ?? text.length);
+  const jobs = names.map(({ name, at }, index) => ({ name, text: text.slice(at, names[index + 1]?.at) }));
+  return { top, jobs };
+}
+const joinedWorkflow = ({ top, jobs }) => top + jobs.map((job) => job.text).join('');
+
+/** The text of a workflow with `change` applied to the text of the one job named, and nowhere else; a job not found once is refused by name. */
+function changedInJob(text, { file, templateRoot, job, change }) {
+  const cut = cutWorkflow(text, file, templateRoot);
+  const at = cut.jobs.flatMap((each, index) => (each.name === job ? [index] : []));
+  if (at.length !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${at.length} jobs named "${job}" (its jobs: ${cut.jobs.map((each) => each.name).join(', ') || 'none'}); the move writes into the job "${job}" of it and nowhere else, so it needs exactly one.`);
+  cut.jobs[at[0]] = { name: job, text: change(cut.jobs[at[0]].text) };
+  return joinedWorkflow(cut);
+}
+
+/** The template's workflow with a Postgres service in the job that runs the check, and the service's address given to the check: refused when the job, or either place in it, is not found once. */
 export function workflowWithDatabase(text, file, templateRoot) {
   const { job, folder } = DATABASE_PLACES[file];
   const where = `${templateRoot}/${file}`;
   const remedy = `The move writes them into the job "${job}" before its "steps:", and into the env of its step that runs scripts/check-module.sh "$FOLDER" after FOLDER.`;
-  const jobSteps = new RegExp(`(\\n  ${job}:\\n(?: {4}\\S.*\\n| {6,}.*\\n|\\n)*?)( {4}steps:\\n)`);
+  const jobSteps = /^(  [A-Za-z0-9_-]+:[ \t]*(?:#.*)?\n(?: {4}\S.*\n| {6,}.*\n|\n)*?)( {4}steps:\n)/;
   const stepEnv = new RegExp(`(\\n {10}FOLDER: ${escaped(folder)}\\n)( {8}run: scripts/check-module\\.sh "\\$FOLDER"\\n)`);
-  for (const [pattern, what] of [[jobSteps, `a job "${job}" with "steps:"`], [stepEnv, `a step with "FOLDER: ${folder}" in its env, then "run: scripts/check-module.sh \"$FOLDER\""`]]) {
-    const found = text.match(new RegExp(pattern.source, 'g'))?.length ?? 0;
-    if (found !== 1) throw new Refusal(`the template's ${where} has ${found} places of ${what}; a module that fills the ${KIT_DATABASE.role} role needs a database service in its ${job} job and its address given to the check, at exactly one. ${remedy}`);
-  }
-  const service = [
-    `    # The kit run of a ${KIT_DATABASE.role} needs a database: a throwaway Postgres on the runner (${KIT_DATABASE.tag}, by its digest), given to the check as ${KIT_DATABASE.variable}.`,
-    '    services:',
-    '      postgres:',
-    `        image: ${KIT_DATABASE.image}`,
-    '        env:',
-    '          POSTGRES_HOST_AUTH_METHOD: trust',
-    '        ports:',
-    '          - "127.0.0.1:5432:5432"',
-    '        options: "--health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30"',
-    '',
-    '',
-  ].join('\n');
-  const written = text.replace(jobSteps, (_, before, steps) => `${before}${service}${steps}`).replace(stepEnv, (_, from, run) => `${from}          ${KIT_DATABASE.variable}: "${KIT_DATABASE.address}"\n${run}`);
+  const written = changedInJob(text, {
+    file,
+    templateRoot,
+    job,
+    change: (jobText) => {
+      for (const [pattern, what] of [[new RegExp(jobSteps.source, 'g'), `a "steps:" in the job "${job}"`], [new RegExp(stepEnv.source, 'g'), `a step with "FOLDER: ${folder}" in its env, then "run: scripts/check-module.sh \"$FOLDER\"", in the job "${job}"`]]) {
+        const found = jobText.match(pattern)?.length ?? 0;
+        if (found !== 1) throw new Refusal(`the template's ${where} has ${found} places of ${what}; a module that fills the ${KIT_DATABASE.role} role needs a database service in its ${job} job and its address given to the check, at exactly one. ${remedy}`);
+      }
+      const service = [
+        `    # The kit run of a ${KIT_DATABASE.role} needs a database: a throwaway Postgres on the runner (${KIT_DATABASE.tag}, by its digest), given to the check as ${KIT_DATABASE.variable}.`,
+        '    services:',
+        '      postgres:',
+        `        image: ${KIT_DATABASE.image}`,
+        '        env:',
+        '          POSTGRES_HOST_AUTH_METHOD: trust',
+        '        ports:',
+        '          - "127.0.0.1:5432:5432"',
+        '        options: "--health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30"',
+        '',
+        '',
+      ].join('\n');
+      return jobText.replace(jobSteps, (_, before, steps) => `${before}${service}${steps}`).replace(stepEnv, (_, from, run) => `${from}          ${KIT_DATABASE.variable}: "${KIT_DATABASE.address}"\n${run}`);
+    },
+  });
   const read = parseWorkflow(written).jobs[job];
   const step = read.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
   if (read.services?.postgres?.image !== KIT_DATABASE.image || step?.env?.[KIT_DATABASE.variable] !== KIT_DATABASE.address) {
@@ -276,12 +307,19 @@ export function workflowWithRustToolchain(text, file, templateRoot) {
   let written = text;
   for (const { job, before, directory } of places) {
     const line = `      - name: ${before}\n`;
-    const found = written.split(`\n${line}`).length - 1;
-    if (found !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${found} steps named "${before}"; a module with a Cargo.toml needs its pinned Rust toolchain made present before that step, at exactly one. ${remedy}`);
-    const step = directory.key === 'shell'
-      ? [`      - name: ${RUST_TOOLCHAIN_STEP}`, '        run: |', `          ${directory.value}`, `          ${RUST_TOOLCHAIN_COMMAND}`]
-      : [`      - name: ${RUST_TOOLCHAIN_STEP}`, `        working-directory: ${directory.value}`, `        run: ${RUST_TOOLCHAIN_COMMAND}`];
-    written = written.replace(`\n${line}`, () => `\n${step.join('\n')}\n${line}`);
+    written = changedInJob(written, {
+      file,
+      templateRoot,
+      job,
+      change: (jobText) => {
+        const found = jobText.split(`\n${line}`).length - 1;
+        if (found !== 1) throw new Refusal(`the template's ${templateRoot}/${file} has ${found} steps named "${before}" in its job "${job}"; a module with a Cargo.toml needs its pinned Rust toolchain made present before that step, at exactly one. ${remedy}`);
+        const step = directory.key === 'shell'
+          ? [`      - name: ${RUST_TOOLCHAIN_STEP}`, '        run: |', `          ${directory.value}`, `          ${RUST_TOOLCHAIN_COMMAND}`]
+          : [`      - name: ${RUST_TOOLCHAIN_STEP}`, `        working-directory: ${directory.value}`, `        run: ${RUST_TOOLCHAIN_COMMAND}`];
+        return jobText.replace(`\n${line}`, () => `\n${step.join('\n')}\n${line}`);
+      },
+    });
   }
   const jobs = parseWorkflow(written).jobs;
   for (const { job, before } of places) {
@@ -307,13 +345,20 @@ const RUST_RELEASE_TEST_STEP_NAME = 'Install (only the install scripts pnpm.only
 export function releaseWorkflowWithCargoTest(text, templateRoot) {
   const file = `${templateRoot}/${PROCESS_PUBLISH_WORKFLOW}`;
   const remedy = `The move writes the step "${RUST_RELEASE_TEST_STEP_NAME}" in the job "test" in its place.`;
-  const head = `      - name: ${RELEASE_TEST_STEP.name}\n`;
+  const head = `\n      - name: ${RELEASE_TEST_STEP.name}\n`;
   const oldLines = `${RELEASE_TEST_STEP.tail.join('\n')}\n`;
-  const found = text.split(oldLines).length - 1;
-  if (found !== 1 || text.split(head).length - 1 !== 1) {
-    throw new Refusal(`the template's ${file} has ${found} places of the step "${RELEASE_TEST_STEP.name}" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2"; a module with a Cargo.toml runs cargo's tests, which read no such flag, at exactly one. ${remedy}`);
-  }
-  const written = text.replace(head, () => `      - name: ${RUST_RELEASE_TEST_STEP_NAME}\n`).replace(oldLines, () => '          corepack pnpm test\n');
+  const written = changedInJob(text, {
+    file: PROCESS_PUBLISH_WORKFLOW,
+    templateRoot,
+    job: 'test',
+    change: (jobText) => {
+      const found = jobText.split(oldLines).length - 1;
+      if (found !== 1 || jobText.split(head).length - 1 !== 1) {
+        throw new Refusal(`the template's ${file} has ${found} places of the step "${RELEASE_TEST_STEP.name}" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2" in its job "test"; a module with a Cargo.toml runs cargo's tests, which read no such flag, at exactly one. ${remedy}`);
+      }
+      return jobText.replace(head, () => `\n      - name: ${RUST_RELEASE_TEST_STEP_NAME}\n`).replace(oldLines, () => '          corepack pnpm test\n');
+    },
+  });
   const step = parseWorkflow(written).jobs?.test?.steps?.at(-1);
   if (step?.name !== RUST_RELEASE_TEST_STEP_NAME || typeof step.run !== 'string' || !step.run.trimEnd().endsWith('\ncorepack pnpm test') || /code:type-check|--maxWorkers/.test(step.run)) {
     throw new Refusal(`the template's ${file}, with the cargo test step written in, does not read back with it as the last step of the job "test". ${remedy}`);

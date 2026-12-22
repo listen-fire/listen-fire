@@ -21,7 +21,7 @@ import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
 import { bundledFiles, cratesOf, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { actionsNotPinned, addCommand, ALLOWED_TEXT, KIT_DATABASE, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { actionsNotPinned, addCommand, ALLOWED_TEXT, KIT_DATABASE, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS, releaseWorkflowWithCargoTest, workflowWithDatabase, workflowWithRustToolchain } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -1103,7 +1103,7 @@ test('a module with a Cargo.toml has its release workflow\'s test job install an
 
 test('a template whose test job step is not the one the move rewrites for a Rust module is refused by name, never written as it was', () => {
   const different = releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace('          corepack pnpm code:type-check\n', '');
-  refusal(movedRustModule({ role: 'models', publishWorkflow: different }).attempt(), /publish\.yml has 0 places of the step "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2"; a module with a Cargo\.toml runs cargo's tests, which read no such flag, at exactly one/);
+  refusal(movedRustModule({ role: 'models', publishWorkflow: different }).attempt(), /publish\.yml has 0 places of the step "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2" in its job "test"; a module with a Cargo\.toml runs cargo's tests, which read no such flag, at exactly one/);
 });
 
 test('a module that fills the limiter role gets the check job\'s Postgres service and LF_KIT_DATABASE_URL in its release workflow\'s verify job too, one definition for both; another role gets neither; a template without the place is refused by name', () => {
@@ -1181,12 +1181,59 @@ test('a template without the step to write the toolchain step before is refused 
   git(fixture.main, 'commit', '--quiet', '-m', 'a rust module');
   const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
   const attempt = (template) => () => moveModule({ module: 'rusty', from: fixture.main, ref, target: path.join(scratch(), 'o'), template }, quiet);
-  refusal(attempt(makeTemplate()), /check\.yml has 0 steps named "Check \$\{\{ matrix\.folder \}\}"; a module with a Cargo\.toml needs its pinned Rust toolchain made present before that step, at exactly one/);
+  refusal(attempt(makeTemplate()), /check\.yml has 0 steps named "Check \$\{\{ matrix\.folder \}\}" in its job "check"; a module with a Cargo\.toml needs its pinned Rust toolchain made present before that step, at exactly one/);
   const twice = `${CHECK_WITH_FOLDER}${CHECK_WITH_FOLDER.slice(CHECK_WITH_FOLDER.indexOf('      - name: Check'))}`;
-  refusal(attempt(makeTemplate({ checkWorkflow: twice })), /check\.yml has 2 steps named "Check \$\{\{ matrix\.folder \}\}"/);
+  refusal(attempt(makeTemplate({ checkWorkflow: twice })), /check\.yml has 2 steps named "Check \$\{\{ matrix\.folder \}\}" in its job "check"/);
   const without = (name) => releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace(BUILD_STEP_TEXT[name === BUILD_STEP_OF_RELEASE_JOB.test ? 'test' : 'verify'], '      - run: echo renamed\n');
-  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.test) })), /publish\.yml has 0 steps named "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests"/);
-  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.verify) })), /publish\.yml has 0 steps named "Check, build and pack, from this checkout"/);
+  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.test) })), /publish\.yml has 0 steps named "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests" in its job "test"/);
+  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.verify) })), /publish\.yml has 0 steps named "Check, build and pack, from this checkout" in its job "verify"/);
+});
+
+// ---- each change is made inside the one job it is meant for ----------------
+
+const OLD_TEST_STEP = BUILD_STEP_TEXT.test;
+const RUST_TEST_STEP_TEXT = `      - name: ${RUST_TEST_STEP_NAME}\n        run: |\n          folder="modules/\${GITHUB_REF_NAME%-v*}"\n          corepack pnpm install --frozen-lockfile\n          cd "$folder"\n          corepack pnpm test\n`;
+// The reread's own input: the test job is already in its final form, and the publish job (which holds id-token: write) holds the old test lines.
+const PUBLISH_HOLDING_THE_OLD_TEST_LINES = REAL_PUBLISH.replace(OLD_TEST_STEP, RUST_TEST_STEP_TEXT).replace('      - name: Stage on npm\n', `${OLD_TEST_STEP}      - name: Stage on npm\n`);
+const jobTextOf = (text, job) => {
+  const start = text.indexOf(`\n  ${job}:\n`);
+  const next = text.slice(start + 1).search(/\n {2}[a-z-]+:\n/);
+  return text.slice(start, next < 0 ? undefined : start + 1 + next);
+};
+
+test('the Cargo test rewrite is made inside the test job: the reread\'s template (test already final, publish holding the old test lines) is refused, never written with publish rewritten', () => {
+  assert.ok(PUBLISH_HOLDING_THE_OLD_TEST_LINES.includes(OLD_TEST_STEP) && PUBLISH_HOLDING_THE_OLD_TEST_LINES.includes(RUST_TEST_STEP_TEXT), 'the input is the one the reread traced');
+  refusal(() => releaseWorkflowWithCargoTest(PUBLISH_HOLDING_THE_OLD_TEST_LINES, 'T'), /publish\.yml has 0 places of the step .* in its job "test"/);
+  refusal(movedRustModule({ role: 'models', publishWorkflow: PUBLISH_HOLDING_THE_OLD_TEST_LINES }).attempt(), /publish\.yml has 0 (places of the step|steps named) .* in its job "test"/);
+});
+
+test('a template whose publish job holds a step named like the toolchain step\'s anchor, with the old test lines too, is written with the publish job untouched', () => {
+  const holding = REAL_PUBLISH.replace('      - name: Stage on npm\n', `${OLD_TEST_STEP}      - name: Stage on npm\n`);
+  assert.equal(holding.split(BUILD_STEP_OF_RELEASE_JOB.test).length - 1, 2, 'the anchor is in two jobs');
+  for (const role of ['models', 'limiter']) {
+    const written = fs.readFileSync(path.join(movedRustModule({ role, publishWorkflow: holding }).moved(), '.github/workflows/publish.yml'), 'utf8');
+    assert.equal(jobTextOf(written, 'publish'), jobTextOf(holding, 'publish'), `${role}: publish is the template's, byte for byte`);
+    assert.ok(jobTextOf(written, 'publish').includes('corepack pnpm code:type-check'), 'its old lines are still there');
+    assert.deepEqual(parseWorkflow(written).jobs.test.steps.slice(-2).map((each) => each.name), [TOOLCHAIN_STEP, RUST_TEST_STEP_NAME]);
+  }
+});
+
+test('a job the move expects and does not find is refused by name, for each change it makes', () => {
+  const renamed = (job) => REAL_PUBLISH.replace(`\n  ${job}:\n`, `\n  ${job}-renamed:\n`);
+  for (const [job, file] of [['test', '.github/workflows/publish.yml'], ['verify', '.github/workflows/publish.yml']]) {
+    refusal(() => workflowWithRustToolchain(renamed(job), file, 'T'), new RegExp(`publish\\.yml has 0 jobs named "${job}"`));
+  }
+  refusal(() => workflowWithDatabase(renamed('verify'), '.github/workflows/publish.yml', 'T'), /publish\.yml has 0 jobs named "verify"/);
+  refusal(() => workflowWithDatabase(REAL_CHECK.replace('\n  check:\n', '\n  checking:\n'), '.github/workflows/check.yml', 'T'), /check\.yml has 0 jobs named "check"/);
+  refusal(() => releaseWorkflowWithCargoTest(renamed('test'), 'T'), /publish\.yml has 0 jobs named "test"/);
+});
+
+test('the database address is found inside the verify job: a check step of that kind in another job is not given it', () => {
+  const other = REAL_PUBLISH.replace('      - name: Stage on npm\n', '      - name: Check, build and pack, from this checkout\n        env:\n          FOLDER: ${{ steps.module.outputs.folder }}\n        run: scripts/check-module.sh "$FOLDER"\n      - name: Stage on npm\n');
+  assert.equal(other.split('        run: scripts/check-module.sh "$FOLDER"\n').length - 1, 2);
+  const written = workflowWithDatabase(other, '.github/workflows/publish.yml', 'T');
+  assert.equal(jobTextOf(written, 'publish'), jobTextOf(other, 'publish'));
+  assert.ok(jobTextOf(written, 'verify').includes(KIT_DATABASE.variable));
 });
 
 test('a service or container image is held to its digest as an action is: a tag alone, a short digest or a digest in capitals is refused by name', () => {
