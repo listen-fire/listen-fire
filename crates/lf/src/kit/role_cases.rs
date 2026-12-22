@@ -613,6 +613,14 @@ mod tests {
     }
 
     #[test]
+    fn a_password_in_an_address_s_query_counts_as_a_leak_in_both_forms() {
+        let passwords: Vec<(String, String)> = super::super::roles::address_passwords("postgres://u@h/db?sslmode=disable&password=q%2Fx").into_iter().map(|password| ("database".to_string(), password)).collect();
+        assert_eq!(leaked(&[], &passwords, "refused q%2Fx"), Some("the password in the address setting database".to_string()));
+        assert_eq!(leaked(&[], &passwords, "refused q/x"), Some("the password in the address setting database".to_string()));
+        assert_eq!(leaked(&[], &passwords, "refused nothing"), None);
+    }
+
+    #[test]
     fn one_call_one_answer_needs_text_tokens_and_well_formed_cost_lines() {
         let good = answer(r#"{ "text": "hello", "cost": [{ "label": "kit.text", "microdollars": 3 }], "usage": { "inputTokens": 5, "outputTokens": 2 } }"#);
         assert_eq!(one_answer(&good), Ok("5 characters, 5 input and 2 output tokens, 3 microdollars".to_string()));

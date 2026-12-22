@@ -36,6 +36,7 @@ type Which =
   | 'forgets-secret'
   | 'leaks-secret'
   | 'refuses-settings'
+  | 'refuses-address'
   | 'ocr-vendor'
   | 'files-vendor'
   | 'files-empty-open'
@@ -553,4 +554,17 @@ test('a database address that asks for TLS, or one given in the block, is refuse
   assert.equal(inBlock.code, 2, inBlock.out);
   assert.ok(inBlock.out.includes('lf.kit.settings gives target, the database address: the kit never has a default database; give one with --setting target=…'), inBlock.out);
   assert.ok(!inBlock.out.includes('pw-never-printed'), inBlock.out);
+});
+
+test('an address whose password is in its query has it hidden, written and decoded, in the output and in the report', (t) => {
+  const password = 'Qz7%2Fr-Vn4xTm9Lw';
+  const at = folder(t, { which: 'refuses-address', kit: { fake: ['node', 'fake.cjs'], onlyReads: [{ method: 'POST', path: '/v1/messages' }], settings: { api_key: `tcp://lf@127.0.0.1:9/lf_kit?sslmode=disable&password=${password}` } } });
+  const ran = kit(at);
+  assert.equal(ran.code, 1, ran.out);
+  assert.ok(ran.out.includes('the echo vendor refused the address with the password <hidden>'), ran.out);
+  const report = readFileSync(join(at, 'kit-report.json'), 'utf8');
+  for (const form of [password, 'Qz7/r-Vn4xTm9Lw']) {
+    assert.ok(!ran.out.includes(form), `${form}\n---\n${ran.out}`);
+    assert.ok(!report.includes(form), `${form}\n---\n${report}`);
+  }
 });

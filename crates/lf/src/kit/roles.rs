@@ -306,14 +306,18 @@ fn passwords_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(Strin
         .filter_map(|setting| setting.get("name").and_then(Js::as_str))
         .filter_map(|name| {
             let value = &given.iter().find(|(given, _)| given == name)?.1;
-            Some((name.to_string(), password_of(value)?))
+            Some(address_passwords(value).into_iter().map(|password| (name.to_string(), password)).collect::<Vec<_>>())
         })
+        .flatten()
         .collect()
 }
 
-/// The password of `value` read as an address, when it is one that holds one.
-fn password_of(value: &str) -> Option<String> {
-    Some(url::Url::parse(value).ok()?.password()?.to_string())
+/// Each password `value` holds when read as an address, as written (percent encoded): the one in the user part, and the value of
+/// every `password` parameter of its query.
+pub(super) fn address_passwords(value: &str) -> Vec<String> {
+    let Ok(url) = url::Url::parse(value) else { return Vec::new() };
+    let in_query = url.query().unwrap_or("").split('&').filter_map(|pair| pair.split_once('=')).filter(|(key, _)| super::description::percent_decoded(key) == "password").map(|(_, password)| password.to_string());
+    url.password().map(str::to_string).into_iter().chain(in_query).collect()
 }
 
 /// The values a role run never prints or writes: those of the settings the module's manifest marks secret, and the password
@@ -337,7 +341,7 @@ impl SecretValues {
     /// Every value given, and the password of any that is an address: what is hidden until the module's manifest says which
     /// settings are secret, since the kit cannot know before then.
     pub(super) fn of_all_given(given: &[(String, String)]) -> SecretValues {
-        let passwords: Vec<(String, String)> = given.iter().filter_map(|(name, value)| Some((name.clone(), password_of(value)?))).collect();
+        let passwords: Vec<(String, String)> = given.iter().flat_map(|(name, value)| address_passwords(value).into_iter().map(|password| (name.clone(), password))).collect();
         SecretValues::of(given, &passwords)
     }
 
@@ -701,6 +705,18 @@ mod tests {
     fn the_password_of_an_address_is_replaced_in_both_forms_it_is_written_in() {
         let secrets = SecretValues::of(&[], &[pair("url", "p%40ss")]);
         assert_eq!(secrets.hide("password p%40ss or p@ss"), "password <hidden> or <hidden>");
+    }
+
+    #[test]
+    fn a_password_in_an_address_s_query_is_a_password_in_both_forms() {
+        assert_eq!(address_passwords("postgres://u:p%40ss@h/db?password=q%2Fx&sslmode=disable&password=z"), ["p%40ss", "q%2Fx", "z"]);
+        assert_eq!(address_passwords("postgres://u@h/db?sslmode=disable&password=a%2Bb"), ["a%2Bb"]);
+        assert!(address_passwords("postgres://u@h/db?passwords=no&x=password").is_empty());
+        let hidden = SecretValues::of_all_given(&[pair("database", "postgres://u@h/db?sslmode=disable&password=a%2Fb")]);
+        assert_eq!(hidden.hide("failed with a%2Fb or a/b"), "failed with <hidden> or <hidden>");
+        let manifest = Js::parse(br#"{ "settings": [{ "name": "database", "address": { "schemes": ["postgres"] } }] }"#).unwrap();
+        let given = [pair("database", "postgres://u@h/db?password=a%2Fb")];
+        assert_eq!(SecretValues::of_manifest(Some(&manifest), &given).hide("a/b a%2Fb"), "<hidden> <hidden>");
     }
 
     #[test]

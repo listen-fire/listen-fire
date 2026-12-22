@@ -1,7 +1,7 @@
 // Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
 // build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|forgets-secret|leaks-secret|refuses-settings|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put|files-stores-anyway|files-lost-answer|judge-asker|judge-picks-anyway|judge-never-asks|judge-picks-past]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|forgets-secret|leaks-secret|refuses-settings|refuses-address|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put|files-stores-anyway|files-lost-answer|judge-asker|judge-picks-anyway|judge-never-asks|judge-picks-past]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,7 @@ export async function buildModelsEcho(which = 'good') {
     'forgets-secret': ['forgets_secret_component.ts', 'forgets-secret.wasm'],
     'leaks-secret': ['leaks_secret_component.ts', 'leaks-secret.wasm'],
     'refuses-settings': ['refuses_settings_component.ts', 'refuses-settings.wasm'],
+    'refuses-address': ['refuses_address_component.ts', 'refuses-address.wasm'],
     'ocr-vendor': ['ocr_vendor_component.ts', 'ocr-vendor.wasm', 'ocr'],
     'files-vendor': ['files_vendor_component.ts', 'files-vendor.wasm', 'files'],
     'files-empty-open': ['files_empty_open_component.ts', 'files-empty-open.wasm', 'files'],

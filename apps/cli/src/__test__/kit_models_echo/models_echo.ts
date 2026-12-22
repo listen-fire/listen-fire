@@ -12,6 +12,7 @@
 // `forgetsSecret` marks no setting secret and prints its key when the vendor refuses it. `leaksSecret` marks it secret and
 // still prints it, without naming the setting.
 // `refusesSettings` refuses the settings it is given, quoting the key, before it answers a manifest.
+// `refusesAddress` marks api_key as an address, not a secret, and quotes the decoded password in its query when the vendor refuses it.
 // `ocrVendor` fills the ocr role as `models` fills models (its vendor answers `POST /read`).
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
 // `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
@@ -128,6 +129,22 @@ export const refusesSettings = componentRole({
   answer,
   checkSettings: (settings) => {
     throw new Error(`the settings are refused, the api_key being ${String(settings.api_key)}`);
+  },
+});
+
+/** Marks its key's setting as an address (and a second, unset one secret, so a refusal's text is checked for what it quotes), and quotes the password in that address's query, decoded as a module reads it, when the vendor refuses it. */
+export const refusesAddress = componentRole({
+  manifest: { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo address', secret: false, address: { defaultPort: 443 } }, { name: 'token', label: 'Echo token', secret: true, optional: true }] },
+  answer: async (method, params, settings) => {
+    try {
+      return await answer(method, params, settings);
+    } catch (error) {
+      if (error instanceof SlotRefusal && error.code === 'not_signed_in') {
+        const password = decodeURIComponent(/[?&]password=([^&]*)/.exec(String(settings.api_key))?.[1] ?? '');
+        throw new SlotRefusal('not_signed_in', `the echo vendor refused the address with the password ${password}`);
+      }
+      throw error;
+    }
   },
 });
 

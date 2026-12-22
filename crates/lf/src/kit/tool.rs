@@ -109,14 +109,31 @@ fn shown<S: AsRef<str>>(args: &[S], hiding: &Hiding<'_>) -> String {
     words.join(" ")
 }
 
-/// A URL with a password, the password replaced; any other value as it is.
+/// A URL with a password in its user part or in a `password` parameter of its query, each replaced; any other value as it is.
 fn without_password(value: &str) -> String {
-    let has_password = url::Url::parse(value).is_ok_and(|url| url.password().is_some());
-    let Some(after_scheme) = value.find("://").map(|at| at + 3).filter(|_| has_password) else { return value.to_string() };
-    let authority_end = value[after_scheme..].find(['/', '?', '#']).map_or(value.len(), |at| after_scheme + at);
-    let Some(at) = value[after_scheme..authority_end].rfind('@').map(|at| after_scheme + at) else { return value.to_string() };
-    let Some(colon) = value[after_scheme..at].find(':').map(|colon| after_scheme + colon) else { return value.to_string() };
-    format!("{}<hidden>{}", &value[..=colon], &value[at..])
+    let Some(parsed) = url::Url::parse(value).ok() else { return value.to_string() };
+    let user_hidden = match value.find("://").map(|at| at + 3).filter(|_| parsed.password().is_some()) {
+        Some(after_scheme) => {
+            let authority_end = value[after_scheme..].find(['/', '?', '#']).map_or(value.len(), |at| after_scheme + at);
+            let at = value[after_scheme..authority_end].rfind('@').map(|at| after_scheme + at);
+            let colon = at.and_then(|at| value[after_scheme..at].find(':').map(|colon| after_scheme + colon));
+            match (at, colon) {
+                (Some(at), Some(colon)) => format!("{}{HIDDEN}{}", &value[..=colon], &value[at..]),
+                _ => value.to_string(),
+            }
+        }
+        None => value.to_string(),
+    };
+    let Some(query_at) = user_hidden.find('?') else { return user_hidden };
+    let query_end = user_hidden[query_at..].find('#').map_or(user_hidden.len(), |at| query_at + at);
+    let query: Vec<String> = user_hidden[query_at + 1..query_end]
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _)) if super::description::percent_decoded(key) == "password" => format!("{key}={HIDDEN}"),
+            _ => pair.to_string(),
+        })
+        .collect();
+    format!("{}{}{}", &user_hidden[..=query_at], query.join("&"), &user_hidden[query_end..])
 }
 
 /// The project will hold the person's credential in live mode: it is readable by its owner only from the moment it exists, and never a folder someone made beforehand.
@@ -948,6 +965,9 @@ mod tests {
         assert_eq!(without_password("postgres://lf@127.0.0.1/x"), "postgres://lf@127.0.0.1/x", "no password, nothing hidden");
         assert_eq!(without_password("https://u:p%40ss@host/a@b"), "https://u:<hidden>@host/a@b");
         assert_eq!(without_password("not a url: a:b@c"), "not a url: a:b@c");
+        assert_eq!(without_password("postgres://lf@127.0.0.1/x?password=p%2Fw"), "postgres://lf@127.0.0.1/x?password=<hidden>");
+        assert_eq!(without_password("postgres://lf@h/x?sslmode=disable&password=p%2Fw&a=b#f"), "postgres://lf@h/x?sslmode=disable&password=<hidden>&a=b#f");
+        assert_eq!(without_password("postgres://u:pw@h/x?password=q"), "postgres://u:<hidden>@h/x?password=<hidden>");
     }
 
     #[test]
