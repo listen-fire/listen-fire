@@ -601,12 +601,19 @@ fn report_path(facts: &Facts) -> String {
 
 /// `report` written beside the module and printed; its exit code (`Report::exit_code`).
 fn reported(report: Report, options: &KitOptions) -> Result<i32, Stop> {
+    reported_hiding(report, options, &roles::SecretValues::default())
+}
+
+/// `reported`, with each value in `hidden` replaced in the text printed and in the file written: they are pasted into pull requests.
+fn reported_hiding(report: Report, options: &KitOptions, hidden: &roles::SecretValues) -> Result<i32, Stop> {
     let written_to = &report.written_to;
-    std::fs::write(written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| Stop::Kit(format!("cannot write {written_to}: {e}")))?;
+    let mut json = report.to_json();
+    hidden.hide_in(&mut json);
+    std::fs::write(written_to, format!("{}\n", json.to_json())).map_err(|e| Stop::Kit(format!("cannot write {written_to}: {e}")))?;
     if options.json {
-        println!("{}", report.to_json().to_json());
+        println!("{}", json.to_json());
     } else {
-        print!("{}", report.to_text());
+        print!("{}", hidden.hide(&report.to_text()));
     }
     Ok(report.exit_code())
 }

@@ -9,7 +9,8 @@
 // with no system prompt. `refusesThenAsks` refuses a call with no system prompt, but asks the host it declares first.
 // `emptyText`, `overCeiling` and `answersFailures` break one models case each: an answer with no text, more output tokens
 // than maxTokens allows, and an empty answer where a vendor that fails every time is refused.
-// `forgetsSecret` marks no setting secret and prints its key when the vendor refuses it.
+// `forgetsSecret` marks no setting secret and prints its key when the vendor refuses it. `leaksSecret` marks it secret and
+// still prints it, without naming the setting.
 // `ocrVendor` fills the ocr role as `models` fills models (its vendor answers `POST /read`).
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
 // `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
@@ -101,6 +102,18 @@ export const forgetsSecret = componentRole({
       return await answer(method, params, settings);
     } catch (error) {
       if (error instanceof SlotRefusal && error.code === 'not_signed_in') throw new SlotRefusal('not_signed_in', `the echo vendor refused the key ${String(settings.api_key)} in the api_key setting`);
+      throw error;
+    }
+  },
+});
+
+export const leaksSecret = componentRole({
+  manifest: manifest(['models.call']),
+  answer: async (method, params, settings) => {
+    try {
+      return await answer(method, params, settings);
+    } catch (error) {
+      if (error instanceof SlotRefusal && error.code === 'not_signed_in') throw new SlotRefusal('not_signed_in', `the echo vendor refused the key ${String(settings.api_key)}`);
       throw error;
     }
   },

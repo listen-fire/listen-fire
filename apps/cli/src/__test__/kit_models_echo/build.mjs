@@ -1,7 +1,7 @@
 // Builds models-echo.wasm (or another of `built` below, by its name) from models_echo.ts with module-kit's component
 // build, as a module that fills a role is built. Prints its path.
 //
-//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|forgets-secret|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put|files-stores-anyway|judge-asker|judge-picks-anyway|judge-never-asks|judge-picks-past]
+//   node apps/cli/src/__test__/kit_models_echo/build.mjs [broken|asking|lax-methods|lax-protocol|lax-request|refuses-then-asks|ocr-lax|files-lax|judge-lax|empty-text|over-ceiling|answers-failures|forgets-secret|leaks-secret|ocr-vendor|files-vendor|files-empty-open|files-last-byte|files-lost-put|files-stores-anyway|judge-asker|judge-picks-anyway|judge-never-asks|judge-picks-past]
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,7 @@ export async function buildModelsEcho(which = 'good') {
     'over-ceiling': ['over_ceiling_component.ts', 'over-ceiling.wasm'],
     'answers-failures': ['answers_failures_component.ts', 'answers-failures.wasm'],
     'forgets-secret': ['forgets_secret_component.ts', 'forgets-secret.wasm'],
+    'leaks-secret': ['leaks_secret_component.ts', 'leaks-secret.wasm'],
     'ocr-vendor': ['ocr_vendor_component.ts', 'ocr-vendor.wasm', 'ocr'],
     'files-vendor': ['files_vendor_component.ts', 'files-vendor.wasm', 'files'],
     'files-empty-open': ['files_empty_open_component.ts', 'files-empty-open.wasm', 'files'],

@@ -15,7 +15,7 @@ use super::proxy::{Proxy, Upstream};
 use super::report::{Covered, Report, RestsOn, RoleJudged, RoleJudgment, Used};
 use super::shapes::Shapes;
 use super::tool::{Answered, Tool};
-use super::{classify_of, report_path, reported, vouched_by, KitOptions, Stop, FAKE_STARTS_WITHIN};
+use super::{classify_of, report_path, reported_hiding, vouched_by, KitOptions, Stop, FAKE_STARTS_WITHIN};
 
 /// The methods a module that fills `role` offers, as its role's contract names them.
 pub fn methods_of(role: Slot) -> &'static [&'static str] {
@@ -130,7 +130,14 @@ pub fn not_judged(required: &[&'static str], judgments: &[RoleJudgment]) -> Vec<
 }
 
 /// The run: the kit's project with the module named under `core:` and connected, its bridge, and the judgments every role module meets.
+/// Nothing it prints or writes quotes the value of a secret setting: what the module wrote is shown through `SecretValues::hide`.
 pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
+    let mut hidden = SecretValues::default();
+    run(facts, options, &mut hidden).await.map_err(|stop| hidden.hide_in_stop(stop))
+}
+
+/// `hidden` is filled as soon as the module's manifest says which settings are secret.
+async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> Result<i32, Stop> {
     let role = facts.role.ok_or_else(|| Stop::Kit("the kit took a module that fills no role for one that does".into()))?;
     if role == Slot::Limiter {
         return super::limiter_cases::tested(facts, options).await;
@@ -157,6 +164,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
     // Before connect, whose command line an error shows: the settings the manifest marks secret are not shown in it.
     if let Answered::Result(manifest) = itself.ask_now("manifest", &Js::Obj(crate::json::Obj::new())).await {
         tool.hiding_settings(secret_names(Some(&manifest)));
+        *hidden = SecretValues::of_manifest(Some(&manifest), &super::tool::settings_of(facts, &options.settings));
     }
     connected(&tool, facts, &SetUp { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings }).await?;
     let bridge = tool.bridge(role.name()).await?;
@@ -201,7 +209,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         }
     };
     let coverage = Covered::Role(RoleJudged { role, judgments, left: None });
-    reported(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
+    reported_hiding(Report { module: written, written_to: report_path(facts), rests_on, coverage, messages, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options, hidden)
 }
 
 pub(super) struct SetUp<'a> {
@@ -299,6 +307,53 @@ fn passwords_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(Strin
             Some((name.to_string(), password))
         })
         .collect()
+}
+
+/// The values a role run never prints or writes: those of the settings the module's manifest marks secret, and the password
+/// in each it marks as an address. A text the module wrote (a refusal, an error, a log line) is quoted only through `hide`.
+#[derive(Default)]
+pub(super) struct SecretValues {
+    /// Longest first, so a value that holds another is replaced whole.
+    values: Vec<String>,
+}
+
+impl SecretValues {
+    pub(super) fn of(secrets: &[(String, String)], passwords: &[(String, String)]) -> SecretValues {
+        // A password is written percent encoded in an address, and a module may print it as it decoded it.
+        let decoded = passwords.iter().map(|(_, password)| super::description::percent_decoded(password));
+        let mut values: Vec<String> = secrets.iter().map(|(_, value)| value.clone()).chain(passwords.iter().map(|(_, password)| password.clone())).chain(decoded).filter(|value| !value.is_empty()).collect();
+        values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        SecretValues { values }
+    }
+
+    /// The values of what the module's manifest marks secret or as an address, among the settings the kit `given` it.
+    pub(super) fn of_manifest(manifest: Option<&Js>, given: &[(String, String)]) -> SecretValues {
+        SecretValues::of(&secrets_of(manifest, given), &passwords_of(manifest, given))
+    }
+
+    /// A stop whose text the run is about to print, quoting nothing `hide` hides.
+    pub(super) fn hide_in_stop(&self, stop: Stop) -> Stop {
+        match stop {
+            Stop::Module(said) => Stop::Module(self.hide(&said)),
+            Stop::Kit(said) => Stop::Kit(self.hide(&said)),
+        }
+    }
+
+    /// `said` with each value replaced by the mark a shown command line uses.
+    pub(super) fn hide(&self, said: &str) -> String {
+        self.values.iter().fold(said.to_string(), |text, value| text.replace(value.as_str(), super::tool::HIDDEN))
+    }
+
+    /// Each text in `json` (not each key) as `hide` leaves it.
+    pub(super) fn hide_in(&self, json: &mut Js) {
+        match json {
+            Js::Str(text) => *text = self.hide(text),
+            Js::Arr(items) => items.iter_mut().for_each(|item| self.hide_in(item)),
+            Js::Obj(fields) => fields.values_mut().for_each(|field| self.hide_in(field)),
+            Js::Null | Js::Bool(_) | Js::Num(_) => {}
+        }
+    }
 }
 
 /// The only calls the module's second loading (`Itself`) is asked: section 2.0's judgments. Each is answered from the
@@ -613,6 +668,33 @@ mod tests {
 
     fn manifest(slot: &str, methods: &[&str]) -> Answered {
         Answered::Result(Js::Obj(obj! { "slot" => Js::str(slot), "methods" => Js::Arr(methods.iter().map(|m| Js::str(*m)).collect()) }))
+    }
+
+    fn pair(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn a_secret_value_is_replaced_wherever_it_stands_and_an_empty_one_replaces_nothing() {
+        let secrets = SecretValues::of(&[pair("api_key", "key"), pair("token", "key-longer"), pair("unset", "")], &[]);
+        assert_eq!(secrets.hide("refused the key key in monkey, then key-longer"), "refused the <hidden> <hidden> in mon<hidden>, then <hidden>", "a value inside another word is replaced, and a value that holds another is replaced whole");
+        assert_eq!(secrets.hide("nothing to hide"), "nothing to hide");
+        assert_eq!(SecretValues::of(&[pair("unset", "")], &[]).hide("anything"), "anything");
+        assert_eq!(SecretValues::default().hide("anything"), "anything");
+    }
+
+    #[test]
+    fn the_password_of_an_address_is_replaced_in_both_forms_it_is_written_in() {
+        let secrets = SecretValues::of(&[], &[pair("url", "p%40ss")]);
+        assert_eq!(secrets.hide("password p%40ss or p@ss"), "password <hidden> or <hidden>");
+    }
+
+    #[test]
+    fn each_text_of_a_json_value_is_hidden_and_a_key_is_left() {
+        let secrets = SecretValues::of(&[pair("api_key", "kit-key")], &[]);
+        let mut json = Js::parse(br#"{ "kit-key": ["a kit-key said", 3, { "failures": ["kit-key"] }], "ok": false }"#).unwrap();
+        secrets.hide_in(&mut json);
+        assert_eq!(json.to_json(), r#"{"kit-key":["a <hidden> said",3,{"failures":["<hidden>"]}],"ok":false}"#);
     }
 
     #[test]

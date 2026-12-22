@@ -34,6 +34,7 @@ type Which =
   | 'over-ceiling'
   | 'answers-failures'
   | 'forgets-secret'
+  | 'leaks-secret'
   | 'ocr-vendor'
   | 'files-vendor'
   | 'files-empty-open'
@@ -52,7 +53,7 @@ const ASKS_MODELS: Which[] = ['judge-asker', 'judge-picks-anyway', 'judge-never-
 const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put', 'files-stores-anyway'];
 
 /** The builds that declare the setting api_key, which connect asks for. */
-const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'forgets-secret', 'ocr-vendor'];
+const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'forgets-secret', 'leaks-secret', 'ocr-vendor'];
 
 const built: Partial<Record<Which, string>> = {};
 function wasm(which: Which): string {
@@ -242,6 +243,18 @@ test('a models module that breaks one of the role\'s cases fails that case by na
     assert.equal(ran.code, 1, ran.out);
     assert.ok(ran.out.includes(`\n${judgment.padEnd(27)} fails\n  FAIL  ${failure}\n`), ran.out);
   }
+});
+
+test('a module that marks its key secret and prints it in a refusal fails by name, and neither the output nor the report quotes the key', (t) => {
+  const at = folder(t, { which: 'leaks-secret' });
+  const ran = kit(at);
+  assert.equal(ran.code, 1, ran.out);
+  assert.ok(ran.out.includes('models.call was refused with a text that holds the value of the secret setting api_key'), ran.out);
+  assert.ok(ran.out.includes('the echo vendor refused the key <hidden>'), ran.out);
+  assert.ok(!ran.out.includes('kit-echo-key-not-real'), ran.out);
+  const report = readFileSync(join(at, 'kit-report.json'), 'utf8');
+  assert.ok(report.includes('the echo vendor refused the key <hidden>'), report);
+  assert.ok(!report.includes('kit-echo-key-not-real'), report);
 });
 
 /** What the kit's stand-in models role answers a judge: the second candidate. */

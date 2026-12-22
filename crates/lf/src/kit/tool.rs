@@ -57,6 +57,9 @@ impl Ran {
     }
 }
 
+/// What stands in the place of a value a shown line must not hold.
+pub(super) const HIDDEN: &str = "<hidden>";
+
 const WITHHELD: &str = "(not shown: with --live it could hold what the real account answered)";
 
 /// How a command line is shown: in live mode no setting's value; otherwise none of the settings the module marks secret.

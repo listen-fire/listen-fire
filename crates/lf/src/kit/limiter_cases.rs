@@ -17,9 +17,9 @@ use crate::json::Js;
 use super::facts::Facts;
 use super::relay::{Mode, Relay};
 use super::report::{Covered, Left, Report, RestsOn, RoleJudged, Used};
-use super::roles::{shortened, Found, Itself, Lending, SetUp, Withheld};
+use super::roles::{shortened, Found, Itself, Lending, SecretValues, SetUp, Withheld};
 use super::tool::{Answered, Caller, Tool};
-use super::{report_path, reported, KitOptions, Stop};
+use super::{report_path, reported_hiding, KitOptions, Stop};
 
 /// The limiter contract's cases, by the names `contract.ts` gives them.
 pub const CONTRACT: [&str; 17] = [
@@ -155,6 +155,12 @@ fn left_without(setting: Option<&str>) -> Left {
 /// The run: section 2.0 asked of the module itself, then, with a database, the module connected through the relay and the
 /// limiter's own cases through its bridge.
 pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
+    let mut hidden = SecretValues::default();
+    run(facts, options, &mut hidden).await.map_err(|stop| hidden.hide_in_stop(stop))
+}
+
+/// `hidden` is filled as soon as the module's manifest says which settings are secret.
+async fn run(facts: &Facts, options: &KitOptions, hidden: &mut SecretValues) -> Result<i32, Stop> {
     let role = Slot::Limiter;
     let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
     let mut tool = Tool::in_temp_project(facts)?;
@@ -166,6 +172,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         Answered::Result(manifest) => Some(manifest),
         Answered::Refused { .. } | Answered::Unreadable(_) | Answered::Unrecorded(_) => None,
     };
+    *hidden = SecretValues::of_manifest(manifest.as_ref(), &super::tool::settings_of(facts, &options.settings));
     let given = database_of(manifest.as_ref(), &facts.settings, &options.settings)?;
     tool.hiding_settings(super::roles::secret_names(manifest.as_ref()));
     let mut withheld = Withheld::new(log.clone(), &written, role, false);
@@ -177,7 +184,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         let (judgments, _) = super::roles::every_role_s(&itself, role, &mut withheld).await?;
         let database = Used { declared: "--setting", label: "database", says: "none given".into() };
         let coverage = Covered::Role(RoleJudged { role, judgments, left: Some(left_without(setting.as_deref())) });
-        return reported(Report { module: written, written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used: vec![lent, database] }, options);
+        return reported_hiding(Report { module: written, written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used: vec![lent, database] }, options, hidden);
     };
 
     let relay = Relay::start((database.host.clone(), database.port)).await.map_err(Stop::Kit)?;
@@ -206,7 +213,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
     drop(bridge);
     let used = vec![lent, Used { declared: "--setting", label: "database", says: format!("{} through the kit's relay", database.shown()) }];
     let coverage = Covered::Role(RoleJudged { role, judgments, left: None });
-    reported(Report { module: written, written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options)
+    reported_hiding(Report { module: written, written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes: Vec::new(), delivered: Vec::new(), refused: Vec::new(), used }, options, hidden)
 }
 
 /// Why a case failed: what the module did, or the kit's own trouble, which stops the run.
