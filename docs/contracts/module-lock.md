@@ -355,9 +355,35 @@ A module's allowed hosts are its manifest's `reaches`, plus the scheme, host and
 
 A module that runs as a Node process is an npm package. The modules list names it in the entry's `node` block ([modules-list.md](modules-list.md)), and `listen-fire add` installs it with npm into `lf-modules/<written name>/`. Its lock entry pins the package by npm's `integrity` for the package's file. The package's `npm-shrinkwrap.json` pins every package below it, each with its own `integrity`. `add`, `install` and `update` take a Node lock entry only as the modules list holds it (`MODULE_NOT_LISTED`). npm fetches the file; listen-fire hashes it itself and compares the list's value, reads the package's name, version and shrinkwrap from inside it (a package file holding anything inside a `node_modules` folder, a link, or a name npm would unpack elsewhere is refused, `NODE_MODULE_PACKAGE_DIFFERS`), and refuses a shrinkwrap entry with no sha512 `integrity`, a link, or an address that is not https on the public npm registry, and a dependency the shrinkwrap does not pin or that is written as anything but a version or range of a registry package (git, a web address, `file:`, `link:`, `workspace:`, an `npm:` alias) (`NODE_MODULE_TREE_DIFFERS`). The person's npm may fetch those files from the registry their own settings name, a mirror; each must still match its pinned `integrity`. npm then installs exactly the shrinkwrap's tree, with no install scripts and no project file read, and both npm's record and the folders on disk must be that tree before the folder takes the module's place. The list entry's two counts are facts of the package's pinned list, its shrinkwrap, so they are the same on every machine, and they are compared before npm installs anything (`NODE_MODULE_LISTING_DIFFERS`). The entry's package count must equal the number of entries under `packages` of the module's own shrinkwrap: the root, which is the module itself, and every other entry not marked `dev: true`; an optional package counts, whether or not npm places it on this machine. A root entry that carries `dev`, `optional`, `devOptional` or `peer` is refused (`NODE_MODULE_TREE_DIFFERS`), since npm never writes those on a root. A root entry that carries no `name` or no `version`, or one that differs from the package being installed, is refused too (`NODE_MODULE_TREE_DIFFERS`); the root's install script is written under the package's own name and the version being installed. The entry's install script list must equal the set of those counted entries whose shrinkwrap entry declares `hasInstallScript`, each written `name@version` once, sorted. A shrinkwrap with no root entry (`""`) is refused (`NODE_MODULE_TREE_DIFFERS`). An entry marked `hasShrinkwrap` or `_hasShrinkwrap` with any value but `false` is refused before npm runs (`NODE_MODULE_TREE_DIFFERS`): npm would read that package's own shrinkwrap, whose packages the list does not pin. A package npm placed whose shrinkwrap entry is marked `dev: true` refuses the install by name (`NODE_MODULE_TREE_DIFFERS`). After npm runs, every package it placed that declares an install script (npm records one, or its package.json declares `preinstall`, `install` or `postinstall`, or it ships `binding.gyp`) must be in that set, or the install is refused naming the package (`NODE_MODULE_TREE_DIFFERS`). A placed package's `package.json` is read as npm reads it (a leading byte order mark is dropped); one that cannot be read as a JSON object refuses the install by name (`NODE_MODULE_TREE_DIFFERS`), never "no install script". The entry's size on disk is not compared. The old folder stays aside until `lf.lock` pins the new one, and is put back if a later step fails. A folder already in `lf-modules/` is never taken as installed. The host does not limit what the process does.
 
-Before the first npm command, `add`, `install` and `update` print a warning to the error stream for each Node module they are about to install: the facts of its list entry (packages, size on disk, the node it needs, the hosts it declares, whether it holds a signing key, its source and commit, the packages that declare an install script), the count, size and install script lines each beginning "The modules list says", and what listen-fire does not limit. Text the entry's author wrote (the any host sentence, the key sentence, the source link) is printed after "Its author says" or "The entry says", inside quotation marks, with a `"` or backslash in it escaped, line breaks and other control characters escaped, and at most 120 characters of it shown. Then, for each such module, the person answers `y` at a terminal to a question asked on the error stream too, so ordinary output sent elsewhere still leaves the warning above it, or `--yes` answers for every one and the warnings are still printed. The question is asked only when both the input and the error stream are terminals. With no terminal and no `--yes`, piped input included, the command is refused by name before anything is installed, components included (`NODE_MODULE_NOT_CONSENTED`). With the input at a terminal and the error stream sent elsewhere (`2>/dev/null`), nobody could see the warning or the question, so it is refused the same way, saying the warning could not be shown and that `--yes` consents; `--yes` still installs, and still writes the warning to the error stream wherever it goes. Any answer but `y` or `yes` installs nothing either. `install` asks every time it runs: nothing a project ships, the lock or a folder, stands for the person's answer.
+Before the first npm command, `add`, `install` and `update` print a warning to the error stream for each Node module they are about to install: the facts of its list entry (packages, size on disk, the node it needs, the hosts it declares, whether it holds a signing key, its source and commit, the packages that declare an install script), the count, size and install script lines each beginning "The modules list says", and what listen-fire does not limit. Text the entry's author wrote (the any host sentence, the key sentence, the source link) is printed after "Its author says" or "The entry says", inside quotation marks, with a `"` or backslash in it escaped, line breaks and other control characters escaped, and at most 120 characters of it shown. Then, for each such module, the person answers `y` at a terminal to a question asked on the error stream too, so ordinary output sent elsewhere still leaves the warning above it, or `--yes` answers for every one and the warnings are still printed. The question is asked only when both the input and the error stream are terminals. With no terminal and no `--yes`, piped input included, the command is refused by name before npm runs (`NODE_MODULE_NOT_CONSENTED`). `install` and `update` ask about every Node module before they place any module, so a refusal leaves the components of the same lock as they were. `add` of a component still asks the ordinary question and goes ahead on piped input. With the input at a terminal and the error stream sent elsewhere (`2>/dev/null`), nobody could see the warning or the question, so it is refused the same way, saying the warning could not be shown and that `--yes` consents; `--yes` still installs, and still writes the warning to the error stream wherever it goes. Any answer but `y` or `yes` installs nothing either. `install` asks every time it runs: nothing a project ships, the lock or a folder, stands for the person's answer. A build that installs from a committed lock runs `listen-fire install --frozen --yes`: the flag is the build's answer, and the warning is still printed in its log.
 
 The line naming the packages that declare an install script is the list's own work on one machine, Linux on x64. On another machine the same package file can unpack differently, so the line is a fact about that one machine. `listen-fire` runs npm with install scripts off, always, so no script runs during an install on any machine. After the install it reads the person's own disk, and refuses the install (`NODE_MODULE_TREE_DIFFERS`, naming the package) when a package there declares an install script that the list does not name.
+
+### The warning
+
+This is what `add` prints to the error stream for a module the list holds as `@acme/doc`, before the question. The figures come from the list's entry for the version; `<user>` is the name of the user the command runs as, and the node version is the one `node --version` prints.
+
+```
+@acme/doc 1.0.0 is a Node module, not a WebAssembly component.
+  The modules list says: npm will fetch and install up to 2 packages on this machine, as your user (<user>): 4 kB on disk.
+  It runs as a program of its own, on node >=24 (this machine has v24.23.0). npm 10 or later installs it.
+  listen-fire does not limit what it does. It can reach any address, read and write any file
+  your user can, and start other programs.
+  Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm's
+  record of the folder names this version and checksum. It does not check the installed files again.
+  Its author says it reaches these hosts: doc.example. listen-fire does not hold it to that.
+  The entry says it is built from "https://github.com/acme/doc" at abc1234 (npm's provenance statement).
+  npm runs none of the packages' install scripts. The modules list says: 1 of them declares one: lf-fixture-dep@1.0.0.
+  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.
+  It checks the list's count of packages and its install scripts against the shrinkwrap, not the size on disk.
+  listen-fire modules show @acme/doc --packages lists every package.
+Install it? [y/N]
+```
+
+- The four lines that begin "listen-fire does not limit" and "Before each start" are listen-fire's own for every Node module. They are never read from the list's entry.
+- A module whose entry holds `holdsKey` gets one more line, before the line on its source: `Its author says it holds a key: "<the entry's sentence>"`. The three Google modules (`@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks`) take a service account's private key as a setting and sign with it themselves, so each entry says so ([which modules are still sent a key](signing-in-with-a-key.md#which-modules-are-still-sent-a-key)).
+- A module that may reach any host gets `Its author says it may reach any host: "<the entry's sentence>"` in place of the line on its hosts.
+- `add` ends its question with `Add it?`, and `install` and `update` with `Install it?`.
 
 ### Starting it
 
@@ -382,6 +408,87 @@ Before every start of its process the host checks what is on disk at that moment
 - the `node` on the path is in the version's `engines` (`NODE_MODULE_NODE_MISSING`).
 
 The host does not hash the installed files again before a start: a file changed by hand inside `node_modules` is not caught. Node looks for a package the module's own tree lacks in every `node_modules` folder above it, so the project's own `node_modules` and any `node_modules` in a folder above the project (`~/node_modules`, `/node_modules`) stay reachable: packages there can be loaded by a module that asks for a name its tree lacks.
+
+### What listen-fire does not limit
+
+For a WebAssembly component, listen-fire sends the module's web requests only to the hosts it declares, counts them, and ends a call that runs too long. A Node module is a program the host starts, and listen-fire does none of that around it:
+
+- **Addresses.** It opens its own connections, to any address. The hosts the list shows are what its author says it reaches.
+- **Files and programs.** It can read and write any file the user who runs listen-fire can, and start any program.
+- **Memory.** Nothing limits it.
+- **Time.** listen-fire stops waiting for an answer at the call's time limit and fails the call. The program goes on until it ends by itself.
+- **Requests.** The count of web requests is the one the module states in its answer, or one for each call when it states none ([run limits](run-limits.md)). Example: a Node module that calls a vendor five times in one answer and says nothing is counted as one request.
+- **The installed files** are not hashed again before a start (see Starting it).
+
+What listen-fire still holds for it:
+
+- Nothing from a package runs while it is installed: npm runs with install scripts off, always.
+- Every package is the one its shrinkwrap pins, with the checksum it pins.
+- The records a walk keeps are counted by the engine, whatever answered.
+- A role module's answer is held to the same size limit as a WebAssembly module's ([run limits](run-limits.md)).
+- The credential values it needs are sent on each call, and it is lent no module state and no file bodies in this release.
+
+### Refusals of an install
+
+Each is raised by `add`, `install` or `update` before `lf.lock` is written, and leaves the folder and the lock as they were. The message ends with that.
+
+| Code | When |
+|---|---|
+| `MODULE_NOT_LISTED` | The lock pins a Node version the list no longer holds with that integrity, or the list has no entry. |
+| `NODE_MODULE_NOT_CONSENTED` | No `--yes`, and nobody to answer: the input or the error stream is not a terminal. |
+| `NODE_MODULE_NPM_MISSING` | There is no npm on the path (`LF_NPM` names another), or `npm --version` says less than 10. Raised before anything is written. |
+| `NODE_MODULE_NODE_MISSING` | No `node` on the path, or one outside the version's `engines`. Raised by `add` before npm runs, and again by a start. |
+| `NODE_MODULE_NOT_FETCHED` | npm could not fetch the package, for example with no network. Its last lines are in the message. |
+| `NODE_MODULE_INTEGRITY_MISMATCH` | The file npm fetched for the package, or for a package below it, is not the one the list or the shrinkwrap pins. |
+| `NODE_MODULE_SHRINKWRAP_MISSING` | The published file holds no `npm-shrinkwrap.json`. |
+| `NODE_MODULE_PACKAGE_DIFFERS` | The `package.json` inside the file names another package or version, or the file is one listen-fire will not unpack (above). |
+| `NODE_MODULE_TREE_DIFFERS`, `NODE_MODULE_LISTING_DIFFERS` | The packages npm placed, their install scripts, or the list's counts are not what the shrinkwrap pins (above). |
+| `NODE_MODULE_HOSTS_DIFFER` | The `lfNode` block of the module's `package.json` does not say the hosts the list's entry says. |
+
+### `update` and `remove`
+
+- **`update`** moves a Node module to the newest version its range holds in the list's `node` block. It prints the warning and asks only for a module that would move, and not with `--dry-run`. With `--yes` it prints the warning and asks nothing. A refusal for want of an answer leaves every module as it was. The lock keeps no hosts, so `update` has no `UPDATE_NEW_HOSTS` for a Node module: the warning for the new version lists its hosts again.
+- **A list entry that names another npm package** than the lock pins is `MODULE_SOURCE_DIFFERS`: run `remove`, then `add`.
+- **A version of the other kind** (a component where the lock pins a Node module, or the reverse) is `UPDATE_KIND_CHANGES`, naming `listen-fire add <name>@<version>`. `add` shows what the module now is and asks, with the Node warning only when the new version is a Node module.
+- **`remove`** deletes the lock's entry, this machine's install record and `lf-modules/<written name>/`. It leaves credentials alone and does not edit `lf.yaml`: a `core:` line that names the module stays until you delete it.
+
+### What `modules show` prints
+
+`listen-fire modules show <module> [--packages] [--json]` says what a module is, from two places. Before it is installed, from the list's entry (one request to the list). Once the lock pins it, from `lf.lock` and the installed folder, with no network and no npm. A name nothing in the project holds is looked up in the list.
+
+A WebAssembly component says one sentence, after `reaches:` in a role module's text and after `installed here as <name>` in an adapter's:
+
+```
+@acme/weather 1.2.0 is a WebAssembly component. listen-fire runs it inside its own process and
+sends its web requests only to the hosts it declares (api.weather.example).
+```
+
+A Node module before it is installed prints the warning above without its question, then:
+
+```
+npm package: @lf-test/doc-module@1.0.0, checksum sha512-... (as the modules list records it)
+not installed here: listen-fire add @acme/doc
+```
+
+The same module once `lf.lock` pins it:
+
+```
+@acme/doc 1.0.0 is a Node module, not a WebAssembly component. Installed here: lf-modules/@acme/doc.
+  npm package: @lf-test/doc-module@1.0.0, checksum sha512-... (lf.lock)
+  Installed here: 2 packages (the module included), 2 kB on disk, read from lf-modules/@acme/doc/node_modules.
+  It runs as a program of its own, on node >=24 (this machine has v24.23.0).
+  listen-fire does not limit what it does. ...
+  Its package says it reaches these hosts: doc.example. listen-fire does not hold it to that.
+  npm ran none of the packages' install scripts. Its shrinkwrap says: 1 of them declares one: lf-fixture-dep@1.0.0.
+  The modules list states its source, its revision and any key it holds; lf.lock does not record them.
+  listen-fire modules show @acme/doc --packages lists every package.
+```
+
+The "..." stands for the other three lines of the warning that name what listen-fire does not limit.
+
+- After install, the size and the count are measured on the folder the way the list's check measures them, not copied from the list. A folder that is not the one `lf.lock` pins (a fresh clone, or an npm record that names another version or checksum) prints no fact read from it. Its first line says `Not installed in this folder: <why>. listen-fire install installs it, and shows what it may do before it asks.`
+- **`--packages`** adds a blank line, `packages (N, the module included):`, and one `  name@version` line for each package, the module first and then by name and version. N is the list's count. Before install it runs the person's own npm to fetch the package's file into a scratch folder and installs nothing; it refuses by the install's refusals (a missing npm, a file that is not the list's checksum, a count that differs). It is refused for a module that is not a Node module.
+- **`--json`** has `from` (`the modules list` or `lf.lock and the installed folder`), `runs` (`component` or `node`), `installed`, `installedAs`, `package`, `start`, `integrity`, `engines`, `packages`, `installedBytes`, `installScripts`, `source`, `revision` (`null` after install), `reaches`, `anyHost`, `reachesAnyHost`, `holdsKey`, `problem`, `doesNotLimit` (the four lines), and with `--packages` `packageList`.
 
 ## Changes
 
