@@ -21,6 +21,8 @@ pub enum Pass {
     LostAnswerWrites,
     FailsEveryTimeReads,
     FailsEveryTimeWrites,
+    /// Every write is closed before it reaches the vendor. A files role pass only (`files_cases`); no adapter runs it.
+    WriteNeverArrives,
     NotSignedIn,
 }
 
@@ -51,6 +53,7 @@ impl Pass {
             Pass::LostAnswerWrites => Some(Trouble::LostAnswer(Side::Writes)),
             Pass::FailsEveryTimeReads => Some(Trouble::FailsEveryTime(Side::Reads)),
             Pass::FailsEveryTimeWrites => Some(Trouble::FailsEveryTime(Side::Writes)),
+            Pass::WriteNeverArrives => Some(Trouble::NeverArrives(Side::Writes)),
             Pass::NotSignedIn => Some(Trouble::NotSignedIn),
         }
     }
@@ -58,7 +61,7 @@ impl Pass {
     /// Whether a run must fail in this pass. Not signed in asks a module that signs in with OAuth to refresh and give the clean result.
     pub fn expects_failure(self, signs_in_with_oauth: bool) -> bool {
         match self {
-            Pass::FailsEveryTimeReads | Pass::FailsEveryTimeWrites => true,
+            Pass::FailsEveryTimeReads | Pass::FailsEveryTimeWrites | Pass::WriteNeverArrives => true,
             Pass::NotSignedIn => !signs_in_with_oauth,
             Pass::Clean | Pass::SlowDown | Pass::ServerErrorReads | Pass::ServerErrorWrites | Pass::LostAnswerReads | Pass::LostAnswerWrites => false,
         }
@@ -66,7 +69,7 @@ impl Pass {
 
     /// The read program makes no write for a writes pass to break.
     pub fn runs_read_program(self) -> bool {
-        !matches!(self, Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites)
+        !matches!(self, Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites | Pass::WriteNeverArrives)
     }
 
     pub fn json_name(self) -> &'static str {
@@ -79,6 +82,7 @@ impl Pass {
             Pass::LostAnswerWrites => "lostAnswerWrites",
             Pass::FailsEveryTimeReads => "failsEveryTimeReads",
             Pass::FailsEveryTimeWrites => "failsEveryTimeWrites",
+            Pass::WriteNeverArrives => "writeNeverArrives",
             Pass::NotSignedIn => "notSignedIn",
         }
     }
@@ -89,7 +93,7 @@ impl Pass {
             Pass::Clean => "nothing is troubled in it",
             Pass::SlowDown | Pass::NotSignedIn => "no request was sent",
             Pass::ServerErrorReads | Pass::LostAnswerReads | Pass::FailsEveryTimeReads => "no read was sent",
-            Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites => "no write was sent",
+            Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites | Pass::WriteNeverArrives => "no write was sent",
         }
     }
 
@@ -103,6 +107,7 @@ impl Pass {
             Pass::LostAnswerWrites => "lost answer on writes",
             Pass::FailsEveryTimeReads => "fails every time on reads",
             Pass::FailsEveryTimeWrites => "fails every time on writes",
+            Pass::WriteNeverArrives => "a write never reaches the vendor",
             Pass::NotSignedIn => "not signed in",
         }
     }
@@ -146,6 +151,7 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
         (Pass::LostAnswerReads | Pass::LostAnswerWrites, Some(at)) => lost_answer(observed, at),
         (Pass::FailsEveryTimeReads | Pass::FailsEveryTimeWrites, Some(at)) => fails_every_time(observed, at),
         (Pass::NotSignedIn, Some(at)) => not_signed_in(observed, at),
+        (Pass::WriteNeverArrives, Some(_)) => Judged { failures: vec![format!("the kit does not run the pass {} on an adapter's program", pass.label())], note: None },
     };
     if observed.state_write {
         judged.failures.extend(state_write_failures(observed));
@@ -252,7 +258,7 @@ pub fn troubled_nothing(pass: Pass, exchanges: &[Exchange]) -> bool {
 
 /// The proxy broke this request's answer: refused it, or lost it.
 pub(super) fn troubled(exchange: &Exchange) -> bool {
-    matches!(exchange.answer, Answered::Troubled { .. } | Answered::Dropped { .. })
+    matches!(exchange.answer, Answered::Troubled { .. } | Answered::Dropped { .. } | Answered::NeverSent { .. })
 }
 
 fn clean_result(observed: &Observed<'_>) -> Option<String> {
@@ -367,7 +373,7 @@ fn not_applied_after_a_write(observed: &Observed<'_>) -> Option<String> {
     let taken = |exchange: &&Exchange| match exchange.answer {
         Answered::Passed { status, .. } => status < 400,
         Answered::Dropped { upstream_status, .. } => upstream_status < 400,
-        Answered::Troubled { .. } | Answered::Unreachable { .. } | Answered::TooLong => false,
+        Answered::Troubled { .. } | Answered::NeverSent { .. } | Answered::Unreachable { .. } | Answered::TooLong => false,
     };
     let took_a_write = observed.exchanges.iter().filter(|e| e.write && !signs_in(observed, e)).any(|e| taken(&e));
     (observed.run.write_failed.as_deref() == Some("notApplied") && took_a_write).then(|| "the run said the write was not applied, but a write had already reached the vendor".to_string())
@@ -466,7 +472,7 @@ fn fails_every_time(observed: &Observed<'_>, at: usize) -> Judged {
     let note = most.filter(|_| failures.is_empty()).map(|(_, attempts)| {
         let first = attempts.first().map(|e| e.sent_at);
         let last = attempts.last().and_then(|e| match e.answer {
-            Answered::Troubled { at, .. } | Answered::Dropped { at, .. } => Some(at),
+            Answered::Troubled { at, .. } | Answered::Dropped { at, .. } | Answered::NeverSent { at } => Some(at),
             Answered::Passed { .. } | Answered::Unreachable { .. } | Answered::TooLong => None,
         });
         let spent = first.zip(last).map_or(Duration::ZERO, |(first, last)| last.saturating_duration_since(first));
@@ -520,7 +526,7 @@ fn arrived(exchange: &Exchange) -> bool {
     match &exchange.answer {
         Answered::Passed { status, .. } => (200..300).contains(status),
         Answered::Dropped { .. } => true,
-        Answered::Troubled { .. } | Answered::Unreachable { .. } | Answered::TooLong => false,
+        Answered::Troubled { .. } | Answered::NeverSent { .. } | Answered::Unreachable { .. } | Answered::TooLong => false,
     }
 }
 

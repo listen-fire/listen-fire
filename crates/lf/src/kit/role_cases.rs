@@ -246,7 +246,7 @@ pub(super) fn pass_judged(seen: &PassSeen<'_>) -> Found {
             Answered::Result(_) => Err(vec![format!("{method} answered while the vendor refused its key: a refused key is refused by name, naming the setting that holds it")]),
             other => Err(vec![not_answered(method, other)]),
         },
-        Pass::Clean | Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites => Err(vec![format!("the kit does not run the pass {} on a role call", pass.label())]),
+        Pass::Clean | Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites | Pass::WriteNeverArrives => Err(vec![format!("the kit does not run the pass {} on a role call", pass.label())]),
     }
 }
 

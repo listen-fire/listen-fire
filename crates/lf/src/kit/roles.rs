@@ -107,6 +107,7 @@ fn own_cases(role: Slot) -> &'static [&'static str] {
         "slow down",
         "server error on reads or writes",
         "lost answer on writes",
+        "a put that never reaches the store",
         "fails every time on reads or writes",
         "not signed in",
     ];

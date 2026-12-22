@@ -17,6 +17,7 @@
 // base_url_override (`PUT`, `GET`, `DELETE <base>/o/<key>`, the body the file as base64), and tries again as `models` does.
 // `filesEmptyOpen`, `filesLastByte` and `filesLostPut` break one files case each: an open of a file never stored (not one
 // deleted) answered with no bytes, a large file opened without its last byte, and a put sent again with no body after its answer was lost.
+// `filesStoresAnyway` answers a put stored when its vendor gave no answer at all: the kit fails it when the put never reached the vendor.
 
 import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
@@ -172,7 +173,7 @@ function lax(slot: string, result: unknown, methods: string[] = []): { handle(en
 export const filesLax = lax('files', { fileRef: 'kit/a.txt' }, ['files.put', 'files.owns', 'files.open', 'files.delete']);
 export const judgeLax = lax('judge', { verdict: 'none' });
 
-type FilesBreaks = 'emptyOpen' | 'lastByte' | 'lostPut' | undefined;
+type FilesBreaks = 'emptyOpen' | 'lastByte' | 'lostPut' | 'storesAnyway' | undefined;
 
 /** What the bucket answered `method` of `key`: a status under 300 or a 404; any other it tries again, as `asked` does. */
 async function bucket(method: string, key: string, settings: Record<string, unknown>, body?: string, breaks?: FilesBreaks): Promise<{ status: number; text: string }> {
@@ -186,6 +187,7 @@ async function bucket(method: string, key: string, settings: Record<string, unkn
     } catch {
       last = 'no answer';
       if (breaks === 'lostPut') sending = '';
+      if (breaks === 'storesAnyway' && method === 'PUT') return { status: 200, text: '' };
     }
     if (answer !== undefined && (answer.status < 300 || answer.status === 404)) return { status: answer.status, text: await answer.text() };
     if (answer?.status === 401 || answer?.status === 403) throw new SlotRefusal('not_signed_in', `the echo bucket refused the key in the secret_access_key setting (${answer.status})`);
@@ -234,3 +236,4 @@ export const filesVendor = componentRole({ manifest: filesManifest, answer: file
 export const filesEmptyOpen = componentRole({ manifest: filesManifest, answer: filesAnswer('emptyOpen') });
 export const filesLastByte = componentRole({ manifest: filesManifest, answer: filesAnswer('lastByte') });
 export const filesLostPut = componentRole({ manifest: filesManifest, answer: filesAnswer('lostPut') });
+export const filesStoresAnyway = componentRole({ manifest: filesManifest, answer: filesAnswer('storesAnyway') });

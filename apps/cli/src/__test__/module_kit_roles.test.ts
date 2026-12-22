@@ -38,6 +38,7 @@ type Which =
   | 'files-empty-open'
   | 'files-last-byte'
   | 'files-lost-put'
+  | 'files-stores-anyway'
   | 'judge-asker'
   | 'judge-picks-anyway'
   | 'judge-never-asks'
@@ -47,7 +48,7 @@ type Which =
 const ASKS_MODELS: Which[] = ['judge-asker', 'judge-picks-anyway', 'judge-never-asks', 'judge-picks-past'];
 
 /** The builds that keep files in the fake's bucket, which declare the settings access_key_id and secret_access_key. */
-const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put'];
+const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put', 'files-stores-anyway'];
 
 /** The builds that declare the setting api_key, which connect asks for. */
 const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'ocr-vendor'];
@@ -193,6 +194,7 @@ const FILES_LINES = [
   'slow down                   stored and opened as the clean round trip was, after 2 tries',
   'server error on reads or writes on reads: stored and opened as the clean round trip was, after 2 tries; on writes: stored and opened as the clean round trip was, after 2 tries',
   'lost answer on writes       stored and opened as sent, after 2 tries',
+  'a put that never reaches the store refused by the module as vendor_failed; the file is not there: owned by no one, its open refused as not_found',
   'fails every time on reads or writes on reads: files.open refused as not_found after 4 tries, in ',
   'not signed in               files.put refused as module_error, the host\'s log naming secret_access_key',
 ];
@@ -216,6 +218,7 @@ test('a files module that breaks one of the role\'s cases fails that case by nam
     ['files-empty-open', 'a file never stored', 'files.open of a file never stored answered 0 bytes: a file that is not stored is refused as not_found, never answered'],
     ['files-last-byte', 'a round trip at the cap', 'files.open of kit-at-the-cap.bin gave back 16777215 bytes of the 16777216 stored'],
     ['files-lost-put', 'lost answer on writes', 'a put whose answer was lost answered a stored file: files.open of the file it stored gave back 0 bytes of the 26 stored'],
+    ['files-stores-anyway', 'a put that never reaches the store', 'files.put answered a stored file though no request of it reached the store: a put the store never answered is refused, as may_have_stored or by name'],
   ];
   for (const [which, judgment, failure] of broken) {
     const ran = kit(folder(t, { role: 'files', which }));

@@ -31,10 +31,11 @@ const TEXT: &str = "Grüße from the kit: ✓\n";
 
 /// Each pass's judgment by the name `roles::own_cases` gives it, and the passes it is made of: a pass "on reads or writes"
 /// runs once breaking the open and once breaking the put.
-const PASSES: [(&str, &[Pass]); 5] = [
+const PASSES: [(&str, &[Pass]); 6] = [
     ("slow down", &[Pass::SlowDown]),
     ("server error on reads or writes", &[Pass::ServerErrorReads, Pass::ServerErrorWrites]),
     ("lost answer on writes", &[Pass::LostAnswerWrites]),
+    ("a put that never reaches the store", &[Pass::WriteNeverArrives]),
     ("fails every time on reads or writes", &[Pass::FailsEveryTimeReads, Pass::FailsEveryTimeWrites]),
     ("not signed in", &[Pass::NotSignedIn]),
 ];
@@ -212,6 +213,10 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>) -> Result<Vec<Ro
             let started = Instant::now();
             let trip = troubled_trip(asking.bridge).await;
             let took = started.elapsed();
+            let trip = match (pass, trip) {
+                (Pass::WriteNeverArrives, Ok(trip)) => left_behind(asking.bridge, trip, &asking.bridge.said_since(mark).await).await,
+                (_, trip) => trip,
+            };
             let exchanges = asking.proxy.take();
             asking.proxy.trouble(None);
             fake.stop().await;
@@ -231,7 +236,7 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>) -> Result<Vec<Ro
 
 fn side_of(pass: Pass) -> &'static str {
     match pass {
-        Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites => "on writes",
+        Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites | Pass::WriteNeverArrives => "on writes",
         Pass::Clean | Pass::SlowDown | Pass::ServerErrorReads | Pass::LostAnswerReads | Pass::FailsEveryTimeReads | Pass::NotSignedIn => "on reads",
     }
 }
@@ -241,6 +246,27 @@ struct Trip {
     sent: Vec<u8>,
     put: Answered,
     opened: Option<Answered>,
+    /// For a put that never reached the store and was not answered stored: the key the bridge says it was asked to store, and
+    /// what files.owns and files.open of it answered.
+    left: Option<Left>,
+}
+
+struct Left {
+    handle: String,
+    owned: Answered,
+    opened: Answered,
+}
+
+/// A put the store never received and the module did not answer stored: the module is asked whether it owns the key the
+/// bridge says the put was for, and that key is opened.
+async fn left_behind(bridge: &Bridge, trip: Trip, logged: &str) -> Result<Trip, Stop> {
+    if matches!(trip.put, Answered::Result(_)) {
+        return Ok(trip);
+    }
+    let Some((handle, _)) = crate::documents::OwnPutAnswer::last_in(logged) else { return Ok(trip) };
+    let owned = owns(bridge, &handle, TENANT).await?;
+    let opened = open(bridge, &handle).await?;
+    Ok(Trip { left: Some(Left { handle, owned, opened }), ..trip })
 }
 
 async fn troubled_trip(bridge: &Bridge) -> Result<Trip, Stop> {
@@ -254,7 +280,7 @@ async fn troubled_trip(bridge: &Bridge) -> Result<Trip, Stop> {
         Some(uri) => Some(open(bridge, &uri).await?),
         None => None,
     };
-    Ok(Trip { sent, put, opened })
+    Ok(Trip { sent, put, opened, left: None })
 }
 
 /// One pass's round trip, as the proxy saw it and the bridge answered it.
@@ -355,7 +381,31 @@ fn pass_judged(seen: &FilesPassSeen<'_>) -> Found {
             Answered::Result(_) => Err(vec!["files.put answered while the vendor refused its key: a refused key is refused by name, naming the setting that holds it".into()]),
             other => Err(vec![not_answered("files.put", other)]),
         },
+        Pass::WriteNeverArrives => never_arrived(trip, logged, took),
         Pass::Clean | Pass::LostAnswerReads => Err(vec![format!("the kit does not run the pass {} on a files round trip", pass.label())]),
+    }
+}
+
+/// "A put that never reaches the store": never answered stored, and the file then not there, owned by no one and its open
+/// refused as `not_found`.
+fn never_arrived(trip: &Trip, logged: &str, took: Duration) -> Found {
+    if let Answered::Result(_) = &trip.put {
+        return Err(vec!["files.put answered a stored file though no request of it reached the store: a put the store never answered is refused, as may_have_stored or by name".into()]);
+    }
+    let refused = match (&trip.put, crate::documents::OwnPutAnswer::last_in(logged).map(|(_, answer)| answer)) {
+        (_, Some(crate::documents::OwnPutAnswer::RefusedAs(code))) => format!("refused by the module as {code}"),
+        (Answered::Refused { code, .. }, _) => format!("refused as {code}"),
+        (other, _) => return Err(vec![format!("{}: a put the store never answered is refused, as may_have_stored or by name", not_answered("files.put", other))]),
+    };
+    let Some(Left { handle, owned: owns, opened }) = &trip.left else { return Err(vec!["the files bridge said nothing of the put's key, so whether its file is there cannot be judged".into()]) };
+    let what = format!("the key of a put that never reached the store ({})", shortened(handle));
+    let mut failures: Vec<String> = owned(owns, false, &what).into_iter().chain(refused_open(opened, &what)).collect();
+    if took > LONGEST_RUN {
+        failures.push(format!("the put kept trying for {:.0} s while no request of it reached the store: at most {} s", took.as_secs_f64(), LONGEST_RUN.as_secs()));
+    }
+    match failures.is_empty() {
+        true => Ok(format!("{refused}; the file is not there: owned by no one, its open refused as not_found")),
+        false => Err(failures),
     }
 }
 
@@ -455,7 +505,7 @@ mod tests {
     }
 
     fn trip(put: Answered, opened: Option<Answered>) -> Trip {
-        Trip { sent: TEXT.as_bytes().to_vec(), put, opened }
+        Trip { sent: TEXT.as_bytes().to_vec(), put, opened, left: None }
     }
 
     fn seen<'a>(pass: Pass, trip: &'a Trip, exchanges: &'a [Exchange], secrets: &'a [(String, String)], logged: &'a str) -> FilesPassSeen<'a> {
@@ -518,6 +568,34 @@ mod tests {
         let slow = FilesPassSeen { took: Duration::from_secs(61), ..seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &honest) };
         assert_eq!(pass_judged(&slow), Err(vec!["the put took 61 s after its answer was lost: at most 60 s".to_string()]));
         assert!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], "listen-fire: the file store failed while storing a file: store_failed\n")).is_err(), "a refusal the bridge said nothing of fails");
+    }
+
+    #[test]
+    fn a_put_that_never_reaches_the_store_is_never_answered_stored_and_its_file_is_not_there() {
+        use crate::documents::OwnPutAnswer;
+        let now = Instant::now();
+        let closed: Vec<Exchange> = (0..4).map(|_| exchange("PUT", proxy::Answered::NeverSent { at: now }, now)).collect();
+        let handle = crate::documents::never_stored_handle(TENANT, "kit-troubled.txt").unwrap();
+        // The cheat: "stored" whenever the store gives no answer.
+        assert_eq!(
+            pass_judged(&seen(Pass::WriteNeverArrives, &stored_trip(TEXT.as_bytes()), &closed, &[], &bridge_said(OwnPutAnswer::Stored))),
+            Err(vec!["files.put answered a stored file though no request of it reached the store: a put the store never answered is refused, as may_have_stored or by name".to_string()])
+        );
+        let gone = |owns: bool, opened: Answered| Trip { left: Some(Left { handle: handle.clone(), owned: Answered::Result(Js::Bool(owns)), opened }), ..trip(refused("module_error", "the file store failed while storing a file"), None) };
+        let honest = gone(false, refused("not_found", "no such file"));
+        assert_eq!(
+            pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("vendor_failed".into())))),
+            Ok("refused by the module as vendor_failed; the file is not there: owned by no one, its open refused as not_found".to_string())
+        );
+        assert_eq!(pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored".into())))).map(|_| ()), Ok(()));
+        let there = gone(true, bytes(TEXT.as_bytes()));
+        let failures = pass_judged(&seen(Pass::WriteNeverArrives, &there, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored".into())))).unwrap_err();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(failures[0].starts_with("files.owns for the key of a put that never reached the store (") && failures[0].ends_with(" answered true, not false"), "{failures:?}");
+        assert!(pass_judged(&seen(Pass::WriteNeverArrives, &trip(refused("module_error", "m"), None), &closed, &[], "")).is_err(), "a key the bridge never said cannot be judged");
+        let slow = FilesPassSeen { took: LONGEST_RUN + Duration::from_secs(1), ..seen(Pass::WriteNeverArrives, &honest, &closed, &[], "") };
+        assert!(pass_judged(&slow).is_err());
+        assert!(troubled(&closed[0]), "a request closed before it was forwarded was troubled");
     }
 
     #[test]

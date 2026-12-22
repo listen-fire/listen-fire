@@ -56,6 +56,8 @@ pub enum Trouble {
     ServerError(Side),
     LostAnswer(Side),
     FailsEveryTime(Side),
+    /// Every request of the side is closed before it is forwarded: the vendor never sees it, and the client gets no answer.
+    NeverArrives(Side),
     NotSignedIn,
 }
 
@@ -115,6 +117,8 @@ pub enum Answered {
     Troubled { status: u16, asked_wait: Option<Duration>, at: Instant },
     /// Reached the fake; its answer was not passed back.
     Dropped { upstream_status: u16, at: Instant },
+    /// Never reached the fake: the proxy closed the connection before forwarding it.
+    NeverSent { at: Instant },
     Unreachable { why: String },
     /// Its body was longer than the proxy keeps: the proxy answered 413 itself, and the vendor never saw it.
     TooLong,
@@ -232,6 +236,7 @@ enum Verdict {
     Pass,
     Refuse { status: u16, headers: Vec<(String, String)>, body: String, asked_wait: Option<Duration> },
     LoseAnswer,
+    Close,
 }
 
 fn mentions_seconds(answer: &SlowDownAnswer) -> bool {
@@ -283,6 +288,7 @@ fn verdict(state: &mut State, method: &str, path: &str, kind: RequestKind) -> Ve
         Trouble::ServerError(side) if on_side(&side) => if first_attempt(state) { server_error() } else { Verdict::Pass },
         Trouble::LostAnswer(side) if on_side(&side) => if first_attempt(state) { Verdict::LoseAnswer } else { Verdict::Pass },
         Trouble::FailsEveryTime(side) if on_side(&side) => server_error(),
+        Trouble::NeverArrives(side) if on_side(&side) => Verdict::Close,
         Trouble::NotSignedIn => {
             if std::mem::replace(&mut state.refused_as_not_signed_in, true) {
                 Verdict::Pass
@@ -290,7 +296,7 @@ fn verdict(state: &mut State, method: &str, path: &str, kind: RequestKind) -> Ve
                 Verdict::Refuse { status: 401, headers: Vec::new(), body: r#"{"error":"not signed in"}"#.into(), asked_wait: None }
             }
         }
-        Trouble::ServerError(_) | Trouble::LostAnswer(_) | Trouble::FailsEveryTime(_) => Verdict::Pass,
+        Trouble::ServerError(_) | Trouble::LostAnswer(_) | Trouble::FailsEveryTime(_) | Trouble::NeverArrives(_) => Verdict::Pass,
     }
 }
 
@@ -375,6 +381,10 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
         let (built, sent) = response(status, &answer_headers, answer_body.into_bytes());
         record(Answered::Troubled { status: sent, asked_wait, at: Instant::now() });
         return Ok(built);
+    }
+    if matches!(verdict, Verdict::Close) {
+        record(Answered::NeverSent { at: Instant::now() });
+        return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "the proxy closed the request before forwarding it, on purpose"));
     }
 
     let asked_host = forward_host.then(|| headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, value)| value.clone())).flatten();
