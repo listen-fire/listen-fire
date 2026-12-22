@@ -613,6 +613,91 @@ If you publish a different file under a version that is already listed, `add` an
 
 A project that has your module keeps working whatever happens to the list. `install`, `check` and `run` read `lf.lock` and `lf-modules/`, never the list. If the list cannot be reached, or your file is removed, only two things stop: `add` of the name, and `update` of the module. Each says why. Adding by address still works.
 
+## A module that runs on Node
+
+Your module needs a library that only runs on Node, such as a cloud provider's own client with its own way of signing in. It cannot be a WebAssembly component. It can still be listed: the list holds it as an npm package, `listen-fire add` installs it with the person's own npm, and listen-fire starts it as a program of its own. This release lists a Node module that fills a role (`ocr`, `models` or `wake`, for example). The person who adds it is warned that listen-fire does not limit what it does, so write the package so that the warning is true and short.
+
+### What the package holds
+
+Make the package, in this order.
+
+1. **A `package.json` with an `lfNode` block, an `engines.node` range and no `lf` block.** The `lf` block is for a WebAssembly module. `lfNode` says the hosts the module reaches, and holds exactly one of two forms:
+
+   ```json
+   {
+     "name": "@acme/doc-module",
+     "version": "1.0.0",
+     "engines": { "node": ">=24.20.0 <25" },
+     "repository": "github:acme/doc-module",
+     "files": ["dist", "lf-external.yaml", "npm-shrinkwrap.json"],
+     "dependencies": { "@google-cloud/documentai": "9.1.0" },
+     "lfNode": { "reaches": ["documentai.googleapis.com", "storage.googleapis.com"] }
+   }
+   ```
+
+   A module that cannot name its hosts writes `"lfNode": { "reachesAnyHost": true }` instead, and says why in the list entry. `add` refuses a package whose `lfNode` differs from the list entry's hosts (`NODE_MODULE_HOSTS_DIFFER`). `engines.node` is a range of comparators that each carry an operator (`>=`, `<`, `^`, `~`), such as `>=24.20.0 <25`. `add` checks the person's `node` against it.
+
+2. **An install entry,** a file in the package named in the list as `node.start`, such as `lf-external.yaml`. It is the settings file of a module that is started by hand, and names the role it fills:
+
+   ```yaml
+   name: doc
+   kind: core
+   slot: ocr
+   command: [node, node_modules/@acme/doc-module/dist/serve.js]
+   settings:
+     - { name: bucket, label: the Cloud Storage bucket for long files, optional: true }
+   ```
+
+   The command is `node` and a file inside the package. The `slot` must be the role the person writes (`ocr=@acme/doc-module`). `env` may set variables, but no name that begins `NODE_`, `LD_`, `DYLD_` or `npm_config_`, and none that listen-fire sets itself. A start refuses the package for any of these ([Starting it](contracts/module-lock.md#starting-it)).
+
+3. **An `npm-shrinkwrap.json` in `files`.** It lists every package the module needs at run time, each with its version and sha512 `integrity`, made from the lock file your tests ran on. Every package comes from the npm registry: none from git, a web address or a folder. It holds no development package. `add` installs exactly this tree, so a person gets the packages you tested, and an advisory in one of them is fixed by a new version of your module. A published version without it is refused (`NODE_MODULE_SHRINKWRAP_MISSING`).
+
+4. **No install script that the module needs.** npm runs with install scripts off, so a package whose script must run to work cannot be listed. The list shows each package in the tree that declares one, and the person is told before they agree.
+
+5. **No `node_modules` folder inside the package.** The shrinkwrap is the list of what is installed.
+
+If the module signs in with a key it holds, such as a service account's private key, take the key as a setting and sign with it in the module. Say so in the entry's `holdsKey` sentence: the warning prints it. listen-fire makes the token itself only for a WebAssembly module ([signing in with a key](contracts/signing-in-with-a-key.md)).
+
+### What the list entry states
+
+The entry is the file `list/ocr=@acme/doc-module.json` in the list, as for any module ([Get it listed](#get-it-listed)). In place of `address` and `versions` it holds a `node` block, and the hosts are the ones in `lfNode`:
+
+```json
+{
+  "name": "@acme/doc-module",
+  "role": "ocr",
+  "hosts": ["documentai.googleapis.com", "storage.googleapis.com"],
+  "holdsKey": "It takes a Google service account's private key as a setting and signs with it itself.",
+  "node": {
+    "package": "@acme/doc-module",
+    "start": "lf-external.yaml",
+    "versions": {
+      "1.0.0": {
+        "integrity": "sha512-...",
+        "engines": ">=24.20.0 <25",
+        "packages": 63,
+        "installedBytes": 41200000,
+        "installScripts": ["protobufjs@7.6.1"],
+        "source": "https://github.com/acme/doc-module",
+        "revision": "3f2a91c"
+      }
+    }
+  }
+}
+```
+
+Each fact is what an install of that exact version gives, and `add` compares it with what it finds on the person's machine. Every field is in [the modules list contract](contracts/modules-list.md#an-entry). The person sees these facts, and what the entry's `source` and `revision` say, before they agree to install.
+
+### Publish it
+
+Publish the version from a GitHub Actions workflow with npm's provenance on (`npm_config_provenance: "true"` and `id-token: write`), and put the repository in `repository` in `package.json`. npm then records the repository and the commit the file was built from. Those are the entry's `source` and `revision`. A published version is never replaced: a fix is a new version, and the list takes it as one more line of `node.versions`.
+
+`listen-fire modules test` does not start a Node module in this release. To try one, put its install entry in a project's `externals/<name>/` folder as an operator does by hand and run `listen-fire connect <name>`.
+
+### What a person sees
+
+They run `listen-fire add ocr=@acme/doc-module`. listen-fire prints the warning and asks ([the warning, line by line](contracts/module-lock.md#the-warning)). `listen-fire modules show ocr=@acme/doc-module` prints the same facts first, and `--packages` lists every package in the shrinkwrap.
+
 ## A module that fills a role
 
 A module can fill one of the ten roles listen-fire has: `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` or `movements`. Say which in `package.json`:
