@@ -400,6 +400,10 @@ fn never_arrived(trip: &Trip, logged: &str, took: Duration) -> Found {
     let refused = match (&trip.put, crate::documents::OwnPutAnswer::last_in(logged).map(|(_, answer)| answer)) {
         (_, Some(crate::documents::OwnPutAnswer::RefusedAs(code))) => format!("refused by the module as {code}"),
         (_, Some(crate::documents::OwnPutAnswer::RefusedAsOther { length })) => format!("refused by the module with a code the contract does not name ({length} characters long)"),
+        // The module answered the put with a key, so it stored the file, whatever the host then made of it.
+        (_, Some(crate::documents::OwnPutAnswer::AnotherKey | crate::documents::OwnPutAnswer::NotAKey)) => {
+            return Err(vec!["files.put answered a key though no request of it reached the store: a put the store never answered is refused, as may_have_stored or by name".into()]);
+        }
         (Answered::Refused { code, .. }, _) => format!("refused as {}", shortened(code)),
         (other, _) => return Err(vec![format!("{}: a put the store never answered is refused, as may_have_stored or by name", not_answered("files.put", other))]),
     };
@@ -621,6 +625,13 @@ mod tests {
             pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAsOther { length: 13 }))),
             Ok("refused by the module with a code the contract does not name (13 characters long); the file is not there: owned by no one, its open refused as not_found".to_string())
         );
+        // The module answered a key for the put the store never received: it stored the file, though the host then refused it.
+        for answered in [OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey] {
+            assert_eq!(
+                pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(answered))),
+                Err(vec!["files.put answered a key though no request of it reached the store: a put the store never answered is refused, as may_have_stored or by name".to_string()])
+            );
+        }
         assert_eq!(pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored")))).map(|_| ()), Ok(()));
         let there = gone(true, bytes(TEXT.as_bytes()));
         let failures = pass_judged(&seen(Pass::WriteNeverArrives, &there, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored")))).unwrap_err();

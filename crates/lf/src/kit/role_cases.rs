@@ -55,7 +55,7 @@ pub(super) fn leaked(secrets: &[(String, String)], passwords: &[(String, String)
         .iter()
         .find(|(_, value)| holds(value))
         .map(|(name, _)| format!("the value of the secret setting {name}"))
-        .or_else(|| passwords.iter().find(|(_, password)| holds(password)).map(|(name, _)| format!("the password in the address setting {name}")))
+        .or_else(|| passwords.iter().find(|(_, password)| holds(password) || holds(&super::description::percent_decoded(password))).map(|(name, _)| format!("the password in the address setting {name}")))
 }
 
 /// A role module refused for its key that marks no setting secret: nothing says which value is its key.
@@ -797,6 +797,13 @@ mod tests {
         let with_password = Answered::Refused { code: "not_signed_in".into(), message: "api_key refused; postgres://lf:Pw7xQz9Lk2Rv@db/x".into() };
         let judged = pass_judged(&PassSeen { passwords: &passwords, ..seen(Pass::NotSignedIn, &with_password, &refused_once, &secrets) });
         assert_eq!(judged, Err(vec!["models.call was refused with a text that holds the password in the address setting url".to_string()]));
+        // A password written percent encoded in the address and printed as it decodes.
+        let encoded = [("url".to_string(), "p%40ssw0rd".to_string())];
+        let decoded = Answered::Refused { code: "not_signed_in".into(), message: "api_key refused; postgres://lf:p@ssw0rd@db/x".into() };
+        assert_eq!(
+            pass_judged(&PassSeen { passwords: &encoded, ..seen(Pass::NotSignedIn, &decoded, &refused_once, &secrets) }),
+            Err(vec!["models.call was refused with a text that holds the password in the address setting url".to_string()])
+        );
         let region = Answered::Refused { code: "not_signed_in".into(), message: "api_key refused in region eu-west-1".into() };
         assert!(pass_judged(&PassSeen { passwords: &passwords, ..seen(Pass::NotSignedIn, &region, &refused_once, &secrets) }).is_ok(), "an ordinary setting's value may be quoted");
     }
