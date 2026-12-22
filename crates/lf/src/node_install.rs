@@ -1384,6 +1384,8 @@ mod tests {
             differences(&other_version, tree(), "its shrinkwrap").unwrap_err(),
             "npm installed dep@1.1.0 with integrity sha512-1.1.0 at node_modules/dep, and its shrinkwrap pins dep@1.0.0 with integrity sha512-1.0.0"
         );
+        let nested = placed(json!({ "node_modules/@acme/top": top, "node_modules/dep": dep, "node_modules/dep/node_modules/b": { "version": "2.0.0", "integrity": "sha512-b" } }));
+        assert_eq!(differences(&nested, tree(), "its shrinkwrap").unwrap_err(), "npm installed b@2.0.0 at node_modules/dep/node_modules/b, which its shrinkwrap does not list");
         let missing = placed(json!({ "node_modules/@acme/top": top }));
         assert_eq!(differences(&missing, tree(), "its shrinkwrap").unwrap_err(), "its shrinkwrap pins dep@1.0.0 at node_modules/dep, and npm did not install it");
         let linked = placed(json!({ "node_modules/@acme/top": { "resolved": "node_modules/.store/x", "link": true }, "node_modules/dep": dep }));
