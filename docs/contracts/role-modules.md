@@ -152,6 +152,17 @@ These hold for an adapter loaded as a WebAssembly component too.
 - **A cost the module reports** that is negative, not a number, or a line of more than 1,000,000,000,000 microdollars (one million dollars) fails the call: `… models.call answered a malformed cost: a line of more than 1000000000000 microdollars, the most one cost line may be`.
 - **Where a module may reach** is decided from the name written in its request, before the name is looked up. A declared name that resolves to an internal address is connected to. An adapter's base address override lends its host on any scheme and any port. A role module's lends one origin ([a models module](#a-models-module)).
 
+## A role filled by a Node module
+
+Some modules that fill a role run as a Node program, not as WebAssembly. The modules list holds one as an npm package in its entry's `node` block, and `listen-fire add ocr=@acme/doc` installs it with the person's own npm after the warning and the question of [A Node module](module-lock.md#a-node-module). Everything above about names, `core:` and `connect` is the same for it. What differs is what listen-fire holds it to.
+
+- **The role comes from two places that must agree.** The lock names the role (`ocr=@acme/doc`), and the install entry the package ships names it as `slot`. A start refuses a module whose entry says another (`NODE_MODULE_ROLE_DIFFERS`).
+- **Held, as for a WebAssembly module:** the answer's size, in every role except store and movements, whose answers are read whole (the same limit: a longer answer is `ROLE_ANSWER_TOO_LARGE`), and the settings sent with each call.
+- **Held only in part:** the time. listen-fire stops waiting at the role's time limit above and fails the call, and the program goes on until it ends by itself.
+- **Not limited:** the addresses it reaches, the files it reads and writes, the programs it starts, and its memory. The hosts in its list entry are what its author says it reaches.
+- **Not lent:** kept state and file bodies.
+- **A key.** A host made token is refused for a role module that runs as its own process (`jwtBearer` is refused when the manifest is read). A Node module that needs a key to sign with takes it as a setting and signs itself, and says so in the entry's `holdsKey` sentence, which the warning prints. `@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks` do ([the key page](signing-in-with-a-key.md#which-modules-are-still-sent-a-key)).
+
 ## Refusals of listen-fire
 
 | Code | Text |

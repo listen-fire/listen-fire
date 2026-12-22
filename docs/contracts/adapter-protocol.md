@@ -2792,6 +2792,8 @@ It prints a short report, and writes the same report as `kit-report.json` in the
 
 The command needs the full `listen-fire`: the light build refuses it by name.
 
+The report and the kit's output are the text a module's author pastes into a public pull request, so read them before you paste. In a run of a module that fills a role, the kit replaces with `<hidden>` the value of every setting the module's manifest marks `secret`, and the password of an address setting, whether the address holds it in its user part (`postgres://user:password@host/db`) or as a `password` query parameter (`?password=…`). It does so in everything it prints and writes, `kit-report.json` and the `--json` output included. Before the manifest is read, it hides every setting value it was given. It does not recognise a value the module changed, such as one percent encoded twice, in base64 or in another letter case, and it does not recognise one cut short by a length limit.
+
 The folder may be anywhere, and its name does not matter. The kit reads the folder's `package.json` and the file `lf.component` names with the code `modules publish` reads them with, and refuses what that code refuses, in the same words: for example, no `lf.name`, or a module file that is not built. The kit does not check the version or `repository`, which publish also checks. The module is the one `lf.name` names, and programs connect it by that name, your write programs too. When the package names a WebAssembly file in `lf.component`, the kit runs that file, which must be built. Otherwise it runs the module's source. The modules that come with `listen-fire` are also tested by name, such as `listen-fire modules test @lf/airtable`: an argument that starts with `@` is a name. The kit tells the commands it runs where the folder is through the variables `LF_KIT_MODULE` and `LF_KIT_PROJECT`, and only a command in the project the kit made for that run honours them. `listen-fire modules show <module folder>` reads a folder by the same rules, and needs no project. It asks a built WebAssembly file what it states as `modules publish` does, with no network. It reads a module that runs from its source through a project of the kit's, told of the folder in the same way.
 
 `listen-fire modules publish` starts a built module once and reads the `protocolMinor` its `manifest` answer states. It writes that minor into the registry entry, so the minor a module states is the minor `add` checks against.
@@ -3076,6 +3078,32 @@ A module whose `lf.role` is `models`, `ocr`, `files`, `judge` or `limiter` is te
   - `kit-report.json` holds the setting a database is given through, its name alone, in `coverage.databaseSetting` beside the sentence in `coverage.notJudgedBecause`; the field is there only for a run left for the want of a database, and only when the manifest marks a setting as the address.
   - with a database, the 17 cases of the limiter contract (a call under no limit and a release twice; a concurrency limit; a rate limit and when it says to retry; no window passing more than its calls; a call that costs more; a throttle; a hold ending; a refused call spending nothing in its other limits; burst; counted apart; a permit never released lapsing), `the 35 refused requests` (each refused as `bad_request` with the table's text, asked of the module itself on a second loading lent only the relay), `the bucket sizes` (each row of the size table asked as fast as it may until the first refusal: at least the bucket's whole calls granted, no more than the row's most in a window, and no more than the bucket and its refill over the time taken), `two callers at once` (two bridges, each its own process and connection, send 40 acquires on a limit of 5 at once: exactly 5 are granted), `the database goes away` (a permit held; the relay cuts every connection and refuses new ones; the next call is a refusal that is not a grant; the relay passes again; the next call is granted on a new connection, and the permit held before still counts), and `the database never answers` (the relay passes nothing for 15 seconds; the call is refused within the role's 30 seconds, and a call that waits out the silence and is granted fails).
   - the kit judges the bucket sizes over the time a run takes, not over a whole window of 60 seconds, so a limiter whose refill over a full window is wrong passes `the bucket sizes`; the contract's 2 second window case judges a refill.
+
+How a role run ends:
+
+- Exit 0, and the last line `no failures.`: every case the role requires was judged and passed.
+- Exit 1: a judgment failed, or the run stopped on a fault of the module, its fake or its block.
+- Exit 2, no verdict on the module. The first line of the error starts `the kit's own error, not a verdict on the module`. Two cases are particular to a role:
+  - A limiter run given no database. The run says `22 judgments need a database, and none was given`, and `coverage.databaseSetting` in `kit-report.json` names the setting to give it through. Run it again with `--setting <that setting>=postgres://user:password@host:port/database?sslmode=disable`.
+  - A run with one of the host's role variables set: the file cap `LF_ROLE_FILE_MAX_BYTES`, a role's deadline such as `LF_ROLE_FILES_DEADLINE_MS`, or the number of calls a role runs at once or lets wait, such as `LF_ROLE_LIMITER_CALLS_IN_FLIGHT`. Each changes what the role's bridge does, so the kit stops before judging: `LF_ROLE_FILE_MAX_BYTES is set in this environment: the kit judges a module that fills a role at the role contract's own numbers, so a run under another is no verdict; unset it and run again`. An adapter's run does not stop for them.
+
+A models module's block, copied from `role-modules/models-anthropic/package.json`:
+
+```json
+"lf": {
+  "name": "@lf/anthropic",
+  "role": "models",
+  "component": "dist/models-anthropic.wasm",
+  "reaches": ["api.anthropic.com"],
+  "kit": {
+    "fake": ["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"],
+    "settings": { "api_key": "kit-test-key-not-real" },
+    "onlyReads": [{ "method": "POST", "path": "/v1/messages" }]
+  }
+}
+```
+
+`fake` starts the fake vendor in the module's folder. `settings` gives the module its key, a test value the fake accepts. `onlyReads` says that a `POST` to `/v1/messages` changes nothing at the vendor, so the passes that break a write do not apply to it. `role-modules/judge-model` shows a judge's block (`models`, and no `fake`), and `role-modules/limiter-postgres` a limiter's (`"kit": {}`).
 
 The block takes `fake`, `settings`, `onlyReads`, `slowDown`, `repeatHeader`, `kindByBody` and `description` as an adapter's does. `fake` is required for models, ocr and files, and refused for the judge and the limiter, which reach no vendor. `models` is read for a judge only: what the kit's models role answers it, each `{ "text": "…" }` or `{ "data": … }`. Refused by name:
 
