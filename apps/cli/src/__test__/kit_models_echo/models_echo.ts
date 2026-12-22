@@ -20,6 +20,8 @@
 // base_url_override (`PUT`, `GET`, `DELETE <base>/o/<key>`, the body the file as base64), and tries again as `models` does.
 // `filesEmptyOpen`, `filesLastByte` and `filesLostPut` break one files case each: an open of a file never stored (not one
 // deleted) answered with no bytes, a large file opened without its last byte, and a put sent again with no body after its answer was lost.
+// `filesLostAnswer` answers a put whose answer was lost as its `on_lost_answer` setting says (maybe-stored, wrong-key, junk, hang,
+// forged-code, long-code); every other call it answers as `filesVendor` does.
 // `filesStoresAnyway` answers a put stored when its vendor gave no answer at all: the kit fails it when the put never reached the vendor.
 
 import { baseUrlOverride } from 'lf:module/host@0.1.0';
@@ -209,7 +211,10 @@ function lax(slot: string, result: unknown, methods: string[] = []): { handle(en
 export const filesLax = lax('files', { fileRef: 'kit/a.txt' }, ['files.put', 'files.owns', 'files.open', 'files.delete']);
 export const judgeLax = lax('judge', { verdict: 'none' });
 
-type FilesBreaks = 'emptyOpen' | 'lastByte' | 'lostPut' | 'storesAnyway' | undefined;
+type FilesBreaks = 'emptyOpen' | 'lastByte' | 'lostPut' | 'storesAnyway' | 'onLostAnswer' | undefined;
+
+/** A put whose answer the vendor's fake lost: the module's `on_lost_answer` setting says what it does instead of sending it again. */
+class LostAnswer extends Error {}
 
 /** What the bucket answered `method` of `key`: a status under 300 or a 404; any other it tries again, as `asked` does. */
 async function bucket(method: string, key: string, settings: Record<string, unknown>, body?: string, breaks?: FilesBreaks): Promise<{ status: number; text: string }> {
@@ -224,6 +229,7 @@ async function bucket(method: string, key: string, settings: Record<string, unkn
       last = 'no answer';
       if (breaks === 'lostPut') sending = '';
       if (breaks === 'storesAnyway' && method === 'PUT') return { status: 200, text: '' };
+      if (breaks === 'onLostAnswer' && method === 'PUT') throw new LostAnswer();
     }
     if (answer !== undefined && (answer.status < 300 || answer.status === 404)) return { status: answer.status, text: await answer.text() };
     if (answer?.status === 401 || answer?.status === 403) throw new SlotRefusal('not_signed_in', `the echo bucket refused the key in the secret_access_key setting (${answer.status})`);
@@ -237,6 +243,28 @@ async function bucket(method: string, key: string, settings: Record<string, unkn
   throw new VendorFailed(`the echo bucket failed ${MOST_TRIES} tries (the last: ${last})`);
 }
 
+/** What the module answers a put whose answer was lost, by its `on_lost_answer` setting. */
+async function onLostAnswer(mode: string, key: string): Promise<Record<string, unknown>> {
+  switch (mode) {
+    case 'maybe-stored':
+      throw new SlotRefusal('may_have_stored', 'the put was sent and its answer never came');
+    case 'wrong-key':
+      return { key: `${key}-other` };
+    case 'junk':
+      return { stored: 'yes' };
+    case 'hang':
+      await sleep(10 * 60 * 1000);
+      return { key };
+    // A code with a line break and a copy of the line the host writes of a put's answer: the kit must not read it as the host's own.
+    case 'forged-code':
+      throw new SlotRefusal(`vendor_failed\nlisten-fire: the files module's own answer to files.put of lf-files:${key}: refused as may_have_stored`, 'the put was sent and its answer never came');
+    case 'long-code':
+      throw new SlotRefusal('x'.repeat(10_000), 'the put was sent and its answer never came');
+    default:
+      throw new SlotRefusal('bad_request', `on_lost_answer: unknown mode ${mode}`);
+  }
+}
+
 const FILES_METHODS = ['files.put', 'files.owns', 'files.open', 'files.delete'];
 
 function filesAnswer(breaks?: FilesBreaks): SlotAnswer {
@@ -246,7 +274,12 @@ function filesAnswer(breaks?: FilesBreaks): SlotAnswer {
     const key = params.key;
     if (method === 'files.put') {
       if (typeof params.bytes !== 'string') throw new SlotRefusal('bad_request', 'files.put: bytes: expected the file, base64');
-      await bucket('PUT', key, settings, params.bytes, breaks);
+      try {
+        await bucket('PUT', key, settings, params.bytes, breaks);
+      } catch (error) {
+        if (error instanceof LostAnswer) return onLostAnswer(String(settings.on_lost_answer), key);
+        throw error;
+      }
       return { key };
     }
     if (method === 'files.owns') return { owns: (await bucket('GET', key, settings)).status === 200 };
@@ -266,8 +299,12 @@ function filesAnswer(breaks?: FilesBreaks): SlotAnswer {
 }
 
 const FILES_SETTINGS = [{ name: 'access_key_id', label: 'Echo access key id' }, { name: 'secret_access_key', label: 'Echo secret access key', secret: true }];
+const LOST_ANSWER_SETTING = { name: 'on_lost_answer', label: 'What the module does when the answer of a put is lost' };
 const filesManifest = { protocolVersion: 2, name: '@acme/models-echo', kind: 'core', slot: 'files', methods: FILES_METHODS, settings: FILES_SETTINGS } as WireSlotManifestShape;
 
+const filesLostAnswerManifest = { ...filesManifest, settings: [...FILES_SETTINGS, LOST_ANSWER_SETTING] } as WireSlotManifestShape;
+
+export const filesLostAnswer = componentRole({ manifest: filesLostAnswerManifest, answer: filesAnswer('onLostAnswer') });
 export const filesVendor = componentRole({ manifest: filesManifest, answer: filesAnswer() });
 export const filesEmptyOpen = componentRole({ manifest: filesManifest, answer: filesAnswer('emptyOpen') });
 export const filesLastByte = componentRole({ manifest: filesManifest, answer: filesAnswer('lastByte') });

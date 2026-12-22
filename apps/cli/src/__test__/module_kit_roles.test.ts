@@ -42,6 +42,7 @@ type Which =
   | 'files-last-byte'
   | 'files-lost-put'
   | 'files-stores-anyway'
+  | 'files-lost-answer'
   | 'judge-asker'
   | 'judge-picks-anyway'
   | 'judge-never-asks'
@@ -51,7 +52,7 @@ type Which =
 const ASKS_MODELS: Which[] = ['judge-asker', 'judge-picks-anyway', 'judge-never-asks', 'judge-picks-past'];
 
 /** The builds that keep files in the fake's bucket, which declare the settings access_key_id and secret_access_key. */
-const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put', 'files-stores-anyway'];
+const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put', 'files-stores-anyway', 'files-lost-answer'];
 
 /** The builds that declare the setting api_key, which connect asks for. */
 const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'forgets-secret', 'leaks-secret', 'refuses-settings', 'ocr-vendor'];
@@ -95,17 +96,19 @@ interface Folder {
   role?: string;
   kit?: Record<string, unknown>;
   which?: Which;
+  /** For 'files-lost-answer': what the module does when the answer of a put is lost (its `on_lost_answer` setting). */
+  onLostAnswer?: string;
 }
 
 /** The module's folder in a temporary place: its file, a fake, and a package.json whose `lf` fills `role`. */
-function folder(t: { after(fn: () => void): void }, { role = 'models', kit, which = 'good' }: Folder = {}): string {
+function folder(t: { after(fn: () => void): void }, { role = 'models', kit, which = 'good', onLostAnswer }: Folder = {}): string {
   const at = mkdtempSync(join(tmpdir(), 'lf-kit-role-'));
   t.after(() => rmSync(at, { recursive: true, force: true }));
   copyFileSync(wasm(which), join(at, 'models-echo.wasm'));
   writeFileSync(join(at, 'fake.cjs'), FAKE);
   const onlyReads = [{ method: 'POST', path: role === 'ocr' ? '/v1/read' : '/v1/messages' }];
   const settings = KEEPS_FILES.includes(which)
-    ? { settings: { access_key_id: 'KITECHOKEYID', secret_access_key: 'kit-echo-secret-not-real' } }
+    ? { settings: { access_key_id: 'KITECHOKEYID', secret_access_key: 'kit-echo-secret-not-real', ...(onLostAnswer === undefined ? {} : { on_lost_answer: onLostAnswer }) } }
     : TAKES_A_KEY.includes(which)
       ? { settings: { api_key: 'kit-echo-key-not-real' } }
       : {};
@@ -230,6 +233,46 @@ test('a files module that breaks one of the role\'s cases fails that case by nam
     // An open answered with no bytes for a file that is not there fails the never stored case and the put that never reached the store.
     assert.ok(ran.out.includes(which === 'files-empty-open' ? '\n2 failures. Report written to ' : '\n1 failure. Report written to '), ran.out);
   }
+});
+
+/** What the kit says of "lost answer on writes" for a files module that answers a put whose answer was lost as `onLostAnswer` says: the line, and what follows it up to the next judgment. */
+function lostAnswerJudgment(t: { after(fn: () => void): void }, onLostAnswer: string): { out: string; judgment: string } {
+  const ran = kit(folder(t, { role: 'files', which: 'files-lost-answer', onLostAnswer }));
+  const at = ran.out.indexOf('\nlost answer on writes');
+  assert.ok(at >= 0, ran.out);
+  const next = ran.out.indexOf('\na put that never reaches the store', at);
+  return { out: ran.out, judgment: ran.out.slice(at, next < 0 ? undefined : next + 1) };
+}
+
+const EXPECTED_LOST = 'a put whose answer was lost answers a stored file that opens with its bytes, or the module refuses it as may_have_stored';
+
+test('a files module that answers a put whose answer was lost as may_have_stored passes "lost answer on writes"', (t) => {
+  const { judgment, out } = lostAnswerJudgment(t, 'maybe-stored');
+  assert.match(judgment, /^\nlost answer on writes       refused by the module as may_have_stored in [\d.]+ s, the host keeping the file's row\n/, out);
+});
+
+test('a files module that answers a lost put with another key, or an answer that is not a key, fails "lost answer on writes" by name', (t) => {
+  const wrong = lostAnswerJudgment(t, 'wrong-key');
+  assert.ok(wrong.judgment.includes(`fails\n  FAIL  the module answered the put { key } for another key than the one asked: ${EXPECTED_LOST}\n`), wrong.out);
+  const junk = lostAnswerJudgment(t, 'junk');
+  assert.ok(junk.judgment.includes(`fails\n  FAIL  the module answered the put with an answer that is not { key }: ${EXPECTED_LOST}\n`), junk.out);
+});
+
+test('a files module that answers a lost put with a code the contract does not name fails by name, the code never quoted: a code that holds the line the host writes does not pass it', (t) => {
+  const forged = lostAnswerJudgment(t, 'forged-code');
+  assert.match(forged.judgment, /fails\n {2}FAIL {2}the module refused the put with a code the contract does not name \(\d+ characters long\): /, forged.out);
+  assert.ok(!forged.judgment.includes('refused by the module as may_have_stored'), forged.out);
+  const long = lostAnswerJudgment(t, 'long-code');
+  // The host cuts a module's code to 120 characters and a mark before anything reads it, so 10,000 arrive as 121.
+  assert.ok(long.judgment.includes('fails\n  FAIL  the module refused the put with a code the contract does not name (121 characters long): '), long.out);
+  assert.ok(!long.out.includes('xxxxxxxxxx'), 'the code is never printed');
+});
+
+// The one test that waits for the host's own bound: a files call ends at 120 seconds, and no setting of it leaves the kit giving a verdict.
+test('a files module that does not answer a lost put before the host stops waiting fails "lost answer on writes" by name, and the line says it was the time', (t) => {
+  const { judgment, out } = lostAnswerJudgment(t, 'hang');
+  assert.ok(judgment.includes(`fails\n  FAIL  the module did not answer the put before the host stopped waiting: ${EXPECTED_LOST}\n`), out);
+  assert.match(judgment, /\n {2}FAIL {2}the put took \d+ s after its answer was lost: at most 60 s\n/, out);
 });
 
 test('a models module that breaks one of the role\'s cases fails that case by name', (t) => {
