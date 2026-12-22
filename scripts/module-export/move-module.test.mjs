@@ -3669,7 +3669,7 @@ test('no `uses:` line in anything the export writes for a Node module names a ve
   for (const [file, text] of [['check.yml', 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n'], ['publish.yml', null]]) {
     const template = makeTemplate();
     const at = path.join(template, '.github/workflows', file);
-    const content = text ?? fs.readFileSync(at, 'utf8').replace('      - run: echo test', '      - uses: pnpm/action-setup@v3\n      - run: echo test');
+    const content = text ?? fs.readFileSync(at, 'utf8').replace(`      - name: ${BUILD_STEP_OF_RELEASE_JOB.test}`, `      - uses: pnpm/action-setup@v3\n      - name: ${BUILD_STEP_OF_RELEASE_JOB.test}`);
     assert.notEqual(content, fs.readFileSync(at, 'utf8'));
     fs.writeFileSync(at, content);
     git(template, 'add', '.');
