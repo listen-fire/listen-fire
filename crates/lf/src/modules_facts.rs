@@ -39,7 +39,11 @@ pub fn locked_node(project: &Project, reference: &str, flags: Flags) -> Result<O
     let crate::installed::Pin::Node(pin) = &held.locked.pin else { return Ok(None) };
     let version = held.locked.version.clone();
     let written = held.module.written();
-    let placed = read_placed(PlacedAt { name: &written, dir: &held.dir, pin, version: &version });
+    // A folder is read only once a start would take it for the one this machine installed.
+    let placed = match crate::node_start::installed_here(&held, pin) {
+        Err(refusal) => Err(Unplaced::Refused { code: refusal.code, message: refusal.message }),
+        Ok(()) => read_placed(PlacedAt { name: &written, dir: &held.dir, pin, version: &version }).map_err(Unplaced::Unreadable),
+    };
     let view = View::Locked { name: written, version, pin: pin.clone(), placed };
     Ok(Some(view.shown(flags, None)))
 }
@@ -122,7 +126,24 @@ fn packages_of(project: &Project, entry: &Listing, block: &NodeListing, node: &N
 /// A Node module, from the list's entry or from the lock and the folder it pins.
 enum View {
     Listed { listing: Listing, node: NodeVersion, block: NodeListing },
-    Locked { name: String, version: String, pin: NodePin, placed: Result<Placed, String> },
+    Locked { name: String, version: String, pin: NodePin, placed: Result<Placed, Unplaced> },
+}
+
+/// Why no fact is read from a locked module's folder.
+enum Unplaced {
+    /// A start would refuse it: the start's own refusal.
+    Refused { code: &'static str, message: String },
+    /// A start would take it for this machine's install, and npm's record in it is not the locked package's.
+    Unreadable(String),
+}
+
+impl Unplaced {
+    fn problem(&self) -> String {
+        match self {
+            Unplaced::Refused { code, message } => format!("{code}: {message}"),
+            Unplaced::Unreadable(why) => why.clone(),
+        }
+    }
 }
 
 impl View {
@@ -155,7 +176,8 @@ impl View {
                 let kind = format!("{name} {version} is a Node module, not a WebAssembly component.");
                 let mut lines = match placed {
                     Ok(_) => vec![format!("{kind} Installed here: {MODULES_DIR}/{name}.")],
-                    Err(why) => vec![format!("{kind} Not installed in this folder: {why}. listen-fire install installs it, and shows what it may do before it asks.")],
+                    Err(Unplaced::Unreadable(why)) => vec![format!("{kind} Not installed in this folder: {why}. listen-fire install installs it, and shows what it may do before it asks.")],
+                    Err(Unplaced::Refused { code, message }) => vec![format!("{kind} Not installed on this machine."), format!("  A start of it would be refused ({code}): {message}")],
                 };
                 lines.push(format!("  npm package: {}@{version}, checksum {} (lf.lock)", pin.package, pin.integrity));
                 if let Ok(placed) = placed {
@@ -246,7 +268,7 @@ impl View {
                     "anyHost" => read.map_or(Js::Null, |placed| Js::Bool(placed.reaches == Declared::Any)),
                     "reachesAnyHost" => Js::Null,
                     "holdsKey" => Js::Null,
-                    "problem" => placed.as_ref().err().map_or(Js::Null, |why| Js::str(why)),
+                    "problem" => placed.as_ref().err().map_or(Js::Null, |why| Js::str(why.problem())),
                 }
             }
         };

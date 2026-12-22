@@ -224,6 +224,15 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
     })
 }
 
+/// The check a start makes first, and `modules show` makes before it prints a fact read from the folder: this machine
+/// recorded installing what `lf.lock` pins (in the lock entry's own role, if it has one), and the folder carries the
+/// value that install wrote. The `Err` is what a start would refuse with.
+pub fn installed_here(held: &Installed, pin: &NodePin) -> Result<(), Refusal> {
+    let placement = Placement { root: held.root().to_path_buf(), name: held.name.clone(), module: held.module.clone(), dir: held.dir.clone(), version: held.locked.version.clone(), pin: pin.clone() };
+    let records = records_dir().map_err(|why| placement.not_installed_here(why))?;
+    placement.here(&records.dir, held.module.role.map(|role| role.name()))
+}
+
 /// The names a Node module's install entry may not set in the process's environment, compared in ASCII upper
 /// case: these prefixes, and these names (listen-fire gives the process the last seven itself).
 const REFUSED_PREFIXES: &[&str] = &["NODE_", "LD_", "DYLD_", "NPM_CONFIG_"];
@@ -289,23 +298,7 @@ impl NodeStart {
     }
 
     fn entry(&self, records: &Path) -> Result<Entry, Refusal> {
-        self.recorded(records)?;
-        // Node looks for a name the module's own tree lacks in every folder above it: in `lf-modules/<role>=@<scope>/`
-        // and `lf-modules/` nothing listen-fire does puts a `node_modules`, so one there is refused, whatever it is.
-        let chain = folder_chain(&self.module);
-        for above in chain.iter().take(chain.len().saturating_sub(1)).rev() {
-            let entry = format!("{above}/node_modules");
-            if std::fs::symlink_metadata(self.root.join(&entry)).is_ok() {
-                return Err(Refusal {
-                    code: "NODE_MODULE_LOOKUP_ABOVE",
-                    message: format!(
-                        "{entry} is there, and nothing listen-fire does puts it there: Node would look in it for any package {}'s own tree lacks. It was not started. Remove {entry}, then run the command again.",
-                        self.name
-                    ),
-                });
-            }
-        }
-        self.placed_as_locked()?;
+        self.placement().here(records, Some(self.slot.name()))?;
         let (manifest, shown_entry) = self.declared()?;
         let folder = std::fs::canonicalize(&self.dir).map_err(|e| self.not_installed_here(format!("{MODULES_DIR}/{} cannot be read ({e})", self.name)))?;
         let package = folder.join("node_modules").join(&self.pin.package);
@@ -365,8 +358,76 @@ impl NodeStart {
         Ok((manifest, shown_entry))
     }
 
+    /// The `node` on the path, found as `add` found it, in the version's `engines`.
+    fn node(&self) -> Result<PathBuf, Refusal> {
+        let engines = self.pin.engines.text();
+        let refused = |why: String| Refusal {
+            code: "NODE_MODULE_NODE_MISSING",
+            message: format!("{} {} runs on node {engines}, and {why}. It was not started. Install a node in that range, then run the command again.", self.name, self.version),
+        };
+        let not_here = || refused("node is not on this machine's path".to_string());
+        let node = on_path("node").ok_or_else(not_here)?;
+        match version_of(&node) {
+            Err(_) => Err(not_here()),
+            Ok(Some(version)) if self.pin.engines.holds(&version) => Ok(node),
+            Ok(Some(version)) => Err(refused(format!("this machine has v{version}"))),
+            Ok(None) => Err(refused("`node --version` printed no version".to_string())),
+        }
+    }
+
+    fn placement(&self) -> Placement {
+        Placement { root: self.root.clone(), name: self.name.clone(), module: self.module.clone(), dir: self.dir.clone(), version: self.version.clone(), pin: self.pin.clone() }
+    }
+
+    fn not_installed_here(&self, why: String) -> Refusal {
+        self.placement().not_installed_here(why)
+    }
+
+    fn outside(&self, what: &str, real: &Path, inside: &str) -> Refusal {
+        Refusal { code: "NODE_MODULE_START_OUTSIDE", message: format!("{what} leads to {}, outside {inside}. {} was not started.", real.display(), self.name) }
+    }
+
+    fn unreadable(&self, why: String) -> Refusal {
+        Refusal { code: "NODE_MODULE_START_UNREADABLE", message: format!("{why}. {} {} was not started.", self.name, self.version) }
+    }
+}
+
+/// What a Node module needs for a folder to be the one this machine installed: a lock entry and the folder it pins.
+/// A start checks it before anything else, and `modules show` checks it before it prints a fact read from the folder,
+/// so what show calls installed here is exactly what a start would accept as installed here.
+struct Placement {
+    root: PathBuf,
+    name: String,
+    module: ModuleName,
+    dir: PathBuf,
+    version: String,
+    pin: NodePin,
+}
+
+impl Placement {
+    /// This machine recorded the install of what `lf.lock` pins, in `role`, and the folder is the one it placed.
+    fn here(&self, records: &Path, role: Option<&str>) -> Result<(), Refusal> {
+        self.recorded(records, role)?;
+        // Node looks for a name the module's own tree lacks in every folder above it: in `lf-modules/<role>=@<scope>/`
+        // and `lf-modules/` nothing listen-fire does puts a `node_modules`, so one there is refused, whatever it is.
+        let chain = folder_chain(&self.module);
+        for above in chain.iter().take(chain.len().saturating_sub(1)).rev() {
+            let entry = format!("{above}/node_modules");
+            if std::fs::symlink_metadata(self.root.join(&entry)).is_ok() {
+                return Err(Refusal {
+                    code: "NODE_MODULE_LOOKUP_ABOVE",
+                    message: format!(
+                        "{entry} is there, and nothing listen-fire does puts it there: Node would look in it for any package {}'s own tree lacks. It was not started. Remove {entry}, then run the command again.",
+                        self.name
+                    ),
+                });
+            }
+        }
+        self.placed_as_locked()
+    }
+
     /// This machine's record of the checked install names what `lf.lock` pins, for this project folder.
-    fn recorded(&self, records: &Path) -> Result<(), Refusal> {
+    fn recorded(&self, records: &Path, role: Option<&str>) -> Result<(), Refusal> {
         let project = project_of(&self.root).map_err(|e| self.not_installed_here(format!("the project folder cannot be read ({e})")))?;
         let file = record_file(records, &project, &self.name);
         for path in [records, file.as_path()] {
@@ -397,7 +458,7 @@ impl NodeStart {
         let wanted = Record {
             project,
             module: self.name.clone(),
-            role: Some(self.slot.name().to_string()),
+            role: role.map(str::to_string),
             package: self.pin.package.clone(),
             version: self.version.clone(),
             integrity: self.pin.integrity.clone(),
@@ -454,23 +515,6 @@ impl NodeStart {
         Ok(())
     }
 
-    /// The `node` on the path, found as `add` found it, in the version's `engines`.
-    fn node(&self) -> Result<PathBuf, Refusal> {
-        let engines = self.pin.engines.text();
-        let refused = |why: String| Refusal {
-            code: "NODE_MODULE_NODE_MISSING",
-            message: format!("{} {} runs on node {engines}, and {why}. It was not started. Install a node in that range, then run the command again.", self.name, self.version),
-        };
-        let not_here = || refused("node is not on this machine's path".to_string());
-        let node = on_path("node").ok_or_else(not_here)?;
-        match version_of(&node) {
-            Err(_) => Err(not_here()),
-            Ok(Some(version)) if self.pin.engines.holds(&version) => Ok(node),
-            Ok(Some(version)) => Err(refused(format!("this machine has v{version}"))),
-            Ok(None) => Err(refused("`node --version` printed no version".to_string())),
-        }
-    }
-
     fn not_installed_here(&self, why: String) -> Refusal {
         Refusal {
             code: "NODE_MODULE_NOT_INSTALLED_HERE",
@@ -479,14 +523,6 @@ impl NodeStart {
                 self.name, self.version
             ),
         }
-    }
-
-    fn outside(&self, what: &str, real: &Path, inside: &str) -> Refusal {
-        Refusal { code: "NODE_MODULE_START_OUTSIDE", message: format!("{what} leads to {}, outside {inside}. {} was not started.", real.display(), self.name) }
-    }
-
-    fn unreadable(&self, why: String) -> Refusal {
-        Refusal { code: "NODE_MODULE_START_UNREADABLE", message: format!("{why}. {} {} was not started.", self.name, self.version) }
     }
 }
 

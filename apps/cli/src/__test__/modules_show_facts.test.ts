@@ -4,7 +4,7 @@
 // or openssl, a test skips by name.
 
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -195,9 +195,9 @@ test('a folder that is not the one lf.lock pins shows no facts read from it', { 
   assert.equal(bare.packages, null);
   assert.equal(bare.installedBytes, null);
   assert.equal(bare.integrity, integrity);
-  assert.match(String(bare.problem), /lf-modules\/@acme\/doc/);
+  assert.match(String(bare.problem), /^NODE_MODULE_NOT_INSTALLED_HERE: .*this machine holds no record that listen-fire installed it/);
   const text = await run(at, ['modules', 'show', NAME]);
-  assert.match(text.stdout, /Not installed in this folder: /);
+  assert.match(text.stdout, /Not installed on this machine\./);
   assert.doesNotMatch(text.stdout, /Installed here: /);
   assert.equal(lockText(at), lockBefore, 'show changed lf.lock');
 
@@ -212,6 +212,41 @@ test('a folder that is not the one lf.lock pins shows no facts read from it', { 
   assert.equal(shown.packages, null);
   assert.equal(shown.installedBytes, null);
   assert.match(String(shown.problem), /names .* with integrity/);
+});
+
+test('a folder this machine did not install is not said to be installed here', { skip: SKIP }, async () => {
+  const { at } = await listedModule();
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  const folder = join(at.dir, 'lf-modules', '@acme', 'doc');
+  const mine = await run(at, ['modules', 'show', NAME]);
+  assert.match(mine.stdout, /Installed here: lf-modules\/@acme\/doc\./, 'a folder add installed is installed here');
+  const lock = lockText(at);
+
+  // A cloned repository that commits lf-modules/: the folder is whole, and this machine holds no record of installing it.
+  rmSync(at.env.LF_INSTALL_RECORDS_DIR as string, { recursive: true });
+  const text = await run(at, ['modules', 'show', NAME]);
+  assert.equal(text.code, 0, text.out);
+  assert.doesNotMatch(text.stdout, /Installed here/);
+  assert.doesNotMatch(text.stdout, /read from|Its package says|npm ran none|packages \(/, 'a fact read from the folder was printed');
+  assert.match(text.stdout, /^@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\. Not installed on this machine\.$/m);
+  assert.match(text.stdout, /^ {2}A start of it would be refused \(NODE_MODULE_NOT_INSTALLED_HERE\): @acme\/doc 1\.0\.0 was not started: this machine holds no record that listen-fire installed it in /m);
+  assert.match(text.stdout, new RegExp(`^ {2}npm package: ${PACKAGE}@1\\.0\\.0, checksum sha512-[^ ]+ \\(lf\\.lock\\)$`, 'm'));
+  const asJson = json((await run(at, ['modules', 'show', NAME, '--json'])).stdout);
+  assert.equal(asJson.installed, false);
+  assert.equal(asJson.packages, null);
+  assert.equal(asJson.installedBytes, null);
+  assert.equal(asJson.reaches, null);
+  assert.match(String(asJson.problem), /^NODE_MODULE_NOT_INSTALLED_HERE: /);
+
+  // The record is back, and the folder carries a value this machine did not write.
+  assert.equal((await run(at, ['install', '--yes'])).code, 0);
+  assert.match((await run(at, ['modules', 'show', NAME])).stdout, /Installed here: lf-modules\/@acme\/doc\./);
+  writeFileSync(join(folder, '.lf-install'), '0'.repeat(64));
+  const other = await run(at, ['modules', 'show', NAME]);
+  assert.equal(other.code, 0, other.out);
+  assert.doesNotMatch(other.stdout, /Installed here/);
+  assert.match(other.stdout, /\(NODE_MODULE_NOT_INSTALLED_HERE\): .*\.lf-install holds another value than this machine's record of the install/);
+  assert.equal(lockText(at), lock, 'show changed lf.lock');
 });
 
 test('a WebAssembly component from the list says what the host does for it', { skip: SKIP }, async () => {
