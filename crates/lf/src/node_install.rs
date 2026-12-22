@@ -224,11 +224,16 @@ pub enum Declared {
     Any,
 }
 
-/// What an installed Node module's folder holds, read with no network and no npm: the facts the list's check records
-/// for a version, from the module's own shrinkwrap and the files on the disk.
+/// What an installed Node module's folder holds, read with no network and no npm: the packages npm's own record in
+/// the folder says it placed, the size of the files on the disk, and what the module's own shrinkwrap says of install
+/// scripts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
+    /// The packages npm's record says it placed (the module first), which are fewer than the shrinkwrap pins when npm
+    /// left out packages that are not for this system.
     pub packages: Vec<Package>,
+    /// The number of packages the shrinkwrap pins: the number the modules list gave when the module was installed.
+    pub pinned: u64,
     pub installed_bytes: u64,
     /// Packages that declare an install script, each `name@version`, sorted.
     pub install_scripts: Vec<String>,
@@ -269,7 +274,9 @@ pub fn read_placed(at: PlacedAt<'_>) -> Result<Placed, String> {
         serde_json::from_slice(&bytes).map_err(|e| format!("{name} cannot be read ({e})"))
     };
     let record = read_json(&dir.join(PLACED_RECORD))?;
-    let said = record.get("packages").and_then(|packages| packages.get(format!("node_modules/{}", pin.package)));
+    let placed_by_npm = record.get("packages").and_then(Value::as_object).ok_or_else(|| format!("{PLACED_RECORD} has no \"packages\""))?;
+    let top = format!("node_modules/{}", pin.package);
+    let said = placed_by_npm.get(&top);
     let field = |name: &str| said.and_then(|entry| entry.get(name)).and_then(Value::as_str);
     if field("integrity") != Some(pin.integrity.as_str()) || field("version") != Some(version) {
         return Err(format!(
@@ -294,12 +301,9 @@ pub fn read_placed(at: PlacedAt<'_>) -> Result<Placed, String> {
         _ => return Err(format!("{PACKAGE_JSON} of {} has no \"lfNode\" block that says the hosts it reaches", pin.package)),
     };
     let installed_bytes = bytes_under(&node_modules).map_err(|e| format!("node_modules cannot be measured ({e})"))?;
-    Ok(Placed {
-        packages: packages_pinned(entries, &pin.package, version),
-        installed_bytes,
-        install_scripts: pinned_facts(entries, &pin.package, version).install_scripts.into_iter().collect(),
-        reaches,
-    })
+    let pinned = pinned_facts(entries, &pin.package, version);
+    let others: Map<String, Value> = placed_by_npm.iter().filter(|(path, _)| **path != top).map(|(path, entry)| (path.clone(), entry.clone())).collect();
+    Ok(Placed { packages: packages_pinned(&others, &pin.package, version), pinned: pinned.packages, installed_bytes, install_scripts: pinned.install_scripts.into_iter().collect(), reaches })
 }
 
 /// The bytes of every file under a folder, links not followed: what an install puts on the disk, as the list's check
@@ -1703,7 +1707,9 @@ mod tests {
         let shrinkwrap = json!({ "packages": { "": { "name": "@acme/doc", "version": "1.0.0" }, "node_modules/dep": { "version": "1.0.0" } } }).to_string();
         let (made, pin) = placed_folder(&crate::node_module::tests::integrity(1), &shrinkwrap);
         let read = read_placed(PlacedAt { name: "@acme/doc", dir: &made.0, pin: &pin, version: "1.0.0" }).unwrap();
-        assert_eq!(read.packages.len(), 2);
+        // npm's record in the folder names only the module; the shrinkwrap pins one package more.
+        assert_eq!(read.packages.len(), 1);
+        assert_eq!(read.pinned, 2);
         assert_eq!(read.reaches, Declared::Named(vec!["doc.example".to_string()]));
         assert!(read.installed_bytes > 0);
         let (other, pin) = placed_folder(&crate::node_module::tests::integrity(2), &shrinkwrap);

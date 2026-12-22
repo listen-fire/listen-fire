@@ -181,8 +181,19 @@ impl View {
                 };
                 lines.push(format!("  npm package: {}@{version}, checksum {} (lf.lock)", pin.package, pin.integrity));
                 if let Ok(placed) = placed {
-                    let count = placed.packages.len();
-                    lines.push(format!("  Installed here: {count} package{} (the module included), {} on disk, read from {MODULES_DIR}/{name}/node_modules.", if count == 1 { "" } else { "s" }, on_disk(placed.installed_bytes)));
+                    let count = placed.packages.len() as u64;
+                    let record = format!("{MODULES_DIR}/{name}/node_modules/.package-lock.json");
+                    let pinned = placed.pinned;
+                    let against = match count.cmp(&pinned) {
+                        std::cmp::Ordering::Equal => String::new(),
+                        std::cmp::Ordering::Less => format!(" Its shrinkwrap pins {pinned}, the number the modules list gave: npm leaves out the packages that are not for this system."),
+                        std::cmp::Ordering::Greater => format!(" Its shrinkwrap pins {pinned}, the number the modules list gave: the folder holds more than that."),
+                    };
+                    lines.push(format!(
+                        "  Installed here: {count} package{} (the module included), {} on disk, counted from npm's record of what it placed, {record}.{against}",
+                        if count == 1 { "" } else { "s" },
+                        on_disk(placed.installed_bytes)
+                    ));
                 }
                 lines.push(format!("  It runs as a program of its own, on node {} ({here}).", pin.engines.text()));
                 lines.extend(DOES_NOT_LIMIT.iter().map(|line| format!("  {line}")));
@@ -257,6 +268,7 @@ impl View {
                     "integrity" => Js::str(&pin.integrity),
                     "engines" => Js::str(pin.engines.text()),
                     "packages" => read.map_or(Js::Null, |placed| number(placed.packages.len() as u64)),
+                    "pinnedPackages" => read.map_or(Js::Null, |placed| number(placed.pinned)),
                     "installedBytes" => read.map_or(Js::Null, |placed| number(placed.installed_bytes)),
                     "installScripts" => read.map_or(Js::Null, |placed| strings(&placed.install_scripts)),
                     "source" => Js::Null,

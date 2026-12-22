@@ -10,8 +10,11 @@ import { test } from 'node:test';
 
 import {
   DEP,
+  EXTRA,
+  LIST_ENTRY,
   NAME,
   PACKAGE,
+  PEER,
   SKIP,
   type World,
   cloned,
@@ -247,6 +250,38 @@ test('a folder this machine did not install is not said to be installed here', {
   assert.doesNotMatch(other.stdout, /Installed here/);
   assert.match(other.stdout, /\(NODE_MODULE_NOT_INSTALLED_HERE\): .*\.lf-install holds another value than this machine's record of the install/);
   assert.equal(lockText(at), lock, 'show changed lf.lock');
+});
+
+test('the packages shown after install are the ones npm placed, not the ones its shrinkwrap pins', { skip: SKIP }, async () => {
+  const at = await world();
+  const other = process.platform === 'win32' ? 'linux' : 'win32';
+  // The module, its dependency and an optional package for another system: 3 pinned, 2 placed here.
+  const integrity = publishTop(at, '1.0.0', { optional: { [EXTRA]: '1.0.0' }, optionalEntry: { optional: true, os: [other] } });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), packages: 3 } }));
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  assert.equal(existsSync(installed(at, EXTRA)), false, `npm placed the package for ${other} here`);
+
+  const text = await run(at, ['modules', 'show', NAME, '--packages']);
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.stdout, /^ {2}Installed here: 2 packages \(the module included\), [^\n]* on disk, counted from npm's record of what it placed, lf-modules\/@acme\/doc\/node_modules\/\.package-lock\.json\. Its shrinkwrap pins 3, the number the modules list gave: npm leaves out the packages that are not for this system\.$/m);
+  assert.doesNotMatch(text.stdout, /read from/);
+  assert.deepEqual(packageLines(text.stdout), [`${PACKAGE}@1.0.0`, `${DEP}@1.0.0`]);
+  assert.match(text.stdout, /^packages \(2, the module included\):$/m);
+  const asJson = json((await run(at, ['modules', 'show', NAME, '--json'])).stdout);
+  assert.equal(asJson.packages, 2);
+  assert.equal(asJson.installedBytes, bytesUnder(join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules')));
+  assert.equal(asJson.pinnedPackages, 3);
+
+  // Packages added to node_modules after the install are counted, as they are on the disk.
+  const added = join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules', '.package-lock.json');
+  const record = JSON.parse(readFileSync(added, 'utf8')) as { packages: Record<string, unknown> };
+  record.packages[`node_modules/${PEER}`] = { version: '1.0.0' };
+  writeFileSync(added, JSON.stringify(record));
+  assert.match((await run(at, ['modules', 'show', NAME])).stdout, /^ {2}Installed here: 3 packages \(the module included\), [^\n]*package-lock\.json\.$/m, 'the count equals the pinned one: nothing more to say');
+  record.packages[`node_modules/${EXTRA}`] = { version: '1.0.0' };
+  writeFileSync(added, JSON.stringify(record));
+  const more = await run(at, ['modules', 'show', NAME]);
+  assert.match(more.stdout, /^ {2}Installed here: 4 packages \(the module included\), [^\n]*Its shrinkwrap pins 3, the number the modules list gave: the folder holds more than that\.$/m);
 });
 
 test('a WebAssembly component from the list says what the host does for it', { skip: SKIP }, async () => {
