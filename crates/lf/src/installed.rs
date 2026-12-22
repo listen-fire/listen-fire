@@ -195,8 +195,8 @@ pub(crate) fn request_lines(reaching: Reaching<'_>) -> Vec<String> {
     match (any_host, hosts) {
         (None, []) => vec!["It may send requests to no host of its own.".to_string()],
         (None, hosts) => vec![format!("It may send requests to: {}", hosts.join(", "))],
-        (Some(why), []) => vec![format!("It may send requests to any host. The module says why: {}", escaped(why))],
-        (Some(why), hosts) => vec![format!("It may send requests to any host. The module says why: {}", escaped(why)), format!("It names: {}", hosts.join(", "))],
+        (Some(why), []) => vec![format!("It may send requests to any host. The module says why: {}", crate::node_install::quoted(why))],
+        (Some(why), hosts) => vec![format!("It may send requests to any host. The module says why: {}", crate::node_install::quoted(why)), format!("It names: {}", hosts.join(", "))],
     }
 }
 
@@ -206,8 +206,8 @@ pub(crate) fn reaches_text(reaching: Reaching<'_>) -> String {
     match (any_host, hosts) {
         (None, []) => "nothing".to_string(),
         (None, hosts) => hosts.join(", "),
-        (Some(why), []) => format!("any host ({})", escaped(why)),
-        (Some(why), hosts) => format!("any host ({}); names {}", escaped(why), hosts.join(", ")),
+        (Some(why), []) => format!("any host ({})", crate::node_install::quoted(why)),
+        (Some(why), hosts) => format!("any host ({}); names {}", crate::node_install::quoted(why), hosts.join(", ")),
     }
 }
 
@@ -2123,9 +2123,9 @@ mod tests {
         assert_eq!(manifest(json!({"reachesAnyhost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, address_field: None, capabilities: vec![] }), "a misspelled field is not the field");
         assert_eq!(manifest(json!({"reachesAnyHost": "false"})).map(|runs| matches!(runs, Runs::Component { reaches_any_host: Some(_), .. })), Ok(true), "the text \"false\" is a sentence");
         let lines = request_lines(Reaching { hosts: &["graph.facebook.com".to_string()], any_host: Some("Links name\nfake.example\u{1b}[2K hosts.") });
-        assert_eq!(lines, ["It may send requests to any host. The module says why: Links name\\u{a}fake.example\\u{1b}[2K hosts.", "It names: graph.facebook.com"]);
-        assert_eq!(request_lines(Reaching { hosts: &[], any_host: Some(why) }), [format!("It may send requests to any host. The module says why: {why}")]);
-        assert_eq!(reaches_text(Reaching { hosts: &["graph.facebook.com".to_string()], any_host: Some("a\u{202e}b") }), "any host (a\\u{202e}b); names graph.facebook.com");
+        assert_eq!(lines, ["It may send requests to any host. The module says why: \"Links name\\u{a}fake.example\\u{1b}[2K hosts.\"", "It names: graph.facebook.com"]);
+        assert_eq!(request_lines(Reaching { hosts: &[], any_host: Some(why) }), [format!("It may send requests to any host. The module says why: \"{why}\"")]);
+        assert_eq!(reaches_text(Reaching { hosts: &["graph.facebook.com".to_string()], any_host: Some("a\u{202e}b") }), "any host (\"a\\u{202e}b\"); names graph.facebook.com");
         assert_eq!(reaches_text(Reaching { hosts: &[], any_host: None }), "nothing");
     }
 

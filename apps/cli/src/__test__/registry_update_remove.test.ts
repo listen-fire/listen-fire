@@ -222,7 +222,7 @@ test('an update to a version that reaches any host is refused', async () => {
   assert.equal(lockText(at.dir), before);
   assert.deepEqual(fileRequests(fake).filter((path) => path.includes('0.14.4')), []);
   const taken = await runAdvice(at, run.out);
-  assert.ok(taken.out.includes(`It may send requests to any host. The module says why: ${why}\nIt names: api.airtable.com`), taken.out);
+  assert.ok(taken.out.includes(`It may send requests to any host. The module says why: "${why}"\nIt names: api.airtable.com`), taken.out);
   assert.equal(lockedVersion(at.dir), '0.14.4');
   assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.reachesAnyHost, why);
 });
@@ -290,7 +290,7 @@ test('an update whose reason for reaching any host changed goes ahead and prints
   assert.equal(run.code, 0, run.out);
   assert.ok(
     run.out.includes(
-      `@lf/airtable: 0.14.4 gives another reason than 0.14.3 for sending requests to any host. 0.14.3 said: ${held} 0.14.4 says: Airtable now answers with a link on a host it does not name.\\u{1b}[2K\\u{202e}`,
+      `@lf/airtable: 0.14.4 gives another reason than 0.14.3 for sending requests to any host. 0.14.3 said: "${held}" 0.14.4 says: "Airtable now answers with a link on a host it does not name.\\u{1b}[2K\\u{202e}"`,
     ),
     run.out,
   );

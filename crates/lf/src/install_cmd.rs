@@ -950,8 +950,8 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
             "{name}: {version} gives another reason than {} for sending requests to any host. {} said: {} {version} says: {}",
             locked.version,
             locked.version,
-            installed::escaped(was),
-            installed::escaped(now)
+            node_install::quoted(was),
+            node_install::quoted(now)
         )),
         _ => None,
     };
@@ -1546,7 +1546,7 @@ mod tests {
         let named_elsewhere = manifest(serde_json::json!({"reachesAnyHost": why, "reaches": ["api.crm.example", "other.example"]}));
         assert_eq!(check(&named_elsewhere, &listing(Some(why))).unwrap_err().code, "MODULE_HOST_NOT_LISTED", "a host it names is still held to the entry's hosts");
         let lines = reach_lines(&entry_of(any), &Found::Given(address()), &address());
-        assert_eq!(lines[3..6], [format!("It may send requests to any host. The module says why: {why}"), "It names: api.crm.example".to_string(), "It may also send requests to an address you give at listen-fire connect --base-url.".to_string()]);
+        assert_eq!(lines[3..6], [format!("It may send requests to any host. The module says why: \"{why}\""), "It names: api.crm.example".to_string(), "It may also send requests to an address you give at listen-fire connect --base-url.".to_string()]);
     }
 
     #[test]

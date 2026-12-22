@@ -1149,7 +1149,7 @@ mod tests {
         let ready = Ready { module, at: Address::parse("ghcr.io/acme/attio").unwrap(), wasm: b"x".to_vec(), stated: stated(), built };
         ready.preview(&mut preview).unwrap();
         let preview = String::from_utf8(preview).unwrap();
-        assert!(preview.contains(&format!("It may send requests to any host. The module says why: {why}\nIt names: api.attio.com\n")), "{preview}");
+        assert!(preview.contains(&format!("It may send requests to any host. The module says why: \"{why}\"\nIt names: api.attio.com\n")), "{preview}");
         assert_eq!(ready.to_json(false).get("reachesAnyHost").and_then(Js::as_str), Some(why));
     }
 

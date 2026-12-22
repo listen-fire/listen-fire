@@ -306,7 +306,7 @@ test('listen-fire add shows that Resend may reach any host, and why, before anyt
   child.stdin.end('n\n');
   const code = await new Promise<number>((done) => child.on('close', (c) => done(c ?? -1)));
   assert.equal(code, 1, out);
-  assert.ok(out.split(/\r?\n/).includes(`It may send requests to any host. The module says why: ${reason}`), out);
+  assert.ok(out.split(/\r?\n/).includes(`It may send requests to any host. The module says why: "${reason}"`), out);
   assert.match(out, /Nothing was added\./);
   assert.ok(!registry.requests.some((r) => r.path.includes('/blobs/')), 'no file was fetched');
 });

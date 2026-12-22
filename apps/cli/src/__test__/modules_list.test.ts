@@ -157,7 +157,7 @@ test('add shows any host and the reason before anything is fetched', { skip: SKI
   const code = await new Promise<number>((resolve) => child.on('close', (c) => resolve(c ?? -1)));
   assert.equal(code, 1, out);
   const lines = out.split(/\r?\n/);
-  const said = lines.indexOf(`It may send requests to any host. The module says why: ${ANY_HOST}`);
+  const said = lines.indexOf(`It may send requests to any host. The module says why: "${ANY_HOST}"`);
   assert.ok(said > 0, out);
   assert.equal(lines[said + 1], `It names: ${HOST}`, out);
   assert.ok(!out.includes('It may send requests to: '), out);
@@ -195,7 +195,7 @@ test('a reason with a line break and an escape code prints them as escapes', asy
   release(at, '1.0.0', { reachesAnyHost: forged });
   const added = await run(at, 'add', NAME, '--yes');
   assert.equal(added.code, 0, added.out);
-  assert.ok(added.out.includes('It may send requests to any host. The module says why: Maps are elsewhere.\\u{a}added @acme/weather 1.0.0\\u{1b}[2K\n'), added.out);
+  assert.ok(added.out.includes('It may send requests to any host. The module says why: "Maps are elsewhere.\\u{a}added @acme/weather 1.0.0\\u{1b}[2K"\n'), added.out);
   assert.ok(!added.out.includes('\u001b'), 'no escape code reaches the terminal');
   assert.equal(added.out.split('\n').filter((line) => line.startsWith('added ')).length, 1, added.out);
 });
