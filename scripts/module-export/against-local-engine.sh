@@ -447,7 +447,7 @@ for module in "${modules[@]}"; do
     required="$(
       cd "$scratch/project/proj" && "$lf" modules show "$written" --json | node -e '
         const shown = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-        const made_up = { bucket: "proof-bucket", region: "eu-west-1", access_key_id: "AKIAPROOFPROOFPROOF", secret_access_key: "proof-secret-not-real", api_key: "proof-api-key-not-real" };
+        const made_up = { bucket: "proof-bucket", region: "eu-west-1", access_key_id: "AKIAPROOFPROOFPROOF", secret_access_key: "proof-secret-not-real", api_key: "proof-api-key-not-real", url: "postgres://proof:proof-not-real@127.0.0.1:9/proof?sslmode=disable" };
         for (const { name, optional } of shown.settings) {
           if (optional) continue;
           if (!Object.hasOwn(made_up, name)) { console.error(`Expected the proof to hold a made up value for the setting ${name} of ${shown.module}; it holds none: add it to the table in scripts/against-local-engine.sh.`); process.exit(1); }

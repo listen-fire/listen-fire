@@ -65,6 +65,9 @@ The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It ty
 {{#if hasRole}}
 {{title}} fills the host role `{{role}}`. The check runs `listen-fire modules test` on it with each of the two releases below, as it does for any module, and fails when that run fails. It has no npm package, so the check does not build or pack one.
 {{/if}}
+{{#if needsDatabase}}
+The `{{role}}` role keeps its count in a database, and `listen-fire modules test` never has a default one. Start a Postgres you can throw away, and give its address in `{{databaseVariable}}`: the run leaves its rows there. For example, `{{databaseVariable}}='postgres://user:password@127.0.0.1:5432/lf_kit?sslmode=disable' corepack pnpm check modules/{{name}}`. Without `{{databaseVariable}}` the check fails at `modules test` and says so. The check workflow starts a Postgres for its job, and gives its address there.
+{{/if}}
 
 The check installs each listen-fire release it needs into `.programs/`. To check with a listen-fire you built yourself, such as one built from listen-fire's own repository, name it in `LF_PROGRAMS`. The check then uses it in place of both releases:
 

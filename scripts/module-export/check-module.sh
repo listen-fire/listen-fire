@@ -6,7 +6,8 @@
 #   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it
 #      (a process module's package carries the list of what listen-fire add installs, made from the lock file the install and tests ran on);
 #   4. checks that the newest listen-fire would publish it (--dry-run);
-#   5. runs listen-fire's module tests with each release scripts/programs.mjs names.
+#   5. runs listen-fire's module tests with each release scripts/programs.mjs names; a module whose manifest marks a setting as a
+#      database's address (a limiter) is run against the database LF_KIT_DATABASE_URL gives, and the check fails without one.
 # A process module (no lf block, an lf-external*.yaml beside its package.json: an npm package listen-fire starts as a
 # process) has no component, so its NOTICE, its component build, the dry run and the module tests are skipped, by name.
 # The component and the npm tarball are fingerprinted before step 5 runs the
@@ -126,7 +127,11 @@ else
   echo "Expected modules/$name/package.json to have a code:type-check script, as $a_kind does; it has none, and the type check of $a_kind is never skipped." >&2
   exit 1
 fi
-if [ "$(read_module has-script:test)" = true ]; then
+if [ "$(read_module has-script:test)" = true ] && [ -f Cargo.toml ]; then
+  # A Rust module's test script runs cargo, which reads no jest flag.
+  step "unit tests"
+  corepack pnpm test
+elif [ "$(read_module has-script:test)" = true ]; then
   step "unit tests"
   corepack pnpm test -- --maxWorkers=2
 elif [ -n "$role" ]; then
@@ -186,10 +191,33 @@ echo "$releases"
 step "modules publish --dry-run, with listen-fire $newest"
 "$newest_program" modules publish "modules/$name" --dry-run --to "$(read_module publish-to)"
 
+# A module whose manifest marks a setting as a database's address (a limiter) is judged against a database the person gives: the kit never has a
+# default one. The manifest is inside the component, so the kit says which setting that is: a run without one ends with exit 2 and names it.
+# The address comes from LF_KIT_DATABASE_URL; without it the step fails here, by name. It is never skipped.
+database_setting() {
+  node -e '
+    const fs = require("node:fs");
+    let report;
+    try { report = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(0); }
+    const because = report?.coverage?.notJudgedBecause;
+    const setting = typeof because === "string" ? /^no database \(give one with --setting ([A-Za-z0-9_]+)=/.exec(because)?.[1] : undefined;
+    if (setting !== undefined) console.log(setting);
+  ' "$folder/kit-report.json"
+}
 while read -r release _ <&3; do
   step "modules test, with listen-fire $release"
   program="$(program_for "$release")"
-  "$program" modules test "modules/$name"
+  rm -f "$folder/kit-report.json"
+  code=0
+  "$program" modules test "modules/$name" || code=$?
+  [ "$code" -eq 2 ] || [ "$code" -eq 0 ] || exit "$code"
+  if [ "$code" -eq 2 ]; then
+    setting="$(database_setting)"
+    [ -n "$setting" ] || { echo "Expected listen-fire $release modules test to judge modules/$name; it ended with exit 2, the kit's own error (above)." >&2; exit 2; }
+    [ -n "${LF_KIT_DATABASE_URL:-}" ] || { echo "Expected LF_KIT_DATABASE_URL to give the database the kit run of modules/$name needs (its setting $setting); found it unset. Start a throwaway Postgres and give its address, such as LF_KIT_DATABASE_URL='postgres://user:password@127.0.0.1:5432/lf_kit?sslmode=disable': the run leaves its rows there. The step is never skipped." >&2; exit 1; }
+    step "modules test, with listen-fire $release, the database given as its setting $setting (LF_KIT_DATABASE_URL)"
+    "$program" modules test "modules/$name" --setting "$setting=$LF_KIT_DATABASE_URL"
+  fi
 done 3<<<"$releases"
 
 now="$(node scripts/sha256.mjs "$component")"

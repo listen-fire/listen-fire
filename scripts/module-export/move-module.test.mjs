@@ -20,8 +20,8 @@ import { bareInstallBeside, differences, filesIn, hiddenInstallScripts, placedMa
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
-import { bundledFiles, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
-import { actionsNotPinned, addCommand, ALLOWED_TEXT, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
+import { bundledFiles, cratesOf, noticeText, packagesOf, readLicenses } from './write-notice.mjs';
+import { actionsNotPinned, addCommand, ALLOWED_TEXT, KIT_DATABASE, checkResult, codeStrings, installSection, KEYWORDS_BEFORE_A_REGEX, listNamesFor, moveModule, nodeReachesFor, nodeReachesSentence, npmOverrideFor, installScriptsFor, installScriptsSentence, Refusal, refuseOwnInstallScripts, refuseScriptsThatLeave, refuseTaggedActions, render, rewritePackage, rewriteSource, SOURCE_EXTENSIONS } from './move-module.mjs';
 
 Object.assign(process.env, {
   GIT_AUTHOR_NAME: 'Test',
@@ -127,12 +127,15 @@ const releaseWorkflowOf = (jobs, rights = {}) => `name: publish\n# The packages 
   return `  ${job}:\n    runs-on: ubuntu-latest\n${lines === null ? '' : `    permissions:\n${lines.map((line) => `      ${line}\n`).join('')}`}    steps:\n      - run: echo ${job}\n`;
 }).join('')}`;
 
-function makeTemplate() {
+// The shape of the real template's check job, where the move writes a limiter's database: a service before steps, the address beside FOLDER.
+const CHECK_WITH_FOLDER = 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n\n    steps:\n      - name: Check ${{ matrix.folder }}\n        env:\n          FOLDER: ${{ matrix.folder }}\n        run: scripts/check-module.sh "$FOLDER"\n';
+
+function makeTemplate({ checkWorkflow = 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n' } = {}) {
   const template = scratch();
   git(template, 'init', '--quiet', '--initial-branch=main');
   for (const file of ['.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
   // A workflow the move reads as YAML, for its actions.
-  put(template, '.github/workflows/check.yml', 'name: check\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n');
+  put(template, '.github/workflows/check.yml', checkWorkflow);
   put(template, '.github/workflows/publish.yml', releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']));
   put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true, scripts: { check: 'scripts/check-module.sh', release: 'scripts/publish-module.sh' } }, null, 2)}\n`);
   put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
@@ -880,6 +883,36 @@ test('NOTICE with no bundled package says so', () => {
   assert.ok(noticeText({}).includes('This module bundles no third-party package.'));
 });
 
+test('NOTICE of a Rust module: the crates its normal dependencies reach, a proc macro\'s included, development and build dependencies and the crate itself left out; one with no licence is UNKNOWN, by name', () => {
+  const normal = [{ kind: null, target: null }];
+  const metadata = {
+    packages: [
+      { id: 'root', name: 'lf-limiter', version: '0.1.0', license: 'Apache-2.0' },
+      { id: 'a', name: 'tokio', version: '1.0.0', license: 'MIT' },
+      { id: 'b', name: 'bytes', version: '1.1.0', license: 'MIT' },
+      { id: 'm', name: 'macro', version: '0.1.0', license: 'MIT OR Apache-2.0' },
+      { id: 'n', name: 'nolicence', version: '2.0.0', license: null, license_file: 'LICENSE.txt' },
+      { id: 'd', name: 'dev-only', version: '3.0.0', license: 'MIT' },
+      { id: 'c', name: 'cc', version: '1.2.0', license: 'MIT' },
+    ],
+    resolve: {
+      root: 'root',
+      nodes: [
+        { id: 'root', deps: [{ pkg: 'a', dep_kinds: normal }, { pkg: 'm', dep_kinds: normal }, { pkg: 'd', dep_kinds: [{ kind: 'dev', target: null }] }] },
+        { id: 'a', deps: [{ pkg: 'b', dep_kinds: normal }, { pkg: 'c', dep_kinds: [{ kind: 'build', target: null }] }] },
+        { id: 'm', deps: [{ pkg: 'n', dep_kinds: [{ kind: 'build', target: null }, { kind: null, target: null }] }, { pkg: 'a', dep_kinds: normal }] },
+        { id: 'b', deps: [] }, { id: 'n', deps: [] }, { id: 'd', deps: [] }, { id: 'c', deps: [] },
+      ],
+    },
+  };
+  const crates = cratesOf(metadata);
+  assert.deepEqual(crates, { MIT: [{ name: 'tokio', versions: ['1.0.0'] }, { name: 'bytes', versions: ['1.1.0'] }], 'MIT OR Apache-2.0': [{ name: 'macro', versions: ['0.1.0'] }], UNKNOWN: [{ name: 'nolicence', versions: ['2.0.0'] }] });
+  const text = noticeText(crates, { from: 'cargo' });
+  assert.match(text, /The Rust crates this module's component is built from, as cargo metadata resolves\nCargo\.lock for wasm32-wasip2/);
+  assert.match(text, /\nnolicence 2\.0\.0 UNKNOWN\n/);
+  assert.doesNotMatch(text, /component\.ts/);
+});
+
 // ---- a module that fills a host role (role-modules/<name>) -------------------
 
 const ROLE_PACKAGE = {
@@ -946,13 +979,54 @@ test('a Rust module keeps its own scripts, and a quoted path out of its folder i
   git(fixture.main, 'commit', '--quiet', '-m', 'a rust module');
   const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
   const target = path.join(scratch(), 'rusty');
-  moveModule({ module: 'rusty', from: fixture.main, ref, target, template: makeTemplate() }, quiet);
+  moveModule({ module: 'rusty', from: fixture.main, ref, target, template: makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER }) }, quiet);
   const pkg = JSON.parse(fs.readFileSync(path.join(target, 'modules/rusty/package.json'), 'utf8'));
   assert.deepEqual(Object.keys(pkg.scripts), ['build:component']);
   put(fixture.main, 'role-modules/rusty/src/lib.rs', 'const T: &str = include_str!("../../../packages/x/table.json");\n');
   git(fixture.main, 'add', '.');
   git(fixture.main, 'commit', '--quiet', '-m', 'leaks');
-  refusal(() => moveModule({ module: 'rusty', from: fixture.main, ref: 'HEAD', target: path.join(scratch(), 'o'), template: makeTemplate() }, quiet), /modules\/rusty\/src\/lib\.rs line 1: '\.\.\/\.\.\/\.\.\/packages\/x\/table\.json' leaves the module's folder/);
+  refusal(() => moveModule({ module: 'rusty', from: fixture.main, ref: 'HEAD', target: path.join(scratch(), 'o'), template: makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER }) }, quiet), /modules\/rusty\/src\/lib\.rs line 1: '\.\.\/\.\.\/\.\.\/packages\/x\/table\.json' leaves the module's folder/);
+});
+
+test('a module that fills the limiter role gets a Postgres service, by its digest, in its check job, and its address given to the check; another role\'s check workflow is the template\'s; a template without the places is refused by name', () => {
+  const fixture = makeRoleCheckout();
+  const rust = { name: '@lf/rusty-module', private: true, version: '0.1.0', scripts: { 'build:component': 'node build.mjs', test: 'cargo test --locked --lib' }, lf: { name: '@lf/rusty', role: 'limiter', component: 'dist/rusty.wasm', reaches: [] } };
+  put(fixture.main, 'role-modules/rusty/package.json', `${JSON.stringify(rust, null, 2)}\n`);
+  put(fixture.main, 'role-modules/rusty/Cargo.toml', '[package]\nname = "rusty"\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'a limiter');
+  const ref = git(fixture.main, 'rev-parse', 'HEAD').trim();
+  const target = path.join(scratch(), 'rusty');
+  moveModule({ module: 'rusty', from: fixture.main, ref, target, template: makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER }) }, quiet);
+  const written = fs.readFileSync(path.join(target, '.github/workflows/check.yml'), 'utf8');
+  const check = parseWorkflow(written).jobs.check;
+  assert.equal(check.services.postgres.image, KIT_DATABASE.image);
+  assert.match(KIT_DATABASE.image, /^postgres@sha256:[0-9a-f]{64}$/);
+  assert.equal(check.services.postgres.env.POSTGRES_HOST_AUTH_METHOD, 'trust', 'no password is written into the workflow');
+  assert.deepEqual(check.services.postgres.ports, ['127.0.0.1:5432:5432']);
+  assert.equal(check.steps[0].env.LF_KIT_DATABASE_URL, 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable');
+  assert.deepEqual(actionsNotPinned(written), []);
+  assert.match(fs.readFileSync(path.join(target, 'CONTRIBUTING.md'), 'utf8'), /give its address in `LF_KIT_DATABASE_URL`: the run leaves its rows there\..*Without `LF_KIT_DATABASE_URL` the check fails at `modules test` and says so\./);
+  const rolly = path.join(scratch(), 'rolly');
+  moveModule({ module: 'rolly', from: fixture.main, ref, target: rolly, template: makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER }) }, quiet);
+  assert.equal(fs.readFileSync(path.join(rolly, '.github/workflows/check.yml'), 'utf8'), CHECK_WITH_FOLDER);
+  assert.doesNotMatch(fs.readFileSync(path.join(rolly, 'CONTRIBUTING.md'), 'utf8'), /LF_KIT_DATABASE_URL/);
+  refusal(() => moveModule({ module: 'rusty', from: fixture.main, ref, target: path.join(scratch(), 'o'), template: makeTemplate() }, quiet), /check\.yml has 0 places of a step with "FOLDER: \$\{\{ matrix\.folder \}\}" in its env.*a module that fills the limiter role needs a database service in its check job/);
+});
+
+test('a service or container image is held to its digest as an action is: a tag alone, a short digest or a digest in capitals is refused by name', () => {
+  const DIGEST = 'b'.repeat(64);
+  const job = (lines) => `jobs:\n  check:\n    runs-on: ubuntu-latest\n${lines.map((line) => `    ${line}\n`).join('')}    steps:\n      - run: echo\n`;
+  for (const text of [job(['services:', '  pg:', `    image: postgres@sha256:${DIGEST}`]), job([`container: node@sha256:${DIGEST}`]), job(['container:', `  image: ghcr.io/a/b@sha256:${DIGEST}`])]) assert.deepEqual(actionsNotPinned(text), [], text);
+  for (const [text, found] of [
+    [job(['services:', '  pg:', '    image: postgres:16']), [{ job: 'check', service: 'pg', action: 'postgres:16' }]],
+    [job(['services:', '  pg:', '    image: postgres']), [{ job: 'check', service: 'pg', action: 'postgres' }]],
+    [job(['services:', '  pg:', `    image: postgres@sha256:${DIGEST.slice(1)}`]), [{ job: 'check', service: 'pg', action: `postgres@sha256:${DIGEST.slice(1)}` }]],
+    [job(['services:', '  pg:', `    image: postgres@sha256:${DIGEST.toUpperCase()}`]), [{ job: 'check', service: 'pg', action: `postgres@sha256:${DIGEST.toUpperCase()}` }]],
+    [job(['services:', '  pg:', `    image: postgres:16@sha256:${DIGEST}x`]), [{ job: 'check', service: 'pg', action: `postgres:16@sha256:${DIGEST}x` }]],
+    [job(['container: node:24']), [{ job: 'check', container: true, action: 'node:24' }]],
+  ]) assert.deepEqual(actionsNotPinned(text), found, text);
+  refusal(() => refuseTaggedActions(job(['services:', '  pg:', '    image: postgres:16']), 'the template\'s check.yml'), /names an action by a name that can move.*: job check service pg postgres:16\..*each service or container image by its digest/);
 });
 
 test('a name found under both modules/ and role-modules/ is refused, and the refusal names both', () => {
@@ -1102,6 +1176,99 @@ test('check-module: what a role module skips is kept, one line each, in .checked
     'unit tests (no test script; it fills the files role)',
   ]);
 });
+
+// A listen-fire that runs the kit as it does for a limiter: without --setting it judges what needs no database, writes the report and ends with exit 2.
+const LIMITER_KIT = `#!/bin/sh
+echo "$@" >> "$(dirname "$0")/../listen-fire-calls.txt"
+if [ "$1 $2 $3 $4" = "modules test modules/foo " ]; then
+  printf '%s' "$KIT_REPORT" > "$(dirname "$0")/../modules/foo/kit-report.json"
+  exit 2
+fi
+exit 0
+`;
+const NO_DATABASE = JSON.stringify({ coverage: { role: 'limiter', notJudgedBecause: 'no database (give one with --setting url=postgres://…?sslmode=disable)' } });
+const limiterCheckRoot = () => {
+  const root = checkModuleRoot({ private: true, lf: { name: '@lf/foo', role: 'limiter', component: 'dist/foo.wasm' } });
+  put(root, 'bin/listen-fire', LIMITER_KIT);
+  fs.chmodSync(path.join(root, 'bin/listen-fire'), 0o755);
+  return root;
+};
+const kitCalls = (root) => fs.readFileSync(path.join(root, 'listen-fire-calls.txt'), 'utf8').split('\n').filter((line) => line.startsWith('modules test'));
+
+test('check-module: a module whose kit run needs a database fails at modules test without LF_KIT_DATABASE_URL, naming the variable, the setting and how to give one; it is not skipped', () => {
+  const root = limiterCheckRoot();
+  const result = checkModule(root, { KIT_REPORT: NO_DATABASE, LF_KIT_DATABASE_URL: '' });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Expected LF_KIT_DATABASE_URL to give the database the kit run of modules\/foo needs \(its setting url\); found it unset\. Start a throwaway Postgres and give its address, such as LF_KIT_DATABASE_URL='postgres:\/\/user:password@127\.0\.0\.1:5432\/lf_kit\?sslmode=disable'/);
+  assert.deepEqual(kitCalls(root), ['modules test modules/foo']);
+  assert.ok(!fs.existsSync(path.join(root, '.checked/foo.sha256')), 'nothing is recorded as checked');
+});
+
+test('check-module: with LF_KIT_DATABASE_URL, the kit run is given the address as the setting the kit names, and the check passes', () => {
+  const root = limiterCheckRoot();
+  const address = 'postgres://kit:not-a-real-one@127.0.0.1:1/kit?sslmode=disable';
+  const result = checkModule(root, { KIT_REPORT: NO_DATABASE, LF_KIT_DATABASE_URL: address });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(kitCalls(root), ['modules test modules/foo', `modules test modules/foo --setting url=${address}`]);
+  assert.match(result.stdout, /== foo: modules test, with listen-fire 0\.18\.0, the database given as its setting url \(LF_KIT_DATABASE_URL\)/);
+  assert.doesNotMatch(result.stdout + result.stderr, /not-a-real-one/, 'the check never prints the address');
+});
+
+test('check-module: an exit 2 that names no database setting is the kit\'s own error, and the check fails with it', () => {
+  for (const report of [JSON.stringify({ coverage: { notJudgedBecause: null } }), 'not json']) {
+    const root = limiterCheckRoot();
+    const result = checkModule(root, { KIT_REPORT: report, LF_KIT_DATABASE_URL: 'postgres://a@127.0.0.1:1/b?sslmode=disable' });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /Expected listen-fire 0\.18\.0 modules test to judge modules\/foo; it ended with exit 2, the kit's own error \(above\)\./);
+    assert.deepEqual(kitCalls(root), ['modules test modules/foo']);
+  }
+});
+
+test('check-module: a Rust module (a Cargo.toml) runs its test script as it is, with no jest flag; a TypeScript one is given --maxWorkers=2', () => {
+  for (const [rust, said] of [[true, 'test'], [false, 'test -- --maxWorkers=2']]) {
+    const root = checkModuleRoot({ private: true, scripts: { test: rust ? 'cargo test --locked --lib' : 'jest' }, lf: { name: '@lf/foo', role: 'limiter', component: 'dist/foo.wasm' } });
+    if (rust) put(root, 'modules/foo/Cargo.toml', '[package]\nname = "foo"\n');
+    put(root, 'bin/corepack', `#!/bin/sh\necho "$*" >> "${root}/corepack-calls.txt"\nexit 0\n`);
+    const result = checkModule(root);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const calls = fs.readFileSync(path.join(root, 'corepack-calls.txt'), 'utf8').split('\n');
+    assert.ok(calls.includes(`pnpm ${said}`), calls.join('\n'));
+    assert.ok(calls.includes('pnpm build:component'), 'the component is built by its script');
+  }
+});
+
+// ---- copies of this repository's files that a module carries -----------------------------------
+
+// A module that must build and test in a repository of its own carries copies of what it reads from this one. Each copy is held
+// equal to its original here, file for file and byte for byte, and is a plain file, never a link (a link would point nowhere there).
+const repositoryRoot = path.resolve(here, '../..');
+const COPIES = [
+  { copy: 'role-modules/limiter-postgres/wit', original: 'packages/module-kit/wit' },
+  { copy: 'role-modules/limiter-postgres/testdata/limiter-acquire-request.json', original: 'packages/engine-contracts/conformance/limiter-acquire-request.json' },
+  { copy: 'role-modules/limiter-postgres/testdata/limiter-buckets.json', original: 'packages/engine-contracts/conformance/limiter-buckets.json' },
+  { copy: 'role-modules/limiter-postgres/testdata/postgres_sslmode_cases.json', original: 'crates/lf/testdata/postgres_sslmode_cases.json' },
+];
+// Every file under `at` (or `at` itself), relative to it, each checked to be a plain file.
+const plainFilesOf = (at) => {
+  const stat = fs.lstatSync(at);
+  if (stat.isFile()) return [''];
+  assert.ok(stat.isDirectory(), `${path.relative(repositoryRoot, at)} is a plain file or a folder, not a link`);
+  return fs.readdirSync(at, { recursive: true }).filter((each) => !fs.lstatSync(path.join(at, each)).isDirectory()).map((each) => {
+    assert.ok(fs.lstatSync(path.join(at, each)).isFile(), `${path.relative(repositoryRoot, path.join(at, each))} is a plain file, not a link`);
+    return each;
+  }).sort();
+};
+
+for (const { copy, original } of COPIES) {
+  test(`the copy ${copy} equals its original ${original}`, () => {
+    const copied = plainFilesOf(path.join(repositoryRoot, copy));
+    assert.deepEqual(copied, plainFilesOf(path.join(repositoryRoot, original)), `${copy} holds the same files as ${original}: copy the original again`);
+    for (const file of copied) {
+      const at = (root) => path.join(repositoryRoot, root, file);
+      assert.ok(fs.readFileSync(at(copy)).equals(fs.readFileSync(at(original))), `${path.join(copy, file)} differs from ${path.join(original, file)}: copy the original again (the copy is never edited by hand)`);
+    }
+  });
+}
 
 // ---- the offline pins stay inside what the modules declare ------------------
 

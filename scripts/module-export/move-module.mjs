@@ -155,6 +155,8 @@ export function refuseOldReleaseWorkflow(text, templateRoot) {
 }
 // A reference that cannot be moved: a local action, an action or reusable workflow at a commit, or a docker image by its digest.
 const isPinnedUse = (value) => typeof value === 'string' && (value.startsWith('./') || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[0-9a-f]{40}$/.test(value) || /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/.test(value));
+// A job's service or container image, which GitHub names without docker://: by its digest, never by a tag alone.
+const isPinnedImage = (value) => typeof value === 'string' && /^[^@\s]+@sha256:[0-9a-f]{64}$/.test(value);
 
 /**
  * Every `uses` of a workflow, read as YAML (workflow-yaml.mjs), of every job (a reusable workflow) and of every step, that names an action by
@@ -170,6 +172,16 @@ export function actionsNotPinned(text) {
   for (const [job, fields] of Object.entries(jobs)) {
     if (!isMapping(fields)) throw new Error(`its job ${job} is not a mapping`);
     if (Object.hasOwn(fields, 'uses') && !isPinnedUse(fields.uses)) found.push({ job, action: fields.uses });
+    if (Object.hasOwn(fields, 'container')) {
+      const image = isMapping(fields.container) ? fields.container.image : fields.container;
+      if (!isPinnedImage(image)) found.push({ job, container: true, action: image });
+    }
+    const services = fields.services ?? {};
+    if (!isMapping(services)) throw new Error(`the services of its job ${job} are not a mapping`);
+    for (const [service, each] of Object.entries(services)) {
+      if (!isMapping(each)) throw new Error(`the service ${service} of its job ${job} is not a mapping`);
+      if (!isPinnedImage(each.image)) found.push({ job, service, action: each.image });
+    }
     const steps = fields.steps ?? [];
     if (!Array.isArray(steps)) throw new Error(`the steps of its job ${job} are not a list`);
     steps.forEach((step, index) => {
@@ -189,7 +201,52 @@ export function refuseTaggedActions(text, file) {
     throw new Refusal(`${file} cannot be read as a workflow by this check (${error.message}), so its actions cannot be held to commit hashes. Write it in block mappings and lists with quoted or plain values, in the template repository, before a module is moved.`);
   }
   if (tagged.length === 0) return;
-  throw new Refusal(`${file} names ${tagged.length === 1 ? 'an action' : 'actions'} by a name that can move, not by a 40 character commit hash (a docker image by its sha256 digest): ${tagged.map(({ job, step, action }) => `job ${job}${step === undefined ? '' : ` step ${step}`} ${typeof action === 'string' ? action : JSON.stringify(action)}`).join('; ')}. A tag can be moved to other code; pin each \`uses\` by commit hash, with the version in the comment after it (\`owner/name@<hash> # v4.4.0\`), in the template repository before a module is moved.`);
+  const where = ({ job, step, service, container }) => `job ${job}${step === undefined ? '' : ` step ${step}`}${service === undefined ? '' : ` service ${service}`}${container ? ' container' : ''}`;
+  throw new Refusal(`${file} names ${tagged.length === 1 ? 'an action' : 'actions'} by a name that can move, not by a 40 character commit hash (a docker image by its sha256 digest): ${tagged.map((each) => `${where(each)} ${typeof each.action === 'string' ? each.action : JSON.stringify(each.action)}`).join('; ')}. A tag can be moved to other code; pin each \`uses\` by commit hash, with the version in the comment after it (\`owner/name@<hash> # v4.4.0\`), and each service or container image by its digest (\`postgres@sha256:<64 hex>\`), in the template repository before a module is moved.`);
+}
+
+// The kit run of a module that fills the limiter role needs a database the person gives (scripts/check-module.sh reads it from the variable).
+// In the written repository's check job it is a throwaway Postgres service on the runner: no password (trust), on loopback, without TLS,
+// as the kit asks. The image is postgres:16, named by the digest it had on 2026-12-22.
+export const KIT_DATABASE = {
+  role: 'limiter',
+  variable: 'LF_KIT_DATABASE_URL',
+  image: 'postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a',
+  tag: 'postgres:16',
+  address: 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable',
+};
+const CHECK_WORKFLOW = '.github/workflows/check.yml';
+const CHECK_JOB_STEPS = /(\n  check:\n(?: {4}\S.*\n| {6,}.*\n|\n)*?)( {4}steps:\n)/;
+const CHECK_STEP_ENV = /(\n {10}FOLDER: \$\{\{ matrix\.folder \}\}\n)( {8}run: scripts\/check-module\.sh "\$FOLDER"\n)/;
+
+/** The template's check.yml with a Postgres service in its check job, and the service's address given to the check: refused when either place is not found once. */
+export function checkWorkflowWithDatabase(text, templateRoot) {
+  const file = `${templateRoot}/${CHECK_WORKFLOW}`;
+  const remedy = `The move writes them into the job "check" before its "steps:", and into the env of its step that runs scripts/check-module.sh "$FOLDER" after FOLDER.`;
+  for (const [pattern, what] of [[CHECK_JOB_STEPS, 'a job "check" with "steps:"'], [CHECK_STEP_ENV, 'a step with "FOLDER: ${{ matrix.folder }}" in its env, then "run: scripts/check-module.sh \"$FOLDER\""']]) {
+    const found = text.match(new RegExp(pattern.source, 'g'))?.length ?? 0;
+    if (found !== 1) throw new Refusal(`the template's ${file} has ${found} places of ${what}; a module that fills the ${KIT_DATABASE.role} role needs a database service in its check job and its address given to the check, at exactly one. ${remedy}`);
+  }
+  const service = [
+    `    # The kit run of a ${KIT_DATABASE.role} needs a database: a throwaway Postgres on the runner (${KIT_DATABASE.tag}, by its digest), given to the check as ${KIT_DATABASE.variable}.`,
+    '    services:',
+    '      postgres:',
+    `        image: ${KIT_DATABASE.image}`,
+    '        env:',
+    '          POSTGRES_HOST_AUTH_METHOD: trust',
+    '        ports:',
+    '          - "127.0.0.1:5432:5432"',
+    '        options: "--health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30"',
+    '',
+    '',
+  ].join('\n');
+  const written = text.replace(CHECK_JOB_STEPS, (_, before, steps) => `${before}${service}${steps}`).replace(CHECK_STEP_ENV, (_, folder, run) => `${folder}          ${KIT_DATABASE.variable}: "${KIT_DATABASE.address}"\n${run}`);
+  const check = parseWorkflow(written).jobs.check;
+  const step = check.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
+  if (check.services?.postgres?.image !== KIT_DATABASE.image || step?.env?.[KIT_DATABASE.variable] !== KIT_DATABASE.address) {
+    throw new Refusal(`the template's ${file}, with the database service written in, does not read back with the service in the job "check" and ${KIT_DATABASE.variable} in its check step. ${remedy}`);
+  }
+  return written;
 }
 
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
@@ -1043,6 +1100,8 @@ export function moveModule(options, log = console.log) {
     const installScripts = installScriptsFor(name, { table: options.installScriptsTable });
     rootPkg.pnpm = { ...rootPkg.pnpm, onlyBuiltDependencies: Object.keys(installScripts) };
     if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWith(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), installScripts, templateRoot)));
+    const needsDatabase = !processModule && mainPackage.lf.role === KIT_DATABASE.role;
+    if (needsDatabase) written.set(CHECK_WORKFLOW, Buffer.from(checkWorkflowWithDatabase(written.get(CHECK_WORKFLOW).toString('utf8'), templateRoot)));
     // Each workflow the move writes is held to the rule as it is written, the one it brings for a process module included.
     for (const file of [...written.keys()].filter((each) => each.startsWith('.github/workflows/'))) refuseTaggedActions(written.get(file).toString('utf8'), `the workflow the export writes, ${file},`);
     // The main repository holds some dependencies to patched versions; a repository of its own would resolve the versions it avoids.
@@ -1097,6 +1156,8 @@ export function moveModule(options, log = console.log) {
         npmPackage,
         hasRole: typeof mainPackage.lf.role === 'string',
         role: mainPackage.lf.role ?? '',
+        needsDatabase,
+        databaseVariable: KIT_DATABASE.variable,
         hasFake: Boolean(fakeFile) && has(fakeFile),
         fakeFile: fakeFile ?? '',
         hasKitWrites: hasDir('kit-writes'),
@@ -1134,6 +1195,7 @@ export function moveModule(options, log = console.log) {
       log(`${name} is a process module (no "lf" block; ${processEntries.join(' and ')} beside its package.json, which listen-fire starts it from). Its repository publishes its npm package and nothing else. Left out: ${LEFT_OUT_OF_A_PROCESS_MODULE}.`);
     }
     log(`The module is ${sourceDir} at ${commit} (version ${version})${sourceDir === moduleDir ? '' : `, written as ${moduleDir}`}.`);
+    if (needsDatabase) log(`${CHECK_WORKFLOW}: its check job has a Postgres service (${KIT_DATABASE.tag}, ${KIT_DATABASE.image}), given to the check as ${KIT_DATABASE.variable}, because the kit run of a module that fills the ${KIT_DATABASE.role} role needs a database.`);
     if (processModule) log('publishTo is not set: a process module publishes to no registry.');
     else if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
