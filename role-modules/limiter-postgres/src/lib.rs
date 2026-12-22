@@ -18,7 +18,7 @@ mod connection;
 mod lent;
 
 #[cfg(target_arch = "wasm32")]
-wit_bindgen::generate!({ world: "limiter-timed", path: "wit", generate_all });
+wit_bindgen::generate!({ world: "limiter-component", path: "../../packages/module-kit/wit", generate_all });
 
 #[cfg(target_arch = "wasm32")]
 struct Component;

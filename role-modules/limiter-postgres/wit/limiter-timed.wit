@@ -1,9 +1,0 @@
-// The kit's world for a limiter (lf:module/limiter-component), and the host's monotonic clock
-// besides: the module bounds the database's work with a timer. The host lends every role module
-// this clock. `deps` links the kit's own files, so the world and the interfaces stay the kit's.
-package lf:limiter-timed@0.1.0;
-
-world limiter-timed {
-  include lf:module/limiter-component@0.1.0;
-  import wasi:clocks/monotonic-clock@0.3.0;
-}

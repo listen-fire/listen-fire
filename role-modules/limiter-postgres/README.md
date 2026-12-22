@@ -115,7 +115,7 @@ The database is one you start for the run and throw away: the run opens its own 
 corepack pnpm --filter @lf/postgres-limiter-module build:component
 ```
 
-It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace, built against `wit/limiter-timed.wit`: the kit's `limiter-component` world and the host's monotonic clock, which times the bound on the database. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
+It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace, built against the kit's `limiter-component` world, whose monotonic clock times the bound on the database. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
 cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --lib
