@@ -22,7 +22,7 @@ Every change to a published package adds a changeset (`corepack pnpm changeset`)
 
 ### How the npm packages are published
 
-CI stages them and a maintainer approves. `.github/workflows/npm-stage.yml` runs on every push to `main`: for each public package whose `name@version` npm lacks, it packs the package with pnpm (which rewrites the `workspace:` specifiers) and runs `npm stage publish` on the extracted tarball, with `--tag` from the package's `publishConfig.tag`, else `latest`. Staging uploads the release and holds it; nothing is live until the maintainer approves each package on npmjs.com (Staged Packages tab, with 2FA). `scripts/release/approve-npm-stages.mjs` approves them from the terminal instead (`--list` previews; it approves only versions in this checkout and reads the authenticator code from `npm_config_otp`). CI authenticates by npm trusted publishing, so no npm token is stored anywhere. Most pushes stage nothing, because every version is already on npm.
+CI stages them and a maintainer approves. `.github/workflows/npm-stage.yml` runs on every push to `main`: for each public package of this repository whose `name@version` npm lacks, it packs the package with pnpm (which rewrites the `workspace:` specifiers) and runs `npm stage publish` on the extracted tarball, with `--tag` from the package's `publishConfig.tag`, else `latest`. Staging uploads the release and holds it; nothing is live until the maintainer approves each package on npmjs.com (Staged Packages tab, with 2FA). `scripts/release/approve-npm-stages.mjs` approves them from the terminal instead (`--list` previews; it approves only versions in this checkout and reads the authenticator code from `npm_config_otp`). CI authenticates by npm trusted publishing, so no npm token is stored anywhere. This repository publishes the packages under `packages/` and the module folders listed in `scripts/release/released-modules.mjs` (today `web`), and no other `package.json` outside `apps/` and `examples/`. Every other module is published from a repository of its own, which stages it there from the file its own check tested; npm takes a version once, so this repository never stages it. The release bundle reads the same list. Most pushes stage nothing, because every version is already on npm.
 
 Trust is set per release, not once. Each package must name `npm-stage.yml` as a trusted publisher, and a new trust config expires unless its first successful publish happens within 2 days. So before the push that stages a release, run the trust script for the packages about to release (it takes the ones npm lacks; it asks for 2FA on the first call; `--dry-run` previews):
 ```sh
@@ -76,12 +76,10 @@ The core is at the new version; the plain tags move npm `latest`, make the GitHu
    ```
    `cargo install listen-fire` now picks the new version.
 9. Approve the staged npm packages on npmjs.com (Staged Packages tab, 2FA) once the `npm-stage` run for the push has finished green. None has `publishConfig.tag`, so each is staged for `latest`. A package that moved but was not staged (the run failed) is a failure to read in the run's log, not to patch around.
-10. Verify every public package landed (the loop has no `!`, which an interactive zsh would read as history). A missing package was not approved, or its stage failed:
+10. Verify every package this repository publishes landed (the same set the stage script walks: the packages under `packages/` and the released module folders, not the modules published from their own repositories). A missing package was not approved, or its stage failed:
     ```sh
-    for f in $(git ls-files '*/package.json' | grep -vE '^(apps/|examples/)'); do
-      n=$(node -e "const j=require('./$f'); j.private || (j.name && console.log(j.name+' '+j.version))");
-      [ -z "$n" ] && continue
-      npm view "${n% *}@${n#* }" version >/dev/null 2>&1 || echo "MISSING $n"
+    node --input-type=module -e "const { publicPackages } = await import('./scripts/release/npm-packages.mjs'); for (const p of publicPackages) console.log(p.name + ' ' + p.version)" | while read -r name version; do
+      npm view "$name@$version" version >/dev/null 2>&1 || echo "MISSING $name $version"
     done
     ```
 
@@ -92,7 +90,7 @@ Only when staging cannot be made to work. A version already staged cannot be sta
 corepack pnpm -r build
 corepack pnpm -r publish --access public --no-git-checks
 ```
-`pnpm -r publish` skips any package whose version npm already has. Republish a package the verify loop reports missing with `corepack pnpm -r --filter <missing-name> publish --access public --no-git-checks`.
+`pnpm -r publish` skips any package whose version npm already has, and would also publish the modules that are released from their own repositories: name the packages with `--filter`, never run it over the whole workspace. Republish a package the verify loop reports missing with `corepack pnpm -r --filter <missing-name> publish --access public --no-git-checks`.
 
 ## A packages-only release (the language does not move)
 
