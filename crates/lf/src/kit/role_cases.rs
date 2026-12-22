@@ -43,6 +43,24 @@ pub(super) struct Asking<'a, 'w> {
     pub listed: Vec<String>,
     /// The settings its manifest marks secret, and the values the kit gave them.
     pub secrets: Vec<(String, String)>,
+    /// The settings its manifest marks as an address, and the password in the value the kit gave each.
+    pub passwords: Vec<(String, String)>,
+}
+
+/// What of a setting a refusal's text holds: the value of one the manifest marks secret, or the password in one it marks
+/// as an address. The values of other settings (a region, a bucket's name) may rightly be quoted.
+pub(super) fn leaked(secrets: &[(String, String)], passwords: &[(String, String)], said: &str) -> Option<String> {
+    let holds = |value: &str| !value.is_empty() && said.contains(value);
+    secrets
+        .iter()
+        .find(|(_, value)| holds(value))
+        .map(|(name, _)| format!("the value of the secret setting {name}"))
+        .or_else(|| passwords.iter().find(|(_, password)| holds(password)).map(|(name, _)| format!("the password in the address setting {name}")))
+}
+
+/// A role module refused for its key that marks no setting secret: nothing says which value is its key.
+pub(super) fn marks_no_secret(refused: &str) -> String {
+    format!("{refused} for the key the vendor refused, and the module's manifest marks no setting secret: mark the setting that holds the key `secret: true`")
 }
 
 /// One call of the role: its method and params.
@@ -153,7 +171,7 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>, role: Slot) -> R
         asking.proxy.trouble(None);
         fake.stop().await;
         let answered = answered?;
-        let found = pass_judged(&PassSeen { pass, method, answered: &answered, exchanges: &exchanges, took, answer_ok, secrets: &asking.secrets });
+        let found = pass_judged(&PassSeen { pass, method, answered: &answered, exchanges: &exchanges, took, answer_ok, secrets: &asking.secrets, passwords: &asking.passwords });
         judged.push(asking.withheld.judged(pass.label(), found)?);
     }
     Ok(judged)
@@ -183,10 +201,12 @@ pub(super) struct PassSeen<'a> {
     pub answer_ok: fn(&Js) -> Found,
     /// The settings the module's manifest marks secret, each with the value the kit gave it.
     pub secrets: &'a [(String, String)],
+    /// The settings it marks as an address, each with the password in the value the kit gave it.
+    pub passwords: &'a [(String, String)],
 }
 
 pub(super) fn pass_judged(seen: &PassSeen<'_>) -> Found {
-    let PassSeen { pass, method, answered, exchanges, took, answer_ok, secrets } = *seen;
+    let PassSeen { pass, method, answered, exchanges, took, answer_ok, secrets, passwords } = *seen;
     let Some(at) = exchanges.iter().position(troubled) else {
         let why = match exchanges.is_empty() {
             true => "the call sent its vendor no request".to_string(),
@@ -232,11 +252,13 @@ pub(super) fn pass_judged(seen: &PassSeen<'_>) -> Found {
             Answered::Refused { code, message } => {
                 let mut failures = Vec::new();
                 let names: Vec<&str> = secrets.iter().map(|(name, _)| name.as_str()).collect();
-                if !names.is_empty() && !names.iter().any(|name| message.contains(name)) {
+                if names.is_empty() {
+                    failures.push(marks_no_secret(&format!("{method} was refused as {code}")));
+                } else if !names.iter().any(|name| message.contains(name)) {
                     failures.push(format!("{method} was refused as {code} ({}), naming none of the module's secret settings ({}): name the setting whose key the vendor refused", shortened(message), names.join(", ")));
                 }
-                if let Some((name, _)) = secrets.iter().find(|(_, value)| !value.is_empty() && message.contains(value.as_str())) {
-                    failures.push(format!("{method} was refused with a text that holds the value of the secret setting {name}"));
+                if let Some(what) = leaked(secrets, passwords, message) {
+                    failures.push(format!("{method} was refused with a text that holds {what}"));
                 }
                 match failures.is_empty() {
                     true => Ok(format!("refused as {code}, naming {}", names.iter().find(|name| message.contains(*name)).copied().unwrap_or("the vendor's refusal"))),
@@ -650,7 +672,7 @@ mod tests {
     const GOOD: &str = r#"{ "text": "hello", "cost": [{ "label": "a", "microdollars": 3 }], "usage": { "inputTokens": 5, "outputTokens": 2 } }"#;
 
     fn seen<'a>(pass: Pass, answered: &'a Answered, exchanges: &'a [Exchange], secrets: &'a [(String, String)]) -> PassSeen<'a> {
-        PassSeen { pass, method: "models.call", answered, exchanges, took: Duration::from_secs(1), answer_ok: one_answer, secrets }
+        PassSeen { pass, method: "models.call", answered, exchanges, took: Duration::from_secs(1), answer_ok: one_answer, secrets, passwords: &[] }
     }
 
     #[test]
@@ -668,6 +690,25 @@ mod tests {
         assert_eq!(pass_judged(&seen(Pass::FailsEveryTimeReads, &refused, &forever, &[])), Err(vec![format!("the vendor was asked {} times for one call while it failed every request: at most {MOST_TRIES}", MOST_TRIES + 1)]));
         let long = PassSeen { took: LONGEST_RUN + Duration::from_secs(1), ..seen(Pass::FailsEveryTimeReads, &refused, &failing, &[]) };
         assert!(pass_judged(&long).is_err());
+    }
+
+    #[test]
+    fn a_role_call_under_not_signed_in_fails_when_no_setting_is_marked_secret_and_never_holds_an_address_s_password() {
+        let now = Instant::now();
+        let refused_once = [exchange(proxy::Answered::Troubled { status: 401, asked_wait: None, at: now }, now)];
+        // The attack's input: the key's setting not marked secret, and the refusal printing the key.
+        let printed = Answered::Refused { code: "not_signed_in".into(), message: "the vendor refused the key kit-test-key-not-real in api_key".into() };
+        assert_eq!(
+            pass_judged(&seen(Pass::NotSignedIn, &printed, &refused_once, &[])),
+            Err(vec!["models.call was refused as not_signed_in for the key the vendor refused, and the module's manifest marks no setting secret: mark the setting that holds the key `secret: true`".to_string()])
+        );
+        let secrets = [("api_key".to_string(), "kit-test-key-not-real".to_string())];
+        let passwords = [("url".to_string(), "Pw7xQz9Lk2Rv".to_string())];
+        let with_password = Answered::Refused { code: "not_signed_in".into(), message: "api_key refused; postgres://lf:Pw7xQz9Lk2Rv@db/x".into() };
+        let judged = pass_judged(&PassSeen { passwords: &passwords, ..seen(Pass::NotSignedIn, &with_password, &refused_once, &secrets) });
+        assert_eq!(judged, Err(vec!["models.call was refused with a text that holds the password in the address setting url".to_string()]));
+        let region = Answered::Refused { code: "not_signed_in".into(), message: "api_key refused in region eu-west-1".into() };
+        assert!(pass_judged(&PassSeen { passwords: &passwords, ..seen(Pass::NotSignedIn, &region, &refused_once, &secrets) }).is_ok(), "an ordinary setting's value may be quoted");
     }
 
     #[test]

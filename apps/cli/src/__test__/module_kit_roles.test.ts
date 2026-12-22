@@ -33,6 +33,7 @@ type Which =
   | 'empty-text'
   | 'over-ceiling'
   | 'answers-failures'
+  | 'forgets-secret'
   | 'ocr-vendor'
   | 'files-vendor'
   | 'files-empty-open'
@@ -51,7 +52,7 @@ const ASKS_MODELS: Which[] = ['judge-asker', 'judge-picks-anyway', 'judge-never-
 const KEEPS_FILES: Which[] = ['files-vendor', 'files-empty-open', 'files-last-byte', 'files-lost-put', 'files-stores-anyway'];
 
 /** The builds that declare the setting api_key, which connect asks for. */
-const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'ocr-vendor'];
+const TAKES_A_KEY: Which[] = ['good', 'broken', 'asking', 'lax-methods', 'lax-protocol', 'lax-request', 'refuses-then-asks', 'empty-text', 'over-ceiling', 'answers-failures', 'forgets-secret', 'ocr-vendor'];
 
 const built: Partial<Record<Which, string>> = {};
 function wasm(which: Which): string {
@@ -233,6 +234,7 @@ test('a models module that breaks one of the role\'s cases fails that case by na
     ['empty-text', 'one call, one answer', "the answer's text is empty"],
     ['over-ceiling', 'the output ceiling', 'the answer spent 17 output tokens under a ceiling of 16'],
     ['answers-failures', 'fails every time on reads', 'models.call answered while the vendor failed every request: a vendor failure is refused by name, never answered'],
+    ['forgets-secret', 'not signed in', "models.call was refused as not_signed_in for the key the vendor refused, and the module's manifest marks no setting secret: mark the setting that holds the key `secret: true`"],
   ];
   for (const [which, judgment, failure] of broken) {
     const ran = kit(folder(t, { which }));

@@ -222,7 +222,7 @@ pub(super) async fn trouble_passes(asking: &mut Asking<'_, '_>) -> Result<Vec<Ro
             fake.stop().await;
             let trip = trip?;
             let logged = asking.bridge.said_since(mark).await;
-            let found = pass_judged(&FilesPassSeen { pass, trip: &trip, exchanges: &exchanges, took, secrets: &asking.secrets, logged: &logged });
+            let found = pass_judged(&FilesPassSeen { pass, trip: &trip, exchanges: &exchanges, took, secrets: &asking.secrets, passwords: &asking.passwords, logged: &logged });
             let side = |said: String| if passes.len() == 1 { said } else { format!("{}: {said}", side_of(pass)) };
             match found {
                 Ok(said) => says.push(side(said)),
@@ -291,6 +291,8 @@ struct FilesPassSeen<'a> {
     took: Duration,
     /// The settings the module's manifest marks secret, each with the value the kit gave it.
     secrets: &'a [(String, String)],
+    /// The settings it marks as an address, each with the password in the value the kit gave it.
+    passwords: &'a [(String, String)],
     /// What the host wrote to the operator's log during the round trip: a files module's own refusal is told there only.
     logged: &'a str,
 }
@@ -309,7 +311,7 @@ fn clean_trip(trip: &Trip) -> Vec<String> {
 }
 
 fn pass_judged(seen: &FilesPassSeen<'_>) -> Found {
-    let FilesPassSeen { pass, trip, exchanges, took, secrets, logged } = *seen;
+    let FilesPassSeen { pass, trip, exchanges, took, secrets, passwords, logged } = *seen;
     let hits: Vec<usize> = exchanges.iter().enumerate().filter(|(_, exchange)| troubled(exchange)).map(|(at, _)| at).collect();
     let Some(&first) = hits.first() else {
         return Err(vec![format!("the kit troubled no request of this round trip, so the pass proves nothing ({})", pass.nothing_to_trouble())]);
@@ -362,7 +364,9 @@ fn pass_judged(seen: &FilesPassSeen<'_>) -> Found {
                 let said = format!("{message}\n{logged}");
                 let names: Vec<&str> = secrets.iter().map(|(name, _)| name.as_str()).collect();
                 let mut failures = Vec::new();
-                if !names.is_empty() && !names.iter().any(|name| said.contains(name)) {
+                if names.is_empty() {
+                    failures.push(super::role_cases::marks_no_secret(&format!("files.put was refused as {code}")));
+                } else if !names.iter().any(|name| said.contains(name)) {
                     failures.push(format!(
                         "files.put was refused as {code} ({}), and neither that nor the host's log names one of the module's secret settings ({}): name the setting whose key the vendor refused (the log: {})",
                         shortened(message),
@@ -370,8 +374,8 @@ fn pass_judged(seen: &FilesPassSeen<'_>) -> Found {
                         shortened(logged.trim())
                     ));
                 }
-                if let Some((name, _)) = secrets.iter().find(|(_, value)| !value.is_empty() && said.contains(value.as_str())) {
-                    failures.push(format!("files.put was refused with a text that holds the value of the secret setting {name}"));
+                if let Some(what) = super::role_cases::leaked(secrets, passwords, &said) {
+                    failures.push(format!("files.put was refused with a text that holds {what}"));
                 }
                 match failures.is_empty() {
                     true => Ok(format!("files.put refused as {code}, the host's log naming {}", names.iter().find(|name| said.contains(*name)).copied().unwrap_or("the vendor's refusal"))),
@@ -509,7 +513,7 @@ mod tests {
     }
 
     fn seen<'a>(pass: Pass, trip: &'a Trip, exchanges: &'a [Exchange], secrets: &'a [(String, String)], logged: &'a str) -> FilesPassSeen<'a> {
-        FilesPassSeen { pass, trip, exchanges, took: Duration::from_secs(1), secrets, logged }
+        FilesPassSeen { pass, trip, exchanges, took: Duration::from_secs(1), secrets, passwords: &[], logged }
     }
 
     fn stored_trip(opens_with: &[u8]) -> Trip {
@@ -633,5 +637,10 @@ mod tests {
         assert!(failures[0].contains("names one of the module's secret settings (secret_access_key)"), "{failures:?}");
         assert_eq!(failures[1], "files.put was refused with a text that holds the value of the secret setting secret_access_key");
         assert!(pass_judged(&seen(Pass::NotSignedIn, &stored_trip(TEXT.as_bytes()), &refused_once, &secrets, "")).is_err(), "an answer fails");
+        let printed = "listen-fire: the file store failed while storing a file: files=@acme/x: files.put: 401 for kit-secret-not-real in secret_access_key\n";
+        assert_eq!(
+            pass_judged(&seen(Pass::NotSignedIn, &put, &refused_once, &[], printed)),
+            Err(vec!["files.put was refused as module_error for the key the vendor refused, and the module's manifest marks no setting secret: mark the setting that holds the key `secret: true`".to_string()])
+        );
     }
 }

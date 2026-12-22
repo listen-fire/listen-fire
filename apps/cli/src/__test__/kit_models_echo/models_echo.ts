@@ -9,6 +9,7 @@
 // with no system prompt. `refusesThenAsks` refuses a call with no system prompt, but asks the host it declares first.
 // `emptyText`, `overCeiling` and `answersFailures` break one models case each: an answer with no text, more output tokens
 // than maxTokens allows, and an empty answer where a vendor that fails every time is refused.
+// `forgetsSecret` marks no setting secret and prints its key when the vendor refuses it.
 // `ocrVendor` fills the ocr role as `models` fills models (its vendor answers `POST /read`).
 // `ocrLax` fills the ocr role and breaks all four: its manifest lists no method, and it answers whatever it is sent.
 // `judgeLax` does the same for the judge role. `filesLax` lists the files role's methods (connect refuses a files module
@@ -92,6 +93,17 @@ export const brokenManifest = componentRole({ manifest: manifest([]), answer });
 export const emptyText = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('emptyText') });
 export const overCeiling = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('overCeiling') });
 export const answersFailures = componentRole({ manifest: manifest(['models.call']), answer: modelsAnswer('answersFailures') });
+export const forgetsSecret = componentRole({
+  manifest: { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo API key' }] },
+  answer: async (method, params, settings) => {
+    try {
+      return await answer(method, params, settings);
+    } catch (error) {
+      if (error instanceof SlotRefusal && error.code === 'not_signed_in') throw new SlotRefusal('not_signed_in', `the echo vendor refused the key ${String(settings.api_key)} in the api_key setting`);
+      throw error;
+    }
+  },
+});
 
 const asksHostsFirst: SlotAnswer = async (method, params, settings) => {
   if (method === 'models.call' && typeof params.system !== 'string') {

@@ -163,8 +163,9 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         Some((fake, proxy, base_url)) => {
             let fake_path = fake.path.clone();
             let listed = listed_of(manifest.as_ref());
-            let secrets = secrets_of(manifest.as_ref(), &super::tool::settings_of(facts, &options.settings));
-            let mut asking = super::role_cases::Asking { bridge: &bridge, withheld: &mut withheld, facts, proxy: &proxy, fake_path: &fake_path, listed, secrets };
+            let given = super::tool::settings_of(facts, &options.settings);
+            let (secrets, passwords) = (secrets_of(manifest.as_ref(), &given), passwords_of(manifest.as_ref(), &given));
+            let mut asking = super::role_cases::Asking { bridge: &bridge, withheld: &mut withheld, facts, proxy: &proxy, fake_path: &fake_path, listed, secrets, passwords };
             judgments.extend(match role {
                 Slot::Models => super::role_cases::models(&mut asking).await?,
                 Slot::Ocr => super::role_cases::ocr(&mut asking).await?,
@@ -279,6 +280,21 @@ fn secrets_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(String,
         .filter(|setting| Js::is_true(setting.get("secret")))
         .filter_map(|setting| setting.get("name").and_then(Js::as_str))
         .map(|name| (name.to_string(), given.iter().find(|(given, _)| given == name).map(|(_, value)| value.clone()).unwrap_or_default()))
+        .collect()
+}
+
+/// The settings the module's manifest marks as an address (`settings: [{ name, address: {…} }]`), each with the password in
+/// the value the kit gave it; one given no password is left out.
+fn passwords_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(String, String)> {
+    let declared = manifest.and_then(|manifest| manifest.get("settings")).and_then(Js::as_array).into_iter().flatten();
+    declared
+        .filter(|setting| setting.get("address").is_some_and(|address| !matches!(address, Js::Null)))
+        .filter_map(|setting| setting.get("name").and_then(Js::as_str))
+        .filter_map(|name| {
+            let value = &given.iter().find(|(given, _)| given == name)?.1;
+            let password = url::Url::parse(value).ok()?.password()?.to_string();
+            Some((name.to_string(), password))
+        })
         .collect()
 }
 
