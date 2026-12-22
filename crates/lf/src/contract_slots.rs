@@ -67,14 +67,15 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
 }
 
 /// `--contract-files-slot`: the project's files module behind the host's file store, which keeps no table here;
-/// the store's own checks stand between the caller and the module, as in a run.
+/// the store's own checks stand between the caller and the module, as in a run. Each put writes what the module itself
+/// answered to the error output, which the kit's files cases read.
 pub async fn serve_files_slot(project: &crate::project::Project, credentials: &crate::secrets::Credentials, listen: Listen) -> Result<(), String> {
     let module = &project.core.files;
     let Some(files) = crate::remote_slots::files(project, credentials)? else {
         return Err(format!("{} is listen-fire's own folder, served by --contract-files", module.name));
     };
     let dir = std::env::temp_dir().join(format!("lf-files-{}", uuid::Uuid::new_v4()));
-    serve_documents(Documents::with_files_module(&dir, Some(files)), &module.name, listen).await
+    serve_documents(Documents::with_files_module(&dir, Some(files)).telling_put_answers(), &module.name, listen).await
 }
 
 async fn serve_documents(documents: Documents, name: &str, listen: Listen) -> Result<(), String> {

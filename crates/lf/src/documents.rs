@@ -53,6 +53,8 @@ pub struct Documents {
     module: Option<FilesModule>,
     rows: Rows,
     tenant_limit: u64,
+    /// Each put of an installed module writes what the module itself answered (`OwnPutAnswer`): the files bridge's alone.
+    tells_put_answers: bool,
 }
 
 /// The files role's module, when it is not listen-fire's own folder.
@@ -326,6 +328,69 @@ const NOTHING_STORED: &str = "nothing was stored";
 /// answered the failure itself.
 pub(crate) const MAY_HAVE_STORED: &str = "the file may have been stored, so its row is kept and `listen-fire files collect` deletes it";
 
+/// What an installed files module itself answered one put, as the files bridge (`--contract-files-slot`) writes it to its
+/// error output: the kit judges a module by its own answer, which the host's sentence for a failed put does not tell apart
+/// from one the host decided (a wrong key, junk, a trap, its own deadline). A run never writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OwnPutAnswer {
+    /// `{ key }` for the key asked.
+    Stored,
+    /// An error answer of the module's own, by its code.
+    RefusedAs(String),
+    /// `{ key }` for another key than the one asked.
+    AnotherKey,
+    /// An answer that is not `{ key }`.
+    NotAKey,
+    /// None: the host stopped waiting for it.
+    HostGaveUp,
+    /// None: the module was not reached, trapped, answered outside the protocol, or was never sent the put.
+    None,
+}
+
+const OWN_PUT_ANSWER: &str = "listen-fire: the files module's own answer to files.put of ";
+
+impl OwnPutAnswer {
+    fn of(key: &str, answer: &Result<Js, crate::slot_client::SlotError>) -> OwnPutAnswer {
+        match answer {
+            Err(e) if e.decided() == crate::slot_client::Decided::ByTheModule => OwnPutAnswer::RefusedAs(e.code.clone()),
+            Err(e) if e.host_gave_up() => OwnPutAnswer::HostGaveUp,
+            Err(_) => OwnPutAnswer::None,
+            Ok(answer) => match answer.get("key").and_then(Js::as_str) {
+                Some(answered) if answered == crate::files_role::module_key(key) => OwnPutAnswer::Stored,
+                Some(_) => OwnPutAnswer::AnotherKey,
+                None => OwnPutAnswer::NotAKey,
+            },
+        }
+    }
+
+    fn said(&self) -> String {
+        match self {
+            OwnPutAnswer::Stored => "{ key }, for the key asked".into(),
+            OwnPutAnswer::RefusedAs(code) => format!("refused as {code}"),
+            OwnPutAnswer::AnotherKey => "{ key }, for another key than the one asked".into(),
+            OwnPutAnswer::NotAKey => "an answer that is not { key }".into(),
+            OwnPutAnswer::HostGaveUp => "none: the host stopped waiting for it".into(),
+            OwnPutAnswer::None => "none: it trapped, was not reached, answered outside the protocol, or was never sent the put".into(),
+        }
+    }
+
+    pub(crate) fn line(&self, handle: &str) -> String {
+        format!("{OWN_PUT_ANSWER}{handle}: {}", self.said())
+    }
+
+    /// The handle and the answer of the last put a files bridge wrote in `logged`.
+    pub(crate) fn last_in(logged: &str) -> Option<(String, OwnPutAnswer)> {
+        logged.lines().rev().find_map(|line| {
+            let (handle, said) = line.strip_prefix(OWN_PUT_ANSWER)?.split_once(": ")?;
+            let answer = match said.strip_prefix("refused as ") {
+                Some(code) => OwnPutAnswer::RefusedAs(code.to_string()),
+                None => [OwnPutAnswer::Stored, OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey, OwnPutAnswer::HostGaveUp, OwnPutAnswer::None].into_iter().find(|answer| answer.said() == said)?,
+            };
+            Some((handle.to_string(), answer))
+        })
+    }
+}
+
 /// The file being written. It removes itself when dropped, so a call that ends
 /// by failing or by its future being dropped leaves no half written file.
 struct Part {
@@ -571,7 +636,7 @@ fn type_file(path: &Path) -> PathBuf {
 
 impl Documents {
     pub fn new(lf_dir: &Path) -> Documents {
-        Documents { root: lf_dir.join("files"), serving: OnceLock::new(), module: None, rows: Rows::NoTable, tenant_limit: TENANT_BYTES }
+        Documents { root: lf_dir.join("files"), serving: OnceLock::new(), module: None, rows: Rows::NoTable, tenant_limit: TENANT_BYTES, tells_put_answers: false }
     }
 
     /// A store whose files a module run as a process keeps.
@@ -581,6 +646,11 @@ impl Documents {
 
     pub fn with_files_module(lf_dir: &Path, module: Option<FilesModule>) -> Documents {
         Documents { module, ..Documents::new(lf_dir) }
+    }
+
+    /// Each put of an installed module writes what the module itself answered to the error output (`OwnPutAnswer`).
+    pub fn telling_put_answers(self) -> Documents {
+        Documents { tells_put_answers: true, ..self }
     }
 
     /// Every file stored from now on is recorded in `rows`, and a tenant's total is held to the limit.
@@ -659,6 +729,9 @@ impl Documents {
         let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
         let client = module.client();
         let name = client.module_name();
+        if self.tells_put_answers && module.installed().is_some() {
+            eprintln!("{}", OwnPutAnswer::of(key, &answer).line(&format!("{HANDLE_PREFIX}{key}")));
+        }
         let never_sent = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::NotSent);
         let answered_a_failure = never_sent
             || answer.as_ref().err().is_some_and(|e| {
@@ -1305,6 +1378,25 @@ pub(crate) fn delete_answered(client: &crate::slot_client::SlotClient, answer: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_files_bridge_tells_what_the_module_itself_answered_a_put() {
+        let key = "movement-files/kit/0123/kit-troubled.txt";
+        let asked = crate::files_role::module_key(key);
+        let answered = |answer: Result<Js, crate::slot_client::SlotError>| OwnPutAnswer::of(key, &answer);
+        assert_eq!(answered(Ok(Js::Obj(crate::obj! { "key" => Js::str(asked) }))), OwnPutAnswer::Stored);
+        assert_eq!(answered(Ok(Js::Obj(crate::obj! { "key" => Js::str("elsewhere") }))), OwnPutAnswer::AnotherKey);
+        assert_eq!(answered(Ok(Js::str("junk"))), OwnPutAnswer::NotAKey);
+        assert_eq!(answered(Err(crate::slot_client::SlotError::of_the_module("may_have_stored", "lost".into(), None))), OwnPutAnswer::RefusedAs("may_have_stored".into()));
+        assert_eq!(answered(Err(crate::slot_client::unanswered(std::time::Duration::from_secs(120)))), OwnPutAnswer::HostGaveUp);
+        assert_eq!(answered(Err(crate::slot_client::SlotError::refused_by_the_host("transport", "trapped".into()))), OwnPutAnswer::None);
+        let handle = format!("{HANDLE_PREFIX}{key}");
+        for answer in [OwnPutAnswer::Stored, OwnPutAnswer::RefusedAs("may_have_stored".into()), OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey, OwnPutAnswer::HostGaveUp, OwnPutAnswer::None] {
+            let logged = format!("listen-fire: an earlier line\n{}\nlisten-fire: the file store failed while storing a file: x; {MAY_HAVE_STORED}\n", answer.line(&handle));
+            assert_eq!(OwnPutAnswer::last_in(&logged), Some((handle.clone(), answer)));
+        }
+        assert_eq!(OwnPutAnswer::last_in("listen-fire: the file store failed while storing a file: x"), None);
+    }
     #[cfg(feature = "serve")]
     use std::sync::{Arc, Mutex};
 
