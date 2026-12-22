@@ -87,6 +87,28 @@ pub const JUDGE_CALLS_WAITING_ENV: &str = "LF_ROLE_JUDGE_CALLS_WAITING";
 pub const LIMITER_CALLS_WAITING_ENV: &str = "LF_ROLE_LIMITER_CALLS_WAITING";
 pub const WAKE_CALLS_WAITING_ENV: &str = "LF_ROLE_WAKE_CALLS_WAITING";
 
+/// Every variable above that changes what a role bridge does. The kit gives no verdict under any of them: a bridge and the kit's
+/// own project inherit the kit's environment, so a role module would be judged at numbers the contract does not state. A new
+/// `LF_ROLE_*` constant is listed here by hand; `every_role_variable_is_listed` fails when one is not.
+pub const BRIDGE_ENVS: &[&str] = &[
+    OCR_DEADLINE_ENV,
+    WAKE_DEADLINE_ENV,
+    FILES_DEADLINE_ENV,
+    FILE_MAX_BYTES_ENV,
+    OCR_CALLS_IN_FLIGHT_ENV,
+    FILES_CALLS_IN_FLIGHT_ENV,
+    MODELS_CALLS_IN_FLIGHT_ENV,
+    JUDGE_CALLS_IN_FLIGHT_ENV,
+    LIMITER_CALLS_IN_FLIGHT_ENV,
+    WAKE_CALLS_IN_FLIGHT_ENV,
+    OCR_CALLS_WAITING_ENV,
+    FILES_CALLS_WAITING_ENV,
+    MODELS_CALLS_WAITING_ENV,
+    JUDGE_CALLS_WAITING_ENV,
+    LIMITER_CALLS_WAITING_ENV,
+    WAKE_CALLS_WAITING_ENV,
+];
+
 /// The most bytes of one file the host sends an installed role module, or takes from one: 16 MiB.
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -598,6 +620,25 @@ mod tests {
         assert_eq!(overrides_of(&reading(&[(FILE_MAX_BYTES_ENV, " 1048576 ")])).unwrap().file_max_bytes, Some(1_048_576));
         assert_eq!(overrides_of(&reading(&[(FILE_MAX_BYTES_ENV, "")])).unwrap().file_max_bytes, None);
         assert_eq!(DEFAULT_FILE_MAX_BYTES, 16_777_216);
+    }
+
+    #[test]
+    fn every_role_variable_is_listed_as_one_the_kit_gives_no_verdict_under() {
+        // The constants are read from this file's own text: a variable added here and not in BRIDGE_ENVS is found.
+        let defined: Vec<&str> = include_str!("role_contract.rs")
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("pub const ") && line.contains(": &str = \"LF_ROLE_"))
+            .filter_map(|line| line.split('"').nth(1))
+            .collect();
+        assert!(defined.len() >= 16, "the walk found only {defined:?}");
+        for name in defined {
+            assert!(BRIDGE_ENVS.contains(&name), "{name} is read by role_contract.rs and is not in BRIDGE_ENVS");
+        }
+        let mut listed = BRIDGE_ENVS.to_vec();
+        listed.sort_unstable();
+        listed.dedup();
+        assert_eq!(listed.len(), BRIDGE_ENVS.len(), "a variable is listed twice");
     }
 
     const CALLS_IN_FLIGHT_ENVS: [&str; 6] = [

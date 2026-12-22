@@ -798,11 +798,10 @@ fn counted_requests(methods: impl Iterator<Item = String>) -> String {
     by_method.into_iter().map(|(method, n)| format!("{n} {method} {}", if n == 1 { "request" } else { "requests" })).collect::<Vec<_>>().join(", ")
 }
 
-/// The first of the operator's variables that change a number a role module's cases are judged at (the file cap, a role's
-/// deadline) that `read` finds set. Its bridge and the kit's own project inherit the kit's environment.
+/// The first of the operator's variables that change what a role bridge does (the file cap, a role's deadline, the calls it
+/// runs at once and lets wait) that `read` finds set. Its bridge and the kit's own project inherit the kit's environment.
 fn contract_number_overridden(read: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
-    use crate::role_contract::{FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV, OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV};
-    [FILE_MAX_BYTES_ENV, OCR_DEADLINE_ENV, FILES_DEADLINE_ENV, WAKE_DEADLINE_ENV].into_iter().find(|var| read(var).is_some())
+    crate::role_contract::BRIDGE_ENVS.iter().copied().find(|var| read(var).is_some())
 }
 
 #[cfg(test)]
@@ -810,13 +809,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_role_run_under_another_file_cap_or_deadline_is_no_verdict() {
+    fn a_role_run_under_another_file_cap_deadline_or_call_count_is_no_verdict() {
         let set = |name: &'static str| move |var: &str| (var == name).then(|| "100".to_string());
         assert_eq!(contract_number_overridden(&set("LF_ROLE_FILE_MAX_BYTES")), Some("LF_ROLE_FILE_MAX_BYTES"));
         assert_eq!(contract_number_overridden(&set("LF_ROLE_FILES_DEADLINE_MS")), Some("LF_ROLE_FILES_DEADLINE_MS"));
         assert_eq!(contract_number_overridden(&set("LF_ROLE_OCR_DEADLINE_MS")), Some("LF_ROLE_OCR_DEADLINE_MS"));
         assert_eq!(contract_number_overridden(&set("LF_ROLE_WAKE_DEADLINE_MS")), Some("LF_ROLE_WAKE_DEADLINE_MS"));
-        assert_eq!(contract_number_overridden(&set("LF_ROLE_MODELS_CALLS_IN_FLIGHT")), None, "how many calls run at once is not a number a case is judged at");
+        // The limiter's concurrency cases run through the bridge, so how many calls it runs at once changes what they see.
+        for var in crate::role_contract::BRIDGE_ENVS.iter().copied() {
+            assert_eq!(contract_number_overridden(&|name: &str| (name == var).then(|| "1".to_string())), Some(var));
+        }
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_LIMITER_CALLS_IN_FLIGHT")), Some("LF_ROLE_LIMITER_CALLS_IN_FLIGHT"));
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_UNKNOWN")), None);
         assert_eq!(contract_number_overridden(&|_| None), None);
     }
     use super::tool::Place;
