@@ -1337,6 +1337,29 @@ mod tests {
 
     #[cfg(feature = "serve")]
     #[test]
+    fn a_secrets_module_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("secrets");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_browser_module_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("browser");
+    }
+
+    // A guard, not a fix: these two passed before the limit was turned around, and must still pass after it.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_store_or_movements_module_run_as_a_process_is_read_past_the_answer_limit() {
+        let past = crate::role_contract::answer_max_bytes() as usize + 1_000;
+        for role in ["store", "movements"] {
+            let taken = started_as_production_does(role, past).call(&format!("{role}.ask"), Obj::new()).ok().unwrap_or_else(|| panic!("{role}: an answer past the limit is read"));
+            assert_eq!(taken.get("padding").and_then(Js::as_str).map(str::len), Some(past), "{role}");
+        }
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
     fn a_process_role_module_s_answer_exactly_at_the_limit_is_taken() {
         let exactly = crate::role_contract::answer_max_bytes() as usize - envelope_without_padding();
         let taken = started_as_production_does("files", exactly).call("files.ask", Obj::new()).ok().expect("an answer exactly at the limit is taken");

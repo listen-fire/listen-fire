@@ -262,12 +262,13 @@ pub fn answer_max_bytes() -> u64 {
     file_max_bytes().div_ceil(3).saturating_mul(4).saturating_add(ANSWER_MARGIN_BYTES)
 }
 
-/// The most bytes of one answer a module that fills the role `kind` names may give, whichever way it runs: a
-/// role this release runs, and the wake role (a wake module is installed from the modules list as a Node process
-/// before the host runs the role), are held to `answer_max_bytes`; a slot whose answers are data of any size by
-/// its contract (a store's rows, movements) is held to none.
+/// The most bytes of one answer a module that fills the slot `kind` names may give, whichever way it runs: every
+/// slot is held to `answer_max_bytes` (any slot can be filled by a Node module installed from the modules list,
+/// so a slot added later is held without anyone adding it here), but the two whose answers are data of any size.
 pub fn answer_bound_of(kind: &str) -> Option<u64> {
-    RUNS.iter().chain([&WAKE]).any(|contract| contract.slot.name() == kind).then(answer_max_bytes)
+    // A store's rows and a movement's text have no stated size in their contracts.
+    const OF_ANY_SIZE: [&str; 2] = ["store", "movements"];
+    (!OF_ANY_SIZE.contains(&kind)).then(answer_max_bytes)
 }
 
 /// The roles whose installed modules this release runs.
