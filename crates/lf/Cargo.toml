@@ -87,7 +87,7 @@ movement-engine = { package = "listen-fire-engine", version = "0.18.0", path = "
 # result checks: shared with the module kit (crates/module-kit).
 module-wire = { package = "listen-fire-module-wire", version = "0.13.3", path = "../module-wire", optional = true }
 # A module built as a WebAssembly component, run in process.
-module-component = { package = "listen-fire-module-component", version = "0.1.0", path = "../module-component", optional = true }
+module-component = { package = "listen-fire-module-component", version = "0.2.0", path = "../module-component", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 # As the parser's. `preserve_order` must stay off: features unify across the
 # workspace, and a `Value`'s JSON is sorted only while it is off.
