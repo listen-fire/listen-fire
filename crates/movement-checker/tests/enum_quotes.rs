@@ -1,0 +1,31 @@
+//! A text enum whose values hold double quotes, written in a program's type:
+//! a literal that is the value fits it, and a message names a value as a
+//! string literal that reads back to it.
+
+use movement_checker::{CheckOptions, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+const NO_SYSTEMS: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
+
+const HEAD: &str = "type Nails = <\"6\\\" nails\" | \"say \\\"hi\\\"\" | \"back\\\\slash\">\n";
+
+fn found(body: &str) -> Vec<(String, String)> {
+    let source = format!("{HEAD}{body}");
+    let catalog = CatalogSnapshot::load(NO_SYSTEMS).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog, options).unwrap().into_iter().map(|d| (d.code, d.message)).collect()
+}
+
+#[test]
+fn a_literal_that_is_a_quoted_value_fits_the_enum() {
+    assert_eq!(found("function m() {\n  n: <Nails> = \"6\\\" nails\"\n  s: <Nails> = \"say \\\"hi\\\"\"\n  b: <Nails> = \"back\\\\slash\"\n}\n"), []);
+}
+
+#[test]
+fn a_literal_that_is_no_value_is_refused_with_both_sides_spelled_as_literals() {
+    let found = found("function m() {\n  n: <Nails> = \"6\\\" bolts\"\n}\n");
+    let [(code, message)] = found.as_slice() else { panic!("{found:#?}") };
+    assert_eq!(code, "MOV_ENUM_UNKNOWN_VALUE");
+    assert!(message.starts_with("\"6\\\" bolts\" isn't a value of "), "{message}");
+    assert!(message.contains("\"6\\\" nails\""), "{message}");
+}

@@ -5351,7 +5351,7 @@ fn written_member(value: &ValueType) -> String {
         ValueType::Nullable { of, .. } => format!("{} | null", written_member(of)),
         ValueType::Branded { of, .. } => format!("{} & Brand<…>", written_member(of)),
         ValueType::Record { .. } => "{ … }".to_string(),
-        ValueType::Choices { options, .. } => options.iter().map(|option| format!("{option:?}")).collect::<Vec<_>>().join(" | "),
+        ValueType::Choices { options, .. } => options.iter().map(|option| crate::catalog::written_type::string_literal(option)).collect::<Vec<_>>().join(" | "),
         ValueType::Closure { .. } => "a closure".to_string(),
         ValueType::RecordOf { of: RecordTypeRef::One(reference), .. } => written_address(reference),
         ValueType::RecordOf { of: RecordTypeRef::Union(union), .. } => union.members.iter().map(written_address).collect::<Vec<_>>().join(" | "),

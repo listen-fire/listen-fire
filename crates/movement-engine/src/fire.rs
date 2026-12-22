@@ -884,6 +884,14 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_holding_a_quote_is_matched_by_the_value_and_named_as_a_literal() {
+        let source = "type Nails = <\"6\\\" nails\" | \"B\">\nfunction Decide(s: <Nails>) {\n}\n";
+        assert_eq!(fits(source, "Decide", &[value(Js::str("6\" nails"))]), Ok(()));
+        let message = misfit(fits(source, "Decide", &[value(Js::str("6\" bolts"))]));
+        assert_eq!(message, "Decide's parameter `s` takes one of \"6\\\" nails\", \"B\", and \"6\\\" bolts\" arrived");
+    }
+
+    #[test]
     fn an_absent_value_misfits_a_required_parameter() {
         let message = misfit(fits("function Decide(a: <text>) {\n}\n", "Decide", &[value(Js::Null)]));
         assert_eq!(message, "Decide's parameter `a` takes text, and no value arrived");

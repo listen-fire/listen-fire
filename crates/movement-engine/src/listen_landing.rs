@@ -71,7 +71,7 @@ impl ValueKind {
             ValueKind::Text => "text".into(),
             ValueKind::Number => "a number".into(),
             ValueKind::Boolean => "a boolean".into(),
-            ValueKind::OneOf(options) => format!("one of {}", options.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ")),
+            ValueKind::OneOf(options) => format!("one of {}", options.iter().map(|o| movement_parser::catalog::written_type::string_literal(o)).collect::<Vec<_>>().join(", ")),
             ValueKind::Any => "any value".into(),
         }
     }

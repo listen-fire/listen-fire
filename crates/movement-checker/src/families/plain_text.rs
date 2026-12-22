@@ -8,6 +8,7 @@
 //! no declared type is text: nothing is inferred through it.
 
 use movement_parser::ast::{ExprSlot, Span};
+use movement_parser::catalog::written_type::string_literal;
 use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember, StaticValue};
 
 use crate::codes;
@@ -282,7 +283,7 @@ impl crate::checker::Checker<'_> {
                         _ => None,
                     })
                     .unwrap_or_default();
-                let mut choices: Vec<String> = options.iter().take(LISTED_CHOICES).map(|o| format!("\"{o}\"")).collect();
+                let mut choices: Vec<String> = options.iter().take(LISTED_CHOICES).map(|o| string_literal(o)).collect();
                 if options.len() > LISTED_CHOICES {
                     choices.push("…".to_string());
                 }
@@ -419,7 +420,7 @@ const LISTED_CHOICES: usize = 5;
 /// `said` opens the message with the place and its type.
 pub(crate) fn lacked_choices_refusal(said: &str, lacked: &[String], target: &Ty, (raw, span): (&str, Span)) -> Diagnostic {
     let raw = raw.trim();
-    let lacked: Vec<String> = lacked.iter().map(|choice| format!("\"{choice}\"")).collect();
+    let lacked: Vec<String> = lacked.iter().map(|choice| string_literal(choice)).collect();
     let first = union_members(&unbranded(&unwrap_list(target))).into_iter().find_map(|t| match t {
         Ty::Enum { options, .. } => options.into_iter().next(),
         _ => None,

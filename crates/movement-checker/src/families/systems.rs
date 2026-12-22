@@ -16,6 +16,7 @@ use movement_parser::ast::{ConstructionCall, ExprSlot, ParamTypeRef, Span, TypeR
 use movement_parser::catalog::helpers::{credential_arg_of, unwrap_credential_arg};
 use movement_parser::catalog::snapshot::Args;
 use movement_parser::catalog::types::{InstanceSchema, JsMap};
+use movement_parser::catalog::written_type::string_literal;
 use movement_parser::surface::phrase::{Connection, connection};
 use movement_parser::lowering::expression::{Expression, StaticValue};
 use serde_json::json;
@@ -111,10 +112,10 @@ impl Checker<'_> {
                 && !options.is_empty()
                 && !options.contains(&literal)
             {
-                let tried: Vec<String> = options.iter().map(|o| format!("\"{o}\"")).collect();
+                let tried: Vec<String> = options.iter().map(|o| string_literal(o)).collect();
                 let mut warning = Diagnostic::error(
                     codes::CONSTRUCT_UNKNOWN_OPTION,
-                    format!("'{}' value \"{literal}\" isn't one this connection can see — try: {}", arg.name, tried.join(", ")),
+                    format!("'{}' value {} isn't one this connection can see — try: {}", arg.name, string_literal(&literal), tried.join(", ")),
                     arg.value.span,
                 );
                 warning.severity = Some(Severity::Warning);

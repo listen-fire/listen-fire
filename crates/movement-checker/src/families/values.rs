@@ -33,6 +33,7 @@
 //! field, a collection operation's order) are the walk's, in `checker.rs`.
 
 use movement_parser::catalog::types::OwnedFormat;
+use movement_parser::catalog::written_type::string_literal;
 use movement_parser::lowering::expression::{AggregationFunction, ArithmeticOp, Expression, FilterOperator, ListElement, LogicalOp, StaticValue};
 
 use crate::codes;
@@ -1241,7 +1242,7 @@ pub fn check_enum_literal(literal: &str, enum_ty: &Ty) -> Option<EnumDiagnostic>
     if options.iter().any(|o| o == literal) {
         return None;
     }
-    let did_you_mean = |closest: Option<&str>| closest.map_or(String::new(), |c| format!(" Did you mean \"{c}\"?"));
+    let did_you_mean = |closest: Option<&str>| closest.map_or(String::new(), |c| format!(" Did you mean {}?", string_literal(c)));
     if let Some(open) = open {
         if let Some(pattern) = &open.allow_pattern {
             match pattern_matches(pattern, literal) {
@@ -1255,7 +1256,8 @@ pub fn check_enum_literal(literal: &str, enum_ty: &Ty) -> Option<EnumDiagnostic>
         return Some(EnumDiagnostic {
             code: codes::VALUE_UNLISTED,
             message: format!(
-                "\"{literal}\" isn't among the known values here (the list may be incomplete) — known: {}.{}",
+                "{} isn't among the known values here (the list may be incomplete) — known: {}.{}",
+                string_literal(literal),
                 known.join(" | "),
                 did_you_mean(closest)
             ),
@@ -1266,7 +1268,8 @@ pub fn check_enum_literal(literal: &str, enum_ty: &Ty) -> Option<EnumDiagnostic>
     Some(EnumDiagnostic {
         code: codes::ENUM_UNKNOWN_VALUE,
         message: format!(
-            "\"{literal}\" isn't a value of {} — expected one of: {}.{}",
+            "{} isn't a value of {} — expected one of: {}.{}",
+            string_literal(literal),
             spell_type(enum_ty),
             options.join(" | "),
             did_you_mean(closest)

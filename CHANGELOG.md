@@ -20,6 +20,14 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.18.1] - Unreleased
+
+A patch of the 0.18 key with one fix: a text choice written in a program's type can hold a double quote or a backslash. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. One narrow change in meaning is below; no `.mvt` file in this repository is touched by it.
+
+### Fixed
+
+- A text choice written in a type is read through the same escape rule as a string literal. `<"6\" nails">` is the choice `6" nails`; before this it was the text `6\" nails`, backslash included, so a literal `"6\" nails"` written against it was refused (`MOV_ENUM_UNKNOWN_VALUE`) and an extraction or a `fire` could never match the value. The same rule now reads the other quoted texts a statement holds: an import path, a brand's name, a listen's alias and an extract's tier. Messages that name a value print it as a string literal, so a value with a quote or a backslash is shown the way a program writes it. **Narrow break:** a program that wrote a backslash inside one of these quoted texts and relied on it staying in the text now has the character it escapes instead (`"\n"` is a newline). Why: one spelling for a quoted text, as a string literal already had, and no new syntax.
+
 ## [0.18.0] - 2026-12-22
 
 A new compatibility key. Most of its breaks are in the modules a program connects and in the parts listen-fire no longer builds in: the download carries no adapter module, so each is installed with `listen-fire add`; `@lf/email` is split into `@lf/resend` and `@lf/mailgun`, `@lf/google-sheets` is part of `@lf/google-drive`, `@lf/forms` is removed, the Telegram module has no linked identities, WhatsApp is reached through Meta only, the parts built into listen-fire are named for the role they fill, `@lf/system` is the unit `system`, the Slack module's environment variables are settings, and the Affinity module asks no model. listen-fire builds no model client in, and the Node judge, the Node Postgres limiter and four Node modules leave the release: a project adds the module that replaces each. Every Postgres address requires TLS unless it says `sslmode=disable`. A run's limit counts requests to outside systems, a module's answer has a size limit, and a walk a module cut short fails. It also keeps state for a module built as a WebAssembly component, lets a module fill the limiter, models and judge roles, moves files through a module's handle, warns on a walk that reads a large collection whole, and lets a module send the fields a program reads with each record. **Which pins it reads:** `0.18.x` only. A project pinned to `0.17.x` is refused by name (`lf.yaml pins engine 0.17.2, which this listen-fire (0.18.0) does not read; run `listen-fire upgrade``) and keeps running on a 0.17 engine. A run that is waiting under a 0.17 pin is refused by name when it resumes (`MOVENG_LANGUAGE_VERSION`). **To upgrade:** make the changes each section of the guide names, by hand, then run `listen-fire upgrade`, which moves the pin once every file checks clean. See [`docs/language/migrating-to-0.18.md`](docs/language/migrating-to-0.18.md), whose sections the breaks below name.
@@ -3662,6 +3670,7 @@ Releases before v0.11 are kept one file per minor line, newest first:
 - [v0.1.x](docs/changelog/v0.1.md) (v0.1.0 to v0.1.2)
 
 [Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.0...HEAD
+[0.18.1]: https://github.com/listen-fire/listen-fire/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/listen-fire/listen-fire/compare/v0.17.2...v0.18.0
 [0.17.2]: https://github.com/listen-fire/listen-fire/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/listen-fire/listen-fire/compare/v0.17.0...v0.17.1

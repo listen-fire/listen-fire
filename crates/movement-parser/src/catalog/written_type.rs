@@ -191,7 +191,7 @@ fn enum_parts(options: &[String], open: bool, limit: Option<usize>) -> Vec<Strin
 }
 
 /// `value` as the parser's string literal reads it back (`lex_string`).
-fn string_literal(value: &str) -> String {
+pub fn string_literal(value: &str) -> String {
     let mut literal = String::with_capacity(value.len() + 2);
     literal.push('"');
     let mut chars = value.chars().peekable();
