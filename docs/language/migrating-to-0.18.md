@@ -4,7 +4,7 @@
 
 Most of what 0.18 changes is in the modules a program connects, not in the language:
 
-- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`; `@lf/system`, whose events are now the unit `system`, in every file with no import or connect; the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. The Node judge, the Node Postgres limiter and four Node modules (Cloud Tasks, models, Document AI, S3 files) leave the release, and WhatsApp through Twilio is removed. Each removed module's records live on in another module, or the section says what replaces it.
+- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`; `@lf/system`, whose events are now the unit `system`, in every file with no import or connect; the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. The Node judge, the Node Postgres limiter and four Node modules (Cloud Tasks, models, Document AI, S3 files) leave the release, and WhatsApp through Twilio is removed. The download carries no adapter module and no plugin but `web`: each is installed with `listen-fire add`. Each removed module's records live on in another module, or the section says what replaces it.
 - **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
 - **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules. A `fire` stores the files it passes, a file that cannot be read fails the step, and a stored file nothing mentions is deleted. The modules read a list to its end or fail, and a write that may have been made is not sent again.
 - **Stricter:** every Postgres address listen-fire reads requires TLS and checks the certificate, unless it says `sslmode=disable`.
@@ -33,6 +33,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [19. Files: a `fire` stores them, a failed read fails, unused ones are deleted](#19-files-a-fire-stores-them-a-failed-read-fails-unused-ones-are-deleted)
 - [20. A module written outside this repository](#20-a-module-written-outside-this-repository)
 - [21. What else a program meets in the modules](#21-what-else-a-program-meets-in-the-modules)
+- [22. Every adapter is installed with `listen-fire add`](#22-every-adapter-is-installed-with-listen-fire-add)
 
 ## 1. How the pin moves
 
@@ -693,3 +694,11 @@ The modules shipped from this repository read a list to its end or fail by name,
 - **Slack.** `Members`, `Users` and a walk of `Messages` read in full or fail: add a `LIMIT`, a time bound, or raise `history_pages`, `user_pages` or `member_pages`. A message with an `@[Name]` mention fails the write when members or users cannot be read in full. A lookup setting that is not a whole number in range fails by name.
 - **Telegram.** A write to `Messages` with no `Chat Id`, or a reply with one, fails `check`. A reply write's handle is a `Reply`: type a parameter as `<m-[:Replies]->>`.
 - **WhatsApp.** A media handle the module did not issue is refused (`HandleNotIssuedError`).
+
+## 22. Every adapter is installed with `listen-fire add`
+
+The download carries no adapter module, and no plugin but `web`. Each module comes from the modules list.
+
+- **A new connection.** Run `listen-fire add <name>`, then `listen-fire connect <name>`.
+- **A project connected under 0.17.** Its `externals/<name>/lf-external.yaml` names a module the download used to carry, such as `component: "@lf/airtable"`, and `lf.lock` has no entry for it. `check` and `run` refuse it: `external "airtable": @lf/airtable is not among this release's modules (<folder>). Run listen-fire add @lf/airtable, then run the command again.` Run `listen-fire add @lf/airtable`, then the command again.
+- **A module that is not on the list yet.** `listen-fire add` says the module is not in the modules list (`MODULE_NOT_LISTED`). Keep the project on 0.17.2 until the module is listed.
