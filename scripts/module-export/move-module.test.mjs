@@ -1106,6 +1106,27 @@ test('a template whose test job step is not the one the move rewrites for a Rust
   refusal(movedRustModule({ role: 'models', publishWorkflow: different }).attempt(), /publish\.yml has 0 places of the step "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2"; a module with a Cargo\.toml runs cargo's tests, which read no such flag, at exactly one/);
 });
 
+test('a module that fills the limiter role gets the check job\'s Postgres service and LF_KIT_DATABASE_URL in its release workflow\'s verify job too, one definition for both; another role gets neither; a template without the place is refused by name', () => {
+  const written = (target, file) => parseWorkflow(fs.readFileSync(path.join(target, file), 'utf8'));
+  for (const real of [false, true]) {
+    const target = movedRustModule({ role: 'limiter', real }).moved();
+    const check = written(target, '.github/workflows/check.yml').jobs.check;
+    const verify = written(target, '.github/workflows/publish.yml').jobs.verify;
+    assert.deepEqual(verify.services, check.services, `real template ${real}: the same service`);
+    assert.equal(verify.services.postgres.image, KIT_DATABASE.image);
+    assert.deepEqual(verify.services.postgres.ports, ['127.0.0.1:5432:5432']);
+    const step = verify.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
+    assert.equal(step.env.LF_KIT_DATABASE_URL, check.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"').env.LF_KIT_DATABASE_URL);
+    assert.equal(step.env.FOLDER, '${{ steps.module.outputs.folder }}');
+    for (const job of ['test', 'judge', 'push-component', 'publish']) assert.equal(written(target, '.github/workflows/publish.yml').jobs[job].services, undefined, `${job} has no service`);
+  }
+  const other = written(movedRustModule({ role: 'models' }).moved(), '.github/workflows/publish.yml').jobs.verify;
+  assert.equal(other.services, undefined);
+  assert.equal(other.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"').env.LF_KIT_DATABASE_URL, undefined);
+  const noEnv = releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace('        env:\n          FOLDER: ${{ steps.module.outputs.folder }}\n', '');
+  refusal(movedRustModule({ role: 'limiter', publishWorkflow: noEnv }).attempt(), /publish\.yml has 0 places of a step with "FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}" in its env.*a module that fills the limiter role needs a database service in its verify job/);
+});
+
 test('a template without the step to write the toolchain step before is refused by name, for the check job and for each job of the release workflow', () => {
   const fixture = makeRoleCheckout();
   const rust = { name: '@lf/rusty-module', private: true, version: '0.1.0', scripts: { 'build:component': 'node build.mjs' }, lf: { name: '@lf/rusty', role: 'models', component: 'dist/rusty.wasm', reaches: [] } };

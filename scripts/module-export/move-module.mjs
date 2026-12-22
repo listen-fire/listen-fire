@@ -216,16 +216,23 @@ export const KIT_DATABASE = {
   address: 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable',
 };
 const CHECK_WORKFLOW = '.github/workflows/check.yml';
-const CHECK_JOB_STEPS = /(\n  check:\n(?: {4}\S.*\n| {6,}.*\n|\n)*?)( {4}steps:\n)/;
-const CHECK_STEP_ENV = /(\n {10}FOLDER: \$\{\{ matrix\.folder \}\}\n)( {8}run: scripts\/check-module\.sh "\$FOLDER"\n)/;
+// The jobs that run scripts/check-module.sh, each with the expression its step gives FOLDER: both run the kit, so both need the database.
+const DATABASE_PLACES = {
+  [CHECK_WORKFLOW]: { job: 'check', folder: '${{ matrix.folder }}' },
+  [PROCESS_PUBLISH_WORKFLOW]: { job: 'verify', folder: '${{ steps.module.outputs.folder }}' },
+};
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The template's check.yml with a Postgres service in its check job, and the service's address given to the check: refused when either place is not found once. */
-export function checkWorkflowWithDatabase(text, templateRoot) {
-  const file = `${templateRoot}/${CHECK_WORKFLOW}`;
-  const remedy = `The move writes them into the job "check" before its "steps:", and into the env of its step that runs scripts/check-module.sh "$FOLDER" after FOLDER.`;
-  for (const [pattern, what] of [[CHECK_JOB_STEPS, 'a job "check" with "steps:"'], [CHECK_STEP_ENV, 'a step with "FOLDER: ${{ matrix.folder }}" in its env, then "run: scripts/check-module.sh \"$FOLDER\""']]) {
+/** The template's workflow with a Postgres service in the job that runs the check, and the service's address given to the check: refused when either place is not found once. */
+export function workflowWithDatabase(text, file, templateRoot) {
+  const { job, folder } = DATABASE_PLACES[file];
+  const where = `${templateRoot}/${file}`;
+  const remedy = `The move writes them into the job "${job}" before its "steps:", and into the env of its step that runs scripts/check-module.sh "$FOLDER" after FOLDER.`;
+  const jobSteps = new RegExp(`(\\n  ${job}:\\n(?: {4}\\S.*\\n| {6,}.*\\n|\\n)*?)( {4}steps:\\n)`);
+  const stepEnv = new RegExp(`(\\n {10}FOLDER: ${escaped(folder)}\\n)( {8}run: scripts/check-module\\.sh "\\$FOLDER"\\n)`);
+  for (const [pattern, what] of [[jobSteps, `a job "${job}" with "steps:"`], [stepEnv, `a step with "FOLDER: ${folder}" in its env, then "run: scripts/check-module.sh \"$FOLDER\""`]]) {
     const found = text.match(new RegExp(pattern.source, 'g'))?.length ?? 0;
-    if (found !== 1) throw new Refusal(`the template's ${file} has ${found} places of ${what}; a module that fills the ${KIT_DATABASE.role} role needs a database service in its check job and its address given to the check, at exactly one. ${remedy}`);
+    if (found !== 1) throw new Refusal(`the template's ${where} has ${found} places of ${what}; a module that fills the ${KIT_DATABASE.role} role needs a database service in its ${job} job and its address given to the check, at exactly one. ${remedy}`);
   }
   const service = [
     `    # The kit run of a ${KIT_DATABASE.role} needs a database: a throwaway Postgres on the runner (${KIT_DATABASE.tag}, by its digest), given to the check as ${KIT_DATABASE.variable}.`,
@@ -240,11 +247,11 @@ export function checkWorkflowWithDatabase(text, templateRoot) {
     '',
     '',
   ].join('\n');
-  const written = text.replace(CHECK_JOB_STEPS, (_, before, steps) => `${before}${service}${steps}`).replace(CHECK_STEP_ENV, (_, folder, run) => `${folder}          ${KIT_DATABASE.variable}: "${KIT_DATABASE.address}"\n${run}`);
-  const check = parseWorkflow(written).jobs.check;
-  const step = check.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
-  if (check.services?.postgres?.image !== KIT_DATABASE.image || step?.env?.[KIT_DATABASE.variable] !== KIT_DATABASE.address) {
-    throw new Refusal(`the template's ${file}, with the database service written in, does not read back with the service in the job "check" and ${KIT_DATABASE.variable} in its check step. ${remedy}`);
+  const written = text.replace(jobSteps, (_, before, steps) => `${before}${service}${steps}`).replace(stepEnv, (_, from, run) => `${from}          ${KIT_DATABASE.variable}: "${KIT_DATABASE.address}"\n${run}`);
+  const read = parseWorkflow(written).jobs[job];
+  const step = read.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
+  if (read.services?.postgres?.image !== KIT_DATABASE.image || step?.env?.[KIT_DATABASE.variable] !== KIT_DATABASE.address) {
+    throw new Refusal(`the template's ${where}, with the database service written in, does not read back with the service in the job "${job}" and ${KIT_DATABASE.variable} in its check step. ${remedy}`);
   }
   return written;
 }
@@ -1166,7 +1173,9 @@ export function moveModule(options, log = console.log) {
     rootPkg.pnpm = { ...rootPkg.pnpm, onlyBuiltDependencies: Object.keys(installScripts) };
     if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWith(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), installScripts, templateRoot)));
     const needsDatabase = !processModule && mainPackage.lf.role === KIT_DATABASE.role;
-    if (needsDatabase) written.set(CHECK_WORKFLOW, Buffer.from(checkWorkflowWithDatabase(written.get(CHECK_WORKFLOW).toString('utf8'), templateRoot)));
+    if (needsDatabase) {
+      for (const file of [CHECK_WORKFLOW, PROCESS_PUBLISH_WORKFLOW]) written.set(file, Buffer.from(workflowWithDatabase(written.get(file).toString('utf8'), file, templateRoot)));
+    }
     if (!isTypeScript) {
       written.set(CHECK_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(CHECK_WORKFLOW).toString('utf8'), CHECK_WORKFLOW, templateRoot)));
       if (!processModule) {
@@ -1267,7 +1276,7 @@ export function moveModule(options, log = console.log) {
       log(`${name} is a process module (no "lf" block; ${processEntries.join(' and ')} beside its package.json, which listen-fire starts it from). Its repository publishes its npm package and nothing else. Left out: ${LEFT_OUT_OF_A_PROCESS_MODULE}.`);
     }
     log(`The module is ${sourceDir} at ${commit} (version ${version})${sourceDir === moduleDir ? '' : `, written as ${moduleDir}`}.`);
-    if (needsDatabase) log(`${CHECK_WORKFLOW}: its check job has a Postgres service (${KIT_DATABASE.tag}, ${KIT_DATABASE.image}), given to the check as ${KIT_DATABASE.variable}, because the kit run of a module that fills the ${KIT_DATABASE.role} role needs a database.`);
+    if (needsDatabase) log(`${CHECK_WORKFLOW}: its check job, and the release workflow's verify job, have a Postgres service (${KIT_DATABASE.tag}, ${KIT_DATABASE.image}), given to the check as ${KIT_DATABASE.variable}, because the kit run of a module that fills the ${KIT_DATABASE.role} role needs a database.`);
     if (processModule) log('publishTo is not set: a process module publishes to no registry.');
     else if (options['publish-to']) log(`publishTo is ${options['publish-to']}, as --publish-to gave it.`);
     else log('publishTo is not set: --publish-to was not given, and the registry address is the owner\'s to decide. Pass --publish-to, or add it to modules/' + name + '/package.json.');
