@@ -560,7 +560,7 @@ impl Reached {
         if let Some(accepted) = standing.accepted.get() {
             return Ok(accepted);
         }
-        let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), Sending { body: standing.manifest_body.clone(), answer_most: None }).await?;
+        let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), Sending { body: standing.manifest_body.clone(), answer_most: crate::role_contract::answer_bound_of(&standing.slot) }).await?;
         #[cfg(feature = "wasm")]
         if let Some(role) = &standing.role {
             let (declared, credential) = role.accept(&manifest)?;
@@ -766,7 +766,12 @@ impl SlotClient {
         if let Target::Process { process, .. } = &reached.target {
             started_on_this_thread(SlotProcess { kind: kind.to_string(), process: process.clone(), reached: reached.clone() });
         }
-        SlotClient::calling(Calling { name, reached, settings: declared })
+        let client = SlotClient::calling(Calling { name, reached, settings: declared })?;
+        // Here, the one place a process client is made, so no caller can forget it; `answering_at_most` still overrides.
+        Ok(match crate::role_contract::answer_bound_of(kind) {
+            Some(bound) => client.answering_at_most(bound),
+            None => client,
+        })
     }
 
     /// An installed module that fills a role, kept for the process, under its install's `fields`
@@ -857,8 +862,8 @@ impl SlotClient {
     }
 
     /// A role module's answer longer than `bytes` is refused by name (`ROLE_ANSWER_TOO_LARGE`),
-    /// counted on the text the module returned, before it is parsed. A module run as a process is held to the same limit,
-/// its answer cut where it passes it.
+    /// counted on the text the module returned, before it is parsed. `start` sets `answer_max_bytes` for every
+    /// role this release runs; this sets another number (a test's, or a caller's smaller one).
     pub fn answering_at_most(mut self, bytes: u64) -> SlotClient {
         self.answer_most = Some(bytes);
         self
@@ -1271,7 +1276,78 @@ mod tests {
         let within = held(5_000, 100_000).call("limiter.open", Obj::new()).unwrap();
         assert_eq!(within.get("padding").and_then(Js::as_str).map(str::len), Some(5_000), "an answer under the limit is taken");
         let unheld = SlotClient::start("limiter", "acme_limits", &process(5_000), &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(5));
-        assert!(unheld.call("limiter.open", Obj::new()).is_ok(), "a client held to no limit is held to none");
+        assert!(unheld.call("limiter.open", Obj::new()).is_ok(), "an answer under the limit a client is given by default is taken");
+    }
+
+    /// A client made the way production makes one: `SlotClient::start`, no limit set by the test.
+    #[cfg(feature = "serve")]
+    fn started_as_production_does(role: &str, padding: usize) -> SlotClient {
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(crate::slot_server::manifest("acme_role", role, &[&format!("{role}.ask")]), padding)), auth_field: None, node: None };
+        SlotClient::start(role, "acme_role", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(60))
+    }
+
+    /// The bytes of an answer with no padding: the rest of the envelope the module writes.
+    #[cfg(feature = "serve")]
+    fn envelope_without_padding() -> usize {
+        Js::from(obj! { "ok" => Js::Bool(true), "result" => Js::from(obj! { "padding" => Js::str("") }) }).to_json().len()
+    }
+
+    #[cfg(feature = "serve")]
+    fn a_process_answer_past_the_limit_is_refused_for(role: &str) {
+        let past = crate::role_contract::answer_max_bytes() as usize + 1_000;
+        let refused = started_as_production_does(role, past).call(&format!("{role}.ask"), Obj::new()).err().expect("an answer past the limit is refused");
+        assert_eq!(refused.code, crate::role_contract::ROLE_ANSWER_TOO_LARGE, "{refused:?}");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_limiter_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("limiter");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_models_module_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("models");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_judge_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("judge");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn an_ocr_module_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("ocr");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_files_module_run_as_a_process_is_held_to_the_answer_limit_without_the_caller_asking() {
+        a_process_answer_past_the_limit_is_refused_for("files");
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_process_role_module_s_answer_exactly_at_the_limit_is_taken() {
+        let exactly = crate::role_contract::answer_max_bytes() as usize - envelope_without_padding();
+        let taken = started_as_production_does("files", exactly).call("files.ask", Obj::new()).ok().expect("an answer exactly at the limit is taken");
+        assert_eq!(taken.get("padding").and_then(Js::as_str).map(str::len), Some(exactly));
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_process_role_module_s_manifest_past_the_limit_is_refused() {
+        let past = crate::role_contract::answer_max_bytes() as usize + 1_000;
+        let mut manifest = crate::slot_server::manifest("acme_role", "files", &["files.ask"]);
+        if let Js::Obj(fields) = &mut manifest {
+            fields.insert("padding".to_string(), Js::str(&"x".repeat(past)));
+        }
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(manifest, 0)), auth_field: None, node: None };
+        let refused = SlotClient::start("files", "acme_role", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(60)).call("files.ask", Obj::new()).err().expect("a manifest past the limit is refused");
+        assert_eq!(refused.code, crate::role_contract::ROLE_ANSWER_TOO_LARGE, "{refused:?}");
     }
 
     #[cfg(feature = "serve")]

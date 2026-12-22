@@ -262,6 +262,13 @@ pub fn answer_max_bytes() -> u64 {
     file_max_bytes().div_ceil(3).saturating_mul(4).saturating_add(ANSWER_MARGIN_BYTES)
 }
 
+/// The most bytes of one answer a module that fills the role `kind` names may give, whichever way it runs: a
+/// role this release runs is held to `answer_max_bytes`; a slot that is not a role (a store's rows, a secrets
+/// vault) is held to none.
+pub fn answer_bound_of(kind: &str) -> Option<u64> {
+    RUNS.iter().any(|contract| contract.slot.name() == kind).then(answer_max_bytes)
+}
+
 /// The roles whose installed modules this release runs.
 pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE, OCR, FILES];
 
