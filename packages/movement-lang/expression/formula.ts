@@ -1536,6 +1536,11 @@ function insideMetaEdgeBracket(
  * @param tgOptions - Optional TG-mode completion config (alias bindings + `#extract`
  *   scope). When omitted, behavior is identical to legacy non-TG mode.
  */
+/** A value as the text between a string literal's quotes: the one escape rule (`translateStringEscape`) reads it back. */
+function escapeForQuote(value: string, quote: string): string {
+  return value.replace(/\\/g, '\\\\').split(quote).join('\\' + quote);
+}
+
 export function getCompletions(
   input: string,
   cursorPos: number,
@@ -1568,7 +1573,7 @@ export function getCompletions(
         const lhsProp = allProps.find(p => p.name.toLowerCase() === lhsTok.value.toLowerCase());
         if (lhsProp?.enumValues) {
           for (const v of lhsProp.enumValues) {
-            const escaped = stringCtx.quote === "'" ? v.replace(/'/g, "\\'") : v.replace(/"/g, '\\"');
+            const escaped = escapeForQuote(v, stringCtx.quote);
             // Render as 'option' to match the styling used for output
             // constraints — they're conceptually the same: a closed set
             // of valid values for the current expression position.
@@ -1581,7 +1586,7 @@ export function getCompletions(
     // Output constraint completions (Airtable select options etc.)
     if (outputConstraints && outputConstraints.length > 0) {
       for (const v of outputConstraints) {
-        const escaped = stringCtx.quote === "'" ? v.replace(/'/g, "\\'") : v.replace(/"/g, '\\"');
+        const escaped = escapeForQuote(v, stringCtx.quote);
         inStringCompletions.push({ label: v, insert: escaped + stringCtx.quote, kind: 'option' });
       }
     }
@@ -1633,7 +1638,7 @@ export function getCompletions(
           const lhsProp = epList.find(p => p.name.toLowerCase() === whereLhsTok.value.toLowerCase());
           if (lhsProp?.enumValues) {
             for (const v of lhsProp.enumValues) {
-              whereEnumCompletions.push({ label: v, insert: `'${v.replace(/'/g, "\\'")}'`, kind: 'value' });
+              whereEnumCompletions.push({ label: v, insert: `'${escapeForQuote(v, "'")}'`, kind: 'value' });
             }
           }
         }
@@ -1833,7 +1838,7 @@ export function getCompletions(
         const lhsProp = contextProps.find(p => p.name.toLowerCase() === lhsTok.value.toLowerCase());
         if (lhsProp?.enumValues) {
           for (const v of lhsProp.enumValues) {
-            comparisonEnumCompletions.push({ label: v, insert: `'${v.replace(/'/g, "\\'")}'`, kind: 'option' });
+            comparisonEnumCompletions.push({ label: v, insert: `'${escapeForQuote(v, "'")}'`, kind: 'option' });
           }
         }
       }
@@ -1843,7 +1848,7 @@ export function getCompletions(
     const outputCompletions: Completion[] = [];
     if (outputConstraints && outputConstraints.length > 0) {
       for (const v of outputConstraints) {
-        const escaped = v.replace(/"/g, '\\"');
+        const escaped = escapeForQuote(v, '"');
         outputCompletions.push({ label: `"${v}"`, insert: `"${escaped}"`, kind: 'option' });
       }
     }
