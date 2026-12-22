@@ -132,9 +132,11 @@ export const refusesSettings = componentRole({
   },
 });
 
+const addressNotSecret = { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo address', secret: false, address: { defaultPort: 443 } }, { name: 'token', label: 'Echo token', secret: true, optional: true }] };
+
 /** Marks its key's setting as an address (and a second, unset one secret, so a refusal's text is checked for what it quotes), and quotes the password in that address's query, decoded as a module reads it, when the vendor refuses it. */
 export const refusesAddress = componentRole({
-  manifest: { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo address', secret: false, address: { defaultPort: 443 } }, { name: 'token', label: 'Echo token', secret: true, optional: true }] },
+  manifest: addressNotSecret,
   answer: async (method, params, settings) => {
     try {
       return await answer(method, params, settings);
