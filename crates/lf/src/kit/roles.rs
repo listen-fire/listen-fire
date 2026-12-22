@@ -150,11 +150,16 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         false => None,
     };
     let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
-    let tool = Tool::in_temp_project(facts)?;
-    set_up(&tool, facts, &SetUp { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings }).await?;
-    let bridge = tool.bridge(role.name()).await?;
+    let mut tool = Tool::in_temp_project(facts)?;
+    prepared(&tool, facts, role).await?;
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
     let itself = Itself::load(facts, Lending { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings, log: &log, relay: None })?;
+    // Before connect, whose command line an error shows: the settings the manifest marks secret are not shown in it.
+    if let Answered::Result(manifest) = itself.ask_now("manifest", &Js::Obj(crate::json::Obj::new())).await {
+        tool.hiding_settings(secret_names(Some(&manifest)));
+    }
+    connected(&tool, facts, &SetUp { role, base_url: vendor.as_ref().map(|(_, _, url)| url.as_str()), settings: &options.settings }).await?;
+    let bridge = tool.bridge(role.name()).await?;
     let mut withheld = Withheld { file: log.clone(), read: 0, module: &written, role, given_an_address: vendor.is_some() };
     let (mut judgments, manifest) = every_role_s(&itself, role, &mut withheld).await?;
     let lent = Used { declared: "reaches", label: "hosts lent", says: hosts_lent(role, vendor.is_some(), &facts.reaches) };
@@ -205,12 +210,6 @@ pub(super) struct SetUp<'a> {
     pub base_url: Option<&'a str>,
     /// From the command line; each wins over the block's setting of the same name.
     pub settings: &'a [(String, String)],
-}
-
-/// `init`, the module named under lf.yaml's `core:`, then `connect <role>=<name>` with the block's settings and the kit's address.
-async fn set_up(tool: &Tool, facts: &Facts, setting_up: &SetUp<'_>) -> Result<(), Stop> {
-    prepared(tool, facts, setting_up.role).await?;
-    connected(tool, facts, setting_up).await
 }
 
 /// `init`, the kit's file of withheld requests, and the module named under lf.yaml's `core:`.
@@ -273,14 +272,18 @@ fn listed_of(manifest: Option<&Js>) -> Vec<String> {
     manifest.and_then(|manifest| manifest.get("methods")).and_then(Js::as_array).into_iter().flatten().filter_map(Js::as_str).map(str::to_string).collect()
 }
 
-/// The settings the module's manifest marks secret (`settings: [{ name, secret: true }]`), each with the value the kit gave it.
-fn secrets_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(String, String)> {
+/// The settings the module's manifest marks secret (`settings: [{ name, secret: true }]`).
+pub(super) fn secret_names(manifest: Option<&Js>) -> Vec<String> {
     let declared = manifest.and_then(|manifest| manifest.get("settings")).and_then(Js::as_array).into_iter().flatten();
-    declared
-        .filter(|setting| Js::is_true(setting.get("secret")))
-        .filter_map(|setting| setting.get("name").and_then(Js::as_str))
-        .map(|name| (name.to_string(), given.iter().find(|(given, _)| given == name).map(|(_, value)| value.clone()).unwrap_or_default()))
-        .collect()
+    declared.filter(|setting| Js::is_true(setting.get("secret"))).filter_map(|setting| setting.get("name").and_then(Js::as_str)).map(str::to_string).collect()
+}
+
+/// The settings the module's manifest marks secret, each with the value the kit gave it.
+fn secrets_of(manifest: Option<&Js>, given: &[(String, String)]) -> Vec<(String, String)> {
+    secret_names(manifest).into_iter().map(|name| {
+        let value = given.iter().find(|(given, _)| *given == name).map(|(_, value)| value.clone()).unwrap_or_default();
+        (name, value)
+    }).collect()
 }
 
 /// The settings the module's manifest marks as an address (`settings: [{ name, address: {…} }]`), each with the password in

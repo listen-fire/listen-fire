@@ -35,9 +35,9 @@ function limiterFolder(t: { after(fn: () => void): void }, which: 'probe' | 'pos
   return at;
 }
 
-function kit(at: string, setting: string): { code: number; out: string } {
+function kit(at: string, setting: string, address = POSTGRES_URL): { code: number; out: string } {
   const cache = mkdtempSync(join(tmpdir(), 'lf-kit-limiter-cache-'));
-  const [bin, argv] = lfCommand(['modules', 'test', at, '--setting', `${setting}=${POSTGRES_URL}`]);
+  const [bin, argv] = lfCommand(['modules', 'test', at, '--setting', `${setting}=${address}`]);
   const ran = spawnSync(bin, argv, { cwd: at, encoding: 'utf8', timeout: 540_000, env: { ...process.env, NODE_NO_WARNINGS: '1', LF_CACHE_DIR: cache } });
   rmSync(cache, { recursive: true, force: true });
   return { code: ran.status ?? -1, out: `${ran.stdout}${ran.stderr}` };
@@ -91,4 +91,15 @@ test('limiter=@lf/postgres passes the limiter contract, the refused requests, th
     assert.ok(ran.out.includes(line), `${line}\n---\n${ran.out}`);
   }
   assert.ok(!ran.out.includes('not judged'), ran.out);
+});
+
+test('a limiter whose connect fails, on a database that does not exist, shows the command line it ran without the password', { timeout: 600_000 }, (t) => {
+  const missing = new URL(POSTGRES_URL || 'postgres://x@y/z');
+  missing.pathname = '/lf_kit_no_such_database';
+  const ran = kit(limiterFolder(t, 'postgres'), 'url', missing.toString());
+  assert.notEqual(ran.code, 0, ran.out);
+  // The module marks its address setting secret, so the command line shows it hidden.
+  assert.ok(ran.out.includes('listen-fire connect limiter=@lf/postgres --yes --setting url=<hidden> failed'), ran.out);
+  assert.ok(ran.out.includes('the database does not exist'), ran.out);
+  if (PASSWORD !== '') assert.ok(!ran.out.includes(PASSWORD), 'the password is never printed');
 });

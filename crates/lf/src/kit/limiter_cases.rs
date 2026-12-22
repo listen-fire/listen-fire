@@ -157,7 +157,7 @@ fn left_without(setting: Option<&str>) -> Left {
 pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
     let role = Slot::Limiter;
     let written = crate::module_name::ModuleName { role: Some(role), ..crate::module_name::ModuleName::parse(&facts.module).map_err(|refusal| Stop::Kit(refusal.to_string()))? }.written();
-    let tool = Tool::in_temp_project(facts)?;
+    let mut tool = Tool::in_temp_project(facts)?;
     super::roles::prepared(&tool, facts, role).await?;
     let log = tool.dir().join(crate::externals::KIT_WITHHELD_LOG);
     // Which setting is the address is the manifest's to say: asked under the block's settings alone, before anything is given.
@@ -167,6 +167,7 @@ pub(super) async fn tested(facts: &Facts, options: &KitOptions) -> Result<i32, S
         Answered::Refused { .. } | Answered::Unreadable(_) | Answered::Unrecorded(_) => None,
     };
     let given = database_of(manifest.as_ref(), &facts.settings, &options.settings)?;
+    tool.hiding_settings(super::roles::secret_names(manifest.as_ref()));
     let mut withheld = Withheld::new(log.clone(), &written, role, false);
     let lent = Used { declared: "reaches", label: "hosts lent", says: format!("none: a module that fills the limiter role reaches no vendor{}", if matches!(given, Given::Database(_)) { "; one connection, to the kit's database relay" } else { "" }) };
 

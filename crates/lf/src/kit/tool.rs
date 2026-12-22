@@ -29,6 +29,8 @@ pub struct Tool {
     module_under_test: String,
     /// `KIT_RUN_ENV` for every command, and the marker `init` writes in the project: a value only this run knows.
     run: String,
+    /// The settings the module's manifest marks secret: a command line an error shows never holds their values.
+    secret_settings: Vec<String>,
 }
 
 /// The program a tool runs, and the project folder it runs it in, which the tool then owns.
@@ -57,31 +59,61 @@ impl Ran {
 
 const WITHHELD: &str = "(not shown: with --live it could hold what the real account answered)";
 
-/// A command line as an error shows it: the client secret is not shown, and in live mode neither is the value of a setting or the connect argument, which describe the person's account.
-fn shown<S: AsRef<str>>(args: &[S], live: bool) -> String {
-    let mut hide_next: Option<fn(&str) -> String> = None;
-    let hidden = |_: &str| "<hidden>".to_string();
-    let setting_hidden = |value: &str| value.split_once('=').map_or_else(|| "<hidden>".to_string(), |(name, _)| format!("{name}=<hidden>"));
+/// How a command line is shown: in live mode no setting's value; otherwise none of the settings the module marks secret.
+pub(super) struct Hiding<'a> {
+    pub live: bool,
+    pub secret: &'a [String],
+}
+
+/// A command line as an error shows it: the client secret is not shown, and in live mode neither is the value of a setting or the
+/// connect argument, which describe the person's account. Outside live mode a setting the module marks secret is not shown, and a
+/// setting's value that is a URL is shown without its password.
+fn shown<S: AsRef<str>>(args: &[S], hiding: &Hiding<'_>) -> String {
+    #[derive(Clone, Copy)]
+    enum Next {
+        Hidden,
+        Setting,
+    }
+    let live = hiding.live;
+    let setting_shown = |value: &str| match value.split_once('=') {
+        None if live => "<hidden>".to_string(),
+        None => value.to_string(),
+        Some((name, _)) if live || hiding.secret.iter().any(|secret| secret == name) => format!("{name}=<hidden>"),
+        Some((name, value)) => format!("{name}={}", without_password(value)),
+    };
+    let mut next: Option<Next> = None;
     let words: Vec<String> = args
         .iter()
         .map(|arg| {
             let arg = arg.as_ref();
-            if let Some(hide) = hide_next.take() {
-                return hide(arg);
+            match next.take() {
+                Some(Next::Hidden) => return "<hidden>".to_string(),
+                Some(Next::Setting) => return setting_shown(arg),
+                None => {}
             }
             match arg {
-                "--client-secret" => hide_next = Some(hidden),
-                "--connect-with" if live => hide_next = Some(hidden),
-                "--setting" if live => hide_next = Some(setting_hidden),
+                "--client-secret" => next = Some(Next::Hidden),
+                "--connect-with" if live => next = Some(Next::Hidden),
+                "--setting" => next = Some(Next::Setting),
                 _ if arg.starts_with("--client-secret=") => return "--client-secret=<hidden>".to_string(),
                 _ if live && arg.starts_with("--connect-with=") => return "--connect-with=<hidden>".to_string(),
-                _ if live && arg.starts_with("--setting=") => return format!("--setting={}", setting_hidden(&arg["--setting=".len()..])),
+                _ if arg.starts_with("--setting=") => return format!("--setting={}", setting_shown(&arg["--setting=".len()..])),
                 _ => {}
             }
             arg.to_string()
         })
         .collect();
     words.join(" ")
+}
+
+/// A URL with a password, the password replaced; any other value as it is.
+fn without_password(value: &str) -> String {
+    let has_password = url::Url::parse(value).is_ok_and(|url| url.password().is_some());
+    let Some(after_scheme) = value.find("://").map(|at| at + 3).filter(|_| has_password) else { return value.to_string() };
+    let authority_end = value[after_scheme..].find(['/', '?', '#']).map_or(value.len(), |at| after_scheme + at);
+    let Some(at) = value[after_scheme..authority_end].rfind('@').map(|at| after_scheme + at) else { return value.to_string() };
+    let Some(colon) = value[after_scheme..at].find(':').map(|colon| after_scheme + colon) else { return value.to_string() };
+    format!("{}<hidden>{}", &value[..=colon], &value[at..])
 }
 
 /// The project will hold the person's credential in live mode: it is readable by its owner only from the moment it exists, and never a folder someone made beforehand.
@@ -128,7 +160,7 @@ impl Tool {
 
     /// Every command it runs finds the module in its folder by the module's own name, wherever the folder is.
     fn placed(place: Place, under: UnderTest<'_>) -> Tool {
-        Tool { exe: place.exe, dir: place.dir, withholding: false, module_under_test: format!("{}={}", under.module, under.folder.display()), run: uuid::Uuid::new_v4().to_string() }
+        Tool { exe: place.exe, dir: place.dir, withholding: false, module_under_test: format!("{}={}", under.module, under.folder.display()), run: uuid::Uuid::new_v4().to_string(), secret_settings: Vec::new() }
     }
 
     /// Only a command in this project finds the module there, so the values mean nothing to a person's own commands.
@@ -145,6 +177,15 @@ impl Tool {
     /// What a command printed, for an error text; withheld in live mode.
     fn said(&self, ran: &Ran) -> String {
         self.detail(&ran.said())
+    }
+
+    /// The settings the module's manifest marks secret, which no command line an error shows holds the value of.
+    pub(super) fn hiding_settings(&mut self, secret: Vec<String>) {
+        self.secret_settings = secret;
+    }
+
+    fn hiding(&self) -> Hiding<'_> {
+        Hiding { live: self.withholding, secret: &self.secret_settings }
     }
 
     pub fn detail(&self, text: &str) -> String {
@@ -203,7 +244,7 @@ impl Tool {
             let status = child.wait().await.map_err(|e| e.to_string())?;
             Ok::<_, String>(Ran { code: status.code().unwrap_or(-1), out: String::from_utf8_lossy(&out).into_owned(), err: String::from_utf8_lossy(&err).into_owned() })
         };
-        let ran = tokio::time::timeout(limit, finished).await.map_err(|_| format!("listen-fire {} did not finish within {} s", shown(args, self.withholding), limit.as_secs()))?;
+        let ran = tokio::time::timeout(limit, finished).await.map_err(|_| format!("listen-fire {} did not finish within {} s", shown(args, &self.hiding()), limit.as_secs()))?;
         ran.map_err(Stop::Kit)
     }
 
@@ -214,14 +255,14 @@ impl Tool {
         command.args(args).current_dir(&self.dir).env("LF_SECRETS_FILE", self.secrets_file()).env_remove(crate::protocol::KIT_CALL_LABELS_ENV).stdin(Stdio::inherit()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
         self.told_where_the_module_is(&mut command);
         let status = spawned(&mut command)?.wait().await.map_err(|e| Stop::Kit(e.to_string()))?;
-        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, self.withholding), status.code().unwrap_or(-1)).into()) }
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed (status {}); what it printed is above", shown(args, &self.hiding()), status.code().unwrap_or(-1)).into()) }
     }
 
     /// `run` that must exit 0.
     pub(super) async fn must(&self, args: &[&str], answers: &[String]) -> Result<Ran, Stop> {
         let ran = self.run(args, answers, SET_UP_LIMIT).await?;
         if ran.code != 0 {
-            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args, self.withholding), ran.code, self.said(&ran)).into());
+            return Err(format!("listen-fire {} failed (status {}):\n{}", shown(args, &self.hiding()), ran.code, self.said(&ran)).into());
         }
         Ok(ran)
     }
@@ -571,9 +612,9 @@ async fn signed_in(tool: &Tool, args: &[String], answers: &[String], authorize: 
             said.push(line);
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", shown(args, tool.withholding), tool.detail(&said.join("\n")))) }
+        if status.success() { Ok(()) } else { Err(format!("listen-fire {} failed:\n{}", shown(args, &tool.hiding()), tool.detail(&said.join("\n")))) }
     };
-    let flowed: Result<(), String> = tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args, tool.withholding), SET_UP_LIMIT.as_secs())));
+    let flowed: Result<(), String> = tokio::time::timeout(SET_UP_LIMIT, flow).await.unwrap_or_else(|_| Err(format!("listen-fire {} did not finish signing in within {} s", shown(args, &tool.hiding()), SET_UP_LIMIT.as_secs())));
     Ok(flowed?)
 }
 
@@ -878,18 +919,32 @@ mod tests {
     #[test]
     fn an_error_that_shows_the_command_line_hides_the_client_secret() {
         let args = ["connect", "@lf/x", "--client-id", "the-id", "--client-secret", "sssh-value", "--redirect-port", "0"];
-        let said = shown(&args, false);
+        let open = Hiding { live: false, secret: &[] };
+        let said = shown(&args, &open);
         assert_eq!(said, "connect @lf/x --client-id the-id --client-secret <hidden> --redirect-port 0");
         assert!(!said.contains("sssh-value"));
-        assert_eq!(shown(&["connect".to_string(), "--client-secret=abc".to_string()], false), "connect --client-secret=<hidden>");
-        assert_eq!(shown(&["--client-secret"], false), "--client-secret");
+        assert_eq!(shown(&["connect".to_string(), "--client-secret=abc".to_string()], &open), "connect --client-secret=<hidden>");
+        assert_eq!(shown(&["--client-secret"], &open), "--client-secret");
     }
 
     #[test]
     fn a_live_error_that_shows_the_command_line_hides_each_setting_and_connect_argument() {
         let args = ["connect", "@lf/x", "--setting", "base=appReal", "--setting=table=Hiring", "--connect-with", "{ base: \"Pipeline Tracker\" }", "--base-url", "http://127.0.0.1:9"];
-        assert_eq!(shown(&args, true), "connect @lf/x --setting base=<hidden> --setting=table=<hidden> --connect-with <hidden> --base-url http://127.0.0.1:9");
-        assert_eq!(shown(&["connect", "--setting", "fault=x"], false), "connect --setting fault=x");
+        assert_eq!(shown(&args, &Hiding { live: true, secret: &[] }), "connect @lf/x --setting base=<hidden> --setting=table=<hidden> --connect-with <hidden> --base-url http://127.0.0.1:9");
+        assert_eq!(shown(&["connect", "--setting", "fault=x"], &Hiding { live: false, secret: &[] }), "connect --setting fault=x");
+    }
+
+    #[test]
+    fn an_error_that_shows_the_command_line_hides_a_secret_setting_and_a_url_s_password_outside_live() {
+        let secret = ["api_key".to_string()];
+        let hiding = Hiding { live: false, secret: &secret };
+        let args = ["connect", "limiter=@acme/x", "--yes", "--setting", "api_key=kit-key-not-real", "--setting=api_key=kit-key-not-real", "--setting", "url=postgres://lf:Pw7xQz9Lk2Rv@127.0.0.1:9532/lf_kit?sslmode=disable", "--setting", "region=eu-west-1"];
+        let said = shown(&args, &hiding);
+        assert_eq!(said, "connect limiter=@acme/x --yes --setting api_key=<hidden> --setting=api_key=<hidden> --setting url=postgres://lf:<hidden>@127.0.0.1:9532/lf_kit?sslmode=disable --setting region=eu-west-1");
+        assert!(!said.contains("Pw7xQz9Lk2Rv") && !said.contains("kit-key-not-real"), "{said}");
+        assert_eq!(without_password("postgres://lf@127.0.0.1/x"), "postgres://lf@127.0.0.1/x", "no password, nothing hidden");
+        assert_eq!(without_password("https://u:p%40ss@host/a@b"), "https://u:<hidden>@host/a@b");
+        assert_eq!(without_password("not a url: a:b@c"), "not a url: a:b@c");
     }
 
     #[test]
