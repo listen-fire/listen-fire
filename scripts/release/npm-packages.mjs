@@ -4,6 +4,7 @@
 // Run those from the repository root.
 import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { releasedModules } from './released-modules.mjs';
 
 const CONCURRENCY = 8;
 
@@ -12,10 +13,11 @@ const overridden = process.env.LF_NPM?.split(' ').filter((word) => word !== '');
 const viewCommand = overridden ?? ['npm'];
 export const stageCommand = overridden ?? ['npx', '-y', 'npm@11.21.2'];
 
-/** The set RELEASING.md's verify step walks: every package.json outside apps/ and examples/, minus private ones. */
+/** The set RELEASING.md's verify step walks: every package.json outside apps/ and examples/, minus private ones, and minus the module folders this repository does not release (see released-modules.mjs). */
 export const publicPackages = execFileSync('git', ['ls-files', '*/package.json'], { encoding: 'utf8' })
   .split('\n')
   .filter((file) => file !== '' && !/^(apps|examples)\//.test(file))
+  .filter((file) => !file.startsWith('modules/') || releasedModules.includes(file.split('/')[1]))
   .map((file) => ({ dir: file.slice(0, -'/package.json'.length), manifest: JSON.parse(readFileSync(file, 'utf8')) }))
   .filter(({ manifest }) => !manifest.private && manifest.name !== undefined)
   .map(({ dir, manifest }) => ({ dir, name: manifest.name, version: manifest.version, tag: manifest.publishConfig?.tag ?? 'latest' }));

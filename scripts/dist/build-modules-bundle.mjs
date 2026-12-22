@@ -18,6 +18,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
+import { releasedModules } from '../release/released-modules.mjs';
 
 const [outArg, os, cpu, libc] = process.argv.slice(2);
 if (outArg === undefined) throw new Error('usage: build-modules-bundle.mjs <outDir> [os cpu libc]');
@@ -37,9 +38,9 @@ const WORKSPACE = {
   // web asks a model through the shared Anthropic client.
   '@listen-fire/anthropic': 'packages/anthropic',
 };
-// The owner ruled the web plugins stay a Node service in core; every other
+// The modules this repository releases stay a Node service in core; every other
 // module is installed with `listen-fire add`, so none ships here.
-const modules = ['web'];
+const modules = releasedModules;
 const sources = [...new Set([...Object.values(WORKSPACE), ...modules.map((m) => `modules/${m}`)])];
 
 const thirdParty = {};
