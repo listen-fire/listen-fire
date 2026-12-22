@@ -168,7 +168,7 @@ core:
 - Before it asks, `add` prints a warning: how many packages npm will install and how large they are, the Node it needs, the hosts its author says it reaches, where it was built, and that listen-fire does not limit what it does. It can reach any address, read and write any file your user can, and start other programs ([the warning, line by line](contracts/module-lock.md#the-warning)).
 - With no terminal and no `--yes`, `add` is refused before npm runs.
 - `listen-fire modules show ocr=@acme/doc` prints the same facts without the question, and `--packages` lists every package.
-- A Node module's answer is held to the same size limit as a WebAssembly module's, in the limiter, models, judge, ocr, files and wake roles ([run limits](contracts/run-limits.md)).
+- A Node module's answer is held to the same size limit as a WebAssembly module's, in every role except store and movements ([run limits](contracts/run-limits.md)).
 - A module that signs with a Google service account's key itself says so in that warning. `@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks` do.
 - What is and is not held for a role filled this way: [a role filled by a Node module](contracts/role-modules.md#a-role-filled-by-a-node-module).
 - The modules this page names as npm packages in a repository of their own are installed as their README says until the list holds them.
