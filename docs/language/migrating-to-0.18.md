@@ -4,9 +4,9 @@
 
 Most of what 0.18 changes is in the modules a program connects, not in the language:
 
-- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`; `@lf/system`, whose events are now the unit `system`, in every file with no import or connect; the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. Each removed module's records live on in another module, or the section says what replaces it.
+- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`; `@lf/system`, whose events are now the unit `system`, in every file with no import or connect; the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. The Node judge, the Node Postgres limiter and four Node modules (Cloud Tasks, models, Document AI, S3 files) leave the release, and WhatsApp through Twilio is removed. Each removed module's records live on in another module, or the section says what replaces it.
 - **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
-- **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules.
+- **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules. A `fire` stores the files it passes, a file that cannot be read fails the step, and a stored file nothing mentions is deleted. The modules read a list to its end or fail, and a write that may have been made is not sent again.
 - **Stricter:** every Postgres address listen-fire reads requires TLS and checks the certificate, unless it says `sslmode=disable`.
 - **Limits:** a run's limit counts requests to outside systems, not calls to modules; a module's answer is refused above 16 MiB; a walk a module cut at its own ceiling fails; a store module answers two more methods.
 
@@ -27,6 +27,12 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [13. A private key in an ordinary credential field is refused](#13-a-private-key-in-an-ordinary-credential-field-is-refused)
 - [14. The host's own events are the unit `system`](#14-the-hosts-own-events-are-the-unit-system)
 - [15. `connect` asks only for what a module has no default for](#15-connect-asks-only-for-what-a-module-has-no-default-for)
+- [16. Four Node modules are installed by you](#16-four-node-modules-are-installed-by-you)
+- [17. WhatsApp through Meta only](#17-whatsapp-through-meta-only)
+- [18. The Postgres limiter is a module you add](#18-the-postgres-limiter-is-a-module-you-add)
+- [19. Files: a `fire` stores them, a failed read fails, unused ones are deleted](#19-files-a-fire-stores-them-a-failed-read-fails-unused-ones-are-deleted)
+- [20. A module written outside this repository](#20-a-module-written-outside-this-repository)
+- [21. What else a program meets in the modules](#21-what-else-a-program-meets-in-the-modules)
 
 ## 1. How the pin moves
 
@@ -42,6 +48,7 @@ A project pinned to a later key, such as `0.19.0`, is refused with the remedy to
 - `listen-fire upgrade` moves the pin (`engine:` in `lf.yaml`) to `0.18.0` once every file checks clean. Nothing is moved by an ordinary edit.
 - A retired built in name in `lf.yaml` is refused before the pin is read (section 6). Change those names first.
 - A run that is waiting when you upgrade keeps the pin it parked under, and 0.18 refuses to resume it by name (`MOVENG_LANGUAGE_VERSION`). Let waiting runs finish on 0.17 before you move the project.
+- Do not run a 0.17 and a 0.18 `listen-fire` against one secrets file at the same time. 0.18 locks the file with the operating system's locks, and 0.17 takes a lock file over by its age, so the two do not lock each other out: a credential may be exchanged for a token twice, and a write to another entry may be lost.
 
 ## 2. Email is one module per provider
 
@@ -614,3 +621,75 @@ An optional setting that is a secret has no default, so `connect` still asks for
 - **Change one later.** `listen-fire connect <module> --yes --setting <name>=<value>`. No key or secret is typed again: what is stored is kept. `--setting <name>=` removes the stored value, which puts the setting back to its default. A name the module does not declare is refused by name and nothing is written. A module that fills a role can refuse a value it cannot read at connect, by the setting's name, and writes nothing. An adapter reads its settings when it runs, and fails that run by the setting's name.
 - **Which settings there are.** `listen-fire modules show <module>` lists each setting, marks the optional ones, and prints the label, where the module names the default.
 - **A script that answered them.** A script that piped a blank line for each optional setting pipes fewer lines now: pipe none for them. A blank line left over is read as the answer to the next question. A script that gives `--setting <name>=<value>` is unchanged, and so is `--yes`.
+- **A script that answers in order.** `connect` now asks a module's credential questions (its webhook secret, its OAuth app's client id, client secret and redirect port) before the module's own settings. A script that pipes answers to `connect` for a module with both settings and an OAuth app puts the settings' answers after the OAuth app's.
+
+## 16. Four Node modules are installed by you
+
+The Cloud Tasks wake module, the models module (Claude on Vertex, Gemini on Google Cloud, and its Gemini OCR install), the Document AI OCR module and the S3 files module no longer come with listen-fire. Each is an npm package published from a repository of its own: `@listen-fire/wake-cloud-tasks`, `@listen-fire/models`, `@listen-fire/document-ai` and `@listen-fire/s3-files`.
+
+- **Who is affected.** A project that names one of the four in `lf.yaml` and builds on the Docker image or the release archive. The image's `externals/` folder no longer has the entries `s3_files`, `models`, `models_ocr`, `document_ai` and `wake_cloud_tasks`.
+- **What to do.** Install the npm package into `externals/<name>/`, copy the package's `lf-external.yaml` to `externals/<name>/lf-external.yaml`, and keep the name in `core:` as before. The package's README and `deploy/lf/README.md` show the steps.
+- **What stays.** How a project names and connects the four, and how listen-fire starts a module from `externals/<name>/lf-external.yaml`.
+
+## 17. WhatsApp through Meta only
+
+`@lf/whatsapp` reaches WhatsApp one way, through Meta's Cloud API. The way through Twilio is removed.
+
+- **A connection that went through Twilio stops working.** Connect `@lf/whatsapp` again with a Meta access token and the id of the phone number it sends from.
+- **A credential that still holds a Twilio account** (the field `twilioAccountSid`, not empty) is refused when it is first used. The error names the field, never its value. A field that is present but empty is ignored.
+- **What is gone with it.** The module no longer reads a Twilio webhook or a Twilio media address, and it has no `TWILIO` trigger kind.
+
+## 18. The Postgres limiter is a module you add
+
+The Node process for the Postgres limiter (`@listen-fire/postgres-limiter`) is gone. The limiter kept in Postgres is the installed module `limiter=@lf/postgres`. A project that names `postgres_limiter` under `core: { limiter: }` is refused by `check` and by `run`, with the commands to run (`LIMITER_NODE_RETIRED`).
+
+1. `listen-fire add limiter=@lf/postgres`.
+2. `listen-fire connect limiter=@lf/postgres`. It asks for `url` (and `schema` if yours was not the default), writes the entry `limiter_postgres`, and creates the module's two tables.
+3. In `lf.yaml`, write `core: { limiter: "@lf/postgres" }` and delete the old `externals/postgres_limiter` folder.
+
+- **The environment moves.** `LF_SECRET__POSTGRES_LIMITER__EXTERNAL=postgres_limiter` with `LF_SECRET__POSTGRES_LIMITER__URL` becomes `LF_SECRET__LIMITER_POSTGRES__MODULE=limiter=@lf/postgres` with `LF_SECRET__LIMITER_POSTGRES__URL` (and `__SCHEMA`). Run `listen-fire connect limiter=@lf/postgres` once with it set.
+- **The connection string is read the module's way.** `ssl=true` is refused by name, and so is `sslrootcert`: give the install field `lf_tls_roots` a path to a PEM file instead. Its `sslmode` follows section 9.
+- **The counts do not carry over.** The module keeps a token bucket in the table `limits`. The two limiters share only the `throttles` table, so a vendor's hold set by either is seen by both. While old and new workers run side by side, together they can pass the limit: for "900 a minute", up to 900 from the old workers and up to 854 from the new ones.
+- **The old tables stay.** Once every worker runs the module, drop them: `drop table lf_postgres_limiter.buckets, lf_postgres_limiter.calls, lf_postgres_limiter.permits;`. Do not drop the schema, which holds the module's own tables.
+
+## 19. Files: a `fire` stores them, a failed read fails, unused ones are deleted
+
+- **A `fire` that passes a file stores it when it runs.** Before, the later run asked the file's module on its first read. Now a `fire` fails, and starts no run, when the module that owns the file is not connected there, is connected more than once, or the vendor refuses the file. Connect the module in the project that fires, or fire with a file the project holds.
+- **A read of a file whose bytes cannot be had fails the step.** Before, the program was given null and the trace held a warning. Now the step fails and names the file. To go on past a file it cannot read, read it inside `map`, `filter` or `all` with `onError: "warn"` (or `"ignore"`):
+
+  ```
+  texts = map(files, (f) => {
+    return File.read(f)
+  }, { onError: "warn" })
+  ```
+
+- **A stored file that nothing mentions is deleted.** A file older than 24 hours is deleted once the run that stored it is over and nothing in the project's database mentions its id. A handle copied into another system as text is not a mention. A copy made for a vendor to fetch by URL is deleted 24 hours after it was made. Keep the file value in a record, or store the file again when it is needed.
+- **A file over 100 MB stored before this release is refused** when a module, a read of its text or a copy for a vendor asks for it. It stays in the store.
+- **A credential field named `baseUrl` no longer lends its address by that name.** A module names the field that holds its address in its package, `"lf": { "addressField": "baseUrl" }`. A module pinned in `lf.lock` before this release lends nothing from `baseUrl` until it is added again: run `listen-fire add` for it.
+
+## 20. A module written outside this repository
+
+A project that runs a module of its own, or one from another publisher, meets these. The modules in this release already follow them.
+
+- **The limiter slot's wire carries lengths of time.** A throttle says `{ key, forMs }` where it said `{ key, until }`, and a refusal says `{ granted: false, retryAfterMs }` where it said `retryAt`. A limiter of the earlier wire is refused by name; rebuild it ([the limiter slot](../contracts/limiter-slot.md)). A `limiter.acquire` with no `holdMs` is refused as `bad_request`.
+- **A declared rate is a token bucket.** A module that declares `calls` per `per` sends a burst and then a steady rate, about 70% of the declared rate by default, so a long loop is slower. A module may set `burst` beside `calls` and `per`.
+- **A models module is always sent `maxTokens` and `maxContinuations`.** A module still cut off after them answers `truncated: true` ([the models slot](../contracts/models-slot.md)).
+- **A WebAssembly component may make no web request while it answers its `manifest` call**, and may declare at most 16 limits. An external's name may not contain `|`: rename its folder under `externals/`.
+- **On a Postgres store a module is told the team's id as the tenant**, in every command and run, where commands outside a run told it `local`. What a module kept under `local` is not found by those commands.
+- **A role module that runs as a Node process** is held to the answer size of a WebAssembly one, in every role but store and movements (`ROLE_ANSWER_TOO_LARGE`).
+
+## 21. What else a program meets in the modules
+
+The modules shipped from this repository read a list to its end or fail by name, where they used to cut it short. A write answered with a server error, or whose answer was lost, is sent once and fails as one that may have been applied, so `listen-fire runs rerun` needs `--force` ([section 11](#11-a-write-that-timed-out-needs---force-to-run-again)). Each module's `CHANGELOG.md` has the whole list.
+
+- **Every module that takes a file** (Attio, Dropbox, Slack, Telegram, WhatsApp, Mailgun, Resend): under Node, a file argument fails on first use. Run the module as the WebAssembly component `listen-fire add` installs. A file made from a web address has no length, and Attio, Affinity and Slack refuse it before anything is sent: pass a stored file or one from a module.
+- **Affinity.** A `match` on a company or person needs a `unique by` (`MOV_MATCH_NO_IDENTITY`). Two records that fit equally refuse the write: merge them in Affinity. A failed search, a refused domain or note, or a value Affinity cannot take fails the write by name. A custom field that points at people or companies is write only. A search past `search_records` (5000) refuses the write. A read of `Interactions` covers five years, or fails until `interaction_windows` is raised. A refused API key fails at once for 10 seconds: reconnect the credential.
+- **Attio.** A write whose search fails, or finds more than 10 records, fails: narrow the `unique by` or raise `judge_candidates`. An object with more than 10,000 attributes fails to read until `attribute_pages` is raised.
+- **Dropbox.** A folder read returns every entry or fails: raise `folder_pages`.
+- **Gmail.** A walk of `Messages` over more than 100 messages with no `LIMIT` it reaches fails: add a `LIMIT`, narrow the `WHERE`, or raise `search_ceiling`; a `LIMIT` above 100 is refused. A resync reads every page or fails the poll (`resync_pages`, default 100). A message Gmail's search still misses after `pending_grace_seconds` is delivered, and that setting must be from 300 to 86,400. `To`, `Cc`, the sending mailbox and a reply's `From` must each be one plain address, a name may not hold `"`, `\` or `@`, and a `Subject` may not hold a line break. A reply to a message whose ids are not plain ids is refused: send a new message. The text of an HTML message can differ, and a cut `Body` ends with another closing line (Mailgun and Resend too).
+- **Google Drive.** A connection set to one spreadsheet names its edges `Cells` and `Named Cells`. A read along `Copies` is refused (`MOV_WRITE_ONLY_EDGE`). `spreadsheet:` must match the granted spreadsheet's name exactly. A write that names no spreadsheet fails when two granted spreadsheets hold a table of that name. A row appended to a plain tab keeps text as text, so `=…` is no formula. The module has no Node form, so grants kept in a served module's state folder are lost: write them to `Grants` again. A program that still names `google_sheets` gets `MOV_ADAPTER_RETIRED`.
+- **Mailgun.** A post older than five minutes is refused: raise `signature_max_age_seconds` if the clock is behind. A post whose files come inline (a forward route) is refused: use a store route.
+- **MCP.** A created record's id has another form, so an id kept from before does not match a new one. A tool call that changes things is not sent again after a `503`.
+- **Slack.** `Members`, `Users` and a walk of `Messages` read in full or fail: add a `LIMIT`, a time bound, or raise `history_pages`, `user_pages` or `member_pages`. A message with an `@[Name]` mention fails the write when members or users cannot be read in full. A lookup setting that is not a whole number in range fails by name.
+- **Telegram.** A write to `Messages` with no `Chat Id`, or a reply with one, fails `check`. A reply write's handle is a `Reply`: type a parameter as `<m-[:Replies]->>`.
+- **WhatsApp.** A media handle the module did not issue is refused (`HandleNotIssuedError`).
