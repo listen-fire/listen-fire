@@ -1880,6 +1880,31 @@ test('against-local-engine.sh runs the install through offline-install.sh, then 
   assert.match(script, /proof-line\.mjs" .*--pins-file "\$pins_file"/);
 });
 
+// ---- the offline proof holds the fixtures equal to the template ----------------
+
+function offlineProofOnTemplate(changed) {
+  const engine = scratch();
+  const fixtureFolder = 'scripts/module-export/fixtures/release-template';
+  const template = scratch();
+  for (const file of ['check.yml', 'publish.yml']) {
+    put(engine, `${fixtureFolder}/${file}`, fs.readFileSync(path.join(here, 'fixtures/release-template', file)));
+    put(template, `.github/workflows/${file}`, changed === file ? `${fs.readFileSync(path.join(here, 'fixtures/release-template', file), 'utf8')}#` : fs.readFileSync(path.join(here, 'fixtures/release-template', file)));
+  }
+  return spawnSync('bash', [path.join(here, 'against-local-engine.sh'), engine, path.join(scratch(), 'tarballs')], { encoding: 'utf8', env: { ...process.env, LF_PROGRAMS: '/usr/bin/true', LF_MODULE_TEMPLATE: template } });
+}
+
+test('the offline proof stops, by file and before anything else, when the template\'s workflow differs from the fixtures by one byte, and says which is old', () => {
+  for (const file of ['check.yml', 'publish.yml']) {
+    const ran = offlineProofOnTemplate(file);
+    assert.equal(ran.status, 2, ran.stdout + ran.stderr);
+    assert.match(ran.stderr, new RegExp(`^${file.replace('.', '\\.')} differs between the fixtures \\(.*${file.replace('.', '\\.')}\\) and the template \\(.*${file.replace('.', '\\.')}\\): either the fixtures or the template copy is old`));
+    assert.doesNotMatch(ran.stdout, /engine's packages to pack/, 'nothing ran before it');
+  }
+  const same = offlineProofOnTemplate(null);
+  assert.match(same.stdout, /the fixtures of the move's tests equal the template's check\.yml and publish\.yml/);
+  assert.doesNotMatch(same.stderr, /differs between the fixtures/);
+});
+
 // ---- the offline proof's last line ------------------------------------------
 
 test('the last line of the offline proof always carries the offline clause, before any skip, stand in or pin clause', async () => {
