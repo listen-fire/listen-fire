@@ -64,7 +64,7 @@ fn host_check(manifest: &ModuleManifest, check: HostCheck<'_>) -> Result<(), Ref
     let HostCheck { listing, purpose } = check;
     let after = match purpose {
         Purpose::Adding => "Nothing was added. Add a version that fits, or ask the module's author to get the entry changed.".to_string(),
-        Purpose::Updating { .. } | Purpose::Installing => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
+        Purpose::Updating { .. } | Purpose::Installing | Purpose::Showing => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
     };
     // The entry allows any host only with the manifest's own sentence: the entry's field alone allows nothing.
     let any_host = reaches_any_host_of(&manifest.runs);

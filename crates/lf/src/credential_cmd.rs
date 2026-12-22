@@ -635,7 +635,7 @@ fn user_name() -> String {
 pub const COMMANDS: &[&str] = &["connect", "credential", "completion", "modules"];
 
 pub const USAGE: &str = "  listen-fire modules [--json]                  the modules this listen-fire can install (the bundled @lf/* ones, each with a line on what it is) and the ones this project has
-  listen-fire modules show <module or module folder> [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so); give a path to a folder (./weather) to read a module you are writing, with no project; showing a module that runs from its source starts that module with Node on this machine, as modules test does
+  listen-fire modules show <module or module folder> [--packages] [--json]    what one module reads, writes and listens to, read from the module itself (no credential needed; a module whose schema comes from a live account says so); give a path to a folder (./weather) to read a module you are writing, with no project; showing a module that runs from its source starts that module with Node on this machine, as modules test does
   listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]   run the module against its fake through the module test kit: every message checked against the vendor's description, the vendor's answers broken one way at a time
   listen-fire modules publish <module folder> --to <registry address> [--dry-run] [--json]   push a built WebAssembly module to a container registry, as listen-fire add reads it; publish refuses a version that is already there (the token: LF_REGISTRY_TOKEN_<HOST>)
   listen-fire connect [<module>] [--url <server url>] [--yes]     set a module up (a module that signs users in with OAuth ends by offering the first sign-in): install it, its server and webhook secrets, its OAuth app (no module: the same list as `modules`)
@@ -679,6 +679,7 @@ struct Line {
     to: Option<String>,
     dry_run: bool,
     print_pin: bool,
+    packages: bool,
     approve_declarations: Vec<String>,
 }
 
@@ -722,6 +723,7 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--to" => line.to = Some(value("--to")?),
             "--dry-run" => line.dry_run = true,
             "--print-pin" => line.print_pin = true,
+            "--packages" => line.packages = true,
             "--approve-declaration" => line.approve_declarations.push(value("--approve-declaration")?),
             "--ephemeral" => {}
             flag if flag.starts_with('-') && flag != "-" => return Err(format!("unknown option \"{flag}\"")),
@@ -762,6 +764,18 @@ fn project_here(line: &Line) -> Result<Option<Project>, String> {
     }
 }
 
+fn flags_of(line: &Line) -> crate::modules_facts::Flags {
+    crate::modules_facts::Flags { json: line.json, packages: line.packages }
+}
+
+/// A module's folder holds no installed packages to list.
+fn refuse_packages_of_a_folder(line: &Line) -> Result<(), String> {
+    match line.packages {
+        true => Err("--packages lists the packages of a Node module the modules list holds or lf.lock pins; a module's folder is not one".to_string()),
+        false => Ok(()),
+    }
+}
+
 /// `modules show <argument>`: a name needs a project, a path never looks for one, and a bare word is a
 /// module of the project when it has one by that word and a folder of that name otherwise.
 async fn show_module(line: &Line, rest: &[String]) -> Result<i32, String> {
@@ -770,20 +784,24 @@ async fn show_module(line: &Line, rest: &[String]) -> Result<i32, String> {
     match crate::modules::showing(argument) {
         Showing::Name(_) => {
             let project = project_here(line)?.ok_or_else(|| format!("{}. A module's folder is given as a path, such as ./weather, and needs no project.", crate::project::no_project()))?;
-            crate::modules::run(&project, rest, line.json).await
+            crate::modules::run(&project, rest, flags_of(line)).await
         }
-        Showing::Path(folder) => crate::modules::show_folder(folder, line.json).await,
+        Showing::Path(folder) => {
+            refuse_packages_of_a_folder(line)?;
+            crate::modules::show_folder(folder, line.json).await
+        }
         Showing::Word(word) => {
             let project = project_here(line)?;
             if let Some(project) = &project
                 && crate::modules::known_here(project, word)?
             {
-                return crate::modules::run(project, rest, line.json).await;
+                return crate::modules::run(project, rest, flags_of(line)).await;
             }
             let folder = std::path::Path::new(word);
             if !folder.exists() {
                 return Err(crate::modules::unknown_word(word, project.is_some()));
             }
+            refuse_packages_of_a_folder(line)?;
             crate::modules::show_folder(folder, line.json).await
         }
     }
@@ -798,6 +816,10 @@ async fn run(argv: &[String]) -> Result<i32, String> {
         if given && !publishing {
             return Err(format!("unknown option \"{flag}\""));
         }
+    }
+    // `--packages` belongs to `modules show`; to any other command it is as unknown as it was before.
+    if line.packages && !(command == "modules" && rest.first().map(String::as_str) == Some("show")) {
+        return Err("unknown option \"--packages\"".to_string());
     }
     match command.as_str() {
         "completion" => completion::run(rest.first().map(String::as_str), line.list.as_deref(), line.dir.as_deref()),
@@ -820,7 +842,7 @@ async fn run(argv: &[String]) -> Result<i32, String> {
             crate::publish_cmd::publish(publishing).await
         }
         "modules" if rest.first().map(String::as_str) == Some("show") && rest.len() == 2 => show_module(&line, rest).await,
-        "modules" => crate::modules::run(&project_at(&line)?, rest, line.json).await,
+        "modules" => crate::modules::run(&project_at(&line)?, rest, flags_of(&line)).await,
         "connect" => {
             let project = project_at(&line)?;
             let Some(reference) = rest.first() else { return crate::modules::list(&project, line.json) };

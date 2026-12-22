@@ -188,6 +188,7 @@ mod schema_view;
 mod lsp;
 mod member_walk;
 mod modules;
+mod modules_facts;
 mod module_argument;
 mod module_log;
 mod module_name;

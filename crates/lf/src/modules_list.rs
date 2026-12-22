@@ -156,6 +156,8 @@ pub enum Purpose<'a> {
     Updating { held: &'a str },
     /// `install` of a Node module, which comes only from the list.
     Installing,
+    /// `modules show` of a module not installed here: nothing is added, installed or changed.
+    Showing,
 }
 
 impl Purpose<'_> {
@@ -165,6 +167,7 @@ impl Purpose<'_> {
             Purpose::Adding => "Nothing was added.".to_string(),
             Purpose::Updating { held } => format!("{name} was not updated. The project keeps running {held}."),
             Purpose::Installing => format!("{name} was not installed. lf.lock is unchanged."),
+            Purpose::Showing => "Nothing was installed or changed.".to_string(),
         }
     }
 }
@@ -337,7 +340,7 @@ pub fn release_is_listed(name: &str, check: ReleaseCheck<'_>) -> Result<(), Refu
     }
     let way_on = match purpose {
         Purpose::Adding => "Add another version the list holds, or tell the module's author.",
-        Purpose::Updating { .. } | Purpose::Installing => "Tell the module's author.",
+        Purpose::Updating { .. } | Purpose::Installing | Purpose::Showing => "Tell the module's author.",
     };
     Err(Refusal {
         code: "MODULE_CHECKSUM_NOT_LISTED",
@@ -437,7 +440,7 @@ fn entry_invalid(at: &EntryAt<'_>, why: String) -> Refusal {
 fn unreachable(at: &EntryAt<'_>, why: String) -> Refusal {
     let after = match at.purpose {
         Purpose::Adding => "Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.".to_string(),
-        purpose @ (Purpose::Updating { .. } | Purpose::Installing) => format!("{} Try again later.", purpose.outcome(&at.written())),
+        purpose @ (Purpose::Updating { .. } | Purpose::Installing | Purpose::Showing) => format!("{} Try again later.", purpose.outcome(&at.written())),
     };
     Refusal { code: "MODULES_LIST_UNREACHABLE", message: format!("The modules list could not be read at {}: {why}. {after}", shown(at.url)) }
 }
@@ -497,6 +500,7 @@ fn answered(at: &EntryAt<'_>, answer: Answered<'_>) -> Refusal {
                     "{name} is not in the modules list ({}). It was not installed: a Node module is installed only from the modules list. To stop using it, run listen-fire remove {name}.",
                     shown(url)
                 ),
+                Purpose::Showing => format!("{name} is not in the modules list ({}).", shown(url)),
             },
         },
         300..=399 => unreachable(

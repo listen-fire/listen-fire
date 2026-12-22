@@ -1,0 +1,248 @@
+// What `listen-fire modules show` prints of a module from the modules list, before it is installed (the list's entry,
+// read over the network) and after (lf.lock and the installed folder, with no network), end to end with the real binary,
+// the list in memory and npm against the registry stand in on loopback (node_module_world.ts). Without node 24 and npm
+// or openssl, a test skips by name.
+
+import assert from 'node:assert/strict';
+import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import {
+  DEP,
+  NAME,
+  PACKAGE,
+  SKIP,
+  type World,
+  cloned,
+  facts,
+  installed,
+  listed,
+  lockText,
+  loggingNpm,
+  publishTop,
+  run,
+  world,
+} from './node_module_world';
+
+/** What the host does not limit, as `add` warns of it and as `modules show` says it. */
+const DOES_NOT_LIMIT = [
+  'listen-fire does not limit what it does. It can reach any address, read and write any file',
+  'your user can, and start other programs.',
+  'Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm\'s',
+  'record of the folder names this version and checksum. It does not check the installed files again.',
+];
+
+/** The bytes of every file under a folder, links not followed: what the list's check measures. */
+function bytesUnder(folder: string): number {
+  let total = 0;
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    const at = join(folder, entry.name);
+    total += entry.isDirectory() ? bytesUnder(at) : lstatSync(at).size;
+  }
+  return total;
+}
+
+/** The lines under a "packages" heading, until the first line that is not indented. */
+function packageLines(out: string): string[] {
+  const lines = out.split('\n');
+  const at = lines.findIndex((line) => /^packages \(\d+, the module included\):$/.test(line));
+  assert.notEqual(at, -1, out);
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((line) => !line.startsWith('  '));
+  return (end === -1 ? rest : rest.slice(0, end)).map((line) => line.trim());
+}
+
+const json = (out: string): Record<string, unknown> => JSON.parse(out) as Record<string, unknown>;
+
+async function listedModule(): Promise<{ at: World; integrity: string }> {
+  const at = await world();
+  const integrity = publishTop(at, '1.0.0');
+  listed(at, { '1.0.0': integrity });
+  return { at, integrity };
+}
+
+test('show before install prints the packages, size, source, revision and kind', { skip: SKIP }, async () => {
+  const { at, integrity } = await listedModule();
+  const npm = loggingNpm(at);
+  const shown = await run(at, ['modules', 'show', NAME], { LF_NPM: npm.npm });
+  assert.equal(shown.code, 0, shown.out);
+  assert.match(shown.stdout, /^@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\.$/m);
+  assert.match(shown.stdout, /^ {2}The modules list says: npm will fetch and install up to 2 packages on this machine, as your user[^\n]*: 4 kB on disk\.$/m);
+  assert.match(shown.stdout, /^ {2}It runs as a program of its own, on node >=24 \(this machine has v\d+\.\d+\.\d+\)\./m);
+  assert.match(shown.stdout, /^ {2}The entry says it is built from "https:\/\/github\.com\/acme\/doc" at abc1234 \(npm's provenance statement\)\.$/m);
+  assert.match(shown.stdout, new RegExp(`^ {2}npm runs none of the packages' install scripts\\. The modules list says: 1 of them declares one: ${DEP}@1\\.0\\.0\\.$`, 'm'));
+  assert.match(shown.stdout, /^ {2}Its author says it reaches these hosts: doc\.example\. listen-fire does not hold it to that\.$/m);
+  assert.ok(shown.stdout.includes(`npm package: ${PACKAGE}@1.0.0, checksum ${integrity} (as the modules list records it)`), shown.stdout);
+  assert.match(shown.stdout, /not installed here: listen-fire add @acme\/doc/);
+  assert.match(shown.stdout, /listen-fire modules show @acme\/doc --packages lists every package\./);
+  assert.deepEqual(npm.commands(), [], 'the entry is read from the list: npm ran');
+  assert.ok(!existsSync(join(at.dir, 'lf-modules')) && lockText(at) === undefined, 'nothing was installed');
+  assert.ok(!existsSync(at.marker), 'an install script ran');
+
+  const asJson = json((await run(at, ['modules', 'show', NAME, '--json'], { LF_NPM: npm.npm })).stdout);
+  assert.deepEqual(
+    { ...asJson, doesNotLimit: undefined },
+    {
+      module: NAME,
+      kind: 'node module',
+      runs: 'node',
+      from: 'the modules list',
+      version: '1.0.0',
+      installed: false,
+      installedAs: null,
+      package: PACKAGE,
+      start: 'lf-external.yaml',
+      integrity,
+      engines: '>=24',
+      packages: 2,
+      installedBytes: 4096,
+      installScripts: [`${DEP}@1.0.0`],
+      source: 'https://github.com/acme/doc',
+      revision: 'abc1234',
+      reaches: ['doc.example'],
+      anyHost: false,
+      reachesAnyHost: null,
+      holdsKey: null,
+      problem: null,
+      doesNotLimit: undefined,
+    },
+  );
+
+  const packages = await run(at, ['modules', 'show', NAME, '--packages'], { LF_NPM: npm.npm });
+  assert.equal(packages.code, 0, packages.out);
+  assert.match(packages.stdout, /^packages \(2, the module included\):$/m);
+  assert.deepEqual(packageLines(packages.stdout), [`${PACKAGE}@1.0.0`, `${DEP}@1.0.0`]);
+  const commands = npm.commands();
+  assert.ok(commands.includes('pack') && !commands.some((command) => ['ci', 'install'].includes(command)), `npm ran ${commands.join(', ')}`);
+  assert.ok(!existsSync(join(at.dir, 'lf-modules')) && lockText(at) === undefined, 'nothing was installed');
+  assert.ok(!existsSync(at.marker), 'an install script ran');
+  const withPackages = json((await run(at, ['modules', 'show', NAME, '--packages', '--json'], { LF_NPM: npm.npm })).stdout);
+  assert.deepEqual(withPackages.packageList, [{ name: PACKAGE, version: '1.0.0' }, { name: DEP, version: '1.0.0' }]);
+});
+
+test('a package list is never printed for a file that differs from the entry', { skip: SKIP }, async () => {
+  const { at, integrity } = await listedModule();
+  // The entry's integrity names another file than the one the registry serves.
+  const other = `sha512-${Buffer.alloc(64, 7).toString('base64')}`;
+  listed(at, { '1.0.0': other });
+  const differs = await run(at, ['modules', 'show', NAME, '--packages']);
+  assert.equal(differs.code, 1, differs.out);
+  assert.match(differs.out, /NODE_MODULE_INTEGRITY_MISMATCH|SHA-512 is sha512-/);
+  assert.doesNotMatch(differs.stdout, /^packages \(/m, 'a package list printed for a file the entry does not name');
+  // The entry's count of packages is not what the shrinkwrap pins.
+  at.list.put(NAME, JSON.stringify({ name: NAME, hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { ...facts(integrity), packages: 5 } } } }));
+  const counted = await run(at, ['modules', 'show', NAME, '--packages']);
+  assert.equal(counted.code, 1, counted.out);
+  assert.match(counted.out, /NODE_MODULE_LISTING_DIFFERS/);
+  assert.doesNotMatch(counted.stdout, /^packages \(/m);
+});
+
+test("a Node module's lines say listen-fire does not limit it", { skip: SKIP }, async () => {
+  const { at } = await listedModule();
+  const before = await run(at, ['modules', 'show', NAME]);
+  assert.equal(before.code, 0, before.out);
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  const after = await run(at, ['modules', 'show', NAME]);
+  assert.equal(after.code, 0, after.out);
+  for (const [which, said] of [['before install', before.stdout], ['after install', after.stdout], ['the warning of add', added.stderr]] as const) {
+    for (const line of DOES_NOT_LIMIT) assert.ok(said.split('\n').some((printed) => printed.trim() === line), `${which} lacks: ${line}\n${said}`);
+    assert.doesNotMatch(said, /\b(secure|safe|isolated|protected|sandbox)/i, `${which} claims a protection`);
+  }
+  for (const asJson of [json((await run(at, ['modules', 'show', NAME, '--json'])).stdout)]) assert.deepEqual(asJson.doesNotLimit, DOES_NOT_LIMIT);
+});
+
+test('show after install reads lf.lock and the installed folder, with no network and no npm', { skip: SKIP }, async () => {
+  const { at, integrity } = await listedModule();
+  const before = await run(at, ['modules', 'show', NAME, '--packages']);
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  // Neither the list nor npm can be reached.
+  const away = { LF_MODULES_LIST: 'http://127.0.0.1:9/list', LF_NPM: join(at.scratch, 'no-npm-here') };
+  const after = await run(at, ['modules', 'show', NAME, '--packages'], away);
+  assert.equal(after.code, 0, after.out);
+  assert.match(after.stdout, /^@acme\/doc 1\.0\.0 is a Node module, not a WebAssembly component\. Installed here: lf-modules\/@acme\/doc\.$/m);
+  assert.ok(after.stdout.includes(`npm package: ${PACKAGE}@1.0.0, checksum ${integrity} (lf.lock)`), after.stdout);
+  assert.match(after.stdout, /^ {2}Its package says it reaches these hosts: doc\.example\. listen-fire does not hold it to that\.$/m);
+  assert.match(after.stdout, /^ {2}The modules list states its source, its revision and any key it holds; lf\.lock does not record them\.$/m);
+  assert.deepEqual(packageLines(after.stdout), packageLines(before.stdout), 'the packages differ from the ones listed before install');
+
+  const folder = join(at.dir, 'lf-modules', '@acme', 'doc');
+  const shrinkwrap = JSON.parse(readFileSync(join(installed(at, PACKAGE), 'npm-shrinkwrap.json'), 'utf8')) as { packages: Record<string, unknown> };
+  const asJson = json((await run(at, ['modules', 'show', NAME, '--json'], away)).stdout);
+  assert.equal(asJson.from, 'lf.lock and the installed folder');
+  assert.equal(asJson.installed, true);
+  assert.equal(asJson.installedAs, NAME);
+  assert.equal(asJson.packages, Object.keys(shrinkwrap.packages).length);
+  assert.equal(asJson.installedBytes, bytesUnder(join(folder, 'node_modules')));
+  assert.deepEqual(asJson.installScripts, [`${DEP}@1.0.0`]);
+  assert.equal(asJson.integrity, integrity);
+  assert.equal(asJson.source, null);
+  assert.equal(asJson.revision, null);
+  assert.equal(asJson.engines, '>=24');
+  assert.deepEqual(asJson.reaches, ['doc.example']);
+  assert.equal(asJson.problem, null);
+});
+
+test('a folder that is not the one lf.lock pins shows no facts read from it', { skip: SKIP }, async () => {
+  const { at, integrity } = await listedModule();
+  const lockBefore = cloned(at, '1.0.0', integrity);
+  // lf.lock pins it and no folder is there, as in a fresh clone.
+  const clone = await run(at, ['modules', 'show', NAME, '--json']);
+  assert.equal(clone.code, 0, clone.out);
+  const bare = json(clone.stdout);
+  assert.equal(bare.installed, false);
+  assert.equal(bare.packages, null);
+  assert.equal(bare.installedBytes, null);
+  assert.equal(bare.integrity, integrity);
+  assert.match(String(bare.problem), /lf-modules\/@acme\/doc/);
+  const text = await run(at, ['modules', 'show', NAME]);
+  assert.match(text.stdout, /Not installed in this folder: /);
+  assert.doesNotMatch(text.stdout, /Installed here: /);
+  assert.equal(lockText(at), lockBefore, 'show changed lf.lock');
+
+  // Installed, and then npm's record in the folder names another checksum.
+  assert.equal((await run(at, ['install', '--yes'])).code, 0);
+  const record = join(at.dir, 'lf-modules', '@acme', 'doc', 'node_modules', '.package-lock.json');
+  writeFileSync(record, readFileSync(record, 'utf8').replaceAll(integrity, `sha512-${Buffer.alloc(64, 9).toString('base64')}`));
+  const changed = await run(at, ['modules', 'show', NAME, '--json']);
+  assert.equal(changed.code, 0, changed.out);
+  const shown = json(changed.stdout);
+  assert.equal(shown.installed, false);
+  assert.equal(shown.packages, null);
+  assert.equal(shown.installedBytes, null);
+  assert.match(String(shown.problem), /names .* with integrity/);
+});
+
+test('a WebAssembly component from the list says what the host does for it', { skip: SKIP }, async () => {
+  const at = await world();
+  at.list.put('@acme/weather', JSON.stringify({ name: '@acme/weather', hosts: ['api.weather.example'], address: 'registry.example/acme/weather', versions: { '1.2.0': `sha256:${'a'.repeat(64)}` } }));
+  const npm = loggingNpm(at);
+  const shown = await run(at, ['modules', 'show', '@acme/weather'], { LF_NPM: npm.npm });
+  assert.equal(shown.code, 0, shown.out);
+  assert.ok(
+    shown.stdout.includes('@acme/weather 1.2.0 is a WebAssembly component. listen-fire runs it inside its own process and\nsends its web requests only to the hosts it declares (api.weather.example).\n'),
+    shown.stdout,
+  );
+  assert.doesNotMatch(shown.stdout, /does not limit/, 'a component is limited: that line is a Node module\'s');
+  assert.match(shown.stdout, /not installed here: listen-fire add @acme\/weather/);
+  assert.deepEqual(npm.commands(), []);
+  const asJson = json((await run(at, ['modules', 'show', '@acme/weather', '--json'])).stdout);
+  assert.equal(asJson.kind, 'WebAssembly component');
+  assert.equal(asJson.runs, 'component');
+  assert.deepEqual(asJson.reaches, ['api.weather.example']);
+  assert.equal(asJson.version, '1.2.0');
+  const packages = await run(at, ['modules', 'show', '@acme/weather', '--packages']);
+  assert.equal(packages.code, 1, packages.out);
+  assert.match(packages.out, /--packages lists the packages of a Node module\. @acme\/weather 1\.2\.0 is a WebAssembly component, which installs none\./);
+});
+
+test('a name the list does not hold is refused as before', { skip: SKIP }, async () => {
+  const at = await world();
+  const refused = await run(at, ['modules', 'show', '@acme/nope']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /no module "@acme\/nope" is installed here or bundled with this listen-fire; listen-fire modules lists them/);
+  const away = await run(at, ['modules', 'show', '@acme/nope'], { LF_MODULES_LIST: 'http://127.0.0.1:9/list' });
+  assert.equal(away.code, 1, away.out);
+  assert.match(away.out, /no module "@acme\/nope" is installed here or bundled with this listen-fire; listen-fire modules lists them/);
+});

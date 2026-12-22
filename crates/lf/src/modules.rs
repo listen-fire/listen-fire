@@ -13,6 +13,7 @@ use crate::schema_view::{LEGEND, SchemaView};
 use crate::connect::{find_external, known_modules, process_env};
 use crate::externals::{External, ExternalManifest, RunningExternal, start_externals};
 use crate::json::Js;
+use crate::modules_facts::{self, Flags, Found};
 use crate::obj;
 use crate::oauth2::{Declaration, DeclarationKind};
 use crate::project::Project;
@@ -33,14 +34,31 @@ pub fn list(project: &Project, json: bool) -> Result<i32, String> {
     Ok(0)
 }
 
-pub async fn run(project: &Project, rest: &[String], json: bool) -> Result<i32, String> {
+pub async fn run(project: &Project, rest: &[String], flags: Flags) -> Result<i32, String> {
+    let json = flags.json;
     match rest {
         [] => list(project, json),
         [show, reference] if show == "show" => {
+            if let Some(node) = modules_facts::locked_node(project, reference, flags)? {
+                println!("{node}");
+                return Ok(0);
+            }
             if let Some(role_module) = locked_role_module(project, reference)? {
+                refuse_packages(flags, reference)?;
                 println!("{}", if json { role_module.to_json() } else { role_module.to_text() });
                 return Ok(0);
             }
+            if unknown_here(project, reference)? {
+                match modules_facts::from_list(project, reference, flags).await? {
+                    Found::Shown(text) => {
+                        println!("{text}");
+                        return Ok(0);
+                    }
+                    Found::NotListed => {}
+                    Found::Unreachable(why) => return Err(format!("{} {why}", unknown_module(reference))),
+                }
+            }
+            refuse_packages(flags, reference)?;
             let summary = summarize(project, reference).await?;
             println!("{}", if json { summary.to_json() } else { summary.to_text() });
             Ok(0)
@@ -260,6 +278,8 @@ struct Summary {
     keeps_files: bool,
     /// The credential field whose address its user lends it (`lf.addressField`).
     address_field: Option<String>,
+    /// What the host does for it, when `lf.lock` pins it as a WebAssembly component.
+    component: Option<String>,
 }
 
 /// A module that fills a role, as the lock holds it. One whose role this release runs is started
@@ -273,6 +293,8 @@ struct RoleModule {
     reaches: Vec<String>,
     /// The module's sentence of why it cannot name its hosts, when its manifest says so.
     reaches_any_host: Option<String>,
+    /// Whether it runs as a WebAssembly component inside listen-fire's own process (not a remote or MCP server).
+    is_component: bool,
     standing: RoleStanding,
 }
 
@@ -305,16 +327,16 @@ fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleM
     let Some(role) = name.role else { return Ok(None) };
     let Some(held) = crate::installed::installed_modules(&project.root)?.into_iter().find(|held| held.module == name) else { return Ok(None) };
     let Some(registry) = held.locked.registry() else { return Err(held.node_not_started().into()) };
-    let (reaches, reaches_any_host, capabilities) = match crate::installed::ModuleManifest::parse(&registry.manifest)?.runs {
-        crate::installed::Runs::Component { reaches, reaches_any_host, capabilities, .. } => (reaches, reaches_any_host, capabilities),
-        crate::installed::Runs::Remote { reaches, .. } => (reaches, None, Vec::new()),
-        crate::installed::Runs::Mcp { .. } => (Vec::new(), None, Vec::new()),
+    let (reaches, reaches_any_host, capabilities, is_component) = match crate::installed::ModuleManifest::parse(&registry.manifest)?.runs {
+        crate::installed::Runs::Component { reaches, reaches_any_host, capabilities, .. } => (reaches, reaches_any_host, capabilities, true),
+        crate::installed::Runs::Remote { reaches, .. } => (reaches, None, Vec::new(), false),
+        crate::installed::Runs::Mcp { .. } => (Vec::new(), None, Vec::new(), false),
     };
     let standing = match crate::role_contract::runs(role) {
         None => RoleStanding::NotRun(crate::module_name::role_not_supported(&name, crate::module_name::Doing::Run).message),
         Some(_) => RoleStanding::Runs(declared_by(project, &held, role, capabilities.contains(&crate::capabilities::Capability::Connect))?),
     };
-    Ok(Some(RoleModule { written: name.written(), role: role.name().to_string(), version: held.locked.version.clone(), source: registry.source.to_string(), reaches, reaches_any_host, standing }))
+    Ok(Some(RoleModule { written: name.written(), role: role.name().to_string(), version: held.locked.version.clone(), source: registry.source.to_string(), reaches, reaches_any_host, is_component, standing }))
 }
 
 /// Started under the settings its entry holds, as connect starts it, and asked only its manifest.
@@ -333,7 +355,8 @@ fn declared_by(project: &Project, held: &crate::installed::Installed, role: crat
 impl RoleModule {
     fn to_text(&self) -> String {
         let reaches = crate::installed::reaches_text(crate::installed::Reaching { hosts: &self.reaches, any_host: self.reaches_any_host.as_deref() });
-        let head = format!("{} ({} role module)\nversion {}, from {}\nreaches: {reaches}", self.written, self.role, self.version, self.source);
+        let kind = if self.is_component { format!("\n{}", modules_facts::component_sentence(&self.written, &self.version, crate::installed::Reaching { hosts: &self.reaches, any_host: self.reaches_any_host.as_deref() })) } else { String::new() };
+        let head = format!("{} ({} role module)\nversion {}, from {}\nreaches: {reaches}{kind}", self.written, self.role, self.version, self.source);
         let text = match &self.standing {
             RoleStanding::NotRun(note) => format!("{head}\n\n{note}"),
             RoleStanding::Runs(declares) => {
@@ -439,7 +462,7 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
                 crate::connect::named_module_part(project, reference, "modules show")?;
             }
             if crate::externals::bundled_module(&project.root, reference).is_none() {
-                return Err(format!("no module \"{reference}\" is installed here or bundled with this listen-fire; listen-fire modules lists them"));
+                return Err(unknown_module(reference));
             }
             let (external, scratch) = scratch_external(reference)?;
             (external, Some(scratch))
@@ -459,6 +482,7 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
         Ok(origin) => read_module(project, Reading { reference, external: &external, credentials: &credentials, origin }).await,
         Err(why) => Err(why),
     };
+    let summary = summary.map(|summary| Summary { component: installed.as_ref().and_then(component_line), ..summary });
     if let Some(scratch) = scratch {
         let _ = std::fs::remove_dir_all(scratch);
         if !state_existed {
@@ -466,6 +490,38 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
         }
     }
     summary
+}
+
+fn unknown_module(reference: &str) -> String {
+    format!("no module \"{reference}\" is installed here or bundled with this listen-fire; listen-fire modules lists them")
+}
+
+/// Whether nothing here holds `reference`: no module of the project, no folder the kit was given, no part built in or
+/// bundled. Then the modules list is asked what it is.
+fn unknown_here(project: &Project, reference: &str) -> Result<bool, String> {
+    if held(project, reference)?.is_some() || crate::externals::kit_module_folder(&project.root, reference).is_some() {
+        return Ok(false);
+    }
+    crate::connect::named_module_part(project, reference, "modules show")?;
+    Ok(crate::externals::bundled_module(&project.root, reference).is_none())
+}
+
+/// `--packages` lists a Node module's packages: for any other module it is refused by name.
+fn refuse_packages(flags: Flags, reference: &str) -> Result<(), String> {
+    match flags.packages {
+        true => Err(format!("--packages lists the packages of a Node module, and {reference} is not one")),
+        false => Ok(()),
+    }
+}
+
+/// What the host does for a module `lf.lock` pins as a WebAssembly component.
+fn component_line(external: &External) -> Option<String> {
+    let held = external.installed.as_ref()?;
+    let registry = held.locked.registry()?;
+    match crate::installed::ModuleManifest::parse(&registry.manifest).ok()?.runs {
+        crate::installed::Runs::Component { reaches, reaches_any_host, .. } => Some(modules_facts::component_sentence(&held.module.written(), &held.locked.version, crate::installed::Reaching { hosts: &reaches, any_host: reaches_any_host.as_deref() })),
+        crate::installed::Runs::Remote { .. } | crate::installed::Runs::Mcp { .. } => None,
+    }
 }
 
 /// A module of the bundle, not installed here, as an external in a folder of its own to be started from.
@@ -523,6 +579,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
         keeps_state: keeps_state(&running.reach),
         keeps_files: keeps_files(&running.reach),
         address_field: running.reach.address_field().map(str::to_string),
+        component: None,
     };
     if summary.kind == "plugin" {
         return Ok(summary);
@@ -585,6 +642,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
         keeps_state: false,
         keeps_files: false,
         address_field: None,
+        component: None,
     }
 }
 
@@ -829,6 +887,9 @@ impl Summary {
                 Origin::Folder { folder, runs: Runs::File(file) } => format!("from the folder {}, as its WebAssembly file {file}", folder.display()),
                 Origin::Folder { folder, runs: Runs::Source } => format!("from the folder {}, run from its source with Node", folder.display()),
             });
+        }
+        if let Some(component) = &self.component {
+            component.lines().for_each(|text| line(text.to_string()));
         }
 
         match &self.schema {

@@ -130,6 +130,16 @@ fn user_name() -> Option<String> {
     std::env::var("USERNAME").ok()
 }
 
+/// What listen-fire does not limit around a Node module and what it checks before each start, said by the code that
+/// does or does not do it: the warning of `add` and what `modules show` prints both read these lines, so they cannot
+/// drift apart.
+pub const DOES_NOT_LIMIT: [&str; 4] = [
+    "listen-fire does not limit what it does. It can reach any address, read and write any file",
+    "your user can, and start other programs.",
+    "Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm's",
+    "record of the folder names this version and checksum. It does not check the installed files again.",
+];
+
 /// The warning's lines, the first unindented.
 pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     let Warning { name, listing, node } = warning;
@@ -143,11 +153,8 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
         format!("{name} {} is a Node module, not a WebAssembly component.", node.version),
         format!("  The modules list says: npm will fetch and install up to {packages} on this machine, {user}: {} on disk.", on_disk(node.installed_bytes)),
         format!("  It runs as a program of its own, on node {} ({here}). npm {OLDEST_NPM} or later installs it.", node.engines.text()),
-        "  listen-fire does not limit what it does. It can reach any address, read and write any file".to_string(),
-        "  your user can, and start other programs.".to_string(),
-        "  Before each start, listen-fire checks that this machine recorded installing it in this project folder and that npm's".to_string(),
-        "  record of the folder names this version and checksum. It does not check the installed files again.".to_string(),
     ];
+    lines.extend(DOES_NOT_LIMIT.iter().map(|line| format!("  {line}")));
     let hosts = listing.hosts.iter().map(|host| shown(host)).collect::<Vec<_>>().join(", ");
     lines.push(match (&listing.reaches_any_host, listing.hosts.is_empty()) {
         (Some(sentence), _) => format!("  Its author says it may reach any host: {}", quoted(sentence)),
@@ -168,6 +175,7 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     });
     lines.push("  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.".to_string());
     lines.push("  It checks the list's count of packages and its install scripts against the shrinkwrap, not the size on disk.".to_string());
+    lines.push(format!("  listen-fire modules show {name} --packages lists every package."));
     lines
 }
 
@@ -178,13 +186,168 @@ fn quoted(text: &str) -> String {
 }
 
 /// A size as a person reads it, in powers of ten as npm and the list give it.
-fn on_disk(bytes: u64) -> String {
+pub(crate) fn on_disk(bytes: u64) -> String {
     let rounded = |unit: u64| (bytes + unit / 2) / unit;
     match bytes {
         0..1_000 => format!("{bytes} bytes"),
         1_000..1_000_000 => format!("{} kB", rounded(1_000)),
         _ => format!("{} MB", rounded(1_000_000)),
     }
+}
+
+/// One package of a module's shrinkwrap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+}
+
+/// The packages a module's shrinkwrap pins that the list's count of `packages` counts: the module itself, then every
+/// entry not marked `dev: true`, each once per place it is pinned at, by name and version.
+fn packages_pinned(entries: &Map<String, Value>, top: &str, version: &str) -> Vec<Package> {
+    let mut others: Vec<Package> = entries
+        .iter()
+        .filter(|(path, entry)| !path.is_empty() && entry.get("dev") != Some(&Value::Bool(true)))
+        .map(|(path, entry)| Package {
+            name: names_along(path).and_then(|names| names.last().copied()).unwrap_or(path).to_string(),
+            version: entry.get("version").and_then(Value::as_str).unwrap_or_default().to_string(),
+        })
+        .collect();
+    others.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    std::iter::once(Package { name: top.to_string(), version: version.to_string() }).chain(others).collect()
+}
+
+/// The hosts a placed module's own `package.json` says it reaches.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Declared {
+    Named(Vec<String>),
+    Any,
+}
+
+/// What an installed Node module's folder holds, read with no network and no npm: the facts the list's check records
+/// for a version, from the module's own shrinkwrap and the files on the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub packages: Vec<Package>,
+    pub installed_bytes: u64,
+    /// Packages that declare an install script, each `name@version`, sorted.
+    pub install_scripts: Vec<String>,
+    pub reaches: Declared,
+}
+
+/// The module `lf.lock` pins and the folder it is installed in.
+pub struct PlacedAt<'a> {
+    pub name: &'a str,
+    pub dir: &'a Path,
+    pub pin: &'a NodePin,
+    pub version: &'a str,
+}
+
+/// The facts of the folder `lf.lock` pins, only when npm's own record in it names the pinned package at the pinned
+/// version with the pinned integrity: a folder that is not the one the lock pins shows nothing read from it.
+/// The `Err` is what a person is told.
+pub fn read_placed(at: PlacedAt<'_>) -> Result<Placed, String> {
+    let PlacedAt { name, dir, pin, version } = at;
+    let shown_dir = format!("{MODULES_DIR}/{name}");
+    let is_folder = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let node_modules = dir.join("node_modules");
+    let package = node_modules.join(&pin.package);
+    // A link anywhere on the way would read what is not the module's folder.
+    for (path, what) in [(dir, shown_dir.as_str()), (&node_modules, "node_modules"), (&package, pin.package.as_str())] {
+        if !is_folder(path) {
+            return Err(format!("{what} is not a folder (it is missing or a link)"));
+        }
+    }
+    let most = package_max_bytes()?;
+    let read_json = |path: &Path| -> Result<Value, String> {
+        let mut bytes = Vec::new();
+        let name = path.strip_prefix(dir).unwrap_or(path).display().to_string();
+        std::fs::File::open(path).and_then(|file| file.take(most.saturating_add(1)).read_to_end(&mut bytes)).map_err(|e| format!("{name} cannot be read ({e})"))?;
+        if bytes.len() as u64 > most {
+            return Err(format!("{name} is more than {most} bytes ({PACKAGE_MAX_BYTES_ENV})"));
+        }
+        serde_json::from_slice(&bytes).map_err(|e| format!("{name} cannot be read ({e})"))
+    };
+    let record = read_json(&dir.join(PLACED_RECORD))?;
+    let said = record.get("packages").and_then(|packages| packages.get(format!("node_modules/{}", pin.package)));
+    let field = |name: &str| said.and_then(|entry| entry.get(name)).and_then(Value::as_str);
+    if field("integrity") != Some(pin.integrity.as_str()) || field("version") != Some(version) {
+        return Err(format!(
+            "{PLACED_RECORD} names {}@{} with integrity {}, and lf.lock pins {}@{version} with integrity {}",
+            pin.package,
+            field("version").map_or("no version".to_string(), shown),
+            field("integrity").map_or("none".to_string(), shown),
+            pin.package,
+            pin.integrity
+        ));
+    }
+    let shrinkwrap = read_json(&package.join(SHRINKWRAP))?;
+    let entries = shrinkwrap.get("packages").and_then(Value::as_object).ok_or_else(|| format!("{SHRINKWRAP} of {} has no \"packages\"", pin.package))?;
+    let manifest = read_json(&package.join(PACKAGE_JSON))?;
+    let lf_node = manifest.get("lfNode").and_then(Value::as_object);
+    let reaches = match (lf_node.and_then(|block| block.get("reaches")), lf_node.and_then(|block| block.get("reachesAnyHost"))) {
+        (None, Some(Value::Bool(true))) => Declared::Any,
+        (Some(names), None) => match names.as_array().and_then(|items| items.iter().map(|item| item.as_str().map(str::to_string)).collect::<Option<Vec<String>>>()) {
+            Some(names) => Declared::Named(names),
+            None => return Err(format!("{PACKAGE_JSON} of {} has an \"lfNode\".reaches that is not a list of host names", pin.package)),
+        },
+        _ => return Err(format!("{PACKAGE_JSON} of {} has no \"lfNode\" block that says the hosts it reaches", pin.package)),
+    };
+    let installed_bytes = bytes_under(&node_modules).map_err(|e| format!("node_modules cannot be measured ({e})"))?;
+    Ok(Placed {
+        packages: packages_pinned(entries, &pin.package, version),
+        installed_bytes,
+        install_scripts: pinned_facts(entries, &pin.package, version).install_scripts.into_iter().collect(),
+        reaches,
+    })
+}
+
+/// The bytes of every file under a folder, links not followed: what an install puts on the disk, as the list's check
+/// measures it.
+fn bytes_under(folder: &Path) -> std::io::Result<u64> {
+    let mut total = 0;
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total += std::fs::symlink_metadata(entry.path())?.len();
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// A folder in the system's temporary place, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The packages a listed version's shrinkwrap pins, read from the file npm fetches for it and installed nowhere: the
+/// file must be the one the entry names (its SHA-512), and the entry's count of packages and install scripts must be
+/// what the shrinkwrap pins, so a list printed here is the list `add` would install.
+pub fn fetched_packages(install: &NodeInstall<'_>) -> Result<Vec<Package>, Refusal> {
+    let npm = find_npm(install)?;
+    let not_written = |e: std::io::Error| Refusal { code: "MODULE_NOT_WRITTEN", message: format!("the package file could not be fetched into {}: {e}. {}", std::env::temp_dir().display(), install.outcome) };
+    let made = Scratch(std::env::temp_dir().join(format!("lf-modules-show-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&made.0).map_err(not_written)?;
+    let folder = std::fs::canonicalize(&made.0).map_err(not_written)?;
+    let registry = public_registry();
+    let npm = &Npm { program: &npm, folder: &folder, globalconfig: &global_settings(&npm, install)? };
+    let file = fetch(npm, install)?;
+    let bytes = read_package_file(&folder.join(&file), install)?;
+    check_bytes(&bytes, install)?;
+    let tarball = Tarball::read(&bytes, install)?;
+    let pinned = pinned_tree(&tarball, &registry, install)?;
+    as_listed(&pinned, install)?;
+    let entries = tarball.shrinkwrap.get("packages").and_then(Value::as_object).expect("pinned_tree read the packages");
+    Ok(packages_pinned(entries, &install.pin.package, install.version))
 }
 
 /// A checked install waiting beside the module's place. Dropped without `place`, its folder is removed.
@@ -1291,6 +1454,7 @@ mod tests {
                 "  npm runs none of the packages' install scripts. The modules list says: 1 of them declares one: protobufjs@7.4.0.",
                 "  Before anything from it runs, listen-fire checks that npm placed exactly the packages its shrinkwrap pins, each with the checksum it pins.",
                 "  It checks the list's count of packages and its install scripts against the shrinkwrap, not the size on disk.",
+                "  listen-fire modules show ocr=@lf/gcp-document-ai --packages lists every package.",
             ]
             .join("\n")
         );
@@ -1506,5 +1670,63 @@ mod tests {
         assert_eq!(files_in(&wrong, &[PACKAGE_JSON], PACKAGE_MAX_BYTES).unwrap_err(), "holds an entry whose header checksum is wrong (package/package.json), which npm's reader would read otherwise");
         let big = tarball(&[(b'0', "package/package.json", &"x".repeat(4096))]);
         assert_eq!(files_in(&big, &[PACKAGE_JSON], 2048).unwrap_err(), "unpacks to more than 2048 bytes, the most listen-fire reads of a package file (LF_NODE_PACKAGE_MAX_BYTES)");
+    }
+    /// A module folder as `add` leaves it, in a folder of its own that is removed when dropped.
+    fn placed_folder(integrity: &str, shrinkwrap: &str) -> (Scratch, NodePin) {
+        let made = Scratch(std::env::temp_dir().join(format!("lf-node-install-test-{}", uuid::Uuid::new_v4())));
+        let package = made.0.join("node_modules/@acme/doc");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(made.0.join(PLACED_RECORD), json!({ "packages": { "node_modules/@acme/doc": { "version": "1.0.0", "integrity": integrity } } }).to_string()).unwrap();
+        std::fs::write(package.join(SHRINKWRAP), shrinkwrap).unwrap();
+        std::fs::write(package.join(PACKAGE_JSON), json!({ "lfNode": { "reaches": ["doc.example"] } }).to_string()).unwrap();
+        let pin = NodePin { package: "@acme/doc".to_string(), start: "lf-external.yaml".to_string(), integrity: crate::node_module::tests::integrity(1), engines: crate::node_module::Engines::parse(">=24").unwrap() };
+        (made, pin)
+    }
+
+    #[test]
+    fn the_packages_listed_are_the_ones_the_count_counts_the_module_first() {
+        let shrinkwrap = json!({ "packages": {
+            "": { "name": "@acme/doc", "version": "1.0.0" },
+            "node_modules/zeta": { "version": "2.0.0" },
+            "node_modules/alpha": { "version": "1.0.0", "hasInstallScript": true },
+            "node_modules/alpha/node_modules/zeta": { "version": "1.0.0" },
+            "node_modules/tool": { "version": "9.0.0", "dev": true },
+        } });
+        let entries = shrinkwrap["packages"].as_object().unwrap();
+        let listed: Vec<String> = packages_pinned(entries, "@acme/doc", "1.0.0").iter().map(|package| format!("{}@{}", package.name, package.version)).collect();
+        assert_eq!(listed, ["@acme/doc@1.0.0", "alpha@1.0.0", "zeta@1.0.0", "zeta@2.0.0"]);
+        assert_eq!(listed.len() as u64, pinned_facts(entries, "@acme/doc", "1.0.0").packages, "the list is the list's count of packages");
+    }
+
+    #[test]
+    fn a_folder_is_read_only_when_npms_record_in_it_names_the_locked_package() {
+        let shrinkwrap = json!({ "packages": { "": { "name": "@acme/doc", "version": "1.0.0" }, "node_modules/dep": { "version": "1.0.0" } } }).to_string();
+        let (made, pin) = placed_folder(&crate::node_module::tests::integrity(1), &shrinkwrap);
+        let read = read_placed(PlacedAt { name: "@acme/doc", dir: &made.0, pin: &pin, version: "1.0.0" }).unwrap();
+        assert_eq!(read.packages.len(), 2);
+        assert_eq!(read.reaches, Declared::Named(vec!["doc.example".to_string()]));
+        assert!(read.installed_bytes > 0);
+        let (other, pin) = placed_folder(&crate::node_module::tests::integrity(2), &shrinkwrap);
+        let refused = read_placed(PlacedAt { name: "@acme/doc", dir: &other.0, pin: &pin, version: "1.0.0" }).unwrap_err();
+        assert!(refused.starts_with("node_modules/.package-lock.json names @acme/doc@1.0.0 with integrity "), "{refused}");
+        assert!(refused.contains("and lf.lock pins @acme/doc@1.0.0 with integrity"), "{refused}");
+        let gone = read_placed(PlacedAt { name: "@acme/doc", dir: &other.0.join("missing"), pin: &pin, version: "1.0.0" }).unwrap_err();
+        assert_eq!(gone, "lf-modules/@acme/doc is not a folder (it is missing or a link)");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_size_counts_every_file_and_a_link_as_itself_not_what_it_leads_to() {
+        let made = Scratch(std::env::temp_dir().join(format!("lf-node-install-test-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir_all(made.0.join("a/b")).unwrap();
+        std::fs::write(made.0.join("a/one"), [0u8; 10]).unwrap();
+        std::fs::write(made.0.join("a/b/two"), [0u8; 5]).unwrap();
+        let outside = made.0.join("outside");
+        std::fs::write(&outside, [0u8; 1000]).unwrap();
+        std::os::unix::fs::symlink(&outside, made.0.join("a/link")).unwrap();
+        std::os::unix::fs::symlink(&made.0, made.0.join("a/loop")).unwrap();
+        let link = std::fs::symlink_metadata(made.0.join("a/link")).unwrap().len();
+        let looped = std::fs::symlink_metadata(made.0.join("a/loop")).unwrap().len();
+        assert_eq!(bytes_under(&made.0.join("a")).unwrap(), 15 + link + looped);
     }
 }
