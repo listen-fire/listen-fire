@@ -18,7 +18,7 @@ mod connection;
 mod lent;
 
 #[cfg(target_arch = "wasm32")]
-wit_bindgen::generate!({ world: "limiter-component", path: "../../packages/module-kit/wit", generate_all });
+wit_bindgen::generate!({ world: "limiter-component", path: "wit", generate_all });
 
 #[cfg(target_arch = "wasm32")]
 struct Component;
@@ -649,7 +649,7 @@ pub(crate) mod tests {
 
     /// The bytes listen-fire sends a limiter module for one acquire; crates/lf's
     /// `the_acquire_listen_fire_sends_a_limiter_module_is_the_shared_fixture` holds the host to them.
-    const SENT_BY_LISTEN_FIRE: &str = include_str!("../../../packages/engine-contracts/conformance/limiter-acquire-request.json");
+    const SENT_BY_LISTEN_FIRE: &str = include_str!("../testdata/limiter-acquire-request.json");
 
     #[test]
     fn a_second_call_while_one_is_in_flight_is_answered_at_once_and_the_flag_is_let_go_however_a_call_ends() {

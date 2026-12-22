@@ -141,7 +141,7 @@ fn an_acquire_is_read_with_each_limits_rate_burst_and_concurrency() {
 }
 
 fn shared_table() -> Value {
-    serde_json::from_str(include_str!("../../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap()
+    serde_json::from_str(include_str!("../../testdata/limiter-buckets.json")).unwrap()
 }
 
 /// A limit named twice is among them: the statement could not grant it, since it counts one

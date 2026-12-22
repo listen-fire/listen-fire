@@ -437,7 +437,7 @@ mod tests {
     /// read one word one way.
     #[test]
     fn every_row_of_the_table_shared_with_the_hosts_reader_gives_its_answer() {
-        let table: Value = serde_json::from_str(include_str!("../../../crates/lf/testdata/postgres_sslmode_cases.json")).unwrap();
+        let table: Value = serde_json::from_str(include_str!("../testdata/postgres_sslmode_cases.json")).unwrap();
         let base = table["base"].as_str().unwrap();
         let cases = table["cases"].as_array().unwrap();
         assert!(cases.len() >= 20);
@@ -461,7 +461,7 @@ mod tests {
     /// Where this module and listen-fire's store read an address differently, on purpose: the table's `module` column.
     #[test]
     fn where_the_two_readers_differ_the_module_gives_its_column_of_the_shared_table() {
-        let table: Value = serde_json::from_str(include_str!("../../../crates/lf/testdata/postgres_sslmode_cases.json")).unwrap();
+        let table: Value = serde_json::from_str(include_str!("../testdata/postgres_sslmode_cases.json")).unwrap();
         let rows = table["readersDiffer"].as_array().unwrap();
         assert!(rows.len() >= 8);
         for row in rows {

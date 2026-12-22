@@ -121,7 +121,7 @@ mod tests {
     /// The table every limiter sizes its buckets by: listen-fire's tests, the module kit's and
     /// the TypeScript limiter's read it too.
     fn shared_sizes() -> Value {
-        serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap()
+        serde_json::from_str(include_str!("../testdata/limiter-buckets.json")).unwrap()
     }
 
     #[test]

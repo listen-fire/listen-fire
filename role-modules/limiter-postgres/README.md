@@ -118,5 +118,18 @@ corepack pnpm --filter @lf/postgres-limiter-module build:component
 It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace, built against the kit's `limiter-component` world, whose monotonic clock times the bound on the database. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
-cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --lib
+corepack pnpm --filter @lf/postgres-limiter-module test
 ```
+
+That is `cargo test --locked --lib` in this folder.
+
+## Copies of listen-fire's files
+
+The module reads four things that listen-fire's main repository owns. Each is a copy in this folder, so the folder builds and tests on its own, in a repository of its own too. A test in listen-fire's main repository (`scripts/module-export/move-module.test.mjs`) fails by name when a copy differs from its original:
+
+- `wit/`: the kit's WIT, `packages/module-kit/wit` (its `limiter-component` world).
+- `testdata/limiter-acquire-request.json`: `packages/engine-contracts/conformance/limiter-acquire-request.json`, the bytes listen-fire sends for one acquire.
+- `testdata/limiter-buckets.json`: `packages/engine-contracts/conformance/limiter-buckets.json`, the table every limiter sizes its buckets by.
+- `testdata/postgres_sslmode_cases.json`: `crates/lf/testdata/postgres_sslmode_cases.json`, the rows listen-fire's own Postgres reader reads too.
+
+Change the original in the main repository, then copy it here: the copies are never edited by hand.

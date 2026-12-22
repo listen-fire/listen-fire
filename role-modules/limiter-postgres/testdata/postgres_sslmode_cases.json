@@ -1,0 +1,40 @@
+{
+  "about": "Every Postgres address listen-fire reads treats sslmode by one rule. The store's reader (crates/lf/src/pg_tls.rs) and the Postgres limiter module's (role-modules/limiter-postgres/src/settings.rs) each read this file and must give each row's answer. tls: TLS is required and the certificate's chain and host name are checked. plain: plain text, only because sslmode is disable. refused: the address is refused before any connection, naming sslmode.",
+  "base": "postgres://u:p@db.example.com/x",
+  "cases": [
+    { "query": "", "result": "tls", "why": "no sslmode reads as verify-full" },
+    { "query": "?application_name=x", "result": "tls", "why": "no sslmode among other options" },
+    { "query": "?sslmode=disable", "result": "plain" },
+    { "query": "?sslmode=prefer", "result": "tls", "why": "prefer no longer falls back to plain text" },
+    { "query": "?sslmode=require", "result": "tls", "why": "require checks the chain and the host name" },
+    { "query": "?sslmode=verify-ca", "result": "tls", "why": "verify-ca checks the host name too" },
+    { "query": "?sslmode=verify-full", "result": "tls" },
+    { "query": "?application_name=x&sslmode=verify-full&connect_timeout=5", "result": "tls" },
+    { "query": "?application_name=x&sslmode=disable&connect_timeout=5", "result": "plain" },
+    { "query": "?sslmode=allow", "result": "refused", "why": "allow tries plain text first" },
+    { "query": "?sslmode=", "result": "refused", "why": "an empty value" },
+    { "query": "?sslmode", "result": "refused", "why": "no value" },
+    { "query": "?sslmode=no-verify", "result": "refused", "why": "an unknown word" },
+    { "query": "?sslmode=VERIFY-FULL", "result": "refused", "why": "a wrong case" },
+    { "query": "?sslmode=Disable", "result": "refused", "why": "a wrong case is never plain text" },
+    { "query": "?sslmode=disable&sslmode=require", "result": "tls", "why": "given twice: the last" },
+    { "query": "?sslmode=require&sslmode=disable", "result": "plain", "why": "given twice: the last" },
+    { "query": "?sslmode=disable&sslmode=allow", "result": "refused", "why": "given twice: the last, which is refused" },
+    { "query": "?%73slmode=disable", "result": "plain", "why": "the name percent encoded" },
+    { "query": "?sslmode=%64isable", "result": "plain", "why": "the value percent encoded" },
+    { "query": "?%73%73%6C%6D%6F%64%65=%64%69%73%61%62%6C%65", "result": "plain", "why": "every letter percent encoded" },
+    { "query": "?sslmode=%72equire", "result": "tls" },
+    { "query": "?%73slmode=require", "result": "tls" }
+  ],
+  "readersDifferAbout": "Where the two readers read an address differently, on purpose: each reader's test gives its own column. {ca} stands for a PEM file of certificate authorities. The store reads what tokio-postgres reads, and sslrootcert; the module reads fewer options and refuses the rest by name, because it connects through the host's lent connection and takes its authorities from the install field lf_tls_roots.",
+  "readersDiffer": [
+    { "url": "postgres://u:p@db.example.com/x?sslrootcert={ca}", "store": "tls", "module": "refused", "why": "the store's private authority; the module's is lf_tls_roots" },
+    { "url": "postgres://u:p@db.example.com/x?hostaddr=127.0.0.1", "store": "tls", "module": "refused", "why": "the module connects to the URL's host only" },
+    { "url": "postgres://u:p@db.example.com/x?sslcert=/c.pem", "store": "refused", "module": "refused", "why": "a client certificate: read by neither" },
+    { "url": "postgres://u:p@db.example.com/x?sslkey=/k.pem", "store": "refused", "module": "refused", "why": "a client key: read by neither" },
+    { "url": "postgres://u:p@db.example.com/x?ssl=true", "store": "refused", "module": "refused", "why": "ssl=true is the Node driver's, read by neither" },
+    { "url": "postgres://u:p@db.example.com/x?no_such_option=1", "store": "refused", "module": "refused", "why": "an option neither knows" },
+    { "url": "postgres://u:p?w@db.example.com/x", "store": "refused", "module": "refused", "why": "a ? before the first @: where the options begin is read two ways" },
+    { "url": "postgres://u:p/w@db.example.com/x", "store": "refused", "module": "refused", "why": "a / before the first @: where the path begins is read two ways" }
+  ]
+}
