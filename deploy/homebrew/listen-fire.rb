@@ -8,7 +8,7 @@ class ListenFire < Formula
   version "0.12.0-rc.4"
   license "Apache-2.0"
 
-  # The built-in modules are TypeScript and need Node once a system is connected.
+  # The web plugins are TypeScript and need Node.
   depends_on "node"
 
   on_macos do

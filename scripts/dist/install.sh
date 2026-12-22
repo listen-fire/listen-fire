@@ -3,7 +3,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/listen-fire/listen-fire/main/scripts/dist/install.sh | sh
 # The archive's checksum is verified against the release's SHA256SUMS before
 # anything is installed. Lays down <prefix>/bin/listen-fire and <prefix>/share/lf/modules
-# (the built-in modules listen-fire finds beside its binary).
+# (the web plugins, which listen-fire finds beside its binary; every other module comes by `listen-fire add`).
 #
 #   LF_VERSION=0.1.0   install that release (default: the latest listen-fire release)
 #   LF_BASE_URL=<url>  fetch the archive and SHA256SUMS from there (a mirror, or a test)

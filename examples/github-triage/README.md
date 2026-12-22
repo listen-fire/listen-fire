@@ -120,6 +120,8 @@ You need:
 ```
 listen-fire init triage && cd triage
 cp <this folder>/movements/triage.mvt movements/
+listen-fire add @lf/github
+listen-fire add @lf/slack
 listen-fire connect @lf/github
 listen-fire credential add --module @lf/github my_github   # the token; enter for api.github.com
 listen-fire connect @lf/slack                             # enter generates its webhook secret
