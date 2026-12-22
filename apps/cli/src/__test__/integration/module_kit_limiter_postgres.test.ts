@@ -76,11 +76,9 @@ test('a limiter that grants everything fails each case that counts, by name, and
 
 test('limiter=@lf/postgres passes the limiter contract, the refused requests, the bucket sizes, two callers and the database going away', { timeout: 600_000 }, (t) => {
   const ran = kit(limiterFolder(t, 'postgres'), 'url');
-  // Two of the module's own answers fail today, each by name: an unknown method is refused as bad_request (not
-  // method_not_implemented), and a call to a database that passes nothing for 15 s waits it out and is granted. When the
-  // module is fixed, this run ends `no failures.`, exit 0, and these two lines go.
-  assert.deepEqual(failed(ran.out), ['a method it does not have', 'the database never answers'], ran.out);
-  assert.equal(ran.code, 1, ran.out);
+  assert.deepEqual(failed(ran.out), [], ran.out);
+  assert.ok(ran.out.includes('no failures.'), ran.out);
+  assert.equal(ran.code, 0, ran.out);
   for (const line of [
     'no window of a rate limit passes more than its calls, and callers retrying get the bucket plus the refill ',
     'the 35 refused requests     each of 35 refused as bad_request with the table\'s text',
