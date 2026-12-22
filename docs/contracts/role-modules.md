@@ -39,6 +39,7 @@ This page carries no version number of its own. It describes `listen-fire` from 
   world limiter-component {
     import host;
     import net;
+    import wasi:clocks/monotonic-clock@0.3.0;
     export limiter;
   }
   ```

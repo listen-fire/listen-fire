@@ -143,9 +143,13 @@ world adapter-component-state-files {
   export scoped-adapter;
 }
 
+/// A module that fills the limiter role is lent `host`'s log, the connection it
+/// is given (`net`), and a clock that only counts forward, so it can bound the
+/// time its database takes.
 world limiter-component {
   import host;
   import net;
+  import wasi:clocks/monotonic-clock@0.3.0;
   export limiter;
 }
 
