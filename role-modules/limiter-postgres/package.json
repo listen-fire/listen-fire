@@ -15,6 +15,7 @@
     "role": "limiter",
     "component": "dist/limiter-postgres.wasm",
     "capabilities": ["connect"],
-    "reaches": []
+    "reaches": [],
+    "kit": {}
   }
 }

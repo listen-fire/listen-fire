@@ -101,13 +101,21 @@ A URL that gives `sslmode` twice takes the last, as the Node limiter's parser di
 
 The URL begins with `postgres://` or `postgresql://`; any other is refused. A refusal of the settings is a fixed text, or names one of the options this module refuses on purpose (`sslrootcert`, `sslcert`, `sslkey`, `hostaddr`, `ssl`) or a count; any other option is refused as "an option this module does not read", and a URL whose first `@` comes after its first `/` or `?` is refused; none quotes the URL. An error from the driver is said by its kind and, for a statement the server refused, its SQLSTATE; the driver's and the server's own texts are not passed on. What listen-fire said about a connection is kept, with the database's host and port taken out.
 
+## Running the kit's test run
+
+```
+listen-fire modules test role-modules/limiter-postgres --setting url=postgres://user:password@127.0.0.1:5432/lf_kit?sslmode=disable
+```
+
+The database is one you start for the run and throw away: the run opens its own connections to it, cuts and silences them, and leaves its rows behind (every key it uses is new for the run). The address is never in the package's `lf.kit` block; the run refuses a block that gives one. Without `--setting url=…` it judges the cases that need no database, names the rest as not judged, and ends with exit 2, which is no verdict on the module.
+
 ## Building
 
 ```
 corepack pnpm --filter @lf/postgres-limiter-module build:component
 ```
 
-It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
+It builds `dist/limiter-postgres.wasm` for `wasm32-wasip2`, in a `target` folder beside this file. The crate is its own Cargo workspace, built against `wit/limiter-timed.wit`: the kit's `limiter-component` world and the host's monotonic clock, which times the bound on the database. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
 cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --lib
