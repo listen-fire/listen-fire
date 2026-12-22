@@ -425,6 +425,9 @@ async fn interrupted() {
 
 async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
     if facts.role.is_some() {
+        if let Some(var) = contract_number_overridden(&|var| std::env::var_os(var).map(|value| value.to_string_lossy().into_owned())) {
+            return Err(Stop::Kit(format!("{var} is set in this environment: the kit judges a module that fills a role at the role contract's own numbers, so a run under another is no verdict; unset it and run again")));
+        }
         return roles::tested(&facts, options).await;
     }
     if facts.fake.is_none() {
@@ -788,9 +791,27 @@ fn counted_requests(methods: impl Iterator<Item = String>) -> String {
     by_method.into_iter().map(|(method, n)| format!("{n} {method} {}", if n == 1 { "request" } else { "requests" })).collect::<Vec<_>>().join(", ")
 }
 
+/// The first of the operator's variables that change a number a role module's cases are judged at (the file cap, a role's
+/// deadline) that `read` finds set. Its bridge and the kit's own project inherit the kit's environment.
+fn contract_number_overridden(read: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    use crate::role_contract::{FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV, OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV};
+    [FILE_MAX_BYTES_ENV, OCR_DEADLINE_ENV, FILES_DEADLINE_ENV, WAKE_DEADLINE_ENV].into_iter().find(|var| read(var).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_role_run_under_another_file_cap_or_deadline_is_no_verdict() {
+        let set = |name: &'static str| move |var: &str| (var == name).then(|| "100".to_string());
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_FILE_MAX_BYTES")), Some("LF_ROLE_FILE_MAX_BYTES"));
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_FILES_DEADLINE_MS")), Some("LF_ROLE_FILES_DEADLINE_MS"));
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_OCR_DEADLINE_MS")), Some("LF_ROLE_OCR_DEADLINE_MS"));
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_WAKE_DEADLINE_MS")), Some("LF_ROLE_WAKE_DEADLINE_MS"));
+        assert_eq!(contract_number_overridden(&set("LF_ROLE_MODELS_CALLS_IN_FLIGHT")), None, "how many calls run at once is not a number a case is judged at");
+        assert_eq!(contract_number_overridden(&|_| None), None);
+    }
     use super::tool::Place;
 
     fn to_refuse(expect: &str, may_reach: Vec<facts::RequestPattern>) -> facts::RefusedDelivery {

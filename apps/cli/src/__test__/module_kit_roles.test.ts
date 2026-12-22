@@ -409,6 +409,17 @@ test('the kit\'s variables set by hand to an ordinary project are ignored there,
   assert.deepEqual({ code: byHand.code, out: byHand.out, err: byHand.err.replace(ignored, '') }, before, 'the project loads its module as it did without them');
 });
 
+test('a role module\'s run with the file cap or a role\'s deadline set in its environment is no verdict, and names the variable', (t) => {
+  for (const variable of ['LF_ROLE_FILE_MAX_BYTES', 'LF_ROLE_FILES_DEADLINE_MS']) {
+    const [bin, argv] = lfCommand(['modules', 'test', folder(t)]);
+    const ran = spawnSync(bin, argv, { encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', [variable]: '100' } });
+    const out = `${ran.stdout}${ran.stderr}`;
+    assert.equal(ran.status, 2, out);
+    assert.ok(out.includes(`${variable} is set in this environment: the kit judges a module that fills a role at the role contract's own numbers`), out);
+    assert.ok(!out.includes('FAIL'), out);
+  }
+});
+
 test('a module that fills the wake role is refused with its code, as the kit\'s own error', (t) => {
   const ran = kit(folder(t, { role: 'wake' }));
   assert.equal(ran.code, 2, ran.out);
