@@ -3,7 +3,7 @@
 //! and `probe.*` requests that drive the lent connection and the instance's
 //! failures.
 
-wit_bindgen::generate!({ world: "limiter-component", path: "../../../../../packages/module-kit/wit" });
+wit_bindgen::generate!({ world: "limiter-component", path: "../../../../../packages/module-kit/wit", generate_all });
 
 use std::cell::RefCell;
 use std::rc::Rc;
