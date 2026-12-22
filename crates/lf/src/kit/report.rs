@@ -82,6 +82,8 @@ pub struct Left {
     pub why: String,
     /// `22 judgments need a database, and none was given`.
     pub verdict: String,
+    /// The setting a database is given through, alone, for a run left for the want of one; the report's `databaseSetting`. None when the manifest marks no setting an address, so none can be named.
+    pub database_setting: Option<String>,
 }
 
 impl RoleJudged {
@@ -467,13 +469,19 @@ impl Report {
                     Js::Obj(coverage)
                 }
                 Covered::Functions(c) => Js::Obj(obj! { "functions" => count(&c.functions), "failures" => Js::strings(&c.failures) }),
-                Covered::Role(judged) => Js::Obj(obj! {
-                    "role" => Js::str(judged.role.name()),
-                    "judgments" => Js::Arr(judged.judgments.iter().map(|j| Js::Obj(obj! { "name" => Js::str(j.name), "ok" => Js::Bool(j.failures.is_empty()), "says" => if j.failures.is_empty() { Js::str(&j.says) } else { Js::Null }, "failures" => Js::strings(&j.failures) })).collect()),
-                    "notJudged" => Js::Arr(judged.not_judged().iter().map(|name| Js::str(*name)).collect()),
-                    "notJudgedBecause" => judged.left.as_ref().map_or(Js::Null, |left| Js::str(&left.why)),
-                    "notApplicable" => Js::Arr(super::roles::not_applicable(judged.role).iter().map(|(name, why)| Js::Obj(obj! { "name" => Js::str(*name), "why" => Js::str(*why) })).collect()),
-                }),
+                Covered::Role(judged) => {
+                    let mut coverage = obj! {
+                        "role" => Js::str(judged.role.name()),
+                        "judgments" => Js::Arr(judged.judgments.iter().map(|j| Js::Obj(obj! { "name" => Js::str(j.name), "ok" => Js::Bool(j.failures.is_empty()), "says" => if j.failures.is_empty() { Js::str(&j.says) } else { Js::Null }, "failures" => Js::strings(&j.failures) })).collect()),
+                        "notJudged" => Js::Arr(judged.not_judged().iter().map(|name| Js::str(*name)).collect()),
+                        "notJudgedBecause" => judged.left.as_ref().map_or(Js::Null, |left| Js::str(&left.why)),
+                        "notApplicable" => Js::Arr(super::roles::not_applicable(judged.role).iter().map(|(name, why)| Js::Obj(obj! { "name" => Js::str(*name), "why" => Js::str(*why) })).collect()),
+                    };
+                    if let Some(setting) = judged.left.as_ref().and_then(|left| left.database_setting.as_ref()) {
+                        coverage.insert("databaseSetting".into(), Js::str(setting));
+                    }
+                    Js::Obj(coverage)
+                }
             },
             "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
                 Js::Obj(obj! {

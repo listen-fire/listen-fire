@@ -149,7 +149,7 @@ fn left_without(setting: Option<&str>) -> Left {
         Some(setting) => format!("no database (give one with --setting {setting}=postgres://…?sslmode=disable)"),
         None => "no database (the module's manifest marks no setting as the database's address, so none can be given)".to_string(),
     };
-    Left { why, verdict: format!("{} judgments need a database, and none was given", CASES.len()) }
+    Left { why, verdict: format!("{} judgments need a database, and none was given", CASES.len()), database_setting: setting.map(str::to_string) }
 }
 
 /// The run: section 2.0 asked of the module itself, then, with a database, the module connected through the relay and the
@@ -881,6 +881,28 @@ mod tests {
             judged.judgments[0] = RoleJudgment::of("manifest", Err(vec!["the manifest names no role".into()]));
         }
         assert_eq!(failed.exit_code(), 1, "a failure is a verdict, whatever was left");
+    }
+
+    #[test]
+    fn the_report_names_the_setting_a_database_is_given_through_only_when_the_run_was_left_for_the_want_of_one() {
+        let report_of = |left: Option<Left>| Report {
+            module: "limiter=@lf/postgres".into(),
+            written_to: "kit-report.json".into(),
+            rests_on: RestsOn::NoVendor,
+            coverage: Covered::Role(RoleJudged { role: Slot::Limiter, judgments: Vec::new(), left }),
+            messages: None,
+            passes: vec![],
+            delivered: vec![],
+            refused: vec![],
+            used: vec![],
+        };
+        let coverage = |report: Report| report.to_json().get("coverage").cloned().expect("a coverage");
+        let without = coverage(report_of(Some(left_without(Some("url")))));
+        assert_eq!(without.get("databaseSetting").and_then(Js::as_str), Some("url"));
+        assert!(without.get("notJudgedBecause").and_then(Js::as_str).is_some_and(|why| why.contains("--setting url=")), "the sentence stays");
+        for other in [report_of(None), report_of(Some(left_without(None)))] {
+            assert!(coverage(other).get("databaseSetting").is_none(), "present only when a setting can be named");
+        }
     }
 
     #[test]

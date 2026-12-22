@@ -466,6 +466,15 @@ test('a limiter given no database is judged on section 2.0 alone, names each cas
   assert.ok(!ran.out.includes('FAIL'), ran.out);
 });
 
+test("a limiter given no database names, in its report, the setting a database is given through", (t) => {
+  const at = probeFolder(t);
+  const ran = kit(at);
+  assert.equal(ran.code, 2, ran.out);
+  const coverage = (JSON.parse(readFileSync(join(at, 'kit-report.json'), 'utf8')) as { coverage: Record<string, unknown> }).coverage;
+  assert.equal(coverage.databaseSetting, 'target');
+  assert.equal(coverage.notJudgedBecause, 'no database (give one with --setting target=postgres://…?sslmode=disable)');
+});
+
 test('a database address that asks for TLS, or one given in the block, is refused by name before anything starts, its password never printed', (t) => {
   for (const address of ['postgres://lf:pw-never-printed@127.0.0.1:9/lf_kit', 'postgres://lf:pw-never-printed@127.0.0.1:9/lf_kit?sslmode=require']) {
     const ran = kitWith(probeFolder(t), ['--setting', `target=${address}`]);
