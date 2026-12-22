@@ -1,5 +1,79 @@
 # @listen-fire/slack
 
+## 0.16.0
+
+### Minor Changes
+
+- c03f7d2: Four numbers of a call are now settings, with today's number as the default: `rate_limit_wait_seconds` (120) and `rate_limit_waits` (3) for how long and how often a run's call sits out Slack's rate limit, `refused_token_seconds` (30) for how long a token Slack refused is not sent again, and `cache_seconds` (60) for how long the users, a channel and its members are kept. A rate limit the call does not wait out now names the setting that raises it. Give them at connect with `--setting`.
+- 54960d4: Slack now moves a file's bytes as a stream, and ships as a WebAssembly component that declares `files`. A program can read a file shared on a message with `File.read`, or pass it on, and a message can post a file from another system or an earlier step, up to listen-fire's limit of 100 MiB for one file.
+  
+  A download makes two requests: `files.info` describes the file, then the module fetches the private link Slack names, both with the bot token. The module hands the link's body to listen-fire as it arrives, in pieces, with the size and type `files.info` states, and never holds the file. The token goes to a link only when it is `https` on `files.slack.com`, or on the origin of the API base URL the module was given; a link on any other host, another port, or with a name and password in it is refused by name before any request, and a redirect from the link is refused, since it would carry the token, and a redirect from a Web API request is not followed either. Slack answers a link it will not serve with an HTML page, so a link that answers HTML where the file's own type is not HTML fails by name and stores nothing, as does a download that ends at another length than `files.info` states. A 401 or 403 names the `@lf/slack` credential to reconnect. Neither the token nor the link appears in a failure's text, its causes or a log line: the text names the file and the link's host.
+  
+  An upload asks for an upload address with the stored file's length (`files.getUploadURLExternal`), posts the file to it as one request that declares its length and carries no `Authorization` header, then completes it to the channel (`files.completeUploadExternal`). The address is used only on the same two origins as a download. The module reads the file from listen-fire's store again for each attempt. A file value with no length (one made from a web address) is refused as not applied, before any request, and the text says to pass a file that came from a module or was stored. Nothing is in the channel until the upload is completed, so a failure to get the address, to use it, or to post the bytes is reported as not applied, whatever the status. The post of the bytes is sent again after a server error or a lost answer, as a read is. A failure of the completion follows the write rule: a refusal by Slack is not applied, and any other failure may have been applied.
+  
+  `lf.reaches` gains `files.slack.com`.
+  
+  ### Breaking
+  
+  - `SlackAdapter.resolveFileRef` is now `SlackAdapter.download`, and answers `{ source, size, contentType }`. `slackModule` still answers `resolveFileRef` to the host.
+  - `SlackSources` no longer takes `readFile` or `nodeHandover`; it takes `files` (`{ read(file) }`, the stored file's bytes as chunks) and its `fetch` is the host's streaming fetch. `SlackWriteHost` takes `files` where it took `readFile`.
+  - `SlackHosted.readFile` is gone: listen-fire stores a file from another system before a write is sent, and the module reads it with `ctx.files.read`.
+  - `NodeFileHandover`, `NodeFileBytes`, `nodeFileBytes` and `NO_FILE_BYTES_IN_A_COMPONENT` are gone, with `file_bytes.ts` and `node_stream.ts`. `slackSourcesFrom` and `readFileFromContext` are gone; `slackSourcesWith(ctx, hosted)` takes a module context that lends file streams and `SlackHosted` as its second argument, and `defineSlackModule(hosted)` takes `SlackHosted` where it took `{ hosted, node }`.
+  - `SlackAdapter` is no longer replaced by a Node subclass in `index`.
+  - A file made in a program from a web address is no longer uploaded: it has no length, so the write is refused as not applied before any request, and the text says to pass a file that came from a module or was stored instead.
+  - A Slack module served by Node cannot read or send a file from a file argument in this release. The first use fails with `files are served to a module built as a component in this release`.
+  - A Slack lookup setting (`lookup_timeout_ms`, `lookup_retries`, `lookup_failure_cache_ms`) that is not a whole number in range now fails by the setting's name. It was the default, silently. Fix the value or remove the setting.
+- ebc1485: A walk of a channel's `Messages` with no time bound and no `LIMIT` used to return Slack's newest 200 messages and stop. It now reads every page of the channel's history, 200 messages a page, and fails naming the channel, the pages read and the setting `history_pages` when the history is longer than that setting allows (default 25 pages, 5,000 messages). A walk with a `LIMIT` and no `ORDER BY` stops at the page that holds it, also when its `WHERE` tests something Slack cannot (anything but the time): listen-fire reads the history a page at a time, newest first, and stops once it has the messages it asked for. A walk ordered oldest first, as in `channel-[m:Messages ORDER BY m.Timestamp ASC LIMIT 10]->`, has to read the whole history before it can take the first ten, so it reads up to `history_pages` pages and fails past them like a walk with no `LIMIT`. `Replies`, `Members`, `Users` and `Channels` are always read whole, with or without a `LIMIT`. A walk with a time bound that used to end at the page limit with a line in the module's log now fails the same way, where before it returned the pages it had.
+  
+  ### Breaking
+  
+  - A program that took a channel's newest 200 messages by walking `Messages` with no bound now gets the whole history, or a failure. Add a `LIMIT` in Slack's own order (no `ORDER BY`), or a time bound, or raise `history_pages`.
+- 122c954: A channel's `Members`, the workspace's `Users` and the roster an `@[Name]` mention is matched against used to be Slack's first page only, so a channel of more than 1000 members, or a workspace of more than 1000 users, came back short and nobody was told. They now read every page. A read longer than a setting allows fails naming what it was reading and the setting: `member_pages` (pages of 1000 members, default 100) and `user_pages` (pages of 1000 users, default 50), given at connect with `--setting`. A cursor Slack gives twice fails the read too.
+  
+  ### Breaking
+  
+  - A program that relied on `Members` or `Users` being short now gets all of them, or a failure.
+  - A message with an `@[Name]` mention now fails the write, with nothing posted, when the channel's members or the workspace's users cannot be read: Slack refuses the list, its rate limit outlasts the retries, or the list is longer than `user_pages` or `member_pages` allows. The failure names the mention and why. Before, the message was posted with the bare name, and the person was not notified.
+- c58f89f: A thread's `Replies` (25 pages of 200) and the workspace's channel list (50 pages of 1000) used to stop at their page limit with a line in the module's log, and return the pages they had: a long thread came back short, and a channel past the limit read as "not found". They now fail naming what was being read, the pages read and the setting that raises the limit: `replies_pages` (default 25) and `channel_pages` (default 50), given at connect with `--setting`. A cursor Slack gives twice fails the read too.
+  
+  ### Breaking
+  
+  - A program that read a thread of more than 5,000 replies, or a workspace of more than 50,000 channels, and took what came back, now gets a failure. Raise the setting.
+
+### Patch Changes
+
+- 54a290d: A Slack write that Slack refuses with an error code is now reported as "not applied" (`write_not_applied`), and the engine does not send it again. A message to a channel that does not exist (`channel_not_found`), a reaction on a message that is gone, or blocks Slack refuses (`invalid_blocks`, still with Slack's own words) are examples. Before, these were plain errors (`adapter_error`), which the engine treats as retryable. A write answered with a 408, or with `internal_error`, `fatal_error`, `service_unavailable` or `request_timeout`, or with an answer that is not JSON or has neither `ok` nor an error code, or with a 200 whose body could not be read to the end, is reported as "may have been applied". Slack's own words for these say some of the work may have happened, so the write is not sent again. The rule behind it is unchanged: a read is sent again after a 429, a 5xx other than 501 or a lost connection, and a write only after a 429 or when the connection was never made. A read answered with a 408 is not sent again.
+  
+  A post, reply or reaction first makes sure the bot is in the channel, which is a write of its own. If joining fails, the write is now reported as "not applied" with "could not join channel C1, so nothing was posted", because the message was never sent. Before, a server error on the join said the message may have been applied.
+  
+  A bot token Slack refuses (a 401, or `invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`) now says so and names the `@lf/slack` credential to reconnect. Any call with that token fails at once for the next 30 seconds without being sent, so a run does not ask Slack again for each thing it reads.
+  
+  A field a run reads from Slack that Slack answers by a second request (a message's `Mentions App`, `User Email` and `Sent By This App`, and `Pressed By Email` on a button press) is now asked through the client that tries again after a server error and waits out a rate limit. Before, a run read it through the delivery's short, never retried lookup, so one server error made the value unknown. A delivery still reads these through the short lookup.
+  
+  A channel's description offers the workspace's channel names as values of its `Name` field. If listing the channels fails, the failure is now kept for 5 seconds, so the engine asking for the description again does not ask Slack again, and the description comes without the names. Before, each description asked, with all its tries.
+  
+  The module no longer uses Node except to hand a download to the engine and to give a host a file's bytes as a `Buffer`, so it is ready to be built as a WebAssembly component once file bytes can move without Node. It stays a Node served module for now. The answers kept for a few seconds are now dropped by the clock when they are asked for again, not by a timer.
+  
+  The types now say a file's bytes are a `Uint8Array` (a `Buffer` is one, and still works). `SlackApiError` has a `writeOutcome` member on a failed write.
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.15.0
 
 ### Minor Changes

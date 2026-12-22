@@ -1,5 +1,61 @@
 # @listen-fire/telegram
 
+## 0.16.0
+
+### Minor Changes
+
+- b4f65e3: `listen-fire check` now refuses a Telegram write that the module would have refused only when it ran. A new message written to the connection's `Messages` must name its `Chat Id`, and a reply written to a message's `Replies` must not. The module still refuses both at run time, for a host that does not check.
+  
+  A reply is now its own record type, `Reply`, written along `Replies` from a message or from another reply. It has the fields `Text` and `Reply Markup` to write, and a `Chat Id` and `Message Id` to read, and it has no writable `Chat Id`. What a program reads is unchanged: a listen on `Messages` delivers a `Message` with the same fields, and a walk reads nothing along `Replies`.
+  
+  ### Breaking
+  
+  - A program that writes to `-[:Messages]->` with no `Chat Id` passed `listen-fire check` before and now fails it with `MOV_WRITE_MISSING_REQUIRED_FIELD`. It also failed when it ran.
+  - A program that writes a reply with a `Chat Id` passed `check` before and now fails it. It also failed when it ran.
+  - A handle returned by a reply write is a `Reply`, where it was a `Message`. A function whose parameter is typed `<bot-[:Messages]->>` no longer takes it. Type the parameter as `<m-[:Replies]->>`, where `m` is the message the reply was written to.
+- 0f55f06: Telegram now moves a file's bytes as a stream, and ships as a WebAssembly component that declares `files`. A program can read a file that comes on a Telegram message with `File.read`, or pass it on, up to the 20 MB Telegram lets a bot download.
+  
+  A download hands Telegram's answer to listen-fire as it arrives, in pieces, together with the size Telegram states. The module never holds the file, and the answer to `resolveFileRef` is "stored as this file". A download that Telegram cuts short, or that ends at another length than it stated, fails to store and listen-fire names the file and both lengths. Before, the module turned the download into a Node stream, which a component cannot do, and refused to move file bytes as a component.
+  
+  Telegram's file address holds the bot token. A failed download says which file and the status, and the token is taken out of every error, cause and log line the module makes. The answer carries no address for listen-fire to fetch.
+  
+  Telegram's sends carry no file, so none changed.
+  
+  ### Breaking
+  
+  - `TelegramAdapter.resolveFileRef` is now `TelegramAdapter.download`, and answers `{ source, size, contentType }`. `telegramModule` still answers `resolveFileRef` to the host.
+  - `telegramSourcesFrom` is gone. `telegramSourcesWith` replaces it and takes a module context that lends file streams.
+  - `node_stream.ts` is gone, and so is the Node stream the module made from a download.
+  - A module served by Node cannot read or create a file from a file argument in this release. The first use fails with `files are served to a module built as a component in this release`.
+
+### Patch Changes
+
+- 6652095: Telegram now sends a read again when it fails. Looking up a file at Telegram (the first step of a download) and fetching the file's bytes are tried up to four times after a 429, a 5xx other than 501 or a lost connection. Telegram says how long to wait in the answer's body (`parameters.retry_after`), so that is what is waited, and a `Retry-After` header wins when there is one: at least 1 second, at most 120, otherwise a short, growing wait. All the waiting on one request adds up to at most 20 seconds, and a wait that does not fit in what is left fails the call at once. Before, a lookup that failed once failed the file. When the tries are spent, the error reads "Telegram getFile failed: HTTP 500 after 4 attempts (waited 3.2s)".
+  
+  A send is never sent again once Telegram may have acted on it. A message, a reply, an answer to a button press, a keyboard edit or a webhook change that gets a 5xx or a 408, or whose answer is lost, is sent once, and the error says "the write may have been applied, so it was not sent again". A send Telegram refuses with a 429, or that never reached Telegram, is tried again, after the wait Telegram asked for. A send Telegram refuses with another 4xx (a chat that does not exist, a malformed keyboard) keeps its words, "Telegram sendMessage failed (status 400, code 400): Bad Request: chat not found". What changes for you: a send Telegram refuses with a 4xx is now reported as "not applied" (`write_not_applied`) and the engine does not send it again; before it was a plain error (`adapter_error`), which the engine treats as retryable. A 429 used to fail the send at once; it now waits and tries again, and fails at once, as "not applied", when Telegram asks for more waiting than the 20 seconds allowed. A 401 says Telegram refused the bot token and names the `@lf/telegram` credential to reconnect.
+  
+  Telegram's addresses hold the bot token, and the retry errors name the request. The token is now left out of every error the client throws and every retry line it logs, whatever the host's fetch quotes, in the vendor's own description of a refusal too. An aborted request is still an abort after the token is taken out.
+  
+  The module no longer uses a Node stream except to hand a download to the engine, so it is ready to be built as a WebAssembly component once file bytes can move without Node. It stays a Node served module for now.
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.15.0
 
 ### Minor Changes

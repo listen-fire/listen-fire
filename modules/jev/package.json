@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/jev",
   "license": "Apache-2.0",
-  "version": "0.12.14",
+  "version": "0.12.15",
   "description": "Jev (Typesafe AI's non-generative judge) as two cheap classifier plugins: `jev.score(subject, question)`, how likely a statement is true, and `jev.classify(subject, labels, question)`, which of a few labels fits. Each call is priced and counts against the run's cost cap. listen-fire runs it as the component it ships (`dist/jev.wasm`) and serves it with serve-module.",
   "engines": {
     "node": ">=24.20.0 <25"

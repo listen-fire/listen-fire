@@ -1,5 +1,32 @@
 # @listen-fire/airtable
 
+## 0.16.0
+
+### Minor Changes
+
+- dcdc56f: Six numbers of the Airtable module are now settings, with today's number as the default: `webhook_pages` (1000 pages of a webhook's changes a ping reads), `retry_attempts` (5) and `retry_budget_seconds` (45) for how a failed request is tried again, and `schema_cache_seconds` (600), `schema_reread_seconds` (60) and `schema_evidence_reread_seconds` (30) for how long base and table names are kept. A value outside its range fails by the setting's name. Give them at connect with `--setting`.
+
+### Patch Changes
+
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.15.2
 
 ### Patch Changes

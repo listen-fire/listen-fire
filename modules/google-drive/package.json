@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/google-drive",
   "license": "Apache-2.0",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Google Drive and Google Sheets as one module, built as a WebAssembly component: granted folders and files (their children and fields; folder and file creates, copies and grants) and granted spreadsheets (their tables, tabs, named cells and cells: read, append, unique-by overwrite, create and share). Also the Google OAuth constants it signs in with (google_oauth.ts).",
   "engines": {
     "node": ">=24.20.0 <25"

@@ -1,5 +1,71 @@
 # @listen-fire/embed
 
+## 0.17.0
+
+### Minor Changes
+
+- 15e4f77: A module whose package names the credential field that holds its server's address (`lf.addressField`) is lent that address's scheme, host and port in the calls made with that credential, and in no other call. Before, one customer's `baseUrl` let every later call of every customer reach that host on any port. On a Node host a customer's address is lent over https on port 443 unless the embedding program sets `lendAnyAddress`, since a credential's fields are the customer's. listen-fire does not check whether an address is on a private network.
+  
+  What breaks for an embedding program:
+  
+  - A credential field named `baseUrl` no longer lends anything by its name. Pass the package's `lf.addressField` as `addressField` to `loadComponentModule` or `loadComponentBytes`. `loadInstalledModules` reads it from `lf.lock`.
+  - A customer's address over plain http, or on a port other than 443, needs `lendAnyAddress: true` (`loadComponentModule(path, { addressField, lendAnyAddress: true })`, `loadInstalledModules(folder, { lendAnyAddress: true })`). Without it, `connect` refuses the address and names it, and a request to it is refused with the reason in the call's log.
+  - An address with a user name or password in it is refused at `connect`, and lends nothing to a call.
+  - `@listen-fire/module-kit`: `InstanceCalls.userHosts` and `hostsOfBaseUrl` are gone. Each running call's entry carries the origins lent to it. `ReachableHosts.user` is now `origins`, a list of origins. `mayReach` takes an origin, `fetchAsModule` takes the URL as written, and `refusedUpdateFields` takes the address field, which a module may not update. `LoadedComponent.fetch` takes `{ url, credentialAddress }`. The loaded module definition carries `addressField` and `lendAnyAddress`. `urlAsTheHostReadsIt` moved to `module-kit/lent_address`, with `originOf` and `lentAddress`.
+  - `@listen-fire/embed`: `VerifiedModule` gains `addressField: string | null`. A lock whose manifest names a field the host reads as its own, or no field name, is refused by name.
+  - `@listen-fire/engine-contracts`: a case of `conformance/module-reach.json` may say `lendAnyAddress`, the host setting its verdict assumes.
+- ec02b55: The embedded host has the run host's `system` unit, as `listen-fire` does: a program listens to `system-[e:Events WHERE e.Kind == "Run Failed"]->` with no import and no connect. The host keeps no facts and has no poller, so nothing arrives until the embedder hands it the facts: `systemEvents(records, { cursor, filter })` makes the arrivals and the cursor to keep from a `SystemRecords` the embedder implements, and `dispatch(tenant, { adapterType: 'system', arrivals })` delivers them. A module registered under the adapter type `system` replaces the unit. The unit's description is `crates/lf/data/system_unit.json`, which both versions read.
+- 4f0cd51: A Node program runs a WebAssembly module that keeps state. `@listen-fire/module-kit` lends each call a handle to the state of the credential the call carries, with the same limits and refusal texts as `listen-fire`. A host built on the kit gives `loadComponentModule` and `loadComponentBytes` `declared: { package, capabilities }`, runs each call inside `inCallOrigin(...)`, and supplies a store with the five calls `get`, `entries`, `write`, `deleteState` and `deleteModule`, each naming the tenant. The store does the counting: its `write` checks one change against the limits and makes it in one step, and answers written, changed, or refused by the state, the module or the tenant. The kit keeps no counts. `limitedModuleState(store)` wraps the store with what a module may send, and its `deleteState` and `deleteModuleState` delete one credential's state under every module or every state kept for a module. `memoryModuleState()` is a store to test with, `postgresModuleState({ connect, schema })` keeps state in Postgres in tables it makes on its first call (the kit has no Postgres driver: pass `connect: () => pool.connect()`, lend a connection no other caller uses until it is released, and set a `statement_timeout` on the pool; it was tested on Postgres 16), and `checkModuleStateStore({ open })` drives a store of your own through every rule and answers `{ found, notChecked }`: what it got wrong, and what it could not check, as the bound on a call when the store has no `boundsCalls()`. With a store that passes it, a state's limits are exact across processes, and a module's and a tenant's totals may each be passed by one value for each write in flight. A write and each delete are handed `ended`, which answers whether the call has ended, and a store sends nothing once it answers true. When a store call throws, the module is answered `the module state store failed` and the error goes to the log given at load. A key that holds U+0000 or a lone surrogate is refused. The Postgres store answers a lock or statement timeout, a serialisation failure or a deadlock as `the module state store was busy and changed nothing; try again`.
+  
+  `@listen-fire/embed` supplies all of it. `createEmbeddedHost({ moduleState })` takes the store, and keeps state in memory without one. Every `connect` with a credential gives the connection a state id, the field `lf_state_id` of the stored credential. Connecting a static credential again over a live connection of the same module keeps its id and values. Any other `connect`, including every OAuth sign in, makes a new id and deletes the old values; `disconnect` deletes them too. Old values are deleted under every module of the tenant, a module no longer registered too. When deleting fails, the error names the old state id, and the new connection stands. A connection made by an earlier release gets its id the first time a module that keeps state is loaded on it, with no reconnect. A vault shared by several processes needs a `writeBack` that honours the record's version. `connect` refuses a credential that names `lf_state_id`, in any letter case. `moduleHost` can no longer supply a state store. Values are not encrypted, so keep tokens in the credential.
+  
+  Every component a Node host runs now has a time limit of 300 seconds on one call, set with `callDeadlineMs` when loading it. Before, there was none. A call that runs past it fails with `module "{name}" did not answer "{method}" within {seconds}s`.
+  
+  The lock reader in `@listen-fire/embed` refuses a component manifest whose `capabilities` is not a list of `state` or `connect`, as `listen-fire` does. `@listen-fire/engine-contracts` adds the shared lock cases that carry them.
+- 3a51c8b: A module may declare `lf.reachesAnyHost`, one sentence of 1 to 300 characters saying why it cannot name the hosts it reaches. The Node host then lets the module's requests, and the URLs it hands its host to fetch, go to any host over https on port 443. Plain http, other ports and redirects stay refused for a host the module does not name, and the address a name resolves to is not checked.
+  
+  - `@listen-fire/embed` reads `reachesAnyHost` from a lock's manifest by the rules listen-fire reads it by (any other value, `true`, `false`, `null` and `""` included, makes the lock unreadable), and `VerifiedModule` gains `reachesAnyHost: string | null`.
+  - `@listen-fire/module-kit`: `ComponentLoading` gains `reachesAnyHost?: boolean`, `ReachableHosts` gains `anyHost`, and `componentImports` takes `reachesAnyHost`. A copy of a component loaded for named hosts never answers a load that asks for any host, or the reverse.
+  - `@listen-fire/engine-contracts` ships `conformance/module-reach.json`, the cases both hosts decide a request by, and `module-lock.json` gains cases for `reachesAnyHost`.
+- b696de5: `LF_TOKEN_CALL_TIMEOUT_MS` (or `tokenSettings`) now takes any positive value in a Node host. It stopped the start by name at 25000 or more, because the secrets module client (`SecretsSlotBackend`) holds a lock lease of a fixed 30 seconds. The client now takes `{ leaseMs }`, and `SecretsSlotBackend.leaseFor(callTimeoutMs)` gives one a token call of that time limit ends well inside. An embedder that keeps secrets in a secrets module and sets a time limit of 25000 or more passes it.
+
+### Patch Changes
+
+- 6b52705: Fixes to how the Node host lends a credential's address.
+  
+  - A request to an IPv6 address written in a long form (`http://[0:0:0:0:0:0:0:1]:9/`, `https://[2001:0db8::1]/`) is answered to the module. It was sent and then refused as a followed redirect, with a message that named the embedding program's `ctx.fetch`.
+  - A module that names an address field (`lf.addressField`) and declares a `jwtBearer` credential is refused when it loads, with the text listen-fire's command line tool gives, since the host would send the token it makes to an address a customer typed.
+  - A request whose URL holds a user name or password is refused before the platform's `fetch` is called, naming the origin only. That `fetch` rejects such a URL with a message that repeats it.
+  - A file the module hands its host that the credential's address does not lend says so in the call's log, with the origin only.
+  - `connect` refuses a credential with two fields that differ only in letter case and both match the address field. A lock whose manifest fills a role and names an address field is refused, as listen-fire refuses it.
+  - The error for a file the host could not read (a refused or failed fetch of a module's file) names the file's origin only: its path and query are left out, since a signed link's query can be a key.
+  - A TypeScript adapter's `readHandedFile` refuses a file URL that holds a user name or password before fetching it, naming the origin only.
+  - A request that names a call that is not running is refused with "the call it names is not running".
+  - `engine-contracts`: `conformance/module-reach-node.json` holds the cases only Node's default of `lendAnyAddress: false` answers, and `conformance/module-reach.json` gains two long form IPv6 cases.
+- d3ded37: The reader of `lf.lock` reads a Node module's entry (`node` in place of `source`, `digest`, `checksum` and `manifest`) as listen-fire does, and `loadInstalledModules` and `verifyInstalled` refuse it by name with `MODULE_KIND_NOT_INSTALLABLE`, naming its npm package and saying the embedding does not start Node modules. It was refused as a field written by a newer listen-fire (`LOCK_FIELD_UNKNOWN`), which was false.
+- 9fd77df: A credential may be declared `jwtBearer` (adapter protocol 2.14, listen-fire 0.18.0): the manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads, and the host makes the token. The wire schema reads the declaration. The engine's remote host, module-kit's component host and `@listen-fire/embed` read the declaration under the same rules as listen-fire and refuse one that breaks them by name (`CREDENTIAL_DECLARATION_REFUSED`); each makes the token from the key, as listen-fire does, and hands the module the token and never the key.
+- 285d77f: `googleServiceAccountCredential(scope)` in the module kit gives the declaration of a Google service account as data: the host signs with the account's private key, posts the statement to `https://oauth2.googleapis.com/token` and hands the module `access_token` and `expires_at`, never the key. A package that declares it lists `oauth2.googleapis.com` in `lf.reaches`. `JwtBearerCredentialDeclaration` is the type of any `jwtBearer` declaration.
+  
+  A private key left in any other field of any credential is now refused by name (`PRIVATE_KEY_IN_FIELD`) when a Node host hands the credential to a module, as listen-fire refuses it. An embedder that keeps a PEM in an ordinary credential field must move it into the key field of a `jwtBearer` credential, or stop keeping it in the credential. A `jwtBearer` declaration whose kept answer fields (`answer.keep`) name a token (`refresh_token`, `id_token`) is refused. The component host refuses a setting shaped like a private key for a module that declares a `jwtBearer` credential.
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.16.0
 
 ### Minor Changes

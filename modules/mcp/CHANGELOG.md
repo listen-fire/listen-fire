@@ -1,5 +1,41 @@
 # @listen-fire/mcp
 
+## 0.13.0
+
+### Minor Changes
+
+- e04e821: A call to an MCP tool that changes things now says whether it may have been applied: after a 5xx, a cut or dropped connection, a wait that ran out or an answer that is too large or not JSON, the run records "may have applied" and `listen-fire runs rerun` refuses it unless forced (before, it failed as a plain error and a rerun sent the call again). A call is compared with the tool as the server lists it at that moment and fails by name, before anything is sent, if the tool is gone, a required argument is not sent, or an argument is no longer the tool's. A tool with an empty name, a control character in its name or a name over 128 characters is left out of the catalog with a warning, and two tools of one name fail the listing. Errors name the server by its origin, never the whole `url`. Two new settings bound the memory a tool list can use: `listing_bytes` (16 MiB, the pages of one listing together) and `listing_cache_bytes` (32 MiB, the listings kept between calls). A connected server is trusted: the README says that its `readOnlyHint` decides which tools may be sent again and that a tool's answer reaches the program as the server gave it.
+- ba76b8b: The MCP module runs as a WebAssembly component (`dist/mcp.wasm`), so `listen-fire connect @lf/mcp` installs it as one and no Node process runs beside it. It reaches one address: the origin (scheme, host and port) of the `url` in the credential, and nothing else. The credential's `url` field keeps its name. The host's `fetch` answers once a whole body is in (or its first megabyte), so a server that keeps its event stream open after the result holds the call until the `request_timeout_ms` limit (60 seconds by default); the call then fails with `the server did not answer tools/call within 60000 ms; a server that answers with an event stream must end the stream after the result (raise the setting request_timeout_ms)`. The client does not resume streams, answer a request from the server, speak the older HTTP and server sent events transport, or find OAuth endpoints from the server; a server that needs one fails by name.
+- afeaad4: Breaking: the form of a created record's id changed. A tool call used to give its record a new random id each time (`create_issue:<uuid>`); the id is now the tool's name and a short digest of what the server answered (`create_issue:3f2a9c0d41b7e865`), so a call made again with the same answer reads as the same record. A program that kept an old id will not match a new one.
+  
+  The id names the answer, not the created thing: a tool that answers the same words every time (such as "Done.") gives every call of that tool the same id.
+- 7eadfc7: Six numbers of a connection to an MCP server are now settings, with today's number as the default: `request_timeout_ms` (60000), `answer_bytes` (4 MiB), `event_bytes` (4 MiB), `redirects` (5), `tool_pages` (100) and `tools_listed` (10000). A call that passes one fails naming the setting that raises it, and a request redirected more often than `redirects` now fails saying so. Give them at connect with `--setting`.
+
+### Patch Changes
+
+- 1d32c8e: The MCP module reaches only the server in its credential's `url` field, on that address's own scheme, host and port: the package names `url` as its address field (`lf.addressField`) and no longer declares `lf.reachesAnyHost`.
+- d4f7570: The MCP module reads a server's answer the way a WebAssembly component's fetch gives it, so the same client runs in a component. A request from the server (other than a ping) now fails the call at once, naming what the server asked for and that this module does not speak it; before, the client read past it, and a server that waited for the answer held the call until the time limit. An answer the server breaks off now says which answer broke off, where it said only "terminated". One event of an event stream is bounded on its own (by default 4 MiB, the bound on a whole answer).
+- d889c84: The MCP module no longer uses the vendor SDK: it speaks the streamable HTTP transport itself (initialize, tools/list, tools/call, over the fetch the host gives it), so it carries no dependency and no `node:crypto` import. A program and a connection read the same. A server's answer is now bounded: an answer over 4 MiB, or a request not answered within the time limit (60 seconds by default), fails with an error that says which, and a server's malformed answer fails with a plain description of what it sent. An error from the server reads as "HTTP 500 from the server: …" where the SDK wrote "Streamable HTTP error: Error POSTing to endpoint: …". An event with no data (a priming or keep alive event) and an event that is not JSON are skipped while the client waits for the answer. A server's tool list is read to at most 100 pages and 10,000 tools, and a page cursor it repeats fails the listing. A tool call answer whose `content` is not a list of parts, or whose `isError` is not true or false, fails with a plain description. The client does not follow a redirect from http to https (the SDK did), and an answer with another id, or a null id, fails at once (the SDK waited for the time limit).
+- 47a7854: A call to an MCP tool that changes things is no longer sent again after a `503` that asks for a wait (`Retry-After`): a gateway may have passed the call on before it answered, so the run now fails saying the write may have been applied. Such a call is sent again only after a `429` or a connection that was never made. Once any attempt may have reached the server, the call is reported as may have been applied, whatever a later attempt met. A `301`, `302` or `303` that was not followed is now may have been applied (the server may have handled the call before it redirected); a `307` or `308` stays not applied. A read whose request the host ended before it was sent no longer fails as a write, so `listen-fire runs rerun` no longer refuses its run. An error names only the origin of a redirect it did not follow, and the credential url's path and query are cut out of a server's answer that repeats them. A write whose credential cannot be used is reported as not applied.
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.12.16
 
 ### Patch Changes

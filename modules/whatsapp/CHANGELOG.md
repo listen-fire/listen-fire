@@ -1,5 +1,64 @@
 # @listen-fire/whatsapp
 
+## 0.15.0
+
+### Minor Changes
+
+- 2cd846e: WhatsApp now moves a file's bytes as a stream, and ships as a WebAssembly component that declares `files`. A program can read a document, image, audio or video that comes on a message with `File.read`, or pass it on, and a reply can send a file from another system or an earlier step, up to listen-fire's limit of 100 MiB for one file.
+  
+  A download of media Meta delivers by id makes two requests: Meta describes the media, then the module fetches the link Meta gives, both with the access token. The module hands the link's body to listen-fire as it arrives, in pieces, with the size Meta described, and never holds the file. The token goes only to a host the module may reach (`lf.reaches`, and the host of the Graph base URL it was given); a link on any other host is refused by name before any request, and a redirect from the link is refused, since it would carry the token. Neither the token nor the link appears in a failure's text, its causes or a log line: the text names the media and the link's host. A download cut short fails the step with listen-fire's own text and stores nothing. A 401 names the `@lf/whatsapp` credential to reconnect.
+  
+  An upload sends the file as one multipart part whose length is known before the first byte. listen-fire stores a file that lives at another system, and the module reads it from the store again for each attempt. A file value with no length is refused as not applied, before anything is sent. An upload that fails keeps its plain error, and the write rule for the message is unchanged: a 4xx is not applied, and any other failed answer, a timeout, a cut connection or an unreadable answer may have been applied.
+  
+  The host Meta serves its media links from is not known from this repository and is not declared: a link on a host that is not `graph.facebook.com` fails by name until its host is added.
+  
+  ### Breaking
+  
+  - `WhatsappAdapter.resolveFileRef` is now `WhatsappAdapter.download`, and answers `{ source, size, contentType }`. `whatsappModule` still answers `resolveFileRef` to the host.
+  - `downloadMetaMedia` moved to `media_download` (still exported from the package) and answers `{ source, size, contentType }` where it answered a `Response`. It takes the host's fetch and no longer follows a link on a host the module may not send the token to.
+  - `WhatsappCloudClient.uploadMedia` takes `{ source, length, filename, mimeType }` where it took `(buffer, filename, mimeType)`, and `sendMediaMessage` takes the same shape where it took `{ buffer, filename, mimeType }`. A source is a function that opens the bytes again for each attempt.
+  - The `uploadBody` option of `WhatsappCloudClient` and `whatsappNumbers`, and the `UploadBody` type, are gone: the form is built by the kit's multipart helper.
+  - `WhatsappSources` no longer takes `fetch`, `readFile` or `nodeHandover`; it takes `issuedMedia` and `files`, and its `metaMedia` answers `{ source, size, contentType }`. `NodeFileHandover` is gone, and a handle the module did not issue is refused with `HandleNotIssuedError`.
+  - `NO_FILE_BYTES_IN_A_COMPONENT`, `nodeFileBytes` and `NodeFileBytes` are gone, with `file_bytes.ts` and `node_stream.ts`. `whatsappSourcesFrom` is gone; `whatsappSourcesWith(ctx, host)` takes a module context that lends file streams and no third argument, and `defineWhatsappModule(host)` takes no second argument.
+  - `WhatsappCloudClient` and `whatsappNumbers` are no longer replaced by Node versions in `index`.
+  - A WhatsApp module served by Node cannot read or send a file from a file argument in this release. The first use fails with `files are served to a module built as a component in this release`.
+- 3a51c8b: The package declares `lf.reachesAnyHost`: Meta serves media from links on hosts its documentation does not name, so listen-fire lets the module's requests go to any host over https on port 443, and shows the sentence of why when the module is added. The access token goes to the link Meta's answer names when the link is over https with no user info in it, on any host; it no longer goes only to hosts `lf.reaches` names. A redirect from the link is still refused by name. `downloadMetaMedia` no longer takes `reaches`, and `tokenHosts` is gone.
+- df0a04e: WhatsApp through Twilio is removed. The module now reaches WhatsApp one way, through Meta's Cloud API.
+  
+  ### Breaking
+  
+  - A WhatsApp connection that went through Twilio stops working. To keep WhatsApp, connect `@lf/whatsapp` again with a Meta access token and the id of the phone number it sends from.
+  - A credential that still holds a Twilio account (the field `twilioAccountSid`, when it is not empty) is refused when it is first used. The error names the field, never its value, and says to connect with a Meta access token and phone number id. A field that is present but empty is ignored.
+  - The module no longer reads a Twilio webhook (`From`, `Body`, `MessageSid`, `NumMedia`) or a Twilio media address, and it no longer has the `TWILIO` trigger kind. `lf.reaches` no longer names `api.twilio.com`.
+  - Through Twilio the credential held an account id and no auth token, so the module could not read media sent through it, and never could.
+
+### Patch Changes
+
+- 58ff394: A WhatsApp message, reaction or typing indicator that fails with an answer that is not a 4xx and not one the module already sends again (a 501, a redirect) now says the write may have been applied, so it is not sent again. Before, it was reported as not applied, which lets the engine send it a second time. A 4xx still says not applied. A media upload is unchanged.
+- c46a72c: WhatsApp now sends a read again when it fails. Looking up a media item at Meta, and fetching a media link from Meta, is tried up to four times after a 429, a 5xx other than 501 or a lost connection, waiting as long as `Retry-After` asks (at least 1 second, at most 120) and otherwise a short, growing wait. All the waiting on one request adds up to at most 20 seconds, and a `Retry-After` that does not fit in what is left fails the call at once. Before, a lookup that failed once failed the file. When the tries are spent, the error reads "whatsapp: Meta media 123 could not be described — HTTP 500 after 4 attempts (waited 3.2s)" where it used to read "… could not be described (status 500)." A media link that fails after its tries reads "whatsapp: Meta media 123 could not be fetched — HTTP 500 after 4 attempts", without the signature in the link's query.
+  
+  A send is never sent again once Meta may have acted on it. A message, a reaction, a typing indicator or a media upload that gets a 5xx or a 408, or whose answer is lost, is sent once, and the error says "the write may have been applied, so it was not sent again". A send Meta answers with success but no message id is reported the same way. A send that Meta refuses with a 429, or that never reached Meta, is tried again. A send Meta refuses with another 4xx (outside the 24 hour window, say) says it was not applied, in the words it always used. Before, any failed send said only that WhatsApp did not accept it, whether or not it had been sent. What changes for you: a send Meta refuses with a 4xx is now reported as "not applied" (`write_not_applied`) and the engine does not send it again; before it was a plain error (`adapter_error`), which the engine treats as retryable. A 401 says Meta refused the access token and names the `@lf/whatsapp` credential to reconnect.
+  
+  The module no longer uses a Node stream or `FormData` except to hand a download to the engine and to build a media upload, so it is ready to be built as a WebAssembly component once file bytes can move without Node. It stays a Node served module for now.
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.14.2
 
 ### Patch Changes

@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/github",
   "license": "Apache-2.0",
-  "version": "0.14.2",
+  "version": "0.14.3",
   "description": "GitHub (notifications, repositories, pull requests, issues) as a module: polled for new and changed notifications, a typed graph of pull requests, issues, comments and labels, and two writes (a comment, a label). Loaded in process by the platform, run by listen-fire as the WebAssembly component it ships (dist/github.wasm), and served by serve-module for a project that names it as a module.",
   "engines": {
     "node": ">=24.20.0 <25"

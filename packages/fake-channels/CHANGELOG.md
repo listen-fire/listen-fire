@@ -1,5 +1,79 @@
 # @listen-fire/fake-channels
 
+## 0.13.6
+
+### Patch Changes
+
+- f2cbc2f: The fake listens on `127.0.0.1` only, as it already did, and now takes `FAKE_CHANNELS_HOST` to name another address, for a setup that reaches it from another container. The line it prints shows the address in use.
+- 54a290d: The fake Slack's upload address is now made from the host the request came in on, as its other links are, instead of always `localhost:5556`, so an upload reaches a fake on any port. `FAKE_SLACK_TS_BASE`, a whole number of seconds, makes each message the Slack routes create take the next second after it as its `ts`, so two runs of one program on a fresh fake write the same ids. Unset, a `ts` reads as the instant it was made, as before.
+- 27ca6fd: A program reads a spreadsheet's cells by their addresses, written in the walk's `WHERE`, and gets exactly those cells back:
+  
+  ```
+  sheet = only(drive-[s:Spreadsheet WHERE s.Title == "Pipeline Sheet"]->)
+  rates = sheet-[c:Cells WHERE c.Cell IN ["Dashboard!B2", "Dashboard!C3"]]->
+  ```
+  
+  - One cell is `c.Cell == "Dashboard!B2"`. Several are `IN` a list, `List.includes([…], c.Cell)` or an `OR` of `==`. Before this release a cell read answered no cells, whatever its `WHERE` said.
+  - The same program checks with no spreadsheet chosen in the connection, and with one chosen. Before, `listen-fire check` refused a cell read with no spreadsheet chosen: "nothing describes Cell".
+  - A walk whose `WHERE` names no address fails the run with: "Google Sheets reads the Cells of a spreadsheet only by their addresses, and this walk's WHERE names none it can read. Name them in the WHERE as `c.Cell == "Sheet1!B2"`, `c.Cell IN ["Sheet1!B2", "Sheet1!C3"]`, or an OR of those. Any other test of Cell names no address."
+  - The module's texts spell a `WHERE` as the language does (`s.Title == "Pipeline Sheet"`).
+  
+  The fake Sheets in `@listen-fire/fake-channels` answers a read of one cell with what a cell write stored there, else with the header or table row the cell sits in.
+  
+  ### Breaking
+  
+  - A connection set to one spreadsheet (`{ spreadsheet: "Pipeline Sheet" }`) names its cell edges `Cells` and `Named Cells`, as a spreadsheet does everywhere else. It named them `Cell` and `Named cell` before, and neither could be read. A program that writes along `Cell` or `Named cell` from such a connection is refused by `listen-fire check`: write along `Cells` or `Named Cells`.
+- 8a441c6: Google Drive now moves a file's bytes. Write a Drive file's `File` into a folder, or into another system's file field, and listen-fire downloads it into its file store as the bytes arrive. Write a file into a folder's `File` (one from Drive, a Gmail attachment, a Dropbox file) and it is uploaded to Drive, streamed from the file store. The module declares `files` beside its kept state, and is the first module to declare both.
+  
+  - The upload is Google's resumable upload: one request opens it with the file's name, folder and type, and one request sends the whole file with its length. Google's documentation describes its one request upload for files of 5 MB or less and the resumable upload for larger ones.
+  - A Google Doc, Sheet, Slides presentation or other Google Workspace file has no bytes to download. Moving one fails before Google is asked: "Google Drive cannot download 'Acme brief' (<id>): it is a Google Doc, which has no bytes to download, and exporting it to another format is not supported yet."
+  - A download Google refuses fails with Google's own reason: "Google Drive cannot download '<name>' (<id>): Google answered HTTP 403, cannotDownloadAbusiveFile: …".
+  - A file whose length listen-fire does not know is refused before anything is sent: "Google Drive cannot upload '<name>': the file value carries no length, and the upload declares the file's length before it sends it. Nothing was sent."
+  - An upload Google refuses fails with Google's own words: "Google Drive: uploading '<name>' failed: Google answered HTTP 403, storageQuotaExceeded: …". It says the write was not applied, so a rerun is allowed.
+  - If an upload times out, is cut off or meets a server error, the module asks the same upload what Google holds. A file Google finished is the write's result, and a file it holds part of gets the rest sent to the same upload. The folder gets one file either way.
+  - If Google cannot be asked either, the run fails with "Google Drive: uploading '<name>' may have made the file: …", and `listen-fire runs rerun` refuses to run it again until you look in the folder (`--force` runs it anyway).
+  - A download is checked against the file's length, so one cut short is refused, not stored. A file granted by itself (not through its folder) has its size read from Drive first, one request more. A file with no length anywhere is refused by name.
+  - A shortcut is refused as a shortcut: the module does not follow it to its target.
+  - The largest file you can move is the largest one listen-fire's file store holds. No setting is added.
+  
+  Fixed in the same release:
+  
+  - A spreadsheet's `Named Cells`, and its `Cells` read by address, answered nothing to a program. They now read.
+  - A folder, a copy or a Google Doc that Google refuses with a 4xx now says the write was not applied, so a rerun is allowed. A copy whose file or folder Google does not find (404) says so in its own words, still as a write that was not applied.
+  
+  The fake Drive in `@listen-fire/fake-channels` takes Google's resumable upload: a request opens it and answers its address in `Location`, and one PUT of the whole file makes the file. A PUT of another length than the one declared is refused. It answers a request for an upload's state, takes the rest of a file from the byte it holds, and can be told (through its control door) to cut an upload or a download short, fail a request for an upload's state, or answer an upload with text that is not JSON.
+  
+  ### Breaking
+  
+  - File's `Copies` edge is only for making a copy. Drive has no list of a file's copies, so a read of it always answered an empty list. It is now refused by `listen-fire check` (MOV_WRITE_ONLY_EDGE). Take the read out of the program; copying along it is unchanged.
+- a76b032: Every Google Drive and Google Sheets write now says the same thing when it fails, decided in one place.
+  
+  - A write Google refuses (a 4xx other than 408) did nothing. The run says it was not applied, and a rerun is allowed. Sheets writes now say so too.
+  - A write that times out, is cut off, meets a server error, is answered 408, or gets an answer the module cannot read may have been made. The module does not send it again, except an upload, which sends the rest of its file to the same upload after asking it what it holds. The run fails naming what it may have made, for example "Google Drive: creating the folder 'Deals' may have made the folder: … Look in the folder before running again.", and `listen-fire runs rerun` refuses to run it again (`--force` runs it anyway). A folder, a Doc, a copy or a spreadsheet that Google made but answered with a body the module could not read used to fail as a plain error, which a rerun would have made twice.
+  - Once part of a write may have reached Google, any later failure of that write is reported the same way. An upload that was cut off and then refused, or whose token was refused, used to say it was not applied though the cut send may have made the file. A spreadsheet that was made and then could not be kept is named by its id: "Google Sheets: creating the spreadsheet 'Report' made the spreadsheet <id>, but …".
+  - An upload answered 408 asks Google what it holds, as after a timeout. The request that opens an upload makes no file, so it is sent again, up to four times, after a cut connection or a server error, and the write is not applied if every try fails.
+  - An upload sends its file, or the rest of it, at most 20 times in all, the first send included. After that it fails as a write that may have made the file, naming how many bytes Google holds. The `upload_sends` setting changes the number.
+  
+  The fake Drive in `@listen-fire/fake-channels` can be told to refuse the request that sends the rest of an upload (an `upload_fault` named `resume`).
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [b5ab3de]
+- Updated dependencies [ea5c7cc]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [ea63f98]
+- Updated dependencies [f91b3b3]
+- Updated dependencies [00369b7]
+- Updated dependencies [5c8bef7]
+- Updated dependencies [12d310e]
+- Updated dependencies [bdf5112]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+  - @listen-fire/module-kit@0.18.0
+
 ## 0.13.5
 
 ### Patch Changes

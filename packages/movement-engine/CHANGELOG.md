@@ -4,10 +4,80 @@
 
 ### Minor Changes
 
+- d0ec29d: The Cloud Tasks wake module, the models module (Claude on Vertex, Gemini on Google Cloud, and its Gemini ocr install), the Document AI ocr module and the S3 files module no longer come with listen-fire. Each is an npm package (`@listen-fire/wake-cloud-tasks`, `@listen-fire/models`, `@listen-fire/document-ai`, `@listen-fire/s3-files`) published from a repository of its own, and each README says how to install it.
+  
+  The way listen-fire starts a module from an `externals/<name>/lf-external.yaml` entry is unchanged, and so is everything about how a project names and connects these four.
+  
+  ### Breaking
+  
+  - The four are no longer in the release archive, the Docker image or this repository. The image's `externals/` folder no longer has the entries `s3_files`, `models`, `models_ocr`, `document_ai` and `wake_cloud_tasks`.
+  - If you build on the Docker image, or install from the release archive, and name one of the four in `lf.yaml`, the module will not start until you add it yourself: install the npm package into `externals/<name>/`, copy the package's `lf-external.yaml` to `externals/<name>/lf-external.yaml`, and keep the name in `core:` as before. `deploy/lf/README.md` shows the steps.
+- ea5c7cc: listen-fire counts each web request of a WebAssembly component that declares `hostLimits` against the limits the component declares, per credential, module, install or team. A request waits for a place for at most 120 seconds. A 429, or a 503 with a `Retry-After`, from the provider holds that credential's next requests. Before, listen-fire refused such a component by name. The three numbers are set with `LF_MODULE_REQUEST_WAIT_MS` (120000), `LF_MODULE_REQUESTS_ASKING` (8) and `LF_MODULE_DECLARED_LIMITS` (16); a value that is not a positive whole number stops listen-fire before it starts. See the adapter protocol's "The limits door".
+  
+  ### Breaking
+  
+  - A component may make no web request while it answers its `manifest` call. This holds for every component, whether or not it declares `hostLimits`. A component that does fails to start with `listen-fire sends no web request for a module's manifest call`. No module in this repository does.
+  - A module may declare at most 16 limits. A module that declares more is refused when it starts, with `LF_MODULE_DECLARED_LIMITS` named.
+  - An external's name may not contain a bar `|`. Rename the folder under `externals/`. The name begins every rate limit key, and a bar would let one name end where another begins.
+- 9fd77df: A credential may be declared `jwtBearer` (adapter protocol 2.14, listen-fire 0.18.0): the manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads, and the host makes the token. The wire schema reads the declaration. The engine's remote host, module-kit's component host and `@listen-fire/embed` read the declaration under the same rules as listen-fire and refuse one that breaks them by name (`CREDENTIAL_DECLARATION_REFUSED`); each makes the token from the key, as listen-fire does, and hands the module the token and never the key.
+- 36ff726: A declared limit may carry `burst` beside `calls` and `per`: how many calls may go at once, a whole number from 1 to 95% of `calls` less one. `burstRefusal` says why a `burst` is refused, and the manifest's `WireDeclaredLimit` refuses it. `limiter.acquire`'s `limits[]` carry `burst`.
+  
+  Every limiter keeps `calls` per `per` as a token bucket, not a rolling window: 95% of `calls` usable, a bucket of `burst` or a quarter of that, the rest refilled evenly. The engine's `MemoryLimiter` does (it takes `now` and `random` for tests), and `bucketOf`, `HEADROOM`, `BURST_SHARE` and `RETRY_SPREAD` are exported from `public/limiter`; `windowCost`, `inWindow`, `windowRetryAt` and `WindowCall` are removed. A refusal's `retryAt` gains up to a tenth of its wait at random. `limiterContractCases` changed with it: a limiter that passed the old cases fails the new ones.
+- 9fcb9cc: `RpcLimiter` speaks the limiter slot's wire of 0.18.0: a throttle sends how long (`{ key, forMs }`) and a refusal is read from how long (`{ granted: false, retryAfterMs }`), each turned into an instant by this process's clock, because a limiter module may keep another clock. A refusal with no `retryAfterMs` (a limiter of the earlier wire) is refused by name. The `Limiter` interface keeps instants. `holdForMs`, `grantOf`, `heldUntil` and `wireGrant` are the conversions, for a host and for a limiter served from TypeScript.
+- 86c3563: `listen-fire` refuses one answer from a module above `maxAnswerBytes` (`lf.yaml`, 16777216 bytes by default) with `ModuleAnswerTooLarge`. It holds for the adapter and plugin calls a run makes, from a module served as its own process and from a WebAssembly module. It does not hold for a role module's answers or for the bytes of a file. A write whose answer is refused after the request was sent reads as one that may have been applied, so `listen-fire runs rerun` needs `--force`. A value that cannot be read stops `listen-fire` when it starts, naming the setting.
+  
+  ### Breaking
+  
+  - From 0.18.0 an answer from a module is read only up to `maxAnswerBytes`; before, it was read whole with no bound. Why: an answer read whole could be of any size. What to change: nothing, unless a module answers more than 16 MiB; then page the list in the module, or write `maxAnswerBytes` in `lf.yaml`.
+- e603dcf: `listen-fire add`, `install` and `update` install a module that runs as a Node process from the modules list, with the person's own npm, after a warning and a question. The warning says that listen-fire does not limit what the module does: it can reach any address, read and write any file the user can, and start other programs. `--yes` answers for a script and the warning is still printed. With no terminal and no `--yes`, the command is refused (`NODE_MODULE_NOT_CONSENTED`). `listen-fire modules show` prints what a module is, before install from the list's entry and after from `lf.lock` and the installed folder, and `--packages` lists every package. A role module that runs as a Node process is held to the same answer size as a WebAssembly one. `update` refuses a newer version of the other kind (`UPDATE_KIND_CHANGES`); `add <name>@<version>` takes it.
+- 39d63ea: A `resolveEntity` candidate may carry `exact` (adapter protocol 2.13, listen-fire 0.18.0). `true` says the module's own rule found this record, and `unique by (FUZZY …)` takes it without asking the judge when it is the only exact candidate, even beside near ones; `false` says it is never taken without the judge; a candidate with none is compared on the written fields as before. Two exact candidates go to the judge. A value that is not `true` or `false` fails the write by name. A module states no minor for it: an older host ignores the member and asks the judge.
+- 86c3563: A run's limit counts requests to outside systems: `maxRunRequests` in `lf.yaml`, 10,000 by default, kept across the run's waits. A run that passes it fails with `RunRequestLimitExceeded` (the host's answer kind is `request_limit`). A request is counted where it is made: the requests a Node served module states in its answer's `requests`, or 1 when it states none; each web request of a WebAssembly module, whether or not it declares `hostLimits`; the host's read of a file link; a token refresh the host sends; a `fire`'s file fetches. Calls to a model, the judge and text from scans are priced by the run's cost limit and are not counted. The embed host and the fragment API have no request limit. A value in `lf.yaml` that cannot be read stops `listen-fire` when it starts, naming the setting.
+  
+  The module kit states `requests` on every answer: the web requests the call sent through `ctx.fetch`, retries included, and not the requests to the host's own address. `PROTOCOL_MINOR` is 12 (adapter protocol 2.12, a host behaviour: a module states no minor for it); an older host ignores `requests`, and a host refusing a newer module says it speaks 2.0–2.12.
+  
+  ### Breaking
+  
+  - From 0.18.0 a run's limit counts requests to outside systems, not calls to modules. Why: the limit of 2,000 calls to modules stood in for three different costs and stopped an ordinary program, one that read three fields of each deal failed at 334 deals. What to change: nothing, for a program that stopped at 2,000 calls; set `maxRunRequests` in `lf.yaml` to use another number.
+  - `REMOTE_ADAPTER_MAX_CALLS_PER_RUN` is retired. A host that sets it refuses every run, naming it. Unset the variable, and write `maxRunRequests` in `lf.yaml` if you need another number.
+  - The failure `AdapterCallCeilingExceeded` is now `RunRequestLimitExceeded`: it is another limit, not a new text for the old one. Change anything that looks for the old name. The Rust host answers the kind `request_limit` where it answered `call_ceiling`; only the TypeScript host still answers `call_ceiling`.
+  - A run's count is kept in the store, so a store module must answer `runs.requests` and `runs.addRequests` (a separate entry below).
+- 86c3563: The store slot keeps a run's request count across its waits, as it keeps its spend: `runs.requests` answers it and `runs.addRequests` adds to it ([the store slot](../docs/contracts/store-slot.md)). listen-fire's sqlite store gains a column `requests_made` on its runs, added to an older state file as the spend column was, and the Postgres store's migration 23 adds `lf.trigger_run.requests_made`.
+  
+  ### Breaking
+  
+  - From 0.18.0 a store module must answer `runs.requests` and `runs.addRequests`. Why: a run's request limit is kept across a wait, and the count lives with the run. What to change: a store module built outside this repository adds the two methods (the Rust kit's `Store` trait gains `requests` and `add_requests`, both required). A run fails by name when the store does not, with `the store module … does not answer runs.addRequests, which listen-fire 0.18 needs`.
+- 86c3563: A module that stops a walk at a ceiling of its own can say so. The last page of `iterateRelatedPage` may carry `more: true`, and an edge may declare a `ceiling`, the most records one walk answers (adapter protocol 2.12). A walk a module cut fails with `MOVENG_WALK_CUT` unless its `LIMIT` was reached and the module sorts in the walk's order; one the engine sorts fails, with a sentence added to the text. The same holds for a walk inside an expression and for an `EXISTS` over a module that streams: they now read through the paged call. A module that offers only `getRelated` cannot say it cut, and its walks are not checked.
+  
+  `listen-fire check` warns of a hop over an edge that declares a `ceiling` with no `LIMIT` within it, or with an `ORDER BY` the module does not apply (`MOV_WALK_CEILING`): "Every run reads at most N records of 'X', the module's own ceiling; with no LIMIT the run fails when there are more." The module applies a walk's order when the `ORDER BY` is the edge's declared natural order, its field and direction, whatever the field's type.
+  
+  A walk's kept records are one count for the walk statement, across its start records and hops, against `MOVEMENT_MAX_COLLECTION_ITEMS` (1,000,000 by default). The walk fails while it fetches, naming the walk, and not after every record is held.
+  
+  ### Breaking
+  
+  - From 0.18.0 a walk a module cut at its own ceiling fails with `MOVENG_WALK_CUT` where it used to end short without a word. Why: a program that read the first records of a list as if they were the whole list gave a wrong answer and no sign of it. What to change: add a `LIMIT` with an `ORDER BY` the module applies, narrow the `WHERE`, or raise the module's ceiling setting (Gmail's `search_ceiling`).
+  - From 0.18.0 a walk inside an expression, and an `EXISTS`, over a module that streams reads through the paged call, so a cut list fails them too. An `EXISTS` stops at the first record that holds and is then true; over a cut list it fails only when no record it read holds: narrow the `WHERE`.
+  - From 0.18.0 a walk that keeps more than `MOVEMENT_MAX_COLLECTION_ITEMS` records fails while it fetches. What to change: nothing, unless a walk held over a million records; then narrow it.
 - 0.18.0, a new compatibility key. Most of its breaks are in the modules a program connects: `@lf/email` is split into `@lf/resend` and `@lf/mailgun`, `@lf/google-sheets` is part of `@lf/google-drive`, `@lf/forms` is removed, the Telegram module has no linked identities, the parts built into listen-fire are named for the role they fill (`store=@builtin/postgres`, and an old name is refused with its new one, `BUILTIN_NAME_RETIRED`), the Slack module's environment variables are settings, and the Affinity module asks no model and its `Full name` is read only. A pin of `0.17.x` is refused by name, and `listen-fire upgrade` moves it once every file checks clean. The wasm artifacts are rebuilt. The guide is `docs/language/migrating-to-0.18.md`.
 
 ### Patch Changes
 
+- Updated dependencies [6b52705]
+- Updated dependencies [15e4f77]
+- Updated dependencies [9fd77df]
+- Updated dependencies [285d77f]
+- Updated dependencies [1e579b2]
+- Updated dependencies [36ff726]
+- Updated dependencies [c072086]
+- Updated dependencies [4f0cd51]
+- Updated dependencies [3a51c8b]
+- Updated dependencies [39d63ea]
+- Updated dependencies [585ff7e]
+- Updated dependencies [86c3563]
+- Updated dependencies [b696de5]
+- Updated dependencies [86c3563]
+  - @listen-fire/engine-contracts@0.18.0
+  - @listen-fire/module-runtime@0.13.0
+  - @listen-fire/movement-lang@0.18.0
 - The host this package wraps around the native engine hands the judge's answer on as the judge gave it. An index that is not a whole number (`"0"`, `0.5`) used to be turned into `null`, so the write was created with no note. Now the engine notes it, as on every other host: `judge unavailable: the judge answered "0", which is not a candidate's number; created rather than merged`.
 - dde1d33: A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. The check warns on one (`MOV_HOP_FILTER_ENGINE`) where the module says the collection holds 10,000 records or more, or does not say how many, for every module, including one that declares no abilities. A module says it with `expectedRecords` on the collection's entry point, and a rough order of magnitude is enough; the catalog snapshot carries it on the collection and stays at contract version 3. Slack states about 1,000 channels and 1,000 users, so a walk over either is not warned. Affinity states 100,000 organizations and 100,000 persons, so a walk over either is. Affinity's opportunities, reminders and list entries, and Airtable's bases and tables, are stated small; an Airtable table's rows state no size. The handbook's traversal chapter says when the check warns.
 - 51f4ac4: `listen-fire modules test` now lets your fake see the address your module asked at, so a fake that answers with links to itself (GitHub's notifications do) leads the module back through the test's proxy instead of to a place the module will not send its token.

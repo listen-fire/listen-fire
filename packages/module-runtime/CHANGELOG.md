@@ -1,5 +1,22 @@
 # @listen-fire/module-runtime
 
+## 0.13.0
+
+### Minor Changes
+
+- b696de5: `LF_TOKEN_CALL_TIMEOUT_MS` (or `tokenSettings`) now takes any positive value in a Node host. It stopped the start by name at 25000 or more, because the secrets module client (`SecretsSlotBackend`) holds a lock lease of a fixed 30 seconds. The client now takes `{ leaseMs }`, and `SecretsSlotBackend.leaseFor(callTimeoutMs)` gives one a token call of that time limit ends well inside. An embedder that keeps secrets in a secrets module and sets a time limit of 25000 or more passes it.
+
+### Patch Changes
+
+- 9fd77df: A credential may be declared `jwtBearer` (adapter protocol 2.14, listen-fire 0.18.0): the manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads, and the host makes the token. The wire schema reads the declaration. The engine's remote host, module-kit's component host and `@listen-fire/embed` read the declaration under the same rules as listen-fire and refuse one that breaks them by name (`CREDENTIAL_DECLARATION_REFUSED`); each makes the token from the key, as listen-fire does, and hands the module the token and never the key.
+- 285d77f: `googleServiceAccountCredential(scope)` in the module kit gives the declaration of a Google service account as data: the host signs with the account's private key, posts the statement to `https://oauth2.googleapis.com/token` and hands the module `access_token` and `expires_at`, never the key. A package that declares it lists `oauth2.googleapis.com` in `lf.reaches`. `JwtBearerCredentialDeclaration` is the type of any `jwtBearer` declaration.
+  
+  A private key left in any other field of any credential is now refused by name (`PRIVATE_KEY_IN_FIELD`) when a Node host hands the credential to a module, as listen-fire refuses it. An embedder that keeps a PEM in an ordinary credential field must move it into the key field of a `jwtBearer` credential, or stop keeping it in the credential. A `jwtBearer` declaration whose kept answer fields (`answer.keep`) name a token (`refresh_token`, `id_token`) is refused. The component host refuses a setting shaped like a private key for a module that declares a `jwtBearer` credential.
+- 1e579b2: The kit builds a module that fills the models or the judge role as a WebAssembly component. A module declares `"lf": { "role": "models" }` (or `"judge"`) in its `package.json`; `lf-build-component` then builds it against that role's world, which exports `lf:module/models@0.1.0` (or judge) and imports what an adapter is lent: `fetch` and `log`. A models module declares no `lf.capabilities`; a judge may declare `models`, which builds it against the world that imports `lf:module/host-models@0.1.0`, and the kit's `componentModels` calls it. Its entry is `componentRole({ manifest, answer })` from `component/role_entry`, where `answer` is the same slot answer function a served slot module uses. Any other role named in `lf.role` fails the build and lists the roles the kit builds. `module-runtime` moves `answerSlotRequest`, `SlotAnswer` and `SlotRefusal` into a file free of Node (`module_wire/slot_answer`); `module-runtime/module-wire` exports them as before.
+- c072086: The models slot's `models.call` carries more of a call, as optional fields inside adapter protocol 2. The request may carry `blocks` (`[{ text, cacheBreakpoint? }]`, beside `userMessage`, which may be left out when `blocks` is sent) and `maxContinuations`; listen-fire always sends `maxTokens`. The answer may carry `truncated`, `continuations` and `effortSteppedDown: { from, to }`. A module that sends or reads none of them is answered as before. The conformance suite gains a case that sends blocks.
+  
+  A sent `maxTokens` no longer means "do not continue": a models module continues a cut off reply up to `maxContinuations` times and answers `truncated: true` if it is still cut off. A models module written by others that ignores both returns a cut off reply that nothing flags.
+
 ## 0.12.9
 
 ### Patch Changes
