@@ -1,0 +1,386 @@
+name: publish
+# Publishes one module when a maintainer pushes its version tag,
+# <module folder>-v<version> (airtable-v0.14.0): its component to the
+# module's publishTo, and, unless the module has no npm package, its npm
+# tarball staged on npm. Each job first stops unless the run comes from a tag
+# on a commit of the default branch (scripts/tag-on-default-branch.sh), so a
+# tag on a commit nobody merged publishes nothing. Five jobs, in order:
+#
+# test: installs the repository's packages from pnpm-lock.yaml, type-checks the
+# module and runs its unit tests. Only the install scripts of the packages the
+# root package.json names in pnpm.onlyBuiltDependencies run, and no other
+# package's.
+# The packages it names: none.
+# It holds no right to publish and no secret, and hands nothing on.
+#
+# verify: holds no right to publish and no secret, and takes no file from the
+# test job. From its own fresh checkout, with no cache, it runs the whole
+# check (scripts/check-module.sh: a frozen install by the same rule,
+# the type check, the unit tests, the builds, the pack and its check, the
+# publish dry run and listen-fire's module tests). The check installs the
+# listen-fire releases it uses with their installer.
+# The build runs the module's own build dependencies (the TypeScript compiler,
+# esbuild, componentize-qjs), so they shape the published component and the
+# JavaScript in the npm tarball. It uploads exactly the component, the tarball
+# and their sha256 record, and hands on nothing else: no checksum and no verdict.
+#
+# judge: holds contents: read and nothing else. It runs three actions, each
+# pinned by commit hash (actions/checkout, actions/setup-node, which downloads
+# Node itself, and actions/download-artifact), then git, Node and this
+# repository's scripts; it installs no package, runs no installer, installs no
+# listen-fire and restores no cache.
+# From its own fresh checkout of the tagged commit, it downloads the verify
+# job's files to a folder outside the checkout, and
+# scripts/take-handed-files.mjs takes exactly the component, the tarball and
+# their record (anything else in the download is refused by name). Then
+# scripts/judge-packed.mjs --component reads the tarball with the strict
+# reader, without unpacking it, and refuses it unless every entry is a plain
+# file or folder inside package/, every file is a file of the module at the
+# tagged commit with the same bytes, the repository's LICENSE, or under dist/,
+# its package.json is the committed one but for the fields pnpm pack moves out
+# of publishConfig, and the component in it is the one the verify job uploaded.
+# It hands on the sha512 of the tarball and of the component (as job outputs).
+# What the judge does not cover: the built files (the component, and anything
+# under dist/) are the word of the verify job that built them.
+#
+# push-component: holds contents: read and packages: write, and nothing else:
+# no id-token, no environment, no npm token. It downloads the verify job's
+# files outside its checkout and takes exactly the ones it expects, as the
+# judge job does, takes its own sha512 of the component and refuses unless it
+# is the one the judge job handed on. Then scripts/push-component.sh installs
+# listen-fire with its installer (scripts/program.sh), runs `listen-fire
+# modules publish` (and `listen-fire add` on a rerun, to read the registry's
+# file back), and prints the line for the modules list. It does not wait for an
+# approval: the upload of the WebAssembly file runs on the tag, and nothing
+# installs that file until a pull request to the modules list names it with its
+# checksum and a maintainer approves that pull request.
+# It is skipped under npm_only.
+#
+# publish: starts only once the judge job and push-component have passed (or
+# push-component was skipped under npm_only), so npm is staged only after the
+# component is in the registry. It holds contents: read and id-token: write, in
+# the release environment, and no secret. It downloads the verify job's files
+# outside its checkout and takes exactly the ones it expects, takes its own
+# sha512 of each, and refuses unless each is the one the judge job handed on.
+# Then scripts/publish-module.sh --checked stages exactly that tarball on npm;
+# that form never resolves listen-fire and pushes nothing. Staged is not
+# published: a maintainer approves it on npmjs.com. npm authenticates by trusted
+# publishing (this job's OIDC token, in the release environment), so no npm
+# token is stored; each npm package's trusted publisher names this file and
+# that environment. The job installs no package and does not upgrade npm:
+# setup-node downloads Node itself, with the npm it bundles, and the script
+# refuses by name an npm older than npm stage needs. Besides the actions below,
+# it runs git, Node, npm and this repository's scripts, in every form.
+#
+# Known limit: listen-fire is fetched by version tag, in the verify and
+# push-component jobs; this repository holds no checksum of its installer or
+# of the program it installs.
+#
+# The actions each job uses: actions/checkout, actions/setup-node,
+# pnpm/action-setup (test and verify), actions/upload-artifact (verify),
+# actions/download-artifact (judge, push-component and publish). The judge,
+# publish and push-component jobs use actions/checkout, actions/setup-node
+# and actions/download-artifact. Each is pinned by commit hash on its `uses:`
+# line, with the version that hash was when it was pinned (2026-12-21) in the
+# comment after it. A newer version is taken by changing the hash by hand.
+#
+# When a run pushed the component and then failed on npm, re-run its failed
+# jobs: the rerun keeps the files its verify job made and the judge job's
+# checksums; push-component, if it runs again, finds the same file in the
+# registry and passes, and publish stages on npm. Once those files have expired, run this workflow by hand from
+# the tag with npm_only checked: push-component is skipped, and npm gets a
+# second build.
+on:
+  push:
+    tags:
+      - "*-v*"
+  workflow_dispatch:
+    inputs:
+      npm_only:
+        description: Stage only the npm package (the registry already has this version)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  test:
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v3.0.0
+        with:
+          version: 9
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+          cache: "pnpm"
+      - name: Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests
+        run: |
+          folder="modules/${GITHUB_REF_NAME%-v*}"
+          corepack pnpm install --frozen-lockfile
+          cd "$folder"
+          corepack pnpm code:type-check
+          corepack pnpm test -- --maxWorkers=2
+
+  verify:
+    needs: test
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v3.0.0
+        with:
+          version: 9
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+      - name: Which module the tag names
+        id: module
+        run: |
+          folder="modules/${GITHUB_REF_NAME%-v*}"
+          component="$(node scripts/read-module.mjs "$folder" component)"
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          echo "name=${folder#modules/}" >> "$GITHUB_OUTPUT"
+          echo "component=$folder/$component" >> "$GITHUB_OUTPUT"
+      - name: Check, build and pack, from this checkout
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: scripts/check-module.sh "$FOLDER"
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - name: Upload the files the verify job made, with their sha256s
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: checked
+          path: |
+            ${{ steps.module.outputs.component }}
+            .checked/${{ steps.module.outputs.name }}.tgz
+            .checked/${{ steps.module.outputs.name }}.sha256
+          include-hidden-files: true
+          if-no-files-found: error
+
+  judge:
+    needs: verify
+    if: github.ref_type == 'tag'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    # Three actions pinned by commit hash, then git, Node and this repository's scripts; no package is installed, no installer and no listen-fire run, and no cache restored, so no code but the commit's can change what it sees.
+    permissions:
+      contents: read
+    outputs:
+      folder: ${{ steps.module.outputs.folder }}
+      component_sha512: ${{ steps.handed.outputs.component_sha512 }}
+      npm_sha512: ${{ steps.handed.outputs.npm_sha512 }}
+
+    steps:
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+      - name: Which module the tag names
+        id: module
+        run: |
+          folder="modules/${GITHUB_REF_NAME%-v*}"
+          component="$(node scripts/read-module.mjs "$folder" component)"
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          echo "component=$folder/$component" >> "$GITHUB_OUTPUT"
+      # To a folder outside the checkout: the artifact is the verify job's, which ran code not from the commit, so nothing in it may land where this job reads code or configuration.
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - name: Download the files the verify job made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: checked
+          path: ${{ runner.temp }}/checked
+      - name: Take exactly the files the verify job made, and nothing else
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+        run: |
+          set -- "$FOLDER/$(node scripts/read-module.mjs "$FOLDER" component)" ".checked/${FOLDER#modules/}.sha256"
+          if [ "$(node scripts/read-module.mjs "$FOLDER" npm-package)" = true ]; then set -- "$@" ".checked/${FOLDER#modules/}.tgz"; fi
+          node scripts/take-handed-files.mjs "$RUNNER_TEMP/checked" . "$@"
+      - name: The packed tarball holds the committed module and its build, and nothing else
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+          COMPONENT: ${{ steps.module.outputs.component }}
+        run: |
+          tarball=".checked/${FOLDER#modules/}.tgz"
+          if [ ! -f "$tarball" ]; then
+            echo "No npm tarball: $FOLDER has no npm package."
+            exit 0
+          fi
+          node scripts/judge-packed.mjs "$FOLDER" "$tarball" --component "$COMPONENT"
+      - name: Hand on the sha512 of each file
+        id: handed
+        env:
+          FOLDER: ${{ steps.module.outputs.folder }}
+          COMPONENT: ${{ steps.module.outputs.component }}
+        run: |
+          sha512() { node -p '`sha512-${require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$1"; }
+          echo "component_sha512=$(sha512 "$COMPONENT")" >> "$GITHUB_OUTPUT"
+          tarball=".checked/${FOLDER#modules/}.tgz"
+          if [ -f "$tarball" ]; then echo "npm_sha512=$(sha512 "$tarball")" >> "$GITHUB_OUTPUT"; fi
+
+  push-component:
+    needs: judge
+    if: github.ref_type == 'tag' && !inputs.npm_only
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    # The registry right of this repository's own packages, and nothing else: no id-token (so no npm trusted publishing), no environment.
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      # To a folder outside the checkout: the artifact is the verify job's, which ran code not from the commit, so nothing in it may land where this job reads code or configuration.
+      - name: Download the files the verify job made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: checked
+          path: ${{ runner.temp }}/checked
+      - name: Take exactly the files the verify job made, and nothing else
+        env:
+          FOLDER: ${{ needs.judge.outputs.folder }}
+        run: |
+          set -- "$FOLDER/$(node scripts/read-module.mjs "$FOLDER" component)" ".checked/${FOLDER#modules/}.sha256"
+          if [ "$(node scripts/read-module.mjs "$FOLDER" npm-package)" = true ]; then set -- "$@" ".checked/${FOLDER#modules/}.tgz"; fi
+          node scripts/take-handed-files.mjs "$RUNNER_TEMP/checked" . "$@"
+      - name: The component is the one the judge job handed on
+        env:
+          FOLDER: ${{ needs.judge.outputs.folder }}
+          COMPONENT_SHA512: ${{ needs.judge.outputs.component_sha512 }}
+        run: |
+          component="$FOLDER/$(node scripts/read-module.mjs "$FOLDER" component)"
+          [ -f "$component" ] || { echo "Expected $component, which the judge job judged; found none. Nothing was pushed."; exit 1; }
+          found="$(node -p '`sha512-${require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$component")"
+          [ -n "$COMPONENT_SHA512" ] && [ "$found" = "$COMPONENT_SHA512" ] || { echo "Expected $component to be the file the judge job handed on, $COMPONENT_SHA512; its sha512 is $found. Nothing was pushed."; exit 1; }
+          echo "$component: $found, the file the judge job handed on"
+      # Downloads listen-fire's installer by version tag and runs it, and runs the program it installs: in this job only.
+      - name: Push the component
+        env:
+          FOLDER: ${{ needs.judge.outputs.folder }}
+          LF_REGISTRY_TOKEN_GHCR_IO: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/push-component.sh "$FOLDER"
+
+  publish:
+    needs: [judge, push-component]
+    # Once the component is in the registry; under npm_only push-component is skipped, and a skipped need stops this job unless the condition says otherwise.
+    if: github.ref_type == 'tag' && !cancelled() && needs.judge.result == 'success' && (needs.push-component.result == 'success' || (inputs.npm_only && needs.push-component.result == 'skipped'))
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # No install script runs in the job that can stage.
+      npm_config_ignore_scripts: "true"
+
+    steps:
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a commit of the default branch
+        run: scripts/tag-on-default-branch.sh
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.23.0
+          registry-url: "https://registry.npmjs.org"
+      # `npm stage` needs npm 11.15.0 or later: the script refuses by name an older npm. This job installs no package, so it does not install a newer npm.
+      # Pinned by commit hash; the comment after the hash names the version it is.
+      # To a folder outside the checkout: the artifact is the verify job's, which ran code not from the commit, so nothing in it may land where this job reads code or configuration.
+      - name: Download the files the verify job made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: checked
+          path: ${{ runner.temp }}/checked
+      - name: Take exactly the files the verify job made, and nothing else
+        env:
+          FOLDER: ${{ needs.judge.outputs.folder }}
+        run: |
+          set -- "$FOLDER/$(node scripts/read-module.mjs "$FOLDER" component)" ".checked/${FOLDER#modules/}.sha256"
+          if [ "$(node scripts/read-module.mjs "$FOLDER" npm-package)" = true ]; then set -- "$@" ".checked/${FOLDER#modules/}.tgz"; fi
+          node scripts/take-handed-files.mjs "$RUNNER_TEMP/checked" . "$@"
+      - name: The files are the ones the judge job handed on
+        env:
+          FOLDER: ${{ needs.judge.outputs.folder }}
+          COMPONENT_SHA512: ${{ needs.judge.outputs.component_sha512 }}
+          NPM_SHA512: ${{ needs.judge.outputs.npm_sha512 }}
+        run: |
+          sha512() { node -p '`sha512-${require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync(process.argv[1])).digest("base64")}`' "$1"; }
+          same() {
+            [ -f "$1" ] || { echo "Expected $1, which the judge job judged; found none. Nothing was published."; exit 1; }
+            found="$(sha512 "$1")"
+            [ -n "$2" ] && [ "$found" = "$2" ] || { echo "Expected $1 to be the file the judge job handed on, $2; its sha512 is $found. Nothing was published."; exit 1; }
+            echo "$1: $found, the file the judge job handed on"
+          }
+          same "$FOLDER/$(node scripts/read-module.mjs "$FOLDER" component)" "$COMPONENT_SHA512"
+          tarball=".checked/${FOLDER#modules/}.tgz"
+          if [ -n "$NPM_SHA512" ]; then
+            same "$tarball" "$NPM_SHA512"
+          else
+            [ ! -e "$tarball" ] || { echo "Expected no $tarball, since the judge job handed on no npm tarball; found one. Nothing was published."; exit 1; }
+          fi
+      - name: Stage on npm
+        env:
+          FOLDER: ${{ needs.judge.outputs.folder }}
+          NPM_ONLY: ${{ inputs.npm_only && 'true' || 'false' }}
+          NPM_SHA512: ${{ needs.judge.outputs.npm_sha512 }}
+        run: |
+          set -- --checked
+          if [ "$NPM_ONLY" = true ]; then set -- "$@" --npm-only; fi
+          if [ -n "$NPM_SHA512" ]; then set -- "$@" --gate-passed "$NPM_SHA512"; fi
+          scripts/publish-module.sh "$@" "$FOLDER"

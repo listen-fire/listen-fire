@@ -288,6 +288,32 @@ export function workflowWithRustToolchain(text, file, templateRoot) {
   return written;
 }
 
+// The release workflow's test job ends with a step that type checks and runs the TypeScript test runner with a flag. A module with a Cargo.toml has
+// no type check script and a test script that is cargo's, which reads no such flag (scripts/check-module.sh runs it as `corepack pnpm test`).
+const RELEASE_TEST_STEP = {
+  name: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests',
+  tail: ['          corepack pnpm code:type-check', '          corepack pnpm test -- --maxWorkers=2'],
+};
+const RUST_RELEASE_TEST_STEP_NAME = 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), unit tests';
+
+/** The template's release workflow with the test job's step for a module with a Cargo.toml: the install, then `corepack pnpm test`. Refused when the step is not found once, or does not read back. */
+export function releaseWorkflowWithCargoTest(text, templateRoot) {
+  const file = `${templateRoot}/${PROCESS_PUBLISH_WORKFLOW}`;
+  const remedy = `The move writes the step "${RUST_RELEASE_TEST_STEP_NAME}" in the job "test" in its place.`;
+  const head = `      - name: ${RELEASE_TEST_STEP.name}\n`;
+  const oldLines = `${RELEASE_TEST_STEP.tail.join('\n')}\n`;
+  const found = text.split(oldLines).length - 1;
+  if (found !== 1 || text.split(head).length - 1 !== 1) {
+    throw new Refusal(`the template's ${file} has ${found} places of the step "${RELEASE_TEST_STEP.name}" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2"; a module with a Cargo.toml runs cargo's tests, which read no such flag, at exactly one. ${remedy}`);
+  }
+  const written = text.replace(head, () => `      - name: ${RUST_RELEASE_TEST_STEP_NAME}\n`).replace(oldLines, () => '          corepack pnpm test\n');
+  const step = parseWorkflow(written).jobs?.test?.steps?.at(-1);
+  if (step?.name !== RUST_RELEASE_TEST_STEP_NAME || typeof step.run !== 'string' || !step.run.trimEnd().endsWith('\ncorepack pnpm test') || /code:type-check|--maxWorkers/.test(step.run)) {
+    throw new Refusal(`the template's ${file}, with the cargo test step written in, does not read back with it as the last step of the job "test". ${remedy}`);
+  }
+  return written;
+}
+
 export const LEFT_OUT_OF_A_PROCESS_MODULE = 'a component, a publish to a container registry (publishTo), a modules list entry and the kit run (modules test)';
 
 // The second check, after the rewrite: text that the scanner's rewrite missed, or
@@ -1143,7 +1169,10 @@ export function moveModule(options, log = console.log) {
     if (needsDatabase) written.set(CHECK_WORKFLOW, Buffer.from(checkWorkflowWithDatabase(written.get(CHECK_WORKFLOW).toString('utf8'), templateRoot)));
     if (!isTypeScript) {
       written.set(CHECK_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(CHECK_WORKFLOW).toString('utf8'), CHECK_WORKFLOW, templateRoot)));
-      if (!processModule) written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), PROCESS_PUBLISH_WORKFLOW, templateRoot)));
+      if (!processModule) {
+        written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(workflowWithRustToolchain(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), PROCESS_PUBLISH_WORKFLOW, templateRoot)));
+        written.set(PROCESS_PUBLISH_WORKFLOW, Buffer.from(releaseWorkflowWithCargoTest(written.get(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot)));
+      }
     }
     // Each workflow the move writes is held to the rule as it is written, the one it brings for a process module included.
     for (const file of [...written.keys()].filter((each) => each.startsWith('.github/workflows/'))) refuseTaggedActions(written.get(file).toString('utf8'), `the workflow the export writes, ${file},`);
