@@ -225,7 +225,8 @@ test('a files module that breaks one of the role\'s cases fails that case by nam
     const ran = kit(folder(t, { role: 'files', which }));
     assert.equal(ran.code, 1, ran.out);
     assert.ok(ran.out.includes(`\n${judgment.padEnd(27)} fails\n  FAIL  ${failure}\n`), ran.out);
-    assert.ok(ran.out.includes('\n1 failure. Report written to '), ran.out);
+    // An open answered with no bytes for a file that is not there fails the never stored case and the put that never reached the store.
+    assert.ok(ran.out.includes(which === 'files-empty-open' ? '\n2 failures. Report written to ' : '\n1 failure. Report written to '), ran.out);
   }
 });
 
