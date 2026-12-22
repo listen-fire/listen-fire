@@ -181,6 +181,8 @@ An unknown run prints an `{"error"}` and exits 1. So does a run whose program no
 - `connectNeeds` are the flags that `connect --yes` can't choose a default for.
 - `protocolMinor` is the minor version of adapter protocol 2 that the module needs its host to speak. It is `null` for a slot module.
 
+`listen-fire modules show <module> [--packages] --json` of a Node module, or of a name the project does not hold and the modules list does, prints another object. It holds `from` (`the modules list` before install, `lf.lock and the installed folder` after), `runs` (`node` or `component`), `installed`, `installedAs`, `package`, `start`, `integrity`, `engines`, `packages`, `installedBytes`, `installScripts`, `source`, `revision`, `reaches`, `anyHost`, `reachesAnyHost`, `holdsKey`, `problem`, `doesNotLimit` (the lines that say what listen-fire does not limit) and, with `--packages`, `packageList`. After install `source` and `revision` are `null`, because `lf.lock` does not record them. `problem` says why a folder is not the one `lf.lock` pins, and no fact is read from that folder. [What `modules show` prints](contracts/module-lock.md#what-modules-show-prints) has the text. In the role module's older object `runs` is `true` or `false`, whether this release runs the role.
+
 ## `listen-fire modules publish <module folder> --json`
 
 ```json
