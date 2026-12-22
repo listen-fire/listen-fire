@@ -145,11 +145,6 @@ impl From<Failure> for String {
     }
 }
 
-/// POST `body` to the module at `base_url` with `headers`.
-pub async fn post(base_url: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<Answer, String> {
-    Ok(send(hyper::Method::POST, base_url, headers, body, &mut false, None).await?)
-}
-
 /// A POST whose caller learns whether the request was sent: `sent` is set once the connection is made and
 /// the request is handed to it, so a caller that gives up waiting knows if the module may have got it.
 pub struct Posting<'a> {

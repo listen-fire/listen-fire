@@ -560,7 +560,7 @@ impl Reached {
         if let Some(accepted) = standing.accepted.get() {
             return Ok(accepted);
         }
-        let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
+        let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), Sending { body: standing.manifest_body.clone(), answer_most: None }).await?;
         #[cfg(feature = "wasm")]
         if let Some(role) = &standing.role {
             let (declared, credential) = role.accept(&manifest)?;
@@ -619,7 +619,7 @@ impl Reached {
                 if let Some(credential) = credential {
                     body.insert("credential".into(), credential);
                 }
-                kept_post(&self.label, kept, KeptCall { body: Js::from(body).to_json(), answer_most })
+                kept_post(&self.label, kept, Sending { body: Js::from(body).to_json(), answer_most })
             };
             return match accepted.credential.as_ref().filter(|declared| declared.jwt_bearer().is_some()) {
                 Some(declaration) => role.with_token(TokenOf { declaration, secrets }, post).await,
@@ -629,11 +629,11 @@ impl Reached {
         let body = request_body(method, params, &settings);
         #[cfg(feature = "wasm")]
         if let Target::Kept(kept) = &self.target {
-            return kept_post(&self.label, kept, KeptCall { body, answer_most }).await;
+            return kept_post(&self.label, kept, Sending { body, answer_most }).await;
         }
         #[cfg(not(feature = "wasm"))]
-        let _ = (answer_most, secrets);
-        post_to(&self.label, &self.target, self.auth.as_ref(), body).await
+        let _ = secrets;
+        post_to(&self.label, &self.target, self.auth.as_ref(), Sending { body, answer_most }).await
     }
 }
 
@@ -856,8 +856,9 @@ impl SlotClient {
         self
     }
 
-    /// A kept module's answer longer than `bytes` is refused by name (`ROLE_ANSWER_TOO_LARGE`),
-    /// counted on the text the module returned, before it is parsed. A module run as a process is not held to it.
+    /// A role module's answer longer than `bytes` is refused by name (`ROLE_ANSWER_TOO_LARGE`),
+    /// counted on the text the module returned, before it is parsed. A module run as a process is held to the same limit,
+/// its answer cut where it passes it.
     pub fn answering_at_most(mut self, bytes: u64) -> SlotClient {
         self.answer_most = Some(bytes);
         self
@@ -1051,18 +1052,17 @@ fn request(method: &str, params: Obj, settings: &Obj) -> Obj {
     }
 }
 
-async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body: String) -> Result<Js, SlotError> {
+async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, sending: Sending) -> Result<Js, SlotError> {
     match target.lease().await? {
-        Address::Leased(lease, bearer) => post(label, &lease.address, bearer, auth, body).await,
+        Address::Leased(lease, bearer) => post(label, &lease.address, bearer, auth, sending).await,
         // What the module chose to say reaches a message only as `shown` gives it.
         #[cfg(feature = "wasm")]
-        Address::Kept(kept) => kept_post(label, kept, KeptCall { body, answer_most: None }).await,
+        Address::Kept(kept) => kept_post(label, kept, sending).await,
     }
 }
 
-/// A request to a kept module, and the most bytes its answer may be.
-#[cfg(feature = "wasm")]
-struct KeptCall {
+/// A request to a module, and the most bytes its answer may be.
+struct Sending {
     body: String,
     answer_most: Option<u64>,
 }
@@ -1070,12 +1070,11 @@ struct KeptCall {
 /// One call to a kept module. Its answer is counted as the text it returned, before it is parsed,
 /// so an answer past the limit is never copied into a value.
 #[cfg(feature = "wasm")]
-async fn kept_post(label: &str, kept: &crate::kept_module::KeptModule, call: KeptCall) -> Result<Js, SlotError> {
-    let KeptCall { body, answer_most } = call;
+async fn kept_post(label: &str, kept: &crate::kept_module::KeptModule, call: Sending) -> Result<Js, SlotError> {
+    let Sending { body, answer_most } = call;
     let answer = kept.call(body).await.map_err(|error| component_failure(label, error))?;
     if let Some(most) = answer_most.filter(|most| answer.len() as u64 > *most) {
-        let message = format!("{label} answered {} bytes; a role module's answer is at most {most} (the file cap LF_ROLE_FILE_MAX_BYTES as base64, and 64 KiB)", answer.len());
-        return Err(SlotError::refused(crate::role_contract::ROLE_ANSWER_TOO_LARGE, message));
+        return Err(answer_too_large(label, Some(answer.len() as u64), most));
     }
     answered(label, answer.as_bytes()).map_err(|error| SlotError { code: crate::installed::shown(&error.code), message: crate::installed::shown(&error.message), ..error })
 }
@@ -1099,9 +1098,24 @@ pub(crate) fn component_failure(label: &str, error: module_component::ComponentE
     }
 }
 
-async fn post(label: &str, base_url: &str, bearer: Option<&str>, auth: Option<&OutgoingAuth>, body: String) -> Result<Js, SlotError> {
+/// A role module's answer past `most` bytes, refused by one name whether the module is kept or run as a process.
+/// `answered` is its length when the host knows it: a process's answer is cut where it passes the limit.
+fn answer_too_large(label: &str, answered: Option<u64>, most: u64) -> SlotError {
+    let said = answered.map_or_else(|| format!("more than {most} bytes"), |bytes| format!("{bytes} bytes"));
+    let message = format!("{label} answered {said}; a role module's answer is at most {most} (the file cap LF_ROLE_FILE_MAX_BYTES as base64, and 64 KiB)");
+    SlotError::refused(crate::role_contract::ROLE_ANSWER_TOO_LARGE, message)
+}
+
+/// One call to a module run as a process or at a URL. A role module's answer is read only up to the limit, so one past it
+/// never reaches the host's memory whole.
+async fn post(label: &str, base_url: &str, bearer: Option<&str>, auth: Option<&OutgoingAuth>, sending: Sending) -> Result<Js, SlotError> {
+    let Sending { body, answer_most } = sending;
     let headers = crate::protocol::envelope_headers(crate::check::LOCAL_TENANT, bearer, auth).await.map_err(SlotError::transport)?;
-    let answer = crate::module_transport::post(base_url, &headers, body.into_bytes()).await.map_err(|e| SlotError::transport(format!("could not be reached at {base_url}: {e}")))?;
+    let posting = crate::module_transport::Posting { base_url, headers: &headers, body: body.into_bytes(), sent: &mut false, bound: answer_most };
+    let answer = crate::module_transport::post_noting_sent(posting).await.map_err(|failure| match failure {
+        crate::module_transport::Failure::OverTheBound { declared } => answer_too_large(label, declared, answer_most.unwrap_or_default()),
+        other => SlotError::transport(format!("could not be reached at {base_url}: {}", String::from(other))),
+    })?;
     if !(200..300).contains(&answer.status) {
         return Err(SlotError::transport(format!("answered HTTP {}", answer.status)));
     }
@@ -1203,6 +1217,12 @@ mod tests {
     #[cfg(feature = "serve")]
     /// A module at a url that answers every request: `manifest`, or `{}`.
     fn answering(manifest: Js) -> String {
+        answering_padded(manifest, 0)
+    }
+
+    #[cfg(feature = "serve")]
+    /// `answering`, a call that is not the manifest answered with a result of `padding` bytes of text.
+    fn answering_padded(manifest: Js, padding: usize) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -1229,6 +1249,7 @@ mod tests {
                     let request = Js::parse(body.as_bytes()).unwrap();
                     let result = match request.get("method").and_then(Js::as_str) {
                         Some("manifest") => manifest,
+                        _ if padding > 0 => Js::from(obj! { "padding" => Js::str(&"x".repeat(padding)) }),
                         _ => Js::from(Obj::new()),
                     };
                     let answer = Js::from(obj! { "ok" => Js::Bool(true), "result" => result }).to_json();
@@ -1237,6 +1258,20 @@ mod tests {
             }
         });
         url
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_process_role_module_s_answer_past_the_limit_is_refused_by_name() {
+        let process = |padding| ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open"]), padding)), auth_field: None, node: None };
+        let held = |padding, most| SlotClient::start("limiter", "acme_limits", &process(padding), &BTreeMap::new()).unwrap().answering_at_most(most).answering_within(Duration::from_secs(5));
+        let refused = held(5_000, 1_000).call("limiter.open", Obj::new()).unwrap_err();
+        assert_eq!(refused.code, crate::role_contract::ROLE_ANSWER_TOO_LARGE, "{refused:?}");
+        assert!(refused.message.contains("an answer is at most 1000") || refused.message.contains("at most 1000"), "{refused:?}");
+        let within = held(5_000, 100_000).call("limiter.open", Obj::new()).unwrap();
+        assert_eq!(within.get("padding").and_then(Js::as_str).map(str::len), Some(5_000), "an answer under the limit is taken");
+        let unheld = SlotClient::start("limiter", "acme_limits", &process(5_000), &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(5));
+        assert!(unheld.call("limiter.open", Obj::new()).is_ok(), "a client held to no limit is held to none");
     }
 
     #[cfg(feature = "serve")]
