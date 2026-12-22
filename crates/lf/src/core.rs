@@ -217,6 +217,11 @@ pub const SETTINGS_AT_MOST: usize = 32;
 /// The longest name one of its settings has, in bytes.
 pub const SETTING_NAME_BYTES: usize = 64;
 
+/// Whether `name` is a setting name the host takes: 1 to `SETTING_NAME_BYTES` letters, digits and `_`.
+pub fn is_setting_name(name: &str) -> bool {
+    (1..=SETTING_NAME_BYTES).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// The fields of an entry that say whose it is: a setting by one of these names would overwrite it.
 const ENTRY_KEYS: [&str; 3] = [crate::secrets::MODULE_KEY, crate::secrets::EXTERNAL_KEY, crate::secrets::CREDENTIAL_KEY];
 
@@ -236,8 +241,7 @@ pub fn settings_declared(written: &str, manifest: &crate::json::Js) -> Result<Ve
         .into_iter()
         .map(|setting| {
             let name = setting.name.as_ref();
-            let plain = (1..=SETTING_NAME_BYTES).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if !plain {
+            if !is_setting_name(name) {
                 return Err(format!(
                     "{written}'s manifest declares a setting named \"{}\", which is not a setting name (1 to {SETTING_NAME_BYTES} letters, digits and \"_\")",
                     shown(name)

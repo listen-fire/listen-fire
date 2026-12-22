@@ -149,7 +149,7 @@ fn left_without(setting: Option<&str>) -> Left {
         Some(setting) => format!("no database (give one with --setting {setting}=postgres://…?sslmode=disable)"),
         None => "no database (the module's manifest marks no setting as the database's address, so none can be given)".to_string(),
     };
-    Left { why, verdict: format!("{} judgments need a database, and none was given", CASES.len()), database_setting: setting.map(str::to_string) }
+    Left { why, verdict: format!("{} judgments need a database, and none was given", CASES.len()), database_setting: setting.filter(|name| crate::core::is_setting_name(name)).map(str::to_string) }
 }
 
 /// The run: section 2.0 asked of the module itself, then, with a database, the module connected through the relay and the
@@ -913,6 +913,11 @@ mod tests {
         let without = coverage(report_of(Some(left_without(Some("url")))));
         assert_eq!(without.get("databaseSetting").and_then(Js::as_str), Some("url"));
         assert!(without.get("notJudgedBecause").and_then(Js::as_str).is_some_and(|why| why.contains("--setting url=")), "the sentence stays");
+        for odd in ["my address", "a\"b", "$(id)", "x;y", "line\nbreak", "", &"n".repeat(65)] {
+            let odd = coverage(report_of(Some(left_without(Some(odd)))));
+            assert!(odd.get("databaseSetting").is_none(), "a name the host would not take as a setting name is not written: {odd:?}");
+            assert!(odd.get("notJudgedBecause").and_then(Js::as_str).is_some_and(|why| why.starts_with("no database (give one with --setting ")), "the sentence stays");
+        }
         for other in [report_of(None), report_of(Some(left_without(None)))] {
             assert!(coverage(other).get("databaseSetting").is_none(), "present only when a setting can be named");
         }
