@@ -454,7 +454,7 @@ Each is raised by `add`, `install` or `update` before `lf.lock` is written, and 
 
 ### What `modules show` prints
 
-`listen-fire modules show <module> [--packages] [--json]` says what a module is, from two places. Before it is installed, from the list's entry (one request to the list). Once the lock pins it, from `lf.lock` and the installed folder, with no network and no npm. A name nothing in the project holds is looked up in the list.
+`listen-fire modules show <module> [--packages] [--json]` says what a module is, from two places. Before it is installed, from the list's entry (one request to the list). Once the lock pins it, from `lf.lock` and the installed folder, with no network and no npm. A name nothing in the project holds is looked up in the list. When the list could not be asked, the command prints `listen-fire: no module "<name>" is installed here or bundled with this listen-fire; listen-fire modules lists them` on its own line, then the reason on the next line (`The modules list could not be read at <address>: <why>.`).
 
 A WebAssembly component says one sentence, after `reaches:` in a role module's text and after `installed here as <name>` in an adapter's:
 
@@ -462,6 +462,15 @@ A WebAssembly component says one sentence, after `reaches:` in a role module's t
 @acme/weather 1.2.0 is a WebAssembly component. listen-fire runs it inside its own process and
 sends its web requests only to the hosts it declares (api.weather.example).
 ```
+
+A component that declares it may reach any host says instead:
+
+```
+@acme/relay 1.0.0 is a WebAssembly component. listen-fire runs it inside its own process and
+lets it send web requests to any host. Its author says why: "<the author's sentence>"
+```
+
+When it also names hosts, the sentence ends with ` It also names: <hosts>.`
 
 A Node module before it is installed prints the warning above without its question, then:
 
@@ -475,7 +484,7 @@ The same module once `lf.lock` pins it:
 ```
 @acme/doc 1.0.0 is a Node module, not a WebAssembly component. Installed here: lf-modules/@acme/doc.
   npm package: @lf-test/doc-module@1.0.0, checksum sha512-... (lf.lock)
-  Installed here: 2 packages (the module included), 2 kB on disk, read from lf-modules/@acme/doc/node_modules.
+  Installed here: 2 packages (the module included), 2 kB on disk, counted from npm's record of what it placed, lf-modules/@acme/doc/node_modules/.package-lock.json.
   It runs as a program of its own, on node >=24 (this machine has v24.23.0).
   listen-fire does not limit what it does. ...
   Its package says it reaches these hosts: doc.example. listen-fire does not hold it to that.
@@ -486,9 +495,10 @@ The same module once `lf.lock` pins it:
 
 The "..." stands for the other three lines of the warning that name what listen-fire does not limit.
 
-- After install, the size and the count are measured on the folder the way the list's check measures them, not copied from the list. A folder that is not the one `lf.lock` pins (a fresh clone, or an npm record that names another version or checksum) prints no fact read from it. Its first line says `Not installed in this folder: <why>. listen-fire install installs it, and shows what it may do before it asks.`
-- **`--packages`** adds a blank line, `packages (N, the module included):`, and one `  name@version` line for each package, the module first and then by name and version. N is the list's count. Before install it runs the person's own npm to fetch the package's file into a scratch folder and installs nothing; it refuses by the install's refusals (a missing npm, a file that is not the list's checksum, a count that differs). It is refused for a module that is not a Node module.
-- **`--json`** has `from` (`the modules list` or `lf.lock and the installed folder`), `runs` (`component` or `node`), `installed`, `installedAs`, `package`, `start`, `integrity`, `engines`, `packages`, `installedBytes`, `installScripts`, `source`, `revision` (`null` after install), `reaches`, `anyHost`, `reachesAnyHost`, `holdsKey`, `problem`, `doesNotLimit` (the four lines), and with `--packages` `packageList`.
+- `Installed here` is printed only when a start would take the folder as this machine's own install: this machine holds its install record, the folder carries the recorded value, no `node_modules` folder lies above it, and npm's record names the lock's package. Otherwise the first line is `@acme/doc 1.0.0 is a Node module, not a WebAssembly component. Not installed on this machine.`, the next is `  A start of it would be refused (NODE_MODULE_NOT_INSTALLED_HERE): <the start's own text>`, and then come only the lock's lines (the npm package, the node it needs, the lines that say what listen-fire does not limit, and the sentence about the list). No fact is read from the folder. A folder a start would take, whose npm record is not the lock's package, says `Not installed in this folder: <why>. listen-fire install installs it, and shows what it may do before it asks.`
+- After install, the count is of the packages npm placed, taken from npm's record of them, and the size is measured on the folder. When the shrinkwrap pins another number, the count line ends with ` Its shrinkwrap pins 3, the number the modules list gave: npm leaves out the packages that are not for this system.` (the folder holds fewer) or ` ...: the folder holds more than that.`
+- **`--packages`** adds a blank line, `packages (N, the module included):`, and one `  name@version` line for each package, the module first and then by name and version. After install N is the number npm placed, and the lines are those packages. Before install N is the list's count, and it runs the person's own npm to fetch the package's file into a scratch folder and installs nothing; it refuses by the install's refusals (a missing npm, a file that is not the list's checksum, a count that differs). It is refused for a module that is not a Node module.
+- **`--json`** has `from` (`the modules list` or `lf.lock and the installed folder`), `runs` (`component` or `node`), `installed`, `installedAs`, `package`, `start`, `integrity`, `engines`, `packages` (after install, the number npm placed), `pinnedPackages` (the shrinkwrap's count, `null` when no fact was read from the folder), `installedBytes`, `installScripts`, `source`, `revision` (`null` after install), `reaches`, `anyHost`, `reachesAnyHost`, `holdsKey`, `problem` (for a folder a start would refuse, `NODE_MODULE_NOT_INSTALLED_HERE: <text>`; the exit code stays 0), `doesNotLimit` (the four lines), and with `--packages` `packageList`.
 
 ## Changes
 
