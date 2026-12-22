@@ -196,7 +196,7 @@ const FILES_LINES = [
   'slow down                   stored and opened as the clean round trip was, after 2 tries',
   'server error on reads or writes on reads: stored and opened as the clean round trip was, after 2 tries; on writes: stored and opened as the clean round trip was, after 2 tries',
   'lost answer on writes       stored and opened as sent, after 2 tries',
-  'a put that never reaches the store refused by the module as vendor_failed; the file is not there: owned by no one, its open refused as not_found',
+  'a put that never reaches the store refused by the module with a code the contract does not name (13 characters long); the file is not there: owned by no one, its open refused as not_found',
   'fails every time on reads or writes on reads: files.open refused as not_found after 4 tries, in ',
   'not signed in               files.put refused as module_error, the host\'s log naming secret_access_key',
 ];

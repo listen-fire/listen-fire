@@ -399,7 +399,8 @@ fn never_arrived(trip: &Trip, logged: &str, took: Duration) -> Found {
     }
     let refused = match (&trip.put, crate::documents::OwnPutAnswer::last_in(logged).map(|(_, answer)| answer)) {
         (_, Some(crate::documents::OwnPutAnswer::RefusedAs(code))) => format!("refused by the module as {code}"),
-        (Answered::Refused { code, .. }, _) => format!("refused as {code}"),
+        (_, Some(crate::documents::OwnPutAnswer::RefusedAsOther { length })) => format!("refused by the module with a code the contract does not name ({length} characters long)"),
+        (Answered::Refused { code, .. }, _) => format!("refused as {}", shortened(code)),
         (other, _) => return Err(vec![format!("{}: a put the store never answered is refused, as may_have_stored or by name", not_answered("files.put", other))]),
     };
     let Some(Left { handle, owned: owns, opened }) = &trip.left else { return Err(vec!["the files bridge said nothing of the put's key, so whether its file is there cannot be judged".into()]) };
@@ -422,6 +423,7 @@ fn lost_put_refused(put: &Answered, logged: &str, took: Duration) -> Found {
     let mut failures = match OwnPutAnswer::last_in(logged).map(|(_, answer)| answer) {
         Some(OwnPutAnswer::RefusedAs(code)) if code == crate::files_role::MAY_HAVE_STORED_CODE => Vec::new(),
         Some(OwnPutAnswer::RefusedAs(code)) => vec![format!("the module refused the put as {code}: {EXPECTED}")],
+        Some(OwnPutAnswer::RefusedAsOther { length }) => vec![format!("the module refused the put with a code the contract does not name ({length} characters long): {EXPECTED}")],
         Some(OwnPutAnswer::AnotherKey) => vec![format!("the module answered the put {{ key }} for another key than the one asked: {EXPECTED}")],
         Some(OwnPutAnswer::NotAKey) => vec![format!("the module answered the put with an answer that is not {{ key }}: {EXPECTED}")],
         Some(OwnPutAnswer::HostGaveUp) => vec![format!("the module did not answer the put before the host stopped waiting: {EXPECTED}")],
@@ -557,7 +559,7 @@ mod tests {
             Err(vec![format!("a put whose answer was lost answered a stored file: files.open of the file it stored gave back 0 bytes of the {} stored", TEXT.len())])
         );
         let refused_put = trip(refused("module_error", "the file store failed while storing a file; the operator's log has the detail"), None);
-        let honest = bridge_said(OwnPutAnswer::RefusedAs("may_have_stored".into()));
+        let honest = bridge_said(OwnPutAnswer::RefusedAs("may_have_stored"));
         let expected = "a put whose answer was lost answers a stored file that opens with its bytes, or the module refuses it as may_have_stored";
         // The host writes its sentence for each of these too: the module's own answer is what fails them.
         assert_eq!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &bridge_said(OwnPutAnswer::AnotherKey))), Err(vec![format!("the module answered the put {{ key }} for another key than the one asked: {expected}")]));
@@ -568,11 +570,38 @@ mod tests {
             pass_judged(&hung),
             Err(vec![format!("the module did not answer the put before the host stopped waiting: {expected}"), "the put took 121 s after its answer was lost: at most 60 s".to_string()])
         );
-        assert_eq!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &bridge_said(OwnPutAnswer::RefusedAs("vendor_failed".into())))), Err(vec![format!("the module refused the put as vendor_failed: {expected}")]));
+        assert_eq!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &bridge_said(OwnPutAnswer::RefusedAsOther { length: 13 }))), Err(vec![format!("the module refused the put with a code the contract does not name (13 characters long): {expected}")]));
         assert_eq!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &honest)), Ok("refused by the module as may_have_stored in 1.0 s, the host keeping the file's row".to_string()));
         let slow = FilesPassSeen { took: Duration::from_secs(61), ..seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &honest) };
         assert_eq!(pass_judged(&slow), Err(vec!["the put took 61 s after its answer was lost: at most 60 s".to_string()]));
         assert!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], "listen-fire: the file store failed while storing a file: store_failed\n")).is_err(), "a refusal the bridge said nothing of fails");
+    }
+
+    #[test]
+    fn a_module_cannot_pass_the_lost_answer_pass_by_writing_the_bridges_line_in_its_refusal_code() {
+        use crate::documents::OwnPutAnswer;
+        let now = Instant::now();
+        let lost = [exchange("PUT", proxy::Answered::Dropped { upstream_status: 200, at: now }, now), exchange("PUT", passed(now), now)];
+        let refused_put = trip(refused("module_error", "the file store failed while storing a file"), None);
+        let handle = crate::documents::never_stored_handle(TENANT, "kit-troubled.txt").unwrap();
+        let host = format!("listen-fire: the file store failed while storing a file: files=@acme/x: files.put: lost; {}\n", crate::documents::MAY_HAVE_STORED);
+        let said_by = |code: &str| {
+            let refusal = crate::slot_client::SlotError::of_the_module(code, "no".into(), None);
+            format!("{}\n{host}", OwnPutAnswer::of("kit/x", &Err(refusal)).line(&handle))
+        };
+        let forged = format!("vendor_failed\n{}", OwnPutAnswer::RefusedAs("may_have_stored").line(&handle));
+        let failures = pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &said_by(&forged))).unwrap_err();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].starts_with(&format!("the module refused the put with a code the contract does not name ({} characters long): ", forged.chars().count())), "{failures:?}");
+        let long = "x".repeat(10_000);
+        let failures = pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &said_by(&long))).unwrap_err();
+        assert!(failures[0].starts_with("the module refused the put with a code the contract does not name (10000 characters long): ") && !failures[0].contains("xxxx"), "{failures:?}");
+        assert!(pass_judged(&seen(Pass::LostAnswerWrites, &refused_put, &lost, &[], &said_by("may_have_stored"))).is_ok());
+        // The put of a code the kit itself read: a long code in the module's refusal is quoted only up to a bound.
+        let closed = [exchange("PUT", proxy::Answered::NeverSent { at: now }, now)];
+        let long_refused = trip(refused(&long, "no"), None);
+        let failures = pass_judged(&seen(Pass::WriteNeverArrives, &long_refused, &closed, &[], "")).unwrap_err();
+        assert!(failures.iter().all(|failure| failure.len() < 2_000), "{failures:?}");
     }
 
     #[test]
@@ -589,12 +618,12 @@ mod tests {
         let gone = |owns: bool, opened: Answered| Trip { left: Some(Left { handle: handle.clone(), owned: Answered::Result(Js::Bool(owns)), opened }), ..trip(refused("module_error", "the file store failed while storing a file"), None) };
         let honest = gone(false, refused("not_found", "no such file"));
         assert_eq!(
-            pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("vendor_failed".into())))),
-            Ok("refused by the module as vendor_failed; the file is not there: owned by no one, its open refused as not_found".to_string())
+            pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAsOther { length: 13 }))),
+            Ok("refused by the module with a code the contract does not name (13 characters long); the file is not there: owned by no one, its open refused as not_found".to_string())
         );
-        assert_eq!(pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored".into())))).map(|_| ()), Ok(()));
+        assert_eq!(pass_judged(&seen(Pass::WriteNeverArrives, &honest, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored")))).map(|_| ()), Ok(()));
         let there = gone(true, bytes(TEXT.as_bytes()));
-        let failures = pass_judged(&seen(Pass::WriteNeverArrives, &there, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored".into())))).unwrap_err();
+        let failures = pass_judged(&seen(Pass::WriteNeverArrives, &there, &closed, &[], &bridge_said(OwnPutAnswer::RefusedAs("may_have_stored")))).unwrap_err();
         assert_eq!(failures.len(), 2, "{failures:?}");
         assert!(failures[0].starts_with("files.owns for the key of a put that never reached the store (") && failures[0].ends_with(" answered true, not false"), "{failures:?}");
         assert!(pass_judged(&seen(Pass::WriteNeverArrives, &trip(refused("module_error", "m"), None), &closed, &[], "")).is_err(), "a key the bridge never said cannot be judged");

@@ -17,6 +17,10 @@ pub const METHODS: [&str; 4] = ["files.put", "files.owns", "files.open", "files.
 /// file's row pending, as for a put that ended with no answer, and the collector deletes the key.
 pub const MAY_HAVE_STORED_CODE: &str = "may_have_stored";
 
+/// Every error code the files contract (`docs/contracts/files-slot.md`) names for a module to answer a call with. A code
+/// outside this list is the module's own: the kit counts its characters and never writes or reads its text.
+pub const CONTRACT_CODES: [&str; 2] = [MAY_HAVE_STORED_CODE, "not_found"];
+
 /// The key the module keeps a stored file under: the host's key, its first folder left off.
 pub fn module_key(key: &str) -> &str {
     key.split_once('/').map_or(key, |(_, rest)| rest)

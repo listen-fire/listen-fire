@@ -335,8 +335,10 @@ pub(crate) const MAY_HAVE_STORED: &str = "the file may have been stored, so its 
 pub(crate) enum OwnPutAnswer {
     /// `{ key }` for the key asked.
     Stored,
-    /// An error answer of the module's own, by its code.
-    RefusedAs(String),
+    /// An error answer of the module's own, by one of the contract's codes (`files_role::CONTRACT_CODES`).
+    RefusedAs(&'static str),
+    /// An error answer of the module's own by a code the contract does not name: only how long the code was.
+    RefusedAsOther { length: usize },
     /// `{ key }` for another key than the one asked.
     AnotherKey,
     /// An answer that is not `{ key }`.
@@ -350,9 +352,12 @@ pub(crate) enum OwnPutAnswer {
 const OWN_PUT_ANSWER: &str = "listen-fire: the files module's own answer to files.put of ";
 
 impl OwnPutAnswer {
-    fn of(key: &str, answer: &Result<Js, crate::slot_client::SlotError>) -> OwnPutAnswer {
+    pub(crate) fn of(key: &str, answer: &Result<Js, crate::slot_client::SlotError>) -> OwnPutAnswer {
         match answer {
-            Err(e) if e.decided() == crate::slot_client::Decided::ByTheModule => OwnPutAnswer::RefusedAs(e.code.clone()),
+            Err(e) if e.decided() == crate::slot_client::Decided::ByTheModule => match crate::files_role::CONTRACT_CODES.iter().find(|named| **named == e.code) {
+                Some(named) => OwnPutAnswer::RefusedAs(named),
+                None => OwnPutAnswer::RefusedAsOther { length: e.code.chars().count() },
+            },
             Err(e) if e.host_gave_up() => OwnPutAnswer::HostGaveUp,
             Err(_) => OwnPutAnswer::None,
             Ok(answer) => match answer.get("key").and_then(Js::as_str) {
@@ -363,10 +368,12 @@ impl OwnPutAnswer {
         }
     }
 
+    /// The words of the line, which a module's text never enters: the host's own names, or a number.
     fn said(&self) -> String {
         match self {
             OwnPutAnswer::Stored => "{ key }, for the key asked".into(),
             OwnPutAnswer::RefusedAs(code) => format!("refused as {code}"),
+            OwnPutAnswer::RefusedAsOther { length } => format!("refused as a code the contract does not name, {length} characters long"),
             OwnPutAnswer::AnotherKey => "{ key }, for another key than the one asked".into(),
             OwnPutAnswer::NotAKey => "an answer that is not { key }".into(),
             OwnPutAnswer::HostGaveUp => "none: the host stopped waiting for it".into(),
@@ -382,10 +389,10 @@ impl OwnPutAnswer {
     pub(crate) fn last_in(logged: &str) -> Option<(String, OwnPutAnswer)> {
         logged.lines().rev().find_map(|line| {
             let (handle, said) = line.strip_prefix(OWN_PUT_ANSWER)?.split_once(": ")?;
-            let answer = match said.strip_prefix("refused as ") {
-                Some(code) => OwnPutAnswer::RefusedAs(code.to_string()),
-                None => [OwnPutAnswer::Stored, OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey, OwnPutAnswer::HostGaveUp, OwnPutAnswer::None].into_iter().find(|answer| answer.said() == said)?,
-            };
+            // Only a line that is exactly what the bridge writes counts, so a text that merely looks like one is read as none.
+            let named = crate::files_role::CONTRACT_CODES.iter().map(|code| OwnPutAnswer::RefusedAs(*code));
+            let other = said.strip_prefix("refused as a code the contract does not name, ").and_then(|rest| rest.strip_suffix(" characters long")).and_then(|length| length.parse().ok()).map(|length| OwnPutAnswer::RefusedAsOther { length });
+            let answer = [OwnPutAnswer::Stored, OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey, OwnPutAnswer::HostGaveUp, OwnPutAnswer::None].into_iter().chain(named).chain(other).find(|answer| answer.said() == said)?;
             Some((handle.to_string(), answer))
         })
     }
@@ -1387,15 +1394,36 @@ mod tests {
         assert_eq!(answered(Ok(Js::Obj(crate::obj! { "key" => Js::str(asked) }))), OwnPutAnswer::Stored);
         assert_eq!(answered(Ok(Js::Obj(crate::obj! { "key" => Js::str("elsewhere") }))), OwnPutAnswer::AnotherKey);
         assert_eq!(answered(Ok(Js::str("junk"))), OwnPutAnswer::NotAKey);
-        assert_eq!(answered(Err(crate::slot_client::SlotError::of_the_module("may_have_stored", "lost".into(), None))), OwnPutAnswer::RefusedAs("may_have_stored".into()));
+        assert_eq!(answered(Err(crate::slot_client::SlotError::of_the_module("may_have_stored", "lost".into(), None))), OwnPutAnswer::RefusedAs("may_have_stored"));
         assert_eq!(answered(Err(crate::slot_client::unanswered(std::time::Duration::from_secs(120)))), OwnPutAnswer::HostGaveUp);
         assert_eq!(answered(Err(crate::slot_client::SlotError::refused_by_the_host("transport", "trapped".into()))), OwnPutAnswer::None);
         let handle = format!("{HANDLE_PREFIX}{key}");
-        for answer in [OwnPutAnswer::Stored, OwnPutAnswer::RefusedAs("may_have_stored".into()), OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey, OwnPutAnswer::HostGaveUp, OwnPutAnswer::None] {
+        for answer in [OwnPutAnswer::Stored, OwnPutAnswer::RefusedAs("may_have_stored"), OwnPutAnswer::RefusedAsOther { length: 13 }, OwnPutAnswer::AnotherKey, OwnPutAnswer::NotAKey, OwnPutAnswer::HostGaveUp, OwnPutAnswer::None] {
             let logged = format!("listen-fire: an earlier line\n{}\nlisten-fire: the file store failed while storing a file: x; {MAY_HAVE_STORED}\n", answer.line(&handle));
             assert_eq!(OwnPutAnswer::last_in(&logged), Some((handle.clone(), answer)));
         }
         assert_eq!(OwnPutAnswer::last_in("listen-fire: the file store failed while storing a file: x"), None);
+    }
+
+    #[test]
+    fn a_refusal_code_a_module_writes_cannot_make_the_bridge_say_another_answer_or_fill_its_line() {
+        let key = "movement-files/kit/0123/kit-troubled.txt";
+        let handle = format!("{HANDLE_PREFIX}{key}");
+        let refused = |code: &str| OwnPutAnswer::of(key, &Err(crate::slot_client::SlotError::of_the_module(code, "no".into(), None))).line(&handle);
+        // The reread's own input: a code with a line break and a copy of the bridge's line for another answer.
+        let code = format!("vendor_failed\n{}", OwnPutAnswer::RefusedAs("may_have_stored").line(&handle));
+        let forged = refused(&code);
+        assert_eq!(forged.lines().count(), 1, "one put, one line: {forged}");
+        assert_eq!(OwnPutAnswer::last_in(&forged).map(|(_, answer)| answer), Some(OwnPutAnswer::RefusedAsOther { length: code.chars().count() }));
+        // A code of 10,000 characters is counted, never written.
+        let long = refused(&"x".repeat(10_000));
+        assert!(long.len() < 300 && !long.contains("xxxx"), "{long}");
+        assert_eq!(OwnPutAnswer::last_in(&long).map(|(_, answer)| answer), Some(OwnPutAnswer::RefusedAsOther { length: 10_000 }));
+        // The contract's own names are written as they are.
+        assert_eq!(OwnPutAnswer::last_in(&refused("may_have_stored")).map(|(_, answer)| answer), Some(OwnPutAnswer::RefusedAs("may_have_stored")));
+        // A line that names a code the contract does not, or one that is not the bridge's own words, is no line of the bridge.
+        assert_eq!(OwnPutAnswer::last_in(&format!("{OWN_PUT_ANSWER}{handle}: refused as vendor_failed")), None);
+        assert_eq!(OwnPutAnswer::last_in(&format!("{OWN_PUT_ANSWER}{handle}: refused as may_have_stored and more")), None);
     }
     #[cfg(feature = "serve")]
     use std::sync::{Arc, Mutex};
