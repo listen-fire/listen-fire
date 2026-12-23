@@ -143,6 +143,54 @@ world adapter-component-state-files {
   export scoped-adapter;
 }
 
+/// An adapter or plugin that asks the models role (`lf.capabilities: ["models"]`).
+world adapter-component-models {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import host-models;
+  export adapter;
+}
+
+/// `models` with `state`.
+world adapter-component-state-models {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import call-scope;
+  import host-models;
+  export scoped-adapter;
+}
+
+/// `models` with `files`.
+world adapter-component-files-models {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import call-files;
+  import host-models;
+  export scoped-adapter;
+}
+
+/// `models` with `state` and `files`.
+world adapter-component-state-files-models {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import call-scope;
+  import call-files;
+  import host-models;
+  export scoped-adapter;
+}
+
 /// A module that fills the limiter role is lent `host`'s log, the connection it
 /// is given (`net`), and a clock that only counts forward, so it can bound the
 /// time its database takes.

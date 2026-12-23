@@ -30,8 +30,12 @@ test('the world follows the declared capabilities', async () => {
   expect(await worldFor(['files'])).toEqual({ world: 'adapter-component-files' });
   expect(await worldFor(['state', 'files'])).toEqual({ world: 'adapter-component-state-files' });
   expect(await worldFor(['files', 'state'])).toEqual({ world: 'adapter-component-state-files' });
-  expect(await worldFor(['connect'])).toEqual({ error: 'lf.capabilities names "connect", which this module kit does not build (it builds: state, files)' });
-  expect(await worldFor(['state', 'connect'])).toEqual({ error: 'lf.capabilities names "connect", which this module kit does not build (it builds: state, files)' });
+  expect(await worldFor(['models'])).toEqual({ world: 'adapter-component-models' });
+  expect(await worldFor(['state', 'models'])).toEqual({ world: 'adapter-component-state-models' });
+  expect(await worldFor(['files', 'models'])).toEqual({ world: 'adapter-component-files-models' });
+  expect(await worldFor(['models', 'files', 'state'])).toEqual({ world: 'adapter-component-state-files-models' });
+  expect(await worldFor(['connect'])).toEqual({ error: 'lf.capabilities names "connect", which this module kit does not build (it builds: state, files, models)' });
+  expect(await worldFor(['state', 'connect'])).toEqual({ error: 'lf.capabilities names "connect", which this module kit does not build (it builds: state, files, models)' });
 });
 
 test('a capabilities value that is not a list, or repeats a name, is refused by name', async () => {

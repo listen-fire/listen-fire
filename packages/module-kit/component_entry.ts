@@ -8,6 +8,7 @@ import { declaresFileStreams, type AnyModuleDefinition, type ModuleLog } from '.
 import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
+import { modelsAsking } from './host_models';
 import { errorAnswer, malformedRequest, type StoredSource } from './adapter_protocol';
 import { fetchAs, takeHostPart } from './component/call';
 import { startDrawing } from './component/random';
@@ -30,6 +31,10 @@ export interface ComponentAdapterOptions {
    *  `import * as files from 'lf:module/call-files@0.1.0'`. A module that
    *  declares it passes it to `componentScopedAdapter`, and only there. */
   files?: CallFilesImports;
+  /** The `call` of the host's `host-models` import, for a module that declares
+   *  `"models"`: `import { call } from 'lf:module/host-models@0.1.0'`. The host's
+   *  door answers each call's cost, which is charged to the call's answer. */
+  models?: (request: string) => Promise<string>;
 }
 
 function notAvailable(call: string): string {
@@ -58,6 +63,22 @@ function loggingTo(log: ComponentAdapterOptions['log']): ModuleLog {
   return { debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error') };
 }
 
+/** The models a call is lent: the host's import when the module declares `models`, else a refusal by name. */
+function modelsOf(definition: AnyModuleDefinition, options: ComponentAdapterOptions): NonNullable<EnvelopeHost['models']> {
+  const ask = options.models;
+  if (ask === undefined) {
+    return refusingModels(`${definition.name} asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`);
+  }
+  return modelsAsking(async (request) => {
+    try {
+      return JSON.parse(await ask(JSON.stringify(request)));
+    } catch (refused) {
+      // The import throws the host's text as an Error's message; anything else is made one.
+      throw refused instanceof Error ? refused : new Error(String(refused));
+    }
+  });
+}
+
 /** What a component lends a call besides the handle: every door but `kv`,
  *  which a component without a handle refuses. */
 function lentDoors(definition: AnyModuleDefinition, options: ComponentAdapterOptions): EnvelopeHost {
@@ -68,7 +89,7 @@ function lentDoors(definition: AnyModuleDefinition, options: ComponentAdapterOpt
     kv: refusingKv(notAvailable('kv')),
     identities: refusingIdentities(notAvailable('identities')),
     pluginAnswers: { invalidatePluginAnswers: async () => refuse('host.invalidatePluginAnswers') },
-    models: refusingModels(notAvailable('models')),
+    models: modelsOf(definition, options),
     ocr: { emptyBecause: notAvailable('ocr'), read: async () => refuse('ocr') },
     records: refusingRecords(notAvailable('records')),
     browser: { module: '(none)', emptyBecause: notAvailable('browser'), withPage: async () => refuse('browser') },

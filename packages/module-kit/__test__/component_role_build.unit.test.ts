@@ -46,12 +46,12 @@ test('a role module keeps no state', async () => {
   });
 });
 
-test('a judge that declares models is built to ask the models role, and no other module is', async () => {
+test('a judge, an adapter or a plugin that declares models is built to ask the models role, and no other role is', async () => {
   expect(await worldOf({ role: 'judge', capabilities: ['models'] })).toEqual({ world: 'judge-component-models' });
   expect(await worldOf({ role: 'models', capabilities: ['models'] })).toEqual({
     error: 'lf.role "models" cannot declare lf.capabilities ["models"]: only a module that fills the judge role asks the models role',
   });
-  expect(await worldOf({ capabilities: ['models'] })).toEqual({ error: 'lf.capabilities names "models", which only a module that fills the judge role declares' });
+  expect(await worldOf({ capabilities: ['models'] })).toEqual({ world: 'adapter-component-models' });
   expect(await worldOf({ role: 'judge', capabilities: ['models', 'state'] })).toEqual({
     error: 'lf.role "judge" declares lf.capabilities ["models","state"]: a module that fills a role declares at most ["models"], and keeps no state',
   });

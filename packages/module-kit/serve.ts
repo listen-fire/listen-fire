@@ -63,7 +63,7 @@ export interface ServeModuleOptions {
   publicUrl?: string;
   /** Models to lend the module (an embedder's), or the host's models door
    *  (`hostModels`). Absent: a module call that asks one is refused by name. */
-  models?: ModuleModels | ((spend: ModuleSpend) => ModuleModels);
+  models?: ModuleModels | ((spend: ModuleSpend, call: { tenant: string }) => ModuleModels);
   /** A browser to lend the module (an embedder's). Absent: the browser slot
    *  is empty, and a module call that opens a page is refused by name. */
   browser?: BrowserSlot;

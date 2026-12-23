@@ -28,7 +28,7 @@ export interface EnvelopeHost {
   kv: ModuleKv;
   identities?: ModuleIdentities;
   /** Given each call's spend, so a host door's cost is charged to the call. */
-  models?: ModuleModels | ((spend: ModuleSpend) => ModuleModels);
+  models?: ModuleModels | ((spend: ModuleSpend, call: { tenant: string }) => ModuleModels);
   browser?: BrowserSlot;
   ocr?: ModuleOcr | ((spend: ModuleSpend) => ModuleOcr);
   records?: ModuleRecords;
@@ -132,7 +132,7 @@ export async function answerCheckedRequest(
   const costs: WireCostLineShape[] = [];
   let requests = 0;
   const spend: ModuleSpend = { charge: (line) => void costs.push(line) };
-  const models = typeof host.models === 'function' ? host.models(spend) : host.models;
+  const models = typeof host.models === 'function' ? host.models(spend, { tenant }) : host.models;
   const ocr = typeof host.ocr === 'function' ? host.ocr(spend) : host.ocr;
   const constructionArgs = { ...(host.constructionArgs ?? {}), ...(request.settings ?? {}) };
   let loaded: LoadedModule;

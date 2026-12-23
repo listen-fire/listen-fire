@@ -34,7 +34,7 @@ export interface ModuleServerOptions {
   kvFor: (tenant: string) => ModuleKv;
   /** The models the serving host lends; default: refused by name. Given
    *  each request's spend, so a host door's cost is charged to the call. */
-  models?: ModuleModels | ((spend: ModuleSpend) => ModuleModels);
+  models?: ModuleModels | ((spend: ModuleSpend, call: { tenant: string }) => ModuleModels);
   /** The browser the serving host lends; default: the empty slot, refused
    *  by name. */
   browser?: BrowserSlot;

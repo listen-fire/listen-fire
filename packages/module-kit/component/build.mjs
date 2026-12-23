@@ -106,10 +106,15 @@ export async function bundleComponent({ entry }) {
   return bundle.outputFiles[0].text;
 }
 
-const WORLDS = { state: 'adapter-component-state', files: 'adapter-component-files' };
+const WORLDS = { state: 'adapter-component-state', files: 'adapter-component-files', models: 'adapter-component-models' };
 
 /** The worlds that build two capabilities together, keyed by the sorted names. */
-const COMBINED_WORLDS = { 'files,state': 'adapter-component-state-files' };
+const COMBINED_WORLDS = {
+  'files,state': 'adapter-component-state-files',
+  'models,state': 'adapter-component-state-models',
+  'files,models': 'adapter-component-files-models',
+  'files,models,state': 'adapter-component-state-files-models',
+};
 
 /** The world a module that declares `capabilities` is built against. */
 export function worldFor(capabilities) {
@@ -144,9 +149,6 @@ export function roleWorldFor(role) {
  *  else the one its `lf.capabilities` ask for. */
 export function worldOf({ role, capabilities }) {
   if (role === undefined) {
-    if (Array.isArray(capabilities) && capabilities.includes('models')) {
-      throw new Error('lf.capabilities names "models", which only a module that fills the judge role declares');
-    }
     return worldFor(capabilities);
   }
   const world = roleWorldFor(role);
