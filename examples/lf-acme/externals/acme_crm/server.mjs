@@ -294,7 +294,7 @@ const METHODS = {
       .comments.filter((c) => c.thread === company)
       .map((c) => ({ position: { adapterType, recordType: COMMENT, identity: { kind: 'stable', recordId: c.id, data: { Id: c.id, Text: c.Text } } } }));
   },
-  createRecord: async ({ recordType, fields: written, mutationContext }) => {
+  createRecord: async ({ recordType, fields: written, mutationContext }, { budget } = {}) => {
     const fields = await withFileContents(written);
     const state = readState();
     if (recordType === NOTE) {
@@ -311,9 +311,15 @@ const METHODS = {
       const response = await fetch(`${hostUrl}/api/public/adapter/${asksAs}/models`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.LF_HOST_TOKEN}` },
-        body: JSON.stringify({ label: 'acme.name', system: 'Name it', userMessage: fields.Name }),
+        body: JSON.stringify({ label: 'acme.name', system: 'Name it', userMessage: fields.Name, ...(budget !== undefined ? { budget } : {}) }),
       });
-      state.asked.push({ status: response.status, body: await response.json() });
+      const asked = { status: response.status, body: await response.json() };
+      state.asked.push(asked);
+      if (asked.body?.error?.kind === 'budget') {
+        // Nothing is written: the ask comes before the company is made, and the run parks at its cap.
+        writeState(state);
+        throw new BudgetSpent(asked.body.error.message);
+      }
     }
     if (probesDoors) state.probed.push(await probeDoors());
     const externalId = `company-${state.companies.length + 1}`;
@@ -499,6 +505,9 @@ async function holdingAPlace({ url, ticket }) {
   await new Promise((done) => setTimeout(done, holdMs));
 }
 
+/** The host's models door refused an ask past the run's budget. */
+class BudgetSpent extends Error {}
+
 const server = createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
@@ -521,14 +530,15 @@ const server = createServer((req, res) => {
     }
     hostCredential = req.headers.authorization;
     try {
-      const { method, params, hostLimits } = JSON.parse(body);
+      const { method, params, hostLimits, budget } = JSON.parse(body);
       const handler = METHODS[method];
       if (!handler) {
         return send(res, 200, { ok: false, error: { code: 'method_not_found', message: method, retryable: false } });
       }
       if (holdMs > 0 && method === 'createRecord' && hostLimits) await holdingAPlace(hostLimits);
-      send(res, 200, { ok: true, result: await handler(params ?? {}) });
+      send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }) });
     } catch (error) {
+      if (error instanceof BudgetSpent) return send(res, 200, { ok: false, error: { code: 'budget_spent', message: error.message, retryable: false } });
       send(res, 200, { ok: false, error: { code: 'internal', message: String(error?.message ?? error), retryable: false } });
     }
   });

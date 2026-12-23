@@ -162,19 +162,29 @@ impl Carried {
     }
 }
 
-tokio::task_local! {
-    /// Where the `cost` lines of answers are collected, while a run's call
-    /// is served (`spending`).
-    static SPEND: std::rc::Rc<std::cell::RefCell<Vec<(String, f64)>>>;
+/// What a step's call to a module holds while it runs: the cost lines of the answers it receives, and what the
+/// run may still spend (`None`: the run has no cap), which each envelope the call sends carries.
+struct Spending {
+    lines: std::cell::RefCell<Vec<(String, f64)>>,
+    remaining: Option<f64>,
 }
 
-/// Run `call`, collecting what the answers it receives say they spent (an
-/// answer's `cost`: label and microdollars). Outside this, a cost is dropped:
-/// nothing runs on a run's behalf there.
-pub async fn spending<T>(call: impl std::future::Future<Output = T>) -> (T, Vec<(String, f64)>) {
-    let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let out = SPEND.scope(lines.clone(), call).await;
-    let spent = lines.borrow().clone();
+tokio::task_local! {
+    /// The scope of a step's call to a module (`spending`). Outside it nothing runs on a run's behalf.
+    static SPEND: std::rc::Rc<Spending>;
+}
+
+/// The module's answer code for a call whose model ask was refused past the run's budget.
+pub const BUDGET_SPENT_CODE: &str = "budget_spent";
+
+/// Run `call` as a step of a run calls a module: the cost lines of the answers it receives are collected
+/// (an answer's `cost`: label and microdollars), and the envelopes it sends carry `remaining` as `budget`
+/// (`None`: the run has no cap). Outside this, a cost is dropped and no envelope carries a budget: nothing
+/// runs on a run's behalf there.
+pub async fn spending<T>(remaining: Option<f64>, call: impl std::future::Future<Output = T>) -> (T, Vec<(String, f64)>) {
+    let scope = std::rc::Rc::new(Spending { lines: std::cell::RefCell::new(Vec::new()), remaining });
+    let out = SPEND.scope(scope.clone(), call).await;
+    let spent = scope.lines.borrow().clone();
     (out, spent)
 }
 
@@ -190,7 +200,7 @@ fn record_cost(envelope: &Js) {
     if lines.is_empty() {
         return;
     }
-    let _ = SPEND.try_with(|spend| spend.borrow_mut().extend(lines));
+    let _ = SPEND.try_with(|spend| spend.lines.borrow_mut().extend(lines));
 }
 
 pub struct Call<'a> {
@@ -242,6 +252,11 @@ pub fn refusal_kind(refusal: &Js) -> Option<&str> {
 }
 
 impl RpcError {
+    /// The module answered `budget_spent`.
+    pub fn is_budget_spent(&self) -> bool {
+        matches!(self, RpcError::Protocol { code, .. } if code == BUDGET_SPENT_CODE)
+    }
+
     pub fn message(&self) -> String {
         match self {
             RpcError::Unreachable(message) | RpcError::Unanswered(message) | RpcError::Shape(message) => message.clone(),
@@ -511,6 +526,9 @@ fn request_body(call: &Call<'_>, carried: Carried) -> serde_json::Value {
             body[key] = value;
         }
     }
+    if let Ok(remaining) = SPEND.try_with(|spend| spend.remaining) {
+        body["budget"] = json!({ "remainingMicrodollars": remaining });
+    }
     body
 }
 
@@ -672,6 +690,21 @@ mod tests {
         assert!(matches!(not_answered_within("http://127.0.0.1:1/", "createRecord", limit, false), RpcError::Unreachable(_)));
     }
 
+    /// A step's call sends the run's budget; a call made at any other time sends none (a poll, a webhook's
+    /// set up, a probe by `check`), so what it asks is answered and charged to no run.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn step_budget_rides_the_envelope_only_inside_a_step() {
+        let call = Call { base_url: "x", bearer: None, team_id: "local", method: "describe", cache_scope_id: "s", params: json!({}), auth: None, kit_label: None };
+        let carried = || Carried::nothing_but(module_component::RequestLimits::NotCounted);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (capped, _) = runtime.block_on(spending(Some(800.0), async { request_body(&call, carried()) }));
+        assert_eq!(capped["budget"], json!({ "remainingMicrodollars": 800.0 }));
+        let (uncapped, _) = runtime.block_on(spending(None, async { request_body(&call, carried()) }));
+        assert_eq!(uncapped["budget"], json!({ "remainingMicrodollars": null }));
+        assert!(request_body(&call, carried()).get("budget").is_none());
+    }
+
     /// The cost limit where a module's answer reports what it spent: a line past the most one may be,
     /// negative, unlabelled or not a number is dropped; the others are spent.
     #[test]
@@ -681,7 +714,7 @@ mod tests {
         )
         .unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let ((), spent) = runtime.block_on(spending(async { record_cost(&envelope) }));
+        let ((), spent) = runtime.block_on(spending(None, async { record_cost(&envelope) }));
         assert_eq!(spent, vec![("ocr".to_owned(), 5.0), ("vision".to_owned(), 1e12)]);
     }
 

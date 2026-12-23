@@ -360,8 +360,8 @@ answer:
   | { error: HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' | 'budget' }; cost?: CostLine[] }
 ```
 
-- **`budget`** is what the run may still spend when the call is made, as a priced call is given it, so a host that lends the module the models role can hold the module's asks to it. The engine sends it with every `adapters.call`. A host may ignore it.
-- **`cost`** is what the module answered the call spent on a paid service (its answer's `cost`, one `adapter:<label>` line per label), failed call or not. The engine charges it to its ledger as the answer arrives, so the segment's next priced call already meets the cap the call took the run to. A host that does not carry it charges the run's spend itself, which the cap sees from the next segment.
+- **`budget`** is what the run may still spend when the call is made, as a priced call is given it, so a host that lends the module the models role can hold the module's asks to it. The engine sends it with every `adapters.call`. A host may ignore it. The figure is the cap less what the run has spent against it when the request is made, so a call in flight is not counted: two branches of one run that call at once are each handed the same figure, and together can pass the cap by what both spend before either answers. The engine does not clamp it, so it is below zero once the cap is passed; zero or less means the budget is spent.
+- **`cost`** is what the module answered the call spent on a paid service (its answer's `cost`, one `adapter:<label>` line per label), failed call or not. Only listen-fire's own host answers it today: the Node host's answer type has no `cost`, so a Node host's refusal charges nothing at once and the module's spend is charged as the segment closes. The engine charges it to its ledger as the answer arrives, so the segment's next priced call already meets the cap the call took the run to. A host that does not carry it charges the run's spend itself, which the cap sees from the next segment.
 
 - **`args` and `result`** are the adapter protocol's `params` and `result` for the method (`packages/engine-contracts/protocol.ts`, `METHODS`; prose in [`adapter-protocol.md`](adapter-protocol.md)). Three spellings are this boundary's own:
   - `describe` takes `{ typeId: string }`; a method with no input takes `{}`.
@@ -931,7 +931,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
   - **Since chunk 3:**
     - **`segment`:** new. `open({ runId?, teamId, languageVersion })` answers `{ segmentId }`; `close({ segmentId })` answers `{ cost? }`. The segment's read memo, call ceiling and pin are host state.
     - **`adapters`:** the engine holds no live adapter. `resolve` answers the instance as data and an opaque id; `call({ segmentId, instance, method, args })` answers `{ result }` or `{ error }`. `credentialId` is gone (credential ids are run input). `resolveFileRef` is not callable (bytes stay on the host).
-    - **Adapter failures:** an `adapter_error` carries the failure's `name` and `detail` (`{ status?, code? }`); adapter calls are never refused as `budget`.
+    - **Adapter failures:** an `adapter_error` carries the failure's `name` and `detail` (`{ status?, code? }`); adapter calls were never refused as `budget`; since 0.18.1 an adapter call carries `budget` and a host may answer `budget` (see Changes, "Within version 3").
     - **Priced calls:** every `llm.*` call and `files.resolveFileText` takes `budget` and answers `cost?`, or a `budget` refusal as data. Nothing priced throws `BudgetExhausted` across the boundary.
     - **`llm.transforms`:** `invoke` is the one call; a plugin's arguments, output and whether it is priced come from the snapshot.
     - **`llm.arbitrateEntities`:** answers `{ index, judgeUnavailable? }`; the `onJudgeUnavailable` callback is gone.

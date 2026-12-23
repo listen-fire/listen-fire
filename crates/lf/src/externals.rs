@@ -800,6 +800,8 @@ pub enum Unanswered {
     Unreachable(String),
     /// The module answered, with an error of its own (or a malformed answer).
     Refused(String),
+    /// The module answered `budget_spent`: a model ask it made was refused past the run's budget.
+    BudgetSpent(String),
 }
 
 impl Unanswered {
@@ -809,6 +811,7 @@ impl Unanswered {
         use crate::protocol::RpcError;
         match error {
             SendError::Rpc(error @ (RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. })) => Unanswered::Unreachable(error.message()),
+            SendError::Rpc(error) if error.is_budget_spent() => Unanswered::BudgetSpent(error.message()),
             other => Unanswered::Refused(String::from(other)),
         }
     }
@@ -817,7 +820,7 @@ impl Unanswered {
 impl From<Unanswered> for String {
     fn from(unanswered: Unanswered) -> String {
         match unanswered {
-            Unanswered::Unreachable(message) | Unanswered::Refused(message) => message,
+            Unanswered::Unreachable(message) | Unanswered::Refused(message) | Unanswered::BudgetSpent(message) => message,
         }
     }
 }

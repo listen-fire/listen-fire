@@ -204,6 +204,11 @@ impl CallFailure {
         }
     }
 
+    /// The module answered `budget_spent`: a model ask it made was refused past the run's budget.
+    pub fn is_budget_spent(&self) -> bool {
+        self.code() == Some(crate::protocol::BUDGET_SPENT_CODE)
+    }
+
     /// The call reached the module and ended without its answer.
     pub fn unanswered(&self) -> bool {
         match self {
