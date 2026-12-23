@@ -227,3 +227,10 @@ fn a_call_inside_an_expression_or_a_closure_is_followed() {
     assert_eq!(effects(&source, STORY_CATALOG, "compared"), writes_crm);
     assert_eq!(effects(&source, STORY_CATALOG, "mapped"), writes_crm);
 }
+
+#[test]
+fn an_imported_function_named_as_a_list_operation_s_function_leaves_it_incomplete() {
+    let catalog = r#"{"adapters":{},"credentials":{},"plugins":{},"files":{"lib/a":{"source":"export function helper(t: <text>): <text> {\n  return t\n}"}}}"#;
+    let source = "import { helper } from \"lib/a\"\n\nfunction each(xs: <text[]>) {\n  s = map(xs, helper)\n}\n";
+    assert_eq!(effects(source, catalog, "each")["complete"], json!(false));
+}
