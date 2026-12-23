@@ -671,3 +671,50 @@ fn a_resumed_combinator_keeps_its_answered_plugin_arm() {
         assert_eq!(resumed.said, vec![json!(["p", "stamp", "p"])], "{arms}");
     }
 }
+
+/// A `suspendAt` address naming a member's call suspends the member there,
+/// as it would a member of a function written in place: the module is asked
+/// for the members before it only.
+#[test]
+fn a_suspend_at_address_naming_a_plugin_members_call_suspends_there() {
+    for function in ["words.fetch", "(n) => { return words.fetch(n) }"] {
+        let source = program("", &format!("  r = map([\"a\", \"b\"], {function})\n  out = words.say(r)\n"));
+        let input = json!({
+            "entry": "segment", "source": source, "languageVersion": LANGUAGE_VERSION, "segmentId": "g1",
+            "serves": ["llm.transforms.invoke", "park.sink.commitSuspension", "park.sink.recordJoin", "park.sink.persistBranchExport"],
+            "now": NOW, "event": null, "movementName": "m", "args": [], "recording": { "level": "none" },
+            "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(), "suspendAt": ["s0.c0.i1.s0"],
+        });
+        let mut segment = crate::begin(&input.to_string()).unwrap();
+        let (mut asked, mut suspended) = (Vec::new(), Vec::new());
+        let mut step = segment.start().unwrap();
+        let done = loop {
+            match step {
+                crate::executor::Step::Done(done) => break done,
+                crate::executor::Step::Pending(pending) => {
+                    let request = pending.into_iter().next().expect("a request to answer");
+                    let value = match (request.family, request.method.as_str()) {
+                        ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+                        ("clock", "now") => json!({ "value": { "nowIso": NOW } }),
+                        ("control.cancel", _) => json!({ "value": false }),
+                        ("trace", "append") => json!({}),
+                        ("park.sink", method) => {
+                            if method == "commitSuspension" {
+                                suspended.push(request.args["address"].as_str().unwrap_or_default().to_string());
+                            }
+                            json!({ "value": null })
+                        }
+                        ("llm.transforms", "invoke") => {
+                            asked.push(request.args["plugin"].as_str().unwrap_or_default().to_string());
+                            json!({ "value": ["o", [["value", "page"]]] })
+                        }
+                        other => panic!("unexpected {other:?}"),
+                    };
+                    step = segment.answer(request.id, crate::read_answer(&value.to_string()).unwrap()).unwrap();
+                }
+            }
+        };
+        assert_eq!(suspended, vec!["s0.c0.i1.s0".to_string()], "{function}: {done}");
+        assert_eq!(asked, vec!["@words/w/fetch".to_string()], "{function}: {done}");
+    }
+}
