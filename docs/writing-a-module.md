@@ -151,7 +151,7 @@ server.listen(0, '127.0.0.1', () => console.log(`listening http://127.0.0.1:${se
 
 ## Build it
 
-In the `weather` folder, install the two packages the code imports: the module kit and the engine contracts. The module kit brings the build command, `lf-build-component`, and needs Node 24.20 or a later Node 24. The first build says which two build tools to add:
+In the `weather` folder, install the two packages the code imports: the module kit and the engine contracts. The module kit brings the build command, `lf-build-component`, and needs Node 24.20 or later. The first build says which two build tools to add:
 
 ```
 $ npm install @listen-fire/module-kit @listen-fire/engine-contracts
