@@ -4343,6 +4343,45 @@ mod tests {
         assert_eq!(done["cost"], json!([{ "source": "acme/small", "microdollars": 1500.0 }]), "{done}");
     }
 
+    /// A priced plugin call the host answers failed, with what its module
+    /// billed: the ledger holds the cost, the call fails with the host's
+    /// error, and the segment's next priced plugin call meets the cap.
+    #[test]
+    fn a_failed_plugin_calls_cost_is_charged_and_counts_against_the_cap_within_the_segment() {
+        let run = |cap: Option<u64>, on_error: &str| {
+            let source = format!("import {{ email }} from adapters\nimport {{ fetchUrl }} from plugins\ninbox = connect email\nfunction m(msg: <inbox-[:message]->>) {{\n  s = msg.`subject`\n  both = all(() => {{\n    return fetchUrl(s)\n  }}, () => {{\n    return fetchUrl(s)\n  }}, {{ concurrency: 1, onError: \"{on_error}\" }})\n}}");
+            let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
+            catalog["plugins"] = json!({ "fetch_url": { "args": ["url"], "requiredArgs": ["url"], "priced": true, "output": { "kind": "value", "type": "text" } } });
+            let mut input = segment_input(&source, json!(["o", []]), &[]);
+            input["catalog"] = catalog;
+            if let Some(cap) = cap {
+                input["spend"] = json!({ "priorMicrodollars": 0, "capBaselineMicrodollars": 0, "capMicrodollars": cap });
+            }
+            let invoked = RefCell::new(0);
+            let (done, _) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+                ("adapters", "call") => json!({ "value": { "result": "Acme" } }),
+                ("llm.transforms", "invoke") => {
+                    *invoked.borrow_mut() += 1;
+                    json!({ "value": wire(json!({ "error": { "message": "the page could not be read", "ref": 2 }, "cost": [{ "source": "adapter:scraper", "microdollars": 1_500 }] })) })
+                }
+                ("clock", "now") => json!({ "value": { "nowIso": "2026-10-07T12:00:00.000Z" } }),
+                _ => plain_host(json!({}))(request),
+            });
+            (done, invoked.into_inner())
+        };
+        let (done, invoked) = run(None, "error");
+        assert_eq!(invoked, 1, "{done}");
+        assert_eq!(done["failed"]["error"], json!({ "hostError": 2 }), "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 1500.0 }]), "{done}");
+        let (done, invoked) = run(Some(1_000), "ignore");
+        assert_eq!(invoked, 1, "the second call was refused before the host was asked: {done}");
+        assert_eq!(done["failed"]["error"], json!({ "class": "RunCostCapExceeded", "capMicrodollars": 1000.0, "spentMicrodollars": 1500.0 }), "{done}");
+        let (done, invoked) = run(None, "ignore");
+        assert_eq!(invoked, 2, "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 3000.0 }]), "{done}");
+        assert!(done.get("failed").is_none(), "both failures were forgiven: {done}");
+    }
+
     /// A segment that reads a Company's name and writes a Company, its host
     /// answering the write's `createRecord` with `created` and serving the
     /// pauses a cap makes; the done, and the `adapters.call` requests it saw.
