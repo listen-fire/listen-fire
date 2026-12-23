@@ -66,6 +66,8 @@ mod missing_list;
 mod field_function_values;
 #[cfg(test)]
 mod written_list;
+#[cfg(test)]
+mod function_list;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;
@@ -234,28 +236,66 @@ pub enum Severity {
 /// for one written today). A run checks again before it runs anything.
 pub fn check(source: &str, catalog: &Catalog, language_version: &str) -> Vec<Problem> {
     use movement_checker::host::native::NativeZones;
-    let external = |text: &str| movement_parser::util::form::external_text(text).into_owned();
     if let Some(refusal) = movement_checker::language_version_diagnostic(language_version) {
-        return vec![Problem { code: refusal.code, message: external(&refusal.message), line: 0, column: 0, severity: Severity::Error }];
+        return vec![version_problem(refusal)];
     }
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     match movement_checker::check_source(source, &catalog.snapshot, options) {
-        Err(refusal) => vec![Problem { code: "MOV_PARSE".into(), message: external(&refusal.message), line: refusal.loc.line, column: refusal.loc.col, severity: Severity::Error }],
-        Ok(diagnostics) => diagnostics
-            .into_iter()
-            .map(|d| Problem {
-                code: d.code,
-                message: external(&d.message),
-                line: d.span.start.line,
-                column: d.span.start.col,
-                severity: match d.severity {
-                    None => Severity::Error,
-                    Some(movement_checker::Severity::Warning) => Severity::Warning,
-                    Some(movement_checker::Severity::Info) => Severity::Info,
-                },
-            })
-            .collect(),
+        Err(refusal) => vec![parse_problem(&refusal)],
+        Ok(diagnostics) => problems_of(diagnostics),
     }
+}
+
+pub use movement_checker::functions::{FunctionEffects, FunctionFacts as Function, FunctionParameter};
+
+/// Each top level function of `source` with what it may do, in source
+/// order. `Err` holds the problems `check` gives when the check has an
+/// error, since the list of a program that does not run answers nothing.
+/// An entry's `effects.complete` is false where some call could not be
+/// followed (a plugin that declares no effects, a function imported from
+/// another file): the function may then do anything.
+pub fn functions(source: &str, catalog: &Catalog, language_version: &str) -> Result<Vec<Function>, Vec<Problem>> {
+    use movement_checker::host::native::NativeZones;
+    if let Some(refusal) = movement_checker::language_version_diagnostic(language_version) {
+        return Err(vec![version_problem(refusal)]);
+    }
+    let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
+    match movement_checker::functions_of(source, &catalog.snapshot, options) {
+        Err(refusal) => Err(vec![parse_problem(&refusal)]),
+        Ok((diagnostics, list)) => {
+            let problems = problems_of(diagnostics);
+            if problems.iter().any(|p| p.severity == Severity::Error) { Err(problems) } else { Ok(list) }
+        }
+    }
+}
+
+fn external(text: &str) -> String {
+    movement_parser::util::form::external_text(text).into_owned()
+}
+
+fn version_problem(refusal: movement_checker::Diagnostic) -> Problem {
+    Problem { code: refusal.code, message: external(&refusal.message), line: 0, column: 0, severity: Severity::Error }
+}
+
+fn parse_problem(refusal: &movement_checker::ParseRefusal) -> Problem {
+    Problem { code: "MOV_PARSE".into(), message: external(&refusal.message), line: refusal.loc.line, column: refusal.loc.col, severity: Severity::Error }
+}
+
+fn problems_of(diagnostics: Vec<movement_checker::Diagnostic>) -> Vec<Problem> {
+    diagnostics
+        .into_iter()
+        .map(|d| Problem {
+            code: d.code,
+            message: external(&d.message),
+            line: d.span.start.line,
+            column: d.span.start.col,
+            severity: match d.severity {
+                None => Severity::Error,
+                Some(movement_checker::Severity::Warning) => Severity::Warning,
+                Some(movement_checker::Severity::Info) => Severity::Info,
+            },
+        })
+        .collect()
 }
 
 /// Every `listen to <traversal> fire <function>` in `source`, as the checker
