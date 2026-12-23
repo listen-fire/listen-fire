@@ -4231,6 +4231,95 @@ mod tests {
         assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 1500.0 }]), "{done}");
     }
 
+    /// A segment that reads a Company's name and writes a Company, its host
+    /// answering the write's `createRecord` with `created` and serving the
+    /// pauses a cap makes; the done, and the `adapters.call` requests it saw.
+    fn budgeted_write(spend: Option<Json>, created: Json) -> (Json, Vec<PendingRequest>) {
+        let schema = |position: &str, collections: Json| {
+            json!({ "constructionArgs": [], "schemas": { "": {
+                "positions": { position: { "properties": { "subject": "text", "name": "text" }, "edges": {} } },
+                "collections": collections, "writableRoots": {},
+            } } })
+        };
+        let catalog = json!({
+            "adapters": { "email": schema("message", json!({})), "attio": schema("company", json!({ "companies": { "target": "company" } })) },
+            "credentials": {}, "plugins": {},
+        });
+        let source = "import { email, attio } from adapters\ninbox = email()\ncrm = attio()\nmovement m(msg: <inbox-[:message]->>) {\n  co = write crm-[:companies]-> {\n    unique by (`name`)\n    name: msg.`subject`\n  }\n}";
+        let mut input = json!({
+            "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1",
+            "serves": ["park.sink.commitSuspension", "park.sink.commitLimitPause"],
+            "now": "2026-03-12T12:00:00.000Z",
+            "event": ["o", [["adapterType", "email"], ["triggerType", "webhook"], ["payload", ["o", [["subject", "Acme"]]]]]],
+            "catalog": catalog,
+        });
+        if let Some(spend) = spend {
+            input["spend"] = spend;
+        }
+        let (done, seen) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+            ("check", _) => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+            ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": request.args["adapterType"], "methods": [] } }),
+            ("adapters", "call") => match request.args["method"].as_str().unwrap_or("") {
+                "getFieldValue" => json!({ "value": { "result": "Acme" } }),
+                "describe" => json!({ "value": { "result": null } }),
+                "resolveEntity" => json!({ "value": { "result": ["o", [["candidates", ["l", []]]]] } }),
+                "createRecord" => json!({ "value": created }),
+                other => panic!("unexpected call {other}"),
+            },
+            ("locks", "acquire") => json!({ "value": { "token": "k1" } }),
+            ("control.cancel", _) => json!({ "value": false }),
+            _ => json!({}),
+        });
+        let calls = seen.into_iter().filter(|r| r.family == "adapters" && r.method == "call").collect();
+        (done, calls)
+    }
+
+    fn created_record() -> Json {
+        json!({ "result": ["o", [["externalId", "co-1"], ["data", ["o", []]]]] })
+    }
+
+    #[test]
+    fn adapter_call_budget_rides_every_adapter_call() {
+        let capped = json!({ "priorMicrodollars": 200, "capBaselineMicrodollars": 0, "capMicrodollars": 1000 });
+        let (done, calls) = budgeted_write(Some(capped), created_record());
+        assert!(done.get("failed").is_none(), "{done}");
+        assert!(calls.len() >= 2, "a read and a write were asked: {}", calls.len());
+        for call in &calls {
+            assert_eq!(call.args["budget"], json!({ "remainingMicrodollars": 800.0 }), "{:?}", call.args);
+        }
+        let (_, calls) = budgeted_write(None, created_record());
+        for call in &calls {
+            assert_eq!(call.args["budget"], json!({ "remainingMicrodollars": null }), "{:?}", call.args);
+        }
+    }
+
+    #[test]
+    fn adapter_call_budget_refusal_under_a_cap_parks_the_run() {
+        let capped = json!({ "priorMicrodollars": 200, "capBaselineMicrodollars": 0, "capMicrodollars": 1000 });
+        let refused = json!({ "error": { "kind": "budget", "message": "spent", "ref": 4 }, "cost": [{ "source": "adapter:fake/model", "microdollars": 5 }] });
+        let (done, _) = budgeted_write(Some(capped), refused);
+        assert_eq!(done["result"]["parked"], json!(true), "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "adapter:fake/model", "microdollars": 5.0 }]), "{done}");
+    }
+
+    #[test]
+    fn adapter_call_budget_refusal_with_no_cap_fails_the_statement() {
+        let refused = json!({ "error": { "kind": "budget", "message": "spent", "ref": 4 } });
+        let (done, _) = budgeted_write(None, refused);
+        // The failure carries the host's own error, by the ref it came with.
+        assert_eq!(done["failed"]["error"], json!({ "hostError": 4 }), "{done}");
+        assert_ne!(done["result"]["parked"], json!(true), "{done}");
+    }
+
+    #[test]
+    fn adapter_call_budget_an_adapter_error_is_still_a_host_failure() {
+        let capped = json!({ "priorMicrodollars": 200, "capBaselineMicrodollars": 0, "capMicrodollars": 1000 });
+        let failed = json!({ "error": { "kind": "adapter_error", "message": "x", "ref": 5 } });
+        let (done, _) = budgeted_write(Some(capped), failed);
+        assert_eq!(done["failed"]["error"], json!({ "hostError": 5 }), "{done}");
+        assert_ne!(done["result"]["parked"], json!(true), "{done}");
+    }
+
     /// A plugin call to the right of a test runs only when the test lets the
     /// engine reach it (`&&`, `||`, a conditional, an `if`'s condition), as
     /// the checker reads it: with the value absent, the plugin is never

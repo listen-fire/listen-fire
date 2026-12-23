@@ -138,6 +138,10 @@ export interface AdapterCall<M extends AdapterMethod = AdapterMethod> {
   instance: string;
   method: M;
   args: AdapterCallMap[M]['args'];
+  /** What the run may still spend when the call is made, as a priced call is
+   *  given it: a host that lends the module the models role holds the
+   *  module's model asks to it, and may answer a `budget` refusal. */
+  budget?: { remainingMicrodollars: number | null };
 }
 
 /** What an adapter call answers: its result, or why there is none. */

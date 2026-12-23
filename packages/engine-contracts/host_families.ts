@@ -87,9 +87,9 @@ export interface HostErrorDetail {
   refusal?: WriteRefusal;
 }
 
-/** Why an adapter call did not answer. An adapter call is not priced (it
- *  carries no budget), so it is never refused as `budget`. */
-export type AdapterCallError = HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' };
+/** Why an adapter call did not answer. `budget` is a model ask of the module
+ *  that was refused past the budget the call carried. */
+export type AdapterCallError = HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' | 'budget' };
 
 /** A priced call refused past the budget, with what it spent before the
  *  refusal. */

@@ -172,6 +172,7 @@ const ROUTES: Record<string, Route> = {
       instance: string(request.instance, 'adapters.call instance'),
       method,
       args,
+      ...(request.budget !== undefined ? { budget: budgetOf(request.budget) } : {}),
     });
     if ('error' in answer) {
       hostErrors.push(hostCallFailure(answer.error));

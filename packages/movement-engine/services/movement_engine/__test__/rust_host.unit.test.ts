@@ -9,7 +9,7 @@ import { LANGUAGE_VERSION, mockCatalogSnapshot, type InstanceSchema } from 'move
 import type { Adapter } from '../../translation_graph/adapter';
 import { runMovement } from '../../../public/movement-engine';
 
-import type { EngineHost } from '../host';
+import type { AdapterCall, AdapterCallAnswer, EngineHost } from '../host';
 import { driveEngine } from '../rust_engine';
 import { RustShimError, WireOut } from '../rust_wire';
 import { traceEntryOf } from '../rust_host';
@@ -317,6 +317,45 @@ describe('an await on a listenable edge, run in the Rust engine through the shim
       ['arrivals', { segmentId: expect.any(String), waitId: 'wait:thread:m-1' }],
     ]);
     expect(wakes).toEqual([{ teamId: TEAM, waitId: 'wait:thread:m-1' }]);
+  });
+});
+
+describe("the shim's adapters.call", () => {
+  /** One `describe` call driven through the shim, the host's `adapters.call` answering `answer`. */
+  async function called(extra: Record<string, unknown>, answer: AdapterCallAnswer) {
+    const served = await hostWith({});
+    const seen: AdapterCall[] = [];
+    const host: EngineHost = {
+      ...served.host,
+      adapters: {
+        ...served.host.adapters,
+        call: async (call) => {
+          seen.push(call);
+          return answer;
+        },
+      },
+    };
+    const segmentId = served.context.segmentId;
+    const { engine, answers } = scriptedEngine((got) =>
+      got.length === 0
+        ? { pending: [request(1, 'adapters', 'call', inSegment(segmentId, { instance: 'i1', method: 'describe', args: ['o', []], wire: true, ...extra }))] }
+        : { done: { ok: true } },
+    );
+    await driveEngine(engine, {}, { ...served, host });
+    return { seen, answers };
+  }
+
+  it("hands the host the engine's budget", async () => {
+    const { seen } = await called({ budget: { remainingMicrodollars: 800 } }, { result: null });
+    expect(seen.map((call) => call.budget)).toEqual([{ remainingMicrodollars: 800 }]);
+    const { seen: bare } = await called({}, { result: null });
+    expect(bare.map((call) => 'budget' in call)).toEqual([false]);
+  });
+
+  it('hands a budget refusal back as the engine reads it', async () => {
+    const { answers } = await called({ budget: { remainingMicrodollars: 800 } }, { error: { kind: 'budget', message: 'spent' } });
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.answer).toMatchObject({ value: { error: { kind: 'budget', message: 'spent', ref: 0 } } });
   });
 });
 

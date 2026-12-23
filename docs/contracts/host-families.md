@@ -354,12 +354,13 @@ type AdapterMethod =
   | 'awaitKeys' | 'readRecord' | 'translateFilter' | 'getDedupRules'
   | 'describeOpaqueId' | 'invokeFieldFunction';
 
-request: { segmentId: string; instance: string; method: AdapterMethod; args: object }
+request: { segmentId: string; instance: string; method: AdapterMethod; args: object; budget?: Budget }
 answer:
   | { result: unknown; cost?: CostLine[] }
-  | { error: HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' }; cost?: CostLine[] }
+  | { error: HostCallError & { kind: 'call_ceiling' | 'request_limit' | 'adapter_error' | 'budget' }; cost?: CostLine[] }
 ```
 
+- **`budget`** is what the run may still spend when the call is made, as a priced call is given it, so a host that lends the module the models role can hold the module's asks to it. The engine sends it with every `adapters.call`. A host may ignore it.
 - **`cost`** is what the module answered the call spent on a paid service (its answer's `cost`, one `adapter:<label>` line per label), failed call or not. The engine charges it to its ledger as the answer arrives, so the segment's next priced call already meets the cap the call took the run to. A host that does not carry it charges the run's spend itself, which the cap sees from the next segment.
 
 - **`args` and `result`** are the adapter protocol's `params` and `result` for the method (`packages/engine-contracts/protocol.ts`, `METHODS`; prose in [`adapter-protocol.md`](adapter-protocol.md)). Three spellings are this boundary's own:
@@ -373,7 +374,7 @@ answer:
   - `request_limit`: the run has made as many requests to outside systems as one run may (`maxRunRequests` in listen-fire's `lf.yaml`). It carries the failure's `name`, `RunRequestLimitExceeded`. The engine fails the run with the message, and a collection op's `onError` never forgives it. Only listen-fire's host answers it ([run limits](run-limits.md#requests-to-outside-systems)).
   - `call_ceiling`: the segment has made as many third-party calls as one segment may. Only the TypeScript host answers it. The engine fails the run with the message, and a collection op's `onError` never forgives it.
   - `adapter_error`: the adapter failed, or the instance does not implement the method, or the segment is not open (the message names it). The engine fails the statement with the message, under the failure's own `name`, with `detail` on the error it raises. The host logs the original failure (class, stack, cause) at warn with the segment and run ids as it classifies it.
-  - An adapter call carries no budget, so it is never refused as `budget`; its own priced work is charged as the segment closes.
+  - `budget`: a host may answer `{ error: { kind: 'budget', message }, cost? }` when a model ask of the module it called was refused past that budget. The engine reads it as a priced call's refusal: under a cap the run parks there, from the engine's own figures; with no cap the statement fails with the message. A host that ignores `budget` answers as before. The call's own priced work is charged as the segment closes.
 - **Persist:** nothing; the host runs the call inside the segment's read memo and ceiling.
 - **Retry:** reads (`describe`, `getFieldValue`, `getRelated`, `iterateRelatedPage`, `readRecord`, `resolveEntity`, `awaitKeys`, …) are idempotent. Writes are not: a host retries a write only where the adapter protocol says the method is idempotent.
 
@@ -845,7 +846,7 @@ answer:  { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: str
 
 ## Spend
 
-The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget it sends with each priced call is the run's cap less what it has spent against it (`null` with no cap), and every answer's `cost` is charged. A host refuses priced work past the budget by answering a `BudgetRefusal` carrying what the call spent first; the engine charges that, raises the run's cap (`RunCostCapExceeded`) from its own figures, and suspends the run there (`park.sink.commitLimitPause`, then `commitSuspension`).
+The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget it sends with each priced call is the run's cap less what it has spent against it (`null` with no cap), and every answer's `cost` is charged. An `adapters.call` carries the same budget, for a module that asks the host for a model. A host refuses priced work past the budget by answering a `BudgetRefusal` carrying what the call spent first; the engine charges that, raises the run's cap (`RunCostCapExceeded`) from its own figures, and suspends the run there (`park.sink.commitLimitPause`, then `commitSuspension`).
 
 ## The Rust engine's requests
 
@@ -880,6 +881,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 
 ## Changes
 
+- **Within version 3: `adapters.call` carries `budget`, and may be answered a `budget` refusal.** An optional member a host may ignore, so the version stays.
 - **Version 3, still: a refusal on an adapter failure.** `HostErrorDetail` gains an optional `code` and `refusal`; absent, the failure reads as before. Every host does the same three things, and the host never decides whether a refusal reaches a handler (the engine does):
   - **It copies** the module's `code`, and from a refusal its `kind`, the module's own sentence (`message`) and its `fields`. Which hosts copy the `code` of which failure:
     - the `lf` host and the TypeScript host over the wire copy it from every failed module answer;

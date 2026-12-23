@@ -64,6 +64,7 @@ export function hostCallFailure(error: AdapterCallError): Error {
     case 'request_limit':
       return new AdapterCallCeilingReached(error.message, error.name);
     case 'adapter_error':
+    case 'budget':
       return new AdapterCallFailed(error);
     default:
       return neverAsAny(error.kind);

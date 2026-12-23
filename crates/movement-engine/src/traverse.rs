@@ -1952,7 +1952,7 @@ impl Run<'_> {
         if let Some(files_in) = files_in {
             request.args["filesIn"] = Json::String(files_in.into());
         }
-        self.adapter_answer(self.ask(request).await?)
+        self.adapter_answer(self.ask(self.budgeted(request)).await?)
     }
 }
 

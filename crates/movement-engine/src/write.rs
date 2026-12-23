@@ -1862,21 +1862,34 @@ impl Run<'_> {
     /// TypeScript's stand-in raises it (host_adapter.ts `hostCallFailure`):
     /// the shim holds that very error, under the `ref` the error carries.
     pub(crate) async fn call_adapter(&self, instance: &Instance, method: &str, args: Js) -> Result<Js, Failure> {
-        let answer = self.ask(host::adapters::call(self.segment(), instance, method, self.encode(&args)?)).await?;
+        let answer = self.ask(self.budgeted(host::adapters::call(self.segment(), instance, method, self.encode(&args)?))).await?;
         self.adapter_answer(answer)
+    }
+
+    /// `request`, an `adapters.call`, with what the run may still spend
+    /// (`budget`), as every priced call carries it: a host that lends the
+    /// module the models role meters the module's asks against it.
+    pub(crate) fn budgeted(&self, mut request: host::Request) -> host::Request {
+        request.args["budget"] = self.ledger.budget();
+        request
     }
 
     /// An `adapters.call` answer: the result off the eval wire, or the
     /// host's error as the stand-in raises it. What the call spent is
     /// charged first, failed or not, so the run's cap counts it before the
-    /// segment's next priced call.
+    /// segment's next priced call. An error of kind `budget` is a priced
+    /// call's refusal: under a cap the run parks there, with none it is the
+    /// host's failure like any other.
     pub(crate) fn adapter_answer(&self, answer: Option<Json>) -> Result<Js, Failure> {
         let (answer, cost) = host::call_answer(answer).map_err(|e| Failure::engine("MOVENG_RUNTIME", e))?;
         self.ledger.charge(cost.as_ref()).map_err(|message| Failure::Engine { class: crate::eval::ErrorClass::Error, message })?;
         match answer {
             host::CallAnswer::Result(Some(wire)) => self.wire.decode(&wire).map_err(|e| Failure::engine("MOVENG_RUNTIME", e)),
             host::CallAnswer::Result(None) => Ok(Js::Undefined),
-            host::CallAnswer::Error(error) => Err(Failure::Host(HostError { detail: error })),
+            host::CallAnswer::Error(error) => match (error.get("kind").and_then(Json::as_str), self.ledger.refused()) {
+                (Some("budget"), Some(cap)) => Err(Failure::CapExceeded(cap)),
+                _ => Err(Failure::Host(HostError { detail: error })),
+            },
         }
     }
 
