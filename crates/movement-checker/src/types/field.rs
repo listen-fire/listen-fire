@@ -1834,6 +1834,15 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     {
         return field_assignable(of, target_of);
     }
+    // A list of records of values fits member by member, as one record does
+    // (`{ sku: text }[]` into `{ sku: text, note?: text }[]`); a member that
+    // may be absent fits only where the declared member may be.
+    if let (Ty::List { of, .. }, Ty::List { of: target_of, .. }) = (source, target)
+        && matches!(&**target_of, Ty::Dict { .. })
+        && !may_be_absent(of)
+    {
+        return field_assignable(of, target_of);
+    }
     // `[]` is a list of nothing (TypeScript's `never[]`): any list takes it.
     if matches!(source, Ty::List { of, .. } if matches!(strip_absent(of), Ty::Never)) && matches!(target, Ty::List { .. }) {
         return true;
@@ -1875,6 +1884,9 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if let (Ty::Tuple { of, rest }, false) = (source, is_tuple(target)) {
         return widen_tuple(of, rest.as_ref(), Widening::Union).is_none_or(|list| field_assignable(&list, target));
     }
+    if let (Ty::Dict { of: source_of, shape: given }, Ty::Dict { of: target_of, shape: asked }) = (source, target) {
+        return record_of_values_fits((source_of, given.as_deref()), (target_of, asked.as_deref()));
+    }
     if matches!(target, Ty::Json) {
         return is_data_shaped(source);
     }
@@ -1908,6 +1920,24 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     }
     let category = comparison_category(source);
     category.meets(comparison_category(target)) && category != ComparisonCategory::Structural
+}
+
+/// TypeScript's structural fit of an object type, for a record of values
+/// (its `of` is what its keys hold together, and is read only where its
+/// keys are data). A declared record takes one whose every key it names
+/// fits, where a key it may go without may be left out; a key it does not
+/// name is the written literal's to refuse (`fit_keys`), as TypeScript's
+/// excess property check is.
+fn record_of_values_fits((_source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>), (_target_of, asked): (&Ty, Option<&JsMap<Option<Ty>>>)) -> bool {
+    match (given, asked) {
+        (Some(given), Some(asked)) => asked.0.iter().all(|(key, asked)| match (asked, given.0.get(key)) {
+            (Some(asked), Some(Some(given))) => (!may_be_absent(given) || may_be_absent(asked)) && field_assignable(given, asked),
+            (Some(asked), None) => may_be_absent(asked),
+            // A key whose type is not known is not judged, as `fit_keys` does not.
+            (None, _) | (Some(_), Some(None)) => true,
+        }),
+        _ => false,
+    }
 }
 
 /// Records, or lists of them at any depth, each held as a record argument is.

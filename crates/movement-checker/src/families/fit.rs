@@ -5,6 +5,7 @@
 
 use movement_parser::ast::Span;
 use movement_parser::catalog::types::JsMap;
+use movement_parser::lowering::expression::{Expression, ListElement};
 use movement_parser::surface::phrase::spell_word;
 
 use crate::checker::Checker;
@@ -13,7 +14,7 @@ use crate::families::arg_fit::{RecordMisfit, record_arg_fit};
 use crate::diagnostic::Diagnostic;
 use crate::families::plain_text::{Meeting, Met, Place, Taker, Writing};
 use crate::types::field::{
-    Absence, HeldWalk, Ty, absence_misfit, absent_member_misfit, brand_required_message, field_assignable, handle_within, lacks_a_brand, may_be_absent, spell_held_steps, strip_absent, unvouched_for_a_brand, holds_records, mixes_record_with_value, spell_type, value_of_record, values_beside_record,
+    Absence, HeldWalk, Ty, absence_misfit, absent_member_misfit, brand_required_message, field_assignable, handle_within, lacks_a_brand, may_be_absent, spell_held_steps, strip_absent, unvouched_for_a_brand, holds_records, mixes_record_with_value, spell_type, tuple_members, union_members, value_of_record, values_beside_record,
 };
 use crate::types::position::{Position, describe_position, system_difference};
 
@@ -214,8 +215,15 @@ impl Checker<'_> {
         }
         // `null` where the record type may be absent: the absence rule above passed it.
         if let (Ty::Dict { shape: Some(keys), .. }, false) = (strip_absent(target), matches!(got, Ty::Absent)) {
-            let literal = matches!(parsed, Some(movement_parser::lowering::expression::Expression::Object { .. }));
-            self.fit_keys(keys, strip_absent(&got), literal, (&opening, this, taker.code()), span);
+            let literal = matches!(parsed, Some(Expression::Object { .. }));
+            self.fit_keys(keys, strip_absent(&got), literal, (&opening, this, taker.code()), Keyed::Record, span);
+            return;
+        }
+        if let Some((keys, members)) = listed_records(strip_absent(target), strip_absent(&got)) {
+            let literal = matches!(&parsed, Some(Expression::List { elements }) if elements.iter().all(|e| matches!(e, ListElement::Expression(Expression::Object { .. }))));
+            for member in &members {
+                self.fit_keys(keys, member, literal, (&opening, this, taker.code()), Keyed::Member, span);
+            }
             return;
         }
         if field_assignable(&got, target) {
@@ -277,8 +285,13 @@ impl Checker<'_> {
 
     /// A value against a declared record type's keys: every required key
     /// present and given a value that fits it, and a record literal with no
-    /// key the type lacks (TypeScript's excess property check).
-    fn fit_keys(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, literal: bool, (opening, this, code): (&str, &str, &'static str), span: Span) {
+    /// key the type lacks (TypeScript's excess property check). `keyed` says
+    /// whether the value is the record or a member of the list handed over.
+    fn fit_keys(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, literal: bool, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, span: Span) {
+        let (this, its) = match keyed {
+            Keyed::Record => (this.to_string(), "its"),
+            Keyed::Member => (format!("a member of {this}"), "a member's"),
+        };
         let Ty::Dict { shape: supplied, .. } = got else {
             self.report(code, format!("{opening}, but {this} is {}", spell_type(got)), span);
             return;
@@ -301,7 +314,11 @@ impl Checker<'_> {
             if let Some(first) = excess.first() {
                 let which = if excess.len() == 1 { "key" } else { "keys" };
                 let known: Vec<&String> = keys.0.keys().collect();
-                self.report(code, format!("{opening}, which has no {which} {}{}", quoted(&excess), crate::meta::did_you_mean(first, &known)), span);
+                let lacking = match keyed {
+                    Keyed::Record => format!("which has no {which}"),
+                    Keyed::Member => format!("whose members have no {which}"),
+                };
+                self.report(code, format!("{opening}, {lacking} {}{}", quoted(&excess), crate::meta::did_you_mean(first, &known)), span);
             }
         }
         // A written member met its declared type where the value did (`meet_declared`).
@@ -309,14 +326,44 @@ impl Checker<'_> {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
             if let Some(absence) = absence_misfit(given, key_ty) {
                 let said = absence.said("the value given for it", &crate::binding_types::key_absence_remedy(key));
-                self.report(code, format!("{opening}, and its key '{key}' is required, but {said}"), span);
+                self.report(code, format!("{opening}, and {its} key '{key}' is required, but {said}"), span);
             } else if lacks_a_brand(given, key_ty) || unvouched_for_a_brand(Some(given), key_ty) {
-                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{opening}, and its key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
+                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{opening}, and {its} key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
             } else if !field_assignable(given, key_ty) {
-                self.report(code, format!("{opening}, and its key '{key}' takes {}, but the value given for it is {}", spell_type(strip_absent(key_ty)), spell_type(strip_absent(given))), span);
+                self.report(code, format!("{opening}, and {its} key '{key}' takes {}, but the value given for it is {}", spell_type(strip_absent(key_ty)), spell_type(strip_absent(given))), span);
             }
         }
     }
+}
+
+/// Whose keys `fit_keys` fits: the value handed over, or each member of
+/// the list it is.
+#[derive(Clone, Copy)]
+enum Keyed {
+    Record,
+    Member,
+}
+
+/// A list of records of values handed to a declared list of them: the
+/// declared member's keys, and each kind of record the list holds. None
+/// where a member is no record of values, or may be absent where the
+/// declared member may not be: the fit after `fit_keys` says those.
+fn listed_records<'a>(target: &'a Ty, got: &Ty) -> Option<(&'a JsMap<Option<Ty>>, Vec<Ty>)> {
+    let Ty::List { of: wanted, .. } = target else { return None };
+    let Ty::Dict { shape: Some(keys), .. } = strip_absent(wanted) else { return None };
+    let members: Vec<Ty> = match got {
+        Ty::List { of, .. } if !may_be_absent(of) || may_be_absent(wanted) => union_members(of),
+        Ty::Tuple { of, rest } => {
+            let members = tuple_members(of, rest.as_ref()).into_iter().collect::<Option<Vec<Ty>>>()?;
+            if members.iter().any(may_be_absent) && !may_be_absent(wanted) {
+                return None;
+            }
+            members.iter().flat_map(union_members).collect()
+        }
+        _ => return None,
+    };
+    let members: Vec<Ty> = members.into_iter().filter(|member| !matches!(member, Ty::Absent)).collect();
+    (!members.is_empty() && members.iter().all(|member| matches!(member, Ty::Dict { .. }))).then_some((keys, members))
 }
 
 /// `listArgumentRewrite`: the value written as a list of one.
