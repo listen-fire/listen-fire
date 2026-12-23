@@ -1133,13 +1133,16 @@ impl Run<'_> {
 
     /// What the movement's body returned into `scope`, as the host records
     /// it: every record in it read down to plain data, a file kept as the
-    /// file. A value with no plain form (a function) says why instead: the
-    /// run has completed, and what it returned is only ever recorded.
+    /// file. A value with no plain form (a function, or one nested deeper
+    /// than the host can be handed) says why instead: the run has completed,
+    /// and what it returned is only ever recorded.
     fn add_returned(&self, result: &mut Json, scope: &Rc<Scope>) {
         let value = scope.resolve_own(RETURN_SLOT).unwrap_or_else(crate::combinator::null_slot);
-        match crate::record::plain_value_of(&crate::record::held(value)) {
-            Ok(plain) if crate::env::nests_too_deep(&plain) => result["returnedUnwritable"] = json!(too_deep_message()),
-            Ok(plain) => result["returned"] = self.wire.encode_result(&plain),
+        // Read no deeper than the host can be handed, so a value of any depth
+        // is found too deep before any stack runs out under it.
+        match crate::record::plain_value_within(&crate::record::held(value), crate::env::MAX_WIRE_NESTING) {
+            Ok(None) => result["returnedUnwritable"] = json!(too_deep_message()),
+            Ok(Some(plain)) => result["returned"] = self.wire.encode_result(&plain),
             Err(EvalError::Thrown { message, .. } | EvalError::Fallback(message)) => result["returnedUnwritable"] = json!(message),
             Err(_) => result["returnedUnwritable"] = json!("it has no plain form"),
         }
@@ -3513,6 +3516,46 @@ mod tests {
         assert!(recording("Bye")["result"].get("returned").is_none());
         let (unrecorded, _) = drive(source, json!(["o", [["subject", "Hi"]]]), plain_host(json!({ "subject": "Hi" })));
         assert_eq!(unrecorded, json!({ "result": { "movementName": "m", "writes": ["l", []] } }));
+    }
+
+    /// A returned value nested past what the host can be handed is reported
+    /// with the reason and the run completes; one nested exactly that deep is
+    /// returned whole. The depth counts maps, lists and a mix of both.
+    #[test]
+    fn a_returned_value_nested_past_the_limit_is_unwritable_and_the_run_completes() {
+        let returning = |levels: usize, wrap: &str| {
+            let items: Vec<&str> = (0..levels).map(|n| if n % 2 == 0 { "0" } else { "1" }).collect();
+            let source = format!("function Deep() {{\n  x = reduce([{}], (acc, i) => {{ return {wrap} }}, [])\n  return x\n}}", items.join(","));
+            let mut input = segment_input(&source, json!(null), &[]);
+            input["event"] = Json::Null;
+            input["movementName"] = json!("Deep");
+            input["recordsReturned"] = json!(true);
+            input["args"] = json!([]);
+            drive_input(input, plain_host(json!({}))).0
+        };
+        // The seed is an empty list, so `levels` wraps leave it inside that
+        // many lists and maps.
+        let depth = |mut wire: &Json| {
+            let mut levels = 0;
+            while let Some(inner) = wire.get(1).and_then(|members| members.get(0)) {
+                wire = if wire[0] == "o" { &inner[1] } else { inner };
+                levels += 1;
+            }
+            levels
+        };
+        // The room a host gives a step it writes out (lf's segment does the
+        // same), which the harness's own writing of every step needs here.
+        crate::deep::with_room(|| {
+            for wrap in ["{ v: acc }", "[acc]", "i == 0 ? [acc] : { v: acc }"] {
+                let at_limit = returning(env::MAX_WIRE_NESTING, wrap);
+                assert!(at_limit["result"].get("returnedUnwritable").is_none(), "{wrap}: {}", at_limit["result"]["returnedUnwritable"]);
+                assert_eq!(depth(&at_limit["result"]["returned"]), env::MAX_WIRE_NESTING, "{wrap}");
+                let past = returning(env::MAX_WIRE_NESTING + 1, wrap);
+                assert_eq!(past["result"]["movementName"], json!("Deep"), "{wrap}: the run completes");
+                assert!(past["result"].get("returned").is_none(), "{wrap}");
+                assert_eq!(past["result"]["returnedUnwritable"], json!(too_deep_message()), "{wrap}");
+            }
+        });
     }
 
     /// The event's position crosses once, registered by handle on its first

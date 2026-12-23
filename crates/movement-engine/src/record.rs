@@ -481,25 +481,64 @@ pub fn plain_value_of(value: &Js) -> Result<Js, EvalError> {
         let thrown = js::stack_overflow();
         return Err(EvalError::Thrown { class: ErrorClass::RangeError, message: thrown.message });
     }
-    plain_value(value, &mut Vec::new())
+    plain_value(value, &mut Reading { path: Vec::new(), levels: usize::MAX }, 0).map_err(|unread| match unread {
+        Unread::Failed(error) => error,
+        Unread::TooDeep => unreachable!("no value nests usize::MAX levels deep"),
+    })
 }
 
-fn plain_value(value: &Js, path: &mut Vec<Binding>) -> Result<Js, EvalError> {
-    crate::deep::walking(|| plain_value_step(value, path))
+/// `plain_value_of`, or `None` where its plain data would nest past `levels`
+/// (where anything in it sits more than that many levels under it, as
+/// `env::nests_too_deep` counts). The reading counts as it goes down and
+/// stops there, so what it costs follows `levels`, never the value's depth: a
+/// value that holds itself is as deep as it is read, and so too deep.
+pub fn plain_value_within(value: &Js, levels: usize) -> Result<Option<Js>, EvalError> {
+    match plain_value(value, &mut Reading { path: Vec::new(), levels }, 0) {
+        Ok(plain) => Ok(Some(plain)),
+        Err(Unread::TooDeep) => Ok(None),
+        Err(Unread::Failed(error)) => Err(error),
+    }
 }
 
-fn plain_value_step(value: &Js, path: &mut Vec<Binding>) -> Result<Js, EvalError> {
+/// A reading down a value: the records it is inside, and how deep it may go.
+struct Reading {
+    path: Vec<Binding>,
+    levels: usize,
+}
+
+/// Why a reading stopped.
+enum Unread {
+    Failed(EvalError),
+    /// It went past its levels.
+    TooDeep,
+}
+
+impl From<EvalError> for Unread {
+    fn from(error: EvalError) -> Self {
+        Unread::Failed(error)
+    }
+}
+
+/// `depth`: how many lists and maps of the plain data `value` sits in.
+fn plain_value(value: &Js, reading: &mut Reading, depth: usize) -> Result<Js, Unread> {
+    if depth > reading.levels {
+        return Err(Unread::TooDeep);
+    }
+    crate::deep::walking(|| plain_value_step(value, reading, depth))
+}
+
+fn plain_value_step(value: &Js, reading: &mut Reading, depth: usize) -> Result<Js, Unread> {
     if let Some(record) = binding_of(value) {
-        return plain_record(&record, path);
+        return plain_record(&record, reading, depth);
     }
     match value {
-        Js::Array(list) => Ok(Js::array(list.items().iter().map(|item| plain_value(item, path)).collect::<Result<_, _>>()?)),
+        Js::Array(list) => Ok(Js::array(list.items().iter().map(|item| plain_value(item, reading, depth + 1)).collect::<Result<_, _>>()?)),
         // `isDictValue`: an object a prototype was assigned to is handed on
         // as it is.
         Js::Object(dict) if js::is_dict(value) => {
             let mut out = JsObject::new();
             for (key, item) in dict.entries() {
-                out.set(key.clone(), plain_value(item, path)?);
+                out.set(key.clone(), plain_value(item, reading, depth + 1)?);
             }
             Ok(Js::object(out))
         }
@@ -507,33 +546,38 @@ fn plain_value_step(value: &Js, path: &mut Vec<Binding>) -> Result<Js, EvalError
     }
 }
 
-fn plain_record(binding: &Binding, path: &mut Vec<Binding>) -> Result<Js, EvalError> {
-    if path.iter().any(|seen| seen.is(binding)) {
-        return Err(unsupported("writing out a record that contains itself through its edges", None));
+fn plain_record(binding: &Binding, reading: &mut Reading, depth: usize) -> Result<Js, Unread> {
+    if depth > reading.levels {
+        return Err(Unread::TooDeep);
     }
-    path.push(binding.clone());
-    let plain = plain_record_within(binding, path);
-    path.pop();
+    if reading.path.iter().any(|seen| seen.is(binding)) {
+        return Err(unsupported("writing out a record that contains itself through its edges", None).into());
+    }
+    reading.path.push(binding.clone());
+    let plain = plain_record_within(binding, reading, depth);
+    reading.path.pop();
     plain
 }
 
-fn plain_record_within(binding: &Binding, path: &mut Vec<Binding>) -> Result<Js, EvalError> {
+fn plain_record_within(binding: &Binding, reading: &mut Reading, depth: usize) -> Result<Js, Unread> {
     match binding {
-        Binding::Positions(landings) => return Ok(Js::array(landings.iter().map(|l| plain_record(l, path)).collect::<Result<_, _>>()?)),
-        Binding::Value(value) => return plain_value(&value.value, path),
+        Binding::Positions(landings) => return Ok(Js::array(landings.iter().map(|l| plain_record(l, reading, depth + 1)).collect::<Result<_, _>>()?)),
+        Binding::Value(value) => return plain_value(&value.value, reading, depth),
         _ => {}
     }
     // `plain[field] = …`: assigned, as `plainRecordOf` does.
     let mut plain = JsObject::new();
     for (field, member) in fields_of(binding)?.entries() {
-        plain.set(field.clone(), plain_value(member, path)?);
+        plain.set(field.clone(), plain_value(member, reading, depth + 1)?);
     }
+    // What landed on an edge is a list under the record's key for it.
+    let landed_depth = depth + 2;
     let mut edges: Vec<(String, Js)> = Vec::new();
     match binding {
         Binding::Node(node) => {
             let held: Vec<(String, crate::bindings::Edge)> = node.borrow().edges.clone();
             for (name, edge) in held {
-                let landed = edge.landings.iter().map(|l| plain_record(l, path)).collect::<Result<Vec<_>, _>>()?;
+                let landed = edge.landings.iter().map(|l| plain_record(l, reading, landed_depth)).collect::<Result<Vec<_>, _>>()?;
                 edges.push((name, Js::array(landed)));
             }
         }
@@ -541,16 +585,20 @@ fn plain_record_within(binding: &Binding, path: &mut Vec<Binding>) -> Result<Js,
             for (name, children) in &emission.children {
                 let landed = children
                     .iter()
-                    .map(|child| plain_record(&Binding::Extracted { emission: child.clone(), root: false, id: crate::bindings::Identity::new() }, path))
+                    .map(|child| plain_record(&Binding::Extracted { emission: child.clone(), root: false, id: crate::bindings::Identity::new() }, reading, landed_depth))
                     .collect::<Result<Vec<_>, _>>()?;
                 edges.push((name.clone(), Js::array(landed)));
             }
         }
         _ => {}
     }
+    // An edge's list is a level of its own, empty or not.
+    if !edges.is_empty() && depth + 1 > reading.levels {
+        return Err(Unread::TooDeep);
+    }
     for (name, landed) in edges {
         if plain.get(&name).is_some() {
-            return Err(unsupported(&format!("writing out a record whose field and edge are both called '{name}'"), None));
+            return Err(unsupported(&format!("writing out a record whose field and edge are both called '{name}'"), None).into());
         }
         plain.set(name, landed);
     }
@@ -572,6 +620,49 @@ mod tests {
         assert!(!without);
         assert!(with_in_lists);
         assert!(with_in_maps);
+    }
+
+    /// A value read within some levels is read whole up to them and stops
+    /// past them, counting each list and map of its plain data: a record's
+    /// fields map, a list of records, and a list or map the value holds.
+    #[test]
+    fn a_value_read_within_levels_stops_past_them() {
+        use crate::env::{ValueBinding, object_of};
+        let leaf = Js::array(vec![]);
+        // A list of one record whose fields are `{ v: inside }`: two levels.
+        let in_records = |levels: usize| {
+            (0..levels / 2).fold(leaf.clone(), |inside, _| {
+                held(Binding::Positions(vec![Binding::Value(ValueBinding { value: object_of(vec![("v", inside)]), trail: None, many: false })]))
+            })
+        };
+        // A record holding a list of a map: two levels, as a record held as
+        // a value is its value.
+        let mixed = |levels: usize| {
+            (0..levels / 2).fold(leaf.clone(), |inside, _| {
+                held(Binding::Value(ValueBinding { value: Js::array(vec![object_of(vec![("v", inside)])]), trail: None, many: false }))
+            })
+        };
+        fn levels_under(value: &Js) -> usize {
+            let deepest = |members: Vec<Js>| members.iter().map(|member| 1 + levels_under(member)).max().unwrap_or(0);
+            match value {
+                Js::Array(list) => deepest(list.items().clone()),
+                Js::Object(map) => deepest(map.entries().iter().map(|(_, member)| member.clone()).collect()),
+                _ => 0,
+            }
+        }
+        let lists = |levels: usize| (0..levels).fold(leaf.clone(), |inside, _| Js::array(vec![inside]));
+        for (shape, build, per) in [("records", &in_records as &dyn Fn(usize) -> Js, 2), ("mixed", &mixed, 2), ("lists", &lists, 1)] {
+            let levels = 60;
+            let whole = plain_value_within(&build(levels), levels).unwrap().unwrap_or_else(|| panic!("{shape}: at the limit"));
+            assert_eq!(levels_under(&whole), levels, "{shape}");
+            assert!(plain_value_within(&build(levels + per), levels).unwrap().is_none(), "{shape}: past the limit");
+        }
+        // A list that holds itself is as deep as it is read.
+        let circle = Js::array(vec![]);
+        if let Js::Array(list) = &circle {
+            list.push(circle.clone());
+        }
+        assert!(plain_value_within(&circle, 100).unwrap().is_none());
     }
 
     /// An instance held as a value hands out its name and its adapter, never
