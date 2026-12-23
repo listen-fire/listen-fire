@@ -1,16 +1,19 @@
 // What a Node host's adapter call spent rides the call's own answer to the engine, as listen-fire's host
 // answers it: a module's model ask made during the step is charged to the run on that step's answer,
-// whether the call then answered or failed, and not again when the segment closes.
+// whether the call then answered or failed, and not again when the segment closes. A module's model ask
+// refused past the run's budget fails the call as listen-fire's host fails it: the engine is answered the
+// budget's refusal in listen-fire's words, with what the call spent, and the run meets its cap.
 
 import { mockCatalogSnapshot, type InstanceSchema } from 'movement-lang';
 
-import { tenantIdOf } from 'engine-contracts';
+import { BUDGET_SPENT_MESSAGE, tenantIdOf } from 'engine-contracts';
+import { RunCostCapExceeded } from '../../../lib/run_cost';
 import { containerAssociation, type Adapter } from '../../translation_graph/adapter';
 import { reportRunCost } from '../../../lib/run_spend';
 import type { TriggerEvent } from '../../translation_graph/triggers/types';
 
 import { credentialIdsFor, makeTestHost } from '../test_host';
-import { MovementRunFailed, runMovement } from '../../../public/movement-engine';
+import { MovementRunFailed, runFailureCause, runMovement } from '../../../public/movement-engine';
 
 const TEAM_ID = tenantIdOf('00000000-0000-0000-0000-0000000000a2');
 
@@ -44,7 +47,14 @@ const SOURCE = [
 ].join('\n');
 
 /** A CRM whose write asks a model first, as a module's kit charges the ask the door answered. */
-function crm(options: { fails: boolean }): Adapter {
+/** What the module kit throws in process when the door refused a model ask past the budget the call carried. */
+class ModelBudgetSpentError extends Error {
+  override readonly name = 'ModelBudgetSpentError';
+}
+
+type Failing = { fails: false } | { fails: true; with?: Error };
+
+function crm(options: Failing): Adapter {
   return {
     adapterType: 'attio',
     supportedTriggers: [],
@@ -56,7 +66,7 @@ function crm(options: { fails: boolean }): Adapter {
     getRelated: async () => [],
     createRecord: async () => {
       reportRunCost({ source: { kind: 'adapter', name: 'fake/model' }, microdollars: 7 });
-      if (options.fails) throw new Error('the vendor refused');
+      if (options.fails) throw options.with ?? new Error('the vendor refused');
       return { adapterType: 'attio', externalId: 'd1', data: {} };
     },
     updateRecord: async (input) => ({ adapterType: 'attio', externalId: input.externalId, data: {}, association: containerAssociation(input) }),
@@ -64,7 +74,7 @@ function crm(options: { fails: boolean }): Adapter {
   };
 }
 
-function hostFor(options: { fails: boolean }) {
+function hostFor(options: Failing) {
   const attio = crm(options);
   const email = { ...attio, adapterType: 'email' };
   const host = makeTestHost({ adapters: { resolve: ({ adapterType }) => (adapterType === 'attio' ? attio : email) } });
@@ -97,8 +107,8 @@ function hostFor(options: { fails: boolean }) {
 
 const event: TriggerEvent = { pipelineInputId: 'pi-cost', adapterType: 'email', triggerType: 'webhook', payload: { subject: 'Kestrel' } };
 
-const run = (host: ReturnType<typeof hostFor>['host']) =>
-  runMovement({ source: SOURCE, event, teamId: TEAM_ID, catalog, credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`), host });
+const run = (host: ReturnType<typeof hostFor>['host'], limits: { costCapMicrodollars?: number } = {}) =>
+  runMovement({ source: SOURCE, event, teamId: TEAM_ID, catalog, credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`), host, ...limits });
 
 describe("a Node host's adapter call answers what it spent", () => {
   it('a call that answers carries its cost, and the run is charged it once', async () => {
@@ -117,5 +127,16 @@ describe("a Node host's adapter call answers what it spent", () => {
     );
     if (!(error instanceof MovementRunFailed)) throw new Error('the run fails');
     expect(ran.answers).toEqual([expect.objectContaining({ error: expect.objectContaining({ message: 'the vendor refused' }), cost: [{ source: 'adapter:fake/model', microdollars: 7 }] })]);
+  });
+
+  it("a module's ask refused past the budget answers the budget's refusal in listen-fire's words, and the run meets its cap", async () => {
+    const ran = hostFor({ fails: true, with: new ModelBudgetSpentError('the door said spent') });
+    const error: unknown = await run(ran.host, { costCapMicrodollars: 1000 }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    if (!(error instanceof MovementRunFailed)) throw new Error('the run fails');
+    expect(runFailureCause(error)).toBeInstanceOf(RunCostCapExceeded);
+    expect(ran.answers).toEqual([{ error: { kind: 'budget', message: BUDGET_SPENT_MESSAGE }, cost: [{ source: 'adapter:fake/model', microdollars: 7 }] }]);
   });
 });

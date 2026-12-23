@@ -115,7 +115,8 @@ export async function withSegment<T>(
  * classifies it. The engine hands an adapter call the run's budget, and a
  * host that holds the call's own priced work to it may answer `budget`; this
  * scope does not (that work is charged on the call's answer), so the
- * failure it answers is never `budget`.
+ * failure it answers is `budget` only when the module's own model ask was
+ * refused past that budget (`adapterErrorOf`).
  */
 export const segmentScopedCalls: {
   around: <T>(segmentId: string, call: () => Promise<T>) => Promise<T>;

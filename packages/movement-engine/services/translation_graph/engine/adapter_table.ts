@@ -14,7 +14,7 @@
 // routinely crosses systems, so the memory of what is real cannot be one
 // adapter's.
 
-import { WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf, type TenantId } from 'engine-contracts';
+import { BUDGET_SPENT_CODE, BUDGET_SPENT_MESSAGE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf, type TenantId } from 'engine-contracts';
 import { RemoteProtocolError } from '../protocol/client';
 import type { Adapter } from '../adapter';
 
@@ -248,6 +248,11 @@ export type ClassifyHostError = (error: unknown, call: { segmentId: string }) =>
  *  particulars survive the boundary. */
 export function adapterErrorOf(error: unknown): AdapterCallError {
   if (!(error instanceof Error)) return { kind: 'adapter_error', message: String(error) };
+  // A model ask the module made was refused past the budget the call carried: the engine is answered the
+  // budget's refusal in listen-fire's words, as listen-fire's host answers it.
+  if (error.name === 'ModelBudgetSpentError' || (error instanceof RemoteProtocolError && error.error.code === BUDGET_SPENT_CODE)) {
+    return { kind: 'budget', message: BUDGET_SPENT_MESSAGE };
+  }
   const detail = errorDetail(error);
   return {
     kind: 'adapter_error',
