@@ -121,7 +121,12 @@ fn run(body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) 
 
 /// `run`, with `answer` as what a call that is not failed answers.
 pub(crate) fn run_answering(body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) -> Option<Json>, answer: impl Fn(&str, &Json) -> Json) -> Ran {
-    let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction sync(d: <crm0-[:Deal]->>) {{\n{body}}}\n\nlisten to crm0-[:Deal]-> fire sync\n");
+    run_handler("d: <crm0-[:Deal]->>", body, recording, script, answer)
+}
+
+/// `run_answering` with the handler's parameter list written out.
+pub(crate) fn run_handler(params: &str, body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) -> Option<Json>, answer: impl Fn(&str, &Json) -> Json) -> Ran {
+    let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction sync({params}) {{\n{body}}}\n\nlisten to crm0-[:Deal]-> fire sync\n");
     let landing = crate::env::object_of(vec![
         ("recordId", Js::str("deal-1")),
         ("recordType", Js::str("Deal")),

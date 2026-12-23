@@ -443,6 +443,15 @@ pub(crate) fn absent_binding() -> Binding {
     crate::record::bind_value(Js::Null, Some(crate::env::Trail::default()), false)
 }
 
+/// The optional last parameter a start handed `given` values left out,
+/// declared in `scope` absent.
+pub(crate) fn declare_left_out(params: &[MovementParam], given: usize, scope: &Rc<Scope>) {
+    if let Some(left_out) = params.get(given) {
+        let declared = crate::bindings::Declared::at(scope.written_in(), left_out.span.start);
+        scope.declare_at(left_out.name.clone(), absent_binding(), Some(declared));
+    }
+}
+
 /// How many arguments a call must give: all the parameters, but an optional
 /// last one.
 pub(crate) fn required_count(params: &[MovementParam]) -> usize {

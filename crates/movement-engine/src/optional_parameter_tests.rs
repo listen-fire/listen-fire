@@ -183,3 +183,30 @@ fn a_closure_arm_with_an_optional_parameter_reads_it_absent() {
     assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(sent.iter().any(|s| s.contains("none")), "{sent:?}");
 }
+
+const MARKED: &str = "  write d { Name: o == null ? \"none\" : \"some\" }\n";
+
+fn handled(params: &str, body: &str) -> crate::write_refusal_tests::Ran {
+    crate::write_refusal_tests::run_handler(params, body, None, |_, _, _| None, crate::write_refusal_tests::landed)
+}
+
+#[test]
+fn a_listen_handler_with_an_optional_last_parameter_gets_the_arrival_and_the_parameter_absent() {
+    let ran = handled("d: <crm0-[:Deal]->>, o?: <text>", MARKED);
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(ran.calls.iter().filter(|(m, _)| m == "updateRecord").map(|(_, a)| a["fields"].clone()).collect::<Vec<_>>(), [json!({ "Name": "none" })], "{}", ran.done);
+}
+
+#[test]
+fn a_listen_handler_with_two_required_parameters_is_still_refused() {
+    let ran = handled("d: <crm0-[:Deal]->>, o: <text>", MARKED);
+    let failure = ran.done.to_string();
+    assert!(failure.contains("takes 2 parameters") && failure.contains("a dispatched movement takes exactly one"), "{failure}");
+}
+
+#[test]
+fn a_listen_handler_whose_only_parameter_is_optional_is_given_the_arrival() {
+    let ran = handled("d?: <crm0-[:Deal]->>", "  write d { Name: \"seen\" }\n");
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(ran.calls.iter().filter(|(m, _)| m == "updateRecord").count(), 1, "{}", ran.done);
+}
