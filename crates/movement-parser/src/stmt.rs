@@ -3624,8 +3624,17 @@ impl Parser {
         // TypeScript advances past the name unless the next character is a
         // backtick — even after a backtick name, which it has already passed.
         // The port keeps the double step.
+        let mut name = name;
         if !self.is('`') {
             self.pos += utf16_len(&name);
+            // A package's member is bound as the one dotted name its import
+            // gives it (`web.ping`), so it is handed by that name.
+            if self.is('.')
+                && let Some(member) = scan_ident(self.src.units(), self.pos + 1).map(|(member, _)| member)
+            {
+                self.pos += 1 + utf16_len(&member);
+                name = format!("{name}.{member}");
+            }
         }
         self.skip_inline_ws();
         if self.is('(') {
