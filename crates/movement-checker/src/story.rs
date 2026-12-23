@@ -490,7 +490,7 @@ impl Checker<'_> {
             SymbolKind::Movement => CalleeRow::Movement(id),
             SymbolKind::Plugin => self.plugin_spec_of(id, callee).and_then(|spec| spec.effects).map_or(CalleeRow::Unknown, CalleeRow::Declared),
             _ if self.calls_closure(symbol) => {
-                let written = self.called_closure(id).map_or_else(|| vec![None], |closure| closure.candidates().iter().map(|c| c.written_at.clone()).collect());
+                let written = self.called_closure(id).map_or_else(|| vec![None], |closure| closure.candidates().iter().map(|c| c.origin.written_at().cloned()).collect());
                 CalleeRow::Closure { written }
             }
             _ => CalleeRow::Unknown,

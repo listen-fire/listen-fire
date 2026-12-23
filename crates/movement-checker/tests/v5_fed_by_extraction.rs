@@ -51,13 +51,13 @@ fn version_5_calls_it_with_the_record_and_types_what_it_hands_back() {
 #[test]
 fn version_5_refuses_a_call_without_the_record_naming_the_call_to_write() {
     let missing = errors(&current_form("  found = linkedinEnrichment()"));
-    assert_eq!(missing.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_PLUGIN_FED_BY_EXTRACTION"]);
-    assert!(missing[0].message.contains("`linkedinEnrichment(record)`"), "{}", missing[0].message);
+    assert_eq!(missing.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING"]);
+    assert!(missing[1].message.contains("linkedinEnrichment(record)"), "{}", missing[1].message);
 }
 
 #[test]
 fn version_5_takes_nothing_past_the_record_but_a_settings_record() {
-    assert_eq!(codes(&current_form("  p = { name: n }\n  found = linkedinEnrichment(p, n)")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
+    assert_eq!(codes(&current_form("  p = { name: n }\n  found = linkedinEnrichment(p, n)")), vec!["MOV_CALL_ARITY".to_string()]);
 }
 
 #[test]

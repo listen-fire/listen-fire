@@ -2051,7 +2051,7 @@ impl crate::checker::Checker<'_> {
     fn walk_steps_of(&mut self, head: &PathHead, steps: &[TraversalStep], scope: ScopeId, awaited: bool, unfetched: Vec<usize>) -> Option<HeadWalk> {
         let start = self.head_root_type(head, scope)?;
         let recorded_start = self.recording().then(|| start.clone());
-        let (walk, diagnostics, watchable, landings, observed, plugin_args) = {
+        let (walk, diagnostics, watchable, landings, observed, plugin_calls) = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, head.span);
             typing.observed = self.observing();
@@ -2075,7 +2075,7 @@ impl crate::checker::Checker<'_> {
                 ordering: typing.last_ordering,
             };
             let landings = recorded_start.is_some().then(|| typing.last_landings.clone());
-            (walk, std::mem::take(&mut typing.diagnostics), std::mem::take(&mut typing.watchable_reads), landings, typing.observed.take(), typing.plugin_args.drain())
+            (walk, std::mem::take(&mut typing.diagnostics), std::mem::take(&mut typing.watchable_reads), landings, typing.observed.take(), typing.plugin_calls.drain())
         };
         if let (Some(start), Some(landings)) = (recorded_start, landings) {
             self.record_landings(head.span, &start, &landings);
@@ -2087,7 +2087,7 @@ impl crate::checker::Checker<'_> {
         for diagnostic in diagnostics {
             self.push(diagnostic);
         }
-        self.judge_plugin_args(plugin_args, scope, head.span);
+        self.judge_plugin_calls(plugin_calls, scope, head.span);
         Some(walk)
     }
 
@@ -2661,10 +2661,10 @@ impl crate::checker::Checker<'_> {
                 MapKey::String(key) => &key.text,
             }
         }
-        let Some((plugin, spec)) = plugin.and_then(|p| self.plain_plugin_spec(p).map(|spec| (p, spec))) else {
+        let Some((plugin, spec)) = plugin.and_then(|p| self.catalog.plugin(p).map(|spec| (p, spec))) else {
             return format!("{lead}, e.g. '{}', then 'page = fetch_url(m.u)'", import_line("fetch_url", "plugins"));
         };
-        transform_hop_as_function(plugin, &spec)
+        transform_hop_as_function(plugin, spec)
     }
 }
 
@@ -2675,7 +2675,7 @@ fn transform_hop_as_function(plugin: &str, spec: &movement_parser::catalog::type
     let lead = "the '#transform' hop is retired — there are no meta edges, and a plugin is a function";
     let name = spell_name(plugin);
     // Its arguments by position, each written as the parameter it is.
-    let args = spec.positional_params(movement_parser::catalog::plugin_args::PluginCallSite::Plain).join(", ");
+    let args = spec.signature().params.iter().map(|param| param.name.as_str()).collect::<Vec<_>>().join(", ");
     format!(
         "{lead}: import it and call it, and bind what it hands back like any function's result — '{}', then 'out = {name}({})'",
         import_line(plugin, "plugins"),

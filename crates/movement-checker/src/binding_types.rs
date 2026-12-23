@@ -185,7 +185,7 @@ impl Checker<'_> {
             let one_record = typing.starts_at_one_record(root);
             let landed = typing.walk_steps(Some(start), steps, false);
             // Reads a type only: the slot is checked where it is written (`check_expr_slot_with`).
-            typing.drop_plugin_args();
+            typing.drop_plugin_calls();
             if let Some(landed) = landed {
                 let pos = match (one_record.then_some(typing.last_holds), picked) {
                     (Some(crate::types::field::WalkHolds::One), _) => Some(landed),
@@ -215,7 +215,7 @@ impl Checker<'_> {
         let ty = if holds_value { typing.infer_exact(&expr) } else { typing.infer(&expr) };
         let may_hold = typing.may_hold_type(&expr);
         // Reads a type only: the slot is checked where it is written (`check_expr_slot_with`).
-        typing.drop_plugin_args();
+        typing.drop_plugin_calls();
         // The arms a value was built of travel with it where its type no
         // longer shows an engine object they hold.
         let may_hold = may_hold.filter(|held| crate::types::field::shows_more_handles(held, ty.as_ref()));
@@ -737,7 +737,7 @@ impl Checker<'_> {
                     return None;
                 }
                 let label = format!("a closure <{}>", crate::families::listens::spell_value_type(value));
-                let closure = ClosureType::new(label, planes, ReturnShape { returns: true, plane: returned, may_hold: None }, None);
+                let closure = ClosureType::new(label, planes, ReturnShape { returns: true, plane: returned, may_hold: None }, crate::types::position::ClosureOrigin::Typed);
                 Some(Ty::record(Some(Position::Closure(closure))))
             }
         }
@@ -758,7 +758,7 @@ impl Checker<'_> {
             None => ReturnShape { returns: true, ..ReturnShape::default() },
         };
         let written_at = crate::types::position::WrittenAt { file: self.current_file().map(std::rc::Rc::from), span: closure.span };
-        Some(ClosureType::new("a closure", params, returns, Some(written_at)))
+        Some(ClosureType::new("a closure", params, returns, crate::types::position::ClosureOrigin::Written(written_at)))
     }
 }
 

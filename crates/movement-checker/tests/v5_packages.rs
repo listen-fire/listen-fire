@@ -54,9 +54,9 @@ fn a_package_s_members_are_called_as_its_plugins_are() {
 
 #[test]
 fn a_member_call_binds_and_is_checked_as_the_plugin_s_own_call_is() {
-    assert_eq!(codes(&current_form("  p = web.fetchUrl(u, { url: s })")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
-    assert_eq!(codes(&current_form("  r = web.research()")), vec!["MOV_THROUGH_ARG_MISSING".to_string()]);
-    assert_eq!(codes(&current_form("  x = Text.upper(web.fetchUrl(u, s))")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
+    assert_eq!(codes(&current_form("  p = web.fetchUrl(u, { url: s })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
+    assert_eq!(codes(&current_form("  r = web.research()")), vec!["MOV_CALL_ARITY".to_string(), "MOV_CALL_ARG_MISSING".to_string()]);
+    assert_eq!(codes(&current_form("  x = Text.upper(web.fetchUrl(u, s))")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
     assert_eq!(codes(&current_form("  r = web.research(n)\n  p = web.fetchUrl(r)")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
     // The named form gets the positional fix, as an unpackaged plugin's does.
     let named = check(&current_form("  r = web.research(name: n, context: s)"));

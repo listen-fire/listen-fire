@@ -84,10 +84,10 @@ fn an_unknown_member_reads_the_same() {
 
 #[test]
 fn four_values_by_position_give_the_same_type_error() {
-    // The count is told apart (a plugin's own code, a function's arity);
-    // the type of the first argument is the same mistake.
+    // The count is told as a function's arity; the type of the first
+    // argument is the same mistake.
     let (plugin, function) = side_by_side("100, \"PLN\", \"USD\", Date.today(\"UTC\")");
-    let typed = |said: Said| said.into_iter().filter(|(code, _, _)| code != "MOV_THROUGH_BAD_ARG" && code != "MOV_CALL_ARITY").collect::<Said>();
+    let typed = |said: Said| said.into_iter().filter(|(code, _, _)| code != "MOV_CALL_ARITY").collect::<Said>();
     let (plugin, function) = (typed(plugin), typed(function));
     assert_eq!(function.iter().map(|(code, error, _)| (code.as_str(), *error)).collect::<Vec<_>>(), vec![("MOV_CALL_ARG_TYPE", true)]);
     assert_eq!(plugin, function);
@@ -107,7 +107,7 @@ fn a_settings_member_of_the_wrong_type_is_an_error() {
         vec![(
             "MOV_CALL_ARG_TYPE".to_string(),
             true,
-            "'research' expects { context?: text, questions?: text } (in its settings), and its key 'context' takes text, but the value given for it is number".to_string()
+            "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), and its key 'context' takes text, but the value given for it is number".to_string()
         )]
     );
     assert_eq!(all(V5, &research("  r = research(n, { context: null })")), Said::new());
@@ -122,7 +122,7 @@ fn a_through_stage_reads_the_same() {
         vec![(
             "MOV_CALL_ARG_TYPE".to_string(),
             true,
-            "'research' expects { context?: text, questions?: text } (in its settings), and its key 'context' takes text, but the value given for it is number".to_string()
+            "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), and its key 'context' takes text, but the value given for it is number".to_string()
         )]
     );
 }

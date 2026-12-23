@@ -2,7 +2,7 @@
 //! settings record, held as a member that may be left out (`k?: T`) of a
 //! function's record parameter is: by the same routine, with the same
 //! verdict, and where refused the same words but for the callee's name and
-//! its place ("(in its settings)").
+//! its parameter, which may be left out ("| null for 'options' (argument 2)").
 
 #[path = "support/sides.rs"]
 mod sides;
@@ -44,7 +44,7 @@ fn optional_side_by_side(value: Option<&str>) -> (Said, Said) {
     let plugin = said_in(SETTINGS, &program(&plugin_call));
     let function = said_in(SETTINGS, &program(&function_call))
         .into_iter()
-        .map(|(code, error, message)| (code, error, message.replace("'f'", "'research'").replace(" for 'o' (argument 2)", " (in its settings)")))
+        .map(|(code, error, message)| (code, error, message.replace("'f'", "'research'").replace(" for 'o' (argument 2)", " | null for 'options' (argument 2)")))
         .collect();
     (plugin, function)
 }
@@ -82,7 +82,7 @@ fn an_optional_input_of_the_wrong_type_is_refused_as_a_functions_optional_member
     let (plugin, function) = optional_side_by_side(Some("5"));
     assert_eq!(
         function,
-        one("MOV_CALL_ARG_TYPE", "'research' expects { context?: text, questions?: text } (in its settings), and its key 'context' takes text, but the value given for it is number")
+        one("MOV_CALL_ARG_TYPE", "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), and its key 'context' takes text, but the value given for it is number")
     );
     assert_eq!(plugin, function);
 }

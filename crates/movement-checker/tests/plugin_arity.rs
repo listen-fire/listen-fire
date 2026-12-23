@@ -1,8 +1,7 @@
 //! How many arguments a plugin is called with reads as a function's count
-//! does (`'f' takes 4 arguments, got 2`), then what only a plugin has: that
-//! its inputs go by position, their names, and the settings record. One
-//! record handed where several inputs are taken by position is told so once,
-//! with the call written by position, wherever the call is written.
+//! does (`'f' takes 4 arguments, got 2`). One record handed where several
+//! inputs are taken by position is told so once, with the call written by
+//! position, wherever the call is written.
 
 #[path = "support/sides.rs"]
 mod sides;
@@ -69,13 +68,17 @@ fn said(code: &str, message: &str) -> (String, bool, String) {
     (code.to_string(), true, message.to_string())
 }
 
-const FOUR: &str = "'convert' takes 4 arguments by position (amount, base, target, date)";
+const FOUR: &str = "'convert' takes 4 arguments";
 
 fn record_said(written: &str) -> (String, bool, String) {
-    said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 1, a record — write it by position: {written}"))
+    said("MOV_CALL_ARITY", &format!("{FOUR}, got 1, a record — write it by position: {written}"))
 }
 
 const BY_NAME: &str = "convert(amount, base, target, date)";
+
+const MISSING_TWO: &str = "'convert' is missing arguments 'target', 'date' — pass one argument per parameter, in order: convert(amount, base, target, date)";
+
+const ROUNDED_THREE: &str = "'rounded' takes 1 or 2 arguments (the last, 'options', may be left out), got 3";
 
 /// Each place a plugin's call is written: a statement, inside a larger
 /// expression, a `through [ … ]` stage, a listen's filter, a wait's WHERE.
@@ -94,7 +97,7 @@ fn places(call: &str) -> Vec<(&'static str, String)> {
 /// WHERE, a call that reads nothing of the record it filters) is another
 /// rule's.
 fn about_the_call(source: &str) -> Said {
-    const ABOUT: [&str; 3] = ["MOV_THROUGH_ARG_MISSING", "MOV_THROUGH_BAD_ARG", "MOV_CALL_ARG_TYPE"];
+    const ABOUT: [&str; 3] = ["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING", "MOV_CALL_ARG_TYPE"];
     checked(source).said.into_iter().filter(|(code, _, _)| ABOUT.contains(&code.as_str())).collect()
 }
 
@@ -132,10 +135,9 @@ fn a_spread_shows_the_names() {
     said_everywhere("convert({ ...{ amount: 1 } })", &vec![record_said(BY_NAME)]);
 }
 
-/// A function handed a record value where it takes a number says the count,
-/// the parameters missing and the type (`'conv' takes 4 arguments, got 1`,
-/// `'conv' is missing arguments …`, `'conv' expects number for 'amount'`). A plugin says the one thing that is
-/// wrong, as for a record written in place: the record is its inputs.
+/// A record value handed where several arguments are taken by position is
+/// told the one thing that is wrong, as for a record written in place: the
+/// record is its inputs. A function's call is told the same.
 #[test]
 fn a_record_through_a_name_is_told_as_a_record() {
     assert_eq!(check("convert(r)").said, vec![record_said(BY_NAME)]);
@@ -145,11 +147,11 @@ fn a_record_through_a_name_is_told_as_a_record() {
 }
 
 #[test]
-fn a_function_handed_a_record_through_a_name_still_says_its_count_its_missing_and_the_type() {
+fn a_function_handed_a_record_through_a_name_is_told_as_a_plugin_is() {
     let found = checked("function conv(amount: <number>, base: <text>, target: <text>, date: <date>): <number> {\n  return amount\n}\n\nfunction go(r: <{ amount: number }>): <number> {\n  return conv(r)\n}\n");
     let codes: Vec<&str> = found.said.iter().map(|(code, _, _)| code.as_str()).collect();
-    assert_eq!(codes, ["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING", "MOV_CALL_ARG_TYPE"], "{:?}", found.said);
-    assert_eq!(found.said[0].2, "'conv' takes 4 arguments, got 1");
+    assert_eq!(codes, ["MOV_CALL_ARITY"], "{:?}", found.said);
+    assert_eq!(found.said[0].2, "'conv' takes 4 arguments, got 1, a record — write it by position: conv(amount, base, target, date)");
 }
 
 #[test]
@@ -168,7 +170,7 @@ fn a_record_missing_a_member_shows_the_names() {
 fn a_record_with_a_key_twice_shows_the_names() {
     let found = check("convert({ amount: 100, amount: 5, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })");
     assert!(found.said.contains(&record_said(BY_NAME)), "{:?}", found.said);
-    assert_eq!(found.said.iter().filter(|(code, _, _)| code.starts_with("MOV_THROUGH")).count(), 1, "{:?}", found.said);
+    assert_eq!(found.said.iter().filter(|(code, _, _)| code == "MOV_CALL_ARITY").count(), 1, "{:?}", found.said);
 }
 
 #[test]
@@ -210,48 +212,63 @@ fn a_long_call_by_position_shows_the_names() {
 #[test]
 fn too_few_counts_as_a_function_does() {
     let found = check("convert(100, \"PLN\")");
-    assert_eq!(found.said, vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 2. It is missing 'target', 'date'"))]);
+    assert_eq!(found.said, vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 2")), said("MOV_CALL_ARG_MISSING", MISSING_TWO)]);
     let none = check("convert()");
-    assert_eq!(none.said, vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 0. It is missing 'amount', 'base', 'target', 'date'"))]);
+    assert_eq!(
+        none.said,
+        vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 0")), said("MOV_CALL_ARG_MISSING", "'convert' is missing arguments 'amount', 'base', 'target', 'date' — pass one argument per parameter, in order: convert(amount, base, target, date)")]
+    );
 }
 
 #[test]
 fn too_many_is_one_diagnostic() {
     let found = check("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5)");
-    assert_eq!(found.said, vec![said("MOV_THROUGH_BAD_ARG", &format!("{FOUR}, got 5"))]);
+    assert_eq!(found.said, vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 5"))]);
     let more = check("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5, 6, 7)");
-    assert_eq!(more.said, vec![said("MOV_THROUGH_BAD_ARG", &format!("{FOUR}, got 7"))]);
+    assert_eq!(more.said, vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 7"))]);
 }
 
 #[test]
 fn a_through_stage_counts_in_the_same_words() {
     let stage = |call: &str| about_the_call(&places(call).into_iter().find(|(place, _)| *place == "stage").unwrap().1);
-    assert_eq!(stage("convert(100, \"PLN\")"), vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 2. It is missing 'target', 'date'"))]);
-    assert_eq!(stage("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5)"), vec![said("MOV_THROUGH_BAD_ARG", &format!("{FOUR}, got 5"))]);
-    assert_eq!(stage("rounded(1.5, { places: 1 }, 3)"), vec![said("MOV_THROUGH_BAD_ARG", "'rounded' takes 1 argument by position (amount), then its settings as one record, got 3")]);
+    assert_eq!(stage("convert(100, \"PLN\")"), vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 2")), said("MOV_CALL_ARG_MISSING", MISSING_TWO)]);
+    assert_eq!(stage("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5)"), vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 5"))]);
+    assert_eq!(stage("rounded(1.5, { places: 1 }, 3)"), vec![said("MOV_CALL_ARITY", ROUNDED_THREE)]);
 }
 
 #[test]
 fn a_plugin_with_settings_says_so_when_given_too_many() {
     let found = check("rounded(1.5, { places: 1 }, 3)");
-    assert_eq!(found.said, vec![said("MOV_THROUGH_BAD_ARG", "'rounded' takes 1 argument by position (amount), then its settings as one record, got 3")]);
+    assert_eq!(found.said, vec![said("MOV_CALL_ARITY", ROUNDED_THREE)]);
     assert_eq!(check("rounded(1.5, { places: 1 })").said, Said::new());
 }
 
-/// A call inside a listen's filter or a wait's WHERE takes no settings
-/// record, so its count says nothing of one.
+/// A call inside a listen's filter or a wait's WHERE takes its options as
+/// a call anywhere else does.
 #[test]
-fn a_call_in_a_where_counts_no_settings_record() {
-    let expected = vec![said("MOV_THROUGH_BAD_ARG", "'rounded' takes 1 argument by position (amount), got 2")];
+fn a_call_in_a_where_takes_its_options_as_a_statement_does() {
+    let expected = Said::new();
     for (place, source) in places("rounded(1.5, { places: 1 })").into_iter().filter(|(place, _)| matches!(*place, "filter" | "where")) {
         assert_eq!(about_the_call(&source), expected, "{place}");
     }
 }
 
+/// Its options add nothing to what a pure plugin's call in a listen's
+/// filter is told, and the call itself is accepted in a wait's WHERE. (The
+/// WHERE is still refused as a wait's: a record written in place is not of
+/// the shape a wait judges against each candidate.)
+#[test]
+fn a_pure_plugins_options_in_a_where_are_accepted() {
+    let errors = |source: &str| checked(source).said.into_iter().filter(|(_, error, _)| *error).collect::<Said>();
+    let in_place = |call: &str, at: &str| places(call).into_iter().find(|(place, _)| *place == at).unwrap().1;
+    assert_eq!(errors(&in_place("rounded(1.5, { places: 1 })", "filter")), errors(&in_place("rounded(1.5)", "filter")));
+    assert_eq!(about_the_call(&in_place("rounded(1.5, { places: 1 })", "where")), Said::new());
+}
+
 #[test]
 fn four_values_for_one_record_input_count_as_a_function_does() {
     let found = check("oneRecord(100, \"PLN\", \"USD\", Date.today(\"UTC\"))");
-    assert_eq!(found.said[0], said("MOV_THROUGH_BAD_ARG", "'oneRecord' takes 1 argument by position (input), got 4"));
+    assert_eq!(found.said[0], said("MOV_CALL_ARITY", "'oneRecord' takes 1 argument, got 4"));
     assert_eq!(found.said.len(), 2, "{:?}", found.said);
 }
 
@@ -263,7 +280,7 @@ fn a_record_for_structured_data_is_its_argument() {
 #[test]
 fn a_record_for_the_first_of_several_structured_inputs_is_that_argument() {
     let found = check("send({ a: 1 })");
-    assert_eq!(found.said, vec![said("MOV_THROUGH_ARG_MISSING", "'send' takes 2 arguments by position (payload, to), got 1. It is missing 'to'")]);
+    assert_eq!(found.said, vec![said("MOV_CALL_ARITY", "'send' takes 2 arguments, got 1"), said("MOV_CALL_ARG_MISSING", "'send' is missing the argument 'to' — pass one argument per parameter, in order: send(payload, to)")]);
 }
 
 #[test]
@@ -280,8 +297,11 @@ fn a_record_is_the_argument_of_an_input_that_takes_one() {
     }
     for (callee, call) in [("send", "send({ a: 1 })"), ("shapedThenText", "shapedThenText({ amount: 1 })"), ("kitThenText", "kitThenText({ a: 1 })"), ("untypedThenText", "untypedThenText({ a: 1 })")] {
         let first = if callee == "send" { "payload" } else { "input" };
-        let expected = said("MOV_THROUGH_ARG_MISSING", &format!("'{callee}' takes 2 arguments by position ({first}, to), got 1. It is missing 'to'"));
-        assert_eq!(check(call).said, vec![expected], "{call}");
+        let expected = vec![
+            said("MOV_CALL_ARITY", &format!("'{callee}' takes 2 arguments, got 1")),
+            said("MOV_CALL_ARG_MISSING", &format!("'{callee}' is missing the argument 'to' — pass one argument per parameter, in order: {callee}({first}, to)")),
+        ];
+        assert_eq!(check(call).said, expected, "{call}");
     }
 }
 
@@ -323,7 +343,7 @@ fn text_that_is_not_ascii_before_the_call_in_a_where_does_not_move_its_text() {
 fn an_error_inside_the_record_is_told_beside_the_one_diagnostic() {
     let inside = check("convert({ amount: nope, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })").said;
     assert_eq!(inside.len(), 2, "{inside:?}");
-    assert_eq!(inside[0].0, "MOV_THROUGH_ARG_MISSING");
+    assert_eq!(inside[0].0, "MOV_CALL_ARITY");
     assert_eq!(inside[1].0, "MOV_NAME_UNRESOLVED");
     let by_position = check("convert(nope, \"PLN\", \"USD\", Date.today(\"UTC\"))").said;
     assert_eq!(by_position.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"]);
