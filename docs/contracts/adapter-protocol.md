@@ -2683,7 +2683,7 @@ Inside the envelope (HTTP 200, `ok: false`):
 |---|---|---|
 | `method_not_implemented` | false | Unknown method, or one you do not implement |
 | `adapter_error` | true | Your code failed (the flag is not yet acted on: [Limits](#limits-and-timeouts)) |
-| `write_not_applied` | false | A write the vendor refused or never received: nothing changed there, and sending it again is safe |
+| `write_not_applied` | false | A write the vendor refused or never received: nothing changed there, so the host may send the same write again |
 | `write_may_have_applied` | false | A write that may have reached the vendor (its answer was lost, or it failed in a way that does not say): sending it again may apply it twice |
 | `budget_spent` | false | A model ask the call made was refused past the run's budget ([the host's models](#kinds-settings-spend-and-the-hosts-models)). The host parks the run at its cap, as it does for a judge's refused ask. A write that sent its vendor a request before the refusal answers `write_may_have_applied` instead. A call that catches the refusal and answers anyway keeps its answer: a judge's answer is replaced by the refusal, a module's is not, since a write that landed must not be lost |
 | `bad_request` | false | `params` did not match the method's schema (the message is `<method>: <path>: <problem>`), or you refused the request (a cursor you never minted) |
@@ -2696,6 +2696,9 @@ Both write codes are about the whole call, not one request of it:
 - A call that makes more than one request answers `write_not_applied` only if none of its requests changed anything at the vendor.
 - Once a request of the call was applied (a create, before the call links the new record), any later failure answers `write_may_have_applied`. This holds for a refused credential too.
 - The shared retry helper in `module-kit` sees one request at a time, so this duty is the module's. Wrap a failure after the first applied request in `WriteMayHaveAppliedError`, with the failure as its `cause`.
+- A module may send a request the vendor refused again, inside the same call, when the vendor's answer says nothing was applied (an answer that the parent record does not exist yet, for example), waiting between tries as its own declared settings say. It never sends a request again after a server error or a lost answer: those are `write_may_have_applied`, and once any request of the call was applied, so is any later failure. The kit's retry helper does not do this for you: what a vendor's refusal means is the module's to read.
+
+For example, a module writes a person under a company it created a moment before. The vendor answers 404 for the company, since its record is not there yet. Nothing was applied by that request, so the module waits 1 second and sends the person again. The second answer is the call's.
 
 Outside it:
 
