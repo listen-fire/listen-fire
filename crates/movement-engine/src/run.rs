@@ -4277,7 +4277,10 @@ mod tests {
             assert_eq!(run(body, absent.clone()), Vec::<Json>::new(), "{body}");
             assert_eq!(run(body, present.clone()), vec![json!("u1")], "{body}");
         }
-        assert_eq!(run("  up = game.stacksOf(boss?.`subject`, \"def:a\").Stacks > 0", absent), vec![Json::Null]);
+        // With no test before it, the call runs whatever the payload holds:
+        // the value it is handed is filled first, as a function's argument
+        // that may be absent is.
+        assert_eq!(run("  up = game.stacksOf(boss?.`subject` ?? \"none\", \"def:a\").Stacks > 0", absent), vec![json!("none")]);
     }
 
     /// A run that meets its cost cap pauses before the statement that would
