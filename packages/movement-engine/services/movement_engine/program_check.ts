@@ -55,6 +55,9 @@ export interface CheckInput {
   languageVersion?: LanguageVersion;
   /** Checking for a move up from this version (`upgradingFrom`). */
   upgradingFrom?: LanguageVersion;
+  /** `checkAnswerInRust` lists each top level function with what it may do
+   *  (`CheckAnswer.functions`); the diagnostics alone ignore it. */
+  functions?: true;
 }
 
 /** The pin, the parse: MOVENG_LANGUAGE_VERSION, or MOVENG_PARSE with where
@@ -106,6 +109,7 @@ export function checkAnswerInRust(input: CheckInput): CheckAnswer {
   const answer = rustCheckAnswer(input.source, input.catalog, {
     languageVersion,
     ...(input.upgradingFrom !== undefined ? { upgradingFrom: input.upgradingFrom } : {}),
+    ...(input.functions === true ? { functions: true } : {}),
   });
   throwIfBlocking(answer.diagnostics);
   return answer;
