@@ -1209,7 +1209,7 @@ impl<'a> Typing<'a> {
         };
         match (field.as_ref().and_then(fieldless), read_on) {
             (Some((scalar, lists)), Some(next)) => {
-                self.report_scalar_field_read(&ScalarFieldRead { root: read.label(), field: next.to_string(), scalar, lists });
+                self.report_scalar_field_read(&ScalarFieldRead { root: read.label(), field: next.to_string(), scalar, lists, member: false });
             }
             _ => crate::families::walks::report_read_through_field(self, &read, field.as_ref(), next),
         }
@@ -1268,7 +1268,7 @@ impl<'a> Typing<'a> {
             return Some(list_of(read, collection_order_of(Some(ty))));
         }
         // A record value, or a union of them, is read by the one reader a name holding it uses.
-        if dict_members(ty).is_some() {
+        if records_among(ty).is_some() {
             let member = Expression::Property { property_type_id: field.to_string(), field_only: false };
             // A value no name or call stands for has no subject to show.
             let subject = if spelled == "this value" { "" } else { spelled.as_str() };
@@ -1284,7 +1284,7 @@ impl<'a> Typing<'a> {
                 if spelled == "this value"
                     && let Some((scalar, lists)) = fieldless(other)
                 {
-                    self.report_scalar_field_read(&ScalarFieldRead { root: String::new(), field: field.to_string(), scalar, lists });
+                    self.report_scalar_field_read(&ScalarFieldRead { root: String::new(), field: field.to_string(), scalar, lists, member: false });
                     return None;
                 }
                 let ty = crate::types::field::spell_type(other);
@@ -1332,13 +1332,28 @@ impl<'a> Typing<'a> {
             Expression::Traverse { alias_root: Some(key), .. } => key.clone(),
             _ => return None,
         };
-        Some(ScalarFieldRead { root: root.to_string(), field, scalar, lists })
+        Some(ScalarFieldRead { root: root.to_string(), field, scalar, lists, member: false })
     }
 
     /// `reportScalarFieldRead`: refused.
     fn report_scalar_field_read(&mut self, read: &ScalarFieldRead) {
-        let ScalarFieldRead { root, field, scalar, lists } = read;
+        let ScalarFieldRead { root, field, scalar, lists, member } = read;
         let (is, subject, bare) = scalar.nouns();
+        let unnamed = root.is_empty() || root.starts_with('#') || crate::families::calls::is_nested_call_name(root);
+        if *member {
+            // A name the checker made stands for no name the program wrote.
+            let made = root.trim_matches('`');
+            let unnamed = unnamed || made.is_empty() || crate::families::calls::is_nested_call_name(made);
+            let (what, holder) = if unnamed { ("this".to_string(), "it".to_string()) } else { (format!("'{root}'"), format!("'{root}'")) };
+            let (members, came) = if *lists > 0 {
+                (format!("a list of {}{bare}s", "lists of ".repeat(lists - 1)), format!("its members hold. Make every value {holder} may be a record, or read '{field}' off the records the {bare}s came from"))
+            } else {
+                (is.to_string(), format!("it holds. Make every value {holder} may be a record, or read '{field}' off the record the {bare} came from"))
+            };
+            let message = format!("{what} may be {members}, and {subject} has no fields — '{field}' is not something {came}");
+            self.report(codes::TEXT_HAS_NO_FIELDS, message);
+            return;
+        }
         if *lists > 0 {
             let of = "lists of ".repeat(lists - 1);
             // A value no name stands for is named in words, never quoted as if it were code.
@@ -1351,7 +1366,7 @@ impl<'a> Typing<'a> {
             return;
         }
         // A nested call's staged value (`Text.upper(t).x`) has no name to show.
-        let message = if root.is_empty() || root.starts_with('#') || crate::families::calls::is_nested_call_name(root) {
+        let message = if unnamed {
             format!("this is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself, or read '{field}' off the record the {bare} came from")
         } else {
             format!("'{root}' is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself ('{root}'), or read '{field}' off the record the {bare} came from")
@@ -1369,7 +1384,8 @@ impl<'a> Typing<'a> {
 
     fn read_dict_key(&mut self, held: &Ty, member: &Expression, subject: &str, read: DictRead) -> Option<Option<Ty>> {
         let DictRead { within, optional } = read;
-        let dicts = dict_members(held)?;
+        let (records, no_fields) = records_among(held)?;
+        let dicts = dict_members(&records)?;
         let (key, member_steps, member_expression, member_optional) = match member {
             Expression::Property { property_type_id, .. } => (property_type_id.clone(), None, None, false),
             Expression::Traverse { alias_root: Some(root), steps, expression, optional } => (root.clone(), Some(steps.as_slice()), Some(&**expression), *optional),
@@ -1381,6 +1397,11 @@ impl<'a> Typing<'a> {
         }
         if is_maybe_absent(Some(held)) && !optional {
             crate::families::walks::report_read_through_absent(self, subject, &key);
+        }
+        // Refused for the member that has no fields, as off that value
+        // alone, and read on off the records: one mistake, one diagnostic.
+        if let Some((scalar, lists)) = no_fields {
+            self.report_scalar_field_read(&ScalarFieldRead { root: subject.to_string(), field: key.clone(), scalar, lists, member: true });
         }
         // Read off each member of a union of records, as TypeScript reads
         // it: a member that lacks the key contributes absence, as a record
@@ -1410,7 +1431,7 @@ impl<'a> Typing<'a> {
             read.and_then(|read| value_union(&read))
         };
         let known: Option<Ty> = ty.as_ref().map(|ty| strip_absent(ty).clone());
-        let nested = member_steps.is_some_and(|s| s.is_empty()) && known.as_ref().is_some_and(|k| dict_members(k).is_some());
+        let nested = member_steps.is_some_and(|s| s.is_empty()) && known.as_ref().is_some_and(|k| records_among(k).is_some());
         let (Some(steps), Some(expression)) = (member_steps, member_expression) else { return Some(ty) };
         // Refused for what the member is, before whether it is there: `?.`
         // would not make the read one.
@@ -1419,7 +1440,7 @@ impl<'a> Typing<'a> {
             && let Some((scalar, lists)) = ty.as_ref().and_then(fieldless)
         {
             let root = format!("{subject}.{}", crate::families::values::quote_name(&key));
-            self.report_scalar_field_read(&ScalarFieldRead { root, field: next.to_string(), scalar, lists });
+            self.report_scalar_field_read(&ScalarFieldRead { root, field: next.to_string(), scalar, lists, member: false });
             return Some(None);
         }
         if nested && let Some(inner_ty) = &ty {
@@ -2393,6 +2414,36 @@ struct ScalarFieldRead {
     scalar: FieldlessScalar,
     /// How many lists deep the value sits: 0 for one value.
     lists: usize,
+    /// The value is one member of a union with records (`{ a: 1 } | 5`).
+    member: bool,
+}
+
+/// A union of record values and values with no fields (`{ a: 1 } | 5`):
+/// the records alone, absence kept, and the first member with no fields
+/// (`None` where every member is a record). `None` unless every member is
+/// one or the other and one is a record: a member whose type is not known
+/// keeps the read untyped.
+fn records_among(ty: &Ty) -> Option<(Ty, Option<(FieldlessScalar, usize)>)> {
+    if dict_members(ty).is_some() {
+        return Some((ty.clone(), None));
+    }
+    let Ty::Union(members) = strip_absent(ty) else { return None };
+    let mut records = Vec::new();
+    let mut no_fields = None;
+    for member in members.iter() {
+        if matches!(member, Ty::Dict { .. }) {
+            records.push(member.clone());
+        } else {
+            let none = fieldless(member)?;
+            no_fields.get_or_insert(none);
+        }
+    }
+    let present = match records.len() {
+        0 => return None,
+        1 => records.pop()?,
+        _ => Ty::Union(Rc::new(records)),
+    };
+    Some((if is_maybe_absent(Some(ty)) { maybe_absent(present) } else { present }, no_fields))
 }
 
 /// What a name holding a held record (`r = c.Previous`) holds once `path`

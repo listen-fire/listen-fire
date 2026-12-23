@@ -147,3 +147,33 @@ fn answered(functions: &str, body: &str) -> Vec<String> {
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
 }
+
+/// A key read off a union one of whose members is not a record is refused
+/// for that member, in the words a read off that value alone gets, as
+/// TypeScript refuses it (the key is not on `number`). `?.` forgives
+/// absence, not a member that has no fields. The read goes on as off the
+/// records, so the one mistake is said once.
+#[test]
+fn a_key_read_off_a_union_with_a_member_that_is_not_a_record_is_refused() {
+    let alone = one(errors("  m = 5\n  y = m.a"), "MOV_TEXT_HAS_NO_FIELDS");
+    assert!(alone.contains("'m' is a number, and a number has no fields — 'a' is not something it holds"), "{alone}");
+    for (member, said) in [("5", "a number"), ("\"t\"", "text"), ("true", "a true/false value"), ("[1]", "a list of numbers")] {
+        for read in ["x.a", "x?.a"] {
+            let told = one(errors(&format!("  x = n > 1 ? {{ a: 1 }} : {member}\n  y: <number> = {read}")), "MOV_TEXT_HAS_NO_FIELDS");
+            assert!(told.starts_with(&format!("MOV_TEXT_HAS_NO_FIELDS 'x' may be {said}, and ")), "{read} off {member}: {told}");
+        }
+    }
+    let listed = "  xs = [{ a: 1 }, 5]\n";
+    // `xs[n]` may be absent too, so the read off it is written with `?.`.
+    for read in ["map(xs, (x) => x.a)", "xs[n]?.a"] {
+        one(errors(&format!("{listed}  y = {read}")), "MOV_TEXT_HAS_NO_FIELDS");
+    }
+    one(errors("  x = n > 1 ? { a: { b: 1 } } : { a: 5 }\n  y = x.a.b"), "MOV_TEXT_HAS_NO_FIELDS");
+    one(errors("  y = (n > 1 ? { a: 1 } : 5).a"), "MOV_TEXT_HAS_NO_FIELDS");
+    // A union of records alone reads as it did; a member whose type is not known (json) leaves the value json, read untyped.
+    assert_eq!(errors("  x = n > 1 ? { a: 1 } : { a: 2, b: 3 }\n  y: <number> = x.a"), Vec::<String>::new());
+    let source = "function g(n: <number>, j: <json>): <number> {\n  x = n > 1 ? { a: 1 } : j\n  y: <text> = x.a\n  return 1\n}\n";
+    let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    assert_eq!(sides::check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).count(), 0);
+}
