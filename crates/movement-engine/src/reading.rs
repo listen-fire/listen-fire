@@ -156,9 +156,10 @@ impl Run<'_> {
         // a closure read bare is itself, (AST, scope), whoever holds it may
         // call it; a function declared with a name is a closure over the
         // file scope it was declared in — never the caller's — as a
-        // collection op's named function already is.
+        // collection op's named function already is. A plugin, whose body a
+        // module provides, is itself.
         match &binding {
-            Binding::Closure(_) => return Ok(Evaluated { value: record::held(binding), prov: none() }),
+            Binding::Closure(_) | Binding::Plugin(_) => return Ok(Evaluated { value: record::held(binding), prov: none() }),
             Binding::Movement(declared) => return Ok(Evaluated { value: record::held(self.function_value(declared)?), prov: none() }),
             _ => {}
         }
