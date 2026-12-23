@@ -619,3 +619,69 @@ fn a_plugin_named_as_a_value_is_refused_and_no_entry_is_complete() {
         }
     }
 }
+
+// Imports the review found untested.
+
+#[test]
+fn two_aliases_of_one_library_give_one_set_of_names() {
+    let source = "import { note as one } from \"lib/a\"\nimport { note as two } from \"lib/a\"\n\nfunction go(t: <text>) {\n  one(t)\n  two(t)\n  fire one(t)\n  fire two(t)\n}\n";
+    assert_eq!(effects(source, &libraries(), "go"), row(&["lib/a:crm"], &["lib/a:note"], true));
+}
+
+/// `lib/x` and `lib/y`, each connecting its own `crm` and declaring `note`.
+fn twin_libraries() -> String {
+    let library = |edge: &str| format!("import {{ `@lf/attio` as attio }} from adapters\nimport {{ acme }} from credentials\n\ncrm = connect attio using acme\n\nexport function note(t: <text>) {{\n  write crm-[:{edge}]-> {{ Name: t }}\n}}\n");
+    with_files(&[("lib/x", &library("Companies")), ("lib/y", &library("People"))])
+}
+
+#[test]
+fn the_same_function_name_in_two_libraries_is_two_functions() {
+    let source = "import { note as xn } from \"lib/x\"\nimport { note as yn } from \"lib/y\"\n\nfunction go(t: <text>) {\n  xn(t)\n  yn(t)\n  fire xn(t)\n  fire yn(t)\n}\n";
+    assert_eq!(effects(source, &twin_libraries(), "go"), row(&["lib/x:crm", "lib/y:crm"], &["lib/x:note", "lib/y:note"], true));
+}
+
+#[test]
+fn a_library_that_imports_the_program_back_is_a_cycle_and_no_entry_is_complete() {
+    // The program is saved as `main`; the library it imports imports `main`.
+    let program = "import { c } from \"lib/c\"\n\nexport function go(t: <text>) {\n  c(t)\n}\n";
+    let c = "import { go } from \"main\"\n\nexport function c(t: <text>) {\n  go(t)\n}\n";
+    let catalog = with_files(&[("main", program), ("lib/c", c)]);
+    let answer = answer(program, &catalog, true);
+    assert!(error_codes(&answer).iter().any(|code| code == "MOV_IMPORT_CYCLE"), "{:?}", error_codes(&answer));
+    for f in answer["functions"].as_array().unwrap() {
+        assert_eq!(f["effects"]["complete"], json!(false), "{f}");
+    }
+}
+
+#[test]
+fn a_library_file_that_is_missing_is_an_error_and_no_entry_is_complete() {
+    let source = "import { gone } from \"lib/missing\"\n\nfunction go(t: <text>) {\n  gone(t)\n}\n\nfunction other() {\n  return 1\n}\n";
+    let answer = answer(source, &libraries(), true);
+    assert!(error_codes(&answer).iter().any(|code| code == "MOV_IMPORT_FILE_UNRESOLVED"), "{:?}", error_codes(&answer));
+    let list = answer["functions"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    for f in list {
+        assert_eq!(f["effects"]["complete"], json!(false), "{f}");
+    }
+}
+
+#[test]
+fn a_call_three_files_deep_is_followed() {
+    let p = "import { q } from \"lib/q\"\n\nexport function p(t: <text>) {\n  q(t)\n}\n";
+    let q = "import { r } from \"lib/r\"\n\nexport function q(t: <text>) {\n  r(t)\n}\n";
+    let catalog = with_files(&[("lib/p", p), ("lib/q", q), ("lib/r", LIB_B.replace("helper", "r").as_str())]);
+    let source = "import { p } from \"lib/p\"\n\nfunction go(t: <text>) {\n  p(t)\n}\n";
+    assert_eq!(effects(source, &catalog, "go"), row(&["lib/r:crm"], &[], true));
+}
+
+#[test]
+fn a_wait_inside_an_imported_function_is_the_caller_s() {
+    let library = "export function later() {\n  await sleep(1d)\n}\n";
+    let catalog = with_files(&[("lib/w", library)]);
+    let source = "import { later } from \"lib/w\"\n\nfunction go() {\n  later()\n}\n";
+    assert_eq!(
+        effects(source, &catalog, "go"),
+        json!({ "suspends": true, "writes": [], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true })
+    );
+}
+
