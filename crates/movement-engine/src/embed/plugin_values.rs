@@ -984,6 +984,55 @@ fn a_member_parked_after_the_catalog_changed_code_the_run_had_passed_resumes_in_
     assert!(differ.is_empty(), "{}", differ.join("\n"));
 }
 
+/// `statement`'s members parked inside `fetch` under a catalog whose `url`
+/// is declared `parked` (or not declared), resumed under one whose `url` is
+/// `resumed`: how the run ended, and what `fetch` was asked.
+fn resumed_after_fetch_input_changed(statement: &str, parked: Option<&str>, resumed: Option<&str>) -> (String, Vec<Json>) {
+    let declared = |ty: Option<&str>| {
+        let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+        let types = &mut catalog["plugins"]["@words/w/fetch"]["argTypes"];
+        match ty {
+            Some(ty) => types["url"] = json!(ty),
+            None => *types = json!({}),
+        }
+        Catalog::from_json(&catalog.to_string()).unwrap()
+    };
+    let source = program("", &format!("  r = {statement}\n  out = words.say(r)\n"));
+    let before = declared(parked);
+    let refused: Vec<String> = check(&source, &before, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).map(|p| p.message).collect();
+    assert_eq!(refused, Vec::<String>::new(), "{source}");
+    let mut input = input(&source).catalog(before);
+    input.cost_cap_microdollars = Some(500.0);
+    let mut parks = Parks::default();
+    let mut words = Words::default();
+    let outcome = block_on(run(&mut Hosts::new().modules(&mut words).store(&mut parks), &input)).unwrap();
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}\n{statement}");
+    let (_, state) = parks.suspended.pop().unwrap();
+    let mut words = Words::default();
+    let input = input.catalog(declared(resumed));
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input, &state, Wake::Arrival)).unwrap();
+    let ended = match outcome {
+        Outcome::Finished(_) => "Finished".to_string(),
+        other => format!("{other:?}"),
+    };
+    (ended, words.configs("fetch"))
+}
+
+/// A plugin member parked under one catalog resumes under another as the
+/// function written in place for it does: where the plugin's input narrows
+/// (`json` to `text`) and the members are text, and where the input has no
+/// declared type, which the park saves as a value of no known type.
+#[test]
+fn a_plugin_member_resumes_as_the_function_written_in_place_when_its_input_type_changed_or_was_never_declared() {
+    let in_place = "map([\"a\", \"b\"], (x) => words.fetch(x))";
+    let plugin = "map([\"a\", \"b\"], words.fetch)";
+    for (parked, resumed) in [(Some("json"), Some("text")), (None, None)] {
+        let written = resumed_after_fetch_input_changed(in_place, parked, resumed);
+        assert_eq!(written, ("Finished".to_string(), vec![json!({ "url": "b" })]), "{parked:?} then {resumed:?}");
+        assert_eq!(resumed_after_fetch_input_changed(plugin, parked, resumed), written, "{parked:?} then {resumed:?}");
+    }
+}
+
 /// What the park of a member stopped inside a plugin saves for the engine's
 /// parameter: declared where the program wrote the plugin as the function,
 /// with the type of the plugin's input it is handed on to.
