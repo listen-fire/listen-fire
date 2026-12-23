@@ -354,7 +354,7 @@ impl Run<'_> {
                 // A plugin is the closure that calls it, written in place.
                 Some(Binding::Plugin(registered)) => {
                     let closure = self.plugin_as_closure(name, &registered, 0, *span);
-                    Ok(Arm { body: Rc::new(closure.body), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: None })
+                    Ok(Arm { body: Rc::new(closure.closure.body), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: None })
                 }
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::record::describe);
