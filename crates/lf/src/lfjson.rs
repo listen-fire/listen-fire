@@ -124,8 +124,9 @@ fn function_entry(path: &std::path::Path, f: &FunctionFacts) -> Js {
     Js::Obj(shown)
 }
 
-/// `functions` is present when the check was asked for the list: then the document has a top level `functions` array, whatever it holds.
-pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], functions: Option<&[(PathBuf, Vec<FunctionFacts>)]>, found: Found<'_>) -> Js {
+/// `functions` is present when the check was asked for the list: then the document has a top level `functions` array, of the files that were listed,
+/// and `unlistedFiles`, each file whose functions are not listed because it has an error (`None`), its path written as a diagnostic's `file`.
+pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], functions: Option<&[(PathBuf, Option<Vec<FunctionFacts>>)]>, found: Found<'_>) -> Js {
     let mut diagnostics: Vec<Js> = found.installed.iter().map(|f| installed_diagnostic(found.project_root, f)).collect();
     diagnostics.extend(found.parts.iter().map(|refusal| part_diagnostic(found.project_root, refusal, "error")));
     diagnostics.extend(found.unread.iter().map(|refusal| part_diagnostic(found.project_root, refusal, "warning")));
@@ -142,7 +143,10 @@ pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], functions: Option<&[(
         "diagnostics" => Js::Arr(diagnostics),
     };
     if let Some(listed) = functions {
-        doc.insert("functions".into(), Js::Arr(listed.iter().flat_map(|(path, list)| list.iter().map(move |f| function_entry(path, f))).collect()));
+        let entries = listed.iter().filter_map(|(path, list)| list.as_ref().map(|list| (path, list))).flat_map(|(path, list)| list.iter().map(move |f| function_entry(path, f)));
+        doc.insert("functions".into(), Js::Arr(entries.collect()));
+        let unlisted = listed.iter().filter(|(_, list)| list.is_none()).map(|(path, _)| Js::str(&path.display().to_string()));
+        doc.insert("unlistedFiles".into(), Js::Arr(unlisted.collect()));
     }
     Js::Obj(doc)
 }

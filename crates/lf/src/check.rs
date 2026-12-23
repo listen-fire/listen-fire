@@ -764,15 +764,20 @@ pub fn functions_lines(path: &std::path::Path, list: &[movement_checker::functio
         .collect()
 }
 
-/// The functions of a file the check found no error in, source order; none for a file with an error (its list would answer a program that does not run).
-fn functions_of_file(file: &MovementFile, catalog: &CatalogSnapshot, diagnostics: &[FileDiagnostic]) -> Result<Vec<movement_checker::functions::FunctionFacts>, String> {
+/// The functions of a file the check found no error in, source order; no list (`None`) for a file with an error, which is not the empty list of a file with no function.
+fn functions_of_file(file: &MovementFile, catalog: &CatalogSnapshot, diagnostics: &[FileDiagnostic]) -> Result<Option<Vec<movement_checker::functions::FunctionFacts>>, String> {
     if diagnostics.iter().any(|d| d.severity == "error") {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     movement_checker::functions_of(&file.source, catalog, options)
-        .map(|(_, list)| list)
+        .map(|(_, list)| Some(list))
         .map_err(|refusal| format!("the Rust checker refused {}: {}", file.path.display(), refusal.message))
+}
+
+/// The line `check --functions` prints for a file with an error, in place of its functions.
+pub fn unlisted_line(path: &std::path::Path) -> String {
+    format!("{}: functions not listed: the file has errors", path.display())
 }
 
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
@@ -838,7 +843,11 @@ pub async fn run(project: &Project, asked: CheckAsked, store: StoreOf, out: &mut
         if functions {
             let list = functions_of_file(file, &catalog, &diagnostics)?;
             if !json {
-                for line in functions_lines(&file.path, &list) {
+                let lines = match &list {
+                    Some(list) => functions_lines(&file.path, list),
+                    None => vec![unlisted_line(&file.path)],
+                };
+                for line in lines {
                     writeln!(out, "{line}").map_err(|e| e.to_string())?;
                 }
             }
