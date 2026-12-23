@@ -24,10 +24,12 @@ use crate::types::field::{
 use crate::types::position::{LocalNode, PlaneType, Position, ReturnShape, describe_position};
 
 /// What a plugin call's arguments are held to: the types it declares, by
-/// name, and the inputs it takes by position (`positional_params`).
+/// name, the inputs it takes by position (`positional_params`), and the
+/// record type its settings record is held to (`settings_type`).
 pub struct PluginArgTypes<'a> {
     pub declared: Option<&'a movement_parser::catalog::types::JsMap<SchemaFieldType>>,
     pub positional: Vec<String>,
+    pub settings: Ty,
 }
 
 impl<'a> PluginArgTypes<'a> {
@@ -35,13 +37,28 @@ impl<'a> PluginArgTypes<'a> {
     pub fn of(spec: Option<&'a PluginSpec>, site: PluginCallSite) -> PluginArgTypes<'a> {
         let declared = spec.and_then(|s| s.arg_types.as_ref());
         let positional: Vec<String> = spec.map(|s| s.positional_params(site).into_iter().map(str::to_string).collect()).unwrap_or_default();
-        PluginArgTypes { declared, positional }
+        let settings = settings_type(declared, &positional);
+        PluginArgTypes { declared, positional, settings }
     }
 
     /// The type the input `name` declares, and where a call writes it.
     pub fn input(&self, name: &str) -> (Option<&'a SchemaFieldType>, PluginArgPlace) {
         (self.declared.and_then(|d| d.0.get(name)), PluginArgPlace::of(&self.positional, name))
     }
+}
+
+/// The settings record a plugin takes after its inputs by position: each
+/// input it declares a type for and does not take by position is a member
+/// that may be left out, as `k?: T` is in a function's record parameter
+/// (`function f(o: <{ k?: T }>)`), so a value that may be absent fits it.
+fn settings_type(declared: Option<&movement_parser::catalog::types::JsMap<SchemaFieldType>>, positional: &[String]) -> Ty {
+    let members: movement_parser::catalog::types::JsMap<Option<Ty>> = declared
+        .into_iter()
+        .flat_map(|declared| declared.0.iter())
+        .filter(|(name, _)| !positional.iter().any(|p| p == *name))
+        .map(|(name, ty)| (name.clone(), Some(crate::types::field::maybe_absent(Ty::from_schema(ty)))))
+        .collect();
+    Ty::Dict { of: std::rc::Rc::new(Ty::Json), shape: Some(std::rc::Rc::new(members)) }
 }
 
 /// An argument of a plugin called inside an expression (a listen's filter,
@@ -87,6 +104,12 @@ pub(crate) fn plugin_taker(callee: &str, name: &str, place: PluginArgPlace) -> c
         place: crate::families::plain_text::Place::Argument,
         remedy: crate::binding_types::absence_remedy(None),
     }
+}
+
+/// The settings record of a plugin's call as the one fit names it: as a
+/// function's record parameter is named, placed in the call's settings.
+fn settings_taker(member: &crate::families::plain_text::Taker) -> crate::families::plain_text::Taker {
+    crate::families::plain_text::Taker { after: " (in its settings)".to_string(), takes: member.takes.clone(), written: None, place: member.place, remedy: member.remedy.clone() }
 }
 
 /// The record a plugin's output describes: what it found, field by field.
@@ -393,10 +416,38 @@ impl Checker<'_> {
             return;
         }
         // The value itself against the declared type, by the check a
-        // function's argument is held to.
+        // function's argument is held to: an input by position as an
+        // argument, a member of the settings record as a member of a
+        // function's record parameter.
         let taker = plugin_taker(callee, name, place);
+        if place == PluginArgPlace::Setting {
+            self.fit_setting(&types.settings, (name, value, may_hold), written, (&taker, span));
+            return;
+        }
         let handing = crate::families::fit::Handing { value: value.cloned(), may_hold, written, this: taker.this().into(), call: call.map(str::to_string), span };
         self.fit_value(handing, &declared_ty, &taker);
+    }
+
+    /// A member of a plugin's settings record, held to the settings record
+    /// type as a member of a record argument is held to its parameter's
+    /// type: the record handed is the one member, as written.
+    fn fit_setting(&mut self, settings: &Ty, (name, value, may_hold): (&str, Option<&Ty>, Option<&Ty>), written: Option<Writing<'_>>, (taker, span): (&crate::families::plain_text::Taker, Span)) {
+        let one = |member: Option<Ty>| Ty::Dict { of: std::rc::Rc::new(member.clone().unwrap_or(Ty::Json)), shape: Some(std::rc::Rc::new(std::iter::once((name.to_string(), member)).collect())) };
+        let may_hold = may_hold.map(|held| one(Some(held.clone())));
+        let record = written.and_then(|written| {
+            let (scope, at, seed) = match written {
+                Writing::Slot(slot, scope) => (scope, slot.span, None),
+                Writing::Parsed(parsed) => (parsed.scope, parsed.at, parsed.seed.clone()),
+            };
+            let e = match written {
+                Writing::Slot(slot, scope) => self.slot_expression(slot, scope)?,
+                Writing::Parsed(parsed) => parsed.e.clone(),
+            };
+            let entries = vec![movement_parser::lowering::expression::ObjectMember::Entry { key: name.to_string(), value: e }];
+            Some(ParsedValue { e: Expression::Object { entries }, raw: format!("{{ {name}: {} }}", written.raw()), scope, at, seed })
+        });
+        let handing = crate::families::fit::Handing { value: Some(one(value.cloned())), may_hold: may_hold.as_ref(), written: record.as_ref().map(Writing::Parsed), this: taker.this().into(), call: None, span };
+        self.fit_value(handing, settings, &settings_taker(taker));
     }
 
     /// The plugin arguments a typing found inside an expression written in

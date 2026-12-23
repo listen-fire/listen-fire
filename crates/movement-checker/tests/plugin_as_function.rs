@@ -94,21 +94,32 @@ fn research(body: &str) -> String {
     format!("import {{ research }} from plugins\n\nfunction go(n: <text>) {{\n{body}\n}}\n")
 }
 
+/// A settings member is held as a member of a function's record parameter
+/// whose members may be left out (`{ context?: text, questions?: text }`):
+/// a wrong type is refused, `null` is not.
 #[test]
 fn a_settings_member_of_the_wrong_type_is_an_error() {
     assert_eq!(
         all(V5, &research("  r = research(n, { context: 5 })")),
-        vec![("MOV_CALL_ARG_TYPE".to_string(), true, "'research' expects text for 'context' (in its settings), but this argument is number".to_string())]
+        vec![(
+            "MOV_CALL_ARG_TYPE".to_string(),
+            true,
+            "'research' expects { context?: text, questions?: text } (in its settings), and its key 'context' takes text, but the value given for it is number".to_string()
+        )]
     );
-    let null = all(V5, &research("  r = research(n, { context: null })"));
-    assert_eq!(null.len(), 1, "{null:?}");
-    assert_eq!((null[0].0.as_str(), null[0].1), ("MOV_CALL_ARG_TYPE", true));
-    assert!(null[0].2.starts_with("'research' expects text for 'context' (in its settings), but "), "{}", null[0].2);
+    assert_eq!(all(V5, &research("  r = research(n, { context: null })")), Said::new());
 }
 
 #[test]
 fn a_through_stage_reads_the_same() {
     let program = "import { research, linkedinEnrichment } from plugins\n\nfunction go(u: <text>, n: <text>, s: <text>) {\n  found = extract from [u] {\n    name: \"the name\"\n  } through [research(n, { context: 5 })] {\n    detail: \"more\"\n  }\n}\n";
     let found: Said = all(V5, program).into_iter().filter(|(code, _, _)| code != "MOV_EXTRACT_KEYWORD_RETIRED").collect();
-    assert_eq!(found, vec![("MOV_CALL_ARG_TYPE".to_string(), true, "'research' expects text for 'context' (in its settings), but this argument is number".to_string())]);
+    assert_eq!(
+        found,
+        vec![(
+            "MOV_CALL_ARG_TYPE".to_string(),
+            true,
+            "'research' expects { context?: text, questions?: text } (in its settings), and its key 'context' takes text, but the value given for it is number".to_string()
+        )]
+    );
 }
