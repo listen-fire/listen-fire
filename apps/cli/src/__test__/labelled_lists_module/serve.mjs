@@ -36,14 +36,14 @@ const DESCRIPTORS = {
     fields: [field('Name')],
     references: [{ fieldId: 'List Entries', name: 'List Entries', targetTypeId: ENTRY, cardinality: 'many', readable: true, writable: false }],
   },
-  [ENTRY]: { typeId: ENTRY, displayName: ENTRY, fields: [field('listName')], references: [] },
+  [ENTRY]: { typeId: ENTRY, displayName: ENTRY, fields: [field('listName'), field('Id')], references: [] },
   'List Entry — Master Deals List': {
     typeId: 'List Entry — Master Deals List',
     displayName: 'List Entry — Master Deals List',
-    fields: [field('listName'), field('Status')],
+    fields: [field('listName'), field('Id'), field('Status')],
     references: [{ fieldId: 'Company', name: 'Company', targetTypeId: 'Organization', cardinality: 'one', neverEmpty: true, readable: true, writable: false }],
   },
-  'List Entry — Portfolio': { typeId: 'List Entry — Portfolio', displayName: 'List Entry — Portfolio', fields: [field('listName')], references: [] },
+  'List Entry — Portfolio': { typeId: 'List Entry — Portfolio', displayName: 'List Entry — Portfolio', fields: [field('listName'), field('Id')], references: [] },
 };
 
 const VELTHA = position('Organization', 'org-1', { Name: 'Veltha' });
@@ -71,7 +71,7 @@ function related(params) {
     case 'Organization':
       return [{ position: VELTHA }];
     case 'List Entries':
-      return LISTS.map((list) => ({ position: position(ENTRY, `entry-${list.id}`, { listName: list.name, Status: 'Open' }) }));
+      return LISTS.map((list) => ({ position: position(ENTRY, `entry-${list.id}`, { listName: list.name, Id: list.id, Status: 'Open' }) }));
     case 'Company':
       return from.identity?.recordId === 'entry-2' ? [{ position: VELTHA }] : [];
     default:

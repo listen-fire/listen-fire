@@ -61,6 +61,12 @@ describe('runMovement returned', () => {
     expect((await run(fn('return [1, "x", { n: 2 }]'))).returned).toEqual([1, 'x', { n: 2 }]);
   });
 
+  it('refuses a readsReturned that is neither true nor false, by name', async () => {
+    for (const readsReturned of [1, 'yes', null, {}]) {
+      await expect(run(fn('return 42'), inProcessHost(), { readsReturned } as unknown as Partial<RunMovementInput>)).rejects.toThrow(/readsReturned must be true or false/);
+    }
+  });
+
   it('a run that does not ask has neither member', async () => {
     const result = await run(fn('return 42'), inProcessHost(), { readsReturned: undefined });
     expect('returned' in result).toBe(false);

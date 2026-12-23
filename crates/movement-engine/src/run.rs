@@ -253,12 +253,16 @@ pub async fn segment(host: Host, input: SegmentInput) -> Json {
     // host's account, which a refused result still owes.
     let mut bytes = done.to_string().len();
     // A run never fails by what it returned: past the limit with it, the
-    // value is left out and the result says why, measured again without it.
+    // value is left out and the result says why. It is measured again
+    // without the value and without the reason, which is not counted: a
+    // result that fits without the value completes, however long the reason.
     if bytes > input.limits.max_result_bytes {
         if let Some(result) = done.get_mut("result").and_then(Json::as_object_mut) {
             if result.remove("returned").is_some() {
-                result.insert("returnedUnwritable".into(), json!(too_large_message(input.limits.max_result_bytes)));
                 bytes = done.to_string().len();
+                if let Some(result) = done.get_mut("result").and_then(Json::as_object_mut) {
+                    result.insert("returnedUnwritable".into(), json!(too_large_message(input.limits.max_result_bytes)));
+                }
             }
         }
     }
@@ -3679,6 +3683,54 @@ mod tests {
         assert_eq!(alone["result"]["movementName"], json!("Go"));
     }
 
+    /// A plugin called with no arguments is refused as one called with too
+    /// few is, the count a function's is: the plugin is never asked.
+    #[test]
+    fn a_plugin_call_with_no_arguments_is_refused_by_its_count() {
+        let source = "import { `@lf/game` as game } from plugins\nfunction Go() {\n  up = game.stacksOf()\n}";
+        let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
+        catalog["plugins"] = json!({ "stacks_of": {
+            "args": ["id", "def"], "requiredArgs": ["id", "def"], "priced": false, "package": "@lf/game",
+            "argTypes": { "id": "text", "def": "text" }, "output": { "kind": "record", "fields": { "Stacks": "number" } },
+        } });
+        let mut input = segment_input(source, json!(null), &[]);
+        input["event"] = Json::Null;
+        input["movementName"] = json!("Go");
+        input["args"] = json!([]);
+        input["catalog"] = catalog;
+        let asked = RefCell::new(0);
+        let (done, _) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+            ("llm.transforms", "invoke") => {
+                *asked.borrow_mut() += 1;
+                json!({ "value": wire(json!({ "data": { "Stacks": 2 } })) })
+            }
+            ("clock", "now") => json!({ "value": { "nowIso": "2026-10-07T12:00:00.000Z" } }),
+            _ => plain_host(json!({}))(request),
+        });
+        assert_eq!(*asked.borrow(), 0, "{done}");
+        let message = done["failed"]["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("takes 2 arguments by position") && message.contains("the checker should have caught this"), "{done}");
+    }
+
+    /// The reason a value is not handed back is not counted against the
+    /// limit: a result that fits without the value completes with it, even
+    /// where the reason's own text is longer than the value it replaces.
+    #[test]
+    fn a_result_that_fits_without_the_returned_value_completes_whatever_the_reasons_length() {
+        let within = |bytes: usize| returning_within("  return 1", json!({ "maxResultBytes": bytes }));
+        let (mut low, mut high) = (1, 100_000);
+        while low < high {
+            let mid = (low + high) / 2;
+            if within(mid)["result"].get("returned").is_some() { high = mid } else { low = mid + 1 }
+        }
+        // One byte under the limit the value fits: the result without it is
+        // smaller than the reason is long.
+        let past = within(low - 1);
+        assert!(past.get("thrown").is_none(), "{past}");
+        assert!(past["result"].get("returned").is_none(), "{past}");
+        assert_eq!(past["result"]["returnedUnwritable"], json!(too_large_message(low - 1)), "{past}");
+    }
+
     /// A value holding the same list twice at each of 40 levels is 2^40
     /// members written out: the reading stops at the result size limit, so
     /// the run completes at once with the reason.
@@ -4323,8 +4375,8 @@ mod tests {
     /// A plugin call to the right of a test runs only when the test lets the
     /// engine reach it (`&&`, `||`, a conditional, an `if`'s condition), as
     /// the checker reads it: with the value absent, the plugin is never
-    /// asked; with it present, it is asked once. `?.` guards the read, not
-    /// the call: the plugin is asked with the absent value.
+    /// asked; with it present, it is asked once. With no test before it the
+    /// call runs whatever the payload holds, with the absent value filled first.
     #[test]
     fn a_plugin_call_right_of_a_test_runs_only_when_the_test_lets_it() {
         let run = |body: &str, payload: Json| {

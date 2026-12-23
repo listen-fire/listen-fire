@@ -284,3 +284,47 @@ fn a_record_is_the_argument_of_an_input_that_takes_one() {
         assert_eq!(check(call).said, vec![expected], "{call}");
     }
 }
+
+/// A wait's WHERE, with `condition` as the whole of what it tests.
+fn waiting(condition: &str) -> String {
+    format!("{IMPORTS}function go(p: <co-[:Order]->>) {{\n  x = await new p-[i:Items WHERE {condition}]->\n  return x.Note\n}}\n")
+}
+
+const A: &str = "convert({ amount: 100, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })";
+const B: &str = "convert({ amount: 200, base: \"EUR\", target: \"USD\", date: Date.today(\"UTC\") })";
+
+#[test]
+fn a_wrong_call_beside_another_whose_record_names_other_members_shows_its_own_text() {
+    let said = about_the_call(&waiting(&format!("{A} >= 5 AND oneRecord({{ amount: 1 }}) >= 5")));
+    assert_eq!(said, vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+}
+
+/// The text of a call is found by the members written in its record, so two
+/// calls whose records name the same members cannot be told apart in one
+/// WHERE: each diagnostic falls back to the inputs' names.
+#[test]
+fn two_calls_whose_records_name_the_same_members_in_a_where_show_the_names_for_each() {
+    let said = about_the_call(&waiting(&format!("{A} >= 5 AND {B} >= 5")));
+    assert_eq!(said, vec![record_said(BY_NAME), record_said(BY_NAME)]);
+}
+
+#[test]
+fn text_that_is_not_ascii_before_the_call_in_a_where_does_not_move_its_text() {
+    let said = about_the_call(&waiting(&format!("i.Note == \"日本é\" AND {A} >= 5")));
+    assert_eq!(said, vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+    let said = about_the_call(&waiting("i.Note == \"é\" AND convert({ amount: 1, base: \"é\", target: \"USD\", date: Date.today(\"UTC\") }) >= 5"));
+    assert_eq!(said, vec![record_said("convert(1, \"é\", \"USD\", Date.today(\"UTC\"))")]);
+}
+
+/// An error inside a record's own member is not dropped when the call is
+/// told to be written by position: it is told beside it, as it is once the
+/// call is written by position.
+#[test]
+fn an_error_inside_the_record_is_told_beside_the_one_diagnostic() {
+    let inside = check("convert({ amount: nope, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })").said;
+    assert_eq!(inside.len(), 2, "{inside:?}");
+    assert_eq!(inside[0].0, "MOV_THROUGH_ARG_MISSING");
+    assert_eq!(inside[1].0, "MOV_NAME_UNRESOLVED");
+    let by_position = check("convert(nope, \"PLN\", \"USD\", Date.today(\"UTC\"))").said;
+    assert_eq!(by_position.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"]);
+}

@@ -33,7 +33,7 @@ import {
   type ModuleLog,
   type ModuleStateStore,
 } from 'module-kit';
-import { assertMaxReturnedDepthConfigured } from 'movement-engine/public/boot-checks';
+import { assertMaxReturnedDepthConfigured, refuseUnreadableReadsReturned } from 'movement-engine/public/boot-checks';
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
 import { MovementEngineError, inProcessHost, introspectAdapter, type InProcessHostOptions } from 'movement-engine/public/embed';
 import type { EngineHost } from 'movement-engine/public/host';
@@ -1517,6 +1517,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     },
 
     async run(tenant, { program: name, text, readsReturned }) {
+      refuseUnreadableReadsReturned(readsReturned);
       const program = (await store.programs.list(tenant)).find((p) => p.name === name);
       if (program === undefined) return [];
       const delivery = { adapterType: MANUAL, arrivals: [invocationOf({ firedAt: now(), ...(text !== undefined ? { text } : {}) })] };

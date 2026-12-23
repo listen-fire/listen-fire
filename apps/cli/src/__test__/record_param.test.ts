@@ -106,7 +106,7 @@ test('a member of more than one type takes either, may be left out, and a third 
   assert.match(out, /its key 'tag' takes number \| text, but the value given for it is boolean/, out);
 });
 
-const handedTo = (dir: string): Array<{ members: string[] }> =>
+const handedTo = (dir: string): Array<{ members: string[]; convert: unknown }> =>
   readFileSync(join(dir, 'externals/team/asked.jsonl'), 'utf8')
     .trim()
     .split('\n')
@@ -125,5 +125,7 @@ test('a member left out reaches the handler as an absent key, and one given as i
 test('a member given as null reaches the handler as a key holding null', () => {
   const dir = convertProject(`team.convert({ amount: 100, base: "PLN", target: "USD", ${DAY}, note: null })`);
   assert.equal(lf(dir, 'run', '--event', 'events/company_created.json').code, 0);
-  assert.deepEqual(handedTo(dir)[0]!.members.sort(), ['amount', 'base', 'date', 'note', 'target']);
+  const handed = handedTo(dir)[0]!;
+  assert.deepEqual(handed.members.sort(), ['amount', 'base', 'date', 'note', 'target']);
+  assert.equal((handed.convert as { input: { note: unknown } }).input.note, null);
 });

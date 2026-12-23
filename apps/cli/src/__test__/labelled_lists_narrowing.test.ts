@@ -42,7 +42,8 @@ function listsProject(movement: string): string {
 }
 
 test('the test that decides an entry is on the Deals list is applied first, wherever it is written', () => {
-  for (const deciding of ['le.listName == "Master Deals List"', 'le.listName IN ["Master Deals List"]']) {
+  const forms = ['le.listName == "Master Deals List"', 'le.listName IN ["Master Deals List"]', 'le.listName != "Portfolio"', 'le.Id == "2"'];
+  for (const deciding of forms) {
     const dir = listsProject(MOVEMENT(deciding));
     const checked = lf(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
@@ -50,4 +51,11 @@ test('the test that decides an entry is on the Deals list is applied first, wher
     assert.equal(ran.code, 0, `${deciding}\n${ran.out}`);
     assert.match(ran.out, /returned \{"s":"Open"\}/, ran.out);
   }
+});
+
+test('a test that leaves two lists narrows to neither, so a step only one declares is refused at the check', () => {
+  const dir = listsProject(MOVEMENT('le.listName != "No Such List"'));
+  const checked = lf(dir, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.match(checked.out, /Company/, checked.out);
 });

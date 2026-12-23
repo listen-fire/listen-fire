@@ -595,6 +595,11 @@ listen to manual-[:Invocations]-> fire go
     expect(later !== undefined && later.outcome.ok && 'returned' in later.outcome).toBe(false);
   });
 
+  it('refuses a readsReturned that is neither true nor false, by name', async () => {
+    const { host } = setup();
+    await expect(host.run('acme', { program: 'done', readsReturned: 1 as unknown as boolean })).rejects.toThrow(/readsReturned must be true or false/);
+  });
+
   it('hands back nothing a run fired by a listen returned', async () => {
     const { host, notes, written } = setup();
     await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });

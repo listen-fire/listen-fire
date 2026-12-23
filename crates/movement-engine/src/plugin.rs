@@ -77,7 +77,7 @@ impl Run<'_> {
         // Its arguments are by position, bound to its
         // parameters as the checker bound them.
         let bound = match self.plugin_spec(&registered) {
-            Some(spec) if args.iter().any(|arg| arg.name().is_none()) => {
+            Some(spec) if args.is_empty() || args.iter().any(|arg| arg.name().is_none()) => {
                 let callable = spec.as_called();
                 let bound = callable.bind_args(PluginCallSite::Plain, args);
                 let refused = match (&bound.count, bound.misfits.first()) {
