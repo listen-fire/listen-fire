@@ -211,7 +211,7 @@ impl Checker<'_> {
     /// movement of one parameter typed against an instance is one a listener
     /// could fire. `graph` is what the parameter type's name resolved to.
     pub fn note_dispatchable(&mut self, movement: &MovementDeclaration, type_: &TypeRef, graph: Option<SymbolId>, scope: ScopeId) {
-        if self.scopes.scope(scope).parent.is_some() || movement.params.len() != 1 {
+        if self.scopes.scope(scope).parent.is_some() || !crate::types::position::written_arity(&movement.params).contains(&1) {
             return;
         }
         let Some(symbol) = graph.map(|id| self.scopes.symbol(id)) else { return };
@@ -532,7 +532,7 @@ pub fn spell_value_type(type_: &ValueType) -> String {
         ValueType::Closure { params, returns, .. } => {
             let params: Vec<String> = params
                 .iter()
-                .map(|p| format!("{}: <{}>", p.name, p.type_.as_ref().map_or("?".to_string(), spell_param_type)))
+                .map(|p| format!("{}{}: <{}>", p.name, if p.optional { "?" } else { "" }, p.type_.as_ref().map_or("?".to_string(), spell_param_type)))
                 .collect();
             format!("({}) => <{}>", params.join(", "), spell_param_type(returns))
         }

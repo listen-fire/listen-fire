@@ -193,7 +193,7 @@ impl Checker<'_> {
         let symbol = self.scopes.symbol(id);
         // A function declared with a name is a closure value
         // (`functionAsValue`), on the record plane too.
-        let function_value = symbol.kind == crate::scope::SymbolKind::Movement;
+        let function_value = matches!(symbol.kind, crate::scope::SymbolKind::Movement | crate::scope::SymbolKind::Plugin);
         let on_record_plane = symbol.types.pos.is_some() || symbol.types.is_record || function_value;
         (on_record_plane && symbol.types.plural.is_none()).then(|| symbol.kind.describe())
     }

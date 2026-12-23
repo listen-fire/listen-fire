@@ -1,0 +1,217 @@
+//! A plugin is a function whose body a module provides: a call of it is
+//! checked exactly as a call of a function of the program with the same
+//! signature is. Each case below is one call, written once, against a plugin
+//! and against its twin function (`twin(amount, base, options?)`), both
+//! called `twin`, in programs that differ only in the line that brings
+//! `twin` in: the diagnostics, codes, words, places and fixes, are equal.
+//! A plugin held in a name is the same function value its twin is, so a
+//! call through the name is told what a call through the twin's name is.
+//! What only a plugin has is what crossing to a module asks of a value.
+
+#[path = "support/sides.rs"]
+mod sides;
+use movement_checker::CheckOptions;
+use movement_parser::catalog::types::CatalogSnapshot;
+
+const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
+  "luminance/convert":{"args":["amount","base","note","round","mode"],"priced":false,"effects":{},"pure":true,
+    "requiredArgs":["amount","base"],
+    "argTypes":{"amount":"number","base":"text","note":"text","round":"number","mode":{"kind":"enum","options":["fast","slow"]}},
+    "output":{"kind":"value","type":"number"}},
+  "@lf/pdf/render":{"args":["text","pageSize","margin","name"],"priced":false,"argTypes":{"text":"text","pageSize":{"kind":"enum","options":["a4","letter"]},"margin":"number","name":"text"},
+    "requiredArgs":["text"],"effects":{},"output":{"kind":"value","type":"file"},"package":"@lf/pdf","name":"render"},
+  "research":{"args":["name","context","questions"],"priced":false,"requiredArgs":["name"],"argTypes":{"name":"text","context":"text","questions":"text"},"effects":{},"output":{"kind":"record","fields":{"summary":"text"}}}
+}}"#;
+
+/// The plugin, and its twin: each on one line, so every place below it is
+/// the same in both programs.
+const PLUGIN: &str = "import { `luminance/convert` as twin } from plugins";
+const TWIN: &str = "function twin(amount: <number>, base: <text>, options?: <{ note?: text, round?: number, mode?: \"fast\" | \"slow\" }>): <number> { return 1 }";
+
+/// A diagnostic as a test compares it.
+type Said = Vec<(String, bool, String, (usize, usize), Option<serde_json::Value>)>;
+
+fn said(source: &str) -> Said {
+    said_by(source, sides::check_source)
+}
+
+type Check = fn(&str, &CatalogSnapshot, CheckOptions) -> Result<Vec<movement_checker::Diagnostic>, movement_checker::ParseRefusal>;
+
+fn said_by(source: &str, check: Check) -> Said {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check(source, &catalog, options)
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .map(|d| (d.code.clone(), d.is_error(), d.message, (d.span.start.line, d.span.start.col), d.fix))
+        .collect()
+}
+
+/// The places a call is written, around `call`, after `setup`.
+fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
+    let head = "function go(n: <number>, t: <text>, m: <number | null>, o: <{ note?: text }>, mo: <{ note?: text } | null>): <number> {";
+    vec![
+        ("a statement", format!("{head}\n{setup}  x = {call}\n  return 1\n}}\n")),
+        ("nested in an expression", format!("{head}\n{setup}  x = {call} + 1\n  return x\n}}\n")),
+        ("inside a closure's body", format!("{head}\n{setup}  g = (k: <number>) => {call}\n  return g(1)\n}}\n")),
+        ("through a value", format!("{head}\n{setup}  v = twin\n  x = {}\n  return 1\n}}\n", call.replacen("twin(", "v(", 1))),
+    ]
+}
+
+/// Each case, written once: what is set up before it, and the call.
+const CASES: [(&str, &str, &str); 18] = [
+    ("options left out", "", "twin(n, t)"),
+    ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
+    ("options held in a name", "", "twin(n, t, o)"),
+    ("options empty", "", "twin(n, t, {})"),
+    ("options with a spread", "  base = { note: t }\n", "twin(n, t, { ...base, round: 2 })"),
+    ("options with a string key", "", "twin(n, t, { \"note\": t })"),
+    ("too few", "", "twin(n)"),
+    ("too many", "", "twin(n, t, {}, 1)"),
+    ("a positional argument of the wrong type", "", "twin(t, t)"),
+    ("a value that may be absent, by position", "", "twin(m, t)"),
+    ("an options member of the wrong type", "", "twin(n, t, { round: t })"),
+    ("an unknown options key", "", "twin(n, t, { nte: t })"),
+    ("an options value that may be absent", "", "twin(n, t, mo)"),
+    ("plain text where choices are taken", "", "twin(n, t, { mode: t })"),
+    ("a named argument", "", "twin(amount: n, base: t, note: t)"),
+    ("one record for the arguments by position", "", "twin({ amount: n, base: t })"),
+    ("a record that shares no key with the options", "  z = { zz: 1 }\n", "twin(n, t, z)"),
+    ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
+];
+
+/// What a case is told, for the plugin and for its twin, at one place. A
+/// value that may be absent is mended alike, but for the twin's remedy of
+/// declaring its own parameter's type otherwise: a plugin's declaration is
+/// its module's, not the caller's to change.
+fn both(source: &str) -> (Said, Said) {
+    const REDECLARE: &str = " or declare the type as one that may be absent: <number | null>";
+    let function = said(&format!("{TWIN}\n{source}")).into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(REDECLARE, ""), at, fix)).collect();
+    (said(&format!("{PLUGIN}\n{source}")), function)
+}
+
+#[test]
+fn a_plugin_call_is_told_what_its_twin_function_call_is_told() {
+    for (case, setup, call) in CASES {
+        // A call written by name parses only as a statement of its own.
+        let places = places(setup, call).into_iter().filter(|(place, _)| case != "a named argument" || *place == "a statement");
+        for (place, source) in places {
+            let (plugin, function) = both(&source);
+            assert_eq!(plugin, function, "{case}, {place}:\n{source}");
+        }
+    }
+}
+
+/// The cases that check clean, and those that do not: so the table compares
+/// refusals, not two silences.
+#[test]
+fn the_table_holds_clean_calls_and_refused_ones() {
+    let clean: Vec<&str> = CASES
+        .iter()
+        .filter(|(_, setup, call)| both(&places(setup, call)[0].1).1.iter().all(|(_, error, ..)| !error))
+        .map(|(case, ..)| *case)
+        .collect();
+    assert_eq!(
+        clean,
+        ["options left out", "options as a literal", "options held in a name", "options empty", "options with a spread", "options with a string key", "an options value that may be absent"]
+    );
+}
+
+fn codes(said: &Said) -> Vec<&str> {
+    said.iter().filter(|(_, error, ..)| *error).map(|(code, ..)| code.as_str()).collect()
+}
+
+fn told(setup: &str, call: &str) -> Said {
+    both(&places(setup, call)[0].1).0
+}
+
+#[test]
+fn the_count_is_the_functions_arity() {
+    let few = told("", "twin(n)");
+    assert_eq!(codes(&few), ["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING"]);
+    assert_eq!(few[0].2, "'twin' takes 2 or 3 arguments (the last, 'options', may be left out), got 1");
+    assert_eq!(few[1].2, "'twin' is missing the argument 'base' — pass one argument per parameter, in order: twin(amount, base)");
+    let many = told("", "twin(n, t, {}, 1)");
+    assert_eq!(codes(&many), ["MOV_CALL_ARITY"]);
+    assert_eq!(many[0].2, "'twin' takes 2 or 3 arguments (the last, 'options', may be left out), got 4");
+}
+
+#[test]
+fn one_record_for_several_arguments_is_told_once_at_the_tail_of_the_arity() {
+    let found = told("", "twin({ amount: n, base: t })");
+    assert_eq!(codes(&found), ["MOV_CALL_ARITY"]);
+    assert_eq!(found[0].2, "'twin' takes 2 or 3 arguments (the last, 'options', may be left out), got 1, a record — write it by position: twin(n, t)");
+}
+
+#[test]
+fn an_options_key_is_held_as_a_functions_record_parameter_holds_it() {
+    let unknown = told("", "twin(n, t, { nte: t })");
+    assert_eq!(codes(&unknown), ["MOV_CALL_ARG_TYPE"]);
+    assert!(unknown[0].2.ends_with(", which has no key 'nte' — did you mean 'note'?"), "{}", unknown[0].2);
+    let positional = told("", "twin(n, t, { amount: n })");
+    assert_eq!(codes(&positional), ["MOV_CALL_ARG_TYPE"]);
+    assert!(positional[0].2.contains("for 'options' (argument 3)"), "{}", positional[0].2);
+}
+
+#[test]
+fn a_named_call_is_rewritten_by_position_with_its_options_in_a_record() {
+    let found = told("", "twin(amount: n, base: t, note: t)");
+    let fixes: Vec<_> = found.iter().filter(|(code, ..)| code == "MOV_V5_SPELLING").map(|(.., fix)| fix.as_ref().map(|f| f["edits"][0]["text"].clone())).collect();
+    assert_eq!(fixes, vec![Some(serde_json::json!("n, t, { note: t }"))]);
+}
+
+/// The plugin's call alone: what crossing to a module asks of a value.
+fn plugin_said(setup: &str, call: &str) -> Said {
+    said(&format!("{PLUGIN}\n{}", places(setup, call)[0].1))
+}
+
+#[test]
+fn what_crosses_to_a_module_is_held_to_more_than_a_function_asks() {
+    let record_for_text = plugin_said("", "twin(n, { a: 1 })");
+    assert_eq!(codes(&record_for_text), ["MOV_CALL_ARG_MAYBE_RECORD"]);
+    let member_for_text = plugin_said("", "twin(n, t, { note: { a: 1 } })");
+    assert_eq!(codes(&member_for_text), ["MOV_CALL_ARG_MAYBE_RECORD"]);
+    assert_eq!(member_for_text[0].2, "'twin' takes text for 'note', and this is { a: number } — a record, not text, as in TypeScript. Pass the text it should read: one of its fields ('note: r.name'), or the text built from them");
+    let closure = said_by(&format!("{PLUGIN}\n{}", places("", "twin((x) => x, t)")[0].1), movement_checker::check_source);
+    assert_eq!(codes(&closure), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(closure[0].2, "The argument for 'amount' (argument 1) to 'twin' is a function written in place, and a plugin takes a value, not a function");
+}
+
+fn pdf(body: &str) -> Said {
+    said(&format!("import {{ `@lf/pdf` as pdf }} from plugins\nfunction go(t: <text>) {{\n{body}\n}}\n"))
+}
+
+#[test]
+fn the_words_of_a_plugins_options_are_the_functions() {
+    let found = pdf("  doc = pdf.render(t, 1)");
+    assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(found[0].2, "'pdf.render' expects { pageSize?: \"a4\" | \"letter\", margin?: number, name?: text } | null for 'options' (argument 2), but this argument is number");
+    let research = said("import { research } from plugins\nfunction go(n: <text>) {\n  r = research(n, { context: 1 })\n}\n");
+    assert_eq!(codes(&research), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(research[0].2, "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), and its key 'context' takes text, but the value given for it is number");
+}
+
+#[test]
+fn options_are_an_ordinary_argument() {
+    let research = |body: &str| said(&format!("import {{ research }} from plugins\nfunction go(n: <text>, s: <text>) {{\n{body}\n}}\n"));
+    for body in [
+        "  o = { context: s }\n  r = research(n, o)",
+        "  base = { context: s }\n  r = research(n, { ...base, questions: \"q\" })",
+        "  r = research(n, { \"context\": s })",
+        "  r = research(n, null)",
+    ] {
+        assert_eq!(codes(&research(body)), Vec::<&str>::new(), "{body}");
+    }
+    assert_eq!(codes(&pdf("  doc = pdf.render(t, {})")), Vec::<&str>::new());
+}
+
+#[test]
+fn what_crosses_to_a_module_through_a_value_is_held_as_a_direct_call_is() {
+    let told = |said: Said| said.into_iter().filter(|(_, error, ..)| *error).map(|(code, _, message, ..)| (code, message.replace("'v'", "'twin'"))).collect::<Vec<_>>();
+    for call in ["twin(n, { a: 1 })", "twin(n, t, { note: { a: 1 } })", "twin(n, t, { note: { a: 1 }, round: t })"] {
+        let direct = told(plugin_said("", call));
+        let through = told(said(&format!("{PLUGIN}\n{}", places("", call)[3].1)));
+        assert!(!direct.is_empty(), "{call}");
+        assert_eq!(through, direct, "{call}");
+    }
+}

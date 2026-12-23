@@ -186,7 +186,7 @@ impl crate::checker::Checker<'_> {
     /// The expression written in `slot`, read with each call it runs as the
     /// name it was hoisted to, which holds what the call answers.
     pub(crate) fn slot_expression(&self, slot: &ExprSlot, scope: ScopeId) -> Option<Expression> {
-        crate::slots::expression_of_slot(&self.nested_call_rewrite(slot, scope).map_or_else(|| slot.clone(), |(_, hoisted)| hoisted)).ok()
+        self.scoped_expression(&self.nested_call_rewrite(slot, scope).map_or_else(|| slot.clone(), |(_, hoisted)| hoisted), scope).ok()
     }
 
     /// The value written in `slot` typed where a write's field takes `target`.

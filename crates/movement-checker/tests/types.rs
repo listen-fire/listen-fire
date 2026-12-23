@@ -157,12 +157,12 @@ fn positions_match_by_instance_and_variant() {
 }
 
 fn closure(params: Vec<PlaneType>, returns: Option<PlaneType>) -> Ty {
-    let params = params.into_iter().enumerate().map(|(i, plane)| ClosureParam { name: format!("p{i}"), plane, written: None }).collect();
+    let params = params.into_iter().enumerate().map(|(i, plane)| ClosureParam { name: format!("p{i}"), plane, written: None, optional: false }).collect();
     let returns = match returns {
         Some(plane) => ReturnShape { returns: true, plane, may_hold: None },
         None => ReturnShape::default(),
     };
-    Ty::record(Some(Position::Closure(ClosureType::new("a closure", params, returns, None))))
+    Ty::record(Some(Position::Closure(ClosureType::new("a closure", params, returns, movement_checker::types::position::ClosureOrigin::Typed))))
 }
 
 fn field(ty: Ty) -> PlaneType {

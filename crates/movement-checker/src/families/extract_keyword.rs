@@ -51,11 +51,11 @@ impl Checker<'_> {
     /// positional parameters in place (`linkedinEnrichment(record)`); `…`
     /// where its spec is unknown.
     fn plugin_call_spelling(&self, plugin: &str, scope: ScopeId) -> String {
-        let spec = match self.scopes.resolve(scope, plugin) {
-            Resolution::Found(id) if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Plugin => self.plugin_spec_of(id, plugin),
+        let function = match self.scopes.resolve(scope, plugin) {
+            Resolution::Found(id) if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Plugin => self.plugin_function(id, plugin),
             _ => None,
         };
-        let params = spec.as_ref().map_or_else(|| vec!["…"], |spec| spec.positional_params(movement_parser::catalog::plugin_args::PluginCallSite::Plain));
+        let params = function.as_ref().map_or_else(|| vec!["…"], |function| function.params.iter().filter(|param| !param.optional).map(|param| param.name.as_str()).collect());
         format!("{plugin}({})", params.join(", "))
     }
 }

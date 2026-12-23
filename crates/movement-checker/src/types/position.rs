@@ -133,6 +133,31 @@ pub struct PlaneType {
     pub field: Option<Ty>,
 }
 
+impl PlaneType {
+    /// The same type, absent too: `T | null`, a record's maybe-empty form.
+    /// Never nested, so a type that says so already is unchanged.
+    pub fn or_absent(self) -> PlaneType {
+        PlaneType {
+            field: self.field.map(|field| if matches!(field, Ty::Absent) { field } else { maybe_absent(field) }),
+            pos: self.pos.map(|pos| match *pos {
+                Position::MaybeEmpty(of) => Box::new(Position::MaybeEmpty(of)),
+                pos => Box::new(Position::MaybeEmpty(Box::new(pos))),
+            }),
+        }
+    }
+
+    /// The type with its absence taken off: what a value handed in its place is.
+    pub fn present(&self) -> PlaneType {
+        PlaneType {
+            field: self.field.as_ref().map(|field| strip_absent(field).clone()),
+            pos: self.pos.as_deref().map(|pos| match pos {
+                Position::MaybeEmpty(of) => of.clone(),
+                pos => Box::new(pos.clone()),
+            }),
+        }
+    }
+}
+
 /// `ReturnShape`: whether a body hands anything back, and what.
 #[derive(Debug, Clone, Default)]
 pub struct ReturnShape {
@@ -149,6 +174,39 @@ pub struct ClosureParam {
     /// The type as its declaration writes it, where one does: a refusal
     /// names its remedies in the author's own spelling.
     pub written: Option<movement_parser::ast::ParamTypeRef>,
+    /// A call may leave it out (`o?: <T>`, the last parameter alone).
+    pub optional: bool,
+}
+
+impl ClosureParam {
+    /// `param` as its declaration writes it, typed `plane`. One a call may
+    /// leave out may be absent, as `o: <T | null>` may: TypeScript's `o?: T`.
+    pub fn of(param: &movement_parser::ast::MovementParam, plane: PlaneType) -> Self {
+        ClosureParam::declared(&param.name, plane, param.type_.clone(), param.optional)
+    }
+
+    /// A parameter no program text writes (a plugin's, read off what its
+    /// module declares), by the same rule: one a call may leave out may be absent.
+    pub fn declared(name: &str, plane: PlaneType, written: Option<movement_parser::ast::ParamTypeRef>, optional: bool) -> Self {
+        let plane = if optional { plane.or_absent() } else { plane };
+        ClosureParam { name: name.to_string(), plane, written, optional }
+    }
+}
+
+/// How many arguments a call of these parameters may hand: every one but an
+/// optional last.
+pub fn arity_of(optional: impl IntoIterator<Item = bool>) -> std::ops::RangeInclusive<usize> {
+    let (mut required, mut total) = (0, 0);
+    for optional in optional {
+        total += 1;
+        required += usize::from(!optional);
+    }
+    required..=total
+}
+
+/// The parameters of a written function, closure or function type, counted.
+pub fn written_arity(params: &[movement_parser::ast::MovementParam]) -> std::ops::RangeInclusive<usize> {
+    arity_of(params.iter().map(|p| p.optional))
 }
 
 /// Where a closure is written: a span is a place only within its file, and
@@ -160,24 +218,67 @@ pub struct WrittenAt {
     pub span: movement_parser::ast::Span,
 }
 
+/// Where a closure's body is: what makes two reads of it one closure.
+#[derive(Debug, Clone)]
+pub enum ClosureOrigin {
+    /// Written at a place (a closure, or a function declared with a name):
+    /// one closure however often it is read.
+    Written(WrittenAt),
+    /// Typed by an annotation, or a function whose library text is not known.
+    Typed,
+    /// A plugin: a function whose body a module provides, known by its
+    /// catalog name, doing what it declares. Its arguments cross to the
+    /// module as values (`Checker::settled_at_the_wire`).
+    Plugin { name: Rc<str>, effects: Option<movement_parser::catalog::types::DeclaredEffectRow> },
+}
+
+impl ClosureOrigin {
+    pub fn written_at(&self) -> Option<&WrittenAt> {
+        match self {
+            ClosureOrigin::Written(at) => Some(at),
+            ClosureOrigin::Typed | ClosureOrigin::Plugin { .. } => None,
+        }
+    }
+
+    /// Whether a call hands its arguments to a module.
+    pub fn crosses_to_a_module(&self) -> bool {
+        matches!(self, ClosureOrigin::Plugin { .. })
+    }
+
+    fn same(&self, other: &ClosureOrigin) -> bool {
+        match (self, other) {
+            (ClosureOrigin::Written(a), ClosureOrigin::Written(b)) => a == b,
+            (ClosureOrigin::Plugin { name: a, .. }, ClosureOrigin::Plugin { name: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// A closure's signature. Its effect row (`effects`) is the calls family's to add.
 #[derive(Debug, Clone)]
 pub struct ClosureType {
     pub label: String,
     pub params: Vec<ClosureParam>,
     pub returns: ReturnShape,
-    /// Where the closure is written (a closure, or a function declared with
-    /// a name): one closure however often it is read. `None` for one typed by
-    /// an annotation.
-    pub written_at: Option<WrittenAt>,
+    pub origin: ClosureOrigin,
     /// The closures one of several closures stands for (`closureCandidates`);
     /// empty for a single closure.
     pub candidates: Vec<ClosureType>,
 }
 
 impl ClosureType {
-    pub fn new(label: impl Into<String>, params: Vec<ClosureParam>, returns: ReturnShape, written_at: Option<WrittenAt>) -> Self {
-        ClosureType { label: label.into(), params, returns, written_at, candidates: Vec::new() }
+    pub fn new(label: impl Into<String>, params: Vec<ClosureParam>, returns: ReturnShape, origin: ClosureOrigin) -> Self {
+        ClosureType { label: label.into(), params, returns, origin, candidates: Vec::new() }
+    }
+
+    /// How many of its parameters a call must hand.
+    pub fn required(&self) -> usize {
+        *self.arity().start()
+    }
+
+    /// How many arguments a call may hand.
+    pub fn arity(&self) -> std::ops::RangeInclusive<usize> {
+        arity_of(self.params.iter().map(|p| p.optional))
     }
 
     /// `candidatesOf`: the closures a call of this one may run.
@@ -186,7 +287,7 @@ impl ClosureType {
     }
 
     fn same_closure(&self, other: &ClosureType) -> bool {
-        self.written_at.is_some() && self.written_at == other.written_at
+        self.origin.same(&other.origin)
     }
 }
 
@@ -210,7 +311,7 @@ pub fn one_of_closures(closures: &[ClosureType]) -> ClosureType {
     }
     let first = &flat[0];
     let returns: Vec<ReturnShape> = flat.iter().map(|c| c.returns.clone()).collect();
-    let mut merged = ClosureType::new("one of several closures", first.params.clone(), union_returns(&returns), None);
+    let mut merged = ClosureType::new("one of several closures", first.params.clone(), union_returns(&returns), ClosureOrigin::Typed);
     merged.candidates = flat;
     merged
 }

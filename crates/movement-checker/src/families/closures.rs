@@ -470,8 +470,9 @@ impl Checker<'_> {
         match arm {
             ArmExpression::Closure { closure, span } => {
                 let (body, row) = self.check_closure_walked(closure, scope, None, &format!("an arm of '{kind}'"), 0);
-                if closure.params.len() != expected {
-                    self.report_arm_arity(kind, expected, closure.params.len(), closure.params.first().map(|p| p.name.as_str()), *span);
+                let arity = crate::types::position::written_arity(&closure.params);
+                if !arity.contains(&expected) {
+                    self.report_arm_arity(kind, expected, &arity, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 self.absorb(row);
                 (self.closure_returns(closure, body.value, scope), row)
@@ -488,7 +489,7 @@ impl Checker<'_> {
     fn check_named_arm(&mut self, written: &str, span: Span, kind: &str, scope: ScopeId, expected: usize) -> (Option<bool>, EffectRow) {
         let callee = written.to_string();
         self.record_callable_named(&callee, span, scope);
-        let id = match self.scopes.resolve(scope, &callee) {
+        let id = match self.resolve_named_function(&callee, scope) {
             Resolution::Found(id) => id,
             failure => {
                 self.report_resolution_failure(&callee, span, failure);
@@ -501,12 +502,27 @@ impl Checker<'_> {
                 self.note_hang_call(holder, span, format!("{written}(…)"));
             }
             self.call_movement(id);
-            if let Some(params) = self.listens.movement_info(id).map(|info| info.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>())
-                && params.len() != expected
+            if let Some((arity, first)) = self.listens.movement_info(id).map(|info| (crate::types::position::written_arity(&info.params), info.params.first().map(|p| p.name.clone())))
+                && !arity.contains(&expected)
             {
-                self.report_arm_arity(kind, expected, params.len(), params.first().map(String::as_str), span);
+                self.report_arm_arity(kind, expected, &arity, first.as_deref(), span);
             }
             return (self.function_returns.get(&id).copied(), self.movement_row(id));
+        }
+        if symbol.kind == SymbolKind::Plugin
+            && let Some(plugin) = self.function_as_value(id)
+        {
+            // A plugin's body is its module's: what it does is what it declares.
+            let declared = match &plugin.origin {
+                crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } => effects.suspend == Some(true),
+                _ => false,
+            };
+            let row = EffectRow { suspends: declared, ..EffectRow::default() };
+            self.absorb(row);
+            if !plugin.arity().contains(&expected) {
+                self.report_arm_arity(kind, expected, &plugin.arity(), plugin.params.first().map(|p| p.name.as_str()), span);
+            }
+            return (Some(plugin.returns.returns), row);
         }
         if let Some(crate::types::position::Position::Closure(closure)) = &symbol.types.pos {
             if let Some(holder) = self.holder_of(id) {
@@ -514,8 +530,8 @@ impl Checker<'_> {
             }
             let row = self.closure_row(id);
             self.absorb(row);
-            if closure.params.len() != expected {
-                self.report_arm_arity(kind, expected, closure.params.len(), closure.params.first().map(|p| p.name.as_str()), span);
+            if !closure.arity().contains(&expected) {
+                self.report_arm_arity(kind, expected, &closure.arity(), closure.params.first().map(|p| p.name.as_str()), span);
             }
             return (self.function_returns.get(&id).copied(), row);
         }
@@ -531,7 +547,8 @@ impl Checker<'_> {
     }
 
     /// `reportArmArity`.
-    fn report_arm_arity(&mut self, kind: &str, expected: usize, got: usize, param: Option<&str>, span: Span) {
+    fn report_arm_arity(&mut self, kind: &str, expected: usize, takes: &std::ops::RangeInclusive<usize>, param: Option<&str>, span: Span) {
+        let got = crate::families::calls::spell_count(takes);
         if expected == 0 {
             let which = param.map_or_else(|| "a parameter".to_string(), |p| format!("'{p}'"));
             self.report(
@@ -604,8 +621,9 @@ impl Checker<'_> {
         // `kept_present`: a FILTER's closure keeps only members that are there (`keepsPresent`).
         let (returns, shape, kept_present) = match &op.r#fn {
             ArmExpression::Closure { closure, span } => {
-                if closure.params.len() != arity {
-                    self.report_arm_arity(spelling, arity, closure.params.len(), closure.params.first().map(|p| p.name.as_str()), *span);
+                let takes = crate::types::position::written_arity(&closure.params);
+                if !takes.contains(&arity) {
+                    self.report_arm_arity(spelling, arity, &takes, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 let keeps = if op.op == CollectionOp::Filter { closure.params.first().map(|p| p.name.as_str()) } else { None };
                 let given = crate::checker::Supplied { count: arity, types: &supplied, keeps };
@@ -618,13 +636,13 @@ impl Checker<'_> {
                     .iter()
                     .enumerate()
                     .map(|(index, param)| match &param.type_ {
-                        Some(written) => (ClosureParam { name: param.name.clone(), plane: self.parameter_plane(&of, &param.name, self.plane_type_of(written, scope)), written: Some(written.clone()) }, true),
-                        None => (ClosureParam { name: param.name.clone(), plane: supplied.get(index).cloned().unwrap_or_default(), written: None }, false),
+                        Some(written) => (ClosureParam::of(param, self.declared_param_plane(&of, param, written, scope)), true),
+                        None => (ClosureParam::of(param, supplied.get(index).cloned().unwrap_or_else(|| crate::checker::never_handed(param))), false),
                     })
                     .collect();
                 let callee = format!("the function for '{spelling}'");
                 self.check_members_fields_in_hand(spelling, &callee, &bound, &members, *span);
-                self.check_members_fit_params(op, spelling, &callee, &bound, &members);
+                self.check_members_fit_params(op, spelling, (&callee, false), &bound, &members);
                 self.absorb(row);
                 let returns = Some(!returned.returns.is_empty() || closure.return_type.is_some());
                 (returns, self.closure_returns(closure, returned.value, scope), returned.kept_present)
@@ -633,8 +651,9 @@ impl Checker<'_> {
                 let (returns, _) = self.check_named_arm(name, *span, spelling, scope, arity);
                 let named: Vec<(ClosureParam, bool)> = self.named_function_params(name, scope).into_iter().map(|param| (param, true)).collect();
                 let callee = format!("'{name}'");
+                let wire = self.named_function_crosses_to_a_module(name, scope);
                 self.check_members_fields_in_hand(spelling, &callee, &named, &members, *span);
-                self.check_members_fit_params(op, spelling, &callee, &named, &members);
+                self.check_members_fit_params(op, spelling, (&callee, wire), &named, &members);
                 (returns, self.named_function_return(name, scope), false)
             }
         };
@@ -836,8 +855,7 @@ impl Checker<'_> {
     }
 
     fn named_function_params(&mut self, written: &str, scope: ScopeId) -> Vec<ClosureParam> {
-        let callee = written.to_string();
-        let Resolution::Found(id) = self.scopes.resolve(scope, &callee) else { return Vec::new() };
+        let Resolution::Found(id) = self.resolve_named_function(written, scope) else { return Vec::new() };
         // What a function's body needs of each record parameter is learned
         // on the inference walk, which a declared return type otherwise skips.
         if self.scopes.symbol(id).kind == SymbolKind::Movement {
@@ -847,8 +865,17 @@ impl Checker<'_> {
         match &symbol.types.pos {
             Some(crate::types::position::Position::Closure(closure)) => closure.params.clone(),
             _ if symbol.kind == SymbolKind::Movement => self.movement_declared_params(id).unwrap_or_default(),
+            _ if symbol.kind == SymbolKind::Plugin => self.function_as_value(id).map(|plugin| plugin.params).unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the function a name holds is a plugin's, whose arguments
+    /// cross to its module (`ClosureOrigin::crosses_to_a_module`).
+    fn named_function_crosses_to_a_module(&mut self, written: &str, scope: ScopeId) -> bool {
+        let Resolution::Found(id) = self.resolve_named_function(written, scope) else { return false };
+        let closure = self.function_as_value(id).or_else(|| self.called_closure(id));
+        closure.is_some_and(|closure| closure.candidates().iter().any(|candidate| candidate.origin.crosses_to_a_module()))
     }
 
     /// `checkMembersFieldsInHand`: the members a collection op binds to its
@@ -891,7 +918,7 @@ impl Checker<'_> {
     /// call (TypeScript refuses `["a"].map((n: number) => n)`). REDUCE's
     /// starting value is held to its accumulator, each member to the
     /// parameter after it. Refused.
-    fn check_members_fit_params(&mut self, op: &CollectionOpExpression, spelling: &str, callee: &str, params: &[(ClosureParam, bool)], members: &Members) {
+    fn check_members_fit_params(&mut self, op: &CollectionOpExpression, spelling: &str, (callee, wire): (&str, bool), params: &[(ClosureParam, bool)], members: &Members) {
         let each = (members.element.as_ref(), members.element_may_hold.as_ref(), "each member", op.source.span);
         let given = if op.op == CollectionOp::Reduce {
             vec![(members.carried.as_ref(), members.carried_may_hold.as_ref(), "its starting value", op.init.as_ref().map_or(op.span, |i| i.span)), each]
@@ -905,10 +932,20 @@ impl Checker<'_> {
                 param: Some(param),
                 index,
                 positional: true,
-                plugin: None,
+                wire: false,
+                fields: None,
                 caller: Some(crate::families::arg_fit::ArgCaller { callee: callee.to_string(), argument: format!("{argument} '{spelling}' hands it") }),
             };
             let record = crate::types::field::record_in(ty).flatten();
+            // What a plugin is handed crosses to its module as its own call's argument does.
+            if wire && !param.optional {
+                let declared = param.plane.field.as_ref();
+                let held = crate::types::field::handle_within(ty, &crate::families::plugin_calls::held_takes(declared).walk());
+                let input = crate::families::plugin_calls::WireInput { callee, name: &param.name, declared, record: record.as_ref(), value: ty, held, may_hold, span };
+                if self.settled_at_the_wire(input) != crate::families::plugin_calls::AtTheWire::Fit {
+                    continue;
+                }
+            }
             if let Some(param_ty) = &param.plane.field {
                 // A parameter that took the member's own type fits it, but for what it may hold.
                 if *written {
@@ -926,10 +963,11 @@ impl Checker<'_> {
 
     /// What a function named as an op's function hands back.
     fn named_function_return(&mut self, written: &str, scope: ScopeId) -> ReturnShape {
-        let callee = written.to_string();
-        let Resolution::Found(id) = self.scopes.resolve(scope, &callee) else { return crate::families::returns::unknown_return() };
-        if self.scopes.symbol(id).kind == SymbolKind::Movement {
-            return self.movement_return(id);
+        let Resolution::Found(id) = self.resolve_named_function(written, scope) else { return crate::families::returns::unknown_return() };
+        match self.scopes.symbol(id).kind {
+            SymbolKind::Movement => return self.movement_return(id),
+            SymbolKind::Plugin => return self.function_as_value(id).map_or_else(crate::families::returns::unknown_return, |plugin| plugin.returns),
+            _ => {}
         }
         // A closure arm hands back what it returns on every version, called
         // or not (`checkArm`).

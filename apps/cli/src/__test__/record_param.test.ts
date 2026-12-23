@@ -106,7 +106,7 @@ test('a member of more than one type takes either, may be left out, and a third 
   assert.match(out, /its key 'tag' takes number \| text, but the value given for it is boolean/, out);
 });
 
-const handedTo = (dir: string): Array<{ members: string[]; convert: unknown }> =>
+const handedTo = (dir: string): Array<{ members: string[]; convert?: unknown }> =>
   readFileSync(join(dir, 'externals/team/asked.jsonl'), 'utf8')
     .trim()
     .split('\n')

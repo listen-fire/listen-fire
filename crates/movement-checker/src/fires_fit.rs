@@ -272,6 +272,8 @@ struct WrittenParam {
     part: bool,
     /// That name as a declared node the engine holds data to.
     node: Option<NodeKinds>,
+    /// A fire may leave it out (`o?: <T>`).
+    optional: bool,
 }
 
 type Key = (Option<String>, String);
@@ -336,7 +338,7 @@ fn declared(function: &str, text: Text) -> Current {
             };
             let part = named.as_ref().is_some_and(|(_, part)| *part);
             let node = named.as_ref().filter(|_| !part).and_then(|(name, _)| node_kinds(name, &program, &library));
-            WrittenParam { name: param.name.clone(), typed: param.type_.is_some(), named: named.map(|(name, _)| name), part, node }
+            WrittenParam { name: param.name.clone(), typed: param.type_.is_some(), named: named.map(|(name, _)| name), part, node, optional: param.optional }
         })
         .collect();
     let typed = function_params(&program, catalog, options(), function);
@@ -390,8 +392,10 @@ impl Comparing<'_, '_> {
             Current::Declared { span, written, typed, .. } => {
                 let at = start(span);
                 let Some(handed) = &noted.handed else { return Compared::Unjudged };
-                if written.len() != handed.len() {
-                    return Compared::Judged(vec![misfit(at, None, format!("`{function}` takes {}, and this fire passes {}", plural(written.len(), "argument"), handed.len()))]);
+                let takes = crate::types::position::arity_of(written.iter().map(|p| p.optional));
+                if !takes.contains(&handed.len()) {
+                    let count = if takes.start() == takes.end() { plural(written.len(), "argument") } else { format!("{} arguments", crate::families::calls::spell_count(&takes)) };
+                    return Compared::Judged(vec![misfit(at, None, format!("`{function}` takes {count}, and this fire passes {}", handed.len()))]);
                 }
                 if let Current::Declared { written: was_written, typed: was_typed, .. } = old
                     && same_parameters((was_written, was_typed.as_deref()), (written, typed.as_deref()), catalog)

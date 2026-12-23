@@ -747,6 +747,75 @@ impl Checker<'_> {
         Some(movement_parser::catalog::packages::member_local(&name.text, &property.text))
     }
 
+    /// `web.fetchUrl` read, not called: the package's member as the one
+    /// dotted name its import binds it to, so it is read as a name is (a
+    /// function's value, `function_as_value`). As for a call, the head is a
+    /// package only when no local binding has its name.
+    pub fn package_member_named(&self, head: &str, member: &str, scope: ScopeId) -> Option<String> {
+        (self.packages.contains_key(head) && matches!(self.scopes.resolve(scope, head), Resolution::Unknown))
+            .then(|| movement_parser::catalog::packages::member_local(head, member))
+    }
+
+    /// A function named where one is handed (`map(xs, f)`, `all(f)`): a
+    /// dotted name is a package's member only where its head is a package
+    /// (`package_member_named`).
+    pub fn resolve_named_function(&self, written: &str, scope: ScopeId) -> Resolution {
+        match written.split_once('.') {
+            Some((head, member)) if self.package_member_named(head, member, scope).is_none() => Resolution::Unknown,
+            _ => self.scopes.resolve(scope, written),
+        }
+    }
+
+    /// The slot's expression, each package member it reads as a value read
+    /// as the name it is bound to (`read_package_members`).
+    pub fn scoped_expression(&self, slot: &ExprSlot, scope: ScopeId) -> Result<Expression, SlotError> {
+        let mut expr = crate::slots::expression_of_slot(slot)?;
+        self.read_package_members(&mut expr, scope);
+        Ok(expr)
+    }
+
+    /// `expr` with each package member it reads as a value written as the
+    /// name the member is bound to (`package_member_named`).
+    pub fn read_package_members(&self, expr: &mut Expression, scope: ScopeId) {
+        use movement_parser::lowering::expression::{ListElement, ObjectMember};
+        if let Expression::Traverse { alias_root: Some(head), steps, expression, optional: false } = &*expr
+            && steps.is_empty()
+            && let Expression::Property { property_type_id, field_only: false } = expression.as_ref()
+            && let Some(name) = self.package_member_named(head, property_type_id, scope)
+        {
+            *expr = Expression::Property { property_type_id: name, field_only: false };
+            return;
+        }
+        let each = |e: &mut Expression| self.read_package_members(e, scope);
+        match expr {
+            Expression::List { elements } => elements.iter_mut().for_each(|element| match element {
+                ListElement::Expression(e) => each(e),
+                ListElement::Spread(spread) => each(&mut spread.expression),
+            }),
+            Expression::Object { entries } => entries.iter_mut().for_each(|entry| match entry {
+                ObjectMember::Entry { value, .. } => each(value),
+                ObjectMember::Spread(spread) => each(&mut spread.expression),
+            }),
+            Expression::Arithmetic { left, right, .. } | Expression::Compare { left, right, .. } => {
+                each(left);
+                each(right);
+            }
+            Expression::Logical { operands: parts, .. } | Expression::Concat { parts } | Expression::Function { args: parts, .. } => parts.iter_mut().for_each(each),
+            Expression::Not { expression } | Expression::Negate { expression } | Expression::Field { expression, .. } => each(expression),
+            Expression::Conditional { condition, then, else_ } => {
+                each(condition);
+                each(then);
+                each(else_);
+            }
+            Expression::At { expression, index } => {
+                each(expression);
+                each(index);
+            }
+            // A walk's filters and its reads are fields of what it lands on.
+            _ => {}
+        }
+    }
+
     /// `hoistNestedCalls`: each call the engine runs inside the slot is
     /// checked as the right-hand side of a binding to a name only the engine
     /// spells, and the slot comes back reading those names in the calls'
@@ -1060,8 +1129,15 @@ fn arm_of(arg: &CallArg, spelling: &str) -> Result<ArmExpression, String> {
         CallArg::Expr { expr, .. } => {
             let raw = expr.raw.trim();
             let units: Vec<u16> = raw.encode_utf16().collect();
+            // A package's member is named by the one dotted name its import
+            // binds (`web.fetchUrl`); whether the head is a package is the
+            // scope's to say (`Checker::resolve_named_function`).
+            let member = |end: usize| (units.get(end) == Some(&u16::from(b'.'))).then(|| movement_parser::scan::scan_name(&units, end + 1)).flatten();
             match movement_parser::scan::scan_name(&units, 0) {
                 Some((name, end)) if end == units.len() => Ok(ArmExpression::Ref { name, span: expr.span }),
+                Some((head, end)) if let Some((member, end)) = member(end) && end == units.len() => {
+                    Ok(ArmExpression::Ref { name: movement_parser::catalog::packages::member_local(&head, &member), span: expr.span })
+                }
                 _ => Err(format!("The function for '{spelling}' is a function's name, or a closure (`(x) => {{ … }}`) — not the expression '{raw}'")),
             }
         }
@@ -1936,6 +2012,36 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// How many arguments a function takes, as a count: `2`, or `1 or 2`.
+pub fn spell_count(takes: &std::ops::RangeInclusive<usize>) -> String {
+    if takes.start() == takes.end() { takes.start().to_string() } else { format!("{} or {}", takes.start(), takes.end()) }
+}
+
+/// `takes 2 arguments`, or, with an optional last parameter, `takes 1 or 2
+/// arguments (the last, 'o', may be left out)`.
+/// The parameters a call's arguments bind (`None`: not known), whether
+/// they cross to a module, and whether the call was told to be written by
+/// position (its arguments then held to nothing).
+#[derive(Default)]
+struct Takes {
+    params: Option<Vec<ClosureParam>>,
+    wire: bool,
+    by_position: bool,
+}
+
+/// Whether `given` arguments fit every one of `candidates`' counts.
+fn arity_fits(candidates: &[&[ClosureParam]], given: usize) -> bool {
+    candidates.iter().all(|params| crate::types::position::arity_of(params.iter().map(|p| p.optional)).contains(&given))
+}
+
+fn takes_words(params: &[ClosureParam]) -> String {
+    let takes = crate::types::position::arity_of(params.iter().map(|p| p.optional));
+    match params.last().filter(|p| p.optional) {
+        Some(last) => format!("takes {} arguments (the last, '{}', may be left out)", spell_count(&takes), last.name),
+        None => format!("takes {} argument{}", takes.end(), plural(*takes.end())),
+    }
+}
+
 impl Checker<'_> {
     /// `fire Name(arguments)`: checked as the call it wraps, then held to
     /// what a run can start on — a function declared at the top of a file,
@@ -2104,9 +2210,7 @@ impl Checker<'_> {
     /// `check_call`, and what each argument hands over when the check notes
     /// fires.
     fn check_call_as(&mut self, call: &CallStatement, scope: ScopeId, reach: Reach) -> (crate::types::position::ReturnShape, Vec<Option<crate::families::arg_fit::Handed>>) {
-        let bound = self.bind_plugin_call(call, scope);
-        let call = bound.as_ref().unwrap_or(call);
-        let mut params = None;
+        let mut takes = Takes::default();
         let mut value = crate::types::position::ReturnShape::default();
         let callee = call.callee.clone();
         let resolution = self.scopes.resolve(scope, &callee);
@@ -2118,7 +2222,7 @@ impl Checker<'_> {
             // A built-in's call is read as one (`readOneCall`); a fire of a
             // language word is refused by `check_fire`, not as an unknown name.
             match resolution {
-                Resolution::Found(id) => (params, value) = self.check_callee(call, id, scope, reach),
+                Resolution::Found(id) => (takes, value) = self.check_callee(call, id, scope, reach),
                 Resolution::Unknown if self.catalog.adapter(&callee).is_none() && self.catalog.plugin(&callee).is_none() => {
                     let message = self.unknown_function_message(&call.callee, scope, None);
                     self.report(codes::FUNCTION_UNKNOWN, message, call.span);
@@ -2126,21 +2230,10 @@ impl Checker<'_> {
                 failure => self.report_resolution_failure(&callee, call.span, failure),
             }
         }
-        let names: Option<Vec<String>> = params.as_ref().map(|ps| ps.iter().map(|p| p.name.clone()).collect());
-        if let (Some(names), Some(first)) = (&names, call.args.first())
-            && first.name().is_some()
-        {
-            let at = call_arg_span(first).start;
-            self.named_orders.insert((at.line, at.col), crate::families::typed_spelling::ArgOrder { positional: names.clone(), settings: None });
-        }
+        self.note_arg_order(&call.args, takes.params.as_deref());
         if let Some(row) = recorded_row {
             let is_movement = matches!(row, crate::story::CalleeRow::Movement(_));
-            // A plugin's positional arguments were bound to its parameters by name above.
-            let arg_params = match (&names, &bound) {
-                (Some(names), _) => Some(call.args.iter().enumerate().map(|(index, arg)| arg.name().map(str::to_string).or_else(|| names.get(index).cloned())).collect()),
-                (None, Some(bound)) => Some(bound.args.iter().map(|arg| arg.name().map(str::to_string)).collect()),
-                (None, None) => None,
-            };
+            let arg_params = takes.params.as_ref().map(|params| call.args.iter().enumerate().map(|(index, arg)| arg.name().map(str::to_string).or_else(|| params.get(index).map(|p| p.name.clone()))).collect());
             let what = match reach {
                 Reach::Called => crate::story::What::Call { binding: None, callee: callee.clone(), is_movement, arg_params, row },
                 Reach::Fired => crate::story::What::Fire { callee: callee.clone(), arg_params },
@@ -2154,16 +2247,22 @@ impl Checker<'_> {
         // its parameters bind nothing here. The arguments are still checked
         // in their own right, and what they hand over is still noted.
         let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
-        let (names, params) = if judged_by_old { (None, None) } else { (names, params) };
-        self.check_argument_bindings(&call.callee, &call.args, names.as_deref(), call.span, false);
-        // A plugin's argument values are held to what it declares it takes.
-        let plugin = match self.scopes.resolve(scope, &callee) {
-            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Plugin => Some(self.plugin_spec_of(id, &call.callee)),
-            _ => None,
-        };
-        let plugin = plugin.as_ref().map(|spec| crate::families::plugin_calls::PluginArgTypes::of(spec.as_ref(), movement_parser::catalog::plugin_args::PluginCallSite::Plain));
-        let handed = self.check_call_args(&call.callee, &call.args, params.as_deref(), plugin.as_ref(), scope);
+        let params = if judged_by_old || takes.by_position { None } else { takes.params };
+        self.check_argument_bindings(&call.callee, &call.args, params.as_deref(), call.span, false);
+        let to = crate::families::arg_fit::ArgsTo { callee: &call.callee, params: params.as_deref(), wire: takes.wire, fields: None };
+        let handed = self.check_call_args(&to, &call.args, scope);
         (value, handed)
+    }
+
+    /// A call written with named arguments: the order of the parameters, for
+    /// the parser's finding's fix (`typed_spelling::positional`).
+    pub(crate) fn note_arg_order(&mut self, args: &[CallArg], params: Option<&[ClosureParam]>) {
+        if let (Some(params), Some(first)) = (params, args.first())
+            && first.name().is_some()
+        {
+            let at = call_arg_span(first).start;
+            self.named_orders.insert((at.line, at.col), crate::families::typed_spelling::ArgOrder::of(params));
+        }
     }
 
     /// `checkCallbackNamed`'s arguments: bound partially, as the rest are
@@ -2174,9 +2273,9 @@ impl Checker<'_> {
             Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Movement => self.movement_declared_params(id),
             _ => None,
         };
-        let names: Option<Vec<String>> = params.as_ref().map(|ps| ps.iter().map(|p| p.name.clone()).collect());
-        self.check_argument_bindings(movement, args, names.as_deref(), span, true);
-        self.check_call_args(movement, args, params.as_deref(), None, scope);
+        self.check_argument_bindings(movement, args, params.as_deref(), span, true);
+        let to = crate::families::arg_fit::ArgsTo { callee: movement, params: params.as_deref(), wire: false, fields: None };
+        self.check_call_args(&to, args, scope);
     }
 
     /// The closure a callable name holds, as its signature says.
@@ -2199,17 +2298,25 @@ impl Checker<'_> {
     /// is a closure like any other, as a TypeScript function
     /// declaration is — its parameters and what calling it returns. One type
     /// per declaration once its body is known; while that body is still
-    /// being walked, the type is worked out afresh at each read.
+    /// being walked, the type is worked out afresh at each read. A plugin is
+    /// a function whose body a module provides: its value is its signature.
     pub fn function_as_value(&mut self, id: SymbolId) -> Option<crate::types::position::ClosureType> {
-        if self.scopes.symbol(id).kind != SymbolKind::Movement {
-            return None;
-        }
         if let Some(known) = self.function_values.get(&id) {
             return Some(known.clone());
         }
+        match self.scopes.symbol(id).kind {
+            SymbolKind::Movement => {}
+            SymbolKind::Plugin => {
+                let name = self.scopes.symbol(id).name.clone();
+                let closure = self.plugin_function(id, &name)?;
+                self.function_values.insert(id, closure.clone());
+                return Some(closure);
+            }
+            _ => return None,
+        }
         let params = self.movement_declared_params(id).unwrap_or_default();
         let returns = self.movement_return(id);
-        let closure = crate::types::position::ClosureType::new("a closure", params, returns, self.function_written_at(id));
+        let closure = crate::types::position::ClosureType::new("a closure", params, returns, self.function_written_at(id).map_or(crate::types::position::ClosureOrigin::Typed, crate::types::position::ClosureOrigin::Written));
         if self.inference.inferred.get(&self.declared_id(id)) != Some(&false) {
             self.function_values.insert(id, closure.clone());
         }
@@ -2237,9 +2344,7 @@ impl Checker<'_> {
     pub fn type_function_values<'n>(&mut self, names: impl IntoIterator<Item = &'n str>, span: Span, scope: ScopeId) {
         for name in names {
             self.record_callable_named(name, span, scope);
-            if let Resolution::Found(id) = self.scopes.resolve(scope, name)
-                && self.scopes.symbol(id).kind == SymbolKind::Movement
-            {
+            if let Resolution::Found(id) = self.scopes.resolve(scope, name) {
                 self.function_as_value(id);
             }
         }
@@ -2259,12 +2364,11 @@ impl Checker<'_> {
 
     /// The callee a call resolved to: the parameters its arguments bind, when
     /// known, and what the call hands back.
-    fn check_callee(&mut self, call: &CallStatement, id: crate::scope::SymbolId, scope: ScopeId, reach: Reach) -> (Option<Vec<ClosureParam>>, ReturnShape) {
+    fn check_callee(&mut self, call: &CallStatement, id: crate::scope::SymbolId, scope: ScopeId, reach: Reach) -> (Takes, ReturnShape) {
         let callee = self.scopes.symbol(id).clone();
-        let count = call.args.len();
         if callee.listen_handler {
             self.report_listen_handler_called(&call.callee, call.span);
-            return (None, crate::families::returns::unknown_return());
+            return (Takes::default(), crate::families::returns::unknown_return());
         }
         if callee.kind == SymbolKind::Movement {
             // A fired run is the host's to start: the caller neither waits on
@@ -2281,16 +2385,19 @@ impl Checker<'_> {
             let params = self.movement_declared_params(id);
             // A fire at a resume: see `check_call_as`.
             let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
-            if let Some(params) = &params
-                && params.len() != count
-                && !judged_by_old
-            {
-                self.report(codes::CALL_ARITY, format!("'{}' takes {} argument{}, got {count}", call.callee, params.len(), plural(params.len())), call.span);
-            }
-            return (params, self.movement_return(id));
+            let by_position = match &params {
+                Some(params) if !judged_by_old => !self.report_call_arity(call, &[params.as_slice()], scope),
+                _ => false,
+            };
+            return (Takes { params, wire: false, by_position }, self.movement_return(id));
         }
         if callee.kind == SymbolKind::Plugin {
-            return (None, self.check_plugin_application(call, id, scope));
+            let Some(function) = self.plugin_function(id, &call.callee) else { return (Takes::default(), ReturnShape::default()) };
+            if let crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } = &function.origin {
+                self.absorb_suspend(effects.suspend == Some(true));
+            }
+            let by_position = !self.report_call_arity(call, &[function.params.as_slice()], scope);
+            return (Takes { params: Some(function.params), wire: true, by_position }, function.returns);
         }
         if self.calls_closure(&callee) {
             self.note_self_call(id, call.span);
@@ -2299,9 +2406,14 @@ impl Checker<'_> {
             }
             let row = self.closure_row(id);
             self.absorb(row);
-            let Some(closure) = self.called_closure(id) else { return (None, ReturnShape::default()) };
-            let params = self.closure_call_params(call, &closure);
-            return (Some(params), closure.returns);
+            let Some(closure) = self.called_closure(id) else { return (Takes::default(), ReturnShape::default()) };
+            // A plugin held in a name waits as its call does.
+            self.absorb_suspend(closure.candidates().iter().any(|candidate| {
+                matches!(&candidate.origin, crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } if effects.suspend == Some(true))
+            }));
+            let wire = closure.candidates().iter().any(|candidate| candidate.origin.crosses_to_a_module());
+            let (params, by_position) = self.closure_call_params(call, &closure, scope);
+            return (Takes { params: Some(params), wire, by_position }, closure.returns);
         }
         if let Some(message) = self.not_a_closure_message(&callee, &call.callee) {
             self.report(codes::CALL_NOT_MOVEMENT, message, call.span);
@@ -2312,32 +2424,80 @@ impl Checker<'_> {
                 call.span,
             );
         }
-        (None, ReturnShape::default())
+        (Takes::default(), ReturnShape::default())
+    }
+
+    /// A call's count against each of `candidates`' parameters, reported
+    /// where it fits none (`report_arity`), the lone argument read where it
+    /// may be one record handed for several parameters. Whether the call's
+    /// arguments are still held to the parameters.
+    pub(crate) fn report_call_arity(&mut self, call: &CallStatement, candidates: &[&[ClosureParam]], scope: ScopeId) -> bool {
+        let given = call.args.len();
+        let lone = match (call.args.as_slice(), candidates) {
+            ([CallArg::Expr { name: None, expr }], [params]) if !arity_fits(candidates, given) && params.iter().filter(|p| !p.optional).count() > 1 => self.lone_arg_of(expr, scope),
+            _ => None,
+        };
+        let lone = lone.as_ref().map(|(written, ty, members)| crate::families::plugin_calls::LoneArg { written, ty: ty.as_ref(), members: members.as_deref() });
+        self.report_arity(&call.callee, candidates, (given, lone.as_ref()), call.span)
+    }
+
+    /// The one argument written in `slot`, read and typed where it is written,
+    /// with each member's text as written where it is a record literal.
+    fn lone_arg_of(&self, slot: &movement_parser::ast::ExprSlot, scope: ScopeId) -> Option<(movement_parser::lowering::expression::Expression, Option<crate::types::field::Ty>, Option<movement_parser::catalog::plugin_args::MemberTexts>)> {
+        let written = self.slot_expression(slot, scope)?;
+        let ty = {
+            let env = self.typing_env(scope);
+            let mut typing = crate::types::Typing::new(&env, slot.span);
+            let ty = typing.infer(&written);
+            // Reads a type only: the argument is checked where it is written.
+            typing.drop_plugin_calls();
+            ty
+        };
+        Some((written, ty, movement_parser::catalog::plugin_args::record_member_texts(&slot.raw)))
+    }
+
+    /// A call of `given` arguments that fits none of `candidates`' counts,
+    /// reported (`MOV_CALL_ARITY`); one record handed where several
+    /// arguments are taken by position is told so at the message's tail
+    /// (`record_for_positions`), and then is the call's one diagnostic.
+    /// Whether the call's arguments are still held to the parameters.
+    pub(crate) fn report_arity(&mut self, callee: &str, candidates: &[&[ClosureParam]], (given, lone): (usize, Option<&crate::families::plugin_calls::LoneArg>), span: Span) -> bool {
+        if arity_fits(candidates, given) {
+            return true;
+        }
+        let mut arities: Vec<std::ops::RangeInclusive<usize>> = Vec::new();
+        for params in candidates {
+            let arity = crate::types::position::arity_of(params.iter().map(|p| p.optional));
+            if !arities.contains(&arity) {
+                arities.push(arity);
+            }
+        }
+        let takes = if let [_] = arities.as_slice() {
+            takes_words(candidates[0])
+        } else {
+            let counts = arities.iter().map(|arity| if arity.start() == arity.end() { arity.start().to_string() } else { format!("{} to {}", arity.start(), arity.end()) });
+            format!("may be any of several closures, taking {} arguments", counts.collect::<Vec<_>>().join(" or "))
+        };
+        let tail = match (candidates, lone) {
+            ([params], Some(lone)) => crate::families::plugin_calls::record_for_positions(callee, params, lone),
+            _ => None,
+        };
+        self.report(codes::CALL_ARITY, format!("'{callee}' {takes}, got {given}{}", tail.as_deref().unwrap_or_default()), span);
+        tail.is_none()
     }
 
     /// `closureCallParams`: the parameters a call through a closure value is
-    /// held to, its arity checked. One of several closures is called as
+    /// held to, its arity checked, and whether the call was told to be
+    /// written by position. One of several closures is called as
     /// TypeScript calls a union of function types: every candidate's arity,
     /// and an argument that fits every candidate's parameter.
-    fn closure_call_params(&mut self, call: &CallStatement, closure: &ClosureType) -> Vec<ClosureParam> {
+    fn closure_call_params(&mut self, call: &CallStatement, closure: &ClosureType, scope: ScopeId) -> (Vec<ClosureParam>, bool) {
         let candidates: Vec<ClosureType> = closure.candidates().into_iter().cloned().collect();
-        let given = call.args.len();
-        let mut arities: Vec<usize> = Vec::new();
-        for candidate in &candidates {
-            if !arities.contains(&candidate.params.len()) {
-                arities.push(candidate.params.len());
-            }
-        }
-        if arities.iter().any(|&arity| arity != given) {
-            let arity = if let [only] = arities.as_slice() {
-                format!("takes {only} argument{}", plural(*only))
-            } else {
-                format!("may be any of several closures, taking {} arguments", arities.iter().map(usize::to_string).collect::<Vec<_>>().join(" or "))
-            };
-            self.report(codes::CALL_ARITY, format!("'{}' {arity}, got {given}", call.callee), call.span);
-        }
-        if candidates.len() == 1 || arities.len() != 1 {
-            return closure.params.clone();
+        let params: Vec<&[ClosureParam]> = candidates.iter().map(|candidate| candidate.params.as_slice()).collect();
+        let by_position = !self.report_call_arity(call, &params, scope);
+        let one_count = candidates.iter().map(ClosureType::arity).all(|arity| arity == candidates[0].arity());
+        if candidates.len() == 1 || !one_count {
+            return (closure.params.clone(), by_position);
         }
         let mut disagreements = Vec::new();
         let held = params_of_candidates(&candidates, |index, first, second| disagreements.push((index, first.clone(), second.clone())));
@@ -2365,12 +2525,12 @@ impl Checker<'_> {
                 call.span,
             );
         }
-        held
+        (held, by_position)
     }
 
     /// `checkArgumentBindings`: named arguments given once, each naming a
     /// parameter, and every parameter supplied.
-    fn check_argument_bindings(&mut self, callee: &str, args: &[CallArg], params: Option<&[String]>, span: Span, partial: bool) {
+    pub(crate) fn check_argument_bindings(&mut self, callee: &str, args: &[CallArg], params: Option<&[ClosureParam]>, span: Span, partial: bool) {
         let mut seen: Vec<&str> = Vec::new();
         for arg in args {
             let Some(name) = arg.name() else { continue };
@@ -2379,10 +2539,11 @@ impl Checker<'_> {
             }
             seen.push(name);
         }
-        let Some(params) = params else { return };
+        let Some(declared) = params else { return };
+        let params: Vec<&str> = declared.iter().map(|p| p.name.as_str()).collect();
         for arg in args {
             if let Some(name) = arg.name()
-                && !params.iter().any(|p| p == name)
+                && !params.contains(&name)
             {
                 let list = if params.is_empty() { "(none)".to_string() } else { params.join(", ") };
                 self.report(codes::CALL_ARG_UNKNOWN, format!("'{name}' is not a parameter of '{callee}' — its parameters are: {list}"), call_arg_span(arg));
@@ -2391,12 +2552,24 @@ impl Checker<'_> {
         if partial {
             return;
         }
-        let supplied: Vec<&str> = args.iter().enumerate().filter_map(|(i, arg)| arg.name().or(params.get(i).map(String::as_str))).collect();
-        let missing: Vec<&String> = params.iter().filter(|p| !supplied.contains(&p.as_str())).collect();
+        let supplied: Vec<&str> = args.iter().enumerate().filter_map(|(i, arg)| arg.name().or(params.get(i).copied())).collect();
+        self.report_missing(callee, declared, &supplied, span);
+    }
+
+    /// The arguments of a call handed `given` values by position that none fills.
+    pub(crate) fn report_missing_arguments(&mut self, callee: &str, declared: &[ClosureParam], given: usize, span: Span) {
+        let supplied: Vec<&str> = declared.iter().take(given).map(|p| p.name.as_str()).collect();
+        self.report_missing(callee, declared, &supplied, span);
+    }
+
+    /// Each required parameter of `declared` that `supplied` does not name (`MOV_CALL_ARG_MISSING`).
+    fn report_missing(&mut self, callee: &str, declared: &[ClosureParam], supplied: &[&str], span: Span) {
+        let required: Vec<&str> = declared.iter().filter(|p| !p.optional).map(|p| p.name.as_str()).collect();
+        let missing: Vec<&&str> = required.iter().filter(|p| !supplied.contains(p)).collect();
         if !missing.is_empty() {
             let which = if missing.len() == 1 { "the argument" } else { "arguments" };
             let listed = missing.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
-            let how = format!("pass one argument per parameter, in order: {callee}({})", params.join(", "));
+            let how = format!("pass one argument per parameter, in order: {callee}({})", required.join(", "));
             self.report(codes::CALL_ARG_MISSING, format!("'{callee}' is missing {which} {listed} — {how}"), span);
         }
     }
@@ -2436,16 +2609,14 @@ impl Checker<'_> {
     }
 
     /// `pluginWithoutOutput`: a plugin whose manifest declares no output runs
-    /// only as a statement, for its effects. (One fed only by an extraction
-    /// is refused as a call already.)
+    /// only as a statement, for its effects.
     pub fn plugin_without_output(&self, written: &str, scope: ScopeId) -> bool {
         let callee = written.to_string();
         let Resolution::Found(id) = self.scopes.resolve(scope, &callee) else { return false };
         if self.scopes.symbol(id).kind != SymbolKind::Plugin {
             return false;
         }
-        self.plugin_spec_of(id, written)
-            .is_some_and(|spec| spec.fed_by_extraction != Some(true) && spec.output.is_none())
+        self.plugin_spec_of(id, written).is_some_and(|spec| spec.output.is_none())
     }
 
     /// `reportPluginHandsBackNothing`.
@@ -2648,9 +2819,9 @@ impl Checker<'_> {
         for param in &movement.params {
             let is_closure = matches!(&param.type_, Some(movement_parser::ast::ParamTypeRef::Value(movement_parser::ast::ValueType::Closure { .. })));
             self.declare_param(body, &param.name, param.span, is_closure);
-            if let Some(type_) = &param.type_ {
+            if param.type_.is_some() {
                 let of = crate::binding_types::ParamOf { owner: Some(crate::binding_types::NeedOwner::Function(id)), function: movement.name.clone() };
-                self.type_param(body, &param.name, type_, declared_in, &of);
+                self.type_param(body, param, declared_in, &of);
             }
         }
         let what = format!("'{}'", movement.name);
@@ -2819,7 +2990,7 @@ fn params_of_candidates(candidates: &[ClosureType], mut disagree: impl FnMut(usi
             let plane_at = |i: usize| at[i].map_or(&untyped, |p| &p.plane);
             let first_off = (1..candidates.len()).find(|&i| !param_takes_all(&own.plane, plane_at(i)) && !param_takes_all(plane_at(i), &own.plane));
             disagree(index, first, &candidates[first_off.unwrap_or(1)]);
-            ClosureParam { name: own.name.clone(), plane: PlaneType::default(), written: None }
+            ClosureParam { plane: PlaneType::default(), written: None, ..own.clone() }
         })
         .collect()
 }

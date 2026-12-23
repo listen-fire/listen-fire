@@ -128,9 +128,9 @@ fn a_pure_plugin_call_checks_in_a_listen_filter() {
 fn a_wrong_count_in_a_filter_reads_as_a_call_statement_does() {
     let message = |found: &[Diagnostic]| found.iter().map(|d| (d.code.clone(), d.message.clone())).collect::<Vec<_>>();
     let many = listen("t.isMember(m.`User Email`, m.Name)");
-    assert_eq!(message(&many), vec![("MOV_THROUGH_BAD_ARG".to_string(), "'t.isMember' takes 1 argument by position (e), got 2".to_string())]);
+    assert_eq!(message(&many), vec![("MOV_CALL_ARITY".to_string(), "'t.isMember' takes 1 argument, got 2".to_string())]);
     let few = wait("t.isMember()");
-    assert_eq!(message(&few), vec![("MOV_THROUGH_ARG_MISSING".to_string(), "'t.isMember' takes 1 argument by position (e), got 0. It is missing 'e'".to_string())]);
+    assert_eq!(message(&few), vec![("MOV_CALL_ARITY".to_string(), "'t.isMember' takes 1 argument, got 0".to_string()), ("MOV_CALL_ARG_MISSING".to_string(), "'t.isMember' is missing the argument 'e' — pass one argument per parameter, in order: t.isMember(e)".to_string())]);
 }
 
 #[test]
@@ -370,4 +370,30 @@ fn a_wrongly_typed_argument_in_a_filter_is_an_error() {
     let found = listen("t.score(m.Name)");
     assert_eq!(codes(&found), vec!["MOV_CALL_ARG_TYPE"], "{found:#?}");
     assert_eq!(found[0].message, "'t.score' expects number for 'n' (argument 1), but this argument is text");
+}
+
+/// A plugin held in a name is a function value, and a host judging a
+/// filter or a wait's WHERE runs no program code: a call through the name
+/// there is refused, in the words a closure value held there is.
+#[test]
+fn a_plugin_value_called_where_the_host_judges_is_refused_as_a_closure_value_is() {
+    let told = |found: Vec<Diagnostic>| found.into_iter().map(|d| (d.code, d.message.replace("'c'", "'g'").replace("c(…)", "g(…)"))).collect::<Vec<_>>();
+    let held = "g = t.isMember\nc = (e: <text & Brand<\"claim:email/address\">>) => true\n";
+    let filter = |name: &str| errors_of(&format!("{held}listen to s-[m:Messages WHERE {name}(m.`User Email`)]-> fire f\n"));
+    let plugin = told(filter("g"));
+    assert!(!plugin.is_empty(), "a plugin value in a filter says nothing");
+    assert_eq!(plugin, told(filter("c")));
+    let waited = |name: &str, bound: &str| errors_of(&format!("function go(p: <s-[:Message]->>) {{\n  {bound}\n  r = await new p-[x:Replies WHERE {name}(x.`User Email`)]->\n  return r.Name\n}}\n"));
+    let plugin = told(waited("g", "g = t.isMember"));
+    assert!(!plugin.is_empty(), "a plugin value in a wait's WHERE says nothing");
+    assert_eq!(plugin, told(waited("c", "c = (e: <text & Brand<\"claim:email/address\">>) => true")));
+}
+
+#[test]
+fn a_plugin_value_called_in_a_walks_where_is_bound_first() {
+    let walked = |bound: &str| errors_of(&format!("function go() {{\n  {bound}\n  xs = s-[m:Messages WHERE g(m.`User Email`)]->\n  return xs\n}}\n"));
+    let plugin = walked("g = t.isMember");
+    assert_eq!(codes(&plugin), ["MOV_CALL_NESTED"], "{plugin:#?}");
+    let closure = walked("g = (e: <text & Brand<\"claim:email/address\">>) => true");
+    assert_eq!(plugin.iter().map(|d| &d.message).collect::<Vec<_>>(), closure.iter().map(|d| &d.message).collect::<Vec<_>>());
 }

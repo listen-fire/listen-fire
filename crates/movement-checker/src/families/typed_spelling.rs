@@ -1799,7 +1799,7 @@ impl Checker<'_> {
                     let mut typing = Typing::new(&env, place.span_of(tree.at()));
                     let ty = infer(&mut typing, &lowered, one_record);
                     // Reads a type only: the slot's own check and walk judge this expression's plugin calls.
-                    typing.drop_plugin_args();
+                    typing.drop_plugin_calls();
                     let Some(ty) = ty else { return untyped };
                     // As the field reads off one member (`r.score`, its type a
                     // record, a held record or a record literal's shape).
@@ -1819,7 +1819,7 @@ impl Checker<'_> {
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
                 let ty = infer(&mut typing, &lowered, one_record).map(|ty| crate::types::field::unbranded(&ty));
                 // Reads a type only: the slot's own check and walk judge this expression's plugin calls.
-                typing.drop_plugin_args();
+                typing.drop_plugin_calls();
                 let members = || crate::families::members::members_of(&lowered, ty.as_ref()).map(ValueKind::List);
                 let over_records = typing.walk_holds_of(&lowered) == Some(crate::types::field::WalkHolds::Many);
                 let joined = |members: crate::families::members::Members| {
@@ -2157,7 +2157,7 @@ impl Checker<'_> {
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
                 typing.infer(&lowered);
                 // Reads names only: the slot's own check and walk judge this expression's plugin calls.
-                typing.drop_plugin_args();
+                typing.drop_plugin_calls();
                 typing.bare_walk_names
             })
         };
@@ -2177,20 +2177,32 @@ impl Checker<'_> {
 
 // ── Arguments by position (design §2.7) ──
 
-/// A callee's parameters as a call passes them: in order,
-/// then (a plugin's) the names its settings record takes.
+/// A callee's parameters as a call passes them: in order, the last one
+/// perhaps optional, and the keys of a record that optional last one takes,
+/// which a call written by name may name in its place (a plugin's options).
 #[derive(Debug, Clone)]
 pub struct ArgOrder {
-    pub positional: Vec<String>,
-    /// `None` for a function: every parameter is positional.
-    pub settings: Option<Vec<String>>,
+    pub params: Vec<String>,
+    pub last_optional: bool,
+    pub options: Vec<String>,
+}
+
+impl ArgOrder {
+    pub fn of(params: &[crate::types::position::ClosureParam]) -> ArgOrder {
+        let last = params.last().filter(|param| param.optional);
+        let options = match last.and_then(|param| param.plane.field.as_ref()).map(crate::types::field::strip_absent) {
+            Some(crate::types::field::Ty::Dict { shape: Some(shape), .. }) => shape.0.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        ArgOrder { params: params.iter().map(|param| param.name.clone()).collect(), last_optional: last.is_some(), options }
+    }
 }
 
 /// The parser's finding for a call with named arguments, its fix the
-/// arguments in the order of the callee's parameters, a plugin's settings in
-/// a trailing record: kept only for a callee whose parameters the check saw,
-/// and without a fix where the names do not match the parameters (the call's
-/// own diagnostics say why).
+/// arguments in the order of the callee's parameters, the keys of an
+/// optional last record in a trailing record: kept only for a callee whose
+/// parameters the check saw, and without a fix where the names do not match
+/// the parameters (the call's own diagnostics say why).
 pub fn positional(
     finding: &movement_parser::surface::SpellingFinding,
     named: &movement_parser::surface::NamedCall,
@@ -2198,20 +2210,22 @@ pub fn positional(
 ) -> Option<Diagnostic> {
     let first = named.args.first()?;
     let order = orders.get(&(first.at.line, first.at.col))?;
-    let ordered: Option<Vec<&movement_parser::surface::NamedArg>> = order.positional.iter().map(|p| named.args.iter().find(|a| &a.name == p)).collect();
-    let settings: Vec<&movement_parser::surface::NamedArg> = named.args.iter().filter(|a| !order.positional.contains(&a.name)).collect();
-    let settles = match &order.settings {
-        None => settings.is_empty(),
-        Some(names) => settings.iter().all(|a| names.contains(&a.name)),
-    };
-    let fix = ordered.filter(|o| settles && o.len() + settings.len() == named.args.len()).map(|ordered| {
+    let last = order.params.len().checked_sub(1);
+    let found: Vec<Option<&movement_parser::surface::NamedArg>> = order.params.iter().map(|p| named.args.iter().find(|a| &a.name == p)).collect();
+    // Every parameter is named, but an optional last one, which the keys of its record may stand for.
+    let all_named = found.iter().enumerate().all(|(index, arg)| arg.is_some() || (order.last_optional && Some(index) == last));
+    let ordered: Vec<&movement_parser::surface::NamedArg> = found.iter().flatten().copied().collect();
+    let options: Vec<&movement_parser::surface::NamedArg> = named.args.iter().filter(|a| !order.params.contains(&a.name)).collect();
+    let last_named = last.is_some_and(|last| found[last].is_some());
+    let settles = options.iter().all(|a| order.options.contains(&a.name)) && (options.is_empty() || !last_named);
+    let fix = (all_named && settles && ordered.len() + options.len() == named.args.len()).then(|| {
         let mut texts: Vec<String> = ordered.iter().map(|a| a.text.clone()).collect();
-        if !settings.is_empty() {
-            texts.push(format!("{{ {} }}", settings.iter().map(|a| format!("{}: {}", a.name, a.text)).collect::<Vec<_>>().join(", ")));
+        if !options.is_empty() {
+            texts.push(format!("{{ {} }}", options.iter().map(|a| format!("{}: {}", a.name, a.text)).collect::<Vec<_>>().join(", ")));
         }
         // Safe when the arguments keep the order they were written in: moved,
         // they would be evaluated in another order.
-        let kept = ordered.iter().chain(&settings).zip(&named.args).all(|(a, b)| std::ptr::eq(*a, b));
+        let kept = ordered.iter().chain(&options).zip(&named.args).all(|(a, b)| std::ptr::eq(*a, b));
         if kept {
             serde_json::json!({ "edits": [{ "span": finding.span, "text": texts.join(", ") }], "safe": true })
         } else {

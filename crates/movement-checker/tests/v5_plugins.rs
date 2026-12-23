@@ -64,37 +64,37 @@ fn a_plugin_takes_its_required_inputs_by_position_and_the_rest_in_a_settings_rec
   r = research(fetchUrl(u), { context: s })
   x = Text.length(fetchUrl(u)) + 1");
     assert_eq!(check(&nested), Vec::<Diagnostic>::new());
-    assert_eq!(codes(&current_form("  x = Text.upper(fetchUrl(u, s))")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
+    assert_eq!(codes(&current_form("  x = Text.upper(fetchUrl(u, s))")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
 }
 
 #[test]
 fn the_bound_call_is_checked_as_the_named_one_is() {
     // Too many by position, a setting that is positional, an unknown setting,
     // a last extra argument that is no record, a missing input.
-    assert_eq!(codes(&current_form("  p = fetchUrl(u, { url: s })")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
-    assert_eq!(codes(&current_form("  r = research(n, { nope: s })")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
-    assert_eq!(codes(&current_form("  p = fetchUrl(u, s)")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
-    assert_eq!(codes(&current_form("  p = fetchUrl(u, { email: s }, s)")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
-    assert_eq!(codes(&current_form("  r = research()")), vec!["MOV_THROUGH_ARG_MISSING".to_string()]);
+    assert_eq!(codes(&current_form("  p = fetchUrl(u, { url: s })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
+    assert_eq!(codes(&current_form("  r = research(n, { nope: s })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
+    assert_eq!(codes(&current_form("  p = fetchUrl(u, s)")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
+    assert_eq!(codes(&current_form("  p = fetchUrl(u, { email: s }, s)")), vec!["MOV_CALL_ARITY".to_string()]);
+    assert_eq!(codes(&current_form("  r = research()")), vec!["MOV_CALL_ARITY".to_string(), "MOV_CALL_ARG_MISSING".to_string()]);
     let missing_fed = check(&current_form("  v = vcUrlRetrieval()"));
-    assert_eq!(missing_fed.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_PLUGIN_FED_BY_EXTRACTION"]);
-    assert!(missing_fed[0].message.contains("`vcUrlRetrieval(text)`"), "{}", missing_fed[0].message);
+    assert_eq!(missing_fed.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING"]);
+    assert!(missing_fed[1].message.contains("vcUrlRetrieval(text)"), "{}", missing_fed[1].message);
     // Each value is held to the type declared for the parameter it binds.
     assert_eq!(codes(&current_form("  r = research(n)\n  p = fetchUrl(r)")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
     assert_eq!(codes(&current_form("  r = research(n)\n  p = fetchUrl(u, { email: r })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
     let extra = check(&current_form("  p = fetchUrl(u, s)"));
-    assert_eq!(extra[0].message, "'fetchUrl' takes 1 argument by position (url), then its settings as one record, got 2");
+    assert_eq!(extra[0].message, "'fetchUrl' expects { email?: text } | null for 'options' (argument 2), but this argument is text");
     assert_eq!((extra[0].span.start.line, extra[0].span.start.col), (4, 19));
     let past = check(&current_form("  p = fetchUrl(u, { email: s }, s)"));
-    assert_eq!((past[0].span.start.col, past[0].span.end.col), (33, 34));
+    assert_eq!((past[0].span.start.col, past[0].span.end.col), (7, 35));
 }
 
 #[test]
 fn a_settings_entry_is_reported_where_it_is_written() {
     let found = check(&current_form("  r = research(n, { context: s, name: s })"));
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].message, "'name' is an argument 'research' takes by position — write it in its place, not in the settings record");
-    assert_eq!((found[0].span.start.line, found[0].span.start.col, found[0].span.end.col), (4, 33, 37));
+    assert_eq!(found[0].message, "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), which has no key 'name'");
+    assert_eq!((found[0].span.start.line, found[0].span.start.col, found[0].span.end.col), (4, 19, 42));
     let typed = check(&current_form("  r = research(n)\n  q = research(n, { context: r })"));
     assert_eq!(typed.iter().map(|d| (d.code.as_str(), d.span.start.line, d.span.start.col)).collect::<Vec<_>>(), vec![("MOV_CALL_ARG_TYPE", 5, 30)]);
 }
@@ -149,11 +149,11 @@ fn stage_codes(source: &str) -> Vec<String> {
 fn a_through_stage_takes_its_arguments_by_position_too() {
     assert_eq!(stage_diagnostics(check(&stage("linkedinEnrichment(2)"))), Vec::<Diagnostic>::new());
     assert_eq!(stage_diagnostics(check(&stage("research(n, { context: s })"))), Vec::<Diagnostic>::new());
-    assert_eq!(stage_diagnostics(check(&stage("linkedinEnrichment"))).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_THROUGH_ARG_MISSING"]);
+    assert_eq!(stage_diagnostics(check(&stage("linkedinEnrichment"))).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING"]);
     // A stage is never fed by its author: the fed input is no positional
     // parameter (the text then binds the number 'depth', which is refused).
-    assert_eq!(stage_codes(&stage("linkedinEnrichment(u, 2)")), vec!["MOV_THROUGH_BAD_ARG".to_string(), "MOV_CALL_ARG_TYPE".to_string()]);
-    assert_eq!(stage_codes(&stage("research(n, { name: s })")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
+    assert_eq!(stage_codes(&stage("linkedinEnrichment(u, 2)")), vec!["MOV_CALL_ARITY".to_string(), "MOV_CALL_ARG_TYPE".to_string()]);
+    assert_eq!(stage_codes(&stage("research(n, { name: s })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
 }
 
 #[test]

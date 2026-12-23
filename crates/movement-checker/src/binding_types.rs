@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use movement_parser::ast::{follow_aliases, ClosureExpression, ConstructionCall, ExprSlot, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
+use movement_parser::ast::{follow_aliases, ClosureExpression, ConstructionCall, ExprSlot, MovementParam, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
 use movement_parser::catalog::snapshot::Args;
 use movement_parser::lowering::condition::IsType;
 use movement_parser::lowering::expression::{Expression, StaticValue, TraversalStep};
@@ -72,7 +72,7 @@ impl Checker<'_> {
     /// type cannot say; nothing reported.
     #[allow(dead_code)] // the families' entry point; none reads it yet
     pub fn type_of_slot(&self, slot: &ExprSlot, scope: ScopeId) -> Option<(Expression, Option<Ty>, Option<Ty>)> {
-        let expr = expression_of_slot(slot).ok()?;
+        let expr = self.scoped_expression(slot, scope).ok()?;
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, slot.span);
         let ty = typing.infer(&expr);
@@ -173,7 +173,7 @@ impl Checker<'_> {
         if let Some((_, hoisted)) = self.nested_call_rewrite(slot, scope) {
             return self.type_of_bound_slot(&hoisted, scope, holds_value);
         }
-        let expr = expression_of_slot(slot).ok()?;
+        let expr = self.scoped_expression(slot, scope).ok()?;
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, slot.span);
         // A walk that holds one record, or none, binds the landing as a
@@ -185,7 +185,7 @@ impl Checker<'_> {
             let one_record = typing.starts_at_one_record(root);
             let landed = typing.walk_steps(Some(start), steps, false);
             // Reads a type only: the slot is checked where it is written (`check_expr_slot_with`).
-            typing.drop_plugin_args();
+            typing.drop_plugin_calls();
             if let Some(landed) = landed {
                 let pos = match (one_record.then_some(typing.last_holds), picked) {
                     (Some(crate::types::field::WalkHolds::One), _) => Some(landed),
@@ -215,7 +215,7 @@ impl Checker<'_> {
         let ty = if holds_value { typing.infer_exact(&expr) } else { typing.infer(&expr) };
         let may_hold = typing.may_hold_type(&expr);
         // Reads a type only: the slot is checked where it is written (`check_expr_slot_with`).
-        typing.drop_plugin_args();
+        typing.drop_plugin_calls();
         // The arms a value was built of travel with it where its type no
         // longer shows an engine object they hold.
         let may_hold = may_hold.filter(|held| crate::types::field::shows_more_handles(held, ty.as_ref()));
@@ -301,6 +301,8 @@ impl Checker<'_> {
             let symbol = self.scopes.symbol(id);
             if symbol.kind == SymbolKind::Movement {
                 shapes.push(self.movement_return(id));
+            } else if symbol.kind == SymbolKind::Plugin {
+                shapes.push(self.function_as_value(id)?.returns);
             } else if let Some(Position::Closure(closure)) = &symbol.types.pos {
                 shapes.push(closure.returns.clone());
             } else {
@@ -552,9 +554,10 @@ impl Checker<'_> {
     }
 
     /// A parameter: the plane its declared type puts it on.
-    pub fn type_param(&mut self, body: ScopeId, name: &str, type_: &ParamTypeRef, declared_in: ScopeId, of: &ParamOf) {
-        let plane = self.parameter_plane(of, name, self.plane_type_of(type_, declared_in));
-        self.set_types(body, name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
+    pub fn type_param(&mut self, body: ScopeId, param: &MovementParam, declared_in: ScopeId, of: &ParamOf) {
+        let Some(type_) = &param.type_ else { return };
+        let plane = self.declared_param_plane(of, param, type_, declared_in);
+        self.set_types(body, &param.name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
     }
 
     /// `asParameter` on a parameter's plane: a record parameter, and every
@@ -582,15 +585,16 @@ impl Checker<'_> {
             ParamTypeRef::Value(_) => None,
         };
         match nullable {
-            Some(true) => PlaneType {
-                field: planes.field.map(crate::types::field::maybe_absent),
-                pos: planes.pos.map(|pos| match *pos {
-                    Position::MaybeEmpty(of) => Box::new(Position::MaybeEmpty(of)),
-                    pos => Box::new(Position::MaybeEmpty(Box::new(pos))),
-                }),
-            },
+            Some(true) => planes.or_absent(),
             _ => planes,
         }
+    }
+
+    /// What a declared parameter's value is, within its function and to a
+    /// caller: its written type, absent too when a call may leave it out.
+    pub fn declared_param_plane(&self, of: &ParamOf, param: &MovementParam, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
+        let written = self.plane_type_of(type_, scope);
+        self.parameter_plane(of, &param.name, if param.optional { written.or_absent() } else { written })
     }
 
     fn present_plane_type_of(&self, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
@@ -728,14 +732,14 @@ impl Checker<'_> {
                     if plane.field.is_none() && plane.pos.is_none() {
                         return None;
                     }
-                    planes.push(ClosureParam { name: param.name.clone(), plane, written: param.type_.clone() });
+                    planes.push(ClosureParam::of(param, plane));
                 }
                 let returned = self.plane_type_of(returns, scope);
                 if returned.field.is_none() && returned.pos.is_none() {
                     return None;
                 }
                 let label = format!("a closure <{}>", crate::families::listens::spell_value_type(value));
-                let closure = ClosureType::new(label, planes, ReturnShape { returns: true, plane: returned, may_hold: None }, None);
+                let closure = ClosureType::new(label, planes, ReturnShape { returns: true, plane: returned, may_hold: None }, crate::types::position::ClosureOrigin::Typed);
                 Some(Ty::record(Some(Position::Closure(closure))))
             }
         }
@@ -749,18 +753,14 @@ impl Checker<'_> {
         let params = closure
             .params
             .iter()
-            .map(|param| ClosureParam {
-                name: param.name.clone(),
-                plane: param.type_.as_ref().map(|t| self.parameter_plane(&of, &param.name, self.plane_type_of(t, scope))).unwrap_or_default(),
-                written: param.type_.clone(),
-            })
+            .map(|param| ClosureParam::of(param, param.type_.as_ref().map(|t| self.declared_param_plane(&of, param, t, scope)).unwrap_or_default()))
             .collect();
         let returns = match &closure.return_type {
             Some(written) => ReturnShape { returns: true, plane: self.plane_type_of(written, scope), may_hold: None },
             None => ReturnShape { returns: true, ..ReturnShape::default() },
         };
         let written_at = crate::types::position::WrittenAt { file: self.current_file().map(std::rc::Rc::from), span: closure.span };
-        Some(ClosureType::new("a closure", params, returns, Some(written_at)))
+        Some(ClosureType::new("a closure", params, returns, crate::types::position::ClosureOrigin::Written(written_at)))
     }
 }
 
