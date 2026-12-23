@@ -227,6 +227,19 @@ describe('a TypeScript plugin declaration may take one record, with members that
       expect(rest).toEqual([]);
       expect(found).toMatch(/^MOV_CALL_ARG_TYPE:.*'amount'.*number/);
     });
+    it('takes null for an optional member: the language reads null and absent as one value', () => {
+      expect(check(`t.convert({ amount: 100, base: "PLN", ${day}, note: null })`)).toEqual([]);
+    });
+    it('refuses null for a required member', () => {
+      const [found, ...rest] = check(`t.convert({ amount: null, base: "PLN", ${day} })`);
+      expect(rest).toEqual([]);
+      expect(found).toMatch(/^MOV_CALL_ARG_TYPE:.*its key 'amount' is required, but null is absent/);
+    });
+    it('names a member the record does not have, with the nearest it does', () => {
+      const [found, ...rest] = check(`t.convert({ amount: 100, base: "PLN", ${day}, notes: "x" })`);
+      expect(rest).toEqual([]);
+      expect(found).toMatch(/has no key 'notes' — did you mean 'note'\?/);
+    });
     it('names a member the record does not have', () => {
       const [found, ...rest] = check(`t.convert({ amount: 100, base: "PLN", ${day}, memo: "x" })`);
       expect(rest).toEqual([]);
@@ -322,5 +335,56 @@ describe('a TypeScript plugin declaration may take one record, with members that
         expect(viaFunction(`${via('[{ sku: "a" }]')}  return conv(xs)`)).toEqual(['MOV_CALL_ARG_TYPE']);
       });
     });
+  });
+});
+
+describe('every call the docs show is one the checker accepts', () => {
+  // `docs/writing-a-module.md`, the handbook's anatomy chapter and the CHANGELOG
+  // declare this record and call it these ways.
+  const documented = declaration({
+    signature: {
+      ...declaration().signature,
+      name: 'convert',
+      params: [
+        {
+          name: 'input',
+          required: true,
+          type: {
+            kind: 'record',
+            fields: { amount: { kind: 'number' }, base: { kind: 'string' }, target: { kind: 'string' }, note: { kind: 'string' } },
+            optional: ['note'],
+          },
+        },
+      ],
+      output: { kind: 'value', type: { kind: 'number' } },
+    },
+  });
+  const check = checkerOf(documented);
+
+  it('the record with every required member, and with the optional one too', () => {
+    expect(check('t.convert({ amount: 100, base: "PLN", target: "USD" })')).toEqual([]);
+    expect(check('t.convert({ amount: 100, base: "PLN", target: "USD", note: "x" })')).toEqual([]);
+  });
+
+  it('the contract page spells the same input as a dict with a shape, and its call is accepted', () => {
+    const shaped = { kind: 'dict', of: 'json', shape: { amount: 'number', base: 'text', note: { kind: 'maybeAbsent', of: 'text' } } };
+    const snapshot = {
+      adapters: {},
+      credentials: {},
+      plugins: { convert: { args: ['input'], requiredArgs: ['input'], priced: false, argTypes: { input: shaped }, output: { kind: 'value', type: 'number' }, package: '@lf-platform/team' } },
+    } as unknown as CatalogSnapshot;
+    const found = checkSourceInRust(
+      'import { `@lf-platform/team` as t } from plugins\nexport function go(): <number> {\n  usd = t.convert({ amount: 100, base: "PLN" })\n  return usd\n}\n',
+      snapshot,
+      { languageVersion: LANGUAGE_VERSION },
+    );
+    expect(found).toEqual([]);
+  });
+
+  it('the texts the docs quote are the checker\'s', () => {
+    expect(check('t.convert({ amount: "PLN", base: "PLN", target: "USD" })')[0]).toContain(
+      "'t.convert' expects { amount: number, base: text, target: text, note?: text } for 'input' (argument 1), and its key 'amount' takes number, but the value given for it is text",
+    );
+    expect(check('t.convert({ amount: 100, base: "PLN", target: "USD", notes: "x" })')[0]).toContain("which has no key 'notes' — did you mean 'note'?");
   });
 });

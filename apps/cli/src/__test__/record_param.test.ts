@@ -121,3 +121,9 @@ test('a member left out reaches the handler as an absent key, and one given as i
   assert.equal(lf(given, 'run', '--event', 'events/company_created.json').code, 0);
   assert.deepEqual(handedTo(given)[0]!.members.sort(), ['amount', 'base', 'date', 'note', 'target']);
 });
+
+test('a member given as null reaches the handler as a key holding null', () => {
+  const dir = convertProject(`team.convert({ amount: 100, base: "PLN", target: "USD", ${DAY}, note: null })`);
+  assert.equal(lf(dir, 'run', '--event', 'events/company_created.json').code, 0);
+  assert.deepEqual(handedTo(dir)[0]!.members.sort(), ['amount', 'base', 'date', 'note', 'target']);
+});
