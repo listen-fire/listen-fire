@@ -975,6 +975,15 @@ pub fn structural_misfit(supplied: &Position, required: &Position) -> Option<Str
             }
             (!misfits.is_empty()).then(|| format!("it fits none of {}", or_list(&misfits)))
         }
+        // A declared union of records: the record fits where it fits a member, as in TypeScript.
+        Position::OneOf(members) => {
+            let mut misfits = Vec::new();
+            for member in members {
+                let misfit = structural_misfit(supplied, member)?;
+                misfits.push(format!("{} ({misfit})", describe_position(member)));
+            }
+            (!misfits.is_empty()).then(|| format!("it fits none of {}", or_list(&misfits)))
+        }
         Position::Meta { .. } => Some("a synthesised node is a position, not a whole graph".to_string()),
         _ => None,
     }

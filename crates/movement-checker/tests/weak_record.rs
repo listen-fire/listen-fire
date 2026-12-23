@@ -236,6 +236,25 @@ fn a_record_or_a_union_of_records_against_a_declared_union_of_nodes_fits_where_e
     assert!(told.contains("a record type takes a record"), "{told}");
 }
 
+/// A node record fits a declared union of nodes when it fits a member;
+/// where it fits none it is refused, naming the union and why each member
+/// does not take it, in the words that member's own refusal uses.
+#[test]
+fn a_node_record_that_fits_no_member_of_a_declared_union_of_nodes_is_refused() {
+    let nodes = "node A {\n  a: <number>\n}\nnode B {\n  b: <text>\n}\n";
+    let call = |declared: &str, line: &str| errors(&format!("{PRELUDE}{nodes}function k(v: <{declared}>): <number> {{\n  return 1\n}}\nfunction g(n: <number>): <number> {{\n{line}\n}}\n"));
+    for (record, a_misfit, b_misfit) in [("node { c: 1 }", "it has no `a`", "it has no `b`"), ("node { a: \"t\" }", "its `a` is text, not number", "it has no `b`")] {
+        let line = format!("  x = {record}\n  return k(x)");
+        let alone = one(call("A", &line), "MOV_NODE_ARG_SHAPE");
+        assert!(alone.contains(a_misfit), "{alone}");
+        let told = one(call("A | B", &line), "MOV_NODE_ARG_SHAPE");
+        assert!(told.contains("A | B"), "{told}");
+        assert!(told.contains(&format!("A ({a_misfit})")) && told.contains(&format!("B ({b_misfit})")), "{told}");
+        assert!(told.contains("fits none of"), "{told}");
+    }
+    assert_eq!(call("A | B", "  x = node { a: 1, c: 2 }\n  return k(x)"), Vec::<String>::new());
+}
+
 #[test]
 fn a_declared_union_with_an_all_optional_record_takes_a_value_another_member_takes() {
     for line in ["  x = { c: 1 }\n  return r.pick(x)", "  x = { a: 1 }\n  return r.pick(x)", "  x = {}\n  return r.pick(x)"] {
@@ -267,3 +286,4 @@ fn the_changelogs_sample_is_refused_in_the_words_it_quotes() {
     let changelog = include_str!("../../../CHANGELOG.md");
     assert!(changelog.contains(&sample.lines().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n")), "the CHANGELOG shows another program");
 }
+
