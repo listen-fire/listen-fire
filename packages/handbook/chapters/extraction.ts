@@ -134,7 +134,7 @@ content   = [m.Body]
 companies = extract(content, Company, { tier: "careful" })
 
 detailed = map(companies, (c) => {
-  page    = fetchUrl(c.website)
+  page    = c.website != null ? fetchUrl(c.website) : null
   more    = research(c.name, { context: m.Subject, questions: "what the company does" })
   details = extractOne([...content, Json.stringify(c), page ?? "", more.dossier ?? ""], CompanyDetail, { tier: "careful" })
   return graph<Detailed> { ...c, ...details }
@@ -398,7 +398,7 @@ function \`Enrich\`(m: <inbox-[:Emails]->>) {
   companies = extract(content, Company, { tier: "careful" })
 
   detailed = map(companies, (c) => {
-    page    = fetchUrl(c.website)
+    page    = c.website != null ? fetchUrl(c.website) : null
     more    = research(c.name, { context: m.Subject, questions: "what the company does" })
     details = extractOne([...content, Json.stringify(c), page ?? "", more.dossier ?? ""], CompanyDetail, { tier: "careful" })
     return graph<Detailed> { ...c, ...details }
@@ -493,7 +493,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   }, { tier: "careful", effort: "medium" })
 
   map(companies, (c) => {
-    page   = fetchUrl(c.website)
+    page   = c.website != null ? fetchUrl(c.website) : null
     detail = extractOne([...content, Json.stringify(c), page ?? ""], Profile, { tier: "careful", effort: "medium" })
     write crm-[:Companies]-> {
       unique by (FUZZY Name)
