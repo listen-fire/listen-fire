@@ -432,17 +432,18 @@ fn offers_agree(declaring: Declaring<'_>, exports: Option<&[String]>) -> Result<
     Ok(())
 }
 
-/// Why a module that fills `role` (none: an adapter or a plugin) is not lent the models role; None for the
-/// judge, the one role that asks it. The models role would ask itself. A limiter's calls hold the limiter's one
-/// place in line while the model call it asked waits to be counted by that same limiter.
+/// Why a module that fills `role` (none: an adapter or a plugin) is not lent the models role; None for an
+/// adapter, a plugin and the judge, the modules whose calls belong to a run that can be charged. The models role
+/// would ask itself. A limiter's calls hold the limiter's one place in line while the model call it asked waits to
+/// be counted by that same limiter. A call any other role makes belongs to no run, so its cost has nowhere to go.
 #[cfg(feature = "wasm")]
 fn models_not_lent(role: Option<Slot>) -> Option<&'static str> {
-    const ONLY_THE_JUDGE: &str = "which listen-fire lends only to a module that fills the judge role";
-    let Some(role) = role else { return Some(ONLY_THE_JUDGE) };
+    const NOT_THE_ROLES: &str = "which listen-fire lends to an adapter, a plugin or a module that fills the judge role";
+    let role = role?;
     match role {
         Slot::Judge => None,
         Slot::Models => Some("which listen-fire does not lend to a module that fills the models role: it would ask itself"),
-        Slot::Limiter | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements => Some(ONLY_THE_JUDGE),
+        Slot::Limiter | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements => Some(NOT_THE_ROLES),
     }
 }
 
@@ -471,8 +472,9 @@ mod tests {
     /// Checked as a module is published, added and loaded: the models role is lent to a judge alone.
     #[cfg(feature = "wasm")]
     #[test]
-    fn only_a_judge_may_declare_the_capability_models() {
+    fn who_may_declare_the_capability_models() {
         let declaring = |written, role| offers_agree(Declaring { written, role, declared: &[crate::capabilities::Capability::Models] }, None).map_err(|refusal| refusal.to_string());
+        assert_eq!(declaring("@acme/asker", None), Ok(()));
         assert_eq!(declaring("judge=@acme/asker", Some(Slot::Judge)), Ok(()));
         assert_eq!(
             declaring("models=@acme/asker", Some(Slot::Models)),
@@ -480,11 +482,7 @@ mod tests {
         );
         assert_eq!(
             declaring("limiter=@acme/asker", Some(Slot::Limiter)),
-            Err("limiter=@acme/asker declares the capability models, which listen-fire lends only to a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
-        );
-        assert_eq!(
-            declaring("@acme/asker", None),
-            Err("@acme/asker declares the capability models, which listen-fire lends only to a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
+            Err("limiter=@acme/asker declares the capability models, which listen-fire lends to an adapter, a plugin or a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
         );
     }
 
