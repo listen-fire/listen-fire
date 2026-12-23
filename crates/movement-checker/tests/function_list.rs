@@ -198,3 +198,32 @@ fn parameters_are_listed_with_their_declared_types() {
     let source = crm("function f(a: <text>, b: <crm-[:Companies]->>) {\n  return a\n}\n");
     assert_eq!(entry(&source, STORY_CATALOG, "f")["parameters"], json!([{ "name": "a", "type": "text" }, { "name": "b", "type": "crm-[:Companies]->" }]));
 }
+
+#[test]
+fn a_function_handed_by_name_to_a_list_operation_is_followed() {
+    let source = crm("function noted(t: <text>): <text> {\n  write crm-[:Companies]-> { Name: t }\n  return t\n}\n\nfunction each(xs: <text[]>) {\n  s = map(xs, noted)\n}\n");
+    assert_eq!(
+        effects(&source, STORY_CATALOG, "each"),
+        json!({ "suspends": false, "writes": ["crm"], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true })
+    );
+}
+
+#[test]
+fn a_function_handed_by_name_to_a_combinator_is_followed() {
+    let source = crm("function arm() {\n  write crm-[:Companies]-> { Name: \"x\" }\n}\n\nfunction raced() {\n  r = race(arm, () => { await sleep(1d) })\n}\n");
+    assert_eq!(
+        effects(&source, STORY_CATALOG, "raced"),
+        json!({ "suspends": true, "writes": ["crm"], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true })
+    );
+}
+
+#[test]
+fn a_call_inside_an_expression_or_a_closure_is_followed() {
+    let noted = "function noted(t: <text>): <text> {\n  write crm-[:Companies]-> { Name: t }\n  return t\n}\n";
+    let source = crm(&format!(
+        "{noted}\nfunction compared(t: <text>): <boolean> {{\n  return noted(t) == \"x\"\n}}\n\nfunction mapped(xs: <text[]>) {{\n  s = map(xs, (x) => noted(x))\n}}\n"
+    ));
+    let writes_crm = json!({ "suspends": false, "writes": ["crm"], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true });
+    assert_eq!(effects(&source, STORY_CATALOG, "compared"), writes_crm);
+    assert_eq!(effects(&source, STORY_CATALOG, "mapped"), writes_crm);
+}

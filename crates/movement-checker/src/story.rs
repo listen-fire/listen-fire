@@ -87,6 +87,10 @@ pub(crate) enum What {
     /// `fire Name(…)`: starts a run of its own, binds nothing, and adds
     /// nothing to the caller's row.
     Fire { callee: String, arg_params: Option<Vec<Option<String>>> },
+    /// A function named where something else calls it (a combinator's arm,
+    /// a list operation's function): what it does is the caller's. Only
+    /// the rows read it; the story writes no node for it.
+    Reached { row: CalleeRow },
     CallReading { reading: Json },
     Traversal(Walked),
     ValuePath(Walked),
@@ -726,7 +730,7 @@ impl<'w, 'c> Writer<'w, 'c> {
             self.scope(*scope);
         }
         let writes: Vec<Json> = self.recording.writes.iter().map(|w| self.write_json(w)).collect();
-        let nodes: Vec<Json> = self.recording.nodes.iter().map(|n| self.node_json(n)).collect();
+        let nodes: Vec<Json> = self.recording.nodes.iter().filter_map(|n| self.node_json(n)).collect();
         let bodies: Vec<Json> =
             self.recording.bodies.iter().map(|b| json!({ "span": b.span, "kind": b.kind, "terminates": b.terminates })).collect();
         let shapes = self.shapes();
@@ -811,8 +815,9 @@ impl<'w, 'c> Writer<'w, 'c> {
         entry
     }
 
-    fn node_json(&mut self, node: &RecordedNode) -> Json {
+    fn node_json(&mut self, node: &RecordedNode) -> Option<Json> {
         let mut entry = match &node.what {
+            What::Reached { .. } => return None,
             What::Instance { name, adapter_type } => json!({ "kind": "instance", "name": name, "adapterType": adapter_type }),
             What::Listen { instance, adapter_type, fires, fires_movement, path } => json!({
                 "kind": "listen",
@@ -897,7 +902,7 @@ impl<'w, 'c> Writer<'w, 'c> {
         }
         entry["span"] = json!(node.span);
         entry["scope"] = json!(self.scope(node.scope));
-        entry
+        Some(entry)
     }
 
     /// The file's node declarations, each with what it extends folded in
@@ -965,7 +970,7 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording) -> std
                 }
                 What::Extract { .. } => row.ai = true,
                 What::Fire { callee, .. } => add(&mut row.fires, callee),
-                What::Call { row: callee, .. } => match callee {
+                What::Call { row: callee, .. } | What::Reached { row: callee } => match callee {
                     CalleeRow::Movement(callee) if movements.iter().any(|(m, _)| m == callee) => calls.push(*callee),
                     CalleeRow::Declared(declared) => row.absorb(&Row::declared(declared)),
                     CalleeRow::Closure(closure) if within(&checker.scopes.symbol(*closure).span) => {}

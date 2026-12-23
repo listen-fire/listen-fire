@@ -487,6 +487,10 @@ impl Checker<'_> {
     /// back, where known, and what calling it may do.
     fn check_named_arm(&mut self, written: &str, span: Span, kind: &str, scope: ScopeId, expected: usize) -> (Option<bool>, EffectRow) {
         let callee = written.to_string();
+        if self.recording() {
+            let row = self.callee_row(&callee, scope);
+            self.record_node(span, scope, crate::story::What::Reached { row });
+        }
         let id = match self.scopes.resolve(scope, &callee) {
             Resolution::Found(id) => id,
             failure => {
