@@ -355,7 +355,7 @@ impl Encoder<'_> {
                             records.len() - 1
                         }
                     };
-                    json!(["x", id, self.tree(&descriptor)])
+                    Json::Array(vec![json!("x"), json!(id), self.tree(&descriptor)])
                 }
                 _ => {
                     let kind = crate::record::kind_of(record);
@@ -366,15 +366,23 @@ impl Encoder<'_> {
             // A file the engine holds crosses tagged: the tag, never its
             // descriptor's keys, is what makes it a file on the host.
             Js::File(file) => json!(["F", file.id]),
-            Js::Array(array) => json!(["l", array.items().iter().map(|item| self.tree(item)).collect::<Vec<_>>()]),
+            // Built from its members, never through `json!`: that writes out
+            // again every member it is given, so a deep value is copied once
+            // a level, down to its bottom each time.
+            Js::Array(array) => tagged("l", array.items().iter().map(|item| self.tree(item)).collect()),
             Js::Object(object) => {
                 // A member holding `undefined` is left out, as `JSON.stringify`
                 // leaves it out.
                 let entries = object.entries().iter().filter(|(_, v)| !matches!(v, Js::Undefined));
-                json!(["o", entries.map(|(k, v)| json!([wire_text(k), self.tree(v)])).collect::<Vec<_>>()])
+                tagged("o", entries.map(|(k, v)| Json::Array(vec![wire_text(k), self.tree(v)])).collect())
             }
         }
     }
+}
+
+/// `[tag, members]`, as the wire writes a list and a map.
+fn tagged(tag: &str, members: Vec<Json>) -> Json {
+    Json::Array(vec![Json::String(tag.to_string()), Json::Array(members)])
 }
 
 // ── Plain JSON ──
