@@ -585,8 +585,8 @@ impl MemberGate {
     /// the gate drops it: a record stamped as another member is dropped; one
     /// stamped as the member is tested as written; one with no stamp, or
     /// stamped as the type the edge lands on, is tested with the selecting
-    /// tests first. A selection the host's narrowing made names no test, so
-    /// such a record is tested as written.
+    /// tests first. Where no test selects (a host's narrowing of a WHERE that
+    /// writes no pin), such a record is tested as written.
     pub(crate) fn where_for<'w>(&'w self, schema: Option<&InstanceSchema>, landed: &Js, written: &'w Expression) -> Option<&'w Expression> {
         let not_known = || Some(self.selecting_first.as_ref().unwrap_or(written));
         match stamped_position_name(schema, landed) {

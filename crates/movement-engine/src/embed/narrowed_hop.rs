@@ -415,8 +415,8 @@ fn a_host_narrowing_to_a_union_with_the_pin_last_does_not_fail_the_run() {
 }
 
 /// The tests that select a member are the literal ones at the top level of
-/// the WHERE's AND, wherever written; none inside OR or NOT, and none where
-/// the host's narrowing selects.
+/// the WHERE's AND, wherever written, whether or not the host's narrowing
+/// also selects; none inside OR or NOT.
 #[test]
 fn the_tests_that_select_a_member() {
     use movement_checker::types::pinned_member::selected_by;
@@ -434,7 +434,9 @@ fn the_tests_that_select_a_member() {
     assert_eq!(tests(json!({}), "NOT (le.listName != \"Master Deals List\")"), None);
     assert_eq!(tests(json!({}), "le.Status == \"Open\" AND NOT (le.listName == \"Portfolio\")"), None);
     let open = "le.listName IN [\"Master Deals List\"]";
-    assert_eq!(tests(filed(open, DEALS, Some(DEALS)), open), Some((deals, Vec::new())));
+    assert_eq!(tests(filed(open, DEALS, Some(DEALS)), open), Some((deals.clone(), Vec::new())));
+    let pinned_last = format!("{COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"");
+    assert_eq!(tests(filed(&pinned_last, DEALS, Some(DEALS)), &pinned_last), Some((deals, vec![filter_of("le.listName == \"Master Deals List\"")])));
 }
 
 /// The pin written twice, once after the step: moving the pins first asks
@@ -494,6 +496,40 @@ fn a_host_narrowing_drops_an_entry_stamped_as_another_member() {
     let (written, calls) = ran_against(&read, Affinity { others: vec![portfolio], ..Affinity::new(1) }, catalog_with(filed(hop_where, DEALS, Some(DEALS))));
     assert_eq!(written, Ok(json!("Open")));
     assert_eq!(asked(&calls, "portfolio-1"), Vec::<String>::new());
+}
+
+/// A host's narrowing filed for a WHERE that also writes the pin, as the
+/// tool files one: the pin is still tested first on an entry stamped as the
+/// general type, and the run asks the module what it asks with the pin
+/// written first.
+#[test]
+fn a_host_narrowing_beside_a_written_pin_tests_the_pin_first() {
+    let truthful = || Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    let last = format!("{COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"");
+    let first = format!("le.listName == \"Master Deals List\" AND {COMPANY_IS_VELTHA}");
+    let read = |hop_where: &str| format!("  v = only(o-[le:`List Entries` WHERE {hop_where}]->)?.Status\n");
+    let (pin_last, last_calls) = ran_against(&read(&last), truthful(), catalog_with(filed(&last, DEALS, Some(DEALS))));
+    let (pin_first, first_calls) = ran_against(&read(&first), truthful(), catalog_with(filed(&first, DEALS, Some(DEALS))));
+    assert_eq!(pin_last, Ok(json!("Open")));
+    assert_eq!(pin_last, pin_first);
+    assert_eq!(last_calls, first_calls);
+}
+
+/// A host's narrowing that names no part of a WHERE with no written pin
+/// tests the WHERE as written: an entry stamped as the general type reaches
+/// the step off it as the member, and a Portfolio entry, which has no
+/// company, fails the member's count. The open case of ruling 25.
+#[test]
+fn a_host_narrowing_that_names_no_parts_is_read_as_before() {
+    let hop_where = format!("{COMPANY_IS_VELTHA} AND le.listName IN [\"Master Deals List\"]");
+    let read = format!("  v = only(o-[le:`List Entries` WHERE {hop_where}]->)?.Status\n");
+    let truthful = Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    let (written, calls) = ran_against(&read, truthful, catalog_with(filed(&hop_where, DEALS, Some(DEALS))));
+    assert_eq!(
+        written,
+        Err(format!("'{DEALS}-[:Company]->' answered no record for the {DEALS} 'portfolio-1' in module 'affinity', and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong."))
+    );
+    assert_eq!(asked(&calls, "portfolio-1"), ["getRelated Company"]);
 }
 
 /// An EXISTS over the hop tests the pin first too, as its records arrive
