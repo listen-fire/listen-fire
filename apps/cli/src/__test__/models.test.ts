@@ -409,9 +409,9 @@ test('listen-fire run: a models module that answers truncated fails the call wit
   assert.ok(!companies(dir).includes(ACME_LLM_ANSWER), companies(dir).join(', '));
 });
 
-// The run of the program `name_it`, read back by `runs show`: plain, and as JSON.
-async function shownRun(dir: string, out: string): Promise<{ text: string; json: { status: string; error: string | null; costMicrodollars: number } }> {
-  const id = /^run (\S+) named:name_it /m.exec(out)?.[1];
+// The run of `program` (the program `name_it` unless named), read back by `runs show`: plain, and as JSON.
+async function shownRun(dir: string, out: string, program = 'named:name_it'): Promise<{ text: string; json: { status: string; error: string | null; costMicrodollars: number } }> {
+  const id = new RegExp(`^run (\\S+) ${program} `, 'm').exec(out)?.[1];
   assert.ok(id !== undefined, out);
   const text = await lfAsync(dir, 'runs', 'show', id);
   const json = await lfAsync(dir, 'runs', 'show', id, '--json');
@@ -719,6 +719,62 @@ test('listen-fire run: the cost of a failed plugin call counts against the cap b
   const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
   assert.match(run.out, /^run \S+ greeted:greet_it parked/m, run.out);
   assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 2500 }], run.out);
+});
+
+// A priced plugin whose call for the name "fail" fails at once, having spent nothing; for "quick" it answers at
+// once; for any other name it asks the host's model (billed 2500) and answers a moment later. `arms` calls run
+// side by side in one combinator, the first for `first.name`. The engine ends a combinator only once every arm
+// in flight has stopped, so the later answers reach its ledger: the run ends with the first failure, and the
+// accounts agree.
+function writeSideBySideCalls(dir: string, arms: number, options: string, first = { combinator: 'all', name: 'fail' }): void {
+  writeBillingThenFailingPlugin(dir, [
+    `  both = ${first.combinator}(() => {`,
+    `    return greeter.greet("${first.name}")`,
+    ...Array.from({ length: arms - 1 }, (_, arm) => ['  }, () => {', `    return greeter.greet("company ${arm + 2}")`]).flat(),
+    `  }${options === '' ? '' : `, ${options}`})`,
+  ]);
+  writeFileSync(
+    join(dir, 'externals/greeter/greeter.ts'),
+    readFileSync(join(dir, 'externals/greeter/greeter.ts'), 'utf8').replace(
+      /invokePlugin: async \(\{ config \}[^]*?\n    \},\n/,
+      `invokePlugin: async ({ config }: { config: Record<string, unknown> }) => {
+      if (config.name === 'fail') throw new Error('the first greeting failed');
+      if (config.name === 'quick') return { text: 'a quick greeting' };
+      await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) });
+      await new Promise((later) => setTimeout(later, 300));
+      return { text: 'a late greeting' };
+    },
+`,
+    ),
+  );
+}
+
+for (const arms of [2, 3]) {
+  test(`listen-fire run: ${arms} priced calls side by side, the first fails at once: the run ends with its error and is charged what the others were billed`, async () => {
+    const dir = project();
+    withModelsModule(dir);
+    writeSideBySideCalls(dir, arms, `{ concurrency: ${arms}, onError: "error" }`);
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    const shown = await shownRun(dir, run.out, 'greeted:greet_it');
+    assert.match(run.out, /the first greeting failed/, run.out);
+    assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+    assert.equal(shown.json.status, 'failed');
+    assert.match(shown.json.error ?? '', /the first greeting failed/);
+    assert.equal(shown.json.costMicrodollars, 2500 * (arms - 1));
+  });
+}
+
+// A race does not end while one of its arms has a call in flight: the quick arm wins, the priced arm's answer
+// still reaches the engine's ledger, and the run is charged it with the two accounts in agreement.
+test('listen-fire run: a race won while a priced arm is in flight is charged that arm, and the accounts agree', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  writeSideBySideCalls(dir, 2, '', { combinator: 'race', name: 'quick' });
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+  const shown = await shownRun(dir, run.out, 'greeted:greet_it');
+  assert.equal(shown.json.status, 'completed', run.out);
+  assert.equal(shown.json.costMicrodollars, 2500);
 });
 
 // `check` reads the project's externals before it looks at the models role, so an external entry that
