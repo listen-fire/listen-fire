@@ -409,9 +409,9 @@ test('listen-fire run: a models module that answers truncated fails the call wit
   assert.ok(!companies(dir).includes(ACME_LLM_ANSWER), companies(dir).join(', '));
 });
 
-// The run of the program `name_it`, read back by `runs show`: plain, and as JSON.
-async function shownRun(dir: string, out: string): Promise<{ text: string; json: { status: string; error: string | null; costMicrodollars: number } }> {
-  const id = /^run (\S+) named:name_it /m.exec(out)?.[1];
+// The run of `program` (the program `name_it` unless named), read back by `runs show`: plain, and as JSON.
+async function shownRun(dir: string, out: string, program = 'named:name_it'): Promise<{ text: string; json: { status: string; error: string | null; costMicrodollars: number } }> {
+  const id = new RegExp(`^run (\\S+) ${program} `, 'm').exec(out)?.[1];
   assert.ok(id !== undefined, out);
   const text = await lfAsync(dir, 'runs', 'show', id);
   const json = await lfAsync(dir, 'runs', 'show', id, '--json');
@@ -692,19 +692,9 @@ function writeBillingThenFailingPlugin(dir: string, body: string[]): void {
 }
 
 // The cost of a plugin call that fails after its module was billed reaches the engine's ledger with the
-// call's failure: the run's total holds it, the two accounts agree, and the run fails with the plugin's error.
-test('listen-fire run: a plugin call that fails after its module was billed is charged to the run', async () => {
-  const dir = project();
-  withModelsModule(dir);
-  writeBillingThenFailingPlugin(dir, ['  write crm-[:Company]-> { Name: greeter.greet(company.Name) }']);
-  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
-  assert.match(run.out, /the greeting could not be written/, run.out);
-  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
-  assert.deepEqual(runsOf(dir), [{ status: 'failed', spent: 2500 }], run.out);
-});
-
-// Two such calls one after the other, the first one's failure forgiven: its cost meets the cap inside the
-// same segment, so the second call is never made and the run parks at its cap.
+// call's failure, and only that route lets it meet the cap inside the same segment: two such calls one after
+// the other, the first one's failure forgiven, and the second is never made; the run parks at its cap with
+// the first one's cost, the two accounts in agreement.
 test('listen-fire run: the cost of a failed plugin call counts against the cap before the next call of the segment', async () => {
   const dir = project();
   withModelsModule(dir);
@@ -718,7 +708,84 @@ test('listen-fire run: the cost of a failed plugin call counts against the cap b
   ]);
   const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
   assert.match(run.out, /^run \S+ greeted:greet_it parked/m, run.out);
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
   assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 2500 }], run.out);
+});
+
+// A priced plugin whose call for the name "fail" fails at once, having spent nothing; for "quick" it answers at
+// once; for any other name it asks the host's model (billed 2500) and answers a moment later. `arms` calls run
+// side by side in one combinator, the first for `first.name`. The engine ends a combinator only once every arm
+// in flight has stopped, so the later answers reach its ledger: the run ends with the first failure, and the
+// accounts agree.
+function writeSideBySideCalls(dir: string, arms: number, options: string, first = { combinator: 'all', name: 'fail' }): void {
+  writeBillingThenFailingPlugin(dir, [
+    `  both = ${first.combinator}(() => {`,
+    `    return greeter.greet("${first.name}")`,
+    ...Array.from({ length: arms - 1 }, (_, arm) => ['  }, () => {', `    return greeter.greet("company ${arm + 2}")`]).flat(),
+    `  }${options === '' ? '' : `, ${options}`})`,
+  ]);
+  answersWith(dir, [
+    "if (config.name === 'fail') throw new Error('the first greeting failed');",
+    "if (config.name === 'quick') return { text: 'a quick greeting' };",
+    "await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) });",
+    'await new Promise((later) => setTimeout(later, 300));',
+    "return { text: 'a late greeting' };",
+  ]);
+}
+
+// The plugin `writeBillingThenFailingPlugin` wrote, its `invokePlugin` body replaced by `body`.
+function answersWith(dir: string, body: string[]): void {
+  const file = join(dir, 'externals/greeter/greeter.ts');
+  const invoke = `invokePlugin: async ({ config }: { config: Record<string, unknown> }) => {\n${body.map((line) => `      ${line}\n`).join('')}    },\n`;
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/invokePlugin: async \(\{ config \}[^]*?\n    \},\n/, invoke));
+}
+
+for (const arms of [2, 3]) {
+  test(`listen-fire run: ${arms} priced calls side by side, the first fails at once: the run ends with its error and is charged what the others were billed`, async () => {
+    const dir = project();
+    withModelsModule(dir);
+    writeSideBySideCalls(dir, arms, `{ concurrency: ${arms}, onError: "error" }`);
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    const shown = await shownRun(dir, run.out, 'greeted:greet_it');
+    assert.match(run.out, /the first greeting failed/, run.out);
+    assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+    assert.equal(shown.json.status, 'failed');
+    assert.match(shown.json.error ?? '', /the first greeting failed/);
+    assert.equal(shown.json.costMicrodollars, 2500 * (arms - 1));
+  });
+}
+
+// A race does not end while one of its arms has a call in flight: the quick arm wins, the priced arm's answer
+// still reaches the engine's ledger, and the run is charged it with the two accounts in agreement.
+test('listen-fire run: a race won while a priced arm is in flight is charged that arm, and the accounts agree', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  writeSideBySideCalls(dir, 2, '', { combinator: 'race', name: 'quick' });
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+  const shown = await shownRun(dir, run.out, 'greeted:greet_it');
+  assert.equal(shown.json.status, 'completed', run.out);
+  assert.equal(shown.json.costMicrodollars, 2500);
+});
+
+// A plugin that answers its own cost and then something its host cannot keep: a file with no bytes, or files
+// beside a `data` that is no object. The call fails with why, and its cost reaches the engine's ledger with
+// that failure, so the run fails with it and is charged the cost, the two accounts in agreement.
+test('listen-fire run: a plugin whose answered files cannot be kept fails with why, and its own cost is charged', async () => {
+  const file = "{ name: 'a.txt', contentType: 'text/plain', base64: 'aGk=' }";
+  for (const [answer, why] of [
+    [`{ text: 't', costMicrodollars: 700, files: { doc: { name: 'a.txt' } } }`, /plugin "@acme\/greeter\/greet": `files\.doc` has no base64 bytes/],
+    [`{ text: 't', costMicrodollars: 700, data: 'no object', files: { doc: ${file} } }`, /plugin "@acme\/greeter\/greet": `data` is not an object, so it cannot carry the files it made/],
+  ] as const) {
+    const dir = project();
+    withModelsModule(dir);
+    writeBillingThenFailingPlugin(dir, ['  write crm-[:Company]-> { Name: greeter.greet(company.Name) }']);
+    answersWith(dir, [`return ${answer};`]);
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    assert.match(run.out, why, run.out);
+    assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+    assert.deepEqual(runsOf(dir), [{ status: 'failed', spent: 700 }], run.out);
+  }
 });
 
 // `check` reads the project's externals before it looks at the models role, so an external entry that
