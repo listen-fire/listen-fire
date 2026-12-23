@@ -2,7 +2,7 @@
 //! (plans/cloud-native-2026-10-06/22_everywhere_plan.md #7).
 //!
 //!   listen-fire init [dir]                       scaffold a starter project
-//!   listen-fire check [--dir <project>]          every diagnostic the project's files have
+//!   listen-fire check [--dir <project>] [--functions]  every diagnostic the project's files have; --functions: each function with what it may do
 //!   listen-fire example [<words>…]                a few checked lines doing what the words ask (src/examples.rs)
 //!   listen-fire run <movement> [--text <text>] [--dry-run]  run a movement a `listen to manual` fires, its Invocation's Text given
 //!   listen-fire run --event <file>   judge the file's arrivals against the listens on their edges and run each
@@ -353,7 +353,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire --project-schema
        listen-fire --version
   init      scaffold a starter project in the folder (default: the current one): lf.yaml, a movement, .gitignore
-  check     every diagnostic the project's movement files have (as `listen-fire check`)
+  check     every diagnostic the project's movement files have (as `listen-fire check`); --functions: after them, each function of a file with no error, with what it may do (waits, writes, links, reads, ai, clock, fires) and whether that is everything
   example   unsure how to write something? ask in your own words (`listen-fire example create or update`): a few checked lines of listen-fire doing it; with no words, every example's intent
   catalog   each connection the project holds, as a program reads, writes and listens to it: its record types with their fields, edges and writes, in the notation of `modules show`, its live types included (--json: the catalog snapshot the files are checked against); `catalog '<address>'`: one connection ('@lf/slack:team_workspace', '#acme_crm'; a position as connect writes it, '@lf/airtable:acme { baseId: \"x\" }') or one place in it, written as a program hops ('@lf/slack:team_workspace-[:Channels]->-[:Messages]->'): its fields, and each edge leaving it with the fields where it lands. Single quotes: in double quotes a shell runs a backticked edge name
   lsp       the language server (LSP over stdin/stdout): diagnostics, completion, hover, definitions and fixes for the movement files
@@ -454,6 +454,8 @@ struct Args {
     start_timeout: Option<std::time::Duration>,
     project_schema: bool,
     json: bool,
+    /// `listen-fire check --functions`: also list each function with what it may do.
+    functions: bool,
     help: bool,
     version: bool,
 }
@@ -510,6 +512,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         start_timeout: None,
         project_schema: false,
         json: false,
+        functions: false,
         help: false,
         version: false,
     };
@@ -540,6 +543,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--contract-doors" => args.contract_doors = true,
             "--ephemeral" => args.ephemeral = true,
             "--json" => args.json = true,
+            "--functions" => args.functions = true,
             "--dry-run" => args.dry_run = true,
             "--record" => {
                 let level = value("--record")?;
@@ -666,7 +670,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         "check" => {
             let project = load()?;
             let store = store_of(&args, &project);
-            check::run(&project, args.json, store, &mut out).await
+            check::run(&project, check::CheckAsked { json: args.json, functions: args.functions }, store, &mut out).await
         }
         "example" => examples::run(&args.rest, &mut out),
         "catalog" if !args.rest.is_empty() => match args.rest.as_slice() {

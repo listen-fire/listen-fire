@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::backend::RunHostStore;
 use crate::check::FileDiagnostic;
+use movement_checker::functions::FunctionFacts;
 use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE};
 use crate::waiting_report::WaitingDiagnostic;
 use crate::json::{Js, Obj};
@@ -116,7 +117,15 @@ fn waiting_diagnostic(w: &WaitingDiagnostic) -> Js {
     Js::Obj(shown)
 }
 
-pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], found: Found<'_>) -> Js {
+/// A function of the list `check --functions` asks for: the check answer's entry, and the file it is in.
+fn function_entry(path: &std::path::Path, f: &FunctionFacts) -> Js {
+    let Js::Obj(mut shown) = Js::parse(serde_json::to_string(f).expect("a function entry serialises").as_bytes()).expect("a serialised entry parses") else { unreachable!("a function entry is an object") };
+    shown.insert("file".into(), Js::str(&path.display().to_string()));
+    Js::Obj(shown)
+}
+
+/// `functions` is present when the check was asked for the list: then the document has a top level `functions` array, whatever it holds.
+pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], functions: Option<&[(PathBuf, Vec<FunctionFacts>)]>, found: Found<'_>) -> Js {
     let mut diagnostics: Vec<Js> = found.installed.iter().map(|f| installed_diagnostic(found.project_root, f)).collect();
     diagnostics.extend(found.parts.iter().map(|refusal| part_diagnostic(found.project_root, refusal, "error")));
     diagnostics.extend(found.unread.iter().map(|refusal| part_diagnostic(found.project_root, refusal, "warning")));
@@ -126,12 +135,16 @@ pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], found: Found<'_>) -> 
     }
     diagnostics.extend(found.waiting.iter().map(waiting_diagnostic));
     let errors = diagnostics.iter().filter(|d| d.get("severity").and_then(Js::as_str) == Some("error")).count();
-    Js::Obj(obj! {
+    let mut doc = obj! {
         "ok" => Js::Bool(errors == 0),
         "files" => num(files.len() as u64),
         "errors" => num(errors as u64),
         "diagnostics" => Js::Arr(diagnostics),
-    })
+    };
+    if let Some(listed) = functions {
+        doc.insert("functions".into(), Js::Arr(listed.iter().flat_map(|(path, list)| list.iter().map(move |f| function_entry(path, f))).collect()));
+    }
+    Js::Obj(doc)
 }
 
 /// `catalog` when the project's files name credentials the secrets lack.

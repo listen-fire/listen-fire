@@ -725,17 +725,68 @@ fn installed_line(f: &Finding) -> String {
     format!("{}: {warning}{} ({})", LOCK_FILE, f.refusal.message, f.refusal.code)
 }
 
+/// What `check` was asked besides the diagnostics.
+#[derive(Clone, Copy)]
+pub struct CheckAsked {
+    pub json: bool,
+    /// `--functions`: also each function of a file with no error, with what it may do.
+    pub functions: bool,
+}
+
+/// One line per function: `path: name(a: t, …) -> returns  exported  suspends: no  writes: -  …  complete: yes`.
+pub fn functions_lines(path: &std::path::Path, list: &[movement_checker::functions::FunctionFacts]) -> Vec<String> {
+    let joined = |items: &[String]| if items.is_empty() { "-".to_string() } else { items.join(", ") };
+    let yes_no = |on: bool| if on { "yes" } else { "no" };
+    list.iter()
+        .map(|f| {
+            let parameters = f.parameters.iter().map(|p| match &p.type_ {
+                Some(type_) => format!("{}: {type_}", p.name),
+                None => p.name.clone(),
+            });
+            let returns = f.returns.as_ref().map(|r| format!(" -> {r}")).unwrap_or_default();
+            let exported = if f.exported { "  exported" } else { "" };
+            let e = &f.effects;
+            format!(
+                "{}: {}({}){returns}{exported}  suspends: {}  writes: {}  links: {}  reads: {}  ai: {}  now: {}  fires: {}  complete: {}",
+                path.display(),
+                f.name,
+                parameters.collect::<Vec<_>>().join(", "),
+                yes_no(e.suspends),
+                joined(&e.writes),
+                joined(&e.links),
+                joined(&e.reads),
+                yes_no(e.ai),
+                yes_no(e.now),
+                joined(&e.fires),
+                yes_no(e.complete),
+            )
+        })
+        .collect()
+}
+
+/// The functions of a file the check found no error in, source order; none for a file with an error (its list would answer a program that does not run).
+fn functions_of_file(file: &MovementFile, catalog: &CatalogSnapshot, diagnostics: &[FileDiagnostic]) -> Result<Vec<movement_checker::functions::FunctionFacts>, String> {
+    if diagnostics.iter().any(|d| d.severity == "error") {
+        return Ok(Vec::new());
+    }
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
+    movement_checker::functions_of(&file.source, catalog, options)
+        .map(|(_, list)| list)
+        .map_err(|refusal| format!("the Rust checker refused {}: {}", file.path.display(), refusal.message))
+}
+
 /// The command: prints each diagnostic and the count, as `listen-fire check` does.
 /// Then the waiting runs whose `fire` would fail against these files, as
 /// warnings (never an error: the exit code is the files'). `store` is the
 /// project's store as the other commands name it; it is read, never created.
-pub async fn run(project: &Project, json: bool, store: StoreOf, out: &mut impl Write) -> Result<i32, String> {
+pub async fn run(project: &Project, asked: CheckAsked, store: StoreOf, out: &mut impl Write) -> Result<i32, String> {
+    let CheckAsked { json, functions } = asked;
     // Read before anything scans the project's modules, which stops on a lock it cannot read.
     let installed = check_installed(&project.root);
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {
-            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, parts: &[], unread: &[], waiting: &[] }), 1);
+            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], None, Found { project_root: &project.root, missing: &[], installed: &installed, parts: &[], unread: &[], waiting: &[] }), 1);
         }
     } else {
         for f in &installed {
@@ -762,7 +813,7 @@ pub async fn run(project: &Project, json: bool, store: StoreOf, out: &mut impl W
     let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state: state_to_read(&store), tenant: &crate::backend::tenant_told(&store) }).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], None, Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
@@ -775,6 +826,7 @@ pub async fn run(project: &Project, json: bool, store: StoreOf, out: &mut impl W
     let catalog = CatalogSnapshot::load(&read_json_text(&checking.catalog.to_json())).map_err(|e| format!("the catalog does not load: {e}"))?;
     let mut errors = parts.len();
     let mut checked = Vec::new();
+    let mut listed = Vec::new();
     for file in &checking.files {
         let diagnostics = check_file(file, &catalog)?;
         errors += diagnostics.iter().filter(|d| d.severity == "error").count();
@@ -782,6 +834,15 @@ pub async fn run(project: &Project, json: bool, store: StoreOf, out: &mut impl W
             for d in &diagnostics {
                 writeln!(out, "{}", diagnostic_line(&file.path, d)).map_err(|e| e.to_string())?;
             }
+        }
+        if functions {
+            let list = functions_of_file(file, &catalog, &diagnostics)?;
+            if !json {
+                for line in functions_lines(&file.path, &list) {
+                    writeln!(out, "{line}").map_err(|e| e.to_string())?;
+                }
+            }
+            listed.push((file.path.clone(), list));
         }
         checked.push((file.path.clone(), diagnostics));
     }
@@ -793,7 +854,7 @@ pub async fn run(project: &Project, json: bool, store: StoreOf, out: &mut impl W
     let waiting = report.warnings;
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, parts: &parts, unread: &unread, waiting: &waiting }), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, functions.then_some(listed.as_slice()), Found { project_root: &project.root, missing: &[], installed: &installed, parts: &parts, unread: &unread, waiting: &waiting }), code);
     }
     for w in &waiting {
         writeln!(out, "{}", diagnostic_line(&w.path, &w.diagnostic)).map_err(|e| e.to_string())?;

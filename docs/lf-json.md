@@ -21,6 +21,15 @@ When an agent drives `listen-fire`, it adds `--json` to a command and reads one 
 - A credential a program uses that is not in your secrets is a diagnostic with code `MISSING_CREDENTIAL`.
 - A problem with the installed modules is a diagnostic whose `file` is the project's `lf.lock` and whose span is `1:1`. Its code is `LOCK_FORMAT_UNKNOWN`, `LOCK_FIELD_UNKNOWN`, `LOCK_UNREADABLE`, `MODULE_NOT_INSTALLED`, `MODULE_MANIFEST_MISMATCH`, `MODULE_CHECKSUM_MISMATCH`, `MODULE_NOT_READABLE`, `MODULE_FOLDER_LINKED`, `MODULE_KIND_NOT_INSTALLABLE`, `MODULE_PROTOCOL_UNSPOKEN` or `MODULE_NAME_TAKEN` (an error), or `MODULE_NOT_LOCKED` (a warning). `check` reads these first, with no network, and stops after them when any is an error.
 
+`listen-fire check --functions` adds, after each file's diagnostics, one line per function of a file that has no error, and `listen-fire check --functions --json` adds a top level `functions` array, in file order then source order. Without `--functions`, neither is printed, and the diagnostics and the exit code are the same. A file with an error lists no function. Each line reads:
+
+```
+/abs/movements/a.mvt: check() -> boolean  exported  suspends: no  writes: -  links: -  reads: -  ai: no  now: yes  fires: -  complete: yes
+```
+
+- A parameter is `name: type`. A list is joined with `, `, and an empty list is `-`. A function with no return type leaves out ` -> …`, and one that is not exported leaves out `exported`.
+- Each `functions` entry is `{ "file", "name", "parameters", "returns"?, "exported", "effects" }`. `effects` is `{ "suspends", "writes", "links", "reads", "ai", "now", "fires", "complete" }`. `complete: no` means the check could not follow every call, so the function may do more than the line says. What each member means is in [embedding](embedding.md#what-a-function-may-do).
+
 ## `listen-fire catalog --json`
 
 This prints the catalog snapshot (`{ "contractVersion", "adapters", … }`) that your files are checked against. It has a schema for every connection the project holds, meaning each installed module and each credential for it, whether a program connects it or not. Without `--json`, `listen-fire catalog` prints each of those connections as text, in the notation of `listen-fire modules show`.
