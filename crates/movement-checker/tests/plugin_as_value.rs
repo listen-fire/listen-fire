@@ -215,6 +215,19 @@ fn a_call_through_a_value_typed_as_a_function_holds_each_argument_to_the_declare
     }
 }
 
+/// A list operation handing a plugin a record names the plugin in one pair
+/// of quotes, as a direct call does.
+#[test]
+fn a_list_operation_names_the_plugin_it_hands_a_record_once_quoted() {
+    // Read without the two sided guard: this refusal names one type, in words of its own.
+    let catalog = CatalogSnapshot::load(SUMMARISE).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let source = "import { crm as crm_module } from adapters\ncrm = connect crm_module\nimport { `@lf/web` as web } from plugins\nfunction go(company: <crm-[:Company]->>) {\n  x = map([company], web.summarise)\n}\n";
+    let told: Vec<String> = movement_checker::check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).map(|d| d.message).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("'web.summarise' takes every field of the record it is given as 'd'"), "{told:?}");
+}
+
 /// `slowFetch` written as a function that waits: what holding it in a name
 /// and calling it inside an expression is told, as the plugin is.
 const SLOW_TWIN: &str = "function slowTwin(url: <text>): <text> {\n  await sleep(1h)\n  return url\n}\n";

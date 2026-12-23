@@ -642,7 +642,7 @@ impl Checker<'_> {
                     .collect();
                 let callee = format!("the function for '{spelling}'");
                 self.check_members_fields_in_hand(spelling, &callee, &bound, &members, *span);
-                self.check_members_fit_params(op, spelling, (&callee, false), &bound, &members);
+                self.check_members_fit_params(op, spelling, (&callee, None), &bound, &members);
                 self.absorb(row);
                 let returns = Some(!returned.returns.is_empty() || closure.return_type.is_some());
                 (returns, self.closure_returns(closure, returned.value, scope), returned.kept_present)
@@ -653,7 +653,7 @@ impl Checker<'_> {
                 let callee = format!("'{name}'");
                 let wire = self.named_function_crosses_to_a_module(name, scope);
                 self.check_members_fields_in_hand(spelling, &callee, &named, &members, *span);
-                self.check_members_fit_params(op, spelling, (&callee, wire), &named, &members);
+                self.check_members_fit_params(op, spelling, (&callee, wire.then_some(name.as_str())), &named, &members);
                 (returns, self.named_function_return(name, scope), false)
             }
         };
@@ -919,8 +919,9 @@ impl Checker<'_> {
     /// with — the call-site fit, where the op, not the author, makes the
     /// call (TypeScript refuses `["a"].map((n: number) => n)`). REDUCE's
     /// starting value is held to its accumulator, each member to the
-    /// parameter after it. Refused.
-    fn check_members_fit_params(&mut self, op: &CollectionOpExpression, spelling: &str, (callee, wire): (&str, bool), params: &[(ClosureParam, bool)], members: &Members) {
+    /// parameter after it. Refused. `plugin` is the name of the plugin the
+    /// members cross to, where they cross to a module.
+    fn check_members_fit_params(&mut self, op: &CollectionOpExpression, spelling: &str, (callee, plugin): (&str, Option<&str>), params: &[(ClosureParam, bool)], members: &Members) {
         let each = (members.element.as_ref(), members.element_may_hold.as_ref(), "each member", op.source.span);
         let given = if op.op == CollectionOp::Reduce {
             vec![(members.carried.as_ref(), members.carried_may_hold.as_ref(), "its starting value", op.init.as_ref().map_or(op.span, |i| i.span)), each]
@@ -939,10 +940,12 @@ impl Checker<'_> {
             };
             let record = crate::types::field::record_in(ty).flatten();
             // What a plugin is handed crosses to its module as its own call's argument does.
-            if wire && !param.optional {
+            if let Some(plugin) = plugin
+                && !param.optional
+            {
                 let declared = param.plane.field.as_ref();
                 let held = crate::types::field::handle_within(ty, &crate::families::plugin_calls::held_takes(declared).walk());
-                let input = crate::families::plugin_calls::WireInput { callee, name: &param.name, declared, record: record.as_ref(), value: ty, held, span };
+                let input = crate::families::plugin_calls::WireInput { callee: plugin, name: &param.name, declared, record: record.as_ref(), value: ty, held, span };
                 self.hold_at_the_wire(input, &mut |checker, sent| match &sent {
                     Some(sent) => checker.fit_member_to_param(&fit, (param, *written), (Some(sent), None, None), span),
                     None => checker.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span),
