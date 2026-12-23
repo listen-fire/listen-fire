@@ -42,3 +42,10 @@ export function assertMaxReturnedDepthConfigured(env: NodeJS.ProcessEnv = proces
 export function maxReturnedDepth(): number {
   return parseMaxReturnedDepth(process.env[RETURNED_DEPTH_ENV_VAR]);
 }
+
+/** `readsReturned` is true, false or absent: any other value (`1`, `"yes"`)
+ *  would read as not asked, so it is refused by name. */
+export function refuseUnreadableReadsReturned(readsReturned: unknown): void {
+  if (readsReturned === undefined || typeof readsReturned === 'boolean') return;
+  throw new Error(`readsReturned must be true or false, and it is ${JSON.stringify(readsReturned) ?? typeof readsReturned}`);
+}

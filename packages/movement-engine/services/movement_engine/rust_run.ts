@@ -12,6 +12,7 @@ import { MovementEngineError, MovementRunFailed, PARKED_ON_TYPESCRIPT } from './
 import type { EngineHost } from './host';
 import { withIsoEvent } from './host_adapter';
 import { checkPinnedInRust, type CheckInput } from './program_check';
+import { refuseUnreadableReadsReturned } from './returned_depth';
 import { checkBeforeRustSegment, resumeSegmentInRust, runSegmentInRust, settleSegmentInRust } from './rust_engine';
 import type { MovementRunResult, ResumeMovementInput, RunMovementInput } from './run_types';
 import { inRunContext } from './segment_context';
@@ -19,6 +20,7 @@ import { inRunContext } from './segment_context';
 export async function runMovement(given: RunMovementInput): Promise<MovementRunResult> {
   const input = withIsoEvent(given);
   refuseEarlierPin(input);
+  refuseUnreadableReadsReturned(input.readsReturned);
   // The program is checked here, by the Rust checker, before its segment
   // opens, so a program that fails its check makes no host request. The
   // engine then checks it again itself (`nativeCheck`), its stamps and import
