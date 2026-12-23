@@ -451,6 +451,8 @@ fn the_tests_that_select_a_member() {
     assert_eq!(tests(json!({}), &format!("{COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"")), Some((deals.clone(), vec![pin.clone()])));
     assert_eq!(tests(json!({}), &format!("le.listName == \"Master Deals List\" AND {COMPANY_IS_VELTHA}")), Some((deals.clone(), vec![pin.clone()])));
     assert_eq!(tests(json!({}), "le.listName == \"Master Deals List\" AND le.Status == \"Open\" AND le.listName == \"Master Deals List\""), Some((deals.clone(), vec![pin.clone(), pin])));
+    // A text on the left selects as it does on the right.
+    assert_eq!(tests(json!({}), &format!("{COMPANY_IS_VELTHA} AND \"Master Deals List\" == le.listName")), Some((deals.clone(), vec![filter_of("\"Master Deals List\" == le.listName")])));
     assert_eq!(tests(json!({}), "le.listName == \"Master Deals List\" || le.listName == \"Pipeline\""), None);
     assert_eq!(tests(json!({}), "NOT (le.listName != \"Master Deals List\")"), None);
     assert_eq!(tests(json!({}), "le.Status == \"Open\" AND NOT (le.listName == \"Portfolio\")"), None);
