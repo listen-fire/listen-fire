@@ -15,7 +15,7 @@ use serde_json::json;
 
 fn catalog() -> CatalogSnapshot {
     let schema = json!({
-        "positions": { "Message": { "properties": { "Name": "text", "Email": "text" }, "edges": {} } },
+        "positions": { "Message": { "properties": { "Name": "text", "Email": "text", "When": "date" }, "edges": {} } },
         "collections": { "Messages": { "target": "Message", "listenable": true, "delivery": "connection" } },
         "writableRoots": {}
     });
@@ -84,4 +84,31 @@ fn a_plugin_call_in_a_plugins_argument_is_judged() {
     let wait = |arg: &str| errors_of(&format!("function go() {{\n  a = await c-[m:Messages WHERE t.isMember(t.nameOf({arg}))]->\n  return a.Name\n}}\n"));
     assert_eq!(wait("m.Email").into_iter().map(|d| d.code).collect::<Vec<_>>(), Vec::<String>::new());
     assert_eq!(wait("null").into_iter().map(|d| d.code).collect::<Vec<_>>(), ["MOV_CALL_ARG_TYPE"]);
+}
+
+/// A typing that reads another side of an expression a plugin call is in
+/// (to narrow what a test proves, or to say what a mismatch could have
+/// been) must leave the call to be refused, never panic a debug build.
+const NESTED: &str = "c-[m:Messages WHERE t.isMember(m.Email)]->";
+
+fn refused_as_nested(place: &str, body: &str) {
+    let codes: Vec<String> = errors_of(body).into_iter().map(|d| d.code).collect();
+    assert!(codes.iter().any(|code| code == "MOV_CALL_NESTED"), "{place}: {codes:?}");
+}
+
+#[test]
+fn a_test_with_a_plugin_call_beside_an_equality_is_refused_not_panicked_on() {
+    let walk = NESTED;
+    refused_as_nested("narrow_presence, an if that holds", &format!("function go(y: <text | null>) {{\n  if (y == only({walk}).Name) {{\n    return 1\n  }}\n  return 0\n}}\n"));
+    refused_as_nested("narrow_condition_negation, the else arm", &format!("function go(y: <text | null>) {{\n  if (y == only({walk}).Name) {{\n    return 1\n  }} else {{\n    return 2\n  }}\n}}\n"));
+    refused_as_nested("narrow_condition_negation, an arm that leaves", &format!("function go(y: <text | null>) {{\n  if (y != only({walk}).Name) {{\n    return 1\n  }}\n  return 0\n}}\n"));
+    refused_as_nested("a returned conditional", &format!("function go(y: <text | null>) {{\n  return y == only({walk}).Name ? 1 : 0\n}}\n"));
+    refused_as_nested("narrow_after_value", &format!("function go(y: <text | null>) {{\n  ok = y == only({walk}).Name\n  return ok\n}}\n"));
+    refused_as_nested("a test passed before a later call", &format!("function g(a: <text>) {{\n  return 1\n}}\nfunction go(y: <text | null>) {{\n  ok = y == only({walk}).Name && g(y) == 1\n  return ok\n}}\n"));
+}
+
+#[test]
+fn a_mismatch_comparison_with_a_plugin_call_in_a_date_is_refused_not_panicked_on() {
+    let walk = NESTED;
+    refused_as_nested("a mismatch read off a date", &format!("function go() {{\n  if (DateTime.toIso(only({walk}).When) == 1) {{\n    return 1\n  }}\n  return 0\n}}\n"));
 }
