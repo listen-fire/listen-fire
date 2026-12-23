@@ -115,6 +115,11 @@ fn a_read_with_question_dot_off_a_value_that_may_be_absent_may_be_absent() {
         assert_eq!(errors(&body), Vec::<String>::new(), "{body}");
     }
     assert_eq!(answered(answers, "  y: <number> = h(n)?.b ?? 0"), Vec::<String>::new());
+    // `?.` forgives the absence it is written after, not one further on: `x.a` may be absent for its own reason.
+    let deeper = "  x = n > 1 ? { a: n > 2 ? { b: 1 } : null } : null\n";
+    let told = one(errors(&format!("{deeper}  y = x?.a.b")), "MOV_ABSENT_REQUIRED");
+    assert!(told.contains("'x.a' may be absent"), "{told}");
+    assert_eq!(errors(&format!("{deeper}  y: <number> = x?.a?.b ?? 0")), Vec::<String>::new());
 }
 
 /// A key read off a call's answer is read as off a name holding it.

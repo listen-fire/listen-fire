@@ -807,3 +807,15 @@ fn a_refused_rootless_walk_drops_only_the_comparison_it_is_part_of() {
     // The same comparison written twice: each walk is refused, each follow-on dropped.
     assert_eq!(codes("  v = (-[:Lair]->.Title == \"a\") && (-[:Lair]->.Title == \"a\")"), ["MOV_WALK_ROOTLESS", "MOV_WALK_ROOTLESS"]);
 }
+
+/// `?.` off a record that may be absent, a walk over one or none or a name
+/// bound to one, is the field or absent; `.` off it is refused.
+#[test]
+fn a_question_dot_read_off_a_record_that_may_be_absent_may_be_absent() {
+    for (bound, record) in [("", "monster-[:Home]->"), ("  x = flag ? only(monster-[:Lair]->) : null\n", "x")] {
+        let told = said(&format!("{bound}  y: <text> = {record}?.Title"));
+        assert!(told.len() == 1 && told[0].starts_with("MOV_BINDING_TYPE") && told[0].contains("may be absent"), "{record}: {told:?}");
+        assert_eq!(said(&format!("{bound}  y: <text> = {record}?.Title ?? \"none\"")), Vec::<String>::new(), "{record}");
+        assert_eq!(codes(&format!("{bound}  y = {record}.Title")), ["MOV_ABSENT_REQUIRED"], "{record}");
+    }
+}
