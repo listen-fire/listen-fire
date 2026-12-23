@@ -339,7 +339,8 @@ thread_local! {
 
 /// The door an adapter or a plugin component that declares `models` is lent, one per thread and opened on first use.
 /// Its asks belong to no judgment: each is made as `host_model_call` makes it, and the answer carries its `cost`,
-/// which the module's kit adds to its own answer so the run is charged as it is for a process module.
+/// which the module's kit adds to its own answer. As for a process module, that cost is charged to a run only while a
+/// step of the run is calling the module (`protocol::spending`); an ask made at any other time is answered and charged to no run.
 #[cfg(feature = "wasm")]
 pub fn adapter_door() -> module_component::ModelsDoor {
     ADAPTER_ASKS.with(|opened| {
