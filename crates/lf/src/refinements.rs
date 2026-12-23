@@ -643,8 +643,8 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         self.record_narrow_by(type_name).await.map_err(failed)?;
 
         let members = self.input.walker.members_of(type_name).await.map_err(failed)?;
-        let selected = match select_member_for(&members, filter) {
-            Selection::Selected(member) => member,
+        let (selected, decided_by) = match select_member_for(&members, filter) {
+            Selection::Selected { member, by } => (member, by),
             Selection::NotPolymorphic | Selection::Undecidable => return Ok(None),
             Selection::NoMatch => {
                 let names = members.iter().map(|(name, _)| name.as_str());
@@ -656,7 +656,8 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         let Some(refined_name) = self.graft_member(type_name, &selected, &key).await.map_err(failed)? else { return Ok(None) };
         let member_type = self.grafted.get(&refined_name).cloned().unwrap_or_default();
         self.entry("refinements").insert(key.clone(), Js::str(&refined_name));
-        self.entry("selectedMembers").insert(key, Js::str(member_type));
+        self.entry("selectedMembers").insert(key.clone(), Js::str(member_type));
+        self.entry("selectedBy").insert(key, Js::Arr(decided_by.into_iter().map(|at| Js::Num(serde_json::Number::from(at))).collect()));
         Ok(Some(refined_name))
     }
 
@@ -811,7 +812,10 @@ fn project_refined<W>(input: &Refining<'_, '_, W>, refined: &Refined) -> Result<
 /// Which member a WHERE selects, or why it selects none.
 #[derive(Debug, PartialEq)]
 enum Selection {
-    Selected(String),
+    /// The member, and the positions in the WHERE's top level AND of the
+    /// parts that decided it: the engine tests them first on a record not
+    /// stamped as the member.
+    Selected { member: String, by: Vec<usize> },
     /// The walk handed over no members of the type.
     NotPolymorphic,
     /// No member can answer any part of the WHERE while typing.
@@ -829,7 +833,7 @@ fn select_member_for(members: &[(String, Js)], filter: &Expression) -> Selection
         return Selection::Undecidable;
     }
     match select_member(members, filter) {
-        Some(member) => Selection::Selected(member),
+        Some((member, by)) => Selection::Selected { member, by },
         None => Selection::NoMatch,
     }
 }
@@ -842,8 +846,9 @@ fn decidable_conjuncts<'f>(filter: &'f Expression, data: &Obj) -> Vec<&'f Expres
         .collect()
 }
 
-/// `selectMember`: the first member every decidable part of `filter` holds of.
-fn select_member(members: &[(String, Js)], filter: &Expression) -> Option<String> {
+/// `selectMember`: the first member every decidable part of `filter` holds
+/// of, with the positions of those parts among `filter`'s conjuncts.
+fn select_member(members: &[(String, Js)], filter: &Expression) -> Option<(String, Vec<usize>)> {
     members.iter().find_map(|(name, data)| {
         let Js::Obj(data) = data else { return None };
         let decidable = decidable_conjuncts(filter, data);
@@ -852,7 +857,8 @@ fn select_member(members: &[(String, Js)], filter: &Expression) -> Option<String
         }
         let read = |key: &str| movement_engine::env::js_of_json(&crate::wire::json_of_js(data.get(key).unwrap_or(&Js::Null)));
         let holds = decidable.iter().all(|c| matches!(movement_engine::filter::evaluate_predicate(c, &read), Ok(movement_engine::js::Js::Bool(true))));
-        holds.then(|| name.clone())
+        let by = conjuncts(filter).into_iter().enumerate().filter(|(_, part)| decidable.iter().any(|d| std::ptr::eq(*d, *part))).map(|(at, _)| at).collect();
+        holds.then(|| (name.clone(), by))
     })
 }
 
@@ -1017,6 +1023,24 @@ mod tests {
         let elsewhere = program(&format!("{SELECT}\n  write sheet-[:Deals]-> {{ Amount: \"1\" }}"));
         let found = checked(&refined(&elsewhere).0, &elsewhere);
         assert_eq!(found.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["MOV_LINKED_UNKNOWN_EDGE"], "the other sheet's table: {found:?}");
+    }
+
+    /// The narrowing names, by their places in the WHERE's top level AND
+    /// (nested ANDs flattened), the parts the members' labels decided, in
+    /// each shape a label decides by; a part no label answers is not named.
+    #[test]
+    fn a_selection_names_the_parts_that_decided_it() {
+        let decided_by = |hop_where: &str| {
+            let (schema, _) = refined(&program(&format!("  y = s-[x:Spreadsheet WHERE {hop_where}]->")));
+            assert_eq!(map(&schema, "selectedMembers").iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["Sheet — Pipeline Sheet"], "{hop_where}");
+            map(&schema, "selectedBy").into_iter().map(|(_, v)| v).collect::<Vec<_>>()
+        };
+        assert_eq!(decided_by("x.Stage == \"Live\" AND x.Title == \"Pipeline Sheet\""), ["[1]"]);
+        assert_eq!(decided_by("x.Stage == \"Live\" AND x.Title IN [\"Pipeline Sheet\"]"), ["[1]"]);
+        assert_eq!(decided_by("x.Stage == \"Live\" AND x.Title != \"Other Sheet\""), ["[1]"]);
+        assert_eq!(decided_by("x.Stage == \"Live\" AND x.Owner == \"ops\""), ["[1]"]);
+        assert_eq!(decided_by("x.Owner == \"ops\" AND x.Stage == \"Live\" AND x.Title == \"Pipeline Sheet\""), ["[0,2]"]);
+        assert_eq!(decided_by("(x.Stage == \"Live\" AND x.Owner == \"ops\") AND x.Title == \"Pipeline Sheet\""), ["[1,2]"]);
     }
 
     #[test]
