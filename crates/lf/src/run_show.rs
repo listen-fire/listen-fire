@@ -136,6 +136,11 @@ fn text(run: &Js, typing: &Typing) -> String {
         when.push(format!("language {}", plain(version)));
     }
     out.push(when.join(", "));
+    if let Some(Js::Num(spent)) = field("costMicrodollars")
+        && let Some(spent) = spent.as_f64().filter(|spent| *spent > 0.0)
+    {
+        out.push(format!("cost: {}", movement_engine::ledger::format_usd(spent)));
+    }
     if let Some(error) = field("error") {
         out.push(format!("error: {}", plain(error)));
     }
@@ -509,6 +514,21 @@ mod tests {
             ]
             .join("\n")
         );
+    }
+
+    /// The run's cost, from the store's total, in the form the cost cap's messages print money; none for a run
+    /// that spent nothing.
+    #[test]
+    fn a_run_that_spent_shows_its_cost() {
+        let costing = |microdollars: f64| {
+            let Js::Obj(mut run) = run() else { panic!("a run") };
+            run.insert("costMicrodollars".into(), Js::Num(serde_json::Number::from_f64(microdollars).unwrap()));
+            text(&Js::Obj(run), &typed())
+        };
+        let shown = costing(2500.0);
+        assert!(shown.starts_with("run r1: billing:Payment Failed failed (attempt 2)\nstarted t0, finished t1, language 0.14.2\ncost: $0.0025\nerror: "), "{shown}");
+        assert!(!costing(0.0).contains("cost:"));
+        assert!(!text(&run(), &typed()).contains("cost:"));
     }
 
     #[test]

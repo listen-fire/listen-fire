@@ -165,7 +165,7 @@ const RUN_COST_CAP_ENV_VAR: &str = "MOVEMENT_MAX_RUN_COST_USD";
 
 /// lib/run_cost.ts `formatUsd`: dollars to four places, then one or two
 /// trailing zeros dropped (`$0.10`, `$1.00`, `$0.0312`).
-fn format_usd(microdollars: f64) -> String {
+pub fn format_usd(microdollars: f64) -> String {
     let fixed = crate::js::to_fixed(microdollars / 1_000_000.0, 4);
     let zeros = fixed.len() - fixed.trim_end_matches('0').len();
     format!("${}", &fixed[..fixed.len() - zeros.min(2)])

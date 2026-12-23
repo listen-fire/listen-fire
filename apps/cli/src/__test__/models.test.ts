@@ -409,6 +409,77 @@ test('listen-fire run: a models module that answers truncated fails the call wit
   assert.ok(!companies(dir).includes(ACME_LLM_ANSWER), companies(dir).join(', '));
 });
 
+// The run of the program `name_it`, read back by `runs show`: plain, and as JSON.
+async function shownRun(dir: string, out: string): Promise<{ text: string; json: { status: string; error: string | null; costMicrodollars: number } }> {
+  const id = /^run (\S+) named:name_it /m.exec(out)?.[1];
+  assert.ok(id !== undefined, out);
+  const text = await lfAsync(dir, 'runs', 'show', id);
+  const json = await lfAsync(dir, 'runs', 'show', id, '--json');
+  assert.equal(json.code, 0, json.out);
+  return { text: text.out, json: JSON.parse(json.out).run };
+}
+
+// The billed cost of a call cut short reaches the engine's ledger with the call's failure, as an adapter
+// call's does: the run's total holds it, the engine's account agrees with the host's (no cross check
+// failure), and `runs show` prints it.
+test('listen-fire run: a model call cut short after the vendor billed it is charged to the run, and runs show prints the cost', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_TRUNCATED: '1', ACME_LLM_CONTINUATIONS: '5' });
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  const truncation = /Extraction '[^']+' produced no complete answer: the model hit the 32000-token output ceiling and was still truncated after 5 continuations \(EXTRACTION_OUTPUT_BUDGET off\)\./;
+  assert.match(run.out, truncation);
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+  const shown = await shownRun(dir, run.out);
+  assert.equal(shown.json.status, 'failed');
+  assert.match(shown.json.error ?? '', truncation);
+  assert.equal(shown.json.costMicrodollars, 2500);
+  assert.match(shown.text, /^cost: \$0\.0025$/m, shown.text);
+});
+
+// Two calls cut short one after the other, the first one's failure forgiven: its cost meets the cap
+// inside the same segment, so the second call is never made and the run parks at its cap.
+test('listen-fire run: the cost of a model call cut short counts against the cap before the next call of the segment', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_TRUNCATED: '1' });
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.002\n');
+  writeFileSync(
+    join(dir, 'movements/named.mvt'),
+    [
+      'import { acme_crm } from adapters',
+      'import { acme } from credentials',
+      '',
+      'crm = connect acme_crm using acme',
+      '',
+      ...NODES,
+      'function name_it(company: <crm-[:Company]->>) {',
+      '  both = all(() => {',
+      '    return extractOne([company.Name], Welcome)?.Line',
+      '  }, () => {',
+      '    return extractOne([company.Name], Shorter)?.Line',
+      '  }, { concurrency: 1, onError: "ignore" })',
+      '}',
+      '',
+      'listen to crm-[:Company]-> fire name_it',
+      '',
+    ].join('\n'),
+  );
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /^run \S+ named:name_it parked/m, run.out);
+  assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 0 }, { status: 'parked', spent: 2500 }], run.out);
+});
+
+test('listen-fire runs show: a run that made one model call prints its cost', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS.replace('  write crm-[:Company]-> { Name: extractOne([line], Shorter)?.Line ?? line }', '  write crm-[:Company]-> { Name: line }'));
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  const shown = await shownRun(dir, run.out);
+  assert.equal(shown.json.costMicrodollars, 2500);
+  assert.match(shown.text, /^cost: \$0\.0025$/m, shown.text);
+});
+
 // The Rust engine's run trace records no `continuations` for the built in client either, so
 // the count is observable at the host's answer (llm_calls.rs tests), not in the run.
 test('listen-fire run: a models module that continued twice and finished passes, as one that did not continue does', async () => {

@@ -73,6 +73,7 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
 
 ### Added
 
+- **`listen-fire runs show` prints the run's cost.** A run that spent anything has a line `cost: $0.0025` after its times, the run's total in the form the cost cap's messages use; a run that spent nothing has none. `--json` has it as `costMicrodollars`, as before.
 - **A write may succeed with warnings.** A module's answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` or `unlinkRecords` may carry `warnings`; each is a warning on the run (`MOVENG_WRITE_WARNING`), printed by `runs show` under the write and listed by `--json`. A `warnings` that is not a list of text keeps the write, on either host, and traces one warning saying the answer is not a list of text. There is no cap on how many warnings a write carries. A module that does not send it behaves as before.
 - **`listen-fire add` and `listen-fire modules show` say when a module may ask the models role.** A component that declares `models` adds the line `It may ask your models role for answers; each call is charged to the run.` before `add` stores it, and to what `modules show` prints of an added module.
 - **An adapter call carries the run's remaining budget** (`budget`), as a priced call does, and a host may refuse it as `budget`, which parks the run at its cap.
