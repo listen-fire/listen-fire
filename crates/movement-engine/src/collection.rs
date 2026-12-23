@@ -58,6 +58,9 @@ pub(crate) struct Function {
     /// it is written in, held by REFERENCE, as every other closure holds
     /// its scope.
     by_reference: bool,
+    /// A plugin handed as the function, by its registered name: no body, its
+    /// module answers each member.
+    plugin: Option<String>,
 }
 
 impl Function {
@@ -104,6 +107,7 @@ impl Function {
             closure: self.closure.clone(),
             self_name: self.self_name.clone(),
             by_reference: self.by_reference,
+            plugin: self.plugin.clone(),
         }
     }
 }
@@ -124,6 +128,7 @@ impl CollectionRun {
             concurrency: self.concurrency,
             initial: self.initial,
             entries: self.entries.clone(),
+            member_calls: self.member_calls,
         }
     }
 }
@@ -206,6 +211,9 @@ pub(crate) struct CollectionRun {
     /// frame, so a member its resume starts reads the arrivals logged since
     /// that first read too.
     pub entries: crate::waits::ParamEntries,
+    /// A plugin handed as the function: the first of the statement's calls
+    /// set apart for the members, member i's call numbered i past it.
+    pub member_calls: Option<usize>,
 }
 
 /// `memberLeftOut`: the warning `onError: "warn"` leaves for a member it
@@ -324,8 +332,14 @@ pub(crate) fn reading(call: &CallStatement, binds: bool) -> Result<Option<Readin
         CallArg::Expr { expr, .. } => {
             let raw = crate::js::trim(&expr.raw);
             let units: Vec<u16> = movement_parser::util::form::units_vec(raw);
+            // A package's member is named by the one dotted name its import
+            // binds (`web.fetchUrl`), as the checker reads it.
+            let member = |end: usize| (units.get(end) == Some(&u16::from(b'.'))).then(|| movement_parser::scan::scan_name(&units, end + 1)).flatten();
             match movement_parser::scan::scan_name(&units, 0) {
                 Some((name, end)) if end == units.len() => ArmExpression::Ref { name, span: expr.span },
+                Some((head, end)) if let Some((member, end)) = member(end) && end == units.len() => {
+                    ArmExpression::Ref { name: movement_parser::catalog::packages::member_local(&head, &member), span: expr.span }
+                }
                 _ => return Err(format!("The function for '{}' is a function's name, or a closure — not the expression '{raw}'", call.callee)),
             }
         }
@@ -457,6 +471,7 @@ impl Run<'_> {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", message)));
         };
         let members = list.items().clone();
+        let member_calls = function.plugin.as_ref().and_then(|_| self.set_apart_calls(members.len())).map(|(_, first)| first);
         let init = match (&expr.init, expr.op) {
             (Some(init), CollectionOp::Reduce) => self.evaluate_slot(init, scope).await?.value,
             _ => Js::Null,
@@ -478,6 +493,7 @@ impl Run<'_> {
             concurrency: width(concurrency),
             initial: width(initial),
             entries,
+            member_calls,
         };
         // Recorded, the op says how many members it ran and how many of them
         // the trace follows, as a walk's block does: its members' entries
@@ -621,6 +637,9 @@ impl Run<'_> {
             }
             _ => vec![member],
         };
+        if let Some(registered) = &run.function.plugin {
+            return self.plugin_member(run, index, registered, values).await;
+        }
         let at = run.function.call_root().child_written_in(crate::program::file_of_path(&run.function.path).0);
         // Its own name is declared where the closure is written.
         if let Some(name) = &run.function.self_name {
@@ -655,6 +674,21 @@ impl Run<'_> {
             }
             None => body.await,
         }
+    }
+
+    /// A member whose function is a plugin: the op's values for it are the
+    /// plugin's arguments by position, and its answer is the member's, in
+    /// the currency it came in (a record as itself). Nothing in it can park:
+    /// a cap met here stops the op, and the statement's re-run hands back
+    /// the members already answered.
+    async fn plugin_member(&self, run: &CollectionRun, index: usize, registered: &str, values: Vec<Js>) -> Result<Js, Stop> {
+        let written = run.function.named.as_deref().unwrap_or(registered);
+        let values = values.into_iter().map(|value| crate::record::bind_value(if value.is_nullish() { Js::Null } else { value }, Some(Trail::default()), false)).collect();
+        let call = run.site.as_ref().zip(run.member_calls).map(|(site, first)| (site, first + index));
+        Ok(match self.plugin_value_call(call, registered, written, values).await? {
+            Binding::Value(value) => value.value,
+            other => crate::record::held(other),
+        })
     }
 
     /// `liveAnswerChain`: the live scopes the op's statement
@@ -716,6 +750,7 @@ impl Run<'_> {
                 closure: None,
                 self_name: None,
                 by_reference: true,
+                plugin: None,
             }),
             ArmExpression::Ref { name, .. } => match scope.resolve(name) {
                 Some(Binding::Closure(closure)) => Ok(Function {
@@ -727,6 +762,7 @@ impl Run<'_> {
                     self_name: closure.self_name.clone(),
                     closure: Some(closure),
                     by_reference: false,
+                    plugin: None,
                 }),
                 Some(Binding::Movement(declared)) => {
                     let (declaration, path) = self.declaration(&declared)?;
@@ -739,8 +775,20 @@ impl Run<'_> {
                         closure: None,
                         self_name: None,
                         by_reference: false,
+                        plugin: None,
                     })
                 }
+                Some(Binding::Plugin(registered)) => Ok(Function {
+                    params: Vec::new(),
+                    body: Vec::new(),
+                    captured: scope.clone(),
+                    path: fn_path.to_string(),
+                    named: Some(name.clone()),
+                    closure: None,
+                    self_name: None,
+                    by_reference: false,
+                    plugin: Some(registered),
+                }),
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::write::describe_binding);
                     Err(Stop::Thrown(Failure::engine(

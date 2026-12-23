@@ -106,14 +106,40 @@ impl Run<'_> {
         }
     }
 
+    /// A plugin a list operation's member or a combinator's arm calls as its
+    /// function: `call` is the running statement and the number of this call
+    /// among the calls set apart for it, so a re-run of the statement (a
+    /// resume once the cost cap is lifted) hands back what was answered
+    /// instead of asking the module again.
+    pub(crate) async fn plugin_value_call(&self, call: Option<(&Rc<crate::flow::Site>, usize)>, registered: &str, written: &str, values: Vec<Binding>) -> Result<Binding, Stop> {
+        if let Some((site, index)) = call {
+            let replayed = site.calls.borrow().replay.iter().find(|(i, _)| *i == index).map(|(_, record)| record.clone());
+            if let Some(replayed) = replayed {
+                let value = replayed.value.clone().unwrap_or_else(crate::call::absent_binding);
+                site.calls.borrow_mut().complete(index, replayed);
+                return Ok(value);
+            }
+        }
+        let bound = self.invoke_plugin_with(registered, written, values).await?;
+        if let Some((site, index)) = call {
+            let next = site.calls.borrow().next;
+            site.calls.borrow_mut().complete(index, crate::flow::CallRecord { value: Some(bound.clone()), next });
+        }
+        Ok(bound)
+    }
+
     /// A plugin called with `values` by position (options last): named by its
     /// declaration read as a function's signature, then invoked. The one path
     /// a statement call, an expression call and a value call share.
-    pub(crate) async fn invoke_plugin_with(&self, registered: &str, written: &str, values: Vec<Binding>) -> Result<Binding, Stop> {
+    pub(crate) async fn invoke_plugin_with(&self, registered: &str, written: &str, mut values: Vec<Binding>) -> Result<Binding, Stop> {
         let Some(spec) = self.plugin_spec(registered) else {
             return self.invoke_plugin_named(registered, written, Vec::new()).await;
         };
         let signature = spec.signature();
+        // A function stands where a function of more parameters is expected
+        // (TypeScript's rule, as `reduce` hands two values to a function of
+        // one): the values past its parameters are dropped, as a closure drops them.
+        values.truncate(signature.params.len() + usize::from(signature.options.is_some()));
         let mut wired = Vec::with_capacity(values.len());
         for binding in &values {
             wired.push(wire_value(binding).map_err(Stop::Thrown)?);

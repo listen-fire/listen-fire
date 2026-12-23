@@ -310,6 +310,8 @@ impl Run<'_> {
                     initial: crate::collection::width(initial),
                     // This member entered when it started.
                     entries: crate::waits::ParamEntries::default(),
+                    // A member that parked ran code: a plugin's never parks.
+                    member_calls: None,
                 };
                 let boundary = Boundary::Member { site: site.clone(), index: descent_index, next, member, op: run.op.clone() };
                 spine.push(Spine::Member { caller, boundary, site, index: descent_index, next, member, run, scope: member_scope.clone() });
