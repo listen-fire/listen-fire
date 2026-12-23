@@ -134,6 +134,8 @@ export interface LiteralEntry {
 export interface Param {
   name: Name;
   type?: TypeExpr;
+  /** `name?`: the caller may leave it out. */
+  optional?: true;
 }
 
 export type MExpr =

@@ -905,7 +905,11 @@ impl<'a> InFlight<'a> {
     fn poll_any(&mut self, cx: &mut Context<'_>) -> Poll<(u32, Result<Json, Fault>)> {
         for i in 0..self.futures.len() {
             if let Poll::Ready(settled) = self.futures[i].served.as_mut().poll(cx) {
-                drop(self.futures.swap_remove(i));
+                // Kept in the order the engine made them: a request is first
+                // polled after every one made before it, and its first poll
+                // reads what it registers (adapters_call's positions), so a
+                // call naming a position never runs ahead of the one sending it.
+                drop(self.futures.remove(i));
                 return Poll::Ready(settled);
             }
         }
@@ -2270,6 +2274,29 @@ mod tests {
         // its end, and the slow read was dropped when the grace ran out.
         assert_eq!(*settled.borrow(), vec![3, 1]);
         assert_eq!(stopping.elapsed(), std::time::Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn requests_in_flight_together_are_first_served_in_the_order_the_engine_made_them_when_one_settles_at_once() {
+        let begun = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let mut in_flight = InFlight { futures: Vec::new() };
+        for id in 1..=4 {
+            let begun = begun.clone();
+            in_flight.push(
+                false,
+                Box::pin(async move {
+                    begun.borrow_mut().push(id);
+                    if id != 1 {
+                        tokio::task::yield_now().await;
+                    }
+                    (id, Ok(json!({})))
+                }),
+            );
+        }
+        while !in_flight.futures.is_empty() {
+            in_flight.next().await;
+        }
+        assert_eq!(*begun.borrow(), vec![1, 2, 3, 4]);
     }
     /// A fire's order: a fire answered with no run to start stores nothing; otherwise the run is
     /// started with the arguments the storing made, not the ones the program held.

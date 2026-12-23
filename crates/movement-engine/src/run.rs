@@ -1234,7 +1234,7 @@ impl Run<'_> {
             let movement_scope = self.bind_arguments(&movement, &file, args).await?;
             return Ok((movement, declaration, movement_scope));
         }
-        if movement.params.len() != 1 {
+        if !crate::call::arity_fits(&movement.params, 1) {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
                 format!(
@@ -1310,6 +1310,7 @@ impl Run<'_> {
                 };
                 let declared = Declared::at(movement_scope.written_in(), param.span.start);
                 movement_scope.declare_at(param.name.clone(), Binding::Value(ValueBinding { value: payload, trail: Some(Trail::default()), many: false }), Some(declared));
+                crate::call::declare_left_out(&movement.params, 1, &movement_scope);
                 return Ok((movement, declaration, movement_scope));
             }
             _ => {
@@ -1340,6 +1341,7 @@ impl Run<'_> {
         self.call_stack.borrow_mut().push(movement.name.clone());
         let movement_scope = file.child();
         movement_scope.declare_at(param.name.clone(), self.trigger_binding(), Some(Declared::at(movement_scope.written_in(), param.span.start)));
+        crate::call::declare_left_out(&movement.params, 1, &movement_scope);
         Ok((movement, declaration, movement_scope))
     }
 
@@ -1367,11 +1369,7 @@ impl Run<'_> {
             let declared = Declared::at(movement_scope.written_in(), param.span.start);
             movement_scope.declare_at(param.name.clone(), self.rehydrate_foreign(&descriptor).await?, Some(declared));
         }
-        // The optional last parameter a start left out is absent.
-        if let Some(left_out) = movement.params.get(args.len()) {
-            let declared = Declared::at(movement_scope.written_in(), left_out.span.start);
-            movement_scope.declare_at(left_out.name.clone(), crate::call::absent_binding(), Some(declared));
-        }
+        crate::call::declare_left_out(&movement.params, args.len(), &movement_scope);
         Ok(movement_scope)
     }
 
@@ -3714,7 +3712,7 @@ mod tests {
         });
         assert_eq!(*asked.borrow(), 0, "{done}");
         let message = done["failed"]["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("takes 2 arguments by position") && message.contains("the checker should have caught this"), "{done}");
+        assert!(message.contains("takes 2 argument(s), got 0") && message.contains("the checker should have caught this"), "{done}");
     }
 
     /// The reason a value is not handed back is not counted against the

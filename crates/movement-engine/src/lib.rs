@@ -85,6 +85,8 @@ pub(crate) mod write_refusal_tests;
 #[cfg(test)]
 mod optional_parameter_tests;
 #[cfg(test)]
+mod plugin_binding_tests;
+#[cfg(test)]
 mod write_warnings_tests;
 
 use serde_json::Value as Json;

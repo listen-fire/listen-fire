@@ -1130,13 +1130,21 @@ impl<'a> ExpressionParser<'a> {
         let params = self.with_newlines(false, |p| {
             let mut params = Vec::new();
             while !p.peek_is_punct(")")? {
+                let param_start = p.peek()?.start;
                 let name = p.read_name("as a closure parameter")?;
+                if let Some(before) = params.last().filter(|p: &&Param| p.optional) {
+                    return fail(crate::stmt::only_the_last_optional_message(&before.name.text, &name.text), param_start);
+                }
+                let optional = p.peek_is_punct("?")?;
+                if optional {
+                    p.advance()?;
+                }
                 let mut type_ = None;
                 if p.peek_is_punct(":")? {
                     p.advance()?;
                     type_ = Some(p.parse_type_marker(&format!("for the parameter '{}'", name.text))?);
                 }
-                params.push(Param { name, type_ });
+                params.push(Param { name, type_, optional });
                 if !p.peek_is_punct(",")? {
                     break;
                 }

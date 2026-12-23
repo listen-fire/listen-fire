@@ -305,7 +305,7 @@ pub fn catalog_text(catalog: &Js) -> String {
         && !plugins.is_empty()
     {
         out.push(String::new());
-        out.push("plugins (use: import { <name> } from plugins, then call it by position, its settings last as one record):".into());
+        out.push("plugins (use: import { <name> } from plugins, then call it by position, its options last):".into());
         for (key, spec) in plugins {
             let name = spec.get("name").and_then(Js::as_str).unwrap_or(key);
             let description = spec.get("description").and_then(Js::as_str).map(|d| format!(": {d}")).unwrap_or_default();
@@ -594,8 +594,8 @@ mod text_tests {
             "  Company",
             "    fields: Name text",
             "",
-            "plugins (use: import { <name> } from plugins, then call it by position, its settings last as one record):",
-            "  render(text, { pageSize? }): A PDF of the text.",
+            "plugins (use: import { <name> } from plugins, then call it by position, its options last):",
+            "  render(text, options?: { pageSize? }): A PDF of the text.",
             "",
             "always connected (a program names each with no connect; see handbook: system:manual):",
             "  manual: -[:Invocations]-> Invocation [fires]",

@@ -26,7 +26,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use movement_parser::ast::{ArmExpression, ClosureExpression, CombinatorArms, CombinatorExpression, CombinatorKind, Statement};
+use movement_parser::ast::{ArmExpression, ClosureExpression, CombinatorArms, CombinatorExpression, CombinatorKind, MovementParam, Statement};
 
 use crate::bindings::{Binding, Closure, Declared, Scope};
 use crate::collection::{OnError, is_member_failure, reported_over};
@@ -52,6 +52,14 @@ struct Arm {
     /// An arm built at run time: its body has no place in the source to be
     /// found at, so a park inside it carries it (an `arm` frame).
     runtime: Option<Code<ClosureExpression>>,
+    /// The one optional parameter an arm may declare: an arm is called with
+    /// none, so it is bound absent.
+    left_out: Option<MovementParam>,
+}
+
+/// The parameter an arm called with no arguments leaves out, if it has one.
+fn left_out_of(params: &[MovementParam]) -> Option<MovementParam> {
+    params.first().filter(|_| crate::call::arity_fits(params, 0)).cloned()
 }
 
 /// How one arm stopped.
@@ -298,6 +306,7 @@ impl Run<'_> {
                             captured: Some(closure.captured.clone()),
                             name: None,
                             runtime: Some(closure.code.clone()),
+                            left_out: left_out_of(&closure.code.ast.params),
                         }),
                         _ => Err(Stop::Thrown(Failure::engine(
                             "MOVENG_RUNTIME",
@@ -315,7 +324,7 @@ impl Run<'_> {
             // Written in place: it captures the scope around it, which the
             // arm's scope is a child of, so there is nothing extra to carry.
             ArmExpression::Closure { closure, .. } => {
-                Ok(Arm { body: Rc::new(closure.body.clone()), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None })
+                Ok(Arm { body: Rc::new(closure.body.clone()), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: left_out_of(&closure.params) })
             }
             ArmExpression::Ref { name, .. } => match scope.resolve(name) {
                 Some(Binding::Closure(closure)) => Ok(Arm {
@@ -324,10 +333,11 @@ impl Run<'_> {
                     captured: Some(closure.captured.clone()),
                     name: Some(name.clone()),
                     runtime: None,
+                    left_out: left_out_of(&closure.code.ast.params),
                 }),
                 Some(Binding::Movement(declared)) => {
                     let (declaration, path) = self.declaration(&declared)?;
-                    if !declaration.params.is_empty() {
+                    if !crate::call::arity_fits(&declaration.params, 0) {
                         return Err(Stop::Thrown(Failure::engine(
                             "MOVENG_RUNTIME",
                             format!(
@@ -339,7 +349,7 @@ impl Run<'_> {
                     // A movement runs against the file scope it was declared
                     // in, not the one that named it here.
                     let file = self.scope_of_file(&declared.file).map(|file| file.capture());
-                    Ok(Arm { body: Rc::new(declaration.body), path, captured: file, name: Some(name.clone()), runtime: None })
+                    Ok(Arm { body: Rc::new(declaration.body), path, captured: file, name: Some(name.clone()), runtime: None, left_out: left_out_of(&declaration.params) })
                 }
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::record::describe);
@@ -361,6 +371,9 @@ impl Run<'_> {
             for (name, binding, held) in captured.capture().own_declared() {
                 env.declare_held(name, binding, held);
             }
+        }
+        if let Some(param) = &arm.left_out {
+            env.declare_at(param.name.clone(), crate::call::absent_binding(), Some(Declared::at(env.written_in(), param.span.start)));
         }
         self.within_named_call(arm.name.as_deref(), self.body(&arm.body, env, address, &arm.path, 0)).await
     }
