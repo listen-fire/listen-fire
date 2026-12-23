@@ -155,6 +155,10 @@ describe('the WASM engine, going too deep', () => {
     const nested = (levels: number, end: string): string =>
       `function m(msg: <inbox-[:message]->>) {\n  x = reduce([${Array(levels).fill('1').join(',')}], (acc, i) => { return { v: acc } }, {})\n  ${end}\n}`;
     expect(await ended(nested(2000, 'return x'))).toBeUndefined();
+    // The asker takes a returned value 128 levels deep, so a deeper one completes the run and says why.
+    const result = await run(nested(2000, 'return x'), undefined);
+    expect('returned' in result).toBe(false);
+    expect(result.returnedUnwritable).toBe('a value nested more than 128 levels deep can not be handed to the host');
     for (const end of ['return 1', 'return x']) {
       // Far past where V8's stack gave out on Node 24 (it holds to about 7000 and varies up to 7500), so the result cannot vary.
       const cause = await ended(nested(20000, end));

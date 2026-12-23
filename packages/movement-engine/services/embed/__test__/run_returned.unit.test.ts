@@ -60,14 +60,74 @@ describe('runMovement returned', () => {
     expect('returnedUnwritable' in result).toBe(false);
   });
 
-  it('says why when the value is nested too deep', async () => {
-    const seeded = Array(3001).fill('1').join(',');
-    const result = await run(fn(`x = reduce([${seeded}], (acc, i) => { return { v: acc } }, {})\nreturn x`));
+  // The depth is counted by walking in a loop: a recursive walk would run out of stack on a deep value.
+  const depthOf = (value: unknown): number => {
+    let levels = 0;
+    let at: unknown = value;
+    while (typeof at === 'object' && at !== null) {
+      const inner: unknown = Array.isArray(at) ? at[0] : Object.values(at)[0];
+      if (inner === undefined) break;
+      levels += 1;
+      at = inner;
+    }
+    return levels;
+  };
+
+  // Nested `levels` deep: the seed is an empty list, so each wrap puts it one level further in.
+  const nested = (levels: number, wrap: string): string =>
+    fn(`x = reduce([${Array(levels).fill('1').join(',')}], (acc, i) => { return ${wrap} }, [])\nreturn x`);
+
+  const WRAPS = ['{ v: acc }', '[acc]', 'i == 1 ? [acc] : { v: acc }'];
+
+  it('returns a value nested as deep as the asker takes it, by default 128 levels', async () => {
+    for (const wrap of WRAPS) {
+      const result = await run(nested(128, wrap));
+      expect('returnedUnwritable' in result).toBe(false);
+      expect(depthOf(result.returned)).toBe(128);
+    }
+  });
+
+  it('says why when the value is nested past what the asker takes', async () => {
+    const result = await run(nested(129, '{ v: acc }'));
     expect('returned' in result).toBe(false);
-    expect(result.returnedUnwritable).toBe('a value nested more than 3000 levels deep can not be handed to the host');
+    expect(result.returnedUnwritable).toBe('a value nested more than 128 levels deep can not be handed to the host');
     const { returnedUnwritable: _, ...rest } = result;
     const { returned: __, ...finished } = await run(fn('return 1'));
     expect(rest).toEqual(finished);
+  });
+
+  describe('with MOVEMENT_MAX_RETURNED_DEPTH set', () => {
+    const before = process.env.MOVEMENT_MAX_RETURNED_DEPTH;
+    afterEach(() => {
+      if (before === undefined) delete process.env.MOVEMENT_MAX_RETURNED_DEPTH;
+      else process.env.MOVEMENT_MAX_RETURNED_DEPTH = before;
+    });
+
+    it('takes a value as deep as 500 levels, a map, a list and a mix', async () => {
+      process.env.MOVEMENT_MAX_RETURNED_DEPTH = '500';
+      for (const wrap of WRAPS) {
+        const result = await run(nested(500, wrap));
+        expect('returnedUnwritable' in result).toBe(false);
+        expect(depthOf(result.returned)).toBe(500);
+      }
+      const past = await run(nested(501, '{ v: acc }'));
+      expect(past.returnedUnwritable).toBe('a value nested more than 500 levels deep can not be handed to the host');
+    });
+
+    it('refuses a setting that is above 500, zero, negative or not a number, before any run', async () => {
+      const hosted = jest.fn();
+      const spy = new Proxy({}, { get: () => hosted });
+      for (const [raw, said] of [
+        ['501', 'MOVEMENT_MAX_RETURNED_DEPTH="501" is more than 500, the largest it can be set to'],
+        ['0', 'MOVEMENT_MAX_RETURNED_DEPTH="0" is not a positive whole number'],
+        ['-1', 'MOVEMENT_MAX_RETURNED_DEPTH="-1" is not a positive whole number'],
+        ['abc', 'MOVEMENT_MAX_RETURNED_DEPTH="abc" is not a positive whole number'],
+      ]) {
+        process.env.MOVEMENT_MAX_RETURNED_DEPTH = raw;
+        await expect(run(fn('return 1'), spy as never)).rejects.toThrow(said);
+      }
+      expect(hosted).not.toHaveBeenCalled();
+    });
   });
 
   it('has no returned member for a function that parks', async () => {

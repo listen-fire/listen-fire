@@ -19,6 +19,7 @@ import { EngineStackRanOut, openEngineSegment } from 'movement-lang';
 import { RunCostCapExceeded } from '../../lib/run_cost';
 import { extractionTierAssignments, runChatModels } from './ai_tiers';
 import { CallDepthExceeded, maxCallDepth } from './call_depth';
+import { maxReturnedDepth } from './returned_depth';
 import { logger } from '../logger';
 import { MovementEngineError, MovementRunFailed, isCheckFailure, type MovementEngineErrorCode } from './errors';
 import { servedHostMethods } from './host';
@@ -506,6 +507,8 @@ function segmentInput(
       ...(args !== undefined ? { args } : {}),
       // A host reads what the function returned, on the segment that finishes it.
       recordsReturned: true,
+      // How deep a value the host takes back as `returned` (returned_depth.ts).
+      maxReturnedDepth: maxReturnedDepth(),
       // The segment the run host opened: every host request names it.
       segmentId: context.segmentId,
       ...(input.credentialIds !== undefined ? { credentialIds: input.credentialIds } : {}),
