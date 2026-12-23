@@ -305,7 +305,18 @@ export interface EmbeddedRunOutcome {
   tenant: string;
   program: string;
   movement: string;
-  outcome: { ok: true; writes: MovementWriteRecord[]; spentMicrodollars: number; parked: boolean } | { ok: false; error: string };
+  outcome:
+    | {
+        ok: true;
+        writes: MovementWriteRecord[];
+        spentMicrodollars: number;
+        parked: boolean;
+        /** What the function returned (`MovementRunResult.returned`); absent when it returned nothing or parked. */
+        returned?: unknown;
+        /** Why a returned value has no plain form (`MovementRunResult.returnedUnwritable`). */
+        returnedUnwritable?: string;
+      }
+    | { ok: false; error: string };
 }
 
 /** An arrival a listen could not judge (its filter reads a field the module
@@ -730,7 +741,17 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   const outcomeOf = (run: EmbeddedRun, result: MovementRunResult): EmbeddedRunOutcome => {
     run.spentMicrodollars = result.runSpentMicrodollars ?? run.spentMicrodollars + (result.spentMicrodollars ?? 0);
-    return { ...namesOf(run), outcome: { ok: true, writes: result.writes, spentMicrodollars: run.spentMicrodollars, parked: result.parked === true } };
+    return {
+      ...namesOf(run),
+      outcome: {
+        ok: true,
+        writes: result.writes,
+        spentMicrodollars: run.spentMicrodollars,
+        parked: result.parked === true,
+        ...('returned' in result ? { returned: result.returned } : {}),
+        ...(result.returnedUnwritable !== undefined ? { returnedUnwritable: result.returnedUnwritable } : {}),
+      },
+    };
   };
 
   const failureOf = (run: EmbeddedRun, error: string): EmbeddedRunOutcome => ({ ...namesOf(run), outcome: { ok: false, error } });

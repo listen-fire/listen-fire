@@ -551,6 +551,31 @@ listen to manual-[:Invocations]-> fire file
     expect(await host.run('globex', { program: 'file' })).toEqual([]);
   });
 
+  it("carries what a manual run's function returned, and nothing for one that parks", async () => {
+    const { host, notes } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const program = (body: string) => `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function go(run: <manual-[:Invocations]->>) {
+  ${body}
+}
+
+listen to manual-[:Invocations]-> fire go
+`;
+    await host.save('acme', { name: 'done', source: program('return "done"') });
+    await host.save('acme', { name: 'later', source: program('await sleep(1h)\n  return "late"') });
+
+    const [done] = await host.run('acme', { program: 'done' });
+    expect(done?.outcome).toMatchObject({ ok: true, parked: false, returned: 'done' });
+
+    const [later] = await host.run('acme', { program: 'later' });
+    expect(later?.outcome).toMatchObject({ ok: true, parked: true });
+    expect(later !== undefined && later.outcome.ok && 'returned' in later.outcome).toBe(false);
+  });
+
   it('refuses a module that is not among its modules', async () => {
     const { host } = setup();
     const other = notesModule([], new Map());
