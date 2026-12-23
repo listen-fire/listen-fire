@@ -739,10 +739,12 @@ impl SlotClient {
                 let (program, args) = process.command.split_first().ok_or_else(|| format!("{label} has neither a command nor a url"))?;
                 // The host's models door too, as the externals listen-fire starts are
                 // told it: a judge module asks its model calls there.
+                let asker = crate::host_tokens::Asker { name: name.to_string(), declares_models: process.declares_models, role: crate::core::Slot::of(kind) };
+                let host_token = crate::host_tokens::token_for(&format!("role:{kind}:{name}"), asker)?;
                 let own = [("PATH".to_string(), std::env::var("PATH").unwrap_or_default()), ("MODULE_TOKEN".to_string(), token.clone())]
                     .into_iter()
                     .chain(crate::serve::externals_host_url().map(|url| ("LF_HOST_URL".to_string(), url.to_string())))
-                    .chain(crate::serve::host_token().map(|token| ("LF_HOST_TOKEN".to_string(), token.to_string())));
+                    .chain([("LF_HOST_TOKEN".to_string(), host_token)]);
                 // A Node module's install entry `env` is read again at each spawn, with its command.
                 let env = match &node {
                     Some(_) => own.collect(),
@@ -1268,7 +1270,7 @@ mod tests {
     #[cfg(feature = "serve")]
     #[test]
     fn a_process_role_module_s_answer_past_the_limit_is_refused_by_name() {
-        let process = |padding| ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open"]), padding)), auth_field: None, node: None };
+        let process = |padding| ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open"]), padding)), auth_field: None, node: None, declares_models: false };
         let held = |padding, most| SlotClient::start("limiter", "acme_limits", &process(padding), &BTreeMap::new()).unwrap().answering_at_most(most).answering_within(Duration::from_secs(5));
         let refused = held(5_000, 1_000).call("limiter.open", Obj::new()).unwrap_err();
         assert_eq!(refused.code, crate::role_contract::ROLE_ANSWER_TOO_LARGE, "{refused:?}");
@@ -1282,7 +1284,7 @@ mod tests {
     /// A client made the way production makes one: `SlotClient::start`, no limit set by the test.
     #[cfg(feature = "serve")]
     fn started_as_production_does(role: &str, padding: usize) -> SlotClient {
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(crate::slot_server::manifest("acme_role", role, &[&format!("{role}.ask")]), padding)), auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(crate::slot_server::manifest("acme_role", role, &[&format!("{role}.ask")]), padding)), auth_field: None, node: None, declares_models: false };
         SlotClient::start(role, "acme_role", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(60))
     }
 
@@ -1374,7 +1376,7 @@ mod tests {
         if let Js::Obj(fields) = &mut manifest {
             fields.insert("padding".to_string(), Js::str(&"x".repeat(past)));
         }
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(manifest, 0)), auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering_padded(manifest, 0)), auth_field: None, node: None, declares_models: false };
         let refused = SlotClient::start("files", "acme_role", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(60)).call("files.ask", Obj::new()).err().expect("a manifest past the limit is refused");
         assert_eq!(refused.code, crate::role_contract::ROLE_ANSWER_TOO_LARGE, "{refused:?}");
     }
@@ -1385,7 +1387,7 @@ mod tests {
     /// that call is answered.
     #[test]
     fn a_call_is_answered_while_a_manifest_read_on_the_callers_thread_stands_still() {
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(limiter_answering()), auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(limiter_answering()), auth_field: None, node: None, declares_models: false };
         let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(5));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _entered = runtime.enter();
@@ -1532,7 +1534,7 @@ mod tests {
 
     #[test]
     fn a_process_role_modules_first_call_carries_no_setting_when_the_install_holds_a_key() {
-        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: None, env: BTreeMap::new(), node: None };
+        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: None, env: BTreeMap::new(), node: None, declares_models: false };
         let first = |fields: &[(&str, &str)]| {
             let fields: BTreeMap<String, String> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let client = SlotClient::start("limiter", "probe", &process, &fields).unwrap();
@@ -1552,7 +1554,7 @@ mod tests {
 
     #[test]
     fn a_process_role_module_is_sent_every_setting_of_its_install_after_its_first_call() {
-        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: Some("server_secret".into()), env: BTreeMap::new(), node: None };
+        let process = ProcessModule { command: vec!["node".into(), "module.js".into()], dir: PathBuf::from("."), url: None, auth_field: Some("server_secret".into()), env: BTreeMap::new(), node: None, declares_models: false };
         let fields: BTreeMap<String, String> =
             [("model", "m"), ("region", "eu"), ("project", "p"), ("server_secret", "proves-listen-fire"), ("outgoing_token", "held-back"), ("credentials", "named like a declaration")].map(|(k, v)| (k.to_string(), v.to_string())).into();
         let client = SlotClient::start("ocr", "probe", &process, &fields).unwrap();
@@ -1903,7 +1905,7 @@ mod tests {
         if let Js::Obj(members) = &mut manifest {
             members.insert("credentials".into(), Js::parse(format!("[{}]", GOOGLE_FOR_A_PROCESS).as_bytes()).unwrap());
         }
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering(manifest)), auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(answering(manifest)), auth_field: None, node: None, declares_models: false };
         let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap();
         let refused = client.call("limiter.open", Obj::new()).unwrap_err();
         assert_eq!(refused.code, crate::oauth2::DECLARATION_REFUSED);

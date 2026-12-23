@@ -33,7 +33,7 @@ fn deliver_public_redirect(_: &std::path::Path, _: &str) -> (u16, String) {
 use crate::obj;
 use crate::project::Project;
 use crate::runs::{DEFAULT_PORT, Opening, Role, RunOutcome, Session, WORK_ROWS_PER_DRAIN, open_session};
-use crate::serve::{HOST_TOKEN, HOST_URL, MODELS_DOOR_URL, externals_host_url, host_token};
+use crate::serve::{HOST_URL, MODELS_DOOR_URL, externals_host_url};
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// The OCR door's limit: a module's file, base64 (a 64 MB PDF, the
@@ -65,13 +65,12 @@ pub async fn open_models_door() -> Result<(), String> {
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("the models door: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let _ = HOST_TOKEN.set(crate::http_out::hex(&crate::http_out::random_bytes(24)?));
     let _ = MODELS_DOOR_URL.set(format!("http://127.0.0.1:{port}"));
     tokio::task::spawn_local(crate::http::serve(listener, body_limit, move |request| {
         async move {
             if request.method == "POST" {
                 match segments(&request.path, "/api/public/adapter/").as_deref() {
-                    Some([_, "models"]) => return models_door(&request).await,
+                    Some([module, "models"]) => return models_door(module, &request).await,
                     Some([_, "ocr"]) => return ocr_door(&request).await,
                     Some([_, crate::records_door::DOOR_VERB]) => return records_door(&request),
                     Some([module, crate::plugin_answers::DOOR_VERB]) => return plugins_door(module, &request),
@@ -210,7 +209,6 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     let listener = TcpListener::bind((bind.as_str(), port)).await.map_err(|e| format!("{bind}:{port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let _ = HOST_URL.set(format!("http://127.0.0.1:{port}"));
-    let _ = HOST_TOKEN.set(crate::http_out::hex(&crate::http_out::random_bytes(24)?));
     let env: Vec<(String, String)> = std::env::vars().collect();
     crate::movements_slot::require_watch(&project, &env, "listen-fire serve")?;
     let role = if doors_only { Role::Doors } else { Role::Serve };
@@ -589,7 +587,7 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
     }
 
     match segments(&request.path, "/api/public/adapter/").as_deref() {
-        Some([_, "models"]) => return Ok(models_door(&request).await),
+        Some([module, "models"]) => return Ok(models_door(module, &request).await),
         Some([_, "ocr"]) => return Ok(ocr_door(&request).await),
         Some([_, crate::records_door::DOOR_VERB]) => return Ok(records_door(&request)),
         Some([module, crate::plugin_answers::DOOR_VERB]) => return Ok(plugins_door(module, &request)),
@@ -715,15 +713,24 @@ async fn hook_queued(session: &Session, delivery: Delivery<'_>, notify: &dyn Fn(
     Response::json(202, &Js::Obj(body))
 }
 
+/// Who holds the token a door request presents; None for one this process never made.
+fn holders_of_request(request: &Request) -> Option<Vec<crate::host_tokens::Asker>> {
+    request.headers.iter().find(|(k, _)| k == "authorization").and_then(|(_, v)| crate::host_tokens::holders_of(v))
+}
+
 /// The models door: a model call by the models slot's module, for an
 /// external this process started (it holds LF_HOST_TOKEN). Served by `listen-fire
 /// serve`'s listener, and alone outside it (`open_models_door`).
-async fn models_door(request: &Request) -> Response {
-    let presented = request.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
-    let expected = host_token().map(|t| format!("Bearer {t}"));
-    let held = matches!((presented, &expected), (Some(presented), Some(expected)) if crate::inbound::same_secret(presented, expected));
-    if !held {
+async fn models_door(module: &str, request: &Request) -> Response {
+    let Some(holders) = holders_of_request(request) else {
         return Response::json(401, &Js::Obj(obj! { "error" => Js::str("unauthorized") }));
+    };
+    let segment = match decoded(module) {
+        Ok(segment) => segment,
+        Err(message) => return Response::json(400, &Js::Obj(obj! { "error" => Js::str("bad_request"), "message" => Js::Str(message) })),
+    };
+    if let Err(message) = crate::host_tokens::may_ask_models(&holders, &segment) {
+        return Response::json(403, &Js::Obj(obj! { "error" => Js::str("capability_not_lent"), "message" => Js::Str(message) }));
     }
     let body = match Js::parse(&request.body) {
         Ok(body) => body,
@@ -739,8 +746,7 @@ async fn models_door(request: &Request) -> Response {
 /// process started (it holds LF_HOST_TOKEN): its `ctx.ocr` (crate::ocr).
 async fn ocr_door(request: &Request) -> Response {
     let presented = request.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
-    let expected = host_token().map(|t| format!("Bearer {t}"));
-    if expected.is_none() || presented != expected.as_deref() {
+    if presented.and_then(crate::host_tokens::holders_of).is_none() {
         return Response::json(401, &Js::Obj(obj! { "error" => Js::str("unauthorized") }));
     }
     if request.too_large {
@@ -758,8 +764,7 @@ async fn ocr_door(request: &Request) -> Response {
 /// module this process started (it holds LF_HOST_TOKEN): crate::records_door.
 fn records_door(request: &Request) -> Response {
     let presented = request.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
-    let expected = host_token().map(|t| format!("Bearer {t}"));
-    if expected.is_none() || presented != expected.as_deref() {
+    if presented.and_then(crate::host_tokens::holders_of).is_none() {
         return Response::json(401, &Js::Obj(obj! { "error" => Js::str("unauthorized") }));
     }
     let body = match Js::parse(&request.body) {
@@ -774,8 +779,7 @@ fn records_door(request: &Request) -> Response {
 /// (`plugins.invalidate`, crate::plugin_answers).
 fn plugins_door(module: &str, request: &Request) -> Response {
     let presented = request.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
-    let expected = host_token().map(|t| format!("Bearer {t}"));
-    if expected.is_none() || presented != expected.as_deref() {
+    if presented.and_then(crate::host_tokens::holders_of).is_none() {
         return Response::json(401, &Js::Obj(obj! { "error" => Js::str("unauthorized") }));
     }
     let (module, body) = match (decoded(module), Js::parse(&request.body)) {

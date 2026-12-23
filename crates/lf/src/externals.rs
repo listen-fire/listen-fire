@@ -145,12 +145,21 @@ pub struct ExternalManifest {
     /// not from the release's folder gets a process of its own.
     #[serde(default)]
     pub trusted: bool,
+    /// What it declares it keeps (`capabilities: [models]`), as a package's `lf.capabilities` does; a process
+    /// module is answered at the host's models door only when it declares `models` (crate::host_tokens).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 /// serve-module's runtime (module-kit's `engines`).
 pub const MODULE_RUNTIME: &str = "node 24";
 
 impl ExternalManifest {
+    /// Whether `capabilities` names `models`; a name this listen-fire does not lend is no declaration of it.
+    pub fn declares_models(&self) -> bool {
+        crate::capabilities::declared_names(self.capabilities.iter().map(String::as_str)).is_ok_and(|declared| declared.contains(&crate::capabilities::Capability::Models))
+    }
+
     /// A settings file of only `name:` and `component:`, every other field
     /// its serde default.
     pub fn of_component(name: &str, component: &str) -> ExternalManifest {
@@ -390,9 +399,9 @@ pub fn core_modules_in(dir: &Path) -> Result<Vec<crate::core::CoreModule>, Strin
         .filter(|e| e.manifest.kind == CORE_KIND)
         .map(|e| crate::core::CoreModule {
             slot: e.manifest.slot.as_deref().and_then(crate::core::Slot::of).expect("a core manifest's slot is validated"),
-            settings: std::borrow::Cow::Owned(e.manifest.settings),
-            fills: crate::core::Fills::Process(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field), node: None }),
+            fills: crate::core::Fills::Process(crate::core::ProcessModule { declares_models: e.manifest.declares_models(), command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field), node: None }),
             name: std::borrow::Cow::Owned(e.manifest.name),
+            settings: std::borrow::Cow::Owned(e.manifest.settings),
         })
         .collect())
 }
@@ -950,13 +959,12 @@ fn may_offer_plugins(external: &External) -> bool {
     external.manifest.kind == "plugin" || external.manifest.component.is_some()
 }
 
-/// Whether an external may ask the host's models door, which a program's text does not show: a plugin
-/// run as a process (it is lent `ctx.models`), or an installed component whose manifest declares the
-/// `models` capability. An adapter served as a module is lent the door too, but nothing declares that it
-/// asks, so it is not counted: every project with a served adapter would be held to a models module.
+/// Whether an external may ask the host's models door, which a program's text does not show: one whose settings
+/// file (`capabilities:`, for a process, a served module or a Node module) or installed component manifest
+/// declares the `models` capability. An adapter served as a module is lent the door too, but nothing
+/// declares that it asks unless it says so, so it is not counted: every project with a served adapter would be held to a models module.
 pub fn may_ask_a_model(external: &External) -> bool {
-    let process = external.manifest.url.is_none() && external.manifest.component.is_none();
-    if process && external.manifest.kind == "plugin" {
+    if external.manifest.declares_models() {
         return true;
     }
     let Some(registry) = external.installed.as_ref().and_then(|installed| installed.locked.registry()) else { return false };
@@ -1419,11 +1427,19 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
     if let Some(url) = base_url_override.filter(|_| external.manifest.module.is_some()) {
         own_env.insert("MODULE_BASE_URL_OVERRIDE".into(), url.to_string());
     }
+    let asker = crate::host_tokens::Asker { name: name.clone(), declares_models: external.manifest.declares_models(), role: None };
+    let shareable = external.manifest.module.as_ref().is_some_and(|module| {
+        shares_host(&external.manifest, &served_from(&project.root, module))
+            && crate::module_hosts::is_mount_path(name)
+            && own_env.keys().all(|k| crate::module_hosts::PER_MODULE_ENV.contains(&k.as_str()))
+    });
+    let token_key = if shareable { "shared".to_string() } else { format!("own:{name}") };
+    let host_token = crate::host_tokens::token_for(&token_key, asker)?;
     let host_env: Vec<(String, String)> = [("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]
         .into_iter()
         .chain(crate::remote_slots::browser_env())
         .chain(crate::serve::externals_host_url().map(|url| ("LF_HOST_URL".to_string(), url.to_string())))
-        .chain(crate::serve::host_token().map(|token| ("LF_HOST_TOKEN".to_string(), token.to_string())))
+        .chain([("LF_HOST_TOKEN".to_string(), host_token)])
         .collect();
     let launch = |command_line: &[String], dir: &Path, env: Vec<(String, String)>| -> Result<Launch, String> {
         let (program, args) = command_line.split_first().ok_or_else(|| format!("external \"{name}\" has no command"))?;
@@ -1436,9 +1452,6 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
     let from = served_from(&project.root, module);
     let module = from.text().to_string();
     let serve = serve_module_command(project, name)?;
-    let shareable = shares_host(&external.manifest, &from)
-        && crate::module_hosts::is_mount_path(name)
-        && own_env.keys().all(|k| crate::module_hosts::PER_MODULE_ENV.contains(&k.as_str()));
     if shareable {
         let mount = Mount { path: name.clone(), module, dir: external.dir.clone(), env: own_env };
         return Ok(Reach::Process(ModuleProcess::shared(mount, launch(&serve, &project.root, host_env)?)));
@@ -1984,6 +1997,14 @@ fn serve_module_command(project: &Project, external: &str) -> Result<Vec<String>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_settings_file_with_capabilities_reads_on_any_release() {
+        let read = |text: &str| serde_yaml::from_str::<ExternalManifest>(text).unwrap();
+        assert!(read("name: acme\ncommand: [./run]\ncapabilities: [models]\n").declares_models());
+        assert!(!read("name: acme\ncommand: [./run]\n").declares_models(), "a file without the field declares nothing");
+        assert!(!read("name: acme\ncommand: [./run]\ncapabilities: [state]\n").declares_models());
+    }
 
     /// I6: the field a package names is found in a credential whatever its letter case, as every field name is.
     #[cfg(feature = "wasm")]

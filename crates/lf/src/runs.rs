@@ -3532,7 +3532,7 @@ mod tests {
         lock.modules.insert("files=@lf/s3".into(), entry);
         let [held] = lock.installed(std::path::Path::new("/p")).try_into().unwrap();
         let installed = crate::core::CoreModule::installed(&held, crate::core::Slot::Files);
-        let process = crate::core::ProcessModule { dir: std::path::PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some("http://127.0.0.1:1".into()), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: std::path::PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some("http://127.0.0.1:1".into()), auth_field: None, node: None, declares_models: false };
         let store = crate::backend::StoreSpec::Module { name: "@acme/store".into(), process: process.clone(), settings: Default::default() };
 
         let refused = stored_files_under(&store, &installed).err().expect("refused");

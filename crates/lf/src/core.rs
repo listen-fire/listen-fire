@@ -277,6 +277,8 @@ pub struct ProcessModule {
     pub auth_field: Option<String>,
     /// An installed Node module: its command is read from its package and checked as it starts, never before.
     pub node: Option<crate::node_start::NodeStart>,
+    /// Whether its settings file or install entry declares `models` (crate::host_tokens).
+    pub declares_models: bool,
 }
 
 const fn built_in(name: &'static str, slot: Slot, settings: &'static [Setting]) -> CoreModule {
@@ -1164,7 +1166,7 @@ mod tests {
     }
 
     fn process_module(name: &str, slot: Slot) -> CoreModule {
-        let process = ProcessModule { dir: PathBuf::from("/p/externals/x"), command: vec!["./store".into()], env: BTreeMap::new(), url: None, auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("/p/externals/x"), command: vec!["./store".into()], env: BTreeMap::new(), url: None, auth_field: None, node: None, declares_models: false };
         CoreModule { name: Cow::Owned(name.into()), slot, settings: Cow::Owned(Vec::new()), fills: Fills::Process(process) }
     }
 

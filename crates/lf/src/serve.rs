@@ -31,14 +31,6 @@ pub fn host_url() -> Option<&'static str> {
     HOST_URL.get().map(String::as_str)
 }
 
-/// The token this process's doors take from the externals it starts
-/// (LF_HOST_TOKEN), for the models door.
-pub(crate) static HOST_TOKEN: OnceLock<String> = OnceLock::new();
-
-pub fn host_token() -> Option<&'static str> {
-    HOST_TOKEN.get().map(String::as_str)
-}
-
 /// Outside `listen-fire serve` (a plain `listen-fire run`, `resume`, `drain`, …): a loopback
 /// listener with the models door alone, so a module can still ask the
 /// host for a model call.

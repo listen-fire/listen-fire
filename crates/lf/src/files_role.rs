@@ -216,7 +216,7 @@ mod tests {
     /// A store whose files the fake keeps as an installed module, with the table of stored files at `dir`.
     fn installed(dir: &Path, hostile: impl Fn(&str, &Js) -> Option<Answer> + Send + 'static) -> (Documents, Asked) {
         let (url, asked) = fake(hostile);
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = SlotClient::start("files", "acme_keeping", &process, &Default::default())
             .unwrap()
             .answering_within(std::time::Duration::from_secs(5))
@@ -455,7 +455,7 @@ mod tests {
     fn a_get_or_a_delete_never_sent_to_the_module_fails_saying_it_was_not_sent() {
         use module_component::ComponentError;
         let (url, asked) = fake(honest);
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = SlotClient::start("files", "acme_keeping", &process, &Default::default()).unwrap();
         for failed in [ComponentError::Busy { running: 8, waiting: 32 }, ComponentError::WaitedOut(std::time::Duration::from_secs(3)), ComponentError::NotSent("listen-fire stopped this copy of the module".into())] {
             let never = || Err(crate::slot_client::component_failure("the files module acme_keeping", failed.clone()));

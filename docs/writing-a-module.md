@@ -767,7 +767,7 @@ Everything below imports from the kit's packages, never from a path in this repo
 | `SlotRefusal`, `SlotAnswer` | `@listen-fire/module-runtime/module_wire/slot_answer` |
 | `serveSlot`, `SlotClient`, `commonSlotCases`, `judgeSlotCases` (the conformance cases) | `@listen-fire/module-runtime/module-wire` |
 
-The `lf` block in that `package.json` names the role, the file the build writes, and what the module is lent. A models module lists the hosts it sends requests to instead, as `"reaches": ["api.example.com"]`. Only a judge may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)).
+The `lf` block in that `package.json` names the role, the file the build writes, and what the module is lent. A models module lists the hosts it sends requests to instead, as `"reaches": ["api.example.com"]`. A judge, an adapter or a plugin may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)); a module that fills any other role may not.
 
 **The answer function** in `judge_role.ts` takes the method name and its parameters and returns the result. It refuses with a `SlotRefusal` and a code, such as `bad_request`:
 

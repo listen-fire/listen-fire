@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn a_write_back_in_the_quiet_after_a_stalled_call_still_reaches_the_module() {
         let (url, methods) = module_stalling_on_resolve();
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let module = ProcessSecrets::start_within("acme_vault", &process, &BTreeMap::new(), Duration::from_millis(150)).unwrap();
         assert!(module.resolve("acme").unwrap_err().contains("did not answer within"));
         let refused = module.resolve("acme").unwrap_err();

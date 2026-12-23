@@ -1616,7 +1616,7 @@ mod tests {
     fn a_built_in_parts_entry_is_named_by_its_role_and_name_and_a_projects_own_module_by_its_bare_name() {
         use crate::core::{builtin, CoreModule, ProcessModule, Slot, POSTGRES_STORE};
         assert_eq!(core_entry_name(builtin(Slot::Store, POSTGRES_STORE).unwrap()), "store_postgres");
-        let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None, node: None };
+        let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None, node: None, declares_models: false };
         let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), fills: crate::core::Fills::Process(process) };
         assert_eq!(core_entry_name(&vault), "acme_vault");
     }

@@ -1674,7 +1674,7 @@ mod tests {
     #[test]
     fn a_files_module_keeps_the_documents_instead_of_the_folder() {
         let (url, methods) = fake_files_module();
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
         let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
         let documents = Documents::with_module(&dir, Some(client));
@@ -2404,7 +2404,7 @@ mod tests {
     #[cfg(feature = "serve")]
     fn module_documents(dir: &Path) -> (Documents, Arc<Mutex<Vec<String>>>) {
         let (url, methods) = fake_files_module();
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
         (Documents::with_module(dir, Some(client)), methods)
     }
@@ -2502,7 +2502,7 @@ mod tests {
             let row = StoredFile { file_id: "rival".into(), stored_at: 1, run: None, size: 41, from: None, kind: FileKind::Stored };
             *seen.lock().unwrap() = Some(rows.record("local", &row, 100).unwrap());
         }));
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
         let documents = Documents::with_module(&dir, Some(client)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap())).with_tenant_limit(100);
         let file = put_of(&documents, "local", Some(60), Generated::of(60).0).unwrap();
@@ -2520,7 +2520,7 @@ mod tests {
     fn an_id_a_module_chose_that_begins_like_a_pending_row_is_refused_and_the_row_stays_pending() {
         let dir = temp_dir();
         let (url, _) = fake_files_module();
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
         let documents = Documents::with_module(&dir, Some(client)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap()));
         let Rows::Table(rows) = &documents.rows else { panic!("no table") };
@@ -2539,7 +2539,7 @@ mod tests {
     fn a_stream_put_into_a_files_module_lets_the_runtime_run_while_the_module_answers() {
         let dir = temp_dir();
         let (url, _) = fake_files_module();
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
         let documents = Documents::with_module(&dir, Some(client));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -2567,7 +2567,7 @@ mod tests {
     fn a_put_with_no_answer_keeps_its_pending_row_and_one_the_module_answered_a_failure_forgets_it() {
         let dir = temp_dir();
         let (url, _) = fake_files_module();
-        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap().answering_within(std::time::Duration::from_millis(500));
         let documents = Documents::with_module(&dir, Some(client)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap())).with_tenant_limit(100);
         let Rows::Table(rows) = &documents.rows else { panic!("no table") };

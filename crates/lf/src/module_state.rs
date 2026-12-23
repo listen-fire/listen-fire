@@ -1110,7 +1110,7 @@ mod tests {
 
     #[test]
     fn a_store_module_keeps_no_module_state() {
-        let spec = StoreSpec::Module { name: "acme-store".into(), process: crate::core::ProcessModule { dir: Default::default(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: None }, settings: Default::default() };
+        let spec = StoreSpec::Module { name: "acme-store".into(), process: crate::core::ProcessModule { dir: Default::default(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: None, declares_models: false }, settings: Default::default() };
         assert_eq!(ModuleStateStore::open(&spec).err().unwrap(), "the store module \"acme-store\" keeps no module state");
     }
 

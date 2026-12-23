@@ -2220,8 +2220,11 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   of requests to outside systems (`maxRunRequests`, [run limits](run-limits.md#requests-to-outside-systems)).
   An answer with none, or one that cannot be read, counts 1. The host takes the
   number on the module's word. The module kit states it on every answer for you.
-- **The host's models.** A module that declares `"hostModels": true` may ask
-  the host's models slot for a model call:
+- **The host's models.** A module that declares `models` may ask the host's
+  models slot for a model call. It declares it as `capabilities: [models]`:
+  in the `lf.capabilities` of an installed package, in the lock manifest, or in
+  its `lf-external.yaml` when it runs as a process the host starts. The
+  manifest answer's `hostModels` member is not read by listen-fire.
 
   ```
   POST {listen-fire}/api/public/adapter/{adapterType}/models
@@ -2229,10 +2232,28 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   → { "text": "…", "cost": [{ "microdollars": 812, "label": "anthropic/claude-sonnet-5" }] }
   ```
 
-  Authentication is the push doors'. A `schema` (a JSON schema, with
-  `toolName` and `toolDescription`) asks for the reply as `data`. The door
-  bills no run itself: add its `cost` to the `cost` of the answer whose work
-  asked it. The module kit does both for you.
+  Each process the host starts holds a token of its own in `LF_HOST_TOKEN`,
+  sent as `Authorization: Bearer <token>`. The OCR, records, plugins and
+  limits doors take it as the models door does. A token this host never made
+  is answered 401 at every door. The models door answers 403 to a holder that
+  does not declare `models`:
+
+  ```json
+  { "error": "capability_not_lent", "message": "acme_crm asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)" }
+  ```
+
+  Modules the host runs in one shared Node process hold one token between
+  them, so the door tells the holders apart by the module name in the path: a
+  mount that does not declare `models` is refused though its neighbour in the
+  same process declares it. A module that fills the models role is not
+  answered, since it is what answers.
+
+  A `schema` (a JSON schema, with `toolName` and `toolDescription`) asks for
+  the reply as `data`. The door bills no run itself: add its `cost` to the
+  `cost` of the answer whose work asked it. The module kit does both for you.
+  A run is charged that cost only while a step of that run is calling the
+  module. An ask made at any other time (a listen's poll, a webhook's set up, a
+  probe made by `check`) is answered and its cost is charged to no run.
 - **The host's OCR.** Any module the host started may ask its ocr slot for
   the text of a scanned PDF or an image ([ocr-slot.md](ocr-slot.md)):
 

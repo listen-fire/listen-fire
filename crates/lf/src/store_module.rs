@@ -709,7 +709,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the store module never listened on {}", socket.display());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let process = ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None, node: None };
+        let process = ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None, node: None, declares_models: false };
         ProcessStore::start("acme_store", &process, &Default::default()).unwrap()
     }
 

@@ -430,10 +430,11 @@ test('listen-fire run: a models module answer without its token usage is refused
 
 // A plugin module in the project's externals that asks the host for a model call (`ctx.models`), and a
 // program that imports it. `dir` is the example project, whose own program is taken away.
-function writeGreeterPlugin(dir: string, options: { asksModel: boolean } = { asksModel: true }): void {
+function writeGreeterPlugin(dir: string, options: { asksModel: boolean; declaresModels?: boolean } = { asksModel: true }): void {
   rmSync(join(dir, 'movements/companies.mvt'));
   mkdirSync(join(dir, 'externals/greeter'));
-  writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\n');
+  const declaresModels = options.declaresModels ?? options.asksModel;
+  writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), `name: greeter\nkind: plugin\nmodule: ./greeter.ts\n${declaresModels ? 'capabilities: [models]\n' : ''}`);
   writeFileSync(
     join(dir, 'externals/greeter/greeter.ts'),
     `module.exports = {
@@ -527,17 +528,33 @@ test('listen-fire run: a plugin no program imports does not make an unconnected 
   }
 });
 
-// A process plugin declares nowhere whether it asks a model, so any plugin a program imports holds an
-// added models module to being connected, whether or not this plugin ever asks. The refusal names the command.
-test('listen-fire run: a plugin that asks no model, with the models module added and not connected, is refused before any run, naming the command', async () => {
+// A process plugin that declares no `models` is not counted as one that may ask, so an added models module
+// that is not connected does not hold the project back.
+test('listen-fire run: a plugin that declares no models, with the models module added and not connected, runs clean', async () => {
   const at = await withAnthropicModels(project(), { connect: false });
   try {
     writeGreeterPlugin(at.dir, { asksModel: false });
     const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
-    assert.notEqual(run.code, 0, run.out);
-    assert.match(run.out, NOT_CONNECTED);
-    await assertNoRunRecorded(at.dir);
+    assert.equal(run.code, 0, run.out);
+    assert.doesNotMatch(run.out, /ROLE_MODULE_NOT_READY/);
   } finally {
+    await at.close();
+  }
+});
+
+// A newer host and an older module: a process plugin that asks the door without declaring `models` is
+// refused by name, and no model is reached.
+test('listen-fire run: an older process plugin that asks without declaring is refused by name', async () => {
+  const fake = await fakeAnthropic(8, ANSWER);
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
+  try {
+    writeGreeterPlugin(at.dir, { asksModel: true, declaresModels: false });
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    assert.match(run.out, /greeter asked for a model but does not declare models in lf\.capabilities\. \(MODULE_CAPABILITY_NOT_LENT\)/);
+    assert.equal(fake.received.length, 0, 'no model was reached');
+    assert.ok(!companies(at.dir).includes(ANSWER));
+  } finally {
+    fake.close();
     await at.close();
   }
 });

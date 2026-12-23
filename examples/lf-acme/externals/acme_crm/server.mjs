@@ -46,7 +46,12 @@ const hostUrl = process.env.LF_HOST_URL;
 // With ACME_CRM_HOLD_MS, the CRM is counted at the host's limits door, one call at a time, and a
 // write takes its place there and keeps it that long before it is made: a test stops listen-fire
 // while the place is held.
+// The name this adapter answers to: a test serves a second copy of it under another.
+const adapterType = process.env.ACME_CRM_NAME ?? 'acme_crm';
 const holdMs = Number(process.env.ACME_CRM_HOLD_MS ?? 0);
+// With ACME_CRM_ASK_MODEL, a company's creation first asks the host's models door for a name, and
+// keeps the door's answer (`state.asked`) whatever its status, and what each door says to a token this host never made.
+const asksModel = Boolean(process.env.ACME_CRM_ASK_MODEL);
 
 const COMPANY = 'Company';
 const NOTE = 'Note';
@@ -57,7 +62,7 @@ const APPROVALS_EDGE = 'Approvals';
 
 function readState() {
   const state = statePath && existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
-  return { companies: state.companies ?? [], comments: state.comments ?? [], approvals: state.approvals ?? [], notes: state.notes ?? [], writes: state.writes ?? [], stamps: state.stamps ?? [] };
+  return { companies: state.companies ?? [], comments: state.comments ?? [], approvals: state.approvals ?? [], notes: state.notes ?? [], writes: state.writes ?? [], stamps: state.stamps ?? [], asked: state.asked ?? [] };
 }
 
 const threadKey = (company) => `thread:${company}`;
@@ -198,7 +203,7 @@ const METHODS = {
     protocolVersion: 2,
     // Arrivals on a root edge name no key: a host must speak 2.6 to read them.
     protocolMinor: 6,
-    adapterType: 'acme_crm',
+    adapterType,
     supportedTriggers: ['webhook'],
     runtimeCapabilities: { traversal: { incoming: false, edgeProperties: false }, resources: false },
     methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),
@@ -251,7 +256,7 @@ const METHODS = {
     const company = position?.identity?.recordId;
     return readState()
       .comments.filter((c) => c.thread === company)
-      .map((c) => ({ position: { adapterType: 'acme_crm', recordType: COMMENT, identity: { kind: 'stable', recordId: c.id, data: { Id: c.id, Text: c.Text } } } }));
+      .map((c) => ({ position: { adapterType, recordType: COMMENT, identity: { kind: 'stable', recordId: c.id, data: { Id: c.id, Text: c.Text } } } }));
   },
   createRecord: async ({ recordType, fields: written, mutationContext }) => {
     const fields = await withFileContents(written);
@@ -264,7 +269,21 @@ const METHODS = {
       state.stamps.push({ externalId: note.id, occurredAt: mutationContext?.occurredAt });
       writeState(state);
       echo(() => noteArrival(note, new Date().toISOString()));
-      return { adapterType: 'acme_crm', externalId: note.id, recordType, data: { Id: note.id, Text: note.Text, Company: note.Company } };
+      return { adapterType, externalId: note.id, recordType, data: { Id: note.id, Text: note.Text, Company: note.Company } };
+    }
+    if (asksModel) {
+      const response = await fetch(`${hostUrl}/api/public/adapter/${adapterType}/models`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.LF_HOST_TOKEN}` },
+        body: JSON.stringify({ label: 'acme.name', system: 'Name it', userMessage: fields.Name }),
+      });
+      const asked = { status: response.status, body: await response.json(), refusedWithAnotherToken: {} };
+      // The doors answer only a token this host made: another is refused at each of them.
+      for (const door of ['models', 'ocr', 'records']) {
+        const other = await fetch(`${hostUrl}/api/public/adapter/${adapterType}/${door}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer 00' }, body: '{}' });
+        asked.refusedWithAnotherToken[door] = other.status;
+      }
+      state.asked.push(asked);
     }
     const externalId = `company-${state.companies.length + 1}`;
     state.companies.push({ externalId, fields });
@@ -278,7 +297,7 @@ const METHODS = {
       commentOnNextWrite = undefined;
       await addComment(externalId, text);
     }
-    return { adapterType: 'acme_crm', externalId, recordType, data: { ...fields } };
+    return { adapterType, externalId, recordType, data: { ...fields } };
   },
   updateRecord: ({ externalId, recordType, fields }) => {
     const state = readState();
@@ -289,7 +308,7 @@ const METHODS = {
     writeState(state);
     const version = state.writes.filter((w) => w.method === 'updateRecord' && w.externalId === externalId).length;
     echo(() => companyEcho(externalId, existing.fields, version));
-    return { adapterType: 'acme_crm', externalId, recordType, data: { ...existing.fields } };
+    return { adapterType, externalId, recordType, data: { ...existing.fields } };
   },
   // A record as it stands, so the host sends no write that changes nothing.
   readRecord: ({ recordType, externalId }) => {
@@ -362,7 +381,7 @@ let hostCredential;
 async function push(door, body) {
   if (!hostUrl) throw new Error('LF_HOST_URL is not set: start this external under `listen-fire serve`');
   if (!hostCredential) throw new Error('the host has not called yet, so there is no credential to present');
-  const response = await fetch(new URL(`/api/public/adapter/acme_crm/${door}`, hostUrl), {
+  const response = await fetch(new URL(`/api/public/adapter/${adapterType}/${door}`, hostUrl), {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: hostCredential },
     body: JSON.stringify(body),

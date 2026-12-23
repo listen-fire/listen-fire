@@ -220,7 +220,7 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
         name: std::borrow::Cow::Owned(held.module.written()),
         slot,
         settings: std::borrow::Cow::Owned(settings),
-        fills: Fills::Process(ProcessModule { dir: held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start) }),
+        fills: Fills::Process(ProcessModule { dir: held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start), declares_models: false }),
     })
 }
 
@@ -294,7 +294,7 @@ impl NodeStart {
 
     fn process_with(&self, entry: Entry, node: &Path) -> ProcessModule {
         let command = [node.display().to_string(), entry.script.display().to_string()].into_iter().chain(entry.args).collect();
-        ProcessModule { dir: self.dir.clone(), command, env: entry.manifest.env, url: None, auth_field: None, node: None }
+        ProcessModule { declares_models: entry.manifest.declares_models(), dir: self.dir.clone(), command, env: entry.manifest.env, url: None, auth_field: None, node: None }
     }
 
     fn entry(&self, records: &Path) -> Result<Entry, Refusal> {
@@ -856,7 +856,7 @@ pub(crate) mod tests {
         for broken in [Broken::Record, Broken::LookupAbove] {
             let (at, starts, _) = reached("30000");
             // As the role's lock entry gives it: no command of its own, the Node start to check.
-            let module = ProcessModule { dir: at.held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start_of(&at)) };
+            let module = ProcessModule { dir: at.held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start_of(&at)), declares_models: false };
             // A name of its own: the process pool is shared by every test in this binary.
             let name = format!("ocr=@acme/doc-{}", uuid::Uuid::new_v4());
             let client = crate::slot_client::SlotClient::start("ocr", &name, &module, &std::collections::BTreeMap::new()).unwrap();

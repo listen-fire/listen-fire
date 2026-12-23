@@ -357,7 +357,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn client_at(url: String, within: Duration) -> SlotClient {
-        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None };
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None, node: None, declares_models: false };
         ModuleLimiter::limiting(SlotClient::start("limiter", "acme_limits", &process, &Default::default()).unwrap(), within)
     }
 
