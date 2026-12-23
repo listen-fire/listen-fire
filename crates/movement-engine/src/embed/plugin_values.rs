@@ -183,6 +183,160 @@ fn a_plugin_is_returned_from_a_function_and_called() {
     }
 }
 
+// ── held across a wait ──
+
+/// `state` as plain JSON, off the eval wire.
+fn plain(state: &ParkedState) -> Json {
+    crate::env::json_of_js(&crate::env::decode(&state.0).unwrap())
+}
+
+/// Every descriptor a state holds under `name`, in any scope.
+fn held(state: &Json, name: &str) -> Vec<Json> {
+    fn walk(json: &Json, name: &str, out: &mut Vec<Json>) {
+        match json {
+            Json::Object(object) => {
+                for (key, value) in object {
+                    if (key == "bindings" || key == "captured") && let Some(found) = value.get(name) {
+                        out.push(found.clone());
+                    }
+                    walk(value, name, out);
+                }
+            }
+            Json::Array(items) => items.iter().for_each(|item| walk(item, name, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(state, name, &mut out);
+    out
+}
+
+/// `source` run to its first `sleep`: the state its timer holds.
+fn parked(source: &str) -> ParkedState {
+    assert_eq!(errors(source), Vec::<String>::new(), "{source}");
+    let (mut words, mut parks) = (Words::default(), Parks::default());
+    let outcome = block_on(run(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(source))).unwrap();
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+    assert!(words.asked.is_empty(), "nothing is asked before the wait: {:?}", words.asked);
+    parks.timers.pop().unwrap().state
+}
+
+/// The run resumed from `state` past its sleep, against `catalog`.
+fn resumed(source: &str, state: &ParkedState, catalog: Catalog) -> (Outcome, Words) {
+    let (mut words, mut parks) = (Words::default(), Parks::default());
+    let input = input(source).catalog(catalog);
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input, state, Wake::Timer)).unwrap();
+    (outcome, words)
+}
+
+const HELD: &str = "  f = words.initials\n  await sleep(1h)\n  r = f(\"Vireo Robotics\")\n  out = words.say(r)\n";
+
+#[test]
+fn a_plugin_held_across_a_wait_is_parked_by_its_registered_name_and_called_on_resume() {
+    let source = program("", HELD);
+    let state = parked(&source);
+    assert_eq!(held(&plain(&state), "f"), vec![json!({ "kind": "plugin", "plugin": "@words/w/initials", "declared": held(&plain(&state), "f")[0]["declared"] })]);
+    let (outcome, words) = resumed(&source, &state, catalog());
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    assert_eq!(words.said(), vec![json!("VR")]);
+    assert_eq!(words.configs("initials"), vec![json!({ "name": "Vireo Robotics" })]);
+}
+
+#[test]
+fn a_resume_whose_catalog_no_longer_has_the_held_plugin_fails_naming_it() {
+    let source = program("", HELD);
+    let state = parked(&source);
+    let mut without: Json = serde_json::from_str(CATALOG).unwrap();
+    without["plugins"].as_object_mut().unwrap().remove("@words/w/initials");
+    let (outcome, words) = resumed(&source, &state, Catalog::from_json(&without.to_string()).unwrap());
+    // The run's own check names it first (a host whose check passes it is
+    // held to the engine's word, below).
+    let Outcome::Failed(failure) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(failure.code.as_deref(), Some("MOVENG_CHECK"), "{failure:?}");
+    assert!(failure.message.contains("`words` has no member `initials`"), "{failure:?}");
+    assert!(words.asked.is_empty(), "no other plugin is called: {:?}", words.asked);
+}
+
+/// A run parked by 0.18.0, written by hand as that release's park writes it
+/// (`crates/movement-engine/src/park.rs` at `v0.18.0`, which this tree's
+/// matched but for the plugin's form): `g = twice` holds the function as a
+/// closure over a copy of the file's scope, and the copy holds the plugin
+/// under its import name, `{ kind: "opaque", what: "a plugin", name }`.
+const PARKED_BY_0_18_0: &str = r#"["o",[["version",4.0],["address","s1"],["bindingName",null],["scopeChain",["l",[["o",[["bindings",["o",[["twice",["o",[["kind","movement"],["name","twice"]]]],["m",["o",[["kind","movement"],["name","m"]]]],["cron",["o",[["kind","instance"],["instance",["o",[["name","cron"],["adapterSlug","cron"]]]]]]],["manual",["o",[["kind","instance"],["instance",["o",[["name","manual"],["adapterSlug","manual"]]]]]]],["system",["o",[["kind","instance"],["instance",["o",[["name","system"],["adapterSlug","system"]]]]]]],["initials",["o",[["kind","opaque"],["what","a plugin"],["name","initials"]]]]]]]]],["o",[["bindings",["o",[["g",["o",[["kind","closure"],["closure","/statements/1"],["captured",["o",[["twice",["o",[["kind","movement"],["name","twice"]]]],["m",["o",[["kind","movement"],["name","m"]]]],["cron",["o",[["kind","instance"],["instance",["o",[["name","cron"],["adapterSlug","cron"]]]]]]],["manual",["o",[["kind","instance"],["instance",["o",[["name","manual"],["adapterSlug","manual"]]]]]]],["system",["o",[["kind","instance"],["instance",["o",[["name","system"],["adapterSlug","system"]]]]]]],["initials",["o",[["kind","opaque"],["what","a plugin"],["name","initials"]]]]]]],["declared",["o",[["at",["l",[7.0,3.0]]],["type",["o",[["live",true]]]]]]]]]]]]]]]]]],["heldTypes",1.0]]]"#;
+
+/// The program `PARKED_BY_0_18_0` parked, on its `sleep`.
+const TWICE: &str = "import { initials } from plugins\n\nfunction twice(n: <text>): <text> {\n  return initials(n)\n}\nfunction m() {\n  g = twice\n  await sleep(1h)\n  r = g(\"Vireo Robotics\")\n}\n";
+
+fn parked_by_0_18_0() -> ParkedState {
+    ParkedState(serde_json::from_str(PARKED_BY_0_18_0).unwrap())
+}
+
+#[test]
+fn the_fixture_is_what_this_engine_parks_but_for_the_plugins_form() {
+    let written = serde_json::to_string(&parked(TWICE).0).unwrap();
+    let opaque = r#"["o",[["kind","opaque"],["what","a plugin"],["name","initials"]]]"#;
+    assert_eq!(written, PARKED_BY_0_18_0.replace(opaque, r#"["o",[["kind","plugin"],["plugin","initials"]]]"#));
+}
+
+#[test]
+fn a_run_parked_by_0_18_0_holding_a_plugin_under_its_import_name_resumes_and_calls_it() {
+    let (outcome, words) = resumed(TWICE, &parked_by_0_18_0(), catalog());
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    assert_eq!(words.asked, vec![("initials".to_string(), json!({ "name": "Vireo Robotics" }))]);
+}
+
+/// The run resumed from `state` on the JSON route, its check answered clean
+/// by the host (so the engine alone judges what the state holds), against
+/// the catalog without `removed`: its `done`, and the plugins it asked.
+fn resumed_past_a_clean_check(source: &str, state: &ParkedState, removed: &[&str]) -> (Json, Vec<String>) {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    for key in removed {
+        catalog["plugins"].as_object_mut().unwrap().remove(*key);
+    }
+    let input = json!({
+        "entry": "segment", "source": source, "languageVersion": LANGUAGE_VERSION, "segmentId": "g2", "serves": ["llm.transforms.invoke"],
+        "now": NOW, "event": null, "movementName": "m", "args": [], "recording": { "level": "none" },
+        "resume": { "state": state.0 }, "catalog": catalog,
+    });
+    let mut segment = crate::begin(&input.to_string()).unwrap();
+    let mut asked = Vec::new();
+    let mut step = segment.start().unwrap();
+    loop {
+        match step {
+            crate::executor::Step::Done(done) => return (done, asked),
+            crate::executor::Step::Pending(pending) => {
+                let request = pending.into_iter().next().expect("a request to answer");
+                let value = match (request.family, request.method.as_str()) {
+                    ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+                    ("clock", "now") => json!({ "value": { "nowIso": NOW } }),
+                    ("control.cancel", _) => json!({ "value": false }),
+                    ("trace", "append") => json!({}),
+                    ("llm.transforms", "invoke") => {
+                        asked.push(request.args["plugin"].as_str().unwrap_or_default().to_string());
+                        json!({ "value": ["o", [["text", "asked"]]] })
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                step = segment.answer(request.id, crate::read_answer(&value.to_string()).unwrap()).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_held_plugin_the_catalog_no_longer_has_fails_the_resume_naming_it_in_either_form() {
+    let (done, asked) = resumed_past_a_clean_check(&program("", HELD), &parked(&program("", HELD)), &["@words/w/initials"]);
+    let failure = done.to_string();
+    assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("holds the plugin '@words/w/initials', which the catalog no longer has"), "{failure}");
+    assert!(asked.is_empty(), "{asked:?}");
+    // A bare name reaches the one plugin of that name in any package, so
+    // both go.
+    let (done, asked) = resumed_past_a_clean_check(TWICE, &parked_by_0_18_0(), &["initials", "@words/w/initials"]);
+    let failure = done.to_string();
+    assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("holds the plugin 'initials', which the catalog no longer has"), "{failure}");
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
 // ── the cost cap ──
 
 const FETCHED: &str = "  r = map([\"a\", \"b\"], words.fetch)\n  out = words.say(r)\n";
