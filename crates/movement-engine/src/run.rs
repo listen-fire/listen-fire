@@ -3324,7 +3324,7 @@ mod tests {
     /// as the JavaScript TypeError that reading it would have thrown.
     #[test]
     fn a_malformed_host_answer_ends_the_run_coded_and_names_the_call() {
-        let source = "import { email } from adapters\nimport { findFiles } from plugins\ninbox = connect email\nfunction m(msg: <inbox-[:message]->>) {\n  found = findFiles(q: \"x\")\n  n = COUNT(found)\n}";
+        let source = "import { email } from adapters\nimport { findFiles } from plugins\ninbox = connect email\nfunction m(msg: <inbox-[:message]->>) {\n  found = findFiles(\"x\")\n  n = COUNT(found)\n}";
         let run = |answer: Json| {
             let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
             catalog["plugins"] = json!({ "find_files": {
