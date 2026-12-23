@@ -117,6 +117,17 @@ fn a_read_with_question_dot_off_a_value_that_may_be_absent_may_be_absent() {
     assert_eq!(answered(answers, "  y: <number> = h(n)?.b ?? 0"), Vec::<String>::new());
 }
 
+/// A key read off a call's answer is read as off a name holding it.
+#[test]
+fn a_key_read_off_a_call_answering_a_union_of_records_reads_as_off_a_name() {
+    let answers = "function h(n: <number>) {\n  return n > 1 ? { a: 1 } : { a: 1, b: 2 }\n}\n";
+    assert_eq!(answered(answers, "  y: <number> = h(n).a"), Vec::<String>::new());
+    assert_eq!(errors("  y: <number> = (n > 1 ? { a: 1 } : { a: 1, b: 2 }).a"), Vec::<String>::new());
+    let off_name = one(answered(answers, "  r = h(n)\n  y: <number> = r.b"), "MOV_BINDING_TYPE");
+    let off_answer = one(answered(answers, "  y: <number> = h(n).b"), "MOV_BINDING_TYPE");
+    assert!(off_name.contains("may be absent") && off_answer.contains("may be absent"), "{off_name}\n{off_answer}");
+}
+
 /// `errors`, with `functions` declared before the function the body is in.
 fn answered(functions: &str, body: &str) -> Vec<String> {
     let source = format!("{functions}function g(n: <number>): <number> {{\n{body}\n  return 1\n}}\n");

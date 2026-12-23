@@ -1267,15 +1267,16 @@ impl<'a> Typing<'a> {
             let read = self.read_answer_field(answer, Some(&member), field, optional)?;
             return Some(list_of(read, collection_order_of(Some(ty))));
         }
+        // A record value, or a union of them, is read by the one reader a name holding it uses.
+        if dict_members(ty).is_some() {
+            let member = Expression::Property { property_type_id: field.to_string(), field_only: false };
+            // A value no name or call stands for has no subject to show.
+            let subject = if spelled == "this value" { "" } else { spelled.as_str() };
+            return self.read_dict_member(ty, &member, subject, DictRead { within: false, optional })?;
+        }
         let fields = match strip_absent(ty) {
             Ty::Record(Some(record)) => (**record).clone(),
             Ty::HeldRecord(held) => held.position.clone(),
-            Ty::Dict { .. } => {
-                let member = Expression::Property { property_type_id: field.to_string(), field_only: false };
-                // A value no name or call stands for has no subject to show.
-                let subject = if spelled == "this value" { "" } else { spelled.as_str() };
-                return self.read_dict_member(ty, &member, subject, DictRead { within: false, optional })?;
-            }
             // Nothing says what json holds: a read off it is typed by nothing, as off a name.
             Ty::Json => return None,
             other => {
