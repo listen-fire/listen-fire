@@ -1929,8 +1929,9 @@ fn takes_a_record_argument(asked: &Position) -> bool {
 
 /// `fieldAssignable` as it was before 0.17.1 began telling a list whose
 /// members may be absent from one whose members never are: a write's field
-/// and a module function's argument keep it, parked by the owner until he
-/// rules on those two destinations.
+/// keeps it, parked by the owner until he rules on that destination. A
+/// plugin's argument does not (ruled 23 December): it is held as a
+/// function's argument is.
 pub fn field_assignable_parked(source: &Ty, target: &Ty) -> bool {
     fn members_present(ty: &Ty) -> Ty {
         match strip_absent(ty) {

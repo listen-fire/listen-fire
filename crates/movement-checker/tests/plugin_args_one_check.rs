@@ -136,3 +136,90 @@ fn a_value_that_may_be_absent_is_told_the_same_three_ways() {
     );
     assert_eq!(told_the_same("r.over(null)"), one("MOV_CALL_ARG_TYPE", "'r.over' expects number for 'n' (argument 1), but null is absent, and this type may not be — fill it first ('x ?? …')"));
 }
+
+/// A plugin's input declared as a list of present numbers, as a function's
+/// `<number[]>` parameter; one declared as a list whose members may be
+/// absent, as `<(number | null)[]>`; and a record input with such a list
+/// as a member.
+fn list_catalog() -> CatalogSnapshot {
+    let numbers = json!({ "kind": "list", "of": "number" });
+    let schema = json!({
+        "positions": {
+            "Message": {
+                "properties": { "Name": "text", "Amount": "number", "Maybe Amount": { "kind": "maybeAbsent", "of": "number" } },
+                "edges": { "Replies": { "target": "Message", "readable": false, "listenable": true, "delivery": "connection" } }
+            }
+        },
+        "collections": { "Messages": { "target": "Message", "listenable": true, "delivery": "connection" } },
+        "writableRoots": {}
+    });
+    let pure = |name: &str, arg_types: serde_json::Value| {
+        let args: Vec<String> = arg_types.as_object().unwrap().keys().cloned().collect();
+        json!({ "args": args, "priced": false, "requiredArgs": args, "argTypes": arg_types, "effects": {}, "output": { "kind": "value", "type": "boolean" }, "package": "@acme/rules", "name": name, "pure": true })
+    };
+    let catalog = json!({
+        "adapters": { "chat": { "canFire": true, "constructionArgs": [], "schemas": { "": schema } } },
+        "credentials": {},
+        "plugins": {
+            "@acme/rules/any": pure("any", json!({ "xs": numbers.clone() })),
+            "@acme/rules/anyKnown": pure("anyKnown", json!({ "xs": { "kind": "list", "of": { "kind": "maybeAbsent", "of": "number" } } })),
+            "@acme/rules/sum": pure("sum", json!({ "input": { "kind": "dict", "of": "json", "shape": { "xs": numbers } } }))
+        }
+    });
+    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+}
+
+/// `call` written three ways over `list_catalog`, beside the same call of a
+/// function of the program declaring the same parameter (`fn_`), whose
+/// errors, the callee's name swapped, are the plugin's in all three.
+fn lists_told_the_same(call: &str, fn_: &str) -> Said {
+    let options = || CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let errors = |source: String| -> Said {
+        check_source(&source, &list_catalog(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| (d.code.clone(), d.is_error(), d.message)).collect()
+    };
+    let prelude = format!("{PRELUDE}{fn_}\n");
+    let function_call = call.replace("r.", "own_");
+    let function = errors(format!("{prelude}function g(m: <c-[:Message]->>) {{\n  ok = {function_call}\n  return ok\n}}\n"))
+        .into_iter()
+        .map(|(code, error, message)| (code, error, message.replace("'own_", "'r.")))
+        .collect::<Said>();
+    let ways = [
+        errors(format!("{prelude}function g(m: <c-[:Message]->>) {{\n  ok = {call}\n  return ok\n}}\n")),
+        errors(format!("{prelude}listen to c-[m:Messages WHERE {call}]-> fire f\n")),
+        errors(format!("{prelude}function g(p: <c-[:Message]->>) {{\n  x = await new p-[m:Replies WHERE {call}]->\n  return x.Name\n}}\n"))
+            .into_iter()
+            .filter(|(code, _, _)| code != "MOV_AWAIT_IMPURE_WHERE")
+            .collect(),
+    ];
+    for (way, said) in ["a plain call", "a listen's filter", "a wait's WHERE"].iter().zip(ways) {
+        assert_eq!(said, function, "{way} differs from a function's call for {call}");
+    }
+    function
+}
+
+const ABSENT_MEMBER: &str = "but a member of this argument may be absent — declare <(number | null)[]>, or keep the members that are present: 'filter(xs, (x) => x != null)'";
+
+#[test]
+fn a_list_whose_members_may_be_absent_is_refused_as_a_function_refuses_it() {
+    let fn_ = "function own_any(xs: <number[]>): <boolean> {\n  return true\n}";
+    assert_eq!(
+        lists_told_the_same("r.any([m.Amount, m.`Maybe Amount`])", fn_),
+        one("MOV_CALL_ARG_TYPE", &format!("'r.any' expects number[] for 'xs' (argument 1), {ABSENT_MEMBER}"))
+    );
+    assert_eq!(lists_told_the_same("r.any([m.Amount, 2])", fn_), Said::new());
+}
+
+#[test]
+fn a_list_whose_members_may_be_absent_inside_a_record_input_is_refused_as_a_function_refuses_it() {
+    let fn_ = "function own_sum(input: <{ xs: number[] }>): <boolean> {\n  return true\n}";
+    let found = lists_told_the_same("r.sum({ xs: [m.Amount, m.`Maybe Amount`] })", fn_);
+    assert_eq!(found.iter().map(|(code, error, _)| (code.as_str(), *error)).collect::<Vec<_>>(), [("MOV_CALL_ARG_TYPE", true)], "{found:?}");
+    assert!(found[0].2.starts_with("'r.sum' expects { xs: number[] } for 'input' (argument 1), and its key 'xs' takes number[]"), "{}", found[0].2);
+    assert_eq!(lists_told_the_same("r.sum({ xs: [m.Amount, 2] })", fn_), Said::new());
+}
+
+#[test]
+fn an_input_declaring_members_that_may_be_absent_takes_such_a_list() {
+    let fn_ = "function own_anyKnown(xs: <(number | null)[]>): <boolean> {\n  return true\n}";
+    assert_eq!(lists_told_the_same("r.anyKnown([m.Amount, m.`Maybe Amount`])", fn_), Said::new());
+}

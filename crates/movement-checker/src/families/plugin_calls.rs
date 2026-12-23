@@ -406,15 +406,6 @@ impl Checker<'_> {
             self.report(codes::CALL_ARG_TYPE, handle_in_typed_plugin_arg_message(callee, name, &declared_ty, &misplaced), span);
             return;
         }
-        // A list whose members may be absent where the declared list's never
-        // are keeps the verdict it had before 0.17.1: the owner parked this
-        // destination (`field_assignable_parked`).
-        let parked = |v: &Ty| {
-            crate::types::field::absence_misfit(v, &declared_ty).is_none() && !crate::types::field::field_assignable(v, &declared_ty) && crate::types::field::field_assignable_parked(v, &declared_ty)
-        };
-        if value.is_some_and(parked) {
-            return;
-        }
         // The value itself against the declared type, by the check a
         // function's argument is held to: an input by position as an
         // argument, a member of the settings record as a member of a
