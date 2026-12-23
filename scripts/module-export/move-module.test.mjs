@@ -120,8 +120,9 @@ function makeMainCheckout() {
 }
 
 // A release workflow with the jobs named, each a job of one step: the shape the move reads the template's publish.yml for.
-const RIGHTS_OF_RELEASE_JOBS = { 'push-component': ['contents: read', 'packages: write'], publish: ['contents: read', 'id-token: write'] };
-const BUILD_STEP_OF_RELEASE_JOB = { test: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests', verify: 'Check, build and pack, from this checkout' };
+const RIGHTS_OF_RELEASE_JOBS = { 'push-component': ['contents: read', 'packages: write'] };
+const RELEASE_JOB_NAMES = ['test', 'verify', 'judge', 'push-component'];
+const BUILD_STEP_OF_RELEASE_JOB = { test: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests', verify: 'Check and build, from this checkout' };
 // The two steps as the real template writes them: the move rewrites the first for a Rust module and writes a limiter's database into the second.
 const BUILD_STEP_TEXT = {
   test: `      - name: ${BUILD_STEP_OF_RELEASE_JOB.test}\n        run: |\n          folder="modules/\${GITHUB_REF_NAME%-v*}"\n          corepack pnpm install --frozen-lockfile\n          cd "$folder"\n          corepack pnpm code:type-check\n          corepack pnpm test -- --maxWorkers=2\n`,
@@ -144,7 +145,7 @@ function makeTemplate({ publishWorkflow = null, checkWorkflow = 'name: check\non
   for (const file of ['.nvmrc', '.gitignore', 'jest.config.base.cjs', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE']) put(template, file, file === '.gitignore' ? 'scratch/\n' : `${file}\n`);
   // A workflow the move reads as YAML, for its actions.
   put(template, '.github/workflows/check.yml', checkWorkflow);
-  put(template, '.github/workflows/publish.yml', publishWorkflow ?? releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']));
+  put(template, '.github/workflows/publish.yml', publishWorkflow ?? releaseWorkflowOf(RELEASE_JOB_NAMES));
   put(template, 'package.json', `${JSON.stringify({ name: 'listen-fire-modules', private: true, scripts: { check: 'scripts/check-module.sh', release: 'scripts/publish-module.sh' } }, null, 2)}\n`);
   put(template, 'programs.json', `${JSON.stringify({ newest: '<release>', tooling: '<release>', minors: { 0: '0.12.0' } }, null, 2)}\n`);
   put(template, 'scripts/check-module.sh', '#!/bin/sh\n');
@@ -153,7 +154,7 @@ function makeTemplate({ publishWorkflow = null, checkWorkflow = 'name: check\non
   put(template, 'scripts/templates/README.md', fs.readFileSync(path.join(here, 'templates/README.md')));
   put(template, 'scripts/templates/CONTRIBUTING.md', fs.readFileSync(path.join(here, 'templates/CONTRIBUTING.md')));
   put(template, 'modules/airtable/package.json', `${JSON.stringify({ name: '@listen-fire/airtable', files: ['dist'], publishConfig: { access: 'public' } }, null, 2)}\n`);
-  for (const file of ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs']) put(template, `modules/airtable/${file}`, `template ${file}\n`);
+  for (const file of ['tsconfig.json', 'jest.config.cjs']) put(template, `modules/airtable/${file}`, `template ${file}\n`);
   git(template, 'add', '.');
   git(template, 'commit', '--quiet', '-m', 'template');
   return template;
@@ -172,39 +173,39 @@ test('the release workflow of a module with a component says, on its one line fo
   moveModule(options(fixture, makeTemplate(), none, { installScriptsTable: {} }), quiet);
   assert.deepEqual(headerOf(none), ['# The packages it names: none.']);
   const template = makeTemplate();
-  put(template, '.github/workflows/publish.yml', releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace('# The packages it names: none.\n', ''));
+  put(template, '.github/workflows/publish.yml', releaseWorkflowOf(RELEASE_JOB_NAMES).replace('# The packages it names: none.\n', ''));
   git(template, 'commit', '--quiet', '-am', 'no line');
   refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /has 0 lines that begin "# The packages it names: "/);
 });
 
-test('the move refuses a template whose release workflow lacks the jobs verify, judge, push-component and publish, read as YAML: it would give the release before the split', () => {
+test('the move refuses a template whose release workflow is not the jobs test, verify, judge and push-component, read as YAML: a missing one gives the release before the split, a job publish the release that also staged npm', () => {
   const fixture = makeMainCheckout();
   for (const [jobs, said] of [
-    [['check', 'publish'], /has no job verify, judge, push-component \(its jobs: check, publish\)/],
-    [['test', 'verify', 'push-component', 'publish'], /has no job judge \(its jobs: test, verify, push-component, publish\)/],
+    [['check', 'publish'], /has no job test, verify, judge, push-component \(its jobs: check, publish\)/],
+    [['test', 'verify', 'push-component'], /has no job judge \(its jobs: test, verify, push-component\)/],
+    [[...RELEASE_JOB_NAMES, 'publish'], /has the job publish besides test, verify, judge, push-component; a module with a component releases its component alone, and nothing of it goes to npm/],
   ]) {
     const template = makeTemplate();
     put(template, '.github/workflows/publish.yml', releaseWorkflowOf(jobs));
     git(template, 'commit', '--quiet', '-am', 'the old release');
     const target = path.join(scratch(), 'out');
     refusal(() => moveModule(options(fixture, template, target), quiet), said);
-    refusal(() => moveModule(options(fixture, template, target), quiet), /The template must carry the release workflow patch/);
+    refusal(() => moveModule(options(fixture, template, target), quiet), /The template must carry the release workflow that pushes the component alone/);
     assert.ok(!fs.existsSync(target), 'nothing was written');
   }
   // A text search would take a job name in a comment or a step; the workflow is read as YAML.
   const template = makeTemplate();
   put(template, '.github/workflows/publish.yml', `# jobs: verify, judge, push-component, publish\n${releaseWorkflowOf(['check', 'publish']).replace('echo check', 'echo judge push-component verify')}`);
   git(template, 'commit', '--quiet', '-am', 'names in text only');
-  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /has no job verify, judge, push-component/);
+  refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /has no job test, verify, judge, push-component/);
   put(template, '.github/workflows/publish.yml', 'jobs:\n  verify: >\n    folded\n');
   git(template, 'commit', '--quiet', '-am', 'not the subset');
   refusal(() => moveModule(options(fixture, template, path.join(scratch(), 'out')), quiet), /cannot be read as a workflow/);
 });
-test('the move refuses a template whose release workflow gives a job rights that are not its own: only publish holds id-token: write, only push-component holds packages: write, every other job contents: read', () => {
+test('the move refuses a template whose release workflow gives a job rights that are not its own: only push-component holds packages: write, every other job contents: read, and no job holds id-token', () => {
   const fixture = makeMainCheckout();
-  const all = ['test', 'verify', 'judge', 'push-component', 'publish'];
+  const all = RELEASE_JOB_NAMES;
   for (const [rights, said] of [
-    [{ publish: ['contents: read', 'id-token: write', 'packages: write'] }, /gives the job publish the permissions \{"contents":"read","id-token":"write","packages":"write"\}; it must hold \{"contents":"read","id-token":"write"\} and nothing more/],
     [{ judge: ['contents: read', 'id-token: write'] }, /gives the job judge the permissions \{"contents":"read","id-token":"write"\}; it must hold \{"contents":"read"\} and nothing more/],
     [{ verify: ['contents: write'] }, /gives the job verify the permissions \{"contents":"write"\}; it must hold \{"contents":"read"\}/],
     [{ test: ['contents: read', 'packages: write'] }, /gives the job test the permissions \{"contents":"read","packages":"write"\}; it must hold \{"contents":"read"\}/],
@@ -217,7 +218,7 @@ test('the move refuses a template whose release workflow gives a job rights that
     git(template, 'commit', '--quiet', '-am', 'rights');
     const target = path.join(scratch(), 'out');
     refusal(() => moveModule(options(fixture, template, target), quiet), said);
-    refusal(() => moveModule(options(fixture, template, target), quiet), /The template must carry the release workflow patch/);
+    refusal(() => moveModule(options(fixture, template, target), quiet), /The template must carry the release workflow that pushes the component alone/);
     assert.ok(!fs.existsSync(target), 'nothing was written');
   }
   const good = makeTemplate();
@@ -306,23 +307,32 @@ test('a name that exists only inside the main repository, with no rule, is refus
 // ---- the package.json rules -------------------------------------------------
 
 const versions = new Map([['@listen-fire/module-kit', '0.17.0'], ['@listen-fire/engine', '0.18.0']]);
-const templatePkg = { files: ['dist'], publishConfig: { access: 'public' } };
-const rewrite = (pkg, extra = {}) => rewritePackage(pkg, { versions, templatePkg, repository: 'https://github.com/listen-fire/foo.git', moduleName: 'foo', ...extra });
+const rewrite = (pkg, extra = {}) => rewritePackage(pkg, { versions, repository: 'https://github.com/listen-fire/foo.git', moduleName: 'foo', ...extra });
 
-test('workspace ranges become the caret of the version at the commit, and aliases and packing scripts go', () => {
+test('workspace ranges become the caret of the version at the commit, and aliases and packing scripts go; a module with a component is no npm package: it says private, and has no publishConfig and no build:npm', () => {
   const { pkg, aliasNames } = rewrite(MODULE_PACKAGE);
   assert.equal(pkg.dependencies['@listen-fire/module-kit'], '^0.17.0');
   assert.equal(pkg.dependencies.zod, '4.6.7');
   assert.equal(pkg.devDependencies['@listen-fire/engine'], '^0.18.0');
   assert.deepEqual(Object.keys(pkg.devDependencies), ['@listen-fire/engine', 'typescript']);
   assert.deepEqual([...aliasNames].sort(), ['module-kit', 'movement-engine']);
-  assert.deepEqual(Object.keys(pkg.scripts), ['code:type-check', 'test', 'build:npm', 'build:component']);
+  assert.deepEqual(Object.keys(pkg.scripts), ['code:type-check', 'test', 'build:component']);
   assert.equal(pkg.scripts['code:type-check'], 'tsc --pretty --noEmit');
-  assert.equal(pkg.scripts['build:npm'], 'node ../../scripts/build-npm-package.mjs .');
   assert.deepEqual(pkg.peerDependencies, MODULE_PACKAGE.peerDependencies);
   assert.deepEqual(pkg.repository, { type: 'git', url: 'https://github.com/listen-fire/foo.git', directory: 'modules/foo' });
-  assert.deepEqual(pkg.publishConfig, { access: 'public' });
+  assert.equal(pkg.private, true);
+  assert.ok(!('publishConfig' in pkg));
   assert.ok(!('publishTo' in pkg));
+  // Its own publishConfig and a "private": false go too, and private comes once, after name.
+  const own = rewrite({ ...MODULE_PACKAGE, private: false, publishConfig: { access: 'public' } }).pkg;
+  assert.deepEqual(Object.keys(own).slice(0, 2), ['name', 'private']);
+  assert.equal(own.private, true);
+  assert.ok(!('publishConfig' in own));
+  // A process module is the one npm package: it keeps its own publishConfig and is given build:npm.
+  const processPkg = rewrite({ ...MODULE_PACKAGE, publishConfig: { bin: './dist/start.js' } }, { processModule: true }).pkg;
+  assert.ok(!('private' in processPkg));
+  assert.deepEqual(processPkg.publishConfig, { bin: './dist/start.js' });
+  assert.equal(processPkg.scripts['build:npm'], 'node ../../scripts/build-npm-package.mjs .');
 });
 
 test('the module\'s own files list is kept, not the template\'s', () => {
@@ -337,7 +347,7 @@ test('a dependency on an internal name with a plain range is refused, naming the
 
 test('publishTo is written, after version, only when it is given', () => {
   const { pkg } = rewrite(MODULE_PACKAGE, { publishTo: 'ghcr.io/x/foo' });
-  assert.deepEqual(Object.keys(pkg).slice(0, 4), ['name', 'license', 'version', 'publishTo']);
+  assert.deepEqual(Object.keys(pkg).slice(0, 5), ['name', 'private', 'license', 'version', 'publishTo']);
 });
 
 test('a workspace dependency that has no rule or no package is refused', () => {
@@ -386,7 +396,6 @@ test('the move writes the recipe\'s folder, from the commit, with one commit and
     'modules/foo/jest.config.cjs',
     'modules/foo/kit-writes/create.mvt',
     'modules/foo/package.json',
-    'modules/foo/tsconfig.build.json',
     'modules/foo/tsconfig.json',
     'package.json',
     'pnpm-workspace.yaml',
@@ -1102,7 +1111,7 @@ test('a module with a Cargo.toml has its release workflow\'s test job install an
 });
 
 test('a template whose test job step is not the one the move rewrites for a Rust module is refused by name, never written as it was', () => {
-  const different = releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace('          corepack pnpm code:type-check\n', '');
+  const different = releaseWorkflowOf(RELEASE_JOB_NAMES).replace('          corepack pnpm code:type-check\n', '');
   refusal(movedRustModule({ role: 'models', publishWorkflow: different }).attempt(), /publish\.yml has 0 places of the step "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests" with its run lines "corepack pnpm code:type-check" and "corepack pnpm test -- --maxWorkers=2" in its job "test"; a module with a Cargo\.toml runs cargo's tests, which read no such flag, at exactly one/);
 });
 
@@ -1118,27 +1127,27 @@ test('a module that fills the limiter role gets the check job\'s Postgres servic
     const step = verify.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"');
     assert.equal(step.env.LF_KIT_DATABASE_URL, check.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"').env.LF_KIT_DATABASE_URL);
     assert.equal(step.env.FOLDER, '${{ steps.module.outputs.folder }}');
-    for (const job of ['test', 'judge', 'push-component', 'publish']) assert.equal(written(target, '.github/workflows/publish.yml').jobs[job].services, undefined, `${job} has no service`);
+    for (const job of ['test', 'judge', 'push-component']) assert.equal(written(target, '.github/workflows/publish.yml').jobs[job].services, undefined, `${job} has no service`);
   }
   const other = written(movedRustModule({ role: 'models' }).moved(), '.github/workflows/publish.yml').jobs.verify;
   assert.equal(other.services, undefined);
   assert.equal(other.steps.find((each) => each.run === 'scripts/check-module.sh "$FOLDER"').env.LF_KIT_DATABASE_URL, undefined);
-  const noEnv = releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace('        env:\n          FOLDER: ${{ steps.module.outputs.folder }}\n', '');
+  const noEnv = releaseWorkflowOf(RELEASE_JOB_NAMES).replace('        env:\n          FOLDER: ${{ steps.module.outputs.folder }}\n', '');
   refusal(movedRustModule({ role: 'limiter', publishWorkflow: noEnv }).attempt(), /publish\.yml has 0 places of a step with "FOLDER: \$\{\{ steps\.module\.outputs\.folder \}\}" in its env.*a module that fills the limiter role needs a database service in its verify job/);
 });
 
-test('the release workflow of the Rust limiter differs from a TypeScript module\'s in the test and verify jobs alone: the top, the jobs judge, push-component and publish, and every permissions block are the same', () => {
+test('the release workflow of the Rust limiter differs from a TypeScript module\'s in the test and verify jobs alone: the top, the jobs judge and push-component, and every permissions block are the same', () => {
   const rust = movedRustModule({ role: 'limiter', real: true });
   const limiter = fs.readFileSync(path.join(rust.moved(), '.github/workflows/publish.yml'), 'utf8');
   const typescript = fs.readFileSync(path.join(rust.movedTypeScript(), '.github/workflows/publish.yml'), 'utf8');
   const top = (text) => text.slice(0, text.indexOf('\njobs:\n'));
   const jobText = (text, job) => text.slice(text.indexOf(`\n  ${job}:\n`), text.indexOf(`\n  ${RELEASE_JOB_AFTER[job]}:\n`));
-  const RELEASE_JOB_AFTER = { test: 'verify', verify: 'judge', judge: 'push-component', 'push-component': 'publish', publish: null };
+  const RELEASE_JOB_AFTER = { test: 'verify', verify: 'judge', judge: 'push-component', 'push-component': null };
   assert.equal(top(limiter), top(typescript), 'name, triggers, top level permissions, concurrency and env');
   assert.match(top(limiter), /\npermissions: \{\}\n/);
   assert.match(top(limiter), /\nconcurrency:\n/);
-  for (const job of ['judge', 'push-component']) assert.equal(jobText(limiter, job), jobText(typescript, job), `${job} is byte for byte equal`);
-  assert.equal(limiter.slice(limiter.indexOf('\n  publish:\n')), typescript.slice(typescript.indexOf('\n  publish:\n')), 'publish, to the end of the file, is byte for byte equal');
+  assert.equal(jobText(limiter, 'judge'), jobText(typescript, 'judge'), 'judge is byte for byte equal');
+  assert.equal(limiter.slice(limiter.indexOf('\n  push-component:\n')), typescript.slice(typescript.indexOf('\n  push-component:\n')), 'push-component, to the end of the file, is byte for byte equal');
   const [a, b] = [parseWorkflow(limiter), parseWorkflow(typescript)];
   assert.deepEqual(a.permissions, b.permissions);
   assert.deepEqual(Object.keys(a.jobs), Object.keys(b.jobs));
@@ -1159,6 +1168,24 @@ test('the written release workflow of a TypeScript module is the real template\'
   const rust = movedRustModule({ role: 'limiter', real: true });
   for (const file of ['.github/workflows/publish.yml', '.github/workflows/check.yml']) {
     assert.ok(fs.readFileSync(path.join(rust.movedTypeScript(), file)).equals(fs.readFileSync(path.join(rust.template, file))), `${file} equals the template's`);
+  }
+});
+
+test('the release workflow written for a module with a component holds no part of npm: the jobs test, verify, judge and push-component alone, no id-token, no environment, no npm_only, no tarball; for an adapter, a TypeScript role module and the Rust limiter', () => {
+  const rust = movedRustModule({ role: 'limiter', real: true });
+  const adapter = path.join(scratch(), 'foo');
+  moveModule(options(makeMainCheckout(), makeTemplate({ checkWorkflow: REAL_CHECK, publishWorkflow: REAL_PUBLISH }), adapter), quiet);
+  for (const [what, target] of [['an adapter', adapter], ['a TypeScript role module', rust.movedTypeScript()], ['the Rust limiter', rust.moved()]]) {
+    const text = fs.readFileSync(path.join(target, '.github/workflows/publish.yml'), 'utf8');
+    const parsed = parseWorkflow(text);
+    assert.deepEqual(Object.keys(parsed.jobs), RELEASE_JOB_NAMES, `${what}: its jobs`);
+    assert.deepEqual(Object.keys(parsed.on), ['push'], `${what}: it runs on a pushed tag alone, with no input`);
+    for (const [job, each] of Object.entries(parsed.jobs)) {
+      assert.deepEqual(each.permissions, job === 'push-component' ? { contents: 'read', packages: 'write' } : { contents: 'read' }, `${what}: ${job} holds its rights and no id-token`);
+      assert.equal(each.environment, undefined, `${what}: ${job} names no environment`);
+    }
+    assert.doesNotMatch(codeOf(text), /npm_only|npm_sha512|\.tgz|id-token|environment:|registry-url|npm stage|npm_config|judge-packed|publish-module\.sh|npm-package/, `${what}: no line that runs is npm's`);
+    assert.match(codeOf(jobTextOf(text, 'push-component')), /run: scripts\/push-component\.sh "\$FOLDER"\n?$/, `${what}: the push is the last step`);
   }
 });
 
@@ -1184,36 +1211,37 @@ test('a template without the step to write the toolchain step before is refused 
   refusal(attempt(makeTemplate()), /check\.yml has 0 steps named "Check \$\{\{ matrix\.folder \}\}" in its job "check"; a module with a Cargo\.toml needs its pinned Rust toolchain made present before that step, at exactly one/);
   const twice = `${CHECK_WITH_FOLDER}${CHECK_WITH_FOLDER.slice(CHECK_WITH_FOLDER.indexOf('      - name: Check'))}`;
   refusal(attempt(makeTemplate({ checkWorkflow: twice })), /check\.yml has 2 steps named "Check \$\{\{ matrix\.folder \}\}" in its job "check"/);
-  const without = (name) => releaseWorkflowOf(['test', 'verify', 'judge', 'push-component', 'publish']).replace(BUILD_STEP_TEXT[name === BUILD_STEP_OF_RELEASE_JOB.test ? 'test' : 'verify'], '      - run: echo renamed\n');
+  const without = (name) => releaseWorkflowOf(RELEASE_JOB_NAMES).replace(BUILD_STEP_TEXT[name === BUILD_STEP_OF_RELEASE_JOB.test ? 'test' : 'verify'], '      - run: echo renamed\n');
   refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.test) })), /publish\.yml has 0 steps named "Install \(only the install scripts pnpm\.onlyBuiltDependencies names run\), type-check, unit tests" in its job "test"/);
-  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.verify) })), /publish\.yml has 0 steps named "Check, build and pack, from this checkout" in its job "verify"/);
+  refusal(attempt(makeTemplate({ checkWorkflow: CHECK_WITH_FOLDER, publishWorkflow: without(BUILD_STEP_OF_RELEASE_JOB.verify) })), /publish\.yml has 0 steps named "Check and build, from this checkout" in its job "verify"/);
 });
 
 // ---- each change is made inside the one job it is meant for ----------------
 
 const OLD_TEST_STEP = BUILD_STEP_TEXT.test;
 const RUST_TEST_STEP_TEXT = `      - name: ${RUST_TEST_STEP_NAME}\n        run: |\n          folder="modules/\${GITHUB_REF_NAME%-v*}"\n          corepack pnpm install --frozen-lockfile\n          cd "$folder"\n          corepack pnpm test\n`;
-// The reread's own input: the test job is already in its final form, and the publish job (which holds id-token: write) holds the old test lines.
-const PUBLISH_HOLDING_THE_OLD_TEST_LINES = REAL_PUBLISH.replace(OLD_TEST_STEP, RUST_TEST_STEP_TEXT).replace('      - name: Stage on npm\n', `${OLD_TEST_STEP}      - name: Stage on npm\n`);
+// The reread's own input: the test job is already in its final form, and the push-component job (which holds packages: write) holds the old test lines.
+const LAST_STEP = '      - name: Push the component\n';
+const PUBLISH_HOLDING_THE_OLD_TEST_LINES = REAL_PUBLISH.replace(OLD_TEST_STEP, RUST_TEST_STEP_TEXT).replace(LAST_STEP, `${OLD_TEST_STEP}${LAST_STEP}`);
 const jobTextOf = (text, job) => {
   const start = text.indexOf(`\n  ${job}:\n`);
   const next = text.slice(start + 1).search(/\n {2}[a-z-]+:\n/);
   return text.slice(start, next < 0 ? undefined : start + 1 + next);
 };
 
-test('the Cargo test rewrite is made inside the test job: the reread\'s template (test already final, publish holding the old test lines) is refused, never written with publish rewritten', () => {
+test('the Cargo test rewrite is made inside the test job: the reread\'s template (test already final, push-component holding the old test lines) is refused, never written with push-component rewritten', () => {
   assert.ok(PUBLISH_HOLDING_THE_OLD_TEST_LINES.includes(OLD_TEST_STEP) && PUBLISH_HOLDING_THE_OLD_TEST_LINES.includes(RUST_TEST_STEP_TEXT), 'the input is the one the reread traced');
   refusal(() => releaseWorkflowWithCargoTest(PUBLISH_HOLDING_THE_OLD_TEST_LINES, 'T'), /publish\.yml has 0 places of the step .* in its job "test"/);
   refusal(movedRustModule({ role: 'models', publishWorkflow: PUBLISH_HOLDING_THE_OLD_TEST_LINES }).attempt(), /publish\.yml has 0 (places of the step|steps named) .* in its job "test"/);
 });
 
-test('a template whose publish job holds a step named like the toolchain step\'s anchor, with the old test lines too, is written with the publish job untouched', () => {
-  const holding = REAL_PUBLISH.replace('      - name: Stage on npm\n', `${OLD_TEST_STEP}      - name: Stage on npm\n`);
+test('a template whose push-component job holds a step named like the toolchain step\'s anchor, with the old test lines too, is written with the push-component job untouched', () => {
+  const holding = REAL_PUBLISH.replace(LAST_STEP, `${OLD_TEST_STEP}${LAST_STEP}`);
   assert.equal(holding.split(BUILD_STEP_OF_RELEASE_JOB.test).length - 1, 2, 'the anchor is in two jobs');
   for (const role of ['models', 'limiter']) {
     const written = fs.readFileSync(path.join(movedRustModule({ role, publishWorkflow: holding }).moved(), '.github/workflows/publish.yml'), 'utf8');
-    assert.equal(jobTextOf(written, 'publish'), jobTextOf(holding, 'publish'), `${role}: publish is the template's, byte for byte`);
-    assert.ok(jobTextOf(written, 'publish').includes('corepack pnpm code:type-check'), 'its old lines are still there');
+    assert.equal(jobTextOf(written, 'push-component'), jobTextOf(holding, 'push-component'), `${role}: push-component is the template's, byte for byte`);
+    assert.ok(jobTextOf(written, 'push-component').includes('corepack pnpm code:type-check'), 'its old lines are still there');
     assert.deepEqual(parseWorkflow(written).jobs.test.steps.slice(-2).map((each) => each.name), [TOOLCHAIN_STEP, RUST_TEST_STEP_NAME]);
   }
 });
@@ -1229,10 +1257,10 @@ test('a job the move expects and does not find is refused by name, for each chan
 });
 
 test('the database address is found inside the verify job: a check step of that kind in another job is not given it', () => {
-  const other = REAL_PUBLISH.replace('      - name: Stage on npm\n', '      - name: Check, build and pack, from this checkout\n        env:\n          FOLDER: ${{ steps.module.outputs.folder }}\n        run: scripts/check-module.sh "$FOLDER"\n      - name: Stage on npm\n');
+  const other = REAL_PUBLISH.replace(LAST_STEP, `      - name: Check and build, from this checkout\n        env:\n          FOLDER: \${{ steps.module.outputs.folder }}\n        run: scripts/check-module.sh "$FOLDER"\n${LAST_STEP}`);
   assert.equal(other.split('        run: scripts/check-module.sh "$FOLDER"\n').length - 1, 2);
   const written = workflowWithDatabase(other, '.github/workflows/publish.yml', 'T');
-  assert.equal(jobTextOf(written, 'publish'), jobTextOf(other, 'publish'));
+  assert.equal(jobTextOf(written, 'push-component'), jobTextOf(other, 'push-component'));
   assert.ok(jobTextOf(written, 'verify').includes(KIT_DATABASE.variable));
 });
 
@@ -1243,9 +1271,9 @@ const guard = (written, { template = REAL_PUBLISH, jobs = ['test', 'verify'], fi
 
 test('the move refuses a written workflow whose top or any job it does not name differs from the template\'s, by workflow, job and first differing line', () => {
   guard(REAL_PUBLISH)();
-  const changedPublish = REAL_PUBLISH.replace('      - name: Stage on npm\n', '      - name: Stage on npm\n        if: always()\n');
-  refusal(guard(changedPublish), /publish\.yml.*job publish.*line \d+.*if: always\(\)/s);
-  const lineOfStage = REAL_PUBLISH.split('\n').indexOf('      - name: Stage on npm') + 2;
+  const changedPublish = REAL_PUBLISH.replace(LAST_STEP, `${LAST_STEP}        if: always()\n`);
+  refusal(guard(changedPublish), /publish\.yml.*job push-component.*line \d+.*if: always\(\)/s);
+  const lineOfStage = REAL_PUBLISH.split('\n').indexOf('      - name: Push the component') + 2;
   refusal(guard(changedPublish), new RegExp(`line ${lineOfStage}\\b`));
   refusal(guard(REAL_PUBLISH.replace('permissions: {}\n', 'permissions: write-all\n')), /publish\.yml.*its top.*permissions: \{\}/s);
   refusal(guard(REAL_PUBLISH.replace('\n  judge:\n', '\n  judging:\n')), /publish\.yml.*job judge/s);
@@ -1339,15 +1367,14 @@ const rootWithModule = (name, manifest) => {
   return root;
 };
 
-test('npm-package: an adapter is one unless it fills a role, and an adapter that says private is refused by name', () => {
-  const adapter = rootWithModule('foo', { name: '@listen-fire/foo', lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
-  assert.equal(readModule(adapter, 'foo', 'npm-package').stdout, 'true\n');
-  const role = rootWithModule('foo', { name: '@lf/foo-module', private: true, lf: { name: '@lf/foo', role: 'files', component: 'dist/foo.wasm' } });
-  assert.equal(readModule(role, 'foo', 'npm-package').stdout, 'false\n');
-  const hidden = rootWithModule('foo', { name: '@listen-fire/foo', private: true, lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
-  const refused = readModule(hidden, 'foo', 'npm-package');
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /An adapter is published as an npm package: `private` is set in modules\/foo\/package\.json/);
+test('read-module has no npm-package field: kind says it, a process module being the one npm package; an adapter that says private is an adapter, read without a refusal', () => {
+  const adapter = rootWithModule('foo', { name: '@listen-fire/foo', private: true, lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
+  const kind = readModule(adapter, 'foo', 'kind');
+  assert.equal(kind.status, 0, kind.stderr);
+  assert.equal(kind.stdout, 'adapter\n');
+  const asked = readModule(adapter, 'foo', 'npm-package');
+  assert.equal(asked.status, 1);
+  assert.match(asked.stderr, /Expected a field: name, version, package, component, private, role, kind, has-script:<name>, npm-tag or publish-to; found "npm-package"/);
 });
 
 // check-module.sh with the install and the build faked: corepack and listen-fire are programs that succeed and say nothing.
@@ -1378,7 +1405,7 @@ const SCRIPTS = { 'code:type-check': 'tsc', test: 'jest' };
 
 test('read-module: "private" that is not true or false (the text "true", say) is refused by name, not read as not private', () => {
   const text = rootWithModule('foo', { name: '@listen-fire/foo', private: 'true', lf: { name: '@lf/foo', component: 'dist/foo.wasm' } });
-  for (const field of ['private', 'npm-package']) {
+  for (const field of ['private']) {
     const refused = readModule(text, 'foo', field);
     assert.equal(refused.status, 1, field);
     assert.match(refused.stderr, /Expected modules\/foo\/package\.json to give private as true or false; found "true"/);
@@ -2124,6 +2151,8 @@ test('a process module (no lf block, an lf-external yaml beside its package.json
   for (const file of ['modules/procy/lf-external.yaml', 'modules/procy/lf-external.ocr.yaml', 'modules/procy/serve.ts', 'modules/procy/__test__/serve.unit.test.ts', 'modules/procy/tsconfig.build.json', 'modules/procy/README.md', '.github/workflows/check.yml', '.github/workflows/publish.yml', 'README.md', 'CONTRIBUTING.md']) {
     assert.ok(files.includes(file), `${file} is written`);
   }
+  // Its npm build settings come from beside its release workflow, not from the template's module, which is no npm package.
+  assert.ok(fs.readFileSync(path.join(target, 'modules/procy/tsconfig.build.json')).equals(fs.readFileSync(path.join(here, 'templates/process.tsconfig.build.json'))));
   assert.equal(
     fs.readFileSync(path.join(target, 'modules/procy/serve.ts'), 'utf8'),
     "import { serveSlot } from '@listen-fire/module-runtime/module-wire';\nimport { chat } from '@listen-fire/model-providers/chat';\nimport { logger } from '@listen-fire/engine/public/log';\nexport const a = [serveSlot, chat, logger];\n",
@@ -2180,7 +2209,6 @@ test('read-module kind: an adapter, a role module, a process module; a folder of
   const process = rootWithModule('foo', { name: '@listen-fire/foo' });
   put(process, 'modules/foo/lf-external.yaml', 'name: foo\n');
   assert.equal(readModule(process, 'foo', 'kind').stdout, 'process\n');
-  assert.equal(readModule(process, 'foo', 'npm-package').stdout, 'true\n');
   const neither = readModule(rootWithModule('foo', { name: '@listen-fire/foo' }), 'foo', 'kind');
   assert.equal(neither.status, 1);
   assert.match(neither.stderr, /no "lf" block and no lf-external\.yaml beside it/);
@@ -4458,13 +4486,13 @@ test('npm overrides: npm refuses to make the list of a module whose dependency a
   }
 });
 
-// ---- a module with a component: the push has a script of its own, and the npm step resolves no listen-fire ----
+// ---- a module with a component: its one release file is the component, which push-component.sh pushes; nothing of it goes to npm ----
 
-// A written repository with one module that has a component, modules/comp, and the files its check made: the component, the npm tarball that
-// carries it, and their record. Stand ins on PATH record every call: each way to fetch or run fetched code exits 1; npm answers --version and
-// stage and fails anything else. The listen-fire stand in (bin-tool/listen-fire, given by LF_PROGRAMS where a test wants one) answers as
-// TOOL_MODE says: published, or the version exists with the file TOOL_HELD (the tested file when unset) behind it.
-function componentRoot({ npmPackage = true, tarballEntries } = {}) {
+// A written repository with one module that has a component, modules/comp, and the file its check made: the component, and its record.
+// Stand ins on PATH record every call: each way to fetch or run fetched code exits 1, and so does npm. The listen-fire stand in
+// (bin-tool/listen-fire, given by LF_PROGRAMS where a test wants one) answers as TOOL_MODE says: published, or the version exists with the
+// file TOOL_HELD (the tested file when unset) behind it. `role` makes it a module that fills that role.
+function componentRoot({ role } = {}) {
   const root = fs.realpathSync(scratch());
   for (const file of ['publish-module.sh', 'push-component.sh', 'program.sh', 'read-module.mjs', 'sha256.mjs', 'install-matches-shrinkwrap.mjs', 'load-semver.mjs']) {
     put(root, `scripts/${file}`, fs.readFileSync(path.join(here, file)));
@@ -4475,21 +4503,14 @@ function componentRoot({ npmPackage = true, tarballEntries } = {}) {
   put(root, 'scripts/check-module.sh', `#!/bin/sh\necho "check-module.sh $*" >> "${root}/calls"\n`);
   for (const file of ['tag-on-default-branch.sh', 'check-module.sh']) fs.chmodSync(path.join(root, 'scripts', file), 0o755);
   put(root, 'programs.json', JSON.stringify({ newest: '0.18.0' }));
-  const manifest = { name: '@listen-fire/comp', version: '1.0.0', files: ['dist'], publishTo: 'ghcr.io/acme/comp', lf: { name: '@lf/comp', component: 'dist/comp.wasm', ...(npmPackage ? {} : { role: 'models' }) }, ...(npmPackage ? {} : { private: true }) };
+  const manifest = { name: '@listen-fire/comp', private: true, version: '1.0.0', publishTo: 'ghcr.io/acme/comp', lf: { name: '@lf/comp', component: 'dist/comp.wasm', ...(role === undefined ? {} : { role }) } };
   put(root, 'modules/comp/package.json', JSON.stringify(manifest, null, 2));
   const component = path.join(root, 'modules/comp/dist/comp.wasm');
   put(root, 'modules/comp/dist/comp.wasm', '\0asm the component the check built');
   const sha256 = (file) => execFileSync(process.execPath, [path.join(root, 'scripts/sha256.mjs'), file], { encoding: 'utf8' }).trim();
-  const tarball = path.join(root, '.checked/comp.tgz');
-  const lines = [`${sha256(component)}  modules/comp/dist/comp.wasm`];
-  if (npmPackage) {
-    put(root, '.checked/comp.tgz', rawTarball(tarballEntries ?? [{ name: 'package/package.json', body: JSON.stringify(manifest) }, { name: 'package/dist/comp.wasm', body: fs.readFileSync(component, 'utf8') }]));
-    lines.push(`${sha256(tarball)}  .checked/comp.tgz`);
-  }
-  put(root, '.checked/comp.sha256', `${lines.join('\n')}\n`);
+  put(root, '.checked/comp.sha256', `${sha256(component)}  modules/comp/dist/comp.wasm\n`);
   const bin = path.join(root, 'bin');
-  for (const name of ['curl', 'wget', 'sh', 'pnpm', 'npx', 'corepack', 'yarn', 'docker', 'oras', 'listen-fire']) put(bin, name, `#!/bin/bash\necho "${name} $*" >> "${root}/calls"\nexit 1\n`);
-  put(bin, 'npm', `#!/bin/bash\necho "npm $*" >> "${root}/calls"\ncase "$1" in\n  --version) echo 11.21.3 ;;\n  stage) exit 0 ;;\n  *) exit 1 ;;\nesac\n`);
+  for (const name of ['curl', 'wget', 'sh', 'pnpm', 'npm', 'npx', 'corepack', 'yarn', 'docker', 'oras', 'listen-fire']) put(bin, name, `#!/bin/bash\necho "${name} $*" >> "${root}/calls"\nexit 1\n`);
   const digest = `sha256:${'d'.repeat(64)}`;
   put(root, 'bin-tool/listen-fire', `#!/bin/bash
 echo "listen-fire $*" >> "${root}/calls"
@@ -4515,21 +4536,25 @@ esac
     const calls = fs.existsSync(path.join(root, 'calls')) ? fs.readFileSync(path.join(root, 'calls'), 'utf8').trim().split('\n') : [];
     return { ...ran, out: `${ran.stdout}${ran.stderr}`, calls };
   };
-  const sri = `sha512-${crypto.createHash('sha512').update(npmPackage ? fs.readFileSync(tarball) : '').digest('base64')}`;
-  return { root, run, tool: path.join(root, 'bin-tool/listen-fire'), tarball, component, sri, tested: sha256(component), digest };
+  return { root, run, tool: path.join(root, 'bin-tool/listen-fire'), component, tested: sha256(component), digest };
 }
 
-test('publish-module.sh, run as the publish job runs it for a module with a component (--checked --gate-passed, LF_PROGRAMS unset): it pushes nothing, resolves no listen-fire, and calls npm only for its version and the one stage', () => {
-  const { root, run, sri, tarball } = componentRoot();
-  for (const flags of [['--checked', '--gate-passed', sri], ['--checked', '--npm-only', '--gate-passed', sri]]) {
-    const ran = run('publish-module.sh', flags, { GITHUB_ACTIONS: 'true' });
-    assert.equal(ran.status, 0, `${flags.join(' ')}: ${ran.out}\ncalls: ${ran.calls.join('\n')}`);
-    assert.deepEqual(ran.calls, ['npm --version', `npm stage publish ${tarball} --access public --tag latest --ignore-scripts`], `${flags.join(' ')}: ${ran.out}`);
-    assert.ok(!fs.existsSync(path.join(root, '.programs')), 'no listen-fire was installed');
+test('publish-module.sh refuses --checked for a module with a component, by name and before anything runs: that form stages a process module\'s npm package, and a module with a component has none', () => {
+  for (const role of [undefined, 'models']) {
+    const { root, run } = componentRoot({ role });
+    const sri = `sha512-${'A'.repeat(86)}==`;
+    for (const flags of [['--checked'], ['--checked', '--gate-passed', sri]]) {
+      const ran = run('publish-module.sh', flags, { GITHUB_ACTIONS: 'true' });
+      assert.equal(ran.status, 1, `${role} ${flags.join(' ')}: ${ran.out}`);
+      assert.match(ran.stderr, /Expected --checked only for a process module, whose release stages its npm package; modules\/comp has a component, which its release pushes in publish\.yml's push-component job/);
+      assert.deepEqual(ran.calls, [], `${role} ${flags.join(' ')}: nothing ran`);
+      assert.ok(!fs.existsSync(path.join(root, '.programs')), 'no listen-fire was installed');
+    }
+    // --npm-only is no option any more: it is read as the folder, and the usage is printed.
+    const npmOnly = run('publish-module.sh', ['--npm-only']);
+    assert.equal(npmOnly.status, 2, npmOnly.out);
+    assert.match(npmOnly.stderr, /^usage: /);
   }
-  // The text holds no route to the tool: no program.sh, no program_for, no modules publish.
-  const code = fs.readFileSync(path.join(here, 'publish-module.sh'), 'utf8').split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
-  assert.doesNotMatch(code, /program\.sh|program_for|modules publish|\$program\b/);
 });
 
 test('push-component.sh: it pushes the tested component with listen-fire and prints the line for the modules list; it calls no npm; a rerun finds the same file in the registry and passes with the same line; another file there stops it; a component that is not the tested one is refused before listen-fire runs', () => {
@@ -4541,16 +4566,17 @@ test('push-component.sh: it pushes the tested component with listen-fire and pri
   assert.ok(first.stdout.includes(`\n${listing}\n`), first.out);
   assert.match(first.stdout, /Until it is listed, a project adds it by its address: listen-fire add ghcr\.io\/acme\/comp@1\.0\.0/);
   assert.equal(fs.readFileSync(path.join(root, 'listing'), 'utf8'), `${listing}\n`);
-  // A rerun after a release that pushed the component and then failed on npm.
+  // A rerun of a release that pushed the component and then failed.
   const again = run('push-component.sh', [], { LF_PROGRAMS: tool, TOOL_MODE: 'exists' });
   assert.equal(again.status, 0, again.out);
-  assert.match(again.out, /the file this run's check tested\. An earlier attempt of this run published it, so this run goes on to npm/);
+  assert.match(again.out, /the file this run's check tested\. An earlier attempt of this run published it, so this run passes\./);
   assert.ok(again.stdout.includes(`\n${listing}\n`), again.out);
   assert.ok(again.calls.every((call) => call.startsWith('listen-fire ')), `calls: ${again.calls.join('\n')}`);
   const other = run('push-component.sh', [], { LF_PROGRAMS: tool, TOOL_MODE: 'exists', TOOL_HELD: `sha256:${'e'.repeat(64)}` });
   assert.notEqual(other.status, 0, other.out);
   assert.match(other.out, /so the registry's file is another build\. A published version is never replaced, so this run stops/);
-  assert.match(other.out, /run the publish workflow by hand from the tag with npm_only checked/);
+  assert.match(other.out, /raise version in modules\/comp\/package\.json and push a new tag/);
+  for (const each of [first, again, other]) assert.doesNotMatch(each.out, /npm/, 'it says nothing of npm, which is no part of the release');
   // With LF_PROGRAMS unset it resolves the release programs.json names: the installer, fetched by version tag (the curl stand in fails it).
   const unset = run('push-component.sh', []);
   assert.notEqual(unset.status, 0, unset.out);
@@ -4571,133 +4597,37 @@ test('push-component.sh: it pushes the tested component with listen-fire and pri
   assert.match(processModule.out, /modules\/comp is a process module, which has none/);
 });
 
-test('publish-module.sh by hand for a module with a component: the check, then the push (push-component.sh), then npm, in that order, and the line for the modules list again as its last lines; --npm-only pushes nothing', () => {
-  const { run, tool, digest } = componentRoot();
-  const ran = run('publish-module.sh', [], { LF_PROGRAMS: tool, LF_SKIP_NPM: '1' });
-  assert.equal(ran.status, 0, ran.out);
-  assert.deepEqual(ran.calls, ['check-module.sh modules/comp', 'listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], ran.out);
-  const tail = ran.stdout.trim().split('\n').slice(-2);
-  assert.equal(tail[1], `"1.0.0": "${digest}"`, ran.out);
-  assert.ok(ran.stdout.indexOf(`"1.0.0": "${digest}"`) < ran.stdout.indexOf('Nothing is staged on npm (LF_SKIP_NPM=1)'), 'the push says the line before npm');
-  const npmOnly = run('publish-module.sh', ['--npm-only'], { LF_PROGRAMS: tool, LF_SKIP_NPM: '1' });
-  assert.equal(npmOnly.status, 0, npmOnly.out);
-  assert.deepEqual(npmOnly.calls, ['check-module.sh modules/comp'], npmOnly.out);
-  // A module that fills a role has no npm package: the push alone.
-  const role = componentRoot({ npmPackage: false });
-  const roleRan = role.run('publish-module.sh', [], { LF_PROGRAMS: role.tool });
-  assert.equal(roleRan.status, 0, roleRan.out);
-  assert.deepEqual(roleRan.calls, ['check-module.sh modules/comp', 'listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], roleRan.out);
-  assert.match(roleRan.stdout, /Nothing is staged on npm: modules\/comp\/package\.json gives lf\.role/);
-});
-
-test('publish-module.sh --checked, for a module with a component: the tarball is read by the strict reader before its component is compared; a symbolic link entry, a climbing path and a tarball without the component are each refused by name, nothing is unpacked, and nothing is staged', () => {
-  const manifest = JSON.stringify({ name: '@listen-fire/comp' });
-  const component = '\0asm the component the check built';
-  for (const [what, entries, said] of [
-    ['a symbolic link entry', [{ name: 'package/package.json', body: manifest }, { name: 'package/dist', type: '2' }, { name: 'package/dist/comp.wasm', body: component }], /Expected \.checked\/comp\.tgz to be a package file listen-fire add reads; it holds "package\/dist", an entry that is neither a file nor a folder \(tar type "2"\)\. Nothing was published\./],
-    ['a climbing path', [{ name: 'package/package.json', body: manifest }, { name: 'package/../dist/comp.wasm', body: component }], /holds "package\/\.\.\/dist\/comp\.wasm", a name with an empty, `\.` or `\.\.` part/],
-    ['no component', [{ name: 'package/package.json', body: manifest }], /Expected the npm tarball to carry the component the check tested, sha256:[0-9a-f]{64}, as package\/dist\/comp\.wasm; it carries no file\. Nothing was published\./],
-    ['another component', [{ name: 'package/package.json', body: manifest }, { name: 'package/dist/comp.wasm', body: 'another build' }], /it carries sha256:[0-9a-f]{64}\. Nothing was published\./],
-  ]) {
-    const { root, run, sri } = componentRoot({ tarballEntries: entries });
-    const ran = run('publish-module.sh', ['--checked', '--gate-passed', sri], { GITHUB_ACTIONS: 'true' });
-    assert.notEqual(ran.status, 0, `${what}: ${ran.out}`);
-    assert.match(ran.out, said, what);
-    assert.deepEqual(ran.calls, [], `${what}: nothing staged`);
-    assert.deepEqual(fs.readdirSync(root).filter((entry) => /^lf-modules-publish-/.test(entry)), [], `${what}: the scratch folder is gone`);
-    assert.ok(!fs.existsSync(path.join(root, 'dist')) && !fs.existsSync(path.join(root, 'package')), `${what}: nothing unpacked`);
+test('publish-module.sh by hand for a module with a component, an adapter or one that fills a role: the check, then the push (push-component.sh), and the line for the modules list again as its last lines; npm is never called and never named', () => {
+  for (const role of [undefined, 'models']) {
+    const { run, tool, digest } = componentRoot({ role });
+    const ran = run('publish-module.sh', [], { LF_PROGRAMS: tool });
+    assert.equal(ran.status, 0, ran.out);
+    assert.deepEqual(ran.calls, ['check-module.sh modules/comp', 'listen-fire modules publish modules/comp --to ghcr.io/acme/comp --json'], ran.out);
+    const tail = ran.stdout.trim().split('\n').slice(-2);
+    assert.equal(tail[1], `"1.0.0": "${digest}"`, ran.out);
+    assert.doesNotMatch(ran.out, /npm/, `${role}: ${ran.out}`);
   }
 });
 
-// A repository at a commit holding modules/comp, a module with a component, and the files of a packed file that match it; the build output
-// (dist/) is in the checkout only, as the verify job's build leaves it. `change` edits the packed files or the checkout after the commit.
-function componentJudgedWorld(change = () => {}) {
-  const root = fs.realpathSync(scratch());
-  const folder = path.join(root, 'modules/comp');
-  const committed = {
-    name: '@listen-fire/comp', version: '1.0.0', license: 'Apache-2.0', main: 'index.ts', files: ['dist', 'CHANGELOG.md'], publishTo: 'ghcr.io/acme/comp',
-    lf: { name: '@lf/comp', component: 'dist/comp.wasm' }, publishConfig: { access: 'public', main: './dist/index.js', types: './dist/index.d.ts' },
-  };
-  put(root, 'LICENSE', 'the root licence\n');
-  put(folder, 'package.json', JSON.stringify(committed));
-  put(folder, 'CHANGELOG.md', '# comp\n');
-  put(folder, 'index.ts', 'export {};\n');
-  git(root, 'init', '--quiet', '--initial-branch=main');
-  git(root, 'add', '.');
-  git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'the release');
-  put(folder, 'dist/comp.wasm', '\0asm built');
-  put(folder, 'dist/index.js', '1');
-  const files = new Map([
-    ['package.json', Buffer.from(JSON.stringify(packedManifestOf(committed)))], ['CHANGELOG.md', Buffer.from('# comp\n')], ['LICENSE', Buffer.from('the root licence\n')],
-    ['dist/comp.wasm', Buffer.from('\0asm built')], ['dist/index.js', Buffer.from('1')],
-  ]);
-  const component = { inside: 'dist/comp.wasm', bytes: fs.readFileSync(path.join(folder, 'dist/comp.wasm')) };
-  change({ files, committed, folder, root, component });
-  return { folder, files, component };
-}
-
-test('judge, for a module with a component: the packed file is the commit, its lf block compared as any field, and its component the file the check built; committed files are read from the commit, since the build ran in the same checkout', () => {
-  assert.deepEqual(problemsWith(componentJudgedWorld()), []);
-  const packedWith = (edit) => ({ files }) => files.set('package.json', Buffer.from(JSON.stringify(edit(JSON.parse(files.get('package.json').toString())))));
-  const refused = [
-    ['a changed lf block', packedWith((packed) => ({ ...packed, lf: { ...packed.lf, component: 'dist/other.wasm' } })), /package\.json field "lf" is \{"name":"@lf\/comp","component":"dist\/other\.wasm"\} in the file/],
-    ['a different version', packedWith((packed) => ({ ...packed, version: '2.0.0' })), /field "version" is "2\.0\.0"/],
-    ['another component', ({ files }) => files.set('dist/comp.wasm', Buffer.from('\0asm another build')), /package\/dist\/comp\.wasm differs from modules\/comp\/dist\/comp\.wasm, the component the check built/],
-    ['no component', ({ files }) => files.delete('dist/comp.wasm'), /holds no package\/dist\/comp\.wasm, the component the check built/],
-    ['a committed file the build rewrote in the checkout, packed as rewritten', ({ files, folder }) => {
-      put(folder, 'CHANGELOG.md', '# comp, rewritten by the build\n');
-      files.set('CHANGELOG.md', Buffer.from('# comp, rewritten by the build\n'));
-    }, /package\/CHANGELOG\.md differs from the committed modules\/comp\/CHANGELOG\.md/],
-    ['a file the build added beside the committed ones', ({ files, folder }) => {
-      put(folder, 'extra.js', 'x');
-      files.set('extra.js', Buffer.from('x'));
-    }, /package\/extra\.js is neither a file of modules\/comp at this commit \(HEAD\) nor under dist\//],
-    ['a list, which a module with a component does not carry', ({ files }) => files.set('npm-shrinkwrap.json', Buffer.from('{}')), /package\/npm-shrinkwrap\.json is neither a file of modules\/comp at this commit/],
-    ['a LICENSE that is not the committed root one', ({ files, root }) => {
-      put(root, 'LICENSE', 'changed in the checkout\n');
-      files.set('LICENSE', Buffer.from('changed in the checkout\n'));
-    }, /package\/LICENSE differs from the committed LICENSE of the repository root/],
-  ];
-  for (const [what, change, said] of refused) assert.match(problemsWith(componentJudgedWorld(change)).join('\n'), said, what);
+test('judge-packed.mjs judges a process module\'s packed file alone: --component, the form for a module with a component, is a usage error', () => {
+  const ran = spawnSync(process.execPath, [path.join(here, 'judge-packed.mjs'), 'modules/comp', 'comp.tgz', '--component', 'modules/comp/dist/comp.wasm'], { encoding: 'utf8' });
+  assert.equal(ran.status, 2, ran.stderr);
+  assert.equal(ran.stderr.trim(), 'usage: node scripts/judge-packed.mjs <module folder> <packed file> --list <the npm-shrinkwrap.json made here>');
 });
 
-test('judge-packed.mjs --component, run as the verify job runs it: a clean file passes and says so; a refused one names each problem and keeps nothing; a component outside dist/ is a usage error', () => {
-  const { folder, files } = componentJudgedWorld();
-  const packed = path.join(folder, '..', '..', 'comp.tgz');
-  const write = (map) => fs.writeFileSync(packed, rawTarball([...map].map(([name, body]) => ({ name: `package/${name}`, body: body.toString('latin1') }))));
-  write(files);
-  const judgeRun = (component) => spawnSync(process.execPath, [path.join(here, 'judge-packed.mjs'), folder, packed, '--component', component], { cwd: path.dirname(packed), encoding: 'utf8' });
-  const clean = judgeRun(path.join(folder, 'dist/comp.wasm'));
-  assert.equal(clean.status, 0, clean.stderr);
-  assert.match(clean.stdout, /^comp\.tgz: 5 files, each committed or under dist\/, dist\/comp\.wasm the component the check built; its package\.json is the committed one\.$/m);
-  files.set('dist/comp.wasm', Buffer.from('\0asm another build'));
-  write(files);
-  const refused = judgeRun(path.join(folder, 'dist/comp.wasm'));
-  assert.equal(refused.status, 1, refused.stdout);
-  assert.match(refused.stderr, /^Expected comp\.tgz to hold only what modules\/comp commits and its build under dist\/, the component the check built among it:\n {2}package\/dist\/comp\.wasm differs/);
-  assert.match(refused.stderr, /Nothing is kept\.$/m);
-  const outside = judgeRun(path.join(folder, 'index.ts'));
-  assert.equal(outside.status, 2, outside.stderr);
-  assert.match(outside.stderr, /Expected --component to name the component under/);
-});
-
-test('the CONTRIBUTING of a module with a component describes the release in five jobs: the push by push-component.sh, with no npm right, before the npm step, which runs three actions, git, Node, npm and the repository\'s scripts; and the known limit of the installer', () => {
+test('the CONTRIBUTING of a module with a component describes the release in four jobs, the push by push-component.sh the last, with nothing of it going to npm; and the known limit of the installer', () => {
   const text = fs.readFileSync(path.join(here, 'templates/CONTRIBUTING.md'), 'utf8');
   assert.doesNotMatch(text, /Pushing the tag runs the check again/);
   for (const said of [
-    'Pushing the tag runs five jobs',
-    "The judge job runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it (a newer version is taken by changing the hash by hand), then git, Node and this repository's scripts; it installs no package, runs no installer, installs no listen-fire and restores no cache.",
-    'The judge does not cover the built files: the WebAssembly file and anything under `dist/` are the word of the verify job that built them.',
-    'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval.',
-    'The publish job starts once the WebAssembly file is in the registry.',
-    'It downloads the files the verify job uploaded with `actions/download-artifact`',
-    'It runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself with the npm it bundles, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line as above, then git, Node, npm and this repository\'s scripts; it installs no package and runs no installer.',
-    'when the owner has given the `release` environment required reviewers (a setting of the repository on GitHub, which the export does not make)',
-    '`scripts/judge-packed.mjs --component`',
+    'Pushing the tag runs four jobs, each from a fresh checkout. The WebAssembly file is the release\'s one file: nothing goes to npm.',
+    "The judge job runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it (a newer version is taken by changing the hash by hand)",
+    'The judge does not cover the built file: the WebAssembly file is the word of the verify job that built it.',
+    'with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages, and does not wait for an approval.',
     'this repository holds no checksum of its installer',
-    'A rerun of the push-component job finds the same file in the registry and passes',
+    'a rerun of the push-component job finds the same file in the registry and passes',
     'The log of the push-component job on GitHub holds it',
   ]) assert.ok(text.includes(said), `CONTRIBUTING.md says: ${said}`);
+  for (const gone of ['The publish job', 'npm_only', 'npm tarball', 'judge-packed', '`release` environment', 'npmPackage', 'tsconfig.build.json']) assert.ok(!text.includes(gone), `CONTRIBUTING.md no longer says: ${gone}`);
   assert.doesNotMatch(text, /\b(secure|safe|isolated|protected)\b/i);
 });
 
