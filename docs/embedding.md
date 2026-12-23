@@ -434,7 +434,7 @@ Each entry is one top level function of the program, in source order:
 
 - What a function may do includes what every function it calls may do.
 - It may change something when `writes` or `links` names a connection. A link changes a connection though it writes no field, so read both.
-- `complete: false` means the check could not follow some call, so treat the function as able to do anything. Two things leave it incomplete: a call to a plugin that declares no `effects`, and a call to a function imported from another file.
+- `complete: false` means the check could not follow everything the function does, so treat the function as able to do anything. A call to a plugin that declares no `effects` leaves it incomplete, and so does a call to a function imported from another file, a call to a name the check could not resolve, and a write, link or read whose system the check could not place.
 - A listen's block is not listed: only its listen calls it.
 - The list is inferred from the function's body; nothing in the language declares it.
 - The engine refuses no call by what the function may do. Your host decides, for instance by refusing to use as a check a function that may wait or change anything.
