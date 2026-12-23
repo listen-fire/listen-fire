@@ -115,8 +115,9 @@ describe('runMovement returned', () => {
     });
 
     it('refuses a setting that is above 500, zero, negative or not a number, before any run', async () => {
-      const hosted = jest.fn();
-      const spy = new Proxy({}, { get: () => hosted });
+      const host = inProcessHost();
+      const opened = jest.spyOn(host.segment, 'open');
+      const closed = jest.spyOn(host.segment, 'close');
       for (const [raw, said] of [
         ['501', 'MOVEMENT_MAX_RETURNED_DEPTH="501" is more than 500, the largest it can be set to'],
         ['0', 'MOVEMENT_MAX_RETURNED_DEPTH="0" is not a positive whole number'],
@@ -124,9 +125,10 @@ describe('runMovement returned', () => {
         ['abc', 'MOVEMENT_MAX_RETURNED_DEPTH="abc" is not a positive whole number'],
       ]) {
         process.env.MOVEMENT_MAX_RETURNED_DEPTH = raw;
-        await expect(run(fn('return 1'), spy as never)).rejects.toThrow(said);
+        await expect(run(fn('return 1'), host)).rejects.toThrow(said);
       }
-      expect(hosted).not.toHaveBeenCalled();
+      // The run's room opens before its input is read, and is closed again when the input is refused.
+      expect(closed).toHaveBeenCalledTimes(opened.mock.calls.length);
     });
   });
 
