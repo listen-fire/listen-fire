@@ -151,7 +151,7 @@ interface InstanceSchema {
   edgesCarryProperties?: boolean;
   refinements?: Record<string, string>;
   selectedMembers?: Record<string, string>;
-  selectedBy?: Record<string, number[]>;   // under the same key as `selectedMembers`: the positions, counted from 0 in the WHERE's top level AND (nested ANDs flattened), of the parts that decided the member; absent names none
+  selectedBy?: Record<string, number[]>;   // under the same key as `selectedMembers`: the positions, counted from 0 in the WHERE's top level AND (nested ANDs flattened), of the parts that decided the member; absent names none. An engine of 0.18.0 refuses a catalog that holds this member, so a host that files it needs an engine of 0.18.1 or later
   narrowBy?: Record<string, string[]>;
   unselected?: Record<string, string[]>;
   genericLandings?: Record<string, string>;
