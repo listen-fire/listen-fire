@@ -111,23 +111,18 @@ impl Run<'_> {
     }
 
     /// A plugin handed where a function runs (a list operation's member, a
-    /// combinator's arm) is the function it is: `(a, b) => plugin(a, b)`,
-    /// one parameter for each of the `handed` values, named as the plugin
-    /// names its own. So it runs, parks and resumes as a function written in
-    /// place does: a member stopped inside it parks at its one call, and its
-    /// operation keeps its source and the members already answered.
+    /// combinator's arm) is the function a program would write for it,
+    /// `(p0, p1) => words.upto(p0, p1)`: the callee as the program wrote it,
+    /// and one parameter for each value handed that the plugin requires,
+    /// named by the engine. The options record is never one of them, so a
+    /// member is never shifted into it. A module's argument names stay data:
+    /// a name such as `end` or `user-id` would not read back as a name. So it
+    /// runs, parks and resumes as a function written in place does: a member
+    /// stopped inside it parks at its one call, and its operation keeps its
+    /// source and the members already answered.
     pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, handed: usize, span: Span) -> ClosureExpression {
-        let declared: Vec<String> = self.plugin_spec(registered).map(|spec| spec.signature().params.into_iter().map(|param| param.name).collect()).unwrap_or_default();
-        // A parameter must not hide the name the call is made by.
-        let head = written.split('.').next().unwrap_or(written);
-        let mut names: Vec<String> = Vec::with_capacity(handed);
-        for position in 0..handed {
-            let mut name = declared.get(position).cloned().unwrap_or_else(|| "value".to_string());
-            while name == head || names.contains(&name) {
-                name.push('_');
-            }
-            names.push(name);
-        }
+        let required = self.plugin_spec(registered).map_or(handed, |spec| spec.signature().params.len());
+        let names = parameter_names(written, handed.min(required));
         let call = CallStatement {
             callee: written.to_string(),
             args: names.iter().map(|name| CallArg::Expr { name: None, expr: ExprSlot::plain(name.clone(), span) }).collect(),
@@ -282,6 +277,22 @@ impl Run<'_> {
             self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message: Some(message.clone()) });
         }
         Ok(binding)
+    }
+}
+
+/// `count` parameter names by position, `p0`, `p1`, …: ordinary names, so
+/// the function reads back as written. The stem grows until no name is the
+/// head of the name the call is made by (`p0 = words.upto; map(xs, p0)`),
+/// which a parameter would hide.
+fn parameter_names(written: &str, count: usize) -> Vec<String> {
+    let head = written.split('.').next().unwrap_or(written);
+    let mut stem = "p".to_string();
+    loop {
+        let names: Vec<String> = (0..count).map(|position| format!("{stem}{position}")).collect();
+        if !names.iter().any(|name| name == head) {
+            return names;
+        }
+        stem.push('p');
     }
 }
 

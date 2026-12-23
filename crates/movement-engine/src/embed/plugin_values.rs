@@ -80,7 +80,22 @@ impl Modules for Words {
         let text = |key: &str| config.get(key).and_then(Json::as_str).unwrap_or_default().to_string();
         let separator = text("separator");
         let value = |value: Data| PluginReply { data: Some(Data::map([("value", value)])), ..PluginReply::default() };
-        let reply = match call.plugin.rsplit('/').next().unwrap_or_default() {
+        let short = call.plugin.rsplit('/').next().unwrap_or_default().to_string();
+        if let Some(split) = short.find(|c: char| c.is_ascii_uppercase()).filter(|_| ["echo", "fold", "len", "arm"].iter().any(|k| short.starts_with(k))) {
+            let (kind, key) = (&short[..split], short[split..].to_ascii_lowercase());
+            let input = |at: usize| config.as_object().and_then(|o| o.values().nth(at)).and_then(Json::as_str).unwrap_or_default().to_string();
+            let named = NAMED.iter().find(|(k, _)| *k == key.as_str()).map(|(_, n)| *n).unwrap_or_default();
+            let given = config.get(named).and_then(Json::as_str).unwrap_or_default().to_string();
+            let reply = match kind {
+                "echo" => value(Data::text(given)),
+                "fold" => value(Data::text(format!("{given}{}", text("item")))),
+                "len" => value(Data::Number(given.len() as f64)),
+                "arm" => value(Data::text("arm")),
+                _ => value(Data::text(input(0))),
+            };
+            return ready(Ok(reply));
+        }
+        let reply = match short.as_str() {
             "initials" => value(Data::text(initials_of(&text("name"), &separator))),
             "stamp" => value(Data::text(format!("stamp{separator}"))),
             "join" => value(Data::text(format!("{}{separator}{}", text("acc"), initials_of(&text("name"), "")))),
@@ -735,4 +750,82 @@ fn a_suspend_at_address_naming_a_plugin_members_call_suspends_there() {
         assert_eq!(suspended, vec!["s0.c0.i1.s0".to_string()], "{function}: {done}");
         assert_eq!(asked, vec!["@words/w/fetch".to_string()], "{function}: {done}");
     }
+}
+
+// ── a plugin whose argument names are no program's identifiers ──
+
+/// Each name a module may give its required argument that a program could
+/// not write as a name: two keywords and a dashed one, by the plugin's suffix.
+const NAMED: [(&str, &str); 3] = [("end", "end"), ("in", "in"), ("dash", "user-id")];
+
+fn upper(key: &str) -> String {
+    let mut chars = key.chars();
+    chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+}
+
+/// `CATALOG` with, for each of `NAMED`: `echo_<k>(<n>)` and `len_<k>(<n>)` for
+/// `map` and a sort, `fold_<k>(<n>, item)` for `reduce`, `arm_<k>(; <n>?)` for an arm.
+fn named_catalog() -> Json {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    let plugins = catalog["plugins"].as_object_mut().unwrap();
+    for (key, name) in NAMED {
+        let entry = |plugin: &str, args: Json, required: Json, output: &str| {
+            json!({ "args": args, "requiredArgs": required, "argTypes": {}, "priced": false, "effects": {}, "output": { "kind": "value", "type": output }, "package": "@words/w", "name": plugin })
+        };
+        for (plugin, args, required, output) in [
+            (format!("echo{}", upper(key)), json!([name]), json!([name]), "text"),
+            (format!("len{}", upper(key)), json!([name]), json!([name]), "number"),
+            (format!("fold{}", upper(key)), json!([name, "item"]), json!([name, "item"]), "text"),
+            (format!("arm{}", upper(key)), json!([name]), json!([]), "text"),
+        ] {
+            plugins.insert(format!("@words/w/{plugin}"), entry(&plugin, args, required, output));
+        }
+    }
+    catalog
+}
+
+/// `source` checked and run to its end under `catalog`: what `say` was
+/// handed, or what stopped it.
+fn said_under(source: &str, catalog: &Json) -> Result<Vec<Json>, String> {
+    let catalog = Catalog::from_json(&catalog.to_string()).unwrap();
+    let problems: Vec<String> = check(source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).map(|p| format!("{} {}", p.code, p.message)).collect();
+    if !problems.is_empty() {
+        return Err(format!("check: {problems:?}"));
+    }
+    let mut words = Words::default();
+    match block_on(run(&mut Hosts::new().modules(&mut words), &input(source).catalog(catalog))).unwrap() {
+        Outcome::Finished(_) => Ok(words.said()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// A module's argument names are its data: one a program could not write as
+/// a name (`end` and `in` are keywords, `user-id` reads as a subtraction) is
+/// no name of the function that stands for the plugin. Before, `map` failed
+/// "invalid expression … Unexpected END" for `end`, and "'user' is not in
+/// scope" for `user-id`.
+#[test]
+fn a_plugin_whose_argument_no_program_could_name_runs_as_every_kind_of_function() {
+    let catalog = named_catalog();
+    for (key, _) in NAMED {
+        let k = upper(key);
+        for (body, said) in [
+            (format!("  r = words.echo{k}(\"a\")\n"), json!("a")),
+            (format!("  r = map([\"a\", \"b\"], words.echo{k})\n"), json!(["a", "b"])),
+            (format!("  r = reduce([\"a\", \"b\"], words.fold{k}, \"\")\n"), json!("ab")),
+            (format!("  r = Number.sort([\"ccc\", \"a\"], words.len{k})\n"), json!(["a", "ccc"])),
+            (format!("  r = all(words.arm{k}, words.arm{k})\n"), json!(["arm", "arm"])),
+        ] {
+            let source = program("", &format!("{body}  out = words.say(r)\n"));
+            assert_eq!(said_under(&source, &catalog), Ok(vec![said]), "{source}");
+        }
+    }
+}
+
+/// The function's parameters are named so none hides the name the call is
+/// made by, here the engine's own first choice.
+#[test]
+fn a_plugin_held_under_the_engines_first_parameter_name_is_still_the_one_called() {
+    let source = program("", "  p0 = words.echoEnd\n  r = map([\"a\", \"b\"], p0)\n  out = words.say(r)\n");
+    assert_eq!(said_under(&source, &named_catalog()), Ok(vec![json!(["a", "b"])]));
 }
