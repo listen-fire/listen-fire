@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "description": "The models role filled by Anthropic's Messages API (`models=@lf/anthropic`): a TypeScript module the module kit builds into a WebAssembly component.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
