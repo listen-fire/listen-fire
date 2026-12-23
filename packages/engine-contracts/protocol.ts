@@ -39,7 +39,7 @@ export const MANIFEST_PROTOCOL_VERSION = 2;
 
 /** The highest minor of version 2 this release speaks: a host reads 2.0 to
  *  2.`PROTOCOL_MINOR` (docs/contracts/adapter-protocol.md "Minors of version 2"). */
-export const PROTOCOL_MINOR = 14;
+export const PROTOCOL_MINOR = 15;
 
 /** The method that names a minor's feature, by name or by its ending
  *  (`<slot>.watch`). Data, so the Rust twin (module-wire
@@ -54,7 +54,7 @@ export type ProtocolMinorUse = { method: string } | { methodEndingWith: string }
  *  forget. A minor that names no method has no row: 2.0, 2.3
  *  (labelled poll events), 2.7 (`pollAgainAt`), 2.8 (`hostRelease` on a
  *  slot request), 2.9 (`proven` on an actor identity, gone from 2.10) and
- *  2.11 (two kinds of failed write), 2.12 (`requests`, `more`, `ceiling`) and 2.13 (`exact` on a candidate), each a host behaviour, and
+ *  2.11 (two kinds of failed write), 2.12 (`requests`, `more`, `ceiling`), 2.13 (`exact` on a candidate) and 2.15 (`warnings` on a write's answer), each a host behaviour, and
  *  2.14 (a `jwtBearer` credential), a manifest declaration an older host refuses as it reads the manifest. */
 export const PROTOCOL_MINORS: readonly { minor: number; feature: string; uses: ProtocolMinorUse }[] = [
   { minor: 1, feature: 'a <slot>.watch method', uses: { methodEndingWith: '.watch' } },
@@ -777,11 +777,19 @@ export const WireDeleteInput = z.object({
   mutationContext: WireMutationContext,
 });
 
+/** Plain texts a write's answer may carry; each is a warning on the run. The
+ *  member goes through unjudged: the write has landed, and the engine is the
+ *  one place that reads it (a `warnings` that is not a list of text is traced
+ *  as one warning), so the wire never turns a side note into a failed write.
+ *  Typed as what a module should send; a wrong answer is the module's. */
+const WireWriteWarnings = z.custom<readonly string[]>(() => true).optional();
+
 /** Write results are the flat `ExternalRecordRef` currency plus opaque
  *  mutation events. `UpdateResult` shares the shape. */
 export const WireWriteResult = WireExternalRecordRef.extend({
   // RecordMutationEvents stay opaque (deep KG internals).
   events: z.array(z.unknown()).optional(),
+  warnings: WireWriteWarnings,
 }).passthrough();
 
 /** NOT-FOUND contract (3b): an `updateRecord` is a write BY id; when the target
@@ -806,6 +814,7 @@ export const WireUpdateResult = z.union([WireUpdateWriteResult, WireUpdateNotFou
 export const WireDeleteResult = z
   .object({
     events: z.array(z.unknown()).optional(),
+    warnings: WireWriteWarnings,
   })
   .passthrough();
 
@@ -1886,11 +1895,11 @@ export const METHODS = {
   },
   linkRecords: {
     params: WireLinkRecordsInput,
-    result: z.object({ created: z.boolean() }),
+    result: z.object({ created: z.boolean(), warnings: WireWriteWarnings }),
   },
   unlinkRecords: {
     params: WireLinkRecordsInput,
-    result: z.object({ removed: z.boolean() }),
+    result: z.object({ removed: z.boolean(), warnings: WireWriteWarnings }),
   },
   // An edge's (WireEnsureEdgeSubscriptionInput, 2.6). Removing and
   // refreshing one also take the form a 0.12 settings listen's webhook was

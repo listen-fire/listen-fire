@@ -21,7 +21,7 @@ use std::rc::Rc;
 use crate::bindings::{Binding, Edge, LandingShape, Node, Scope};
 use crate::eval::{ErrorClass, Evaluated};
 use crate::run::{Failure, Run, Stop};
-use crate::write::{Line, Target, TargetAdapter};
+use crate::write::{Bound, Line, Target, TargetAdapter};
 use movement_parser::ast;
 use crate::env;
 use crate::js::{self, Js, JsObject};
@@ -380,7 +380,7 @@ impl Run<'_> {
         node: Rc<RefCell<Node>>,
         binding_name: Option<&str>,
         scope: &Rc<Scope>,
-    ) -> Result<Binding, Stop> {
+    ) -> Result<Bound, Stop> {
         let root = root_name(path);
         let (edge_name, where_) = self.single_edge(path, "a linked write walks exactly one declared edge from its root")?;
         let at = format!("write {root}-[:{edge_name}]->");
@@ -399,10 +399,8 @@ impl Run<'_> {
         let constraints = unique::merge(&Js::Undefined, identity.branches.clone());
         let resolve_record = overlaid(&fields.fields, &identity.overlay);
         let locks = unique::identity_lock_requests(LOCAL_ADAPTER_TYPE, &edge_name, &constraints, &resolve_record, &fields.fields);
-        let record = self
-            .with_locks(locks, self.find_then_write(&target, &fields, &resolve_record, &constraints, &identity.narrowings, &[], scope))
-            .await?
-            .record;
+        let crate::write::Written { record, warnings, .. } =
+            self.with_locks(locks, self.find_then_write(&target, &fields, &resolve_record, &constraints, &identity.narrowings, &[], scope)).await?;
         let edge = store.local_edge().expect("the store is the edge's");
         let external_id = unique::get(&record, "externalId");
         let Some(landing) = edge.landing_of(&external_id) else {
@@ -425,7 +423,7 @@ impl Run<'_> {
             if let Some(name) = binding_name {
                 scope.declare(name, landing.clone());
             }
-            return Ok(landing);
+            return Ok(Bound { binding: landing, warnings });
         };
         self.landing_trails(built, &record, &fields.provenance);
         let mut row = without(&record, &["externalId"]);
@@ -435,12 +433,12 @@ impl Run<'_> {
         if let Some(name) = binding_name {
             scope.declare(name, landing.clone());
         }
-        Ok(landing)
+        Ok(Bound { binding: landing, warnings })
     }
 
     /// `executeLocalPositionWrite`: `write e { … }` where `e` is a landing on
     /// one of the run's own edges, merged into in place.
-    pub(crate) async fn local_position_write(&self, alias: &str, lines: &[Line], landing: Rc<RefCell<Node>>, binding_name: Option<&str>, scope: &Rc<Scope>) -> Result<Binding, Stop> {
+    pub(crate) async fn local_position_write(&self, alias: &str, lines: &[Line], landing: Rc<RefCell<Node>>, binding_name: Option<&str>, scope: &Rc<Scope>) -> Result<Bound, Stop> {
         let Some(edge_name) = landing.borrow().landed_on.clone() else {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
@@ -453,7 +451,7 @@ impl Run<'_> {
         let target = Target::local(store.clone(), &edge_name);
         let fields = self.write_fields(lines, &target, scope).await?;
         // The landing's own lock is the run's alone.
-        let Some(crate::write::Written { record, .. }) = self.apply_update(&target, &Js::str("0"), &fields, &[], Vec::new(), None).await? else {
+        let Some(crate::write::Written { record, warnings, .. }) = self.apply_update(&target, &Js::str("0"), &fields, &[], Vec::new(), None).await? else {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'write {alias} {{ … }}' — the landing on '{edge_name}' is gone"))));
         };
         self.landing_trails(&landing, &record, &fields.provenance);
@@ -464,7 +462,7 @@ impl Run<'_> {
         if let Some(name) = binding_name {
             scope.declare(name, Binding::Node(landing.clone()));
         }
-        Ok(Binding::Node(landing))
+        Ok(Bound { binding: Binding::Node(landing), warnings })
     }
 
     /// `executeLocalMatch`: a match among the landings of a node this run

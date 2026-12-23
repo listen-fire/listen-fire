@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use crate::executor::{PendingRequest, Step};
 use crate::js::Js;
 
-const CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[],"schemas":{"":{
+pub(crate) const CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[],"schemas":{"":{
   "positions":{
     "Deal":{"properties":{"id":"text","Name":"text","Stage":"text"},"edges":{"Notes":{"target":"Note","writable":true}}},
     "Note":{"properties":{"id":"text","Text":"text"},"edges":{}}},
@@ -52,7 +52,7 @@ fn legal_hold() -> Json {
 }
 
 /// What the module does with each call that is not scripted: a write lands.
-fn landed(method: &str, args: &Json) -> Json {
+pub(crate) fn landed(method: &str, args: &Json) -> Json {
     match method {
         "describe" => {
             let deal = args["recordType"] == json!("Deal");
@@ -63,16 +63,19 @@ fn landed(method: &str, args: &Json) -> Json {
         "resolveEntity" => json!({ "candidates": [] }),
         "createRecord" => json!({ "adapterType": "crm", "externalId": "made-1", "recordType": args["recordType"], "data": {} }),
         "updateRecord" => json!({ "adapterType": "crm", "externalId": args["externalId"], "recordType": args["recordType"], "data": {} }),
+        "deleteRecord" => json!({}),
+        "linkRecords" => json!({ "created": true }),
+        "unlinkRecords" => json!({ "removed": true }),
         other => panic!("unexpected adapter method {other}"),
     }
 }
 
 /// One run's ending: what it finished with, each adapter call with its
 /// arguments, and every trace entry it handed over.
-struct Ran {
-    done: Json,
-    calls: Vec<(String, Json)>,
-    trace: Vec<Json>,
+pub(crate) struct Ran {
+    pub(crate) done: Json,
+    pub(crate) calls: Vec<(String, Json)>,
+    pub(crate) trace: Vec<Json>,
 }
 
 impl Ran {
@@ -103,7 +106,7 @@ impl Ran {
         &self.done["failed"]["error"]
     }
 
-    fn completed(&self) -> bool {
+    pub(crate) fn completed(&self) -> bool {
         self.done.get("failed").is_none() && self.done.get("result").is_some()
     }
 }
@@ -113,6 +116,11 @@ impl Ran {
 /// its method, its arguments and how many of that method came before), and
 /// every other call lands.
 fn run(body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) -> Option<Json>) -> Ran {
+    run_answering(body, recording, script, landed)
+}
+
+/// `run`, with `answer` as what a call that is not failed answers.
+pub(crate) fn run_answering(body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) -> Option<Json>, answer: impl Fn(&str, &Json) -> Json) -> Ran {
     let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction sync(d: <crm0-[:Deal]->>) {{\n{body}}}\n\nlisten to crm0-[:Deal]-> fire sync\n");
     let landing = crate::env::object_of(vec![
         ("recordId", Js::str("deal-1")),
@@ -129,7 +137,7 @@ fn run(body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) 
     if let Some(level) = recording {
         input["recording"] = json!({ "level": level });
     }
-    let methods = json!(["describe", "resolveEntity", "createRecord", "updateRecord", "getFieldValue"]);
+    let methods = json!(["describe", "resolveEntity", "createRecord", "updateRecord", "deleteRecord", "linkRecords", "unlinkRecords", "getFieldValue"]);
     let calls: RefCell<Vec<(String, Json)>> = RefCell::default();
     let trace: RefCell<Vec<Json>> = RefCell::default();
     let serve = |request: &PendingRequest| match (request.family, request.method.as_str()) {
@@ -153,7 +161,7 @@ fn run(body: &str, recording: Option<&str>, script: impl Fn(&str, &Json, usize) 
             calls.borrow_mut().push((method.clone(), args.clone()));
             match script(&method, &args, before) {
                 Some(error) => json!({ "value": { "error": error } }),
-                None => json!({ "value": { "result": crate::env::encode_plain(&crate::env::js_of_json(&landed(&method, &args))) } }),
+                None => json!({ "value": { "result": crate::env::encode_plain(&crate::env::js_of_json(&answer(&method, &args))) } }),
             }
         }
         other => panic!("unexpected {other:?}"),

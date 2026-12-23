@@ -250,6 +250,15 @@ describe('RemoteAdapter forwarding (natural names, untranslated)', () => {
     expect(calledMethods()).toEqual(['createRecord']);
   });
 
+  it('a write answering warnings that are not a list of text is still the answer of a write that landed', async () => {
+    const adapter = buildAdapter();
+    const input = { recordType: 'Contact', fields: {}, mutationContext } as never;
+    enqueue({ adapterType: 'remote-email', externalId: 'c9', data: {}, warnings: 5 });
+    await expect(adapter.createRecord(input)).resolves.toMatchObject({ externalId: 'c9', warnings: 5 });
+    enqueue({ adapterType: 'remote-email', externalId: 'c9', data: {}, warnings: [1, 'ok'] });
+    await expect(adapter.createRecord(input)).resolves.toMatchObject({ warnings: [1, 'ok'] });
+  });
+
   it('createRecord with no parents sends an empty parentLinks', async () => {
     enqueue({ adapterType: 'remote-email', externalId: 'c9', data: {} });
     const adapter = buildAdapter();
@@ -598,15 +607,15 @@ describe('fetchRemoteManifest refuses an older server', () => {
 
   it('refuses a newer major or a newer minor, naming what each side speaks', async () => {
     const v2 = { protocolVersion: 2, adapterType: 'remote-email', supportedTriggers: [], runtimeCapabilities, methods: [] };
-    const speaks = `this @listen-fire/engine (${LANGUAGE_VERSION}) speaks 2.0–2.14`;
+    const speaks = `this @listen-fire/engine (${LANGUAGE_VERSION}) speaks 2.0–2.15`;
     postRpcMock.mockResolvedValueOnce({ ...v2, protocolVersion: 3 });
     await expect(fetchRemoteManifest(config, 's3cr3t')).rejects.toThrow(
       `Remote adapter "remote-email" at ${config.baseUrl} refused: it speaks adapter protocol 3; ${speaks}. Upgrade @listen-fire/engine.`,
     );
-    postRpcMock.mockResolvedValueOnce({ ...v2, protocolMinor: 15 });
+    postRpcMock.mockResolvedValueOnce({ ...v2, protocolMinor: 16 });
     await expect(fetchRemoteManifest(config, 's3cr3t')).rejects.toThrow(
-      `Remote adapter "remote-email" at ${config.baseUrl} refused: it speaks adapter protocol 2.15; ${speaks}. ` +
-        "Upgrade @listen-fire/engine to a release that speaks 2.15 (the protocol's Changes list names it), or use a version of it that speaks 2.14 or lower.",
+      `Remote adapter "remote-email" at ${config.baseUrl} refused: it speaks adapter protocol 2.16; ${speaks}. ` +
+        "Upgrade @listen-fire/engine to a release that speaks 2.16 (the protocol's Changes list names it), or use a version of it that speaks 2.15 or lower.",
     );
   });
 

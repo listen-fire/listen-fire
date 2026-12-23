@@ -378,6 +378,7 @@ impl Run<'_> {
             )));
         }
         let linked = self.edge_call(&plan.edge, "linkRecords").await?;
+        self.trace_edge_warnings(&plan.edge, &linked);
         self.record_link(&plan, "link", unique::get(&linked, "created"));
         Ok(())
     }
@@ -396,6 +397,7 @@ impl Run<'_> {
             )));
         }
         let unlinked = self.edge_call(&plan.edge, "unlinkRecords").await?;
+        self.trace_edge_warnings(&plan.edge, &unlinked);
         self.record_link(&plan, "unlink", unique::get(&unlinked, "removed"));
         Ok(())
     }
@@ -411,6 +413,11 @@ impl Run<'_> {
             ("mutationContext", self.mutation_context.borrow().clone()),
         ]);
         self.with_locks(vec![crate::flow::LockRequest::exclusive(lock)], async { self.store_call(&edge.adapter, method, args).await.map_err(thrown) }).await
+    }
+
+    /// The warnings a link or unlink answered, under the from side's record.
+    fn trace_edge_warnings(&self, edge: &Edge, answer: &Js) {
+        self.trace_write_warnings(crate::write::WriteWarned { adapter: &edge.adapter, record_type: &edge.from_type, external_id: &edge.from_id, answer });
     }
 
     /// `recordLinkStatement`.
@@ -503,7 +510,8 @@ impl Run<'_> {
         if let Some(Binding::Landed(landed)) = &binding {
             landed.void_carried();
         }
-        self.with_locks(vec![crate::flow::LockRequest::exclusive(lock)], async { self.store_call(adapter, "deleteRecord", args).await.map_err(thrown) }).await?;
+        let deleted = self.with_locks(vec![crate::flow::LockRequest::exclusive(lock)], async { self.store_call(adapter, "deleteRecord", args).await.map_err(thrown) }).await?;
+        self.trace_write_warnings(crate::write::WriteWarned { adapter, record_type: &target.record_type, external_id: &external_id, answer: &deleted });
         let mut record = JsObject::new();
         record.set("kind".into(), Js::str("delete"));
         record.set("adapterType".into(), Js::str(adapter.adapter_type.clone()));

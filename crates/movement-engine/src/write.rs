@@ -180,16 +180,40 @@ fn nullish_to_null(value: Js) -> Js {
     if value.is_nullish() { Js::Null } else { value }
 }
 
+/// A write's answer and the record it names, for the warnings it may carry.
+pub(crate) struct WriteWarned<'a> {
+    pub(crate) adapter: &'a TargetAdapter,
+    pub(crate) record_type: &'a str,
+    pub(crate) external_id: &'a Js,
+    pub(crate) answer: &'a Js,
+}
+
 /// A write's firing record, and the record as it stood before the write
 /// (`WriteRecord.old`, version 4 on): a snapshot of what an update found.
+/// The warnings its answer carried travel with it, to be traced where the
+/// write's own entry is.
 pub(crate) struct Written {
     pub(crate) record: Js,
     pub(crate) before: Option<Rc<Handle>>,
+    pub(crate) warnings: Vec<TraceEntry>,
 }
 
 impl Written {
     pub(crate) fn plain(record: Js) -> Written {
-        Written { record, before: None }
+        Written { record, before: None, warnings: Vec::new() }
+    }
+}
+
+/// What a write hands back: the binding, and the warnings its answer
+/// carried, still to be traced after the write's entry.
+pub(crate) struct Bound {
+    pub(crate) binding: Binding,
+    pub(crate) warnings: Vec<TraceEntry>,
+}
+
+impl Bound {
+    pub(crate) fn unwarned(binding: Binding) -> Bound {
+        Bound { binding, warnings: Vec::new() }
     }
 }
 
@@ -530,7 +554,10 @@ impl Run<'_> {
         let before = self.writes.borrow().len();
         // Read before the write runs: a write can bind the name it starts from.
         let into = if self.recorder.adds_kinds() { built_graph_written(&write.target, scope) } else { None };
-        let mut written = self.write_unrecorded(write, binding_name, scope, path).await;
+        let (mut written, warnings) = match self.write_unrecorded(write, binding_name, scope, path).await {
+            Ok(Bound { binding, warnings }) => (Ok(binding), warnings),
+            Err(stop) => (Err(stop), Vec::new()),
+        };
         let mut refused = None;
         if waiting == Waiting::Handler && let Err(Stop::Thrown(Failure::Refused(refusal))) = &written {
             if refusal.is_declared() {
@@ -574,15 +601,18 @@ impl Run<'_> {
                 self.record_with(entry);
             }
         }
+        for warning in warnings {
+            self.trace(warning);
+        }
         written
     }
 
-    async fn write_unrecorded(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Binding, Stop> {
+    async fn write_unrecorded(&self, write: &WriteExpression, binding_name: Option<&str>, scope: &Rc<Scope>, path: &str) -> Result<Bound, Stop> {
         if let Some((target, own)) = self.bound_target_roots(&write.target, scope).await? {
             let rooted = WriteExpression { target, ..write.clone() };
             let written = Box::pin(self.write_unrecorded(&rooted, binding_name, &own, path)).await?;
             if let Some(name) = binding_name {
-                scope.declare(name, written.clone());
+                scope.declare(name, written.binding.clone());
             }
             return Ok(written);
         }
@@ -592,7 +622,7 @@ impl Run<'_> {
             && let Some(PathRoot::Name { name }) = &path.root
             && let Some(Binding::Shape(shape)) = scope.resolve(name)
         {
-            return self.shape_write(write, &lines, path, &shape, binding_name, scope).await;
+            return self.shape_write(write, &lines, path, &shape, binding_name, scope).await.map(Bound::unwarned);
         }
         // Into an edge of a node this run built: the engine is the adapter.
         if let WriteTarget::Linked { path, .. } = &write.target
@@ -630,10 +660,12 @@ impl Run<'_> {
             &resolve_record,
             &evaluated.fields,
         );
-        let written = self
+        let mut written = self
             .with_locks(lock_names, self.find_then_write(&target, &evaluated, &resolve_record, &constraints, &identity.narrowings, &parent_links, scope))
             .await?;
-        Ok(Binding::Handle(self.record_write(written, Recorded { binding_name, scope, target: &target, provenance: &evaluated.provenance, into: None })))
+        let warnings = std::mem::take(&mut written.warnings);
+        let handle = self.record_write(written, Recorded { binding_name, scope, target: &target, provenance: &evaluated.provenance, into: None });
+        Ok(Bound { binding: Binding::Handle(handle), warnings })
     }
 
     /// The write's target, naming the type it creates when the check stamped
@@ -1415,11 +1447,11 @@ impl Run<'_> {
                 }
             }
         }
-        let created = self.apply_create(target, fields, parent_links).await?;
-        Ok(Written::plain(match judge_unavailable {
-            Some(message) => with_key(&created, "note", Js::str(format!("judge unavailable: {message}; created rather than merged"))),
-            None => created,
-        }))
+        let mut created = self.apply_create(target, fields, parent_links).await?;
+        if let Some(message) = judge_unavailable {
+            created.record = with_key(&created.record, "note", Js::str(format!("judge unavailable: {message}; created rather than merged")));
+        }
+        Ok(created)
     }
 
     /// `applyUpdate`: the record held while its current values are read and
@@ -1541,7 +1573,7 @@ impl Run<'_> {
             if let Some(parents) = parents {
                 record.set("parents".into(), parents);
             }
-            return Ok(Some(Written { record: Js::object(record), before }));
+            return Ok(Some(Written { record: Js::object(record), before, warnings: Vec::new() }));
         }
         let to_write = Js::object(to_write);
         let mut update = JsObject::new();
@@ -1560,9 +1592,13 @@ impl Run<'_> {
         {
             return Ok(None);
         }
+        let warnings = self.write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id, answer: &updated });
         let association = unique::get(&updated, "association");
         if matches!(&association, Js::String(a) if a == "unsupported") {
             let parent = &parent_links[0];
+            // The write fails with no result to carry them on: traced here,
+            // ahead of the failed write's own entry.
+            warnings.into_iter().for_each(|warning| self.trace(warning));
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",
                 format!(
@@ -1591,11 +1627,11 @@ impl Run<'_> {
         {
             record.set("association".into(), association.clone());
         }
-        Ok(Some(Written { record: Js::object(record), before }))
+        Ok(Some(Written { record: Js::object(record), before, warnings }))
     }
 
     /// `applyCreate`: the required-field gate, then the create.
-    async fn apply_create(&self, target: &Target, fields: &Fields, parent_links: &[Js]) -> Result<Js, Stop> {
+    async fn apply_create(&self, target: &Target, fields: &Fields, parent_links: &[Js]) -> Result<Written, Stop> {
         let satisfied: Vec<String> = parent_links.iter().map(|p| unique::get(p, "edgeName").to_js_string()).collect();
         let is_root = target.parents.is_empty();
         let described: Vec<Js> = match unique::get(&fields.descriptor, "fields") {
@@ -1639,6 +1675,7 @@ impl Run<'_> {
         create.set("parentLinks".into(), Js::array(parent_links.to_vec()));
         create.set("bridgeToExternal".into(), Js::Undefined);
         let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(|failure| thrown(Refusal::or_failure(failure, target)))?;
+        let warnings = self.write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id: &unique::get(&created, "externalId"), answer: &created });
         let mut record = record_head(adapter, &target.record_type, true, !adapter.dry, unique::get(&created, "externalId"));
         record.set("writtenValues".into(), fields.fields.clone());
         record.set("resultData".into(), write_result_data(&created));
@@ -1647,12 +1684,12 @@ impl Run<'_> {
         if let Some(parents) = parent_summaries(parent_links) {
             record.set("parents".into(), parents);
         }
-        Ok(Js::object(record))
+        Ok(Written { record: Js::object(record), before: None, warnings })
     }
 
     /// `executePositionWrite`: an update by the id of the record the alias
     /// stands on — a write's handle, or a traversed record.
-    async fn position_write(&self, alias: &str, lines: &[Line], binding_name: Option<&str>, scope: &Rc<Scope>) -> Result<Binding, Stop> {
+    async fn position_write(&self, alias: &str, lines: &[Line], binding_name: Option<&str>, scope: &Rc<Scope>) -> Result<Bound, Stop> {
         let binding = self.record_in_scope(alias, scope).map_err(thrown)?;
         let PositionTarget { target, graph, external_id } = self.position_target_of(alias, binding.clone(), "update").await?;
         let fields = self.write_fields(lines, &target, scope).await?;
@@ -1687,11 +1724,13 @@ impl Run<'_> {
             Some(Binding::Handle(handle)) if is_written_handle(handle) => Some(handle.clone()),
             _ => None,
         };
-        let written = match &into {
-            Some(handle) => Written { record: written.record, before: Some(handle.snapshot()) },
+        let mut written = match &into {
+            Some(handle) => Written { before: Some(handle.snapshot()), ..written },
             None => written,
         };
-        Ok(Binding::Handle(self.record_write(written, Recorded { binding_name, scope, target: &target, provenance: &fields.provenance, into: into.as_ref() })))
+        let warnings = std::mem::take(&mut written.warnings);
+        let handle = self.record_write(written, Recorded { binding_name, scope, target: &target, provenance: &fields.provenance, into: into.as_ref() });
+        Ok(Bound { binding: Binding::Handle(handle), warnings })
     }
 
     /// `resolvePositionWriteTarget`: the record an alias stands on, as an
@@ -1771,7 +1810,7 @@ impl Run<'_> {
     /// the handle itself.
     pub(crate) fn record_write(&self, written: Written, recorded: Recorded<'_>) -> Rc<Handle> {
         let Recorded { binding_name, scope, target, provenance, into } = recorded;
-        let Written { record, before } = written;
+        let Written { record, before, .. } = written;
         let write_index = self.writes.borrow().len();
         let Js::Object(object) = &record else { unreachable!("a write record is an object") };
         let mut object = JsObject::clone_of(object);
@@ -1854,6 +1893,36 @@ impl Run<'_> {
         match &adapter.through {
             Through::Host(instance) => self.call_adapter(instance, method, args).await,
             Through::Local(edge) => self.local_call(edge, method, args).await,
+        }
+    }
+
+    /// A write's answered `warnings`, each a warning on the run naming the
+    /// connection and the record; the write has landed, so a `warnings` the
+    /// run cannot read is one warning and never a failure.
+    pub(crate) fn write_warnings(&self, written: WriteWarned<'_>) -> Vec<TraceEntry> {
+        let WriteWarned { adapter, record_type, external_id, answer } = written;
+        let at = format!("{} {record_type} {}", adapter.adapter_type, external_id.to_js_string());
+        let texts = match unique::get(answer, "warnings") {
+            Js::Undefined | Js::Null => return Vec::new(),
+            Js::Array(list) => list
+                .items()
+                .iter()
+                .map(|item| match item {
+                    Js::String(text) => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<String>>>(),
+            _ => None,
+        };
+        let messages = texts.unwrap_or_else(|| vec!["the module answered warnings that are not a list of text".to_string()]);
+        messages.into_iter().map(|text| TraceEntry::Warning { code: "MOVENG_WRITE_WARNING".into(), message: Some(format!("{at}: {text}")) }).collect()
+    }
+
+    /// The warnings of a link, an unlink or a delete, which have no trace
+    /// entry of their own.
+    pub(crate) fn trace_write_warnings(&self, written: WriteWarned<'_>) {
+        for entry in self.write_warnings(written) {
+            self.trace(entry);
         }
     }
 

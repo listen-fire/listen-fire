@@ -1571,7 +1571,14 @@ export interface LinkRecordsInput {
   mutationContext: MutationContext;
 }
 
-export interface LinkRecordsResult {
+/** What a write's answer may carry beside its result: plain texts, each a
+ *  warning on the run (`MOVENG_WRITE_WARNING`). A module that lets a write
+ *  through partly says so here and names its own strict setting. */
+export interface WriteWarnings {
+  warnings?: readonly string[];
+}
+
+export interface LinkRecordsResult extends WriteWarnings {
   /** True when the link was newly asserted; false when it already existed
    *  (the call is idempotent). */
   created: boolean;
@@ -1581,7 +1588,7 @@ export interface LinkRecordsResult {
  *  currency as the link assert it inverts. */
 export type UnlinkRecordsInput = LinkRecordsInput;
 
-export interface UnlinkRecordsResult {
+export interface UnlinkRecordsResult extends WriteWarnings {
   /** True when a link existed and was severed; false when none was present
    *  (the call is idempotent). */
   removed: boolean;
@@ -1593,7 +1600,7 @@ export interface UnlinkRecordsResult {
  * gone). The engine snapshots `data` onto `linked_object.data` for the UI
  * prettifier when it bridges KG → external.
  */
-export type WriteResult = ExternalRecordRef;
+export type WriteResult = ExternalRecordRef & WriteWarnings;
 
 /**
  * The id-based-write NOT-FOUND signal — the one adapter-side requirement of
@@ -1660,7 +1667,7 @@ export function containerAssociation(
  * and a new adapter is caught by the compiler rather than by a missing edge in
  * production.
  */
-export interface UpdateWriteResult extends ExternalRecordRef {
+export interface UpdateWriteResult extends ExternalRecordRef, WriteWarnings {
   association: ParentAssociation;
 }
 
@@ -1677,9 +1684,9 @@ export function updateRecordSucceeded(result: UpdateResult): result is UpdateWri
   return !('notFound' in result);
 }
 
-/** A delete's return carries no payload — the absence of a throw IS the
- *  result. Kept as a named type so the `Adapter` signature stays readable. */
-export type DeleteResult = Record<string, never>;
+/** A delete's return carries no payload but its warnings — the absence of a
+ *  throw IS the result. Kept as a named type so the `Adapter` signature stays readable. */
+export type DeleteResult = WriteWarnings;
 
 /** One request at a module-checked inbound door, as it arrived (the wire's
  *  `checkInbound` params: the body is base64). */
