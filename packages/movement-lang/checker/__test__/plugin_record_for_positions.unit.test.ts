@@ -35,7 +35,7 @@ const program = (call: string): string =>
     '',
   ].join('\n');
 
-const FOUR = "'convert' takes 4 arguments by position (amount, base, target, date)";
+const FOUR = "'convert' takes 4 arguments";
 
 describe('a record handed where a plugin takes its inputs by position', () => {
   it('is one diagnostic that shows the call by position', () => {
@@ -47,7 +47,7 @@ describe('a record handed where a plugin takes its inputs by position', () => {
     expect(answer.diagnostics).toHaveLength(1);
     const [only] = answer.diagnostics;
     expect(only.severity).toBeUndefined();
-    expect(only.code).toBe('MOV_THROUGH_ARG_MISSING');
+    expect(only.code).toBe('MOV_CALL_ARITY');
     expect(only.message).toBe(
       `${FOUR}, got 1, a record — write it by position: convert(100, "PLN", "USD", Date.today("Europe/London"))`,
     );
@@ -57,7 +57,12 @@ describe('a record handed where a plugin takes its inputs by position', () => {
   it('counts too few arguments as a function does', () => {
     const answer = checkAnswerInRust(program('convert(100, "PLN")'), SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
     expect(answer.diagnostics.map((d) => [d.code, d.severity, d.message])).toEqual([
-      ['MOV_THROUGH_ARG_MISSING', undefined, `${FOUR}, got 2. It is missing 'target', 'date'`],
+      ['MOV_CALL_ARITY', undefined, `${FOUR}, got 2`],
+      [
+        'MOV_CALL_ARG_MISSING',
+        undefined,
+        "'convert' is missing arguments 'target', 'date' — pass one argument per parameter, in order: convert(amount, base, target, date)",
+      ],
     ]);
   });
 });
