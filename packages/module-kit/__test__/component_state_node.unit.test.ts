@@ -110,7 +110,7 @@ describe('loading', () => {
   it('refuses a capability this module-kit does not lend, before comparing', async () => {
     for (const capability of ['files', 'connect']) {
       await expect(loadComponent(kitKeeperWasm, { declared: { package: MODULE, capabilities: ['state', capability] } })).rejects.toThrow(
-        `lf.capabilities names "${capability}", which this module-kit does not lend (it lends: state)`,
+        `lf.capabilities names "${capability}", which this module-kit does not lend (it lends: state, models)`,
       );
     }
   });
