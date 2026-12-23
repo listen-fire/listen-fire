@@ -327,7 +327,7 @@ describe('a TypeScript plugin declaration may take one record, with members that
       it('a wrong member inside the list is named, for both', () => {
         const [found, ...rest] = asked(`t.convert(xs)`, via('[{ sku: "a", qty: "x" }]'));
         expect(rest).toEqual([]);
-        expect(found).toMatch(/^MOV_CALL_ARG_TYPE:.*\{ sku: text, qty: number \}\[\].*\{ sku: text, qty: text \}\[\]/);
+        expect(found).toMatch(/^MOV_CALL_ARG_TYPE:.*\{ sku: text, qty: number \}\[\].*a member's key 'qty' takes number, but the value given for it is text/);
         expect(viaFunction(`${via('[{ sku: "a", qty: "x" }]')}  return conv(xs)`)).toEqual(['MOV_CALL_ARG_TYPE']);
       });
       it('a record missing a member is named, for both', () => {
@@ -379,6 +379,22 @@ describe('every call the docs show is one the checker accepts', () => {
       { languageVersion: LANGUAGE_VERSION },
     );
     expect(found).toEqual([]);
+  });
+
+  it('a list of records written inside the call, as the docs show it', () => {
+    const item: ExpressionType = { kind: 'record', fields: { sku: { kind: 'string' }, qty: { kind: 'number' } } };
+    const withLines = checkerOf(
+      declaration({
+        signature: {
+          ...declaration().signature,
+          name: 'convert',
+          params: [{ name: 'input', required: true, type: { kind: 'record', fields: { lines: { kind: 'list', element: item } } } }],
+          output: { kind: 'value', type: { kind: 'number' } },
+        },
+      }),
+    );
+    expect(withLines('t.convert({ lines: [{ sku: "a", qty: 1 }] })')).toEqual([]);
+    expect(withLines('t.convert({ lines: [{ sku: "a", qty: "1" }] })')[0]).toContain("its key 'lines' takes { sku: text, qty: number }[]");
   });
 
   it('the texts the docs quote are the checker\'s', () => {
