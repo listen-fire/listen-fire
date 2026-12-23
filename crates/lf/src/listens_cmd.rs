@@ -71,11 +71,16 @@ enum Cadence {
     AtOpenOnly,
 }
 
+/// ` as "alias"`, the alias spelled so that it reads back to the alias.
+fn alias_clause(alias: &str) -> String {
+    format!(" as {}", movement_parser::catalog::written_type::string_literal(alias))
+}
+
 /// `{file}:{movement}{ as "alias"} — {path} — {judged per hop} — {watching}
 /// — {standing}{; loops}`.
 fn line(set: &FileSet, listen: &Listen, state: Option<&ListenState>, cadence: Cadence, now_ms: i64) -> String {
     let plan = &listen.plan;
-    let alias = plan.alias.as_ref().map(|a| format!(" as \"{a}\"")).unwrap_or_default();
+    let alias = plan.alias.as_ref().map(|a| alias_clause(a)).unwrap_or_default();
     let path = path_of(plan);
     let members = plan.member_plans();
     // Each hop as each member's traversal judges it, said once where they
@@ -192,6 +197,12 @@ fn ago(at: &str, now_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alias_is_said_as_a_literal_that_reads_back_to_it() {
+        assert_eq!(alias_clause("Lunch"), " as \"Lunch\"");
+        assert_eq!(alias_clause("a\"b\\c"), " as \"a\\\"b\\\\c\"");
+    }
 
     #[test]
     fn a_time_is_said_as_how_long_ago_it_was() {
