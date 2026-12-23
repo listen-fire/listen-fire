@@ -2934,11 +2934,12 @@ pub(crate) mod tests {
             std::fs::remove_dir_all(&cache).ok();
         }
 
-        /// E15 finding 7: an adapter whose lock declares `capabilities: ["models"]` is refused as a run loads
-        /// it, as `check` refuses it: by the one comparison both make.
+        /// An adapter whose lock declares `capabilities: ["models"]` is refused as a run loads it, as `check`
+        /// refuses it, when its file does not import the models door: by the one comparison both make. The
+        /// loader opens the models door before it compares, so this runs where a door can be made.
         #[cfg(feature = "wasm")]
         #[test]
-        fn an_installed_adapter_that_declares_models_is_refused_as_it_is_loaded_as_check_refuses_it() {
+        fn an_installed_adapter_that_declares_models_and_does_not_import_the_door_is_refused_as_it_is_loaded_as_check_refuses_it() {
             let root = temp_root();
             let project = test_project(&root);
             let mut locked = lock_airtable(&root, EMPTY_COMPONENT);
@@ -2953,14 +2954,72 @@ pub(crate) mod tests {
             let declared = DeclaredComponent::installed(ready);
             let cache = temp_root();
             let config = ComponentConfig { project_root: &root, base_url_override: None, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
-            let refused = match load_component(Declaring { external: &found[0], declared, config }) {
-                Ok(_) => panic!("an adapter that declares models was loaded"),
-                Err(refusal) => refusal,
-            };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let refused = tokio::task::LocalSet::new().block_on(&runtime, async {
+                match load_component(Declaring { external: &found[0], declared, config }) {
+                    Ok(_) => panic!("an adapter that declares models and imports no door was loaded"),
+                    Err(refusal) => refusal,
+                }
+            });
             assert_eq!(refused, format!("external \"airtable\": {checked}"));
-            assert!(refused.ends_with("(MODULE_CAPABILITY_NOT_LENT)"), "{refused}");
+            assert!(refused.ends_with("(MODULE_CAPABILITIES_MISMATCH)"), "{refused}");
             std::fs::remove_dir_all(&root).ok();
             std::fs::remove_dir_all(&cache).ok();
+        }
+
+        /// What the plugin of apps/cli/src/__test__/model_asker answers `name-it`, loaded as an installed adapter
+        /// whose lock lists `capabilities`, with no models module: the answer of a call that reached the host's
+        /// door says why the host could not answer; one that was refused the door says it does not declare it.
+        #[cfg(feature = "wasm")]
+        fn asker_answer(built: &str, capabilities: serde_json::Value) -> Result<String, String> {
+            let wasm = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/__test__/model_asker").join(built))
+                .unwrap_or_else(|e| panic!("{built} is not built (node apps/cli/src/__test__/model_asker/build.mjs): {e}"));
+            let root = temp_root();
+            let project = test_project(&root);
+            let mut locked = lock_airtable(&root, &wasm);
+            locked.registry_pin_mut().manifest["capabilities"] = capabilities;
+            let mut lock = Lock::default();
+            lock.modules.insert(AIRTABLE.into(), locked.clone());
+            lock.write(&root).unwrap();
+            place_airtable(&root, Placed { locked: &locked, wasm: &wasm });
+            let found = scan_externals(&project).unwrap();
+            let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
+            let declared = DeclaredComponent::installed(ready);
+            let cache = temp_root();
+            let config = ComponentConfig { project_root: &root, base_url_override: None, call_deadline: std::time::Duration::from_secs(5), cache_dir: Some(cache.clone()) };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let answered = tokio::task::LocalSet::new().block_on(&runtime, async {
+                let module = match load_component(Declaring { external: &found[0], declared, config }) {
+                    Ok(Reach::Component(module)) => module,
+                    Ok(_) => panic!("expected a component"),
+                    Err(refusal) => return Err(refusal),
+                };
+                let envelope = r#"{"protocolVersion":"2","method":"invokePlugin","params":{"name":"name-it","config":{"name":"Vireo"},"extractedContext":{}},"settings":{},"cacheScopeId":"c"}"#;
+                let calling = module_component::Calling {
+                    tenant: "t",
+                    envelope: envelope.as_bytes(),
+                    header: None,
+                    lending: module_component::Lending::refusing("not lent here"),
+                    files: module_component::FilesLending::not_lent("invokePlugin"),
+                    limits: module_component::RequestLimits::NotCounted,
+                    lent: None,
+                };
+                Ok(String::from_utf8(module.call_with(calling).await.unwrap()).unwrap())
+            });
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::remove_dir_all(&cache).ok();
+            answered
+        }
+
+        /// A declaring installed adapter is lent the door (its ask reaches the host, which has no models module here
+        /// to answer it); the same plugin built without the declaration is passed the refusal, and is told it when it asks.
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn an_installed_adapter_that_declares_models_is_lent_the_door_and_one_that_does_not_declare_is_refused() {
+            let declared = asker_answer("asker.wasm", serde_json::json!(["models"])).unwrap();
+            assert!(declared.contains("(MODELS_ROLE_EMPTY)") && !declared.contains("does not declare models"), "{declared}");
+            let undeclared = asker_answer("undeclared.wasm", serde_json::json!([])).unwrap();
+            assert!(undeclared.contains("asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)"), "{undeclared}");
         }
 
         /// Holds what is written to it, so a test can say nothing was.
