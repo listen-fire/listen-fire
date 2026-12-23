@@ -1217,6 +1217,8 @@ export function moveModule(options, log = console.log) {
     const walk = (dir, relative) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
         if (LEFT_OUT_OF_THE_MODULE.includes(entry.name)) continue;
+        // Only a process module builds an npm package; a module with a component builds its WebAssembly file and no application emit.
+        if (entry.name === NPM_BUILD_SETTINGS && !relative && !processModule) continue;
         const full = path.join(dir, entry.name);
         const rel = relative ? `${relative}/${entry.name}` : entry.name;
         if (entry.isDirectory()) walk(full, rel);

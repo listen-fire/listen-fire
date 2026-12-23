@@ -419,6 +419,18 @@ test('the move writes the recipe\'s folder, from the commit, with one commit and
   assert.ok(!message.includes(fixture.second));
 });
 
+test('a moved WebAssembly adapter holds no tsconfig.build.json, and nothing in its package.json names one', () => {
+  const fixture = makeMainCheckout();
+  put(fixture.main, 'modules/foo/tsconfig.build.json', '{"extends": "./tsconfig.json", "compilerOptions": {"noEmit": false}}\n');
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'the adapter keeps its application build settings');
+  const target = path.join(scratch(), 'out');
+  moveModule(options({ ...fixture, first: git(fixture.main, 'rev-parse', 'HEAD').trim() }, makeTemplate(), target), quiet);
+  assert.ok(!filesOf(target).some((file) => file.endsWith('tsconfig.build.json')), 'no build settings file is written');
+  const packageText = fs.readFileSync(path.join(target, 'modules/foo/package.json'), 'utf8');
+  assert.ok(!packageText.includes('tsconfig.build'), 'no script or field names one');
+});
+
 test('publishTo and the release are written only when asked for, and NOTICE never', () => {
   const fixture = makeMainCheckout();
   const template = makeTemplate();
