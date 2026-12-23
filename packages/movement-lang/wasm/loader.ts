@@ -203,10 +203,16 @@ export interface CheckCallOptions {
   /** The catalog key of the pure plugin the host limits a listen's senders
    *  with: an open listen told so on an upgrade is offered its check. */
   limitingFunction?: string;
+  /** A check answer lists each top level function with what it may do. */
+  functions?: true;
 }
 
 function optionsJson(options: CheckCallOptions): string {
-  return JSON.stringify({ upgradingFrom: options.upgradingFrom ?? null, limitingFunction: options.limitingFunction ?? null });
+  return JSON.stringify({
+    upgradingFrom: options.upgradingFrom ?? null,
+    limitingFunction: options.limitingFunction ?? null,
+    ...(options.functions === true ? { functions: true } : {}),
+  });
 }
 
 /**

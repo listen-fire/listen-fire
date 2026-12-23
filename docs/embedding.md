@@ -407,6 +407,38 @@ For a `LegalHold` the host's answer to `adapters.call` is:
 
 [host-families.md](contracts/host-families.md) has the shapes.
 
+### What a function may do
+
+A host that runs a program's functions directly, for instance as a check that decides whether a button is enabled, needs to know what each one may do before it runs it. Ask the check for the list: `checkAnswerInRust(source, snapshot, { languageVersion, functions: true }).functions`, from `@listen-fire/movement-lang`. Without `functions: true` the answer has no `functions` member.
+
+Each entry is one top level function of the program, in source order:
+
+```ts
+{
+  name: 'check',
+  parameters: [{ name: 'invoice', type: 'billing-[:Invoice]->' }],  // each type as written, without the brackets
+  returns: 'boolean',      // as declared, else the value type the body hands back; absent when it hands back nothing or a record
+  exported: true,
+  effects: {
+    suspends: false,       // it may wait (an await, a race, a plugin that says it waits): a call may give no answer now
+    writes: [],            // the connections it creates, updates or deletes records on
+    links: [],             // the connections it links or unlinks records on
+    reads: ['billing'],
+    ai: false,             // it calls a model
+    now: true,             // it reads the clock (Date.today)
+    fires: [],             // the functions it starts as runs of their own
+    complete: true,        // false when some call could not be followed
+  },
+}
+```
+
+- What a function may do includes what every function it calls may do.
+- It may change something when `writes` or `links` names a connection. A link changes a connection though it writes no field, so read both.
+- `complete: false` means the check could not follow some call, so treat the function as able to do anything. Two things leave it incomplete: a call to a plugin that declares no `effects`, and a call to a function imported from another file.
+- A listen's block is not listed: only its listen calls it.
+- The list is inferred from the function's body; nothing in the language declares it.
+- The engine refuses no call by what the function may do. Your host decides, for instance by refusing to use as a check a function that may wait or change anything.
+
 ## 4. The host's slots
 
 A run needs four more things from its host besides your modules: AI models, a judge, storage and files. Each is a slot you fill with your own code, through the embedded host's `engine` and `store` options, or passed to `inProcessHost` directly. A `listen-fire` project has ten such [core slots](core-slots.md), set in `lf.yaml`. The other six are `listen-fire`'s own.

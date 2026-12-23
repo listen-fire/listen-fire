@@ -27,6 +27,9 @@ export interface RustCheckOptions {
    *  then carries the check that calls it, as an unsafe fix
    *  (`CheckOptions.limiting_function`). */
   limitingFunction?: string;
+  /** The check answer lists each top level function with what it may do
+   *  (`CheckAnswer.functions`); the diagnostics alone ignore it. */
+  functions?: true;
 }
 
 /** A source the Rust checker could not check: it does not parse, or the
@@ -146,6 +149,48 @@ export interface CheckAnswer {
   /** Each place a name is declared, when the check was asked for them
    *  (`bindings` in the check's options). */
   bindings?: DeclaredBinding[];
+  /** Each top level function of the program, in source order, with what it
+   *  may do, when the check was asked for them (`functions` in the check's
+   *  options). A listen's block is not listed, nor is a function of an
+   *  imported file. */
+  functions?: FunctionFacts[];
+}
+
+/** One function of the program (crates/movement-checker/src/functions.rs). */
+export interface FunctionFacts {
+  name: string;
+  parameters: FunctionParameter[];
+  /** As declared, else the value type its body hands back; absent when it
+   *  hands back nothing, or a record of a system. */
+  returns?: string;
+  exported: boolean;
+  effects: FunctionEffects;
+}
+
+export interface FunctionParameter {
+  name: string;
+  /** As written, without the brackets; absent where none is written. */
+  type?: string;
+}
+
+/** What a function may do, the functions it calls included, as the check
+ *  infers it from the body. Whether it may change anything is `writes` and
+ *  `links` together. When `complete` is false some call could not be
+ *  followed (a plugin that declares no effects, a function of an imported
+ *  file), so treat the function as able to do anything. */
+export interface FunctionEffects {
+  /** It may wait, so a call may give no answer now. */
+  suspends: boolean;
+  /** The connections it creates, updates or deletes records on. */
+  writes: string[];
+  /** The connections it links or unlinks records on. */
+  links: string[];
+  reads: string[];
+  ai: boolean;
+  now: boolean;
+  /** The functions it starts as runs of their own. */
+  fires: string[];
+  complete: boolean;
 }
 
 /** A diagnostic of a check answer. `past`: raised inside code a resumed run
@@ -206,6 +251,69 @@ export function checkAnswerInRust(source: string, snapshot: CatalogSnapshot, opt
     ...(json.link !== undefined ? { link: linkOf(json.link) } : {}),
     ...(Array.isArray(json.listens) ? { listens: json.listens } : {}),
     ...(Array.isArray(json.walks) ? { walks: json.walks } : {}),
+    ...(json.functions !== undefined ? { functions: functionListOf(json.functions) } : {}),
+  };
+}
+
+function functionListOf(value: unknown): FunctionFacts[] {
+  if (!Array.isArray(value)) throw notAFunctionList(value);
+  return value.map(functionFactsOf);
+}
+
+function notAFunctionList(value: unknown): Error {
+  return new Error(`the Rust checker answered a function list that does not read: ${JSON.stringify(value)?.slice(0, 200)}`);
+}
+
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/** One entry of the check answer's function list, validated. */
+export function functionFactsOf(value: unknown): FunctionFacts {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== 'string' ||
+    !Array.isArray(value.parameters) ||
+    (value.returns !== undefined && typeof value.returns !== 'string') ||
+    typeof value.exported !== 'boolean'
+  ) {
+    throw notAFunctionList(value);
+  }
+  const parameters = value.parameters.map((parameter: unknown): FunctionParameter => {
+    if (!isRecord(parameter) || typeof parameter.name !== 'string' || (parameter.type !== undefined && typeof parameter.type !== 'string')) {
+      throw notAFunctionList(value);
+    }
+    return { name: parameter.name, ...(typeof parameter.type === 'string' ? { type: parameter.type } : {}) };
+  });
+  const effects = value.effects;
+  if (
+    !isRecord(effects) ||
+    typeof effects.suspends !== 'boolean' ||
+    !isStrings(effects.writes) ||
+    !isStrings(effects.links) ||
+    !isStrings(effects.reads) ||
+    typeof effects.ai !== 'boolean' ||
+    typeof effects.now !== 'boolean' ||
+    !isStrings(effects.fires) ||
+    typeof effects.complete !== 'boolean'
+  ) {
+    throw notAFunctionList(value);
+  }
+  return {
+    name: value.name,
+    parameters,
+    ...(typeof value.returns === 'string' ? { returns: value.returns } : {}),
+    exported: value.exported,
+    effects: {
+      suspends: effects.suspends,
+      writes: effects.writes,
+      links: effects.links,
+      reads: effects.reads,
+      ai: effects.ai,
+      now: effects.now,
+      fires: effects.fires,
+      complete: effects.complete,
+    },
   };
 }
 
@@ -232,6 +340,7 @@ function callOptions(options: RustCheckOptions): CheckCallOptions {
   return {
     ...(options.upgradingFrom !== undefined ? { upgradingFrom: options.upgradingFrom } : {}),
     ...(options.limitingFunction !== undefined ? { limitingFunction: options.limitingFunction } : {}),
+    ...(options.functions === true ? { functions: true } : {}),
   };
 }
 

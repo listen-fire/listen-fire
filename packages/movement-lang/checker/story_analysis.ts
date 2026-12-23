@@ -71,7 +71,12 @@ export interface StoryAddress {
  *  `partial` is set where a callee or a site could not be placed. */
 export interface StoryEffects {
   reads: string[];
+  /** Every connection written, linked, unlinked or deleted on. */
   writes: string[];
+  /** The connections it links or unlinks on, also in `writes`. */
+  links?: string[];
+  /** The functions it starts as runs of their own. */
+  fires?: string[];
   ai: boolean;
   now: boolean;
   suspend: boolean;
