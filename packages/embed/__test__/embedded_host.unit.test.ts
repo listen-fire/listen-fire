@@ -605,6 +605,17 @@ listen to manual-[:Invocations]-> fire go
     expect(fired !== undefined && fired.outcome.ok && 'returned' in fired.outcome).toBe(false);
   });
 
+  it('refuses to start with MOVEMENT_MAX_RETURNED_DEPTH set to nonsense, naming it', () => {
+    const before = process.env.MOVEMENT_MAX_RETURNED_DEPTH;
+    process.env.MOVEMENT_MAX_RETURNED_DEPTH = '501';
+    try {
+      expect(() => setup()).toThrow('MOVEMENT_MAX_RETURNED_DEPTH="501" is more than 500');
+    } finally {
+      if (before === undefined) delete process.env.MOVEMENT_MAX_RETURNED_DEPTH;
+      else process.env.MOVEMENT_MAX_RETURNED_DEPTH = before;
+    }
+  });
+
   it('refuses a module that is not among its modules', async () => {
     const { host } = setup();
     const other = notesModule([], new Map());

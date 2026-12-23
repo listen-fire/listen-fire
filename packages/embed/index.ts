@@ -33,6 +33,7 @@ import {
   type ModuleLog,
   type ModuleStateStore,
 } from 'module-kit';
+import { assertMaxReturnedDepthConfigured } from 'movement-engine/public/boot-checks';
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
 import { MovementEngineError, inProcessHost, introspectAdapter, type InProcessHostOptions } from 'movement-engine/public/embed';
 import type { EngineHost } from 'movement-engine/public/host';
@@ -444,6 +445,9 @@ const WARNINGS_ONLY: ModuleLog = {
 
 /** The host over `options` (see the file's head). */
 export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
+  // Read only by a run that asks for what its function returned: a setting of
+  // nonsense refuses the host here, not that run.
+  assertMaxReturnedDepthConfigured();
   const now = options.now ?? (() => new Date());
   const log = options.log ?? WARNINGS_ONLY;
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
