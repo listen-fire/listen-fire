@@ -409,6 +409,77 @@ test('listen-fire run: a models module that answers truncated fails the call wit
   assert.ok(!companies(dir).includes(ACME_LLM_ANSWER), companies(dir).join(', '));
 });
 
+// The run of the program `name_it`, read back by `runs show`: plain, and as JSON.
+async function shownRun(dir: string, out: string): Promise<{ text: string; json: { status: string; error: string | null; costMicrodollars: number } }> {
+  const id = /^run (\S+) named:name_it /m.exec(out)?.[1];
+  assert.ok(id !== undefined, out);
+  const text = await lfAsync(dir, 'runs', 'show', id);
+  const json = await lfAsync(dir, 'runs', 'show', id, '--json');
+  assert.equal(json.code, 0, json.out);
+  return { text: text.out, json: JSON.parse(json.out).run };
+}
+
+// The billed cost of a call cut short reaches the engine's ledger with the call's failure, as an adapter
+// call's does: the run's total holds it, the engine's account agrees with the host's (no cross check
+// failure), and `runs show` prints it.
+test('listen-fire run: a model call cut short after the vendor billed it is charged to the run, and runs show prints the cost', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_TRUNCATED: '1', ACME_LLM_CONTINUATIONS: '5' });
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  const truncation = /Extraction '[^']+' produced no complete answer: the model hit the 32000-token output ceiling and was still truncated after 5 continuations \(EXTRACTION_OUTPUT_BUDGET off\)\./;
+  assert.match(run.out, truncation);
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+  const shown = await shownRun(dir, run.out);
+  assert.equal(shown.json.status, 'failed');
+  assert.match(shown.json.error ?? '', truncation);
+  assert.equal(shown.json.costMicrodollars, 2500);
+  assert.match(shown.text, /^cost: \$0\.0025$/m, shown.text);
+});
+
+// Two calls cut short one after the other, the first one's failure forgiven: its cost meets the cap
+// inside the same segment, so the second call is never made and the run parks at its cap.
+test('listen-fire run: the cost of a model call cut short counts against the cap before the next call of the segment', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_TRUNCATED: '1' });
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.002\n');
+  writeFileSync(
+    join(dir, 'movements/named.mvt'),
+    [
+      'import { acme_crm } from adapters',
+      'import { acme } from credentials',
+      '',
+      'crm = connect acme_crm using acme',
+      '',
+      ...NODES,
+      'function name_it(company: <crm-[:Company]->>) {',
+      '  both = all(() => {',
+      '    return extractOne([company.Name], Welcome)?.Line',
+      '  }, () => {',
+      '    return extractOne([company.Name], Shorter)?.Line',
+      '  }, { concurrency: 1, onError: "ignore" })',
+      '}',
+      '',
+      'listen to crm-[:Company]-> fire name_it',
+      '',
+    ].join('\n'),
+  );
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /^run \S+ named:name_it parked/m, run.out);
+  assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 0 }, { status: 'parked', spent: 2500 }], run.out);
+});
+
+test('listen-fire runs show: a run that made one model call prints its cost', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS.replace('  write crm-[:Company]-> { Name: extractOne([line], Shorter)?.Line ?? line }', '  write crm-[:Company]-> { Name: line }'));
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  const shown = await shownRun(dir, run.out);
+  assert.equal(shown.json.costMicrodollars, 2500);
+  assert.match(shown.text, /^cost: \$0\.0025$/m, shown.text);
+});
+
 // The Rust engine's run trace records no `continuations` for the built in client either, so
 // the count is observable at the host's answer (llm_calls.rs tests), not in the run.
 test('listen-fire run: a models module that continued twice and finished passes, as one that did not continue does', async () => {
@@ -566,6 +637,88 @@ test('listen-fire run: the same plugin with no models module added runs clean: n
   assert.equal(run.code, 0, run.out);
   assert.doesNotMatch(run.out, /ROLE_MODULE_NOT_READY|MODELS_ROLE_EMPTY/);
   assert.ok(companies(dir).includes('Welcome, Vireo Robotics'), `${companies(dir).join(', ')}\n${run.out}`);
+});
+
+// A priced plugin that asks the host's model and then fails: what the model cost is billed, and the call
+// fails. `body` is the function's body; the program fires it on each company.
+function writeBillingThenFailingPlugin(dir: string, body: string[]): void {
+  rmSync(join(dir, 'movements/companies.mvt'));
+  mkdirSync(join(dir, 'externals/greeter'));
+  writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\ncapabilities: [models]\n');
+  writeFileSync(
+    join(dir, 'externals/greeter/greeter.ts'),
+    `module.exports = {
+  kind: 'plugin',
+  name: '@acme/greeter',
+  credentials: [],
+  plugins: [{
+    priced: true,
+    signature: {
+      name: 'greet',
+      description: 'A welcome line for a company, written by the host\\'s model.',
+      params: [{ name: 'name', type: { kind: 'string' }, required: true }],
+      dataDependency: 'none',
+      additions: {},
+      effects: {},
+      output: { kind: 'value', type: { kind: 'string' } },
+    },
+  }],
+  create: (ctx: { models: { chat(input: { label: string; system: string; userMessage: string }): Promise<string> } }) => ({
+    invokePlugin: async ({ config }: { config: Record<string, unknown> }) => {
+      await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) });
+      throw new Error('the greeting could not be written');
+    },
+  }),
+};
+`,
+  );
+  writeFileSync(
+    join(dir, 'movements/greeted.mvt'),
+    [
+      'import { acme_crm } from adapters',
+      'import { `@acme/greeter` as greeter } from plugins',
+      'import { acme } from credentials',
+      '',
+      'crm = connect acme_crm using acme',
+      '',
+      'function greet_it(company: <crm-[:Company]->>) {',
+      ...body,
+      '}',
+      '',
+      'listen to crm-[:Company]-> fire greet_it',
+      '',
+    ].join('\n'),
+  );
+}
+
+// The cost of a plugin call that fails after its module was billed reaches the engine's ledger with the
+// call's failure: the run's total holds it, the two accounts agree, and the run fails with the plugin's error.
+test('listen-fire run: a plugin call that fails after its module was billed is charged to the run', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  writeBillingThenFailingPlugin(dir, ['  write crm-[:Company]-> { Name: greeter.greet(company.Name) }']);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /the greeting could not be written/, run.out);
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+  assert.deepEqual(runsOf(dir), [{ status: 'failed', spent: 2500 }], run.out);
+});
+
+// Two such calls one after the other, the first one's failure forgiven: its cost meets the cap inside the
+// same segment, so the second call is never made and the run parks at its cap.
+test('listen-fire run: the cost of a failed plugin call counts against the cap before the next call of the segment', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.002\n');
+  writeBillingThenFailingPlugin(dir, [
+    '  both = all(() => {',
+    '    return greeter.greet(company.Name)',
+    '  }, () => {',
+    '    return greeter.greet(company.Name)',
+    '  }, { concurrency: 1, onError: "ignore" })',
+  ]);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /^run \S+ greeted:greet_it parked/m, run.out);
+  assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 2500 }], run.out);
 });
 
 // `check` reads the project's externals before it looks at the models role, so an external entry that

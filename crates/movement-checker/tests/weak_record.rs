@@ -30,6 +30,7 @@ fn catalog() -> CatalogSnapshot {
             "@acme/rules/weak": plugin("weak", &["w"], &["w"]),
             "@acme/rules/tagged": plugin("tagged", &["n", "w"], &["n"]),
             "@acme/rules/loose": declared("loose", json!({ "kind": "dict", "of": "json", "shape": { "a": { "kind": "union", "of": ["absent", "number"] }, "c": { "kind": "union", "of": ["absent", "number"] } } })),
+            "@acme/rules/branded": declared("branded", json!({ "kind": "dict", "of": "json", "shape": { "e": { "kind": "branded", "of": "text", "brands": ["claim:email/address"] } } })),
             "@acme/rules/pick": declared("pick", json!({ "kind": "union", "of": [weak.clone(), { "kind": "dict", "of": "json", "shape": { "c": "number" } }] }))
         }
     });
@@ -184,6 +185,47 @@ fn a_union_of_records_is_judged_member_by_member_on_required_keys_and_key_types(
 fn a_union_with_a_member_that_is_no_record_is_refused_as_before() {
     let told = one(body("  x = n > 1 ? { a: 1 } : \"t\"\n  return f(x)"), "MOV_CALL_ARG_TYPE");
     assert!(told.ends_with("but this argument is text | { a: number }"), "{told}");
+}
+
+/// A function `name` of one argument declared as `declared`, called by `g` with `line` in its body.
+fn declared_call(declared: &str, line: &str) -> Vec<String> {
+    errors(&format!("{PRELUDE}function k(v: <{declared}>): <number> {{\n  return 1\n}}\nfunction g(n: <number>): <number> {{\n{line}\n}}\n"))
+}
+
+#[test]
+fn a_union_of_records_fits_a_declared_record_with_a_required_key_when_each_member_has_it() {
+    assert_eq!(declared_call("{ a: number }", "  x = n > 1 ? { a: 1 } : { a: 2, b: 3 }\n  return k(x)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_union_with_a_member_that_may_be_absent_is_held_to_whether_the_declared_record_may_be() {
+    let told = one(declared_call("{ a: number }", "  x = n > 1 ? { a: 1 } : null\n  return k(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("null") || told.contains("absent"), "{told}");
+    assert_eq!(declared_call("{ a: number } | null", "  x = n > 1 ? { a: 1 } : null\n  return k(x)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_union_of_records_whose_member_lacks_a_brand_the_declared_key_asks_is_refused() {
+    let told = body("  x = n > 1 ? { e: \"a\" } : { e: \"b\" }\n  return r.branded(x)");
+    assert!(!told.is_empty() && told.iter().all(|line| line.starts_with("MOV_BRAND_REQUIRED")), "{told:?}");
+}
+
+#[test]
+fn a_union_of_records_held_in_a_list_is_judged_member_by_member() {
+    let declared = "{ a: number }[]";
+    assert_eq!(declared_call(declared, "  xs = [{ a: 1 }, { a: 1, b: 2 }]\n  return k(xs)"), Vec::<String>::new());
+    one(declared_call(declared, "  xs = [{ a: 1 }, { b: 2 }]\n  return k(xs)"), "MOV_CALL_ARG_TYPE");
+}
+
+#[test]
+fn a_record_or_a_union_of_records_against_a_declared_union_of_records_is_judged_as_before() {
+    let declared = "{ a: number } | { b: text }";
+    for line in ["  x = { a: 1 }\n  return k(x)", "  x = { b: \"t\" }\n  return k(x)", "  x = n > 1 ? { a: 1 } : { b: \"t\" }\n  return k(x)"] {
+        assert_eq!(declared_call(declared, line), Vec::<String>::new(), "{line}");
+    }
+    for line in ["  x = { c: 1 }\n  return k(x)", "  x = n > 1 ? { a: 1 } : { c: 1 }\n  return k(x)"] {
+        one(declared_call(declared, line), "MOV_CALL_ARG_TYPE");
+    }
 }
 
 #[test]

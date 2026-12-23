@@ -373,7 +373,6 @@ pub fn agrees(agreeing: Agreeing<'_>, offered: &Offered) -> Result<(), Refusal> 
 }
 
 /// What a manifest says of a module, to be compared with its file.
-#[cfg(feature = "wasm")]
 #[derive(Clone, Copy)]
 pub struct Declaring<'a> {
     /// The module's written form, which the refusals name.
@@ -405,11 +404,18 @@ pub fn compiled_agrees(declaring: Declaring<'_>, compiled: &module_component::Co
 /// The contract the file offers (`exports`; None when they could not be read), and connect declared only by a role module.
 #[cfg(feature = "wasm")]
 fn offers_agree(declaring: Declaring<'_>, exports: Option<&[String]>) -> Result<(), Refusal> {
-    let Declaring { written, role, declared } = declaring;
+    let Declaring { written, role, .. } = declaring;
     let name = crate::module_name::ModuleName::parse(written).map(|module| module.name()).unwrap_or_else(|_| written.to_string());
     if let Some(exports) = exports {
         agrees(Agreeing { written, name: &name, role }, &offered(exports))?;
     }
+    capabilities_lent(declaring)
+}
+
+/// The capabilities a module declares are ones listen-fire lends to a module of its kind (an adapter or a plugin when
+/// it fills no role). One rule for a component and for a Node module's install entry.
+pub fn capabilities_lent(declaring: Declaring<'_>) -> Result<(), Refusal> {
+    let Declaring { written, role, declared } = declaring;
     // Said before the imports are compared: an adapter that imports the connection is refused for declaring it either way.
     if role.is_none() && declared.contains(&crate::capabilities::Capability::Connect) {
         return Err(Refusal {
@@ -436,7 +442,6 @@ fn offers_agree(declaring: Declaring<'_>, exports: Option<&[String]>) -> Result<
 /// adapter, a plugin and the judge, the modules whose calls belong to a run that can be charged. The models role
 /// would ask itself. A limiter's calls hold the limiter's one place in line while the model call it asked waits to
 /// be counted by that same limiter. A call any other role makes belongs to no run, so its cost has nowhere to go.
-#[cfg(feature = "wasm")]
 fn models_not_lent(role: Option<Slot>) -> Option<&'static str> {
     const NOT_THE_ROLES: &str = "which listen-fire lends to an adapter, a plugin or a module that fills the judge role";
     let role = role?;

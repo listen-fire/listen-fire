@@ -4283,6 +4283,105 @@ mod tests {
         assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 1500.0 }]), "{done}");
     }
 
+    /// Two extraction calls, one after the other in arms whose failure is
+    /// forgiven, each answered by `answer`; the done, and how many calls
+    /// reached the host.
+    fn two_extractions(cap: Option<u64>, answer: Json) -> (Json, usize) {
+        let source = "import { email } from adapters\ninbox = email()\nnode Company: \"each company named in this message\" {\n  name: <text> \"the company's name\"\n}\nmovement m(msg: <inbox-[:message]->>) {\n  both = all(() => {\n    a = extract([msg.`text`], Company)\n  }, () => {\n    b = extract([msg.`text`], Company)\n  }, { concurrency: 1, onError: \"ignore\" })\n}";
+        let mut input = segment_input(source, json!(["o", [["text", "Acme raised."]]]), &[]);
+        if let Some(cap) = cap {
+            input["spend"] = json!({ "priorMicrodollars": 0, "capBaselineMicrodollars": 0, "capMicrodollars": cap });
+        }
+        let host = plain_host(json!({ "text": "Acme raised." }));
+        let (done, seen) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+            ("ids", "mint") => json!({ "value": ["id-1"] }),
+            ("clock", "now") => json!({ "value": { "nowIso": "2026-10-09T12:00:00.000Z" } }),
+            ("llm.extractCall", _) => json!({ "value": wire(answer.clone()) }),
+            _ => host(request),
+        });
+        (done, seen.iter().filter(|r| r.family == "llm.extractCall").count())
+    }
+
+    /// A model call the host answers failed, with what the vendor billed for
+    /// it: the ledger holds the cost and the call fails with the host's
+    /// error, as an adapter call's does; the cap counts the cost before the
+    /// segment's next model call.
+    #[test]
+    fn a_failed_model_calls_cost_is_charged_and_counts_against_the_cap_within_the_segment() {
+        let failed = json!({ "error": { "message": "cut short", "ref": 3 }, "cost": [{ "source": "acme/small", "microdollars": 1_500 }] });
+        let source = "import { email } from adapters\ninbox = email()\nnode Company: \"each company named in this message\" {\n  name: <text> \"the company's name\"\n}\nmovement m(msg: <inbox-[:message]->>) {\n  found = extract([msg.`text`], Company)\n}";
+        let host = plain_host(json!({ "text": "Acme raised." }));
+        let (done, _) = drive(source, json!(["o", [["text", "Acme raised."]]]), |request| match (request.family, request.method.as_str()) {
+            ("ids", "mint") => json!({ "value": ["id-1"] }),
+            ("clock", "now") => json!({ "value": { "nowIso": "2026-10-09T12:00:00.000Z" } }),
+            ("llm.extractCall", _) => json!({ "value": wire(failed.clone()) }),
+            _ => host(request),
+        });
+        assert_eq!(done["failed"]["error"], json!({ "hostError": 3 }), "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "acme/small", "microdollars": 1500.0 }]), "{done}");
+
+        let (done, asked) = two_extractions(Some(1_000), failed.clone());
+        assert_eq!(asked, 1, "the second call was refused before the host was asked: {done}");
+        assert_eq!(done["failed"]["error"], json!({ "class": "RunCostCapExceeded", "capMicrodollars": 1000.0, "spentMicrodollars": 1500.0 }), "{done}");
+        // With no cap, the forgiven failure lets the second call be made.
+        let (done, asked) = two_extractions(None, failed);
+        assert_eq!(asked, 2, "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "acme/small", "microdollars": 3000.0 }]), "{done}");
+    }
+
+    /// A failed model call answered with no cost charges nothing; a budget
+    /// refusal's cost is charged and meets the cap as before.
+    #[test]
+    fn a_failed_model_call_with_no_cost_charges_nothing_and_a_budget_refusal_is_unchanged() {
+        let (done, asked) = two_extractions(Some(1_000), json!({ "error": { "message": "cut short", "ref": 3 } }));
+        assert_eq!(asked, 2, "{done}");
+        assert!(done.get("cost").is_none(), "{done}");
+        let refused = json!({ "error": { "kind": "budget", "message": "spent" }, "cost": [{ "source": "acme/small", "microdollars": 1_500 }] });
+        let (done, asked) = two_extractions(Some(1_000), refused);
+        assert_eq!(asked, 1, "{done}");
+        assert_eq!(done["failed"]["error"], json!({ "class": "RunCostCapExceeded", "capMicrodollars": 1000.0, "spentMicrodollars": 1500.0 }), "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "acme/small", "microdollars": 1500.0 }]), "{done}");
+    }
+
+    /// A priced plugin call the host answers failed, with what its module
+    /// billed: the ledger holds the cost, the call fails with the host's
+    /// error, and the segment's next priced plugin call meets the cap.
+    #[test]
+    fn a_failed_plugin_calls_cost_is_charged_and_counts_against_the_cap_within_the_segment() {
+        let run = |cap: Option<u64>, on_error: &str| {
+            let source = format!("import {{ email }} from adapters\nimport {{ fetchUrl }} from plugins\ninbox = connect email\nfunction m(msg: <inbox-[:message]->>) {{\n  s = msg.`subject`\n  both = all(() => {{\n    return fetchUrl(s)\n  }}, () => {{\n    return fetchUrl(s)\n  }}, {{ concurrency: 1, onError: \"{on_error}\" }})\n}}");
+            let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
+            catalog["plugins"] = json!({ "fetch_url": { "args": ["url"], "requiredArgs": ["url"], "priced": true, "output": { "kind": "value", "type": "text" } } });
+            let mut input = segment_input(&source, json!(["o", []]), &[]);
+            input["catalog"] = catalog;
+            if let Some(cap) = cap {
+                input["spend"] = json!({ "priorMicrodollars": 0, "capBaselineMicrodollars": 0, "capMicrodollars": cap });
+            }
+            let invoked = RefCell::new(0);
+            let (done, _) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+                ("adapters", "call") => json!({ "value": { "result": "Acme" } }),
+                ("llm.transforms", "invoke") => {
+                    *invoked.borrow_mut() += 1;
+                    json!({ "value": wire(json!({ "error": { "message": "the page could not be read", "ref": 2 }, "cost": [{ "source": "adapter:scraper", "microdollars": 1_500 }] })) })
+                }
+                ("clock", "now") => json!({ "value": { "nowIso": "2026-10-07T12:00:00.000Z" } }),
+                _ => plain_host(json!({}))(request),
+            });
+            (done, invoked.into_inner())
+        };
+        let (done, invoked) = run(None, "error");
+        assert_eq!(invoked, 1, "{done}");
+        assert_eq!(done["failed"]["error"], json!({ "hostError": 2 }), "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 1500.0 }]), "{done}");
+        let (done, invoked) = run(Some(1_000), "ignore");
+        assert_eq!(invoked, 1, "the second call was refused before the host was asked: {done}");
+        assert_eq!(done["failed"]["error"], json!({ "class": "RunCostCapExceeded", "capMicrodollars": 1000.0, "spentMicrodollars": 1500.0 }), "{done}");
+        let (done, invoked) = run(None, "ignore");
+        assert_eq!(invoked, 2, "{done}");
+        assert_eq!(done["cost"], json!([{ "source": "adapter:scraper", "microdollars": 3000.0 }]), "{done}");
+        assert!(done.get("failed").is_none(), "both failures were forgiven: {done}");
+    }
+
     /// A segment that reads a Company's name and writes a Company, its host
     /// answering the write's `createRecord` with `created` and serving the
     /// pauses a cap makes; the done, and the `adapters.call` requests it saw.

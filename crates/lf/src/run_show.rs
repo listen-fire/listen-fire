@@ -136,6 +136,11 @@ fn text(run: &Js, typing: &Typing) -> String {
         when.push(format!("language {}", plain(version)));
     }
     out.push(when.join(", "));
+    if let Some(Js::Num(spent)) = field("costMicrodollars")
+        && let Some(spent) = spent.as_f64().filter(|spent| *spent > 0.0)
+    {
+        out.push(format!("cost: {}", cost_text(spent)));
+    }
     if let Some(error) = field("error") {
         out.push(format!("error: {}", plain(error)));
     }
@@ -214,6 +219,19 @@ fn text(run: &Js, typing: &Typing) -> String {
         out.push(cut_note());
     }
     out.join("\n")
+}
+
+/// A run's cost as the cap's messages print money (`$0.0025`); a total too small for their four places
+/// is printed to its first two digits that are not zero, so a cost is never shown as nothing.
+fn cost_text(microdollars: f64) -> String {
+    let shown = movement_engine::ledger::format_usd(microdollars);
+    if shown.trim_start_matches("$0.").chars().any(|digit| digit != '0') {
+        return shown;
+    }
+    let dollars = microdollars / 1_000_000.0;
+    let places = (-dollars.log10()).ceil() as usize + 1;
+    let fixed = format!("{dollars:.places$}");
+    format!("${}", fixed.trim_end_matches('0'))
 }
 
 fn event_lines(event: &Js, arrival: &Js, typing: &Typing, out: &mut Vec<String>, cut: &mut bool) {
@@ -509,6 +527,25 @@ mod tests {
             ]
             .join("\n")
         );
+    }
+
+    /// The run's cost, from the store's total, in the form the cost cap's messages print money; none for a run
+    /// that spent nothing.
+    #[test]
+    fn a_run_that_spent_shows_its_cost() {
+        let costing = |microdollars: f64| {
+            let Js::Obj(mut run) = run() else { panic!("a run") };
+            run.insert("costMicrodollars".into(), Js::Num(serde_json::Number::from_f64(microdollars).unwrap()));
+            text(&Js::Obj(run), &typed())
+        };
+        let shown = costing(2500.0);
+        assert!(shown.starts_with("run r1: billing:Payment Failed failed (attempt 2)\nstarted t0, finished t1, language 0.14.2\ncost: $0.0025\nerror: "), "{shown}");
+        assert!(!costing(0.0).contains("cost:"));
+        // A total too small for the cap's four places still never reads as zero.
+        for (microdollars, line) in [(49.0, "cost: $0.000049"), (5.0, "cost: $0.000005"), (0.4, "cost: $0.0000004"), (1234.0, "cost: $0.0012")] {
+            assert!(costing(microdollars).contains(&format!("\n{line}\n")), "{microdollars}: {}", costing(microdollars));
+        }
+        assert!(!text(&run(), &typed()).contains("cost:"));
     }
 
     #[test]

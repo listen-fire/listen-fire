@@ -1607,12 +1607,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                     Ok(Some(host.wire.borrow().write(&Hv::of_js(&answer))))
                 }
                 Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
-                Err(crate::llm_calls::Failed::Run { message, cost }) => {
-                    // The vendor billed the call before it failed: no answer carries that to the engine's ledger.
-                    let billed: Vec<(String, f64)> = cost.into_iter().map(|(label, microdollars)| (label, microdollars as f64)).collect();
-                    charge_run(host, &billed).map_err(Fault)?;
-                    Err(failure(message))
-                }
+                Err(crate::llm_calls::Failed::Run { message, cost }) => Ok(Some(failed_priced_call(host, failure(message), cost))),
             }
         }
         // The engine asks with its values on the wire and reads the answer as
@@ -1732,13 +1727,8 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         origin: host.adapters.origin(),
     };
     let (answer, spent) = crate::protocol::spending(remaining_budget(args, LABEL)?, crate::externals::rpc_reaching(running, call)).await;
-    // What the answer's `cost` says it spent rides the engine's own cost
-    // lines; on a failure there are none to ride, so it goes to the run's
-    // account directly.
-    let failed = |why: String| -> Result<Answer, Fault> {
-        charge_run(host, &spent).map_err(Fault)?;
-        Ok(Err(failure(why)))
-    };
+    // What the module's answers said they spent rides the failure too, so the engine's ledger charges it.
+    let failed = |failed: HostFailure| -> Result<Answer, Fault> { Ok(Ok(Some(failed_priced_call(host, failed, Js::Arr(cost_lines(&spent)))))) };
     let answer = match answer {
         Ok(answer) => answer,
         // A refused ask ends the run at its cap as a judge's does: the engine is answered the budget's refusal, with what the call spent.
@@ -1754,18 +1744,17 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         Err(unanswered) => {
             // A plugin component whose request the run's limit refused fails the run by that limit.
             if let Some(reached) = past_the_limit() {
-                charge_run(host, &spent).map_err(Fault)?;
-                return Ok(Err(reached));
+                return failed(reached);
             }
-            return failed(String::from(unanswered));
+            return failed(failure(String::from(unanswered)));
         }
     };
     let Js::Obj(answered) = &answer else {
-        return failed(format!("plugin \"{plugin}\": invokePlugin answered something other than an object"));
+        return failed(failure(format!("plugin \"{plugin}\": invokePlugin answered something other than an object")));
     };
     let lines = match plugin_cost(&plugin, PluginSpend { answered, spent: &spent }) {
         Ok(lines) => lines,
-        Err(why) => return failed(why),
+        Err(why) => return failed(failure(why)),
     };
     let mut out = Obj::new();
     for key in ["text", "data", "records", "outcome", "warnings"] {
@@ -1773,10 +1762,12 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
             out.insert(key.into(), value.clone());
         }
     }
-    if !lines.is_empty() {
-        out.insert("cost".into(), Js::Arr(lines));
+    let cost = Js::Arr(lines);
+    if cost.as_array().is_some_and(|lines| !lines.is_empty()) {
+        out.insert("cost".into(), cost.clone());
     }
-    host.charge(out.get("cost"));
+    // Past here the plugin's own cost is billed too, so a failure carries all of it.
+    let failed_with = |failed: HostFailure| -> Result<Answer, Fault> { Ok(Ok(Some(failed_priced_call(host, failed, cost.clone())))) };
     let mut value = Hv::of_js(&Js::Obj(out));
     match stored_plugin_files(host, answered.get("files")) {
         Ok(made) if made.is_empty() => {}
@@ -1789,15 +1780,16 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
                     members.len() - 1
                 }
             };
-            let Hv::Obj(data) = &mut members[at].1 else { return Ok(Err(failure(format!("plugin \"{plugin}\": `data` is not an object, so it cannot carry the files it made")))) };
+            let Hv::Obj(data) = &mut members[at].1 else { return failed_with(failure(format!("plugin \"{plugin}\": `data` is not an object, so it cannot carry the files it made"))) };
             let mut wire = host.wire.borrow_mut();
             for (field, descriptor) in made {
                 data.retain(|(key, _)| *key != field);
                 data.push((field, wire.file(descriptor)));
             }
         }
-        Err(message) => return Ok(Err(failure(format!("plugin \"{plugin}\": {message}")))),
+        Err(message) => return failed_with(failure(format!("plugin \"{plugin}\": {message}"))),
     }
+    host.charge(Some(&cost));
     Ok(Ok(Some(host.wire.borrow().write(&value))))
 }
 
@@ -1942,6 +1934,21 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     }))))
 }
 
+/// A priced call (a model call, a plugin call) that failed after it was billed: answered as an adapter
+/// call's failure is, the error by its `ref` and the cost lines beside it, so the engine's ledger charges
+/// them as the host's account does, and the cap counts them before the segment's next priced call.
+fn failed_priced_call(host: &SegmentHost<'_>, failed: HostFailure, cost: Js) -> Json {
+    host.charge(Some(&cost));
+    let mut error = obj! { "message" => Js::str(&failed.message) };
+    if let Some(name) = &failed.name {
+        error.insert("name".into(), Js::str(name));
+    }
+    let mut errors = host.host_errors.borrow_mut();
+    errors.push(failed);
+    error.insert("ref".into(), Js::Num((errors.len() - 1).into()));
+    host.wire.borrow().write(&Hv::of_js(&Js::Obj(obj! { "error" => Js::Obj(error), "cost" => cost })))
+}
+
 /// What a module's answers said they spent on paid services, as the
 /// engine's cost lines (`adapter:<label>`), each rounded as its ledger
 /// rounds it so the two accounts agree.
@@ -1953,16 +1960,6 @@ fn cost_lines(spent: &[(String, f64)]) -> Vec<Js> {
             Js::Obj(obj! { "source" => Js::Str(format!("adapter:{label}")), "microdollars" => Js::Num(serde_json::Number::from_f64(rounded).unwrap_or(0.into())) })
         })
         .collect()
-}
-
-/// What a failed call's vendor billed (a plugin's module, a model call): no answer carries it
-/// to the engine's ledger, so it goes to the run's account directly.
-fn charge_run(host: &SegmentHost<'_>, spent: &[(String, f64)]) -> Result<(), String> {
-    let total: f64 = spent.iter().map(|(_, micro)| micro).sum();
-    if total > 0.0 {
-        host.store.add_run_spend(&host.run_id, total).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 /// `relatedResourcesWithFiles`: a `_resources` reference's records, each
@@ -2206,7 +2203,7 @@ mod tests {
 
     /// A plugin's own cost rides its answer under `plugin:<name>`, before its module's spending; one that is
     /// malformed or past the most one cost line may be fails the call, and the spending its module's
-    /// answers reported is what the run is charged then (`charge_run`).
+    /// answers reported is what the failure carries (`failed_priced_call`).
     #[test]
     fn a_plugins_cost_rides_its_answer_and_a_malformed_one_fails_the_call() {
         let spent = vec![("ocr".to_owned(), 7.0)];
@@ -2378,6 +2375,50 @@ mod tests {
         let refused = fire_route_answer(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&refusing, &asked(&held), failing, &|| true, &|| false)), "run-7", wall_clock_fault(std::time::Duration::from_secs(5))).unwrap_err();
         assert_eq!((refused.message.as_str(), refused.lease_lost), ("fire cannot pass the file \"b.txt\": gone", false));
         assert!(refusing.started_with.borrow().is_none(), "nothing was fired");
+    }
+
+    /// A priced call that failed after it was billed is answered with its error, by the `ref` of the host's
+    /// own failure, and the cost lines beside it; the segment's account is charged them, so it agrees with the
+    /// engine's ledger, and nothing goes to the run's total past the two.
+    #[test]
+    fn a_failed_priced_call_is_answered_with_its_error_and_cost_and_charged_to_the_segments_account() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let host = SegmentHost::new(SegmentHostParts {
+                segment_id: "seg-1".into(),
+                run_id: "run-7".into(),
+                fence: None,
+                store: &*session.store,
+                adapters: SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival),
+                documents: &session.documents,
+                resumed_leaf: None,
+                resumed_state: None,
+                settling_race: None,
+                keeps_trace: true,
+                fires: None,
+            });
+            let cost = Js::parse(br#"[{"source":"acme/small","microdollars":10}]"#).unwrap();
+            let answer = failed_priced_call(&host, failure("cut short"), cost);
+            assert_eq!(
+                answer,
+                json!(["o", [["error", ["o", [["message", "cut short"], ["ref", 0]]]], ["cost", ["l", [["o", [["source", "acme/small"], ["microdollars", 10]]]]]]]])
+            );
+            assert_eq!(*host.spent.borrow(), BTreeMap::from([("acme/small".to_owned(), 10.0)]));
+            // A failure by name (a plugin call past the run's request limit) keeps its name, so the engine
+            // does not forgive it where it forgives a plain failure.
+            let limited = HostFailure { name: Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME.to_owned()), ..failure("past the limit") };
+            let answer = failed_priced_call(&host, limited, Js::parse(br#"[{"source":"adapter:scraper","microdollars":5}]"#).unwrap());
+            assert_eq!(answer[1][0], json!(["error", ["o", [["message", "past the limit"], ["name", crate::run_requests::RUN_REQUEST_LIMIT_NAME], ["ref", 1]]]]));
+            assert_eq!(*host.spent.borrow(), BTreeMap::from([("acme/small".to_owned(), 10.0), ("adapter:scraper".to_owned(), 5.0)]));
+            let errors = host.host_errors.borrow();
+            assert_eq!(errors.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["cut short", "past the limit"]);
+            assert_eq!(errors[1].name.as_deref(), Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME));
+        });
     }
 
     /// A write that needs a vendor file, through the whole wiring: `drive` sets when the segment's reads end,
