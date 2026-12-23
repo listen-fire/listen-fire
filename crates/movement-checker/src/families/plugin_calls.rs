@@ -258,9 +258,9 @@ impl Checker<'_> {
 
     /// One record handed where a plugin takes several inputs by position and
     /// the first takes no record: the call counted as a function's is, with
-    /// the call by position (the diagnostic's fix where the record's keys are
-    /// exactly the inputs). The only report for such a call. Whether it
-    /// fired.
+    /// the call by position in the text and no rewrite offered (rewrite as
+    /// little as possible automatically). The only report for such a call.
+    /// Whether it fired.
     fn report_record_for_positions(&mut self, call: &CallStatement, spec: &PluginSpec) -> bool {
         let [only] = call.args.as_slice() else { return false };
         let params = spec.positional_params(PluginCallSite::Plain);
@@ -270,10 +270,8 @@ impl Checker<'_> {
             return false;
         }
         let Some(members) = movement_parser::catalog::plugin_args::record_members(only) else { return false };
-        let (written, exact) = spec.written_by_position(&call.callee, PluginCallSite::Plain, &members);
-        let message = format!("{}, a record — write it by position: {written}", spec.arity_message(&call.callee, PluginCallSite::Plain, 1));
-        let fix = exact.then(|| serde_json::json!({ "edits": [{ "span": call.span, "text": written }] }));
-        self.push(crate::diagnostic::Diagnostic { fix, ..crate::diagnostic::Diagnostic::error(codes::THROUGH_ARG_MISSING, message, call.span) });
+        let written = spec.written_by_position(&call.callee, PluginCallSite::Plain, &members);
+        self.report(codes::THROUGH_ARG_MISSING, format!("{}, a record — write it by position: {written}", spec.arity_message(&call.callee, PluginCallSite::Plain, 1)), call.span);
         true
     }
 

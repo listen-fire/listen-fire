@@ -52,8 +52,7 @@ const FOUR: &str = "'convert' takes 4 arguments by position (amount, base, targe
 fn the_report_gives_one_diagnostic() {
     let found = check("convert({ amount: 100, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })");
     assert_eq!(found.said, vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 1, a record — write it by position: convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))"))]);
-    let fix = found.fixes[0].as_ref().expect("the record's keys are exactly the inputs, so the rewrite is offered");
-    assert_eq!(fix["edits"][0]["text"], "convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))");
+    assert_eq!(found.fixes, vec![None], "the call is shown in the text, not offered as a rewrite");
 }
 
 #[test]

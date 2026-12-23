@@ -1,6 +1,7 @@
 // The embedding product's own plugin and call: four required inputs, taken by
 // position, called with one record. Through the check answer a host reads,
-// the call is told so once, with the call written by position.
+// the call is told so once, with the call written by position in the text and
+// no rewrite offered.
 
 import { LANGUAGE_VERSION } from '../../language_version';
 import type { CatalogSnapshot } from '../../service/snapshot';
@@ -50,6 +51,7 @@ describe('a record handed where a plugin takes its inputs by position', () => {
     expect(only.message).toBe(
       `${FOUR}, got 1, a record — write it by position: convert(100, "PLN", "USD", Date.today("Europe/London"))`,
     );
+    expect(only.fix).toBeUndefined();
   });
 
   it('counts too few arguments as a function does', () => {

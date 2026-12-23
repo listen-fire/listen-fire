@@ -284,7 +284,7 @@ impl PluginSpec {
     /// The call written by position from a record's members: each
     /// positional input's value in the declared order, where the record's
     /// keys are exactly those inputs; else the call with the inputs' names.
-    pub fn written_by_position(&self, callee: &str, site: PluginCallSite, members: &[(String, String)]) -> (String, bool) {
+    pub fn written_by_position(&self, callee: &str, site: PluginCallSite, members: &[(String, String)]) -> String {
         let params = self.positional_params(site);
         let exact = members.len() == params.len() && params.iter().all(|param| members.iter().filter(|(key, _)| key == param).count() == 1);
         let values: Vec<String> = if exact {
@@ -292,6 +292,6 @@ impl PluginSpec {
         } else {
             params.iter().map(|param| param.to_string()).collect()
         };
-        (format!("{callee}({})", values.join(", ")), exact)
+        format!("{callee}({})", values.join(", "))
     }
 }
