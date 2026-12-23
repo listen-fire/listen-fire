@@ -8,7 +8,7 @@
 //! `pluginSpecsOf`), so the reading is proved against declarations nothing
 //! here wrote.
 
-use movement_parser::catalog::plugin_args::{ArityMisfit, NamedInputs};
+use movement_parser::catalog::plugin_signature::{ArityMisfit, NamedInputs};
 use movement_parser::catalog::types::PluginSpec;
 use serde_json::{Value, json};
 

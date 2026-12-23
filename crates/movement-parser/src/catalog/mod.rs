@@ -5,7 +5,7 @@
 
 pub mod helpers;
 pub mod packages;
-pub mod plugin_args;
+pub mod plugin_signature;
 pub mod query;
 pub mod snapshot;
 pub mod types;

@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use movement_parser::catalog::plugin_args::EXTRACTED_RECORD_PARAM;
+use movement_parser::catalog::plugin_signature::EXTRACTED_RECORD_PARAM;
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput, PluginSpec, Scalar, SchemaFieldType};
 
 use crate::bindings::{Binding, Node, Scope};
@@ -331,7 +331,7 @@ fn expression_inputs(spec: &PluginSpec, written: &str, args: Vec<Js>) -> Result<
     Ok((values, named))
 }
 
-fn takes_text(misfit: &movement_parser::catalog::plugin_args::ArityMisfit) -> String {
+fn takes_text(misfit: &movement_parser::catalog::plugin_signature::ArityMisfit) -> String {
     let counts = match misfit.required == misfit.total {
         true => misfit.total.to_string(),
         false => format!("{} to {}", misfit.required, misfit.total),

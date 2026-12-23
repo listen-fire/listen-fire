@@ -2443,7 +2443,7 @@ impl Checker<'_> {
 
     /// The one argument written in `slot`, read and typed where it is written,
     /// with each member's text as written where it is a record literal.
-    fn lone_arg_of(&self, slot: &movement_parser::ast::ExprSlot, scope: ScopeId) -> Option<(movement_parser::lowering::expression::Expression, Option<crate::types::field::Ty>, Option<movement_parser::catalog::plugin_args::MemberTexts>)> {
+    fn lone_arg_of(&self, slot: &movement_parser::ast::ExprSlot, scope: ScopeId) -> Option<(movement_parser::lowering::expression::Expression, Option<crate::types::field::Ty>, Option<movement_parser::catalog::plugin_signature::MemberTexts>)> {
         let written = self.slot_expression(slot, scope)?;
         let ty = {
             let env = self.typing_env(scope);
@@ -2453,7 +2453,7 @@ impl Checker<'_> {
             typing.drop_plugin_calls();
             ty
         };
-        Some((written, ty, movement_parser::catalog::plugin_args::record_member_texts(&slot.raw)))
+        Some((written, ty, movement_parser::catalog::plugin_signature::record_member_texts(&slot.raw)))
     }
 
     /// A call of `given` arguments that fits none of `candidates`' counts,

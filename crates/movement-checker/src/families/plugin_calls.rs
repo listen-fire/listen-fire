@@ -7,7 +7,7 @@
 //! closure. Part of the calls family.
 
 use movement_parser::ast::{CallArg, Span};
-use movement_parser::catalog::plugin_args::MemberTexts;
+use movement_parser::catalog::plugin_signature::MemberTexts;
 use movement_parser::catalog::types::{FieldType as SchemaFieldType, PluginOutput, PluginSpec};
 use movement_parser::lowering::expression::{Expression, ObjectMember};
 
