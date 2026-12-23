@@ -249,3 +249,19 @@ fn a_function_value_that_waits_is_not_called_inside_an_expression() {
     let rebound = told("  h = (v: <text>) => {\n    await sleep(1h)\n    return v\n  }\n  f = h\n  x = f(u) == \"!\"");
     assert_eq!(rebound, through);
 }
+
+/// A plugin handed in behind a declared function type is not checked by its
+/// own rules for crossing to a module, but needs none: the declared
+/// parameter's `<json>` refuses a file inside a value, as it refuses a
+/// system's record, so the call through the value is refused whatever is
+/// handed.
+#[test]
+fn a_file_inside_a_value_is_refused_through_a_value_typed_as_a_function() {
+    let by_parameter = "function use(g: <(d: <json>) => <text>>, f: <file>): <text> {\n  return g({ a: f })\n}\n";
+    let said = [("MOV_CALL_ARG_TYPE".to_string(), "'g' expects json for 'd' (argument 1), but this argument is { a: file }".to_string())];
+    assert_eq!(through(by_parameter, ""), said);
+    for handed in ["web.summarise", "summarise"] {
+        let hand = format!("{by_parameter}function hand(f: <file>): <text> {{\n  return use({handed}, f)\n}}\n");
+        assert_eq!(through(&hand, ""), said, "{handed}");
+    }
+}
