@@ -430,13 +430,24 @@ fn written_excess(declared: &Ty, written: &Expression, got: Option<&Ty>, path: &
                 path.pop();
             }
         }
-        // A record or list written in a branch is walked as one written
-        // in place; a branch that is a name or a call ends the walk there.
-        Expression::Conditional { then, else_, .. } => {
-            written_excess(declared, then, None, path, found);
-            written_excess(declared, else_, None, path, found);
+        _ => {
+            // A record or list written in a branch is walked as one written
+            // in place; a branch that is a name or a call ends the walk there.
+            for branch in branches(written) {
+                written_excess(declared, branch, None, path, found);
+            }
         }
-        _ => {}
+    }
+}
+
+/// The values `value` may hand back as they are: a conditional's two
+/// branches, and each side of `??` (lowered as `coalesce`); nothing
+/// for any other value.
+fn branches(value: &Expression) -> Vec<&Expression> {
+    match value {
+        Expression::Conditional { then, else_, .. } => vec![then, else_],
+        Expression::Function { fn_, args } if fn_ == "coalesce" => args.iter().collect(),
+        _ => Vec::new(),
     }
 }
 
