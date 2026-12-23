@@ -23,11 +23,19 @@ struct Asked {
 }
 
 fn run(source: &str) -> (Json, Vec<Asked>) {
+    run_with_event(source, Json::Null)
+}
+
+fn run_with_event(source: &str, event: Json) -> (Json, Vec<Asked>) {
     let input = json!({
         "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": ["llm.transforms.invoke"],
-        "now": "2026-12-23T12:00:00.000Z", "event": null, "movementName": "Go", "recordsReturned": true, "args": [],
+        "now": "2026-12-23T12:00:00.000Z", "event": event, "movementName": "Go", "recordsReturned": true, "args": [],
         "recording": { "level": "none" }, "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
     });
+    drive(&input)
+}
+
+fn drive(input: &Json) -> (Json, Vec<Asked>) {
     let mut segment = crate::begin(&input.to_string()).unwrap();
     let mut asked = Vec::new();
     let mut step = segment.start().unwrap();
@@ -40,6 +48,7 @@ fn run(source: &str) -> (Json, Vec<Asked>) {
                     ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
                     ("clock", "now") => json!({ "value": { "nowIso": "2026-12-23T12:00:00.000Z" } }),
                     ("control.cancel", _) => json!({ "value": false }),
+                    ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": [] } }),
                     ("trace", "append") => json!({}),
                     ("llm.transforms", "invoke") => {
                         asked.push(Asked { config: request.args["config"].clone(), extracted: request.args["extractedContext"].clone() });
@@ -118,4 +127,48 @@ fn too_few_arguments_fail_the_run_naming_the_count() {
     assert!(asked.is_empty());
     let failure = done.to_string();
     assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("takes 1 to 2 argument(s), got 0"), "{failure}");
+}
+
+/// A run fired by a record arriving off a system: the handler's parameter is
+/// that record, whose fields the engine does not have in hand.
+fn run_on_arrival(body: &str) -> (Json, Vec<Asked>) {
+    use crate::js::Js;
+    let source = format!("import {{ crm }} from adapters\n{RESEARCH}\ncrm0 = connect crm\n\nfunction Go(d: <crm0-[:Deal]->>): <text> {{\n{body}  return \"done\"\n}}\n\nlisten to crm0-[:Deal]-> fire Go\n");
+    let landing = crate::env::object_of(vec![("recordId", Js::str("deal-1")), ("recordType", Js::str("Deal")), ("fields", crate::env::object_of(vec![("id", Js::str("deal-1")), ("Name", Js::str("Osprey"))]))]);
+    let arrival = crate::env::object_of(vec![("adapterType", Js::str("crm")), ("edge", Js::str("Deal")), ("landing", landing)]);
+    let event = crate::env::object_of(vec![("pipelineInputId", Js::str("p")), ("adapterType", Js::str("crm")), ("triggerType", Js::str("arrival")), ("arrival", arrival)]);
+    let mut catalog = serde_json::from_str::<Json>(crate::write_refusal_tests::CATALOG).unwrap();
+    catalog["plugins"] = serde_json::from_str::<Json>(CATALOG).unwrap()["plugins"].clone();
+    let input = json!({
+        "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": ["llm.transforms.invoke"],
+        "now": "2026-12-23T12:00:00.000Z", "movementName": "Go", "event": crate::env::encode_plain(&event),
+        "recording": { "level": "none" }, "catalog": catalog,
+    });
+    drive(&input)
+}
+
+#[test]
+fn a_record_whose_fields_cannot_be_read_fails_the_run_by_position() {
+    let (done, asked) = run_on_arrival("  r = research(\"Acme\", d)\n");
+    assert!(asked.is_empty());
+    assert!(done.to_string().contains("MOVENG_UNSUPPORTED") && done.to_string().contains("reading every field"), "{done}");
+}
+
+#[test]
+fn an_options_member_whose_fields_cannot_be_read_fails_the_run_as_the_same_record_does_by_position() {
+    let (by_position, _) = run_on_arrival("  r = research(\"Acme\", d)\n");
+    let (in_options, asked) = run_on_arrival("  r = research(\"Acme\", { context: d })\n");
+    assert!(asked.is_empty(), "the module was asked: {:?}", asked.iter().map(|a| a.config.clone()).collect::<Vec<_>>());
+    assert_eq!(in_options["failed"]["error"], by_position["failed"]["error"], "{in_options}");
+}
+
+#[test]
+fn an_options_value_that_is_not_a_record_sends_none_of_its_keys() {
+    assert_eq!(asked_once(RESEARCH, "  r = research(\"Acme\", 5)\n").config, config(&[("name", "Acme")]));
+}
+
+#[test]
+fn an_options_record_written_in_place_with_a_key_the_plugin_does_not_declare_sends_only_the_declared_ones() {
+    let asked = asked_once(RESEARCH, "  r = research(\"Acme\", { context: \"c\", extra: 1 })\n");
+    assert_eq!(asked.config, config(&[("name", "Acme"), ("context", "c")]));
 }
