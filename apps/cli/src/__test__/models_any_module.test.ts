@@ -61,6 +61,9 @@ function askers(): { declared: string; undeclared: string } {
   return { declared: join(FIXTURE, 'asker.wasm'), undeclared: join(FIXTURE, 'undeclared.wasm') };
 }
 
+/** What the fake model's reply costs under `models=@lf/anthropic`: 20 tokens in and 8 out of claude-sonnet-5, at $2 and $10 per million. */
+const ONE_ASK_MICRODOLLARS = 20 * 2 + 8 * 10;
+
 const PROGRAM = `import { \`@acme/asker\` as asker } from plugins
 import { acme_crm } from adapters
 import { acme } from credentials
@@ -74,8 +77,22 @@ function name_it(company: <crm-[:Company]->>) {
 listen to crm-[:Company]-> fire name_it
 `;
 
+/** The same plugin called where no step of a run is: in a listen's filter, which the host judges before it starts a run. The function it fires calls no plugin. */
+const FILTERED_PROGRAM = `import { \`@acme/asker\` as asker } from plugins
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+function heard(company: <crm-[:Company]->>) {
+  return company.Name
+}
+
+listen to crm-[c:Company WHERE asker.isNamed(c.Name)]-> fire heard
+`;
+
 /** The example project with models=@lf/anthropic, `@acme/asker` (built from `wasm`, listing `capabilities`) added when `added`, and the movement that asks it. */
-async function askerProject(options: { wasm: string; capabilities: string[]; added?: boolean }): Promise<{ at: RoleModuleProject; asked: unknown[] }> {
+async function askerProject(options: { wasm: string; capabilities: string[]; added?: boolean; program?: string }): Promise<{ at: RoleModuleProject; asked: unknown[] }> {
   const fake = await fakeMessagesApi();
   const at = await withAnthropicModels(project(), { baseUrl: fake.url });
   closing.push(() => at.close());
@@ -89,7 +106,7 @@ async function askerProject(options: { wasm: string; capabilities: string[]; add
     const added = await at.run('add', name, '--yes');
     assert.equal(added.code, 0, added.out);
   }
-  writeFileSync(join(at.dir, 'movements/named.mvt'), PROGRAM);
+  writeFileSync(join(at.dir, 'movements/named.mvt'), options.program ?? PROGRAM);
   return { at, asked: fake.received };
 }
 
@@ -110,8 +127,20 @@ test('listen-fire run: a plugin component that declares models asks the models r
   assert.equal(asked.length, 1, run.out);
   assert.match(JSON.stringify(asked), /Vireo Robotics/, 'the module asked with the company name');
   assert.ok(companies(at.dir).includes(ANSWER), `${companies(at.dir).join(', ')}\n${run.out}`);
+  // The event also fires the project's other listens, whose runs spend nothing.
+  assert.deepEqual(spentByRuns(at.dir).filter((microdollars) => microdollars > 0), [ONE_ASK_MICRODOLLARS], "the cost of the module's one call is on one run, once");
+});
+
+test('listen-fire run: a declaring plugin asked while the host judges a listen is answered, and no run is charged for it', async () => {
+  const { declared } = askers();
+  const { at, asked } = await askerProject({ wasm: declared, capabilities: ['models'], program: FILTERED_PROGRAM });
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(asked.length, 1, `the model was asked once, while the listen's filter was judged: ${run.out}`);
+  assert.match(JSON.stringify(asked), /Vireo Robotics/);
   const spent = spentByRuns(at.dir);
-  assert.ok(spent.some((microdollars) => microdollars > 0), `the cost of the module's call is on the run: ${spent.join(', ')}`);
+  assert.ok(spent.length > 0, `the listen ran a function: ${run.out}`);
+  assert.deepEqual(spent, spent.map(() => 0), 'the ask was paid for and charged to no run');
 });
 
 test('listen-fire run: the same plugin built without the declaration is refused when it asks', async () => {
