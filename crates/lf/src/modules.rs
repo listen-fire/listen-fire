@@ -278,6 +278,8 @@ struct Summary {
     keeps_files: bool,
     /// The credential field whose address its user lends it (`lf.addressField`).
     address_field: Option<String>,
+    /// The package tag its plugins are imported from, which a program writes in its import.
+    plugin_package: Option<String>,
     /// What the host does for it, when `lf.lock` pins it as a WebAssembly component.
     component: Option<String>,
 }
@@ -577,6 +579,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
         credentials: running.credential_declarations.iter().map(credential_line).collect(),
         settings: settings_lines(answer),
         plugins: plugins_of(running),
+        plugin_package: running.plugin_package().map(str::to_string),
         needs: needs_of(running),
         protocol_minor: Some(module_wire::envelope::protocol_minor_of(answer)),
         keeps_state: keeps_state(&running.reach),
@@ -640,6 +643,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
         credentials: Vec::new(),
         settings,
         plugins: Vec::new(),
+        plugin_package: None,
         needs,
         protocol_minor: None,
         keeps_state: false,
@@ -977,9 +981,13 @@ impl Summary {
                 }
             }
         }
-        let name = self.module_name();
         match (self.kind.as_str(), self.credentials.is_empty()) {
-            ("plugin", _) => line(format!("use: import {{ {name} }} from plugins")),
+            ("plugin", _) => {
+                // A plugin no package tags is in no catalog, so no import of it checks.
+                if let Some(package) = &self.plugin_package {
+                    line(format!("use: import {{ `{package}` as {} }} from plugins", movement_parser::stmt::local_name_for_tag(package)));
+                }
+            }
             ("adapter", false) => line(format!("use: c = connect {} using <credential>", self.connect_name)),
             ("adapter", true) => line(format!("use: c = connect {}", self.connect_name)),
             _ => {}
