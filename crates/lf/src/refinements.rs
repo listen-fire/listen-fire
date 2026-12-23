@@ -1043,6 +1043,20 @@ mod tests {
         assert_eq!(decided_by("(x.Stage == \"Live\" AND x.Owner == \"ops\") AND x.Title == \"Pipeline Sheet\""), ["[1,2]"]);
     }
 
+    /// A member is selected only when it is the one member the WHERE's
+    /// decidable parts leave: where two pass (`!=` a name no sheet has, `IN`
+    /// both names), a record of the other would reach a later part typed as
+    /// the one, so nothing is narrowed and nothing is recorded as unselected.
+    #[test]
+    fn a_where_that_leaves_more_than_one_member_selects_none() {
+        for hop_where in ["x.Title != \"No Such Sheet\"", "x.Title IN [\"Pipeline Sheet\", \"Other Sheet\"]"] {
+            let (schema, _) = refined(&program(&format!("  y = s-[x:Spreadsheet WHERE {hop_where}]->")));
+            assert_eq!(map(&schema, "selectedMembers"), Vec::<(String, String)>::new(), "{hop_where}");
+            assert_eq!(map(&schema, "refinements"), Vec::<(String, String)>::new(), "{hop_where}");
+            assert_eq!(map(&schema, "unselected"), Vec::<(String, String)>::new(), "{hop_where}");
+        }
+    }
+
     #[test]
     fn a_selection_in_a_write_s_refusal_handler_narrows_as_one_in_an_else_does() {
         let handler = "  y = s-[x:Spreadsheet WHERE x.Owner == \"sales\"]->";
