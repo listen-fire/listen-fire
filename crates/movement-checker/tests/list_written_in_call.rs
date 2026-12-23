@@ -77,8 +77,37 @@ fn a_member_may_leave_out_a_key_the_declared_record_may_go_without() {
     clean_three_ways("<{ sku: text, note?: text }[]>", "[{ sku: \"a\" }]");
     // Bound to a name, records of two shapes join into one whose keys are
     // data (`unify_value_types`), which says nothing of 'sku': not this fix's.
-    let [in_place, _, typed] = three_ways("<{ sku: text, note?: text }[]>", "[{ sku: \"a\" }, { sku: \"b\", note: \"x\" }]");
+    let [in_place, named, typed] = three_ways("<{ sku: text, note?: text }[]>", "[{ sku: \"a\" }, { sku: \"b\", note: \"x\" }]");
     assert_eq!([in_place, typed], [Vec::<String>::new(), Vec::new()]);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].ends_with("but a member of this argument is dict(text), whose keys are data — nothing says it has 'sku'"), "{named:?}");
+}
+
+#[test]
+fn a_list_mixing_two_record_shapes_is_judged_member_by_member_in_place_and_whole_by_name() {
+    // In place, each member meets the declared record: the second is refused for 'note'.
+    let [in_place, named, typed] = three_ways("<{ sku: text }[]>", "[{ sku: \"a\" }, { sku: \"b\", note: \"x\" }]");
+    for told in [&in_place, &typed] {
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].ends_with(", whose members have no key 'note'"), "{told:?}");
+    }
+    // Bound to a name, the two shapes join into one record whose keys are data.
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].ends_with("but a member of this argument is dict(text), whose keys are data — nothing says it has 'sku'"), "{named:?}");
+    // Inside a record argument, in place or bound to a name, members meet the declared record one by one.
+    clean_three_ways("<{ items: { sku: text, note?: text }[] }>", "{ items: [{ sku: \"a\" }, { sku: \"b\", note: \"x\" }] }");
+}
+
+#[test]
+fn a_write_s_field_takes_a_list_of_records_only_as_data() {
+    // A field's type is a primitive, a set of choices or a field's type by
+    // path: no record type, so a list of records lands only in a 'json'
+    // field, which takes any plain data, as a '<json>' parameter does.
+    let node = "node Order {\n  name: <text>\n  data: <json>\n}\n";
+    for (bind, value) in [("", "[{ sku: \"a\", qty: 1 }]"), ("", "[{ sku: \"a\", at: { x: [1] } }, { sku: \"b\" }]"), ("  xs = [{ sku: \"a\", qty: 1 }]\n", "xs")] {
+        let told = errors(&format!("{PRELUDE}{node}function m(n: <number>) {{\n  d = node {{ orders: <Order> order by arrival }}\n{bind}  write d-[:orders]-> {{ name: \"A\", data: {value} }}\n  return 1\n}}\n"));
+        assert_eq!(told, Vec::<String>::new(), "{value}");
+    }
 }
 
 #[test]
