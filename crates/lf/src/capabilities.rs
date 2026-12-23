@@ -13,6 +13,9 @@ pub enum Capability {
     Files,
 }
 
+/// What `add` and `modules show` print for a module that declares `models`.
+pub const MODELS_LINE: &str = "It may ask your models role for answers; each call is charged to the run.";
+
 impl Capability {
     pub const LENT: [Capability; 4] = [Capability::State, Capability::Connect, Capability::Models, Capability::Files];
 

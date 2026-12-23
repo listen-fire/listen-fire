@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [0.18.1] - Unreleased
 
-A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It holds narrow breaks, shipped in a patch while few programs use the language; each is listed under Changed with who it affects and what to do. Three change what a program means or whether it checks: five places read a backslash in a quoted text differently, which no check warns about (no `.mvt` file in this repository holds a backslash in any of them); a plugin's argument is checked exactly as a function's argument is, so a call that checked with a warning in 0.18.0 is now refused; and a record written in a branch of a conditional or of `??` is refused for a key its type does not name, as one written in place is.
+A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It holds narrow breaks, shipped in a patch while few programs use the language; each is listed under Changed with who it affects and what to do. Four change what a program means or whether it checks: five places read a backslash in a quoted text differently, which no check warns about (no `.mvt` file in this repository holds a backslash in any of them); a plugin's argument is checked exactly as a function's argument is, so a call that checked with a warning in 0.18.0 is now refused; a record written in a branch of a conditional or of `??` is refused for a key its type does not name, as one written in place is; and a record that shares no key with a declared record whose keys are all optional is refused.
 
 ### Changed
 
@@ -55,12 +55,27 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
   ```
 
   Now the call is refused (`MOV_CALL_ARG_TYPE`): `… and the record at '.at' in this argument has no key 'qtty' — did you mean 'qty'?`. Who is affected: a program that writes, in a branch, a record with a key the place it reaches does not declare. What to do: drop the key, or declare it in the type. A branch that is a name or a call is judged by its type, as before.
+- **Narrow break, from 0.18.1: a record that shares no key with a declared record whose keys are all optional is refused.** TypeScript refuses it too (its weak type check). 0.18.0 took it:
+
+  ```
+  function f(v: <{ a?: number }>): <number> {
+    return 1
+  }
+  function g(): <number> {
+    x = { b: 1 }
+    return f(x)
+  }
+  ```
+
+  Now the call is refused (`MOV_CALL_ARG_TYPE`): `… but this argument has none of its keys: it names only the key 'a', which may be left out, and this argument has the key 'b'`. The same holds wherever a record is handed to a declared record: a function's or a plugin's argument, a member of a plugin's settings, a `return`, a typed variable, and a record inside a record or a list. An empty record (`{}`) still fits, and so does a record that shares one key. A declared record with a required key, or with no keys, is not changed. Who is affected: a program that hands such a type a record none of whose keys it declares. What to do: give the record a key the type declares, or declare its keys in the type.
+- **The adapter protocol page says a module may send a write the vendor refused again.** Inside one call, when the vendor's answer says nothing was applied, a module may wait and send the request again; it never does after a server error or a lost answer. Documentation only: no code changed.
 - Messages that name a text choice, a listen's alias or an extract's tier print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. So does the alias in the `listens` command's lines. Other messages that quote a text, such as an import path or a dict key, still print it between plain quotes. Only the text of a message changes, never its code.
 
 ### Added
 
 - **A listed Node adapter or plugin runs.** `listen-fire add` of a module the list publishes as an npm package, then `check` and `run`, start it from its install entry, as a Node module that fills a role is started. `check` runs the checks of a start without starting it. The install entry may carry `auth`, `webhook` and `capabilities`, as a settings file does.
 - **A write may succeed with warnings.** A module's answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` or `unlinkRecords` may carry `warnings`; each is a warning on the run (`MOVENG_WRITE_WARNING`), printed by `runs show` under the write and listed by `--json`. A `warnings` that is not a list of text keeps the write, on either host, and traces one warning saying the answer is not a list of text. There is no cap on how many warnings a write carries. A module that does not send it behaves as before.
+- **`listen-fire add` and `listen-fire modules show` say when a module may ask the models role.** A component that declares `models` adds the line `It may ask your models role for answers; each call is charged to the run.` before `add` stores it, and to what `modules show` prints of an added module.
 - **An adapter call carries the run's remaining budget** (`budget`), as a priced call does, and a host may refuse it as `budget`, which parks the run at its cap.
 - **A declaring module's model ask obeys the run's budget.** While a step of a run calls an adapter or plugin that declares `models`, each ask it makes is refused once it would take the run past `maxRunCostUsd`, with the text a judge's ask gets, and the run parks at its cap. The call carries the budget in its envelope (`budget`), and the module kit passes it on with each ask. An ask made outside a step is answered and charged to no run, as before. A module built before this kit asks with no budget and is answered as before.
 - **The check answer lists a program's functions with what each may do.** Asked with `functions: true`, `checkAnswerInRust` answers `functions`: each function's name, parameters and their declared types, return type, whether it is exported, and `effects`: whether it may wait, the connections it writes and those it links, those it reads, whether it calls a model or reads the clock, the functions it fires, and `complete`, false when some call's target is not known or the program has an error. A call into a function imported from another file is followed into that file; a connection or a function another file declares is listed as `path:name` (`lib/a:crm`). Each array is sorted. The story analysis's row gains `links` and `fires`; its `writes` still counts links, and its version stays 2.

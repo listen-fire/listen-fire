@@ -217,14 +217,20 @@ impl Checker<'_> {
         let said = (opening.as_str(), this.as_str(), taker.code());
         if let (Ty::Dict { shape: Some(keys), .. }, false) = (strip_absent(target), matches!(got, Ty::Absent)) {
             self.fit_keys(keys, strip_absent(&got), said, Keyed::Record, span);
-            self.report_written_excess(target, parsed.as_ref(), &got, said, span);
+            if !self.report_written_excess(target, parsed.as_ref(), &got, said, span) {
+                self.fit_some_key(keys, strip_absent(&got), said, Keyed::Record, span);
+            }
             return;
         }
         if let Some((keys, members)) = listed_records(strip_absent(target), strip_absent(&got)) {
             for member in &members {
                 self.fit_keys(keys, member, said, Keyed::Member, span);
             }
-            self.report_written_excess(target, parsed.as_ref(), &got, said, span);
+            if !self.report_written_excess(target, parsed.as_ref(), &got, said, span) {
+                for member in &members {
+                    self.fit_some_key(keys, member, said, Keyed::Member, span);
+                }
+            }
             return;
         }
         if field_assignable(&got, target) {
@@ -325,16 +331,38 @@ impl Checker<'_> {
         }
     }
 
+    /// A record with keys, none of which a declared record type of only
+    /// optional keys names (`shares_no_optional_key`), as TypeScript's weak
+    /// type check refuses it. A record written in place is told this by the
+    /// keys its type lacks instead (`report_written_excess`).
+    fn fit_some_key(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, span: Span) {
+        let Ty::Dict { shape: Some(supplied), .. } = got else { return };
+        if !crate::types::field::shares_no_optional_key(supplied, keys) {
+            return;
+        }
+        let this = match keyed {
+            Keyed::Record => this.to_string(),
+            Keyed::Member => format!("a member of {this}"),
+        };
+        let (named, has): (Vec<&String>, Vec<&String>) = (keys.0.keys().collect(), supplied.0.keys().collect());
+        let key = |names: &[&String]| format!("{} {}", if names.len() == 1 { "key" } else { "keys" }, quoted(names));
+        // Not "optional": a key declared `T | null` may be left out as one written `a?: T` may.
+        let left_out = if named.len() == 1 { "which may be left out" } else { "each of which may be left out" };
+        self.report(code, format!("{opening}, but {this} has none of its keys: it names only the {}, {left_out}, and {this} has the {}", key(&named), key(&has)), span);
+    }
+
     /// The one refusal of a key a declared record type does not name: on a
     /// record written in place, at any depth of what is written
     /// (`written_excess`), as TypeScript's excess property check refuses a
     /// fresh literal. The record handed over is told "which has no key", a
     /// member of a list handed over "whose members have no key", and a
-    /// record below them by its path.
-    fn report_written_excess(&mut self, declared: &Ty, written: Option<&Expression>, got: &Ty, (opening, this, code): (&str, &str, &'static str), span: Span) {
-        let Some(written) = written else { return };
+    /// record below them by its path. True when the record handed over, or
+    /// a member of the list handed over, was told.
+    fn report_written_excess(&mut self, declared: &Ty, written: Option<&Expression>, got: &Ty, (opening, this, code): (&str, &str, &'static str), span: Span) -> bool {
+        let Some(written) = written else { return false };
         let mut found = Vec::new();
         written_excess(declared, written, Some(got), &mut Vec::new(), &mut found);
+        let told_of_itself = found.iter().any(|excess| excess.at.iter().all(|step| matches!(step, HeldStep::Member)));
         for Excess { at, keys: lacked, near } in found {
             let which = if lacked.len() == 1 { "key" } else { "keys" };
             let lacked = quoted(&lacked.iter().collect::<Vec<_>>());
@@ -347,6 +375,7 @@ impl Checker<'_> {
             };
             self.report(code, said, span);
         }
+        told_of_itself
     }
 }
 

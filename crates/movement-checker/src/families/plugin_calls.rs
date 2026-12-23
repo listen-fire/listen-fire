@@ -75,6 +75,31 @@ pub(crate) struct PendingPluginArg {
     seed: crate::types::infer::TypingSeed,
 }
 
+/// The plugin arguments a typing found (`PendingPluginArg`). Each is held
+/// to what its plugin declares (`judge_plugin_args`), or dropped by a typing
+/// that says why it checks none (`Typing::drop_plugin_args`). Dropped any
+/// other way, a debug build fails: an argument no walk drained would go
+/// unchecked, and say nothing.
+#[derive(Debug, Default)]
+pub(crate) struct PendingPluginArgs(Vec<PendingPluginArg>);
+
+impl PendingPluginArgs {
+    fn push(&mut self, arg: PendingPluginArg) {
+        self.0.push(arg);
+    }
+
+    /// Every argument found, for the checker to judge.
+    pub(crate) fn drain(&mut self) -> Vec<PendingPluginArg> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for PendingPluginArgs {
+    fn drop(&mut self) {
+        debug_assert!(self.0.is_empty() || std::thread::panicking(), "a typing dropped plugin arguments it never judged: {:?}", self.0.iter().map(|arg| &arg.callee).collect::<Vec<_>>());
+    }
+}
+
 /// Where a plugin's input is written in a call: at a position (counted from
 /// zero), or as a member of its settings record, which has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

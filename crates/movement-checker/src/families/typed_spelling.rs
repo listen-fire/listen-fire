@@ -1797,7 +1797,10 @@ impl Checker<'_> {
                     let untyped = Some(ValueKind::List(Members { kind: MemberKind::Untyped, may_be_absent: false, }));
                     let lowered = movement_parser::lowering::lower_expression(object, parsed).ok()?;
                     let mut typing = Typing::new(&env, place.span_of(tree.at()));
-                    let Some(ty) = infer(&mut typing, &lowered, one_record) else { return untyped };
+                    let ty = infer(&mut typing, &lowered, one_record);
+                    // Reads a type only: the slot's own check and walk judge this expression's plugin calls.
+                    typing.drop_plugin_args();
+                    let Some(ty) = ty else { return untyped };
                     // As the field reads off one member (`r.score`, its type a
                     // record, a held record or a record literal's shape).
                     let field = &property.text;
@@ -1815,6 +1818,8 @@ impl Checker<'_> {
                 let lowered = movement_parser::lowering::lower_expression(e, parsed).ok()?;
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
                 let ty = infer(&mut typing, &lowered, one_record).map(|ty| crate::types::field::unbranded(&ty));
+                // Reads a type only: the slot's own check and walk judge this expression's plugin calls.
+                typing.drop_plugin_args();
                 let members = || crate::families::members::members_of(&lowered, ty.as_ref()).map(ValueKind::List);
                 let over_records = typing.walk_holds_of(&lowered) == Some(crate::types::field::WalkHolds::Many);
                 let joined = |members: crate::families::members::Members| {
@@ -2151,6 +2156,8 @@ impl Checker<'_> {
             movement_parser::lowering::lower_expression(tree, parsed).ok().map_or_else(IndexMap::new, |lowered| {
                 let mut typing = Typing::new(&env, place.span_of(tree.at()));
                 typing.infer(&lowered);
+                // Reads names only: the slot's own check and walk judge this expression's plugin calls.
+                typing.drop_plugin_args();
                 typing.bare_walk_names
             })
         };
