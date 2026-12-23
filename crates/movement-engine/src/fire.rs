@@ -60,7 +60,12 @@ impl Run<'_> {
         }
         let (declaration, _) = self.declaration(&target)?;
         let evaluated = self.argument_bindings(call, &declaration, &target.file, scope, at, &format!("{path}/call")).await?;
-        let arguments = crate::call::in_declared_order(&declaration, &evaluated)?;
+        let mut arguments = crate::call::in_declared_order(&declaration, &evaluated)?;
+        // An optional last parameter nothing was given for stays unsent: the
+        // started run binds it absent as this call does.
+        if declaration.params.last().is_some_and(|last| last.optional && !evaluated.iter().any(|(name, _)| *name == last.name)) {
+            arguments.pop();
+        }
         let function = target.name.clone();
         let run = if self.input.dry_run {
             None
@@ -148,8 +153,8 @@ pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) 
     if target.exported && function.exported != Some(true) {
         return Err(FireRefusal::Missing(format!("{name} is no longer exported from its file")));
     }
-    if function.params.len() != args.len() {
-        return Err(FireRefusal::Misfit(format!("{name} takes {} arguments, and {} arrived", function.params.len(), args.len())));
+    if !crate::call::arity_fits(&function.params, args.len()) {
+        return Err(FireRefusal::Misfit(format!("{name} takes {} arguments, and {} arrived", crate::call::takes(&function.params), args.len())));
     }
     let link = movement_checker::families::imports::link_imports(&program, catalog);
     let file = DeclaringFile::of(&program, &link, catalog);

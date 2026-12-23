@@ -439,7 +439,7 @@ impl Run<'_> {
                 .iter()
                 .find(|(name, _)| *name == param.name)
                 .map(|(_, b)| b.clone())
-                .unwrap_or_else(|| crate::record::bind_value(Js::Null, Some(Trail::default()), false));
+                .unwrap_or_else(crate::call::absent_binding);
             child.declare_at(param.name.clone(), binding, Some(Declared::at(child.written_in(), param.span.start)));
         }
         self.enter_parameters(entries, &closure.code.ast.params, &child).await?;
