@@ -2046,7 +2046,7 @@ impl crate::checker::Checker<'_> {
     fn walk_steps_of(&mut self, head: &PathHead, steps: &[TraversalStep], scope: ScopeId, awaited: bool, unfetched: Vec<usize>) -> Option<HeadWalk> {
         let start = self.head_root_type(head, scope)?;
         let recorded_start = self.recording().then(|| start.clone());
-        let (walk, diagnostics, watchable, landings, observed) = {
+        let (walk, diagnostics, watchable, landings, observed, plugin_args) = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, head.span);
             typing.observed = self.observing();
@@ -2069,7 +2069,7 @@ impl crate::checker::Checker<'_> {
                 ordering: typing.last_ordering,
             };
             let landings = recorded_start.is_some().then(|| typing.last_landings.clone());
-            (walk, std::mem::take(&mut typing.diagnostics), std::mem::take(&mut typing.watchable_reads), landings, typing.observed.take())
+            (walk, std::mem::take(&mut typing.diagnostics), std::mem::take(&mut typing.watchable_reads), landings, typing.observed.take(), std::mem::take(&mut typing.plugin_args))
         };
         if let (Some(start), Some(landings)) = (recorded_start, landings) {
             self.record_landings(head.span, &start, &landings);
@@ -2081,6 +2081,7 @@ impl crate::checker::Checker<'_> {
         for diagnostic in diagnostics {
             self.push(diagnostic);
         }
+        self.judge_plugin_args(plugin_args, scope, head.span);
         Some(walk)
     }
 

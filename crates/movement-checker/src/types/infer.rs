@@ -307,6 +307,30 @@ pub struct Typing<'a> {
     /// Each nested call hoisted out of the slot, by the name it was bound to,
     /// as the author wrote it.
     pub hoisted: HashMap<String, String>,
+    /// Each argument of a plugin called inside the expression (a listen's
+    /// filter, a wait's WHERE), for the checker to hold to what the plugin
+    /// declares by the routine a plain call's argument meets.
+    pub(crate) plugin_args: Vec<crate::families::plugin_calls::PendingPluginArg>,
+    /// The record a seeded typing reads bare fields off (`TypingSeed`).
+    seeded_position: Option<Position>,
+}
+
+/// What a typing knew where it typed a value: the hop aliases bound and the
+/// names proved present, for the value to be typed again as it was there.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TypingSeed {
+    locals: IndexMap<String, Option<Position>>,
+    narrowed_scalars: HashMap<String, Ty>,
+    narrowed_roots: HashMap<String, Position>,
+    hop_alias: Option<Option<String>>,
+    position: Option<Position>,
+}
+
+impl TypingSeed {
+    /// The alias of the hop whose WHERE was being typed, if it has one.
+    pub(crate) fn hop_alias(&self) -> Option<&str> {
+        self.hop_alias.as_ref().and_then(|alias| alias.as_deref())
+    }
 }
 
 /// A field read with nothing else in it: `m.Labels`, or the same off a hop's alias.
@@ -375,7 +399,34 @@ impl<'a> Typing<'a> {
             observed: None,
             written: None,
             hoisted: HashMap::new(),
+            plugin_args: Vec::new(),
+            seeded_position: None,
         }
+    }
+
+    /// What this typing knows at this point of the expression, read off
+    /// `position` (`TypingSeed`).
+    pub(crate) fn seed(&self, position: Option<&Position>) -> TypingSeed {
+        TypingSeed {
+            position: position.cloned(),
+            locals: self.locals.clone(),
+            narrowed_scalars: self.narrowed_scalars.clone(),
+            narrowed_roots: self.narrowed_roots.clone(),
+            hop_alias: self.hop_where.as_ref().map(|h| h.alias.clone()),
+        }
+    }
+
+    /// A typing that knows what `seed` knew.
+    pub(crate) fn seeded(env: &'a dyn TypeEnv, span: Span, seed: Option<&TypingSeed>) -> Self {
+        let mut typing = Typing::new(env, span);
+        if let Some(seed) = seed {
+            typing.locals = seed.locals.clone();
+            typing.narrowed_scalars = seed.narrowed_scalars.clone();
+            typing.narrowed_roots = seed.narrowed_roots.clone();
+            typing.hop_where = seed.hop_alias.clone().map(|alias| HopWhere { alias });
+            typing.seeded_position = seed.position.clone();
+        }
+        typing
     }
 
     pub fn report(&mut self, code: &str, message: impl Into<String>) {
@@ -722,7 +773,8 @@ impl<'a> Typing<'a> {
 
     /// `inferExact`: the type before widening.
     pub fn infer_exact(&mut self, expr: &Expression) -> Option<Ty> {
-        self.infer_exact_at(expr, None)
+        let position = self.seeded_position.clone();
+        self.infer_exact_at(expr, position.as_ref())
     }
 
     /// Program text this walk's messages suggest, in the program's spelling.
@@ -1617,7 +1669,7 @@ impl<'a> Typing<'a> {
                 if let Some(spec) = self.env.plugin(fn_) {
                     // A plugin's argument keeps its brand: only an operation drops one.
                     let types: Vec<Option<Ty>> = args.iter().map(|a| self.infer_at(a, position)).collect();
-                    let ty = crate::families::plugin_calls::type_plugin_call(self, fn_, &spec, &types);
+                    let ty = crate::families::plugin_calls::type_plugin_call(self, (fn_, &spec), (args, &types), position);
                     return (ty, types);
                 }
                 let options = crate::families::extraction::options_contract(fn_);

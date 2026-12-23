@@ -11,12 +11,14 @@ use std::collections::HashSet;
 use movement_parser::ast::{CallArg, CallStatement, Span};
 use movement_parser::catalog::plugin_args::PluginCallSite;
 use movement_parser::catalog::types::{FieldType as SchemaFieldType, PluginOutput, PluginSpec};
+use movement_parser::lowering::expression::Expression;
 
 use crate::checker::Checker;
+use crate::families::plain_text::{ParsedValue, Writing};
 use crate::codes;
 use crate::scope::SymbolId;
 use crate::types::field::{
-    CollectionOrder, HandleKinds, HeldHandle, HeldStep, Ty, brand_required_message, holds_records, lacks_a_brand, unvouched_for_a_brand, list_of, spell_held_steps, spell_type, strip_absent,
+    CollectionOrder, HandleKinds, HeldHandle, HeldStep, Ty, holds_records, list_of, spell_held_steps, spell_type, strip_absent,
     unbranded,
 };
 use crate::types::position::{LocalNode, PlaneType, Position, ReturnShape, describe_position};
@@ -26,6 +28,34 @@ use crate::types::position::{LocalNode, PlaneType, Position, ReturnShape, descri
 pub struct PluginArgTypes<'a> {
     pub declared: Option<&'a movement_parser::catalog::types::JsMap<SchemaFieldType>>,
     pub positional: Vec<String>,
+}
+
+impl<'a> PluginArgTypes<'a> {
+    /// What `spec`'s arguments are held to where it is called at `site`.
+    pub fn of(spec: Option<&'a PluginSpec>, site: PluginCallSite) -> PluginArgTypes<'a> {
+        let declared = spec.and_then(|s| s.arg_types.as_ref());
+        let positional: Vec<String> = spec.map(|s| s.positional_params(site).into_iter().map(str::to_string).collect()).unwrap_or_default();
+        PluginArgTypes { declared, positional }
+    }
+
+    /// The type the input `name` declares, and where a call writes it.
+    pub fn input(&self, name: &str) -> (Option<&'a SchemaFieldType>, PluginArgPlace) {
+        (self.declared.and_then(|d| d.0.get(name)), PluginArgPlace::of(&self.positional, name))
+    }
+}
+
+/// An argument of a plugin called inside an expression (a listen's filter,
+/// a wait's WHERE), as the typing found it: the checker holds it to what
+/// the plugin declares where the typing is done (`judge_plugin_args`).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingPluginArg {
+    callee: String,
+    spec: PluginSpec,
+    name: String,
+    value: Option<Ty>,
+    may_hold: Option<Ty>,
+    written: Expression,
+    seed: crate::types::infer::TypingSeed,
 }
 
 /// Where a plugin's input is written in a call: at a position (counted from
@@ -79,10 +109,10 @@ fn answered_or_none(callee: &str, fields: &movement_parser::catalog::types::JsMa
 
 /// A plugin called inside an expression, which only a listen's filter and a
 /// wait's WHERE admit (`team.isMember(m.Email)`): each argument fills the
-/// parameter at its place and is held to its declared type, a brand and its
-/// presence included, since the host is never asked about a missing value;
-/// the call's value is the output the plugin declares.
-pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, spec: &PluginSpec, operands: &[Option<Ty>]) -> Option<Ty> {
+/// parameter at its place and is held to its declared type by the routine
+/// a plain call's argument meets, once the typing is done
+/// (`judge_plugin_args`); the call's value is the output the plugin declares.
+pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec): (&str, &PluginSpec), (args, operands): (&[Expression], &[Option<Ty>]), position: Option<&Position>) -> Option<Ty> {
     let params = spec.positional_params(PluginCallSite::Plain);
     if operands.len() < params.len() {
         let missing: Vec<String> = params[operands.len()..].iter().map(|p| format!("'{p}'")).collect();
@@ -93,28 +123,17 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, 
         let takes = params.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ");
         typing.report(codes::THROUGH_BAD_ARG, format!("'{callee}' takes {} argument{} ({takes}), and is given {}", params.len(), if params.len() == 1 { "" } else { "s" }, operands.len()));
     }
-    for (index, (param, value)) in params.iter().zip(operands).enumerate() {
-        let Some(declared) = spec.arg_types.as_ref().and_then(|types| types.0.get(*param)) else { continue };
-        let declared = Ty::from_schema(declared);
-        let taker = plugin_taker(callee, param, PluginArgPlace::Position(index));
-        if unvouched_for_a_brand(value.as_ref(), &declared) || value.as_ref().is_some_and(|value| lacks_a_brand(value, &declared)) {
-            typing.report(codes::BRAND_REQUIRED, brand_required_message(&taker.opening(&spell_type(&declared)), taker.this(), value.as_ref()));
-            continue;
-        }
-        let Some(value) = value else { continue };
-        if crate::types::field::absence_misfit(value, &declared).is_some() {
-            let expected = format!("'{callee}' takes {} for '{param}'", spell_type(&declared));
-            let said = if matches!(value, Ty::Absent) {
-                format!("{expected}, and this is null — '{callee}' needs a value here")
-            } else {
-                format!("{expected}, and this may be missing — nothing is asked about a missing value. Test it first: `x != null AND {callee}(x)`")
-            };
-            typing.report(codes::ABSENT_REQUIRED, said);
-            continue;
-        }
-        if !crate::types::field::field_assignable_parked(value, &declared) {
-            typing.report(codes::CALL_ARG_TYPE, taker.kind_misfit(&declared, taker.this(), strip_absent(value)));
-        }
+    for ((param, value), arg) in params.iter().zip(operands).zip(args) {
+        let pending = PendingPluginArg {
+            callee: callee.to_string(),
+            spec: spec.clone(),
+            name: (*param).to_string(),
+            value: value.clone(),
+            may_hold: typing.may_hold_type(arg),
+            written: arg.clone(),
+            seed: typing.seed(position),
+        };
+        typing.plugin_args.push(pending);
     }
     match spec.output.as_ref()? {
         PluginOutput::Value { type_ } => Some(Ty::from_schema(type_)),
@@ -149,12 +168,11 @@ impl Checker<'_> {
         let supplied: HashSet<&str> = call.args.iter().filter_map(CallArg::name).collect();
         let stage_only = self.refuse_plain_plugin_call(call, spec.as_ref(), &supplied);
         self.report_plugin_missing_args(&call.callee, spec.as_ref(), &supplied, call.span);
-        let positional = spec.as_ref().map(|s| s.positional_params(PluginCallSite::Plain)).unwrap_or_default();
+        let types = PluginArgTypes::of(spec.as_ref(), PluginCallSite::Plain);
         for arg in &call.args {
             let Some(name) = arg.name() else { continue };
             self.report_plugin_bad_arg(&call.callee, spec.as_ref(), name, crate::families::calls::call_arg_span(arg), true);
-            let declared = spec.as_ref().and_then(|s| s.arg_types.as_ref()).and_then(|t| t.0.get(name));
-            self.report_plugin_arg_type(&call.callee, (declared, PluginArgPlace::of(&positional, name)), arg, scope);
+            self.report_plugin_arg_type(&call.callee, &types, arg, scope);
         }
         let Some(spec) = spec else { return ReturnShape::default() };
         if stage_only || spec.output.is_none() {
@@ -262,8 +280,9 @@ impl Checker<'_> {
     /// `reportPluginArgType`: an argument that is not an expression, against
     /// what the plugin declares it takes (an expression is held where the
     /// argument is checked).
-    fn report_plugin_arg_type(&mut self, callee: &str, (declared, place): (Option<&SchemaFieldType>, PluginArgPlace), arg: &CallArg, scope: crate::scope::ScopeId) {
+    fn report_plugin_arg_type(&mut self, callee: &str, types: &PluginArgTypes, arg: &CallArg, scope: crate::scope::ScopeId) {
         let name = arg.name().unwrap_or("");
+        let (declared, _) = types.input(name);
         match arg {
             CallArg::Expr { .. } | CallArg::Closure { .. } | CallArg::Type { .. } => {}
             CallArg::Call { call, .. } => {
@@ -282,7 +301,7 @@ impl Checker<'_> {
                         }
                         let record = shape.plane.pos.as_deref().cloned().or_else(|| crate::types::field::record_in(shape.plane.field.as_ref()).flatten());
                         let value = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(|p| Ty::record(Some(p.clone()))));
-                        self.check_plugin_arg_value(PluginArg { callee, declared, name, place, record: record.as_ref(), value: value.as_ref(), held: None, may_hold: None, written: None, call: Some(&call.callee), span: call.span });
+                        self.check_plugin_arg_value(PluginArg { callee, types, name, record: record.as_ref(), value: value.as_ref(), held: None, may_hold: None, written: None, call: Some(&call.callee), span: call.span });
                     }
                 }
             }
@@ -290,7 +309,7 @@ impl Checker<'_> {
                 if is_structured_or_open(declared) {
                     let synthesised = self.check_node_literal(node, scope);
                     let value = synthesised.clone().map(|p| Ty::record(Some(p)));
-                    self.check_plugin_arg_value(PluginArg { callee, declared, name, place, record: synthesised.as_ref(), value: value.as_ref(), held: None, may_hold: None, written: None, call: None, span: node.span });
+                    self.check_plugin_arg_value(PluginArg { callee, types, name, record: synthesised.as_ref(), value: value.as_ref(), held: None, may_hold: None, written: None, call: None, span: node.span });
                     return;
                 }
                 self.refuse_plugin_record_in_place(callee, declared, arg);
@@ -301,7 +320,8 @@ impl Checker<'_> {
 
     /// `checkPluginArgValue`: a plugin argument's value against its declared type.
     pub fn check_plugin_arg_value(&mut self, arg: PluginArg) {
-        let PluginArg { callee, declared, name, place, record, value, held, may_hold, written, call, span } = arg;
+        let PluginArg { callee, types, name, record, value, held, may_hold, written, call, span } = arg;
+        let (declared, place) = types.input(name);
         // Where a plugin takes a record at all (structured data, or no
         // declared type), it takes it as the WHOLE argument and is handed its
         // fields. A record anywhere inside that value reaches the plugin as
@@ -379,6 +399,20 @@ impl Checker<'_> {
         self.fit_value(handing, &declared_ty, &taker);
     }
 
+    /// The plugin arguments a typing found inside an expression written in
+    /// `scope` (`PendingPluginArg`), each held to what its plugin declares
+    /// as a plain call's argument is.
+    pub(crate) fn judge_plugin_args(&mut self, pending: Vec<PendingPluginArg>, scope: crate::scope::ScopeId, span: Span) {
+        for arg in pending {
+            let PendingPluginArg { callee, spec, name, value, may_hold, written, seed } = arg;
+            let types = PluginArgTypes::of(Some(&spec), PluginCallSite::Plain);
+            let raw = crate::families::filter_split::spell(&written, seed.hop_alias());
+            let parsed = ParsedValue { e: written, raw, scope, at: span, seed: Some(seed) };
+            let arg = PluginArg { callee: &callee, types: &types, name: &name, record: None, value: value.as_ref(), held: None, may_hold: may_hold.as_ref(), written: Some(Writing::Parsed(&parsed)), call: None, span };
+            self.check_plugin_arg_value(arg);
+        }
+    }
+
     /// `refuseRecordValueForText`: a record value (`{ … }`) that is, or may
     /// be, handed to a plugin's text input, as TypeScript refuses an object
     /// for a `string`. Refused.
@@ -444,9 +478,9 @@ fn is_json(declared: &SchemaFieldType) -> bool {
 /// A plugin argument's value, as `checkPluginArgValue` judges it.
 pub struct PluginArg<'a> {
     pub callee: &'a str,
-    pub declared: Option<&'a SchemaFieldType>,
+    /// What the plugin's inputs are held to; the input is `name`.
+    pub types: &'a PluginArgTypes<'a>,
     pub name: &'a str,
-    pub place: PluginArgPlace,
     pub record: Option<&'a Position>,
     pub value: Option<&'a Ty>,
     /// The record or file the value holds that the declared type does not take.
@@ -454,7 +488,7 @@ pub struct PluginArg<'a> {
     /// What the value may turn out to be, arm by arm.
     pub may_hold: Option<&'a Ty>,
     /// The value as an author wrote it, with the scope it is written in.
-    pub written: Option<(&'a movement_parser::ast::ExprSlot, crate::scope::ScopeId)>,
+    pub(crate) written: Option<Writing<'a>>,
     /// The function a call written as the argument is, for a message to name.
     pub call: Option<&'a str>,
     pub span: Span,

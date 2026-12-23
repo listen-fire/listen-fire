@@ -165,8 +165,8 @@ fn the_brand_rule_holds_inside_a_filter() {
 #[test]
 fn a_maybe_absent_claim_must_be_narrowed_before_a_pure_call() {
     let found = listen("t.isMember(m.`Maybe Email`)");
-    assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"], "{found:#?}");
-    assert!(found[0].message.contains("may be missing"), "{}", found[0].message);
+    assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE"], "{found:#?}");
+    assert!(found[0].message.ends_with("but this argument may be absent — fill it first ('x ?? …')"), "{}", found[0].message);
     let found = listen("m.`Maybe Email` != null AND t.isMember(m.`Maybe Email`)");
     assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
 }
@@ -180,7 +180,7 @@ fn a_pure_call_checks_in_a_wait_where() {
     let found = wait("t.isGuest(x.`User Email`)");
     assert_eq!(codes(&found), ["MOV_AWAIT_IMPURE_WHERE"], "{found:#?}");
     assert!(found[0].message.contains("'t.isGuest', which does not declare itself pure"), "{}", found[0].message);
-    assert_eq!(codes(&wait("t.isMember(x.`Maybe Email`)")), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes(&wait("t.isMember(x.`Maybe Email`)")), ["MOV_CALL_ARG_TYPE"]);
     let found = wait("x.`Maybe Email` != null AND t.isMember(x.`Maybe Email`)");
     assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
 }
@@ -345,11 +345,12 @@ fn a_bound_answer_that_may_be_none_is_read_as_any_value_that_may_be_absent() {
 }
 
 /// A value always absent is held to a plugin's argument by the one absence
-/// test, as one that may be absent is.
+/// test, as one that may be absent is, and as a function's argument is.
 #[test]
 fn a_null_argument_to_a_pure_call_is_refused_as_absent() {
     let found = listen("t.isMember(null)");
-    assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"], "{found:#?}");
+    assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE"], "{found:#?}");
+    assert!(found[0].message.ends_with("but null is absent, and this type may not be — fill it first ('x ?? …')"), "{}", found[0].message);
 }
 
 #[test]

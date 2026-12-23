@@ -3,7 +3,7 @@
 //! one wording for each. A place keeps only what is its own: its code and the
 //! opening of its message (`Taker`).
 
-use movement_parser::ast::{ExprSlot, Span};
+use movement_parser::ast::Span;
 use movement_parser::catalog::types::JsMap;
 use movement_parser::surface::phrase::spell_word;
 
@@ -11,8 +11,7 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::families::arg_fit::{RecordMisfit, record_arg_fit};
 use crate::diagnostic::Diagnostic;
-use crate::families::plain_text::{Meeting, Met, Place, Taker};
-use crate::scope::ScopeId;
+use crate::families::plain_text::{Meeting, Met, Place, Taker, Writing};
 use crate::types::field::{
     Absence, HeldWalk, Ty, absence_misfit, absent_member_misfit, brand_required_message, field_assignable, handle_within, lacks_a_brand, may_be_absent, spell_held_steps, strip_absent, unvouched_for_a_brand, holds_records, mixes_record_with_value, spell_type, value_of_record, values_beside_record,
 };
@@ -154,7 +153,7 @@ impl Checker<'_> {
 pub(crate) struct Handing<'a> {
     pub value: Option<Ty>,
     pub may_hold: Option<&'a Ty>,
-    pub written: Option<(&'a ExprSlot, ScopeId)>,
+    pub written: Option<Writing<'a>>,
     /// How a message names the value (`Taker::this`, or what an op hands).
     pub this: String,
     /// The function the value is the answer of, where the place knows it
@@ -166,8 +165,8 @@ pub(crate) struct Handing<'a> {
 impl Handing<'_> {
     /// The value quoted as written, where a message names what it may hold.
     fn named(&self) -> String {
-        match self.written {
-            Some((slot, _)) if !slot.raw.trim().is_empty() => format!("'{}'", slot.raw.trim()),
+        match self.written.map(|written| written.raw()) {
+            Some(raw) if !raw.is_empty() => format!("'{raw}'"),
             _ => self.this.clone(),
         }
     }
@@ -202,14 +201,14 @@ impl Checker<'_> {
             return;
         }
         let Some(got) = got else { return };
-        let parsed = written.and_then(|(slot, _)| crate::slots::expression_of_slot(slot).ok());
+        let parsed = written.and_then(|written| written.expression());
         if let Some(literal) = crate::families::arg_fit::string_literal_of(parsed.as_ref())
             && self.report_enum_literal(literal, strip_absent(target), span)
         {
             return;
         }
         if let Some(absence) = absence_misfit(&got, target) {
-            let call = call.or_else(|| written.and_then(|(slot, _)| self.call_answered(&slot.raw)));
+            let call = call.or_else(|| written.and_then(|written| self.call_answered(written.raw())));
             self.report(taker.code(), format!("{opening}, but {}", absence.said_of_call(call.as_deref(), this, &taker.remedy)), span);
             return;
         }
@@ -234,18 +233,19 @@ impl Checker<'_> {
             return;
         }
         let said = taker.kind_misfit(target, this, source);
-        if let Some(refused) = written.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (target, &|ty| field_assignable(ty, wanted)), (taker.code(), &said))) {
+        if let Some(refused) = written.and_then(|written| written.slot()).and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (target, &|ty| field_assignable(ty, wanted)), (taker.code(), &said))) {
             self.push(refused);
             return;
         }
         let as_list = match (written, wanted) {
-            (Some((slot, _)), Ty::List { of, .. }) if field_assignable(source, of) => Some((slot.span, list_argument_rewrite(slot))),
+            (Some(written), Ty::List { of, .. }) if field_assignable(source, of) => Some((written.slot().map(|(slot, _)| slot.span), list_argument_rewrite(written.raw()))),
             _ => None,
         };
         let mut diagnostic = Diagnostic::error(taker.code(), said, span);
         if let Some((at, text)) = as_list {
             diagnostic.message = format!("{} — pass it as a list: '{text}'", diagnostic.message);
-            diagnostic.fix = Some(serde_json::json!({ "edits": [{ "span": at, "text": text }] }));
+            // A value read out of a slot has no place of its own to edit.
+            diagnostic.fix = at.map(|at| serde_json::json!({ "edits": [{ "span": at, "text": text }] }));
         }
         self.push(diagnostic);
     }
@@ -320,7 +320,7 @@ impl Checker<'_> {
 }
 
 /// `listArgumentRewrite`: the value written as a list of one.
-fn list_argument_rewrite(slot: &ExprSlot) -> String {
-    let raw = slot.raw.trim();
+fn list_argument_rewrite(raw: &str) -> String {
+    let raw = raw.trim();
     if raw.contains("->") { format!("[...{raw}]") } else { format!("[{raw}]") }
 }

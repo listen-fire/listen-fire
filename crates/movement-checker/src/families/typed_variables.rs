@@ -47,7 +47,7 @@ impl Checker<'_> {
                 RValue::Call { call } => Some(call.callee.clone()),
                 _ => None,
             };
-            self.fit_value(Handing { value, may_hold, written, this: taker.this().to_string(), call, span }, target, &taker);
+            self.fit_value(Handing { value, may_hold, written: written.map(Into::into), this: taker.this().to_string(), call, span }, target, &taker);
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }
         let target = declared.pos.as_deref()?;

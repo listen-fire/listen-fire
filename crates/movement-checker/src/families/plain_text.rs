@@ -105,18 +105,72 @@ fn contextual_type(e: &Expression, target: &Ty, dates: bool, assumed: &[(&Expres
 /// expression, and its type as the place found it, which is what a call
 /// answers (what it declares, or was found to).
 pub(crate) struct Meeting<'a> {
-    pub written: Option<(&'a ExprSlot, ScopeId)>,
+    pub written: Option<Writing<'a>>,
     pub found: Option<&'a Ty>,
     pub span: Span,
 }
 
+/// A value as an author wrote it: a slot of the program's text, or an
+/// expression already read out of one (an argument inside a listen's filter
+/// or a wait's WHERE, a member of a plugin's settings record).
+#[derive(Clone, Copy)]
+pub(crate) enum Writing<'a> {
+    Slot(&'a ExprSlot, ScopeId),
+    Parsed(&'a ParsedValue),
+}
+
+/// An expression read out of the program's text: its text as written, the
+/// scope it is written in, where it is, and what the typing that read it
+/// knew there (the hop aliases of a WHERE, the names proved present).
+pub(crate) struct ParsedValue {
+    pub e: Expression,
+    pub raw: String,
+    pub scope: ScopeId,
+    pub at: Span,
+    pub seed: Option<crate::types::infer::TypingSeed>,
+}
+
+impl<'a> From<(&'a ExprSlot, ScopeId)> for Writing<'a> {
+    fn from((slot, scope): (&'a ExprSlot, ScopeId)) -> Self {
+        Writing::Slot(slot, scope)
+    }
+}
+
+impl<'a> Writing<'a> {
+    /// The value's text, as written.
+    pub(crate) fn raw(&self) -> &'a str {
+        match self {
+            Writing::Slot(slot, _) => slot.raw.trim(),
+            Writing::Parsed(parsed) => parsed.raw.trim(),
+        }
+    }
+
+    /// The value's expression, where it parses.
+    pub(crate) fn expression(&self) -> Option<Expression> {
+        match self {
+            Writing::Slot(slot, _) => crate::slots::expression_of_slot(slot).ok(),
+            Writing::Parsed(parsed) => Some(parsed.e.clone()),
+        }
+    }
+
+    /// The slot it is written in, where it is one (a fix edits it).
+    pub(crate) fn slot(&self) -> Option<(&'a ExprSlot, ScopeId)> {
+        match self {
+            Writing::Slot(slot, scope) => Some((slot, *scope)),
+            Writing::Parsed(_) => None,
+        }
+    }
+}
+
 /// A value as written: its expression (none where it did not parse), its
-/// text, the scope it is written in, and where it is typed.
+/// text, the scope it is written in, where it is typed, and what was known
+/// there.
 struct Written<'a> {
     e: Option<Expression>,
     raw: &'a str,
     scope: ScopeId,
     at: Span,
+    seed: Option<&'a crate::types::infer::TypingSeed>,
 }
 
 /// The name a member's value is, where it is one (`{ stage: t }`), and not
@@ -129,15 +183,21 @@ fn name_of(e: &Expression) -> &str {
 }
 
 impl crate::checker::Checker<'_> {
+    /// The expression written in `slot`, read with each call it runs as the
+    /// name it was hoisted to, which holds what the call answers.
+    pub(crate) fn slot_expression(&self, slot: &ExprSlot, scope: ScopeId) -> Option<Expression> {
+        crate::slots::expression_of_slot(&self.nested_call_rewrite(slot, scope).map_or_else(|| slot.clone(), |(_, hoisted)| hoisted)).ok()
+    }
+
     /// The value written in `slot` typed where a write's field takes `target`.
     pub(crate) fn written_against(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty) -> Option<Ty> {
         let e = crate::slots::expression_of_slot(slot).ok()?;
-        self.typed_in(&e, (scope, slot.span), target, true)
+        self.typed_in(&e, (scope, slot.span, None), target, true)
     }
 
-    fn typed_in(&self, e: &Expression, (scope, at): (ScopeId, Span), target: &Ty, dates: bool) -> Option<Ty> {
+    fn typed_in(&self, e: &Expression, (scope, at, seed): (ScopeId, Span, Option<&crate::types::infer::TypingSeed>), target: &Ty, dates: bool) -> Option<Ty> {
         let env = self.typing_env(scope);
-        contextual_type(e, target, dates, &[], &mut |part, assumed| crate::types::Typing::new(&env, at).infer_under(assumed, part))
+        contextual_type(e, target, dates, &[], &mut |part, assumed| crate::types::Typing::seeded(&env, at, seed).infer_under(assumed, part))
     }
 
     /// Where a declared type (a write's field, a typed variable, a typed
@@ -149,9 +209,11 @@ impl crate::checker::Checker<'_> {
     /// own code.
     pub(crate) fn meet_declared(&self, value: Meeting<'_>, target: &Ty, taker: &Taker) -> Option<Met> {
         let Meeting { written, found, span } = value;
-        // Read with each call it runs as the name it was hoisted to, which holds what the call answers.
-        let parsed = |slot: &ExprSlot, scope| crate::slots::expression_of_slot(&self.nested_call_rewrite(slot, scope).map_or_else(|| slot.clone(), |(_, hoisted)| hoisted)).ok();
-        let written = written.map(|(slot, scope)| Written { e: parsed(slot, scope), raw: slot.raw.trim(), scope, at: slot.span });
+        let parsed = |slot: &ExprSlot, scope| self.slot_expression(slot, scope);
+        let written = written.map(|written| match written {
+            Writing::Slot(slot, scope) => Written { e: parsed(slot, scope), raw: slot.raw.trim(), scope, at: slot.span, seed: None },
+            Writing::Parsed(parsed) => Written { e: Some(parsed.e.clone()), raw: parsed.raw.trim(), scope: parsed.scope, at: parsed.at, seed: parsed.seed.as_ref() },
+        });
         self.meet_written(written.as_ref(), found, target, taker, span)
     }
 
@@ -160,7 +222,7 @@ impl crate::checker::Checker<'_> {
         let e = written.and_then(|w| w.e.as_ref());
         let Some(takes) = plain_text_misfit(&Ty::Text, target) else {
             let (e, written) = (e?, written?);
-            let (refused, typed) = self.meet_members(e, target, taker, (written.scope, written.at), span)?;
+            let (refused, typed) = self.meet_members(e, target, taker, (written.scope, written.at, written.seed), span)?;
             return Some(Met::Typed { refused, typed });
         };
         if let Some(e) = e
@@ -169,7 +231,7 @@ impl crate::checker::Checker<'_> {
             // A write's field names its written literals itself.
             return Some(if field { Met::Said } else { Met::Refused(refused) });
         }
-        let typed = written.and_then(|w| self.typed_in(w.e.as_ref()?, (w.scope, w.at), target, field)).or_else(|| found.cloned())?;
+        let typed = written.and_then(|w| self.typed_in(w.e.as_ref()?, (w.scope, w.at, w.seed), target, field)).or_else(|| found.cloned())?;
         let (raw, scope) = written.map_or(("", None), |w| (w.raw, Some(w.scope)));
         // A field written set-if-empty (`?:`) takes a value that may be absent.
         let absent_taken = taker.place == (Place::Field { fill: true });
@@ -194,10 +256,10 @@ impl crate::checker::Checker<'_> {
     /// A record literal under a declared record type, or a list literal of
     /// them: each member the type declares meets the member's type, as a
     /// value meets a declared type anywhere.
-    fn meet_members(&self, e: &Expression, target: &Ty, taker: &Taker, at: (ScopeId, Span), span: Span) -> Option<(Vec<Diagnostic>, Ty)> {
+    fn meet_members(&self, e: &Expression, target: &Ty, taker: &Taker, at: (ScopeId, Span, Option<&crate::types::infer::TypingSeed>), span: Span) -> Option<(Vec<Diagnostic>, Ty)> {
         let infer = |part: &Expression| {
             let env = self.typing_env(at.0);
-            crate::types::Typing::new(&env, at.1).infer(part)
+            crate::types::Typing::seeded(&env, at.1, at.2).infer(part)
         };
         match (e, unbranded(strip_absent(target))) {
             (Expression::Object { entries }, Ty::Dict { shape: Some(keys), .. }) => {
@@ -216,7 +278,7 @@ impl crate::checker::Checker<'_> {
                         place,
                         remedy: crate::binding_types::key_absence_remedy(key),
                     };
-                    let written = Written { e: Some(value.clone()), raw: name_of(value), scope: at.0, at: at.1 };
+                    let written = Written { e: Some(value.clone()), raw: name_of(value), scope: at.0, at: at.1, seed: at.2 };
                     let typed = match self.meet_written(Some(&written), None, declared, &member, span) {
                         Some(Met::Refused(diagnostic)) => {
                             refused.push(diagnostic);

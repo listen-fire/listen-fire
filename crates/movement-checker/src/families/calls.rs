@@ -2156,10 +2156,7 @@ impl Checker<'_> {
             Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Plugin => Some(self.plugin_spec_of(id, &call.callee)),
             _ => None,
         };
-        let plugin = plugin.as_ref().map(|spec| crate::families::plugin_calls::PluginArgTypes {
-            declared: spec.as_ref().and_then(|s| s.arg_types.as_ref()),
-            positional: spec.as_ref().map(|s| s.positional_params(movement_parser::catalog::plugin_args::PluginCallSite::Plain).into_iter().map(str::to_string).collect()).unwrap_or_default(),
-        });
+        let plugin = plugin.as_ref().map(|spec| crate::families::plugin_calls::PluginArgTypes::of(spec.as_ref(), movement_parser::catalog::plugin_args::PluginCallSite::Plain));
         let handed = self.check_call_args(&call.callee, &call.args, params.as_deref(), plugin.as_ref(), scope);
         (value, handed)
     }

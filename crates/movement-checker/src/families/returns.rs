@@ -331,7 +331,7 @@ impl Checker<'_> {
         let shape = &returned.shape;
         if let Some(target) = &declared.field {
             let value = answered(returned);
-            let written = returned.written.as_ref().map(|slot| (slot, returned.scope));
+            let written = returned.written.as_ref().map(|slot| crate::families::plain_text::Writing::Slot(slot, returned.scope));
             let handing = crate::families::fit::Handing { value, may_hold: shape.may_hold.as_ref(), written, this: taker.this().to_string(), call: returned.call.clone(), span };
             self.fit_value(handing, target, taker);
             return;

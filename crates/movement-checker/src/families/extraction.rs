@@ -307,25 +307,24 @@ impl Checker<'_> {
         }
         let args = self.bind_plugin_stage(plugin, spec.as_ref());
         let supplied: HashSet<&str> = args.iter().map(|a| a.name.as_str()).collect();
-        let positional = spec.as_ref().map(|s| s.positional_params(movement_parser::catalog::plugin_args::PluginCallSite::Stage)).unwrap_or_default();
+        let types = crate::families::plugin_calls::PluginArgTypes::of(spec.as_ref(), movement_parser::catalog::plugin_args::PluginCallSite::Stage);
         self.report_plugin_missing_args(&plugin.plugin, spec.as_ref(), &supplied, plugin.span);
         for arg in &args {
             self.report_plugin_bad_arg(&plugin.plugin, spec.as_ref(), &arg.name, arg.value.span, false);
             // Held to what the plugin takes exactly as a plain call's argument is.
-            let declared = spec.as_ref().and_then(|s| s.arg_types.as_ref()).and_then(|t| t.0.get(&arg.name));
+            let (declared, _) = types.input(&arg.name);
             let held_takes = Some(crate::families::plugin_calls::plugin_arg_held_takes(declared));
             let typed = self.check_expr_slot_with(&arg.value, scope, SlotOptions { fields: Some(fields), held_takes, ..SlotOptions::default() });
             let record = self.bare_slot_position_type(&arg.value, scope).or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
             self.check_plugin_arg_value(crate::families::plugin_calls::PluginArg {
                 callee: &plugin.plugin,
-                declared,
+                types: &types,
                 name: &arg.name,
-                place: crate::families::plugin_calls::PluginArgPlace::of(&positional, &arg.name),
                 record: record.as_ref(),
                 value: typed.ty.as_ref(),
                 held: typed.held,
                 may_hold: typed.may_hold.as_ref(),
-                written: Some((&arg.value, scope)),
+                written: Some((&arg.value, scope).into()),
                 call: None,
                 span: arg.value.span,
             });

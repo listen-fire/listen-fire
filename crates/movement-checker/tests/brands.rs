@@ -205,13 +205,15 @@ fn a_branded_enum_fits_its_enum_and_plain_text_but_plain_text_does_not_fit_it() 
     assert_eq!(codes(&found), ["MOV_ENUM_PLAIN_TEXT"], "{found:#?}");
 }
 
-/// A written `null` handed to a function that takes a value is told to give
-/// it one; "test it first" is not something an author can do to a literal.
+/// A written `null` handed to a plugin that takes a value, inside a wait's
+/// WHERE, is told what a function's argument is told: it is absent, and the
+/// remedy is to fill it ("test it first" is not something an author can do
+/// to a literal).
 #[test]
 fn a_written_null_handed_to_a_plugin_is_told_the_function_needs_a_value() {
     let found = errors_of("function go() {\n  n = null\n  a = await c-[m:Messages WHERE t.isMember(null)]->\n  b = await c-[m:Messages WHERE t.isMember(n)]->\n}\n");
-    assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"], "{found:?}");
+    assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE", "MOV_CALL_ARG_TYPE"], "{found:?}");
     for d in &found {
-        assert!(d.message.contains("needs a value here") && !d.message.contains("Test it first"), "{}", d.message);
+        assert!(d.message.ends_with("but null is absent, and this type may not be — fill it first ('x ?? …')") && !d.message.contains("Test it first"), "{}", d.message);
     }
 }

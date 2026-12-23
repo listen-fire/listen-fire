@@ -309,14 +309,13 @@ impl Checker<'_> {
             let record = handed.record.clone().or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
             self.check_plugin_arg_value(crate::families::plugin_calls::PluginArg {
                 callee: fit.callee,
-                declared: plugin_declared,
+                types: plugin,
                 name,
-                place: crate::families::plugin_calls::PluginArgPlace::of(&plugin.positional, name),
                 record: record.as_ref(),
                 value: typed.ty.as_ref(),
                 held: typed.held,
                 may_hold: typed.may_hold.as_ref(),
-                written: Some((expr, scope)),
+                written: Some((expr, scope).into()),
                 call: None,
                 span: expr.span,
             });
@@ -447,7 +446,7 @@ impl Checker<'_> {
     /// it may hold where its type cannot say, and the argument as written
     /// with the scope it is written in (`None` where no author wrote it).
     pub(crate) fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, (may_hold, slot, span): (Option<&Ty>, Option<(&ExprSlot, ScopeId)>, Span), call: Option<&str>) {
-        let handing = Handing { value: arg_ty.cloned(), may_hold, written: slot, this: argument_words(fit), call: call.map(str::to_string), span };
+        let handing = Handing { value: arg_ty.cloned(), may_hold, written: slot.map(Into::into), this: argument_words(fit), call: call.map(str::to_string), span };
         self.fit_value(handing, param_ty, &taker(fit));
     }
 
