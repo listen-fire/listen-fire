@@ -6,7 +6,18 @@
 //! `twin` in: the diagnostics, codes, words, places and fixes, are equal.
 //! A plugin held in a name is the same function value its twin is, so a
 //! call through the name is told what a call through the twin's name is.
-//! What only a plugin has is what crossing to a module asks of a value.
+//! What only a plugin has is what crossing to a module asks of a value, and
+//! it is kept on purpose:
+//! - a record whose fields the program holds, handed to structured data, is
+//!   taken and sent as its fields, where a function's `<json>` parameter
+//!   refuses a record; by position and as a key of the options record alike;
+//! - a record of a system handed to structured data, and a record or a file
+//!   inside a value, are refused;
+//! - a write or a node written in place, and a closure written in place, are
+//!   refused in words of their own;
+//! - a pure plugin may stand in a listen's filter or a wait's WHERE;
+//! - the remedy "declare the type as one that may be absent" is a function's
+//!   only, as a plugin's declaration is its module's, not the caller's.
 
 #[path = "support/sides.rs"]
 mod sides;
@@ -20,7 +31,9 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
     "output":{"kind":"value","type":"number"}},
   "@lf/pdf/render":{"args":["text","pageSize","margin","name"],"priced":false,"argTypes":{"text":"text","pageSize":{"kind":"enum","options":["a4","letter"]},"margin":"number","name":"text"},
     "requiredArgs":["text"],"effects":{},"output":{"kind":"value","type":"file"},"package":"@lf/pdf","name":"render"},
-  "research":{"args":["name","context","questions"],"priced":false,"requiredArgs":["name"],"argTypes":{"name":"text","context":"text","questions":"text"},"effects":{},"output":{"kind":"record","fields":{"summary":"text"}}}
+  "research":{"args":["name","context","questions"],"priced":false,"requiredArgs":["name"],"argTypes":{"name":"text","context":"text","questions":"text"},"effects":{},"output":{"kind":"record","fields":{"summary":"text"}}},
+  "luminance/post":{"args":["q","data"],"priced":false,"effects":{},"requiredArgs":["q"],"argTypes":{"q":"text","data":"json"},"output":{"kind":"value","type":"text"}},
+  "luminance/postd":{"args":["data"],"priced":false,"effects":{},"requiredArgs":["data"],"argTypes":{"data":"json"},"output":{"kind":"value","type":"number"}}
 }}"#;
 
 /// The plugin, and its twin: each on one line, so every place below it is
@@ -59,7 +72,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Each case, written once: what is set up before it, and the call.
-const CASES: [(&str, &str, &str); 18] = [
+const CASES: [(&str, &str, &str); 22] = [
     ("options left out", "", "twin(n, t)"),
     ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
     ("options held in a name", "", "twin(n, t, o)"),
@@ -78,6 +91,10 @@ const CASES: [(&str, &str, &str); 18] = [
     ("one record for the arguments by position", "", "twin({ amount: n, base: t })"),
     ("a record that shares no key with the options", "  z = { zz: 1 }\n", "twin(n, t, z)"),
     ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
+    ("a record value for text, by position", "", "twin(n, { a: 1 })"),
+    ("a record value for an options key that takes text", "", "twin(n, t, { note: { a: 1 } })"),
+    ("one options key refused for its value, another unknown", "", "twin(n, t, { note: { a: 1 }, nte: t })"),
+    ("a call that hands back nothing", "  none = (k: <number>) => {\n    y = k\n  }\n", "twin(none(1), t)"),
 ];
 
 /// What a case is told, for the plugin and for its twin, at one place. A
@@ -88,6 +105,12 @@ fn both(source: &str) -> (Said, Said) {
     const REDECLARE: &str = " or declare the type as one that may be absent: <number | null>";
     let function = said(&format!("{TWIN}\n{source}")).into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(REDECLARE, ""), at, fix)).collect();
     (said(&format!("{PLUGIN}\n{source}")), function)
+}
+
+/// What a case is told for a plugin and for its twin, each brought in by its
+/// own line: the plugin's, then the twin function's.
+fn both_of((plugin, twin): (&str, &str), source: &str) -> (Said, Said) {
+    (said(&format!("{plugin}\n{source}")), said(&format!("{twin}\n{source}")))
 }
 
 #[test]
@@ -102,19 +125,16 @@ fn a_plugin_call_is_told_what_its_twin_function_call_is_told() {
     }
 }
 
-/// The cases that check clean, and those that do not: so the table compares
-/// refusals, not two silences.
+/// The cases that check clean, and those that do not, for the plugin and for
+/// its twin each: so the table compares refusals, not two silences.
 #[test]
 fn the_table_holds_clean_calls_and_refused_ones() {
-    let clean: Vec<&str> = CASES
-        .iter()
-        .filter(|(_, setup, call)| both(&places(setup, call)[0].1).1.iter().all(|(_, error, ..)| !error))
-        .map(|(case, ..)| *case)
-        .collect();
-    assert_eq!(
-        clean,
-        ["options left out", "options as a literal", "options held in a name", "options empty", "options with a spread", "options with a string key", "an options value that may be absent"]
-    );
+    let clean = |side: fn(&(Said, Said)) -> &Said| -> Vec<&str> {
+        CASES.iter().filter(|(_, setup, call)| side(&both(&places(setup, call)[0].1)).iter().all(|(_, error, ..)| !error)).map(|(case, ..)| *case).collect()
+    };
+    let expected = ["options left out", "options as a literal", "options held in a name", "options empty", "options with a spread", "options with a string key", "an options value that may be absent"];
+    assert_eq!(clean(|(plugin, _)| plugin), expected);
+    assert_eq!(clean(|(_, function)| function), expected);
 }
 
 fn codes(said: &Said) -> Vec<&str> {
@@ -165,13 +185,18 @@ fn plugin_said(setup: &str, call: &str) -> Said {
     said(&format!("{PLUGIN}\n{}", places(setup, call)[0].1))
 }
 
+/// A record value (`{ … }`) handed where text is declared is the function's
+/// fit's to refuse, in its words; the wire refuses only what the fit takes
+/// but a module cannot read: a value whose type is not known that may be a
+/// record value, where text is taken.
 #[test]
 fn what_crosses_to_a_module_is_held_to_more_than_a_function_asks() {
     let record_for_text = plugin_said("", "twin(n, { a: 1 })");
-    assert_eq!(codes(&record_for_text), ["MOV_CALL_ARG_MAYBE_RECORD"]);
+    assert_eq!(codes(&record_for_text), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(record_for_text[0].2, "'twin' expects text for 'base' (argument 2), but this argument is { a: number }");
     let member_for_text = plugin_said("", "twin(n, t, { note: { a: 1 } })");
-    assert_eq!(codes(&member_for_text), ["MOV_CALL_ARG_MAYBE_RECORD"]);
-    assert_eq!(member_for_text[0].2, "'twin' takes text for 'note', and this is { a: number } — a record, not text, as in TypeScript. Pass the text it should read: one of its fields ('note: r.name'), or the text built from them");
+    assert_eq!(codes(&member_for_text), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(member_for_text[0].2, "'twin' expects { note?: text, round?: number, mode?: \"fast\" | \"slow\" } | null for 'options' (argument 3), and its key 'note' takes text, but the value given for it is { a: number }");
     let closure = said_by(&format!("{PLUGIN}\n{}", places("", "twin((x) => x, t)")[0].1), movement_checker::check_source);
     assert_eq!(codes(&closure), ["MOV_CALL_ARG_TYPE"]);
     assert_eq!(closure[0].2, "The argument for 'amount' (argument 1) to 'twin' is a function written in place, and a plugin takes a value, not a function");
@@ -213,5 +238,72 @@ fn what_crosses_to_a_module_through_a_value_is_held_as_a_direct_call_is() {
         let through = told(said(&format!("{PLUGIN}\n{}", places("", call)[3].1)));
         assert!(!direct.is_empty(), "{call}");
         assert_eq!(through, direct, "{call}");
+    }
+}
+
+/// Where a function of the program hands back nothing, its call handed as an
+/// argument is no value, for a plugin and for a function alike (TypeScript
+/// refuses a `void` for a typed parameter).
+#[test]
+fn a_call_that_hands_back_nothing_is_no_argument_for_either() {
+    let none = "function none(k: <number>) {\n  y = k\n}\n";
+    for (place, source) in places("", "twin(none(1), t)") {
+        let (plugin, function) = both(&format!("{none}{source}"));
+        assert!(codes(&function).contains(&"MOV_CALL_RETURNS_NOTHING"), "{place}: {function:?}");
+        assert_eq!(plugin, function, "{place}");
+    }
+    let itself = "function go(t: <text>) {\n  h = (k: <number>) => {\n    y = twin(h(k), t)\n  }\n  h(1)\n}\n";
+    let (plugin, function) = both(itself);
+    assert!(codes(&function).contains(&"MOV_CALL_RETURNS_NOTHING"), "{function:?}");
+    assert_eq!(plugin, function);
+}
+
+/// A record of a program's own node, handed where text is declared: the
+/// function's words, for a plugin too.
+#[test]
+fn a_record_for_a_value_type_is_told_in_the_functions_words() {
+    let source = "node Entry {\n  name: <text>\n}\nfunction go(e: <Entry>, n: <number>): <number> {\n  x = twin(n, e)\n  return 1\n}\n";
+    let (plugin, function) = both(source);
+    assert_eq!(codes(&function), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(plugin, function);
+}
+
+/// A record whose fields the program holds, handed to structured data, is
+/// taken and sent as its fields (a wire rule): by position, and as a key of
+/// the options record, written in place or held in a name.
+#[test]
+fn a_record_in_hand_is_taken_by_structured_data_by_position_and_in_the_options() {
+    let head = "import { `luminance/post` as post, `luminance/postd` as postd } from plugins\nnode Entry {\n  name: <text>\n}\nfunction go(r: <Entry>): <text> {\n";
+    for body in ["  a = postd(r)\n", "  a = post(\"a\", { data: r })\n", "  o = { data: r }\n  a = post(\"a\", o)\n"] {
+        let found = said(&format!("{head}{body}  return \"x\"\n}}\n"));
+        assert_eq!(codes(&found), Vec::<&str>::new(), "{body}");
+    }
+}
+
+/// A member of the options record refused at the wire is told there, and the
+/// rest of the record is still told what the function's fit tells it: here
+/// a key the plugin does not take.
+#[test]
+fn a_member_refused_at_the_wire_leaves_the_rest_of_the_options_told() {
+    let found = said("import { `luminance/post` as post } from plugins\nfunction go(f: <file>): <text> {\n  a = post(\"a\", { data: { x: f }, nte: 1 })\n  return a\n}\n");
+    let errors: Vec<&str> = found.iter().filter(|(_, error, ..)| *error).map(|(_, _, message, ..)| message.as_str()).collect();
+    assert_eq!(errors.len(), 2, "{found:?}");
+    assert!(errors[0].starts_with("'post' takes structured data for 'data', and 'data.x' is file — a file, not a value."), "{}", errors[0]);
+    assert_eq!(errors[1], "'post' expects { data?: json } | null for 'options' (argument 2), which has no key 'nte'");
+}
+
+/// What a plugin's input of structured data and a function's `<json>`
+/// parameter are each brought in by.
+const POST: (&str, &str) = ("import { `luminance/postd` as postd } from plugins", "function postd(data: <json>): <number> { return 1 }");
+
+/// Structured data taken by position takes `null`, and refuses a value that
+/// may be absent, as a function's `<json>` parameter does.
+#[test]
+fn structured_data_by_position_takes_absence_as_a_functions_json_takes_it() {
+    for (call, refused) in [("postd(null)", false), ("postd(m)", true)] {
+        let (plugin, function) = both_of(POST, &places("", call)[0].1);
+        let function = function.into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(" or declare the type as one that may be absent: <json | null>", ""), at, fix)).collect::<Said>();
+        assert_eq!(codes(&function).len(), usize::from(refused), "{call}: {function:?}");
+        assert_eq!(plugin, function, "{call}");
     }
 }

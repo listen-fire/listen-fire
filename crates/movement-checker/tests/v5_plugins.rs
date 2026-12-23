@@ -96,7 +96,8 @@ fn a_settings_entry_is_reported_where_it_is_written() {
     assert_eq!(found[0].message, "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), which has no key 'name'");
     assert_eq!((found[0].span.start.line, found[0].span.start.col, found[0].span.end.col), (4, 19, 42));
     let typed = check(&current_form("  r = research(n)\n  q = research(n, { context: r })"));
-    assert_eq!(typed.iter().map(|d| (d.code.as_str(), d.span.start.line, d.span.start.col)).collect::<Vec<_>>(), vec![("MOV_CALL_ARG_TYPE", 5, 30)]);
+    // A record for text is the function's fit's to refuse, so it is told at the record, as a function's call is.
+    assert_eq!(typed.iter().map(|d| (d.code.as_str(), d.span.start.line, d.span.start.col)).collect::<Vec<_>>(), vec![("MOV_CALL_ARG_TYPE", 5, 19)]);
 }
 
 #[test]
@@ -176,14 +177,10 @@ fn a_record_value_handed_to_a_text_input_is_refused() {
     let refused = all(&current_form("  r = research({ context: s })"));
     assert_eq!(
         refused,
-        vec![(
-            "MOV_CALL_ARG_MAYBE_RECORD".to_string(),
-            true,
-            "'research' takes text for 'name', and this is { context: text } — a record, not text, as in TypeScript. Pass the text it should read: one of its fields ('name: r.name'), or the text built from them".to_string()
-        )]
+        vec![("MOV_CALL_ARG_TYPE".to_string(), true, "'research' expects text for 'name' (argument 1), but this argument is { context: text }".to_string())]
     );
     let may = codes(&current_form("  r = research(n, { context: s == \"\" ? { a: 1 } : s })"));
-    assert_eq!(may, vec!["MOV_CALL_ARG_MAYBE_RECORD".to_string()]);
+    assert_eq!(may, vec!["MOV_CALL_ARG_TYPE".to_string()]);
     assert_eq!(codes(&current_form("  r = research(n, { context: s })")), Vec::<String>::new());
 }
 

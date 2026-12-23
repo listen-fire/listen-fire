@@ -14,7 +14,7 @@ use crate::codes;
 use crate::families::calls::CallReading;
 use crate::families::fit::Handing;
 use crate::families::plain_text::Writing;
-use crate::families::plugin_calls::{AtTheWire, WireInput};
+use crate::families::plugin_calls::WireInput;
 use crate::scope::{Resolution, ScopeId, SymbolId};
 use crate::slots::is_bare_ident;
 use crate::types::scope_env::SymbolTypes;
@@ -37,7 +37,7 @@ pub struct ArgFit<'a> {
     pub index: usize,
     pub positional: bool,
     /// The callee is a plugin's function: its arguments cross to a module
-    /// (`settled_at_the_wire`).
+    /// (`hold_at_the_wire`).
     pub wire: bool,
     /// The fields of a `through [ … ]` stage's extraction, which its
     /// arguments read.
@@ -289,16 +289,15 @@ impl Checker<'_> {
                 }
                 _ => {
                     let value = self.check_call(call, scope);
-                    // Nothing handed back is no value to send a module: a
-                    // call that hands back nothing is refused as a bound one is.
-                    if fit.wire {
-                        self.note_bound_self_call(&call.callee, call.span, scope);
-                    }
+                    // A call that hands back nothing is no argument, as
+                    // TypeScript refuses a `void` for a typed parameter: it
+                    // is refused as a bound one is, whatever it is handed to.
+                    self.note_bound_self_call(&call.callee, call.span, scope);
                     if self.plugin_without_output(&call.callee, scope) {
                         self.report_plugin_hands_back_nothing(&call.callee, call.span);
                         return self.noting_handed(Handed::default);
                     }
-                    if fit.wire && self.callee_returns(&call.callee, scope) == Some(false) {
+                    if self.callee_returns(&call.callee, scope) == Some(false) {
                         self.report_call_returns_nothing(&call.callee, call.span);
                         return self.noting_handed(Handed::default);
                     }
@@ -332,38 +331,36 @@ impl Checker<'_> {
     }
 
     /// One argument's value, however it is written, against its parameter:
-    /// first, for a plugin's, what can cross to a module
-    /// (`settled_at_the_wire`), then the function's fit.
+    /// the function's fit, and for a plugin's argument what can cross to a
+    /// module, in the one order `hold_at_the_wire` keeps.
     pub(crate) fn hold_to_param(&mut self, fit: &ArgFit, handed: &Handed, held: Option<crate::types::field::HeldHandle>, written: Option<Writing<'_>>, (raw, span): (&str, Span)) -> Option<Handed> {
-        if let (true, Some(param)) = (fit.wire, fit.param) {
-            if param.optional {
-                if self.refuse_options_at_the_wire(fit, handed, written, span) {
-                    return self.noting_handed(|| handed.clone());
-                }
-            } else {
-                let record = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
-                let input = WireInput {
-                    callee: fit.callee,
-                    name: &param.name,
-                    declared: param.plane.field.as_ref(),
-                    record: record.as_ref(),
-                    value: handed.value.as_ref(),
-                    held,
-                    may_hold: handed.may_hold.as_ref(),
-                    span,
-                };
-                if self.settled_at_the_wire(input) != AtTheWire::Fit {
-                    return self.noting_handed(|| handed.clone());
-                }
-            }
+        let Some(param) = fit.param.filter(|_| fit.wire) else { return self.fit_handed(fit, handed, written, (raw, span)) };
+        if param.optional {
+            self.hold_options_at_the_wire(fit, handed, written, (raw, span));
+            return self.noting_handed(|| handed.clone());
         }
-        self.fit_handed(fit, handed, written, (raw, span))
+        let record = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
+        let input = WireInput {
+            callee: fit.callee,
+            name: &param.name,
+            declared: param.plane.field.as_ref(),
+            record: record.as_ref(),
+            value: handed.value.as_ref(),
+            held,
+            may_hold: handed.may_hold.as_ref(),
+            span,
+        };
+        self.hold_at_the_wire(input, &mut |checker, sent| {
+            let sent = sent.map(|value| Handed { value: Some(value), call: handed.call.clone(), ..Handed::default() });
+            checker.fit_handed(fit, sent.as_ref().unwrap_or(handed), written, (raw, span));
+        });
+        self.noting_handed(|| handed.clone())
     }
 
     /// One argument's value, however it is written, against its parameter:
     /// the one fit of its kind, and a record's fields against what the
     /// callee's body needs of it.
-    fn fit_handed(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, (raw, span): (&str, Span)) -> Option<Handed> {
+    pub(crate) fn fit_handed(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, (raw, span): (&str, Span)) -> Option<Handed> {
         if let Some(param) = fit.field_type() {
             let value = handed.record.as_ref().map(crate::types::field::value_of_record).or_else(|| handed.value.clone());
             self.check_value_arg_fit(fit, param, value.as_ref(), (handed.may_hold.as_ref(), written, span), handed.call.as_deref());

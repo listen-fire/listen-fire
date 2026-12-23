@@ -254,15 +254,27 @@ fn a_call_in_a_where_takes_its_options_as_a_statement_does() {
 }
 
 /// Its options add nothing to what a pure plugin's call in a listen's
-/// filter is told, and the call itself is accepted in a wait's WHERE. (The
-/// WHERE is still refused as a wait's: a record written in place is not of
-/// the shape a wait judges against each candidate.)
+/// filter is told. In a wait's WHERE nothing is said of its count or its
+/// arguments' types; the WHERE is refused as a wait's, because a record
+/// written in place is not of the shape a wait judges against each candidate.
 #[test]
 fn a_pure_plugins_options_in_a_where_are_accepted() {
     let errors = |source: &str| checked(source).said.into_iter().filter(|(_, error, _)| *error).collect::<Said>();
     let in_place = |call: &str, at: &str| places(call).into_iter().find(|(place, _)| *place == at).unwrap().1;
     assert_eq!(errors(&in_place("rounded(1.5, { places: 1 })", "filter")), errors(&in_place("rounded(1.5)", "filter")));
-    assert_eq!(about_the_call(&in_place("rounded(1.5, { places: 1 })", "where")), Said::new());
+    // Unfiltered: nothing of the call's count or types, only the rules of a
+    // call in a walk's WHERE. They refuse the record written in place, as they refuse it in
+    // the twin function's call (whose WHERE is refused besides for calling a
+    // function: its own words).
+    let nested = |callee: &str| said("MOV_CALL_NESTED", &format!("'{callee}(…)' runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing — bind it first, then use the name: `answer = {callee}(…)`"));
+    assert_eq!(errors(&in_place("rounded(1.5)", "where")), vec![nested("rounded")]);
+    let plugin = errors(&in_place("rounded(1.5, { places: 1 })", "where"));
+    let twin = "function twin(amount: <number>, options?: <{ places?: number }>): <number> {\n  return amount\n}\n";
+    let function = errors(&format!("{twin}{}", in_place("twin(1.5, { places: 1 })", "where")));
+    let impure = said("MOV_AWAIT_IMPURE_WHERE", "The WHERE on '-[:Items]->' has to run in the app (it uses exists or a call), which an 'await' can't do — its condition is evaluated against each candidate without re-running the movement. Narrow it with a pure predicate over the awaited record's own fields.");
+    assert_eq!(plugin, vec![nested("rounded"), impure]);
+    assert_eq!(function.iter().map(|(code, ..)| code.as_str()).collect::<Vec<_>>(), ["MOV_CALL_NESTED", "MOV_AWAIT_IMPURE_WHERE"]);
+    assert_eq!(function[0], nested("twin"));
 }
 
 #[test]

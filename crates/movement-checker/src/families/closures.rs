@@ -942,22 +942,29 @@ impl Checker<'_> {
                 let declared = param.plane.field.as_ref();
                 let held = crate::types::field::handle_within(ty, &crate::families::plugin_calls::held_takes(declared).walk());
                 let input = crate::families::plugin_calls::WireInput { callee, name: &param.name, declared, record: record.as_ref(), value: ty, held, may_hold, span };
-                if self.settled_at_the_wire(input) != crate::families::plugin_calls::AtTheWire::Fit {
-                    continue;
-                }
-            }
-            if let Some(param_ty) = &param.plane.field {
-                // A parameter that took the member's own type fits it, but for what it may hold.
-                if *written {
-                    self.check_value_arg_fit(&fit, param_ty, ty, (may_hold.filter(|_| record.is_none()), None, span), None);
-                } else if record.is_none() {
-                    self.refuse_maybe_record_for_value(&fit, param_ty, ty, may_hold, span);
-                }
+                self.hold_at_the_wire(input, &mut |checker, sent| match &sent {
+                    Some(sent) => checker.fit_member_to_param(&fit, (param, *written), (Some(sent), None, None), span),
+                    None => checker.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span),
+                });
                 continue;
             }
-            if let Some(param_pos) = param.plane.pos.as_deref().filter(|_| *written) {
-                self.check_call_arg_fit(&fit, record.as_ref(), param_pos, span);
+            self.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span);
+        }
+    }
+
+    /// One member an op hands its function, against the parameter it binds.
+    fn fit_member_to_param(&mut self, fit: &crate::families::arg_fit::ArgFit, (param, written): (&ClosureParam, bool), (ty, may_hold, record): (Option<&Ty>, Option<&Ty>, Option<&crate::types::position::Position>), span: Span) {
+        if let Some(param_ty) = &param.plane.field {
+            // A parameter that took the member's own type fits it, but for what it may hold.
+            if written {
+                self.check_value_arg_fit(fit, param_ty, ty, (may_hold.filter(|_| record.is_none()), None, span), None);
+            } else if record.is_none() {
+                self.refuse_maybe_record_for_value(fit, param_ty, ty, may_hold, span);
             }
+            return;
+        }
+        if let Some(param_pos) = param.plane.pos.as_deref().filter(|_| written) {
+            self.check_call_arg_fit(fit, record, param_pos, span);
         }
     }
 

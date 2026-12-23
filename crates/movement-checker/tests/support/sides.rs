@@ -10,7 +10,8 @@ const FIT_CODES: [&str; 4] = ["MOV_CALL_ARG_TYPE", "MOV_BINDING_TYPE", "MOV_RETU
 
 /// The words that open the type asked for, and those that open the type
 /// given, in a refusal that prints both.
-const TWO_SIDED: [(&str, &str); 8] = [
+const TWO_SIDED: [(&str, &str); 9] = [
+    (" expects ", " hands it is "),
     (" expects ", ", but this argument is "),
     (" is declared ", ", but this is "),
     (" returns ", ", but this value is "),

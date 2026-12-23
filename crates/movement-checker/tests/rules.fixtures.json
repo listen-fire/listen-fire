@@ -1737,7 +1737,7 @@
    "snapshot": "plug",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\nimport { summarise, relay, tag, ocr, score } from plugins\n\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  f = File.from(\"contents\", \"text\")\n  s = tag({ a: f })\n}",
    "expected": [
-    "MOV_CALL_ARG_TYPE 9:11-9:19 'tag' takes text for 'label', and 'label.a' is file — a file, not a value. A file goes to a plugin only as an argument it takes a file for; put its text in its place ('a: File.read(f)')."
+    "MOV_CALL_ARG_TYPE 9:11-9:19 'tag' expects text for 'label' (argument 1), but this argument is { a: file }"
    ]
   },
   {
@@ -1745,7 +1745,7 @@
    "snapshot": "plug",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\nimport { summarise, relay, tag, ocr, score } from plugins\n\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  f = File.from(\"contents\", \"text\")\n  s = ocr([f])\n}",
    "expected": [
-    "MOV_CALL_ARG_TYPE 9:11-9:14 'ocr' takes file for 'doc', and 'doc[0]' is file — a file, not a value. A file goes to a plugin only as an argument it takes a file for; hand it over as the whole argument ('doc: f'), or put its text in its place ('File.read(f)')."
+    "MOV_CALL_ARG_TYPE 9:11-9:14 'ocr' expects file for 'doc' (argument 1), but this argument is file[]"
    ]
   },
   {
@@ -1759,7 +1759,7 @@
    "snapshot": "plug",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\nimport { summarise, relay, tag, ocr, score } from plugins\n\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  f = File.from(\"contents\", \"text\")\n  s = score(coalesce(org, 1))\n}",
    "expected": [
-    "MOV_CALL_ARG_TYPE 9:13-9:29 'score' takes number for 'n', and this is a record — pass one of its fields ('n: r.website')"
+    "MOV_CALL_ARG_TYPE 9:13-9:29 'score' expects number for 'n' (argument 1), but this argument is company"
    ]
   },
   {
@@ -1767,7 +1767,7 @@
    "snapshot": "plug",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\nimport { summarise, relay, tag, ocr, score } from plugins\n\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  f = File.from(\"contents\", \"text\")\n  s = tag(1 > 0 ? org : \"x\")\n}",
    "expected": [
-    "MOV_CALL_ARG_TYPE 9:11-9:28 'tag' takes text for 'label', and this may be company — a record, not a value. Pass one of its fields ('label: r.`Name`')."
+    "MOV_CALL_ARG_MAYBE_RECORD 9:11-9:28 'tag' expects text for 'label' (argument 1), but '1 > 0 ? org : \"x\"' may be company — a record, not a value, and such a union is no text, as in TypeScript. Narrow it to the record with 'is' and use a field off it ('r.`Name`'), or fill every arm with a value"
    ]
   },
   {
