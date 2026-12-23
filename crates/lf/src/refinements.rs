@@ -645,7 +645,7 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         let members = self.input.walker.members_of(type_name).await.map_err(failed)?;
         let (selected, decided_by) = match select_member_for(&members, filter) {
             Selection::Selected { member, by } => (member, by),
-            Selection::NotPolymorphic | Selection::Undecidable => return Ok(None),
+            Selection::NotPolymorphic | Selection::Undecidable | Selection::Several => return Ok(None),
             Selection::NoMatch => {
                 let names = members.iter().map(|(name, _)| name.as_str());
                 self.entry("unselected").insert(key, Js::strings(names));
@@ -822,6 +822,9 @@ enum Selection {
     Undecidable,
     /// The members answer it, and none of them is it.
     NoMatch,
+    /// More than one member passes every part the members answer: a record
+    /// of another would reach a later part typed as the one, so none is named.
+    Several,
 }
 
 /// `selectMemberFor`, over the members the walk handed over.
@@ -832,9 +835,11 @@ fn select_member_for(members: &[(String, Js)], filter: &Expression) -> Selection
     if !members.iter().any(|(_, data)| matches!(data, Js::Obj(data) if !decidable_conjuncts(filter, data).is_empty())) {
         return Selection::Undecidable;
     }
-    match select_member(members, filter) {
-        Some((member, by)) => Selection::Selected { member, by },
-        None => Selection::NoMatch,
+    let mut holding = selecting_members(members, filter);
+    match (holding.pop(), holding.is_empty()) {
+        (Some((member, by)), true) => Selection::Selected { member, by },
+        (Some(_), false) => Selection::Several,
+        (None, _) => Selection::NoMatch,
     }
 }
 
@@ -846,10 +851,10 @@ fn decidable_conjuncts<'f>(filter: &'f Expression, data: &Obj) -> Vec<&'f Expres
         .collect()
 }
 
-/// `selectMember`: the first member every decidable part of `filter` holds
-/// of, with the positions of those parts among `filter`'s conjuncts.
-fn select_member(members: &[(String, Js)], filter: &Expression) -> Option<(String, Vec<usize>)> {
-    members.iter().find_map(|(name, data)| {
+/// `selectMember`: every member that every decidable part of `filter` holds
+/// of, each with the positions of those parts among `filter`'s conjuncts.
+fn selecting_members(members: &[(String, Js)], filter: &Expression) -> Vec<(String, Vec<usize>)> {
+    members.iter().filter_map(|(name, data)| {
         let Js::Obj(data) = data else { return None };
         let decidable = decidable_conjuncts(filter, data);
         if decidable.is_empty() {
@@ -859,7 +864,7 @@ fn select_member(members: &[(String, Js)], filter: &Expression) -> Option<(Strin
         let holds = decidable.iter().all(|c| matches!(movement_engine::filter::evaluate_predicate(c, &read), Ok(movement_engine::js::Js::Bool(true))));
         let by = conjuncts(filter).into_iter().enumerate().filter(|(_, part)| decidable.iter().any(|d| std::ptr::eq(*d, *part))).map(|(at, _)| at).collect();
         holds.then(|| (name.clone(), by))
-    })
+    }).collect()
 }
 
 /// `narrowByOf`: every key the members were labelled with.
