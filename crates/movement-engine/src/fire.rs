@@ -1267,4 +1267,17 @@ mod tests {
         let message = misfit(fits_with(&[("types", types)], lib, "decide", &[labels(json!(7))]));
         assert_eq!(message, "decide's parameter `ls`, item 0, takes a Label, and what arrived does not fit it: `Name` is a number, not text");
     }
+
+    /// A list of two record shapes, as a program holding it in a name may
+    /// hand it on, fits a declared list of records whose keys one shape has
+    /// and the other adds to, as the checker takes it (TypeScript's rule):
+    /// a key the parameter does not name is carried, never judged.
+    #[test]
+    fn a_list_of_two_record_shapes_fits_a_list_of_the_records_they_share() {
+        let source = "function Decide(xs: <{ sku: text }[]>) {\n}\n";
+        let xs = value(env::decode(&json!(["l", [["o", [["sku", "a"]]], ["o", [["sku", "b"], ["note", "x"]]]]])).unwrap());
+        assert_eq!(fits(source, "Decide", &[xs]), Ok(()));
+        let lacking = value(env::decode(&json!(["l", [["o", [["sku", "a"]]], ["o", [["note", "x"]]]]])).unwrap());
+        assert!(fits(source, "Decide", &[lacking]).is_err());
+    }
 }
