@@ -342,14 +342,19 @@ fn a_run_parked_by_0_18_0_holding_a_plugin_under_its_import_name_resumes_and_cal
     assert_eq!(words.asked, vec![("initials".to_string(), json!({ "name": "Vireo Robotics" }))]);
 }
 
-/// The run resumed from `state` on the JSON route, its check answered clean
-/// by the host (so the engine alone judges what the state holds), against
-/// the catalog without `removed`: its `done`, and the plugins it asked.
-fn resumed_past_a_clean_check(source: &str, state: &ParkedState, removed: &[&str]) -> (Json, Vec<String>) {
+/// `CATALOG` without the plugins `removed`.
+fn catalog_without(removed: &[&str]) -> Json {
     let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
     for key in removed {
         catalog["plugins"].as_object_mut().unwrap().remove(*key);
     }
+    catalog
+}
+
+/// The run resumed from `state` on the JSON route, its check answered clean
+/// by the host (so the engine alone judges what the state holds), against
+/// `catalog`: its `done`, and the plugins it asked.
+fn resumed_past_a_clean_check(source: &str, state: &ParkedState, catalog: Json) -> (Json, Vec<String>) {
     let input = json!({
         "entry": "segment", "source": source, "languageVersion": LANGUAGE_VERSION, "segmentId": "g2", "serves": ["llm.transforms.invoke"],
         "now": NOW, "event": null, "movementName": "m", "args": [], "recording": { "level": "none" },
@@ -382,15 +387,28 @@ fn resumed_past_a_clean_check(source: &str, state: &ParkedState, removed: &[&str
 
 #[test]
 fn a_held_plugin_the_catalog_no_longer_has_fails_the_resume_naming_it_in_either_form() {
-    let (done, asked) = resumed_past_a_clean_check(&program("", HELD), &parked(&program("", HELD)), &["@words/w/initials"]);
+    let (done, asked) = resumed_past_a_clean_check(&program("", HELD), &parked(&program("", HELD)), catalog_without(&["@words/w/initials"]));
     let failure = done.to_string();
     assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("holds the plugin '@words/w/initials', which the catalog no longer has"), "{failure}");
     assert!(asked.is_empty(), "{asked:?}");
     // A bare name reaches the one plugin of that name in any package, so
     // both go.
-    let (done, asked) = resumed_past_a_clean_check(TWICE, &parked_by_0_18_0(), &["initials", "@words/w/initials"]);
+    let (done, asked) = resumed_past_a_clean_check(TWICE, &parked_by_0_18_0(), catalog_without(&["initials", "@words/w/initials"]));
     let failure = done.to_string();
     assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("holds the plugin 'initials', which the catalog no longer has"), "{failure}");
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+/// A bare name two packages now serve resumes to neither, and says why.
+#[test]
+fn a_held_bare_plugin_name_two_packages_now_serve_fails_the_resume_saying_so() {
+    let mut catalog = catalog_without(&["initials"]);
+    let mut other = catalog["plugins"]["@words/w/initials"].clone();
+    other["package"] = json!("@other/o");
+    catalog["plugins"]["@other/o/initials"] = other;
+    let (done, asked) = resumed_past_a_clean_check(TWICE, &parked_by_0_18_0(), catalog);
+    let failure = done.to_string();
+    assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("holds the plugin 'initials', which more than one package now serves (@other/o, @words/w)"), "{failure}");
     assert!(asked.is_empty(), "{asked:?}");
 }
 

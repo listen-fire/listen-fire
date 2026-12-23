@@ -1226,9 +1226,11 @@ impl Run<'_> {
     /// plugin of that name, or the resume fails naming it (never another
     /// plugin in its place).
     fn held_plugin(&self, registered: &str) -> Result<Binding, Stop> {
-        match self.plugin_spec(registered) {
-            Some(_) => Ok(Binding::Plugin(registered.to_string())),
-            None => Err(runtime(format!("resume: the parked run holds the plugin '{registered}', which the catalog no longer has"))),
+        use movement_parser::catalog::packages::{FoundPlugin, find_plugin};
+        match (self.plugin_spec(registered), find_plugin(&self.catalog.plugins, registered)) {
+            (Some(_), _) => Ok(Binding::Plugin(registered.to_string())),
+            (None, FoundPlugin::Ambiguous(keys)) => Err(runtime(format!("resume: the parked run holds the plugin '{registered}', which more than one package now serves ({})", keys.join(", ")))),
+            (None, _) => Err(runtime(format!("resume: the parked run holds the plugin '{registered}', which the catalog no longer has"))),
         }
     }
 
