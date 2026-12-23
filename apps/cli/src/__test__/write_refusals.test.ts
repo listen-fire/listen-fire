@@ -197,3 +197,24 @@ test('a dry run never asks the module, so a handler never runs', () => {
   const trace = shown(dir, runId).run.trace ?? [];
   assert.deepEqual(trace.filter((entry) => entry.kind === 'write' && entry.refused !== undefined), []);
 });
+
+// A write whose answer carries `warnings` has landed; each text is a warning on the run, traced after the write's own entry.
+test('a write that answers two warnings shows them after its entry in runs show and in --json', () => {
+  const dir = dealsProject(closing('Kestrel', 'Warned', ''));
+  const { run, ran: doc, runId } = ran(dir);
+  assert.equal(run.code, 0, run.out);
+  assert.equal(doc.runs[0]!.status, 'completed');
+  const warnings = [
+    'deals Deal deal-4: the stage was kept, the owner was not',
+    'deals Deal deal-4: the close date was rounded to the month',
+  ];
+  const text = lf(dir, 'runs', 'show', runId).out.split('\n');
+  const written = text.findIndex((line) => line.includes('update deals Deal deal-4: {"Stage":"Warned"}'));
+  const at = warnings.map((message) => text.findIndex((line) => line.includes(`warning MOVENG_WRITE_WARNING: ${message}`)));
+  assert.ok(at.every((index) => index >= 0), text.join('\n'));
+  assert.ok(written >= 0 && written < at[0]! && at[0]! < at[1]!, text.join('\n'));
+  const trace = (shown(dir, runId).run.trace ?? []) as Array<{ kind: string; code?: string; message?: string }>;
+  const list = trace.filter((entry) => entry.kind === 'warning');
+  assert.deepEqual(list.map((entry) => [entry.code, entry.message]), warnings.map((message) => ['MOVENG_WRITE_WARNING', message]));
+  assert.equal(trace.at(-1)?.kind, 'warning', JSON.stringify(trace));
+});

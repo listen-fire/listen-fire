@@ -723,6 +723,7 @@ The answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` and 
 
 - Each text is a warning on the run, code `MOVENG_WRITE_WARNING`, whose message names the adapter, the record type and the record: `crm Company company-1: <text>`. For a link or an unlink the record is the one the edge starts from. `listen-fire runs show` prints it under the write, and `--json` lists it in the run's trace.
 - An empty list traces nothing.
+- A write that fails after its answer (an update that answers `association: "unsupported"` is the one case) has no result to carry the warnings on, so they are traced where the failure is raised, ahead of the failed write's own entry.
 - A `warnings` that is not a list of text keeps the write, on either host: the wire passes it through unread, and the engine traces one warning, `the module answered warnings that are not a list of text`.
 - A host records what the module sends: there is no cap on the number of warnings or the length of one.
 - What a host does with them beyond the run is the host's. It may feed them to its own `system` unit as events.
@@ -2297,9 +2298,13 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   priced at the models module's published prices, costs more than is left), and
   answers 200 `{ "error": { "kind": "budget", "message": "this run's cost budget is spent: the priced call was refused before it started" }, "cost": [] }`,
   its `cost` what the ask spent before it was refused. An ask with no
-  `budget`, or `null` as `remainingMicrodollars`, is answered as before. Two
+  `budget`, or `null` as `remainingMicrodollars`, is answered as before. The
+  door keeps no account per run of its own: it refuses by the figure the
+  module carries back with each ask, which the host handed the module with
+  the step's call. A module that sends no figure, or a larger one, is not held
+  to the run's budget; a module is trusted with what its host hands it. Two
   asks a call has in flight together carry the same figure, so a call can pass
-  the budget by what it has in flight. A host that is not listen-fire may put
+  the budget by the cost of the asks in flight. A host that is not listen-fire may put
   `budget` on the calls it makes for a step and refuse an ask past what the ask
   carries; one that does neither answers every ask, as 0.18.0 did.
 - **The host's OCR.** Any module the host started may ask its ocr slot for
