@@ -866,7 +866,9 @@ impl Checker<'_> {
             Some(crate::types::position::Position::Closure(closure)) => closure.params.clone(),
             _ if symbol.kind == SymbolKind::Movement => self.movement_declared_params(id).unwrap_or_default(),
             _ if symbol.kind == SymbolKind::Plugin => self.function_as_value(id).map(|plugin| plugin.params).unwrap_or_default(),
-            _ => Vec::new(),
+            // A value typed as a function (a parameter, a call's answer) is
+            // called by the op as a direct call of it is: by its declared types.
+            _ => self.called_closure(id).map(|closure| closure.params).unwrap_or_default(),
         }
     }
 
