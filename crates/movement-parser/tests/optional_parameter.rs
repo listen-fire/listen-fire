@@ -136,7 +136,7 @@ fn a_typed_closure_refuses_an_optional_parameter_that_is_not_last() {
 #[test]
 fn the_set_if_empty_marker_in_a_write_is_still_read() {
     let tree = statements("function f(c: <text>) {\n  write deduped-[:companies]-> { name: c, website ?: c }\n}\n");
-    assert!(tree.to_string().contains("fill") || tree.to_string().contains("Fill") || tree.to_string().contains("?:"), "{tree}");
+    assert!(tree.to_string().contains("\"name\":\"website\",\"semantics\":\"fill\""), "{tree}");
 }
 
 #[test]
