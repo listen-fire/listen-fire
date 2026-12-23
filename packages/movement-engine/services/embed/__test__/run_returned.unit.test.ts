@@ -60,6 +60,16 @@ describe('runMovement returned', () => {
     expect('returnedUnwritable' in result).toBe(false);
   });
 
+  it('says why when the value is nested too deep', async () => {
+    const seeded = Array(3001).fill('1').join(',');
+    const result = await run(fn(`x = reduce([${seeded}], (acc, i) => { return { v: acc } }, {})\nreturn x`));
+    expect('returned' in result).toBe(false);
+    expect(result.returnedUnwritable).toBe('a value nested more than 3000 levels deep can not be handed to the host');
+    const { returnedUnwritable: _, ...rest } = result;
+    const { returned: __, ...finished } = await run(fn('return 1'));
+    expect(rest).toEqual(finished);
+  });
+
   it('has no returned member for a function that parks', async () => {
     const { sink } = makeFakeParkSink();
     const result = await run(fn('await sleep(1d)'), inProcessHost({ park: { sink } }));
