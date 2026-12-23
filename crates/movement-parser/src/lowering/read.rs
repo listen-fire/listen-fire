@@ -320,7 +320,7 @@ fn type_expr(v: &Value) -> Read<TypeExpr> {
 
 fn param(v: &Value) -> Read<Param> {
     let o = object(v, "a parameter")?;
-    Ok(Param { name: name(field(o, "name")?)?, type_: optional(o, "type").map(type_expr).transpose()? })
+    Ok(Param { name: name(field(o, "name")?)?, type_: optional(o, "type").map(type_expr).transpose()?, optional: o.get("optional").and_then(Value::as_bool).unwrap_or(false) })
 }
 
 fn literal_entry(v: &Value) -> Read<LiteralEntry> {

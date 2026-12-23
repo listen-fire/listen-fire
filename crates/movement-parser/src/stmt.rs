@@ -4297,7 +4297,7 @@ impl Parser {
             let param_name = self.read_name("a parameter name")?;
             if let Some(before) = params.last().filter(|p| p.optional) {
                 return self.fail_at(
-                    format!("Only the last parameter may be optional ('?'): '{}' comes before '{param_name}'", before.name),
+                    only_the_last_optional_message(&before.name, &param_name),
                     param_start,
                 );
             }
@@ -5996,4 +5996,10 @@ mod tests {
         assert_eq!(unpinned_hop_name("-[:List Entry WHERE x]->"), None);
         assert_eq!(unpinned_hop_name("-[:List Entry ORDER BY x]->"), None);
     }
+}
+
+/// The refusal of an optional parameter that is not last, worded once for the
+/// statement grammar and the expression grammar both.
+pub(crate) fn only_the_last_optional_message(optional: &str, after: &str) -> String {
+    format!("Only the last parameter may be optional ('?'): '{optional}' comes before '{after}'")
 }
