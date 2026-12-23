@@ -723,7 +723,7 @@ export async function installLikeListenFire({ tarball, manifest, shrinkwrap, reg
   if (treeProblems.length === 0) treeProblems.push(...hiddenInstallScripts({ folder, placed, shrinkwrap, name: manifest.name }));
   const lfNode = lfNodeOf(manifest);
   const engines = manifest.engines?.node;
-  const enginesProblem = isEngines(engines) ? [] : [asListenFire('MODULES_LIST_ENTRY_INVALID', `${manifest.name}@${manifest.version}'s package.json gives ${engines === undefined ? 'no "engines".node' : `"engines".node as ${shown(engines)}`}, and the modules list entry gives that as its "engines": a Node version range such as >=24.20.0 <25`)];
+  const enginesProblem = isEngines(engines) ? [] : [asListenFire('MODULES_LIST_ENTRY_INVALID', `${manifest.name}@${manifest.version}'s package.json gives ${engines === undefined ? 'no "engines".node' : `"engines".node as ${shown(engines)}`}, and the modules list entry gives that as its "engines": a Node version range such as >=24.20.0`)];
   const problems = [...treeProblems, ...(lfNode.problem === undefined ? [] : [lfNode.problem]), ...enginesProblem, ...(treeProblems.length === 0 ? startProblems({ folder, name: manifest.name }) : [])];
   const installedBytes = bytesUnder(path.join(folder, 'node_modules'));
   const listed = problems.length > 0 ? [] : listedEntries({ manifest, shrinkwrap, integrity, bytes: installedBytes, hosts: lfNode.hosts, starts: startsOf({ folder, name: manifest.name }), source, revision });
