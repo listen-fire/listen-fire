@@ -33,6 +33,7 @@ const PURE_FILES = [
   'host_adapter.ts',
   'program_check.ts',
   'provenance.ts',
+  'returned_depth.ts',
   'rust_engine.ts',
   'rust_host.ts',
   'rust_run.ts',
