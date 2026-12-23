@@ -153,7 +153,7 @@ test('listen-fire check and catalog: what a module declares about listening reac
       "{ fieldId: 'Report', displayName: 'Report', kind: 'file', writable: true, required: false },",
       "{ fieldId: 'Report', displayName: 'Report', kind: 'file', writable: true, required: false }, { fieldId: 'Schedule', displayName: 'Schedule', kind: 'owned', owned: { name: 'Cron', format: 'cron' }, writable: false, required: false },",
     ],
-    ["adapterType: 'acme_crm',", "adapterType: 'acme_crm', resendWindowSeconds: 259200,"],
+    ["    adapterType,\n", "    adapterType, resendWindowSeconds: 259200,\n"],
   );
   const check = spawnSync(lfBinary(), ['check'], { cwd: dir, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stdout + check.stderr);
@@ -222,7 +222,7 @@ const LISTENING_REFUSED: Array<{ name: string; change: [string, string]; refused
   },
   {
     name: 'a resend window that is not a number of seconds',
-    change: ["adapterType: 'acme_crm',", "adapterType: 'acme_crm', resendWindowSeconds: 0,"],
+    change: ["    adapterType,\n", "    adapterType, resendWindowSeconds: 0,\n"],
     refused: /resendWindowSeconds: expected a positive whole number/,
   },
   {
