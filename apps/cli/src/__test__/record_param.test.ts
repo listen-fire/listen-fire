@@ -17,7 +17,7 @@ process.env.LF_SERVE_MODULE ??= join(REPO, 'apps/cli/node_modules/.bin/serve-mod
 
 const DAY = 'date: Date.today("UTC")';
 
-function convertProject(call: string): string {
+function convertProject(call: string, before = ''): string {
   const dir = project();
   const team = join(dir, 'externals/team');
   mkdirSync(team, { recursive: true });
@@ -35,7 +35,7 @@ import { acme } from credentials
 crm = connect acme_crm using acme
 
 function made(company: <crm-[:Company]->>) {
-  write crm-[:Company]-> { Name: ${call} }
+${before}  write crm-[:Company]-> { Name: ${call} }
 }
 
 listen to crm-[:Company]-> fire made
@@ -44,8 +44,8 @@ listen to crm-[:Company]-> fire made
   return dir;
 }
 
-const errorsOf = (call: string): string => {
-  const checked = lf(convertProject(call), 'check');
+const errorsOf = (call: string, before = ''): string => {
+  const checked = lf(convertProject(call, before), 'check');
   return checked.code === 0 ? '' : checked.out;
 };
 
@@ -81,4 +81,43 @@ test('the module receives the record under the input name, and its answer reache
   assert.deepEqual(Object.keys(handed), ['input']);
   assert.deepEqual({ ...handed.input, date: typeof handed.input.date }, { amount: 100, base: 'PLN', target: 'USD', date: typeof handed.input.date });
   assert.match(String(handed.input.date), /^\d{4}-\d{2}-\d{2}/);
+});
+
+test('a member the record does not have is named, with the nearest one it does', () => {
+  const out = errorsOf(`team.convert({ amount: 100, base: "PLN", target: "USD", ${DAY}, notes: "x" })`);
+  assert.match(out, /MOV_CALL_ARG_TYPE 'team\.convert' expects \{ amount: number, /, out);
+  assert.match(out, /has no key 'notes' — did you mean 'note'\?/, out);
+});
+
+const TALLY = 'team.tally({ lines: xs, tag: "a" })';
+
+test('a list of records keeps its members: a right list is clean, a wrong member inside it is named', () => {
+  assert.equal(errorsOf(TALLY, '  xs = [{ sku: "a", qty: 1 }]\n'), '');
+  const out = errorsOf(TALLY, '  xs = [{ sku: "a", qty: "x" }]\n');
+  assert.match(out, /MOV_CALL_ARG_TYPE 'team\.tally' expects \{ lines: \{ sku: text, qty: number \}\[\], /, out);
+  assert.match(out, /its key 'lines' takes \{ sku: text, qty: number \}\[\], but the value given for it is \[\{ sku: text, qty: text \}\]/, out);
+});
+
+test('a member of more than one type takes either, may be left out, and a third type is named', () => {
+  const before = '  xs = [{ sku: "a", qty: 1 }]\n';
+  assert.equal(errorsOf('team.tally({ lines: xs, tag: 1 })', before), '');
+  assert.equal(errorsOf('team.tally({ lines: xs })', before), '');
+  const out = errorsOf('team.tally({ lines: xs, tag: true })', before);
+  assert.match(out, /its key 'tag' takes number \| text, but the value given for it is boolean/, out);
+});
+
+const handedTo = (dir: string): Array<{ members: string[] }> =>
+  readFileSync(join(dir, 'externals/team/asked.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { convert?: unknown; members: string[] })
+    .filter((line) => line.convert !== undefined);
+
+test('a member left out reaches the handler as an absent key, and one given as itself', () => {
+  const without = convertProject(`team.convert({ amount: 100, base: "PLN", target: "USD", ${DAY} })`);
+  assert.equal(lf(without, 'run', '--event', 'events/company_created.json').code, 0);
+  assert.deepEqual(handedTo(without)[0]!.members.sort(), ['amount', 'base', 'date', 'target']);
+  const given = convertProject(`team.convert({ amount: 100, base: "PLN", target: "USD", ${DAY}, note: "x" })`);
+  assert.equal(lf(given, 'run', '--event', 'events/company_created.json').code, 0);
+  assert.deepEqual(handedTo(given)[0]!.members.sort(), ['amount', 'base', 'date', 'note', 'target']);
 });
