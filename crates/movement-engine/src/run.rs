@@ -189,7 +189,9 @@ pub struct SegmentInput {
     pub records_returned: bool,
     /// The deepest the asker takes the returned value: a map or list nested
     /// past it is not written, and the result says why in
-    /// `returnedUnwritable`. Absent: the engine's own limit
+    /// `returnedUnwritable` (returned_depth.ts `maxReturnedDepth`, a
+    /// deployment's `MOVEMENT_MAX_RETURNED_DEPTH`): the shim reads it,
+    /// so the engine reads no environment. Absent: the engine's own limit
     /// (`env::MAX_WIRE_NESTING`).
     #[serde(default)]
     pub max_returned_depth: Option<usize>,
