@@ -58,9 +58,6 @@ pub(crate) struct Function {
     /// it is written in, held by REFERENCE, as every other closure holds
     /// its scope.
     by_reference: bool,
-    /// A plugin handed as the function, by its registered name: no body, its
-    /// module answers each member.
-    plugin: Option<String>,
 }
 
 impl Function {
@@ -107,9 +104,16 @@ impl Function {
             closure: self.closure.clone(),
             self_name: self.self_name.clone(),
             by_reference: self.by_reference,
-            plugin: self.plugin.clone(),
         }
     }
+}
+
+/// A function written in place at `fn_path`: it holds the scope it is
+/// written in by REFERENCE, as every other closure does — so a closure its
+/// body returns chains up to the live scope, not to a flat copy that no park
+/// can tell from a file's.
+fn written_in_place(params: Vec<MovementParam>, body: Vec<Statement>, scope: &Rc<Scope>, fn_path: &str) -> Function {
+    Function { params, body, captured: scope.written_scope(), path: format!("{fn_path}/closure/body"), named: None, closure: None, self_name: None, by_reference: true }
 }
 
 impl CollectionRun {
@@ -128,7 +132,6 @@ impl CollectionRun {
             concurrency: self.concurrency,
             initial: self.initial,
             entries: self.entries.clone(),
-            member_calls: self.member_calls,
         }
     }
 }
@@ -211,9 +214,6 @@ pub(crate) struct CollectionRun {
     /// frame, so a member its resume starts reads the arrivals logged since
     /// that first read too.
     pub entries: crate::waits::ParamEntries,
-    /// A plugin handed as the function: the first of the statement's calls
-    /// set apart for the members, member i's call numbered i past it.
-    pub member_calls: Option<usize>,
 }
 
 /// `memberLeftOut`: the warning `onError: "warn"` leaves for a member it
@@ -455,7 +455,7 @@ impl Run<'_> {
         if expr.op == CollectionOp::Sort && expr.compare.is_none() {
             return Err(retired_sort(spelling));
         }
-        let function = self.collection_function(&expr.r#fn, spelling, scope, &origin.fn_path(expr))?;
+        let function = self.collection_function(expr, scope, &origin.fn_path(expr))?;
         let entries = self.parameter_entries(function.declaration_path(), function.params.len()).await?;
         let source = self.evaluate_slot(&expr.source, scope).await?;
         let source_trail = self.trail_or_none(&source.prov, scope);
@@ -471,7 +471,6 @@ impl Run<'_> {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", message)));
         };
         let members = list.items().clone();
-        let member_calls = function.plugin.as_ref().and_then(|_| self.set_apart_calls(members.len())).map(|(_, first)| first);
         let init = match (&expr.init, expr.op) {
             (Some(init), CollectionOp::Reduce) => self.evaluate_slot(init, scope).await?.value,
             _ => Js::Null,
@@ -493,7 +492,6 @@ impl Run<'_> {
             concurrency: width(concurrency),
             initial: width(initial),
             entries,
-            member_calls,
         };
         // Recorded, the op says how many members it ran and how many of them
         // the trace follows, as a walk's block does: its members' entries
@@ -637,9 +635,6 @@ impl Run<'_> {
             }
             _ => vec![member],
         };
-        if let Some(registered) = &run.function.plugin {
-            return self.plugin_member(run, index, registered, values).await;
-        }
         let at = run.function.call_root().child_written_in(crate::program::file_of_path(&run.function.path).0);
         // Its own name is declared where the closure is written.
         if let Some(name) = &run.function.self_name {
@@ -674,21 +669,6 @@ impl Run<'_> {
             }
             None => body.await,
         }
-    }
-
-    /// A member whose function is a plugin: the op's values for it are the
-    /// plugin's arguments by position, and its answer is the member's, in
-    /// the currency it came in (a record as itself). Nothing in it can park:
-    /// a cap met here stops the op, and the statement's re-run hands back
-    /// the members already answered.
-    async fn plugin_member(&self, run: &CollectionRun, index: usize, registered: &str, values: Vec<Js>) -> Result<Js, Stop> {
-        let written = run.function.named.as_deref().unwrap_or(registered);
-        let values = values.into_iter().map(|value| crate::record::bind_value(if value.is_nullish() { Js::Null } else { value }, Some(Trail::default()), false)).collect();
-        let call = run.site.as_ref().zip(run.member_calls).map(|(site, first)| (site, first + index));
-        Ok(match self.plugin_value_call(call, registered, written, values).await? {
-            Binding::Value(value) => value.value,
-            other => crate::record::held(other),
-        })
     }
 
     /// `liveAnswerChain`: the live scopes the op's statement
@@ -734,25 +714,13 @@ impl Run<'_> {
     }
 
     /// `collectionFunction`: a closure written in place, capturing the scope
-    /// it is written in, or a movement by name, capturing the caller's.
-    pub(crate) fn collection_function(&self, function: &ArmExpression, spelling: &str, scope: &Rc<Scope>, fn_path: &str) -> Result<Function, Stop> {
-        match function {
-            // A function written in place holds the scope it
-            // is written in by REFERENCE, as every other closure does — so a
-            // closure its body returns chains up to the live scope, not to a
-            // flat copy that no park can tell from a file's.
-            ArmExpression::Closure { closure, .. } => Ok(Function {
-                params: closure.params.clone(),
-                body: closure.body.clone(),
-                captured: scope.written_scope(),
-                path: format!("{fn_path}/closure/body"),
-                named: None,
-                closure: None,
-                self_name: None,
-                by_reference: true,
-                plugin: None,
-            }),
-            ArmExpression::Ref { name, .. } => match scope.resolve(name) {
+    /// it is written in, or a movement by name, capturing the caller's. A
+    /// plugin by name is the closure that calls it, written in place.
+    pub(crate) fn collection_function(&self, op: &CollectionOpExpression, scope: &Rc<Scope>, fn_path: &str) -> Result<Function, Stop> {
+        let spelling = spelling(op);
+        match &op.r#fn {
+            ArmExpression::Closure { closure, .. } => Ok(written_in_place(closure.params.clone(), closure.body.clone(), scope, fn_path)),
+            ArmExpression::Ref { name, span } => match scope.resolve(name) {
                 Some(Binding::Closure(closure)) => Ok(Function {
                     params: closure.code.ast.params.clone(),
                     body: closure.code.ast.body.clone(),
@@ -762,7 +730,6 @@ impl Run<'_> {
                     self_name: closure.self_name.clone(),
                     closure: Some(closure),
                     by_reference: false,
-                    plugin: None,
                 }),
                 Some(Binding::Movement(declared)) => {
                     let (declaration, path) = self.declaration(&declared)?;
@@ -775,20 +742,13 @@ impl Run<'_> {
                         closure: None,
                         self_name: None,
                         by_reference: false,
-                        plugin: None,
                     })
                 }
-                Some(Binding::Plugin(registered)) => Ok(Function {
-                    params: Vec::new(),
-                    body: Vec::new(),
-                    captured: scope.clone(),
-                    path: fn_path.to_string(),
-                    named: Some(name.clone()),
-                    closure: None,
-                    self_name: None,
-                    by_reference: false,
-                    plugin: Some(registered),
-                }),
+                Some(Binding::Plugin(registered)) => {
+                    let handed = if op.op == CollectionOp::Reduce { 2 } else { 1 };
+                    let closure = self.plugin_as_closure(name, &registered, handed, *span);
+                    Ok(written_in_place(closure.params, closure.body, scope, fn_path))
+                }
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::write::describe_binding);
                     Err(Stop::Thrown(Failure::engine(

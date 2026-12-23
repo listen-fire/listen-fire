@@ -55,9 +55,6 @@ struct Arm {
     /// The one optional parameter an arm may declare: an arm is called with
     /// none, so it is bound absent.
     left_out: Option<MovementParam>,
-    /// A plugin named as the arm, by its registered name: no body, its
-    /// module answers it, called with no arguments.
-    plugin: Option<String>,
 }
 
 /// The parameter an arm called with no arguments leaves out, if it has one.
@@ -113,8 +110,6 @@ impl Run<'_> {
         let envs: Vec<Rc<Scope>> = arms.iter().map(|arm| scope.child_written_in(crate::program::file_of_path(&arm.path).0)).collect();
         let addresses: Vec<Address> = (0..arms.len()).map(|index| at.branch(index)).collect();
         let count = arms.len();
-        let arm_calls = if arms.iter().any(|arm| arm.plugin.is_some()) { self.set_apart_calls(count) } else { None };
-        let arm_calls = &arm_calls;
         let (arms, envs, addresses_of, fork) = (&arms, &envs, &addresses, &fork);
         let run_fork = |index: usize| {
             let (arm, env, address) = (&arms[index], &envs[index], &addresses_of[index]);
@@ -123,7 +118,6 @@ impl Run<'_> {
                 let (ended, mut state) = self
                     .in_flow(state, async move {
                         let ran = match &arm.runtime {
-                            None if arm.plugin.is_some() => self.plugin_arm(arm, env, arm_calls.as_ref().map(|(site, first)| (site, first + index))).await,
                             None => self.run_arm(arm, env, address).await,
                             Some(body) => self.within_boundary(Boundary::Arm { arm: index, body: body.clone() }, self.run_arm(arm, env, address)).await,
                         };
@@ -313,7 +307,6 @@ impl Run<'_> {
                             name: None,
                             runtime: Some(closure.code.clone()),
                             left_out: left_out_of(&closure.code.ast.params),
-                            plugin: None,
                         }),
                         _ => Err(Stop::Thrown(Failure::engine(
                             "MOVENG_RUNTIME",
@@ -331,9 +324,9 @@ impl Run<'_> {
             // Written in place: it captures the scope around it, which the
             // arm's scope is a child of, so there is nothing extra to carry.
             ArmExpression::Closure { closure, .. } => {
-                Ok(Arm { body: Rc::new(closure.body.clone()), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: left_out_of(&closure.params), plugin: None })
+                Ok(Arm { body: Rc::new(closure.body.clone()), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: left_out_of(&closure.params) })
             }
-            ArmExpression::Ref { name, .. } => match scope.resolve(name) {
+            ArmExpression::Ref { name, span } => match scope.resolve(name) {
                 Some(Binding::Closure(closure)) => Ok(Arm {
                     body: Rc::new(closure.code.ast.body.clone()),
                     path: format!("{}/body", closure.code.path),
@@ -341,7 +334,6 @@ impl Run<'_> {
                     name: Some(name.clone()),
                     runtime: None,
                     left_out: left_out_of(&closure.code.ast.params),
-                    plugin: None,
                 }),
                 Some(Binding::Movement(declared)) => {
                     let (declaration, path) = self.declaration(&declared)?;
@@ -357,10 +349,12 @@ impl Run<'_> {
                     // A movement runs against the file scope it was declared
                     // in, not the one that named it here.
                     let file = self.scope_of_file(&declared.file).map(|file| file.capture());
-                    Ok(Arm { body: Rc::new(declaration.body), path, captured: file, name: Some(name.clone()), runtime: None, left_out: left_out_of(&declaration.params), plugin: None })
+                    Ok(Arm { body: Rc::new(declaration.body), path, captured: file, name: Some(name.clone()), runtime: None, left_out: left_out_of(&declaration.params) })
                 }
+                // A plugin is the closure that calls it, written in place.
                 Some(Binding::Plugin(registered)) => {
-                    Ok(Arm { body: Rc::new(Vec::new()), path: path.to_string(), captured: None, name: Some(name.clone()), runtime: None, left_out: None, plugin: Some(registered) })
+                    let closure = self.plugin_as_closure(name, &registered, 0, *span);
+                    Ok(Arm { body: Rc::new(closure.body), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: None })
                 }
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::record::describe);
@@ -387,17 +381,6 @@ impl Run<'_> {
             env.declare_at(param.name.clone(), crate::call::absent_binding(), Some(Declared::at(env.written_in(), param.span.start)));
         }
         self.within_named_call(arm.name.as_deref(), self.body(&arm.body, env, address, &arm.path, 0)).await
-    }
-
-    /// An arm that is a plugin: called with no arguments (its options left
-    /// out), what it answers the arm's return. Nothing in it can park: a cap
-    /// met here stops the combinator, and the statement's re-run hands back
-    /// the arms already answered (`call`).
-    async fn plugin_arm(&self, arm: &Arm, env: &Rc<Scope>, call: Option<(&Rc<crate::flow::Site>, usize)>) -> Result<Flow, Stop> {
-        let registered = arm.plugin.as_deref().expect("a plugin arm");
-        let answered = self.plugin_value_call(call, registered, arm.name.as_deref().unwrap_or(registered), Vec::new()).await?;
-        env.declare(RETURN_SLOT, answered);
-        Ok(Flow::Returned)
     }
 
     /// `withinNamedCall`: `future` run as a call of the function `name`,

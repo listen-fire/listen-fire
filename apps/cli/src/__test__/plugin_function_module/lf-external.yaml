@@ -1,0 +1,5 @@
+# A plugin module made for the plugin_as_function test: it records each
+# request it is handed, so the test can read what a call sends.
+name: words
+kind: plugin
+module: ./words.ts

@@ -19,7 +19,7 @@ use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput,
 use crate::bindings::{Binding, Node, Scope};
 use crate::env::{Trail, ValueBinding};
 use crate::js::{Js, JsObject};
-use movement_parser::ast::CallArg;
+use movement_parser::ast::{CallArg, CallStatement, ClosureExpression, ExprSlot, MovementParam, RValue, ReturnStatement, Span, Statement};
 use serde_json::Value as Json;
 
 use crate::host;
@@ -110,26 +110,31 @@ impl Run<'_> {
         }
     }
 
-    /// A plugin a list operation's member or a combinator's arm calls as its
-    /// function: `call` is the running statement and the number of this call
-    /// among the calls set apart for it, so a re-run of the statement (a
-    /// resume once the cost cap is lifted) hands back what was answered
-    /// instead of asking the module again.
-    pub(crate) async fn plugin_value_call(&self, call: Option<(&Rc<crate::flow::Site>, usize)>, registered: &str, written: &str, values: Vec<Binding>) -> Result<Binding, Stop> {
-        if let Some((site, index)) = call {
-            let replayed = site.calls.borrow().replay.iter().find(|(i, _)| *i == index).map(|(_, record)| record.clone());
-            if let Some(replayed) = replayed {
-                let value = replayed.value.clone().unwrap_or_else(crate::call::absent_binding);
-                site.calls.borrow_mut().complete(index, replayed);
-                return Ok(value);
-            }
+    /// A plugin handed where a function runs (a list operation's member, a
+    /// combinator's arm) is the function a program would write for it,
+    /// `(p0, p1) => words.upto(p0, p1)`: the callee as the program wrote it,
+    /// and one parameter for each value handed that the plugin requires,
+    /// named by the engine. The options record is never one of them, so a
+    /// member is never shifted into it. A module's argument names stay data:
+    /// a name such as `end` or `user-id` would not read back as a name. So it
+    /// runs, parks and resumes as a function written in place does: a member
+    /// stopped inside it parks at its one call, and its operation keeps its
+    /// source and the members already answered.
+    pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, handed: usize, span: Span) -> ClosureExpression {
+        let required = self.plugin_spec(registered).map_or(handed, |spec| spec.signature().params.len());
+        let names = parameter_names(written, handed.min(required));
+        let call = CallStatement {
+            callee: written.to_string(),
+            args: names.iter().map(|name| CallArg::Expr { name: None, expr: ExprSlot::plain(name.clone(), span) }).collect(),
+            expression: None,
+            span,
+        };
+        ClosureExpression {
+            params: names.into_iter().map(|name| MovementParam { name, type_: None, optional: false, span }).collect(),
+            return_type: None,
+            body: vec![Statement::Return(ReturnStatement { value: RValue::Call { call }, span, concise: false })],
+            span,
         }
-        let bound = self.invoke_plugin_with(registered, written, values).await?;
-        if let Some((site, index)) = call {
-            let next = site.calls.borrow().next;
-            site.calls.borrow_mut().complete(index, crate::flow::CallRecord { value: Some(bound.clone()), next });
-        }
-        Ok(bound)
     }
 
     /// A plugin called with `values` by position (options last): named by its
@@ -272,6 +277,22 @@ impl Run<'_> {
             self.trace(TraceEntry::Warning { code: "MOVENG_PLUGIN_WARNING".into(), message: Some(message.clone()) });
         }
         Ok(binding)
+    }
+}
+
+/// `count` parameter names by position, `p0`, `p1`, …: ordinary names, so
+/// the function reads back as written. The stem grows until no name is the
+/// head of the name the call is made by (`p0 = words.upto; map(xs, p0)`),
+/// which a parameter would hide.
+fn parameter_names(written: &str, count: usize) -> Vec<String> {
+    let head = written.split('.').next().unwrap_or(written);
+    let mut stem = "p".to_string();
+    loop {
+        let names: Vec<String> = (0..count).map(|position| format!("{stem}{position}")).collect();
+        if !names.iter().any(|name| name == head) {
+            return names;
+        }
+        stem.push('p');
     }
 }
 
