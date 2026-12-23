@@ -3313,7 +3313,7 @@ mod tests {
             (in_node("integrity", json!(7)), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.integrity\" that is not text")),
             (in_node("package", json!("-g")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.package\" that is not an npm package name (-g)")),
             (in_node("start", json!("../lf-external.yaml")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.start\" that is not the name of a file in the package (../lf-external.yaml)")),
-            (in_node("engines", json!("24")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.engines\" that is not a Node version range (24)")),
+            (in_node("engines", json!("banana")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node.engines\" that is not a Node version range (banana)")),
             (with("node", json!("@listen-fire/document-ai")), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai has a \"node\" that is not an object")),
             (with("listed", json!(false)), "LOCK_UNREADABLE", unreadable_because("ocr=@lf/gcp-document-ai runs as a Node module but is not \"listed\": a Node module is added only through the modules list")),
             (in_node("signedBy", json!("x")), "LOCK_FIELD_UNKNOWN", "lf.lock has a field this listen-fire does not know: modules.ocr=@lf/gcp-document-ai.node.signedBy. A newer listen-fire wrote it. Upgrade listen-fire, then run the command again.".into()),

@@ -7,7 +7,7 @@ use base64::Engine as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use semver::{Comparator, Op, Version, VersionReq};
+use semver::Version;
 
 /// A program in a folder the path names by its full path: an entry such as `.` or `node_modules/.bin` would let
 /// the folder the command runs in, the project, choose the program.
@@ -67,31 +67,62 @@ pub fn is_integrity(text: &str) -> bool {
 }
 
 /// A Node version range as a package's `engines.node` states it, such as `>=24.20.0 <25`: comparators
-/// joined by spaces, alternatives by `||`. Each comparator carries its operator, because a bare version
-/// means one thing to npm and another to Rust's semver. The tool reads only the lowest version a range
-/// names: a package written for Node 24 is not known to break on 26, so an upper limit does not refuse a newer one.
+/// joined by spaces, alternatives by `||`, read as npm reads them (`24.x`, `24`, a bare version, `*`, an
+/// operator followed by a space, a leading `v`). The tool reads only the lowest version a range names: a
+/// package written for Node 24 is not known to break on 26, so an upper limit does not refuse a newer one,
+/// and a range with no lower bound (`<25`, `*`, an empty string) admits every Node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Engines {
     text: String,
-    /// Each alternative as its lower bounds alone: a `<` or `<=` is dropped, and `^`, `~`, `=` give `>=`.
-    floors: Vec<VersionReq>,
+    /// Each alternative's lowest version; `None` is an alternative with no lower bound.
+    floors: Vec<Option<Floor>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Floor {
+    version: Version,
+    /// `>` with a full version: that version itself is below the floor.
+    above: bool,
+}
+
+impl Floor {
+    /// By the version's numbers: a pre-release of a version above the floor's numbers is admitted, and a
+    /// pre-release of the floor's own version is below it.
+    fn admits(&self, node: &Version) -> bool {
+        let numbers = Version::new(node.major, node.minor, node.patch);
+        let floor = Version::new(self.version.major, self.version.minor, self.version.patch);
+        match numbers.cmp(&floor) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal if self.above => node > &self.version,
+            std::cmp::Ordering::Equal => node >= &self.version,
+        }
+    }
 }
 
 impl Engines {
     pub fn parse(text: &str) -> Option<Engines> {
-        let floors = text
-            .split("||")
+        let alternatives: Vec<&str> = text.split("||").collect();
+        let several = alternatives.len() > 1;
+        let floors = alternatives
+            .into_iter()
             .map(|alternative| {
-                let comparators: Vec<&str> = alternative.split_whitespace().collect();
-                let operated = comparators.iter().all(|comparator| comparator.starts_with(['>', '<', '=', '^', '~']));
-                if comparators.is_empty() || !operated {
+                let tokens = comparator_tokens(alternative);
+                if tokens.is_empty() && several {
                     return None;
                 }
-                let whole = VersionReq::parse(&comparators.join(", ")).ok()?;
-                let lower = whole.comparators.into_iter().filter_map(floor_of).collect();
-                Some(VersionReq { comparators: lower })
+                let mut floor: Option<Floor> = None;
+                for token in tokens {
+                    if let Some(lower) = comparator_floor(&token)? {
+                        let higher = floor.as_ref().is_none_or(|current| (lower.version.clone(), lower.above) > (current.version.clone(), current.above));
+                        if higher {
+                            floor = Some(lower);
+                        }
+                    }
+                }
+                Some(floor)
             })
-            .collect::<Option<Vec<VersionReq>>>()?;
+            .collect::<Option<Vec<Option<Floor>>>>()?;
         Some(Engines { text: text.to_string(), floors })
     }
 
@@ -102,16 +133,80 @@ impl Engines {
     /// Whether `version` is at or above the lowest version some alternative names. An alternative with
     /// no lower bound admits every version.
     pub fn admits(&self, version: &Version) -> bool {
-        self.floors.iter().any(|floor| floor.matches(version))
+        self.floors.iter().any(|floor| floor.as_ref().is_none_or(|floor| floor.admits(version)))
     }
 }
 
-fn floor_of(comparator: Comparator) -> Option<Comparator> {
-    match comparator.op {
-        Op::Less | Op::LessEq => None,
-        Op::Greater => Some(comparator),
-        _ => Some(Comparator { op: Op::GreaterEq, ..comparator }),
+/// The comparators of one alternative, an operator that stands alone joined to the version after it.
+fn comparator_tokens(alternative: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    for word in alternative.split_whitespace() {
+        if word.chars().all(|c| matches!(c, '>' | '<' | '=' | '^' | '~')) {
+            pending.push_str(word);
+        } else {
+            tokens.push(format!("{pending}{word}"));
+            pending.clear();
+        }
     }
+    if !pending.is_empty() {
+        tokens.push(pending);
+    }
+    tokens
+}
+
+/// `None` when the comparator cannot be read; `Some(None)` when it sets no lower bound.
+fn comparator_floor(token: &str) -> Option<Option<Floor>> {
+    let version_at = token.find(|c: char| !matches!(c, '>' | '<' | '=' | '^' | '~'))?;
+    let (operator, rest) = token.split_at(version_at);
+    let rest = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+    let rest = rest.split('+').next().unwrap_or(rest);
+    if !matches!(operator, "" | ">=" | "<=" | ">" | "<" | "=" | "^" | "~") {
+        return None;
+    }
+    let (numbers, pre) = match rest.split_once('-') {
+        Some((numbers, pre)) => (numbers, Some(pre)),
+        None => (rest, None),
+    };
+    let mut named: Vec<u64> = Vec::new();
+    let mut wildcard = false;
+    let parts: Vec<&str> = numbers.split('.').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    for part in &parts {
+        if matches!(*part, "x" | "X" | "*") {
+            wildcard = true;
+        } else if wildcard || part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        } else {
+            named.push(part.parse().ok()?);
+        }
+    }
+    if pre.is_some() && (named.len() != 3 || pre.is_some_and(str::is_empty)) {
+        return None;
+    }
+    let mut version = match named.as_slice() {
+        [] => return Some(None),
+        [major] => Version::new(*major, 0, 0),
+        [major, minor] => Version::new(*major, *minor, 0),
+        [major, minor, patch] => Version::new(*major, *minor, *patch),
+        _ => return None,
+    };
+    if let Some(pre) = pre {
+        version.pre = semver::Prerelease::new(pre).ok()?;
+    }
+    if matches!(operator, "<" | "<=") {
+        return Some(None);
+    }
+    if operator == ">" {
+        return Some(Some(match named.len() {
+            3 => Floor { version, above: true },
+            2 => Floor { version: Version::new(version.major, version.minor + 1, 0), above: false },
+            _ => Floor { version: Version::new(version.major + 1, 0, 0), above: false },
+        }));
+    }
+    Some(Some(Floor { version, above: false }))
 }
 
 #[cfg(test)]
@@ -170,9 +265,54 @@ pub(crate) mod tests {
         assert!(!admits(">24.20.0", "24.20.0"));
         assert!(admits(">24.20.0", "24.20.1"));
         assert!(admits("~24.20.0", "26.0.0"));
-        for bad in ["", "24", ">=24 25", "node 24", ">=x", "||", ">=24 ||"] {
+        for bad in [">=24 ||", "||", "node 24", ">=x.1", "banana", ">=24.20.0.1", "24.x.1", ">=", "^"] {
             assert!(Engines::parse(bad).is_none(), "{bad}");
         }
         assert_eq!(Engines::parse(">=24.20.0 <25").unwrap().text(), ">=24.20.0 <25");
+    }
+
+    #[test]
+    fn every_form_npm_reads_gives_its_floor() {
+        // (range, a Node it admits, a Node it refuses; "" where nothing is refused)
+        let rows = [
+            ("^24.20.0", "26.0.0", "24.19.0"),
+            ("~24.20", "24.20.0", "24.19.9"),
+            ("=24.20.0", "24.20.0", "24.19.9"),
+            (">24", "25.0.0", "24.99.0"),
+            (">=24 || >=22", "22.0.0", "21.9.0"),
+            (">=22 <23 || >=24", "24.0.0", "21.9.0"),
+            (">=22 <23 || >=24", "23.5.0", "21.9.0"),
+            ("*", "18.0.0", ""),
+            ("24.x", "24.0.0", "23.9.0"),
+            ("24.*", "26.1.0", "23.9.0"),
+            ("24", "24.0.0", "23.9.0"),
+            ("24.20", "24.20.0", "24.19.0"),
+            ("24.20.0", "24.20.0", "24.19.9"),
+            (">=24.0.0-rc.1", "24.0.0", "23.9.0"),
+            (">= 24", "24.0.0", "23.9.0"),
+            (">=  24.20.0   <  25", "26.0.0", "24.19.0"),
+            ("v24", "24.0.0", "23.9.0"),
+            (">=v24.1", "24.1.0", "24.0.9"),
+            ("<25", "18.0.0", ""),
+            ("<=24", "26.0.0", ""),
+            ("", "18.0.0", ""),
+            (">=24.20.0", "26.0.0-rc.1", "24.20.0-rc.1"),
+        ];
+        for (range, admitted, refused) in rows {
+            let engines = Engines::parse(range).unwrap_or_else(|| panic!("{range} is not read"));
+            assert!(engines.admits(&Version::parse(admitted).unwrap()), "{range} admits {admitted}");
+            if !refused.is_empty() {
+                assert!(!engines.admits(&Version::parse(refused).unwrap()), "{range} refuses {refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pre_release_node_is_compared_by_its_numbers() {
+        let admits = |range: &str, version: &str| Engines::parse(range).unwrap().admits(&Version::parse(version).unwrap());
+        assert!(admits(">=24.20.0 <25", "26.0.0-rc.1"));
+        assert!(!admits(">=24.20.0", "24.20.0-rc.1"));
+        assert!(admits(">=24.20.0", "24.20.1-rc.1"));
+        assert!(admits(">=24.0.0-rc.1", "24.0.0-rc.2"));
     }
 }

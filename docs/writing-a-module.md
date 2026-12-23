@@ -665,7 +665,7 @@ Make the package, in this order.
    }
    ```
 
-   A module that cannot name its hosts writes `"lfNode": { "reachesAnyHost": true }` instead, and says why in the list entry. `add` refuses a package whose `lfNode` differs from the list entry's hosts (`NODE_MODULE_HOSTS_DIFFER`). `engines.node` is a range of comparators that each carry an operator (`>=`, `<`, `^`, `~`), such as `>=24.20.0`. `add` and every start check the person's `node` against the range's lowest version; an upper limit is not enforced.
+   A module that cannot name its hosts writes `"lfNode": { "reachesAnyHost": true }` instead, and says why in the list entry. `add` refuses a package whose `lfNode` differs from the list entry's hosts (`NODE_MODULE_HOSTS_DIFFER`). `engines.node` is read as npm reads it (`>=24.20.0`, `^24.20.0`, `24.x`, `24`, `v24`, `>= 24`). `add` and every start check the person's `node` against the range's lowest version, and an upper limit is not enforced; a range with no lower bound (`<25`, `*`, an empty string) admits every Node.
 
 2. **An install entry,** a file in the package named in the list as `node.start`, such as `lf-external.yaml`. It is the settings file of a module that is started by hand, and names the role it fills:
 
