@@ -283,8 +283,10 @@ impl Run<'_> {
     }
 
     /// One priced call answered on the eval wire: its cost charged, a
-    /// refusal included; a budget refusal the run's cap, in its own figures,
-    /// wherever the run has one (crate::ledger `refused`).
+    /// failure included, so the cap counts it before the segment's next
+    /// priced call; a budget refusal the run's cap, in its own figures,
+    /// wherever the run has one (crate::ledger `refused`); any other error
+    /// the host's failure, as an adapter call's is.
     pub(crate) async fn priced(&self, request: host::Request) -> Result<Js, Failure> {
         let answer = self.ask(request).await?.unwrap_or(Json::Null);
         let answer = self.wire.decode(&answer).map_err(|e| Failure::engine("MOVENG_RUNTIME", e))?;
@@ -294,16 +296,20 @@ impl Run<'_> {
         self.ledger
             .charge(cost.as_ref())
             .map_err(|message| Failure::Engine { class: crate::eval::ErrorClass::Error, message })?;
-        if let Js::Object(error) = member("error")
-            && matches!(error.get("kind"), Some(Js::String(kind)) if kind == "budget")
-        {
+        let error = member("error");
+        let Js::Object(fields) = &error else { return Ok(answer) };
+        if matches!(fields.get("kind"), Some(Js::String(kind)) if kind == "budget") {
             if let Some(cap) = self.ledger.refused() {
                 return Err(Failure::CapExceeded(cap));
             }
-            let message = error.get("message").map(Js::to_js_string).unwrap_or_default();
+            let message = fields.get("message").map(Js::to_js_string).unwrap_or_default();
             return Err(Failure::Engine { class: crate::eval::ErrorClass::Error, message });
         }
-        Ok(answer)
+        let detail = env::json_of_js(&error);
+        if !detail.get("message").is_some_and(Json::is_string) {
+            return Err(Failure::host_answer("priced call", "{error: {message}}", &error));
+        }
+        Err(Failure::Host(crate::executor::HostError { detail }))
     }
 
     /// A model call is refused before the host is asked once the run has
