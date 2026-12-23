@@ -44,6 +44,11 @@ type TranslationGraphId = string & { readonly __brand: 'TranslationGraphId' };
 // kinds project into ExpressionType — every SchemaFieldKind has an
 // ExpressionType equivalent.
 
+/** The names a record's `optional` lists that are not among its `fields`. */
+export function unknownOptionalNames(record: { fields: Record<string, unknown>; optional?: string[] }): string[] {
+  return (record.optional ?? []).filter((name) => !Object.hasOwn(record.fields, name));
+}
+
 export const expressionTypeSchema: z.ZodType<ExpressionType> = z.lazy(() =>
   z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('string') }),
@@ -68,10 +73,19 @@ export const expressionTypeSchema: z.ZodType<ExpressionType> = z.lazy(() =>
     }),
     /** Inline record shape — used to describe the destination of an edge
      *  in a `GenericShape`. */
-    z.object({
-      kind: z.literal('record'),
-      fields: z.record(z.string(), expressionTypeSchema),
-    }),
+    z
+      .object({
+        kind: z.literal('record'),
+        fields: z.record(z.string(), expressionTypeSchema),
+        /** Member names a value may leave out. A plugin's record input says
+         *  which of its members a call may omit. */
+        optional: z.array(z.string()).optional(),
+      })
+      .superRefine((record, ctx) => {
+        for (const name of unknownOptionalNames(record)) {
+          ctx.addIssue({ code: 'custom', message: `record.optional names '${name}', which is not one of the record's fields` });
+        }
+      }),
     /** `string & Brand<"claim:email/address">`: `of` narrowed by each brand. A
      *  plugin parameter declares one; only a string or a number takes a brand. */
     z.object({
@@ -99,7 +113,7 @@ export type ExpressionType =
   | { kind: 'enum'; values: string[] }
   | { kind: 'file' }
   | { kind: 'list'; element: ExpressionType }
-  | { kind: 'record'; fields: Record<string, ExpressionType> }
+  | { kind: 'record'; fields: Record<string, ExpressionType>; optional?: string[] }
   | { kind: 'branded'; of: ExpressionType; brands: string[] }
   | { kind: 'union'; of: ExpressionType[] };
 

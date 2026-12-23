@@ -7,7 +7,9 @@
 // ends the process. When `members.json` changes, the module tells its host
 // that its answers changed (`ctx.host.invalidatePluginAnswers`). It answers
 // an error of its own for `broken@acme.com`. Every question it is asked is
-// logged to `asked.jsonl`.
+// logged to `asked.jsonl`. `convert` and `tally` take ONE record input each
+// and answer the texts `converted` and `tallied`: the test of a record input
+// reads what each was handed there (`convert` also logs which members arrived).
 
 const { appendFileSync, existsSync, readFileSync, watchFile } = require('node:fs');
 const { join } = require('node:path');
@@ -67,12 +69,64 @@ module.exports = defineModule({
         },
       },
     },
+    {
+      priced: false,
+      signature: {
+        name: 'convert',
+        description: 'Converts an amount from one currency to another.',
+        params: [
+          {
+            name: 'input',
+            type: {
+              kind: 'record',
+              fields: { amount: { kind: 'number' }, base: { kind: 'string' }, target: { kind: 'string' }, date: { kind: 'date' }, note: { kind: 'string' } },
+              optional: ['note'],
+            },
+            required: true,
+          },
+        ],
+        dataDependency: 'none',
+        additions: {},
+        effects: {},
+        output: { kind: 'value', type: { kind: 'string' } },
+      },
+    },
+    {
+      priced: false,
+      signature: {
+        name: 'tally',
+        description: 'Counts the lines of an order.',
+        params: [
+          {
+            name: 'input',
+            type: {
+              kind: 'record',
+              fields: {
+                lines: { kind: 'list', element: { kind: 'record', fields: { sku: { kind: 'string' }, qty: { kind: 'number' } } } },
+                tag: { kind: 'union', of: [{ kind: 'string' }, { kind: 'number' }] },
+              },
+              optional: ['tag'],
+            },
+            required: true,
+          },
+        ],
+        dataDependency: 'none',
+        additions: {},
+        effects: {},
+        output: { kind: 'value', type: { kind: 'string' } },
+      },
+    },
   ],
   create: (ctx: { host: NonNullable<typeof host> }) => {
     host = ctx.host;
     return {
       invokePlugin: async ({ name, config }: { name: string; config: Record<string, unknown> }) => {
         if (existsSync(DOWN)) process.exit(1);
+        if (name === 'convert' || name === 'tally') {
+          const arrived = { [name]: config, members: Object.keys(config.input ?? {}) };
+          appendFileSync(join(__dirname, 'asked.jsonl'), `${JSON.stringify(arrived)}\n`);
+          return { data: { value: name === 'convert' ? 'converted' : 'tallied' } };
+        }
         const email = name === 'user-for' ? config.claim : config.email;
         appendFileSync(join(__dirname, 'asked.jsonl'), `${JSON.stringify(name === 'user-for' ? { userFor: email } : { email })}\n`);
         if (email === 'broken@acme.com') throw new Error('the directory refused this address');

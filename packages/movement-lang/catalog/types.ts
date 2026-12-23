@@ -1551,7 +1551,10 @@ export type SchemaFieldType =
   | 'never'
   | { kind: 'list'; of: SchemaFieldType; unordered?: true }
   | { kind: 'tuple'; of: Array<SchemaFieldType | null> }
-  | { kind: 'dict'; of: SchemaFieldType }
+  /** `shape` names the members of a record a plugin takes as one argument, each
+   *  with its type (`maybeAbsent` for one a call may leave out); without it, any
+   *  keys of type `of`. */
+  | { kind: 'dict'; of: SchemaFieldType; shape?: Record<string, PluginArgType | null> }
   | { kind: 'enum'; options: string[]; open?: { allowPattern?: string } }
   /** A named scalar its owner (the module that declared it) parses: a cron
    *  schedule, a mailbox key. `allowPattern` is the least an owner says of
@@ -1571,8 +1574,13 @@ export type SchemaFieldType =
 
 /** What a plugin's argument takes: a field type, or one of several (`text &
  *  Brand<"a"> | text & Brand<"b">`). A union is the checker's typing, which a
- *  schema's field never is, so it lives here and not on `SchemaFieldType`. */
-export type PluginArgType = SchemaFieldType | { kind: 'union'; of: PluginArgType[] };
+ *  schema's field never is, so it lives here and not on `SchemaFieldType`; a
+ *  list of them, and a record member that may be left out, carry it too. */
+export type PluginArgType =
+  | SchemaFieldType
+  | { kind: 'union'; of: PluginArgType[] }
+  | { kind: 'list'; of: PluginArgType }
+  | { kind: 'maybeAbsent'; of: PluginArgType };
 
 /** Which record a `record` field holds: one record type of the instance, or
  *  one of several (`unions`). */

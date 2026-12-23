@@ -10,10 +10,11 @@
 
 import { maybeAbsent, type PluginArgType, type PluginOutput, type PluginSpec, type SchemaFieldType } from 'movement-lang';
 
-import type {
-  ExpressionType,
-  TransformOutputKind,
-  TransformSignature,
+import {
+  unknownOptionalNames,
+  type ExpressionType,
+  type TransformOutputKind,
+  type TransformSignature,
 } from './catalog';
 
 import { neverAsAny } from 'movement-lang';
@@ -152,16 +153,45 @@ function outputFieldType(field: { type: ExpressionType; optional?: boolean }): S
 
 /**
  * A parameter's declared type as the catalog's argument type: the field types
- * a plugin takes, and a union of them (a brand rides the field type). Only an
- * argument accepts one of several, so an output stays a `SchemaFieldType`.
+ * a plugin takes, a record with its members, a list of any of these, and a
+ * union of them (a brand rides the field type). Only an argument keeps a
+ * record's members or accepts one of several; an output stays a
+ * `SchemaFieldType`, where a record is `json`.
  */
 function argTypeOfExpressionType(type: ExpressionType): PluginArgType {
   switch (type.kind) {
     case 'union':
       return { kind: 'union', of: type.of.map(argTypeOfExpressionType) };
+    case 'record':
+      return recordArgType(type);
+    case 'list':
+      return { kind: 'list', of: argTypeOfExpressionType(type.element) };
     default:
       return fieldTypeOfExpressionType(type);
   }
+}
+
+/**
+ * A record input keeps its members, so the checker holds a call's record to
+ * them as it holds a function's record parameter. An output's record stays
+ * `json`: there a member is checked by the module's own answer.
+ */
+function recordArgType(type: Extract<ExpressionType, { kind: 'record' }>): PluginArgType {
+  const misnamed = unknownOptionalNames(type);
+  if (misnamed.length > 0) {
+    throw new Error(`a record input's optional names ${misnamed.map((name) => `'${name}'`).join(', ')}, which ${misnamed.length === 1 ? 'is' : 'are'} not among its fields (${Object.keys(type.fields).join(', ')})`);
+  }
+  const optional = new Set(type.optional ?? []);
+  const shape: Record<string, PluginArgType> = {};
+  for (const [name, member] of Object.entries(type.fields)) {
+    const base = argTypeOfExpressionType(member);
+    shape[name] = optional.has(name) ? maybeAbsentArg(base) : base;
+  }
+  return { kind: 'dict', of: 'json', shape };
+}
+
+function maybeAbsentArg(type: PluginArgType): PluginArgType {
+  return typeof type === 'object' && type.kind === 'maybeAbsent' ? type : { kind: 'maybeAbsent', of: type };
 }
 
 /**
@@ -193,7 +223,7 @@ function fieldTypeOfExpressionType(type: ExpressionType): SchemaFieldType {
     case 'union':
       // Only an argument accepts one of several (`argTypeOfExpressionType`); a
       // value a plugin hands back is one type, so there is nothing to project.
-      throw new Error('a union is a parameter type only: a plugin output field or list element cannot be one');
+      throw new Error('a union is a parameter type only: a plugin output field cannot be one');
     case 'json':
     case 'record':
       // Structured data nothing further describes — the data top type, which is
