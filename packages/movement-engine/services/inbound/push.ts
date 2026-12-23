@@ -24,9 +24,21 @@
 //
 // The host answers through its models; the door bills no run itself. The
 // answer's `cost` rides back on the response of the call whose work asked,
-// so the run that made that call is charged.
+// so the run that made that call is charged. The door refuses as
+// listen-fire's door refuses, in its words: an ask whose budget is zero or
+// less is answered 200 `{ error: { kind: 'budget', message }, cost: [] }`
+// without asking the host's models (the door keeps no account of a run: the
+// figure the ask carries is what the run may still spend), and a module the
+// host says does not declare `models` is answered 403 `capability_not_lent`.
 
-import { AdapterWakeBody, HostModelRequest, type Arrival, type HostModelAnswerShape, type HostModelRequestShape } from 'engine-contracts';
+import {
+  AdapterWakeBody,
+  BUDGET_SPENT_MESSAGE,
+  HostModelRequest,
+  type Arrival,
+  type HostModelPricedAnswerShape,
+  type HostModelRequestShape,
+} from 'engine-contracts';
 import type { z } from 'zod';
 
 import type { InboundAnswer } from './deliver';
@@ -135,8 +147,18 @@ export async function answerWake(store: PushStore, request: PushRequest): Promis
   }
 }
 
-/** How a host answers its models door: one model call for the install that asked. */
-export type HostModelCall = (input: { caller: PushCaller; request: HostModelRequestShape }) => Promise<HostModelAnswerShape>;
+/** How a host answers its models door: one model call for the install that asked, or the budget's
+ *  refusal (`{ error: { kind: 'budget', message }, cost }`, with what it spent first). */
+export type HostModelCall = (input: { caller: PushCaller; request: HostModelRequestShape }) => Promise<HostModelPricedAnswerShape>;
+
+/** The asking module does not declare `models` in `lf.capabilities`: thrown by a host's models,
+ *  answered 403 `capability_not_lent` in listen-fire's words. */
+export class HostModelNotLent extends Error {
+  constructor(module: string) {
+    super(`${module} asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`);
+    this.name = 'HostModelNotLent';
+  }
+}
 
 /** A request the host's models refuse as asked (a model it does not know, a
  *  schema a forced tool cannot carry): answered 400 with its message. */
@@ -153,9 +175,12 @@ export async function answerModels(store: PushStore, request: PushRequest, model
     const caller = await callerOf(store, request);
     if ('status' in caller) return caller;
     if (!body.success) return badRequest(body.error);
+    const remaining = body.data.budget?.remainingMicrodollars;
+    if (typeof remaining === 'number' && remaining <= 0) return { status: 200, body: { error: { kind: 'budget', message: BUDGET_SPENT_MESSAGE }, cost: [] } };
     return { status: 200, body: await models({ caller, request: body.data }) };
   } catch (err) {
     if (err instanceof HostModelRefused) return { status: 400, body: { error: 'bad_request', message: err.message } };
+    if (err instanceof HostModelNotLent) return { status: 403, body: { error: 'capability_not_lent', message: err.message } };
     logger.error('[AdapterDoors] model call failed', { err });
     return { status: 502, body: { error: 'model_call_failed', message: err instanceof Error ? err.message : String(err) } };
   }

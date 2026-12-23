@@ -827,7 +827,7 @@ describe('an installed module that keeps state', () => {
   });
 
   it('declaring connect reads ready, and the loader refuses it by name', async () => {
-    await expect(loadInstalledModules(installed(['connect']))).rejects.toThrow('lf.capabilities names "connect", which this module-kit does not lend (it lends: state)');
+    await expect(loadInstalledModules(installed(['connect']))).rejects.toThrow('lf.capabilities names "connect", which this module-kit does not lend (it lends: state, models)');
   });
 });
 

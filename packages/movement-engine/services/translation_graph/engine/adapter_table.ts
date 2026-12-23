@@ -14,10 +14,12 @@
 // routinely crosses systems, so the memory of what is real cannot be one
 // adapter's.
 
-import { WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf, type TenantId } from 'engine-contracts';
+import { BUDGET_SPENT_CODE, BUDGET_SPENT_MESSAGE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf, type TenantId } from 'engine-contracts';
 import { RemoteProtocolError } from '../protocol/client';
 import type { Adapter } from '../adapter';
 
+import { NO_BUDGET_LIMIT } from '../../../lib/run_cost';
+import { SpendMeter, underSpendMeter } from '../../../lib/run_spend';
 import { withFileOwners, type FileOwners } from './files/file_owners';
 import type { SegmentFacts } from '../../movement_engine/host_kit';
 
@@ -246,6 +248,11 @@ export type ClassifyHostError = (error: unknown, call: { segmentId: string }) =>
  *  particulars survive the boundary. */
 export function adapterErrorOf(error: unknown): AdapterCallError {
   if (!(error instanceof Error)) return { kind: 'adapter_error', message: String(error) };
+  // A model ask the module made was refused past the budget the call carried: the engine is answered the
+  // budget's refusal in listen-fire's words, as listen-fire's host answers it.
+  if (error.name === 'ModelBudgetSpentError' || (error instanceof RemoteProtocolError && error.error.code === BUDGET_SPENT_CODE)) {
+    return { kind: 'budget', message: BUDGET_SPENT_MESSAGE };
+  }
   const detail = errorDetail(error);
   return {
     kind: 'adapter_error',
@@ -330,6 +337,14 @@ export function adapterTable(options: {
   };
 
   const call = async <M extends AdapterMethod>(input: AdapterCall<M>): Promise<AdapterCallAnswer<M>> => {
+    // What this call spent rides its own answer, as listen-fire's host answers it: charged to the run as
+    // the answer arrives, not with the segment's close. Unbudgeted: the budget the call carries is the
+    // module's to pass on with its model asks, and the door it asks holds them to it.
+    const meter = new SpendMeter(NO_BUDGET_LIMIT);
+    const spent = <A extends object>(answer: A): A & { cost?: ReturnType<SpendMeter['cost']> } => {
+      const cost = meter.cost();
+      return cost.length > 0 ? { ...answer, cost } : answer;
+    };
     try {
       const segment = instances.get(input.segmentId);
       if (segment === undefined) {
@@ -340,11 +355,11 @@ export function adapterTable(options: {
       // A file the call redeems (a target's upload) is owned by an instance
       // this segment holds, or it is not read.
       const result = await around(input.segmentId, () =>
-        withFileOwners((owner) => segment.fileOwner(owner), () => dispatch(adapter, input.args)),
+        underSpendMeter(meter, () => withFileOwners((owner) => segment.fileOwner(owner), () => dispatch(adapter, input.args))),
       );
-      return { result };
+      return spent({ result });
     } catch (error) {
-      return { error: classify(error, { segmentId: input.segmentId }) };
+      return spent({ error: classify(error, { segmentId: input.segmentId }) });
     }
   };
 

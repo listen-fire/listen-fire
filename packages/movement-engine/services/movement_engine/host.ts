@@ -144,10 +144,12 @@ export interface AdapterCall<M extends AdapterMethod = AdapterMethod> {
   budget?: { remainingMicrodollars: number | null };
 }
 
-/** What an adapter call answers: its result, or why there is none. */
+/** What an adapter call answers: its result, or why there is none, either with
+ *  what the call spent on priced work (a model ask the module made), which the
+ *  engine charges to the run as the answer arrives. */
 export type AdapterCallAnswer<M extends AdapterMethod = AdapterMethod> =
-  | { result: AdapterCallMap[M]['result'] }
-  | { error: AdapterCallError };
+  | { result: AdapterCallMap[M]['result']; cost?: CostLine[] }
+  | { error: AdapterCallError; cost?: CostLine[] };
 
 /**
  * An instance as `adapters.resolve` describes it: an opaque id the engine

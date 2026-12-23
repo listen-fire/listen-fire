@@ -31,11 +31,10 @@ import { adapterErrorOf, type ClassifyHostError } from './engine/adapter_table';
 
 class SegmentScope {
   readonly run = new RunScope();
-  /** What the segment's adapter calls spent on priced work of their own — a
-   *  model call an adapter makes to match a record. Unbudgeted: the engine
-   *  hands an adapter call the run's budget, but this scope refuses nothing
-   *  by it, so the run's cap meets this spend when the segment closes and
-   *  charges it. */
+  /** What priced work inside the segment spent outside any one adapter call.
+   *  An adapter call's own spend rides that call's answer (`adapter_table.ts`).
+   *  Unbudgeted: this scope refuses nothing, so the run's cap meets this spend
+   *  when the segment closes and charges it. */
   readonly spend = new SpendMeter(NO_BUDGET_LIMIT);
 
   constructor(
@@ -115,8 +114,9 @@ export async function withSegment<T>(
  * class, stack and cause stay here, so the host logs the original as it
  * classifies it. The engine hands an adapter call the run's budget, and a
  * host that holds the call's own priced work to it may answer `budget`; this
- * scope does not (that work is charged as the segment closes), so the
- * failure it answers is never `budget`.
+ * scope does not (that work is charged on the call's answer), so the
+ * failure it answers is `budget` only when the module's own model ask was
+ * refused past that budget (`adapterErrorOf`).
  */
 export const segmentScopedCalls: {
   around: <T>(segmentId: string, call: () => Promise<T>) => Promise<T>;

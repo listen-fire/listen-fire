@@ -20,7 +20,10 @@ import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 import {
+  BUDGET_SPENT_MESSAGE,
   CREDENTIAL_REFUSED_CODE,
+  HostModelPricedAnswer,
+  HostModelRequest,
   METHODS,
   PROTOCOL_VERSION,
   RpcResponse,
@@ -33,6 +36,8 @@ import {
   wireFileRef,
   type AdapterManifest,
   type ExternalRecordRef,
+  type HostModelPricedAnswerShape,
+  type HostModelRequestShape,
   type MethodName,
   type ParentAssociation,
   type UpdateResult,
@@ -47,12 +52,23 @@ import { z } from 'zod';
 import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
-import { componentImports, fetchAsModule, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { componentImports, fetchAsModule, HOST_MODELS, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
 import { addressFieldRefusal, addressIn, lentAddress, originOf, originShown, urlAsTheHostReadsIt, type Origin } from './lent_address';
 import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
+
+/** What the embedder's models role answers one call with: the models door's request
+ *  and answer. An answer may be the door's refusal past the budget the request
+ *  carries (`{ error: { kind: 'budget', message }, cost }`); a failure is thrown. */
+export type HostModels = (request: HostModelRequestShape, asking: { module: string }) => Promise<HostModelPricedAnswerShape>;
+
+/** What the embedder lends the components it loads, each part only to a component whose package declares it. */
+export interface ModuleHostLending {
+  /** Lent to a component whose package declares `models`. Absent: such a component is refused at load. */
+  models?: HostModels;
+}
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
@@ -81,6 +97,8 @@ export interface ComponentLoading {
   callDeadlineMs?: number;
   /** Where the instance's log lines go. Default: warnings and errors to the console. */
   log?: ModuleLog;
+  /** What the embedder lends a component that declares it. */
+  moduleHost?: ModuleHostLending;
 }
 
 /** One call of the component's `handle`. */
@@ -352,18 +370,31 @@ function transpile(source: ComponentSource): Promise<Transpiled> {
 
 const components = new Map<string, Promise<LoadedComponent>>();
 
-const logIds = new WeakMap<ModuleLog, number>();
-let logsSeen = 0;
+const lentIds = new WeakMap<object, number>();
+let lentSeen = 0;
+
+/** One number per object an instance is lent (a log, a models function), the same for the same object. */
+function lentId(lent: object | undefined): number | null {
+  if (lent === undefined) return null;
+  const id = lentIds.get(lent) ?? ++lentSeen;
+  lentIds.set(lent, id);
+  return id;
+}
 
 /** Two loadings that differ in anything an instance is made with never share one. */
 function loadingKey(source: ComponentSource, options: ComponentLoading): string {
-  const { log } = options;
-  let logId: number | null = null;
-  if (log !== undefined) {
-    logId = logIds.get(log) ?? ++logsSeen;
-    logIds.set(log, logId);
-  }
-  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.addressField ?? null, options.lendAnyAddress === true, options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, options.tokenSettings ?? null, logId]);
+  return JSON.stringify([
+    source.key,
+    [...(options.reaches ?? [])],
+    options.addressField ?? null,
+    options.lendAnyAddress === true,
+    options.declared ?? null,
+    options.reachesAnyHost === true,
+    options.callDeadlineMs ?? null,
+    options.tokenSettings ?? null,
+    lentId(options.log),
+    lentId(options.moduleHost?.models),
+  ]);
 }
 
 /**
@@ -408,19 +439,45 @@ function loadComponentFrom(source: ComponentSource, options: ComponentLoading): 
 }
 
 /** What a module's package may say it takes (`lf.capabilities`), as listen-fire's `Capability::LENT`. */
-const LENT_CAPABILITIES: readonly string[] = ['state'];
+const LENT_CAPABILITIES: readonly string[] = ['state', 'models'];
 
 /** Why the package's capabilities and the component's imports cannot both be right, if they cannot. */
-function capabilityRefusal(input: { module: string; declared: readonly string[]; keepsState: boolean }): string | undefined {
-  const { module, declared, keepsState } = input;
+function capabilityRefusal(input: { module: string; declared: readonly string[]; imported: readonly string[] }): string | undefined {
+  const { module, declared, imported } = input;
   const unlent = declared.find((capability) => !LENT_CAPABILITIES.includes(capability));
   if (unlent !== undefined) return `lf.capabilities names "${unlent}", which this module-kit does not lend (it lends: ${LENT_CAPABILITIES.join(', ')})`;
-  const imported = keepsState ? ['state'] : [];
   if (LENT_CAPABILITIES.every((capability) => declared.includes(capability) === imported.includes(capability))) return undefined;
   return `module "${module}" declares capabilities [${declared.join(', ')}] in its package, but its component imports [${imported.join(', ')}]: rebuild it with the module kit, or correct lf.capabilities`;
 }
 
 const BOTH_EXPORTS = `the component imports ${CALL_SCOPE}@${CALL_SCOPE_VERSION} and also exports lf:module/adapter@0.1.0; a module that keeps state exports only lf:module/scoped-adapter@0.1.0`;
+
+/**
+ * The models door a component that declares `models` asks through: one request
+ * read as the models door reads it, asked of the embedder's models for `module`,
+ * and its answer read as the door answers. An ask whose budget is spent (zero or
+ * less) is refused in listen-fire's words without asking, as listen-fire's door
+ * refuses it; the door keeps no account of a run, so what the run may still
+ * spend is the figure the ask carries.
+ */
+function modelsDoor(input: { module: string; models: HostModels }): (request: string) => Promise<string> {
+  const { module, models } = input;
+  return async (text) => {
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error('the model request is not JSON');
+    }
+    const request = HostModelRequest.safeParse(json);
+    if (!request.success) throw new Error(`the model request is not a models door request: ${issueOf(request.error)}`);
+    const remaining = request.data.budget?.remainingMicrodollars;
+    if (typeof remaining === 'number' && remaining <= 0) return JSON.stringify({ error: { kind: 'budget', message: BUDGET_SPENT_MESSAGE }, cost: [] });
+    const answer = HostModelPricedAnswer.safeParse(await models(request.data, { module }));
+    if (!answer.success) throw new Error(`the embedder's models (moduleHost.models) answered outside the models door's shape: ${issueOf(answer.error)}`);
+    return JSON.stringify(answer.data);
+  };
+}
 
 /** One call on the instance: its answer, and the end of the handle it was lent, if it keeps state. */
 interface Called {
@@ -459,16 +516,32 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     const address = lentAddress({ module: name, field: loading.addressField, address: credentialAddress, lendAnyAddress: loading.lendAnyAddress === true });
     return address.kind === 'lent' ? { lent: [...lent, address.origin] } : { lent, unlent: address.why };
   };
-  const imports = componentImports({ shim: (await loadTools()).shim, reaches, reachesAnyHost, calls, ...(log !== undefined ? { log } : {}) });
+  const keepsState = component.imports.includes(CALL_SCOPE);
+  const module = declared?.package ?? name;
+  const capabilities = declared?.capabilities ?? [];
+  // Before the imports are matched: a component that imports a capability its package does not declare is refused as that mismatch.
+  const refused = capabilityRefusal({
+    module,
+    declared: capabilities,
+    imported: [...(keepsState ? ['state'] : []), ...(component.imports.includes(HOST_MODELS) ? ['models'] : [])],
+  });
+  if (refused !== undefined) throw new Error(refused);
+  const lentModels = loading.moduleHost?.models;
+  if (capabilities.includes('models') && lentModels === undefined) throw new Error(`${module} declares models, and this host was given no models (moduleHost.models)`);
+  const imports = componentImports({
+    shim: (await loadTools()).shim,
+    reaches,
+    reachesAnyHost,
+    calls,
+    ...(log !== undefined ? { log } : {}),
+    ...(capabilities.includes('models') && lentModels !== undefined ? { models: modelsDoor({ module, models: lentModels }) } : {}),
+  });
   const missing = component.imports.filter((imported) => imported !== CALL_SCOPE && !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }
   const drifted = randomVersionRefusal(component.importedNames) ?? callScopeVersionRefusal(component.importedNames);
   if (drifted !== undefined) throw new Error(`the WebAssembly module ${shown} ${drifted}`);
-  const keepsState = component.imports.includes(CALL_SCOPE);
-  const refused = capabilityRefusal({ module: declared?.package ?? name, declared: declared?.capabilities ?? [], keepsState });
-  if (refused !== undefined) throw new Error(refused);
   const fresh = async (): Promise<Handle> => {
     // Each instance its own scope: the handles it lends are its own calls'.
     const scope = callScope(log !== undefined ? { log } : {});

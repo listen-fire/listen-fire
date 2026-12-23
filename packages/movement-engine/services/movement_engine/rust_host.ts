@@ -161,7 +161,7 @@ const ROUTES: Record<string, Route> = {
    *  error the TypeScript's stand-in raises for it (host_adapter.ts), under
    *  the `ref` its answer carries, so a run that fails with it fails with an
    *  equal error. */
-  async 'adapters.call'(request, { host, hostErrors, positions, wire }) {
+  async 'adapters.call'(request, { host, context, hostErrors, positions, wire }) {
     const method = adapterMethod(request.method);
     if (request.wire !== true) throw new RustShimError('adapters.call carries its args on the eval wire');
     const rest = wire.read(request.args);
@@ -174,9 +174,13 @@ const ROUTES: Record<string, Route> = {
       args,
       ...(request.budget !== undefined ? { budget: budgetOf(request.budget) } : {}),
     });
+    // What the call spent, failed or not: charged to the run's account as the answer passes, as a priced
+    // call's is, and handed on for the engine's own ledger.
+    const cost = answer.cost !== undefined && answer.cost.length > 0 ? { cost: answer.cost } : {};
+    if (answer.cost !== undefined) context.ledger.charge(answer.cost);
     if ('error' in answer) {
       hostErrors.push(hostCallFailure(answer.error));
-      return new Plain(plainJson({ error: { ...answer.error, ref: hostErrors.length - 1 } }, `adapters.call ${method} error`));
+      return new Plain(plainJson({ error: { ...answer.error, ref: hostErrors.length - 1 }, ...cost }, `adapters.call ${method} error`));
     }
     // An adapter's answer is data, as the event is, whatever keys it carries
     // — but where the engine says the catalog declares the field a file
@@ -194,10 +198,10 @@ const ROUTES: Record<string, Route> = {
     // which the engine reads as nothing, as the TypeScript does: on the wire
     // it would be null, a value, so a node entry or a write built from it
     // would be present.
-    if (answered === undefined) return new Plain({});
+    if (answered === undefined) return new Plain({ ...cost });
     const result = wire.value(filesAt !== undefined ? filesAtType(filesAt, answered) : answered);
     if (result === REFUSED) throw new RustShimError(`adapters.call ${method} returned a value the eval wire cannot carry as itself`);
-    return new Plain({ result });
+    return new Plain({ result, ...cost });
   },
   /** The identity judge over a write's candidates, a priced call: the
    *  engine's budget goes in, the answer (its cost, or a budget refusal)

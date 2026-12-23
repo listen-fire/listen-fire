@@ -248,6 +248,9 @@ export const WRITE_MAY_HAVE_APPLIED_CODE = 'write_may_have_applied';
 /** The `code` of a call whose model ask was refused past the run's budget. */
 export const BUDGET_SPENT_CODE = 'budget_spent';
 
+/** What a host says of priced work it refused because the run's budget is spent: listen-fire's words, on every host. */
+export const BUDGET_SPENT_MESSAGE = "this run's cost budget is spent: the priced call was refused before it started";
+
 /** A thrown value's message, read from any object that carries one. */
 export function thrownMessage(err: unknown): string {
   const message: unknown = typeof err === 'object' && err !== null ? Reflect.get(err, 'message') : undefined;
@@ -1689,6 +1692,7 @@ export type HostModelBudgetRefusalShape = z.infer<typeof HostModelBudgetRefusal>
 
 /** What the models door answers an ask that may carry a budget. */
 export const HostModelPricedAnswer = z.union([HostModelAnswer, HostModelBudgetRefusal]);
+export type HostModelPricedAnswerShape = z.infer<typeof HostModelPricedAnswer>;
 
 /** The models door's answer to a component that fills the judge role (`lf:module/host-models`): no
  *  `cost`. The host charges each call it makes there to the run whose judgment asked it, so a judge
