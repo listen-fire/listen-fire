@@ -2,7 +2,7 @@
 //! (`checkPluginApplication`): its declaration read as a function's
 //! signature (`plugin_function`), its call checked by the one call check a
 //! function's gets. What a plugin adds is what crossing to a module asks of
-//! a value (`settled_at_the_wire`): a record handed whole, a file inside a
+//! a value (`hold_at_the_wire`): a record handed whole, a file inside a
 //! value, a record value for text, a write or a node written in place, a
 //! closure. Part of the calls family.
 
@@ -176,47 +176,75 @@ impl Checker<'_> {
     }
 
     /// A value handed to a plugin, judged by what can cross to a module and
-    /// reported where it cannot: a record or a file inside structured data, a
-    /// record or a record value for a value type, a file below the whole of
-    /// a file. Structured data, or an input with no declared type, takes any
-    /// other value whole; anything else is the function's fit's.
-    pub(crate) fn settled_at_the_wire(&mut self, input: WireInput) -> AtTheWire {
-        let WireInput { callee, name, declared, record, value, held, may_hold, span } = input;
-        // Where a plugin takes a record at all (structured data, or no
-        // declared type), it takes it as the WHOLE argument and is handed its
-        // fields. A record anywhere inside that value reaches the plugin as
-        // the engine's own description of it; so does a file anywhere in it.
-        if is_structured_or_open(declared) {
-            if let Some(held) = held.as_ref().filter(|h| !h.steps.is_empty() || h.is_file()) {
-                self.report(codes::CALL_ARG_TYPE, handle_in_plugin_arg_message(callee, name, held), span);
-                return AtTheWire::Refused;
+    /// by the function's fit (`fit`), in the one order: structured data (or
+    /// an input with no declared type) is settled at the wire first, and the
+    /// fit judges what the wire leaves; a declared value type is judged by the
+    /// fit first, as a function's argument is, and the wire then refuses only
+    /// what the fit takes but a module cannot read.
+    pub(crate) fn hold_at_the_wire(&mut self, input: WireInput, fit: &mut dyn FnMut(&mut Self)) {
+        if is_structured_or_open(input.declared) {
+            if self.structured_at_the_wire(&input) == AtTheWire::Fit {
+                fit(self);
             }
-            // The whole argument a record is handed its fields, all at once:
-            // none may be a file, and a record whose fields are read from its
-            // system one at a time has none to hand.
-            let whole = held.or_else(|| record.map(|r| HeldHandle { steps: Vec::new(), handle: Ty::record(Some(r.clone())), may: false }));
-            let purpose = format!("hands it to '{callee}' as '{name}', which takes every field (line {})", span.start.line);
-            let Some(problem) = whole.and_then(|whole| self.record_as_fields_problem(whole, &purpose)) else { return AtTheWire::Taken };
-            if problem.is_file() {
-                self.report(codes::CALL_ARG_TYPE, handle_in_plugin_arg_message(callee, name, &problem), span);
-                return AtTheWire::Refused;
-            }
-            let Ty::Record(Some(position)) = strip_absent(&problem.handle) else { return AtTheWire::Taken };
-            self.report(
-                codes::CALL_ARG_TYPE,
-                format!(
-                    "'{callee}' takes every field of the record it is given as '{name}', and this {} {}, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('{name}: {{ name: r.name, … }}')",
-                    if problem.may { "may be" } else { "is" },
-                    describe_position(position)
-                ),
-                span,
-            );
+            return;
+        }
+        let told = self.diagnostics.len();
+        fit(self);
+        if !self.diagnostics[told..].iter().any(crate::diagnostic::Diagnostic::is_error) {
+            self.refused_at_the_wire(&input);
+        }
+    }
+
+    /// Structured data, or an input with no declared type, at the wire: a
+    /// record or a file inside the value is refused; a record handed as the
+    /// whole value is taken and sent as its fields, unless it holds a file or
+    /// its fields are read from its system one at a time. Any other value is
+    /// the function's fit's.
+    pub(crate) fn structured_at_the_wire(&mut self, input: &WireInput) -> AtTheWire {
+        let WireInput { callee, name, record, span, .. } = *input;
+        // Where a plugin takes a record at all, it takes it as the WHOLE
+        // argument and is handed its fields. A record anywhere inside that
+        // value reaches the plugin as the engine's own description of it; so
+        // does a file anywhere in it.
+        if let Some(held) = input.held.as_ref().filter(|h| !h.steps.is_empty() || h.is_file()) {
+            self.report(codes::CALL_ARG_TYPE, handle_in_plugin_arg_message(callee, name, held), span);
             return AtTheWire::Refused;
         }
-        let Some(declared) = declared else { return AtTheWire::Taken };
+        // The whole argument a record is handed its fields, all at once:
+        // none may be a file, and a record whose fields are read from its
+        // system one at a time has none to hand.
+        let whole = input.held.clone().or_else(|| record.map(|r| HeldHandle { steps: Vec::new(), handle: Ty::record(Some(r.clone())), may: false }));
+        let purpose = format!("hands it to '{callee}' as '{name}', which takes every field (line {})", span.start.line);
+        let Some(problem) = whole.and_then(|whole| self.record_as_fields_problem(whole, &purpose)) else { return AtTheWire::Taken };
+        if problem.is_file() {
+            self.report(codes::CALL_ARG_TYPE, handle_in_plugin_arg_message(callee, name, &problem), span);
+            return AtTheWire::Refused;
+        }
+        let Ty::Record(Some(position)) = strip_absent(&problem.handle) else { return AtTheWire::Taken };
+        self.report(
+            codes::CALL_ARG_TYPE,
+            format!(
+                "'{callee}' takes every field of the record it is given as '{name}', and this {} {}, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('{name}: {{ name: r.name, … }}')",
+                if problem.may { "may be" } else { "is" },
+                describe_position(position)
+            ),
+            span,
+        );
+        AtTheWire::Refused
+    }
+
+    /// A declared value type at the wire, once the function's fit has taken
+    /// the value: what a module cannot read of it is refused, and whether it
+    /// was. A record the fit takes for the type (a record below a value, or
+    /// a record of a system); a record value (`{ … }`) that a value whose
+    /// type is not known may be, where text is taken; a file inside a value,
+    /// or below the whole of a file.
+    pub(crate) fn refused_at_the_wire(&mut self, input: &WireInput) -> bool {
+        let WireInput { callee, name, declared, record, value, may_hold, span, .. } = *input;
+        let Some(declared) = declared else { return false };
         if record.is_some() || value.is_some_and(|v| holds_records(Some(strip_absent(v)))) {
             self.report(codes::CALL_ARG_TYPE, format!("'{callee}' takes {} for '{name}', and this is a record — pass one of its fields ('{name}: r.website')", spell_type(declared)), span);
-            return AtTheWire::Refused;
+            return true;
         }
         // A declared value type takes what it holds and nothing else of the
         // engine's: a text argument no file and no record, at any depth or in
@@ -224,33 +252,37 @@ impl Checker<'_> {
         // inside a map or a list.
         let declared_base = unbranded(declared);
         if matches!(strip_absent(&declared_base), Ty::Text)
-            && held.is_none()
+            && input.held.is_none()
             && let Some((dict, may)) = value.and_then(|v| record_value_in(v).map(|d| (d, false))).or_else(|| may_hold.and_then(record_value_in).map(|d| (d, true)))
         {
             self.refuse_record_value_for_text(callee, name, dict, may, span);
-            return AtTheWire::Refused;
+            return true;
         }
-        let misplaced = held.or_else(|| if matches!(strip_absent(&declared_base), Ty::File) { file_below_whole(may_hold.or(value)) } else { None });
+        let misplaced = input.held.clone().or_else(|| if matches!(strip_absent(&declared_base), Ty::File) { file_below_whole(may_hold.or(value)) } else { None });
         if let Some(misplaced) = misplaced {
             self.report(codes::CALL_ARG_TYPE, handle_in_typed_plugin_arg_message(callee, name, declared, &misplaced), span);
-            return AtTheWire::Refused;
+            return true;
         }
-        AtTheWire::Fit
+        false
     }
 
     /// The options record handed to a plugin, held member by member to what
-    /// can cross to a module (`settled_at_the_wire`): a record written in
-    /// place by each member as written, any other value by the members of
-    /// its type. Whether one was refused, and the keys of the members the
-    /// wire took whole, which the function's fit then does not judge.
-    pub(crate) fn refuse_options_at_the_wire(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, span: Span) -> (bool, Vec<String>) {
-        let Some(Ty::Dict { shape: Some(declared), .. }) = fit.param.and_then(|param| param.plane.field.as_ref()).map(strip_absent) else { return (false, Vec::new()) };
+    /// can cross to a module, in the order `hold_at_the_wire` holds an
+    /// argument: a record written in place by each member as written, any
+    /// other value by the members of its type. Members of structured data are
+    /// settled at the wire first, and a record one of them took is no more
+    /// the fit's; then the function's fit judges the whole value; then each
+    /// member of a declared value type that the fit takes meets the wire.
+    pub(crate) fn hold_options_at_the_wire(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, (raw, span): (&str, Span)) {
+        let Some(Ty::Dict { shape: Some(declared), .. }) = fit.param.and_then(|param| param.plane.field.as_ref()).map(strip_absent) else {
+            self.fit_handed(fit, handed, written, (raw, span));
+            return;
+        };
         let member_of = |key: &str| declared.0.get(key).map(|ty| ty.as_ref().map(|ty| strip_absent(ty).clone()));
         let members = match written.and_then(|written| self.written_members(written, &|key| member_of(key).map(|ty| held_takes(ty.as_ref())))) {
             Some(members) => members,
-            None => {
-                let Some(Ty::Dict { shape: Some(given), .. }) = handed.value.as_ref().map(strip_absent) else { return (false, Vec::new()) };
-                given
+            None => match handed.value.as_ref().map(strip_absent) {
+                Some(Ty::Dict { shape: Some(given), .. }) => given
                     .0
                     .iter()
                     .filter_map(|(key, value)| {
@@ -259,30 +291,36 @@ impl Checker<'_> {
                         let held = crate::types::field::handle_within(Some(&value), &takes.walk());
                         Some(WrittenMember { key: key.clone(), value: Some(value), may_hold: None, held, span: None })
                     })
-                    .collect()
-            }
+                    .collect(),
+                _ => Vec::new(),
+            },
         };
-        let (mut refused, mut taken) = (false, Vec::new());
+        let (mut refused, mut taken, mut typed) = (false, Vec::new(), Vec::new());
         for member in members {
             let Some(member_ty) = member_of(&member.key) else { continue };
+            if !is_structured_or_open(member_ty.as_ref()) {
+                typed.push((member, member_ty));
+                continue;
+            }
             let record = crate::types::field::record_in(member.value.as_ref()).flatten();
-            let input = WireInput {
-                callee: fit.callee,
-                name: &member.key,
-                declared: member_ty.as_ref(),
-                record: record.as_ref(),
-                value: member.value.as_ref(),
-                held: member.held,
-                may_hold: member.may_hold.as_ref(),
-                span: member.span.unwrap_or(span),
-            };
-            match self.settled_at_the_wire(input) {
+            match self.structured_at_the_wire(&member.wire_input(fit.callee, member_ty.as_ref(), record.as_ref(), span)) {
                 AtTheWire::Refused => refused = true,
                 AtTheWire::Taken if record.is_some() => taken.push(member.key),
                 AtTheWire::Taken | AtTheWire::Fit => {}
             }
         }
-        (refused, taken)
+        if refused {
+            return;
+        }
+        let (left, parsed) = self.options_without(handed, written, &taken);
+        self.fit_handed(fit, &left, parsed.as_ref().map(Writing::Parsed).or(written), (raw, span));
+        for (member, member_ty) in typed {
+            if member.value.as_ref().zip(member_ty.as_ref()).is_some_and(|(value, declared)| !crate::types::field::field_assignable(value, declared)) {
+                continue;
+            }
+            let record = crate::types::field::record_in(member.value.as_ref()).flatten();
+            self.refused_at_the_wire(&member.wire_input(fit.callee, member_ty.as_ref(), record.as_ref(), span));
+        }
     }
 
     /// The options record as the function's fit is handed it once the wire
@@ -397,7 +435,8 @@ impl Checker<'_> {
     }
 }
 
-/// What crossing to a module made of a value (`settled_at_the_wire`).
+/// What crossing to a module made of a value handed to structured data, or
+/// to an input with no declared type (`structured_at_the_wire`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AtTheWire {
     Refused,
@@ -416,7 +455,14 @@ struct WrittenMember {
     span: Option<Span>,
 }
 
-/// A value handed to a plugin, as `settled_at_the_wire` judges it: for the
+impl WrittenMember {
+    /// The member as the wire judges it, at its own place where it has one.
+    fn wire_input<'a>(&'a self, callee: &'a str, declared: Option<&'a Ty>, record: Option<&'a Position>, span: Span) -> WireInput<'a> {
+        WireInput { callee, name: &self.key, declared, record, value: self.value.as_ref(), held: self.held.clone(), may_hold: self.may_hold.as_ref(), span: self.span.unwrap_or(span) }
+    }
+}
+
+/// A value handed to a plugin, as the wire judges it (`hold_at_the_wire`): for the
 /// input `name` of `callee`, which declares `declared` (`None`: no type).
 pub(crate) struct WireInput<'a> {
     pub callee: &'a str,

@@ -61,7 +61,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Each case, written once: what is set up before it, and the call.
-const CASES: [(&str, &str, &str); 19] = [
+const CASES: [(&str, &str, &str); 21] = [
     ("options left out", "", "twin(n, t)"),
     ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
     ("options held in a name", "", "twin(n, t, o)"),
@@ -80,6 +80,8 @@ const CASES: [(&str, &str, &str); 19] = [
     ("one record for the arguments by position", "", "twin({ amount: n, base: t })"),
     ("a record that shares no key with the options", "  z = { zz: 1 }\n", "twin(n, t, z)"),
     ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
+    ("a record value for text, by position", "", "twin(n, { a: 1 })"),
+    ("a record value for an options key that takes text", "", "twin(n, t, { note: { a: 1 } })"),
     ("a call that hands back nothing", "  none = (k: <number>) => {\n    y = k\n  }\n", "twin(none(1), t)"),
 ];
 
@@ -168,13 +170,18 @@ fn plugin_said(setup: &str, call: &str) -> Said {
     said(&format!("{PLUGIN}\n{}", places(setup, call)[0].1))
 }
 
+/// A record value (`{ … }`) handed where text is declared is the function's
+/// fit's to refuse, in its words; the wire refuses only what the fit takes
+/// but a module cannot read: a value whose type is not known that may be a
+/// record value, where text is taken.
 #[test]
 fn what_crosses_to_a_module_is_held_to_more_than_a_function_asks() {
     let record_for_text = plugin_said("", "twin(n, { a: 1 })");
-    assert_eq!(codes(&record_for_text), ["MOV_CALL_ARG_MAYBE_RECORD"]);
+    assert_eq!(codes(&record_for_text), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(record_for_text[0].2, "'twin' expects text for 'base' (argument 2), but this argument is { a: number }");
     let member_for_text = plugin_said("", "twin(n, t, { note: { a: 1 } })");
-    assert_eq!(codes(&member_for_text), ["MOV_CALL_ARG_MAYBE_RECORD"]);
-    assert_eq!(member_for_text[0].2, "'twin' takes text for 'note', and this is { a: number } — a record, not text, as in TypeScript. Pass the text it should read: one of its fields ('note: r.name'), or the text built from them");
+    assert_eq!(codes(&member_for_text), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(member_for_text[0].2, "'twin' expects { note?: text, round?: number, mode?: \"fast\" | \"slow\" } | null for 'options' (argument 3), and its key 'note' takes text, but the value given for it is { a: number }");
     let closure = said_by(&format!("{PLUGIN}\n{}", places("", "twin((x) => x, t)")[0].1), movement_checker::check_source);
     assert_eq!(codes(&closure), ["MOV_CALL_ARG_TYPE"]);
     assert_eq!(closure[0].2, "The argument for 'amount' (argument 1) to 'twin' is a function written in place, and a plugin takes a value, not a function");
@@ -233,6 +240,16 @@ fn a_call_that_hands_back_nothing_is_no_argument_for_either() {
     let itself = "function go(t: <text>) {\n  h = (k: <number>) => {\n    y = twin(h(k), t)\n  }\n  h(1)\n}\n";
     let (plugin, function) = both(itself);
     assert!(codes(&function).contains(&"MOV_CALL_RETURNS_NOTHING"), "{function:?}");
+    assert_eq!(plugin, function);
+}
+
+/// A record of a program's own node, handed where text is declared: the
+/// function's words, for a plugin too.
+#[test]
+fn a_record_for_a_value_type_is_told_in_the_functions_words() {
+    let source = "node Entry {\n  name: <text>\n}\nfunction go(e: <Entry>, n: <number>): <number> {\n  x = twin(n, e)\n  return 1\n}\n";
+    let (plugin, function) = both(source);
+    assert_eq!(codes(&function), ["MOV_CALL_ARG_TYPE"]);
     assert_eq!(plugin, function);
 }
 
