@@ -44,6 +44,11 @@ type TranslationGraphId = string & { readonly __brand: 'TranslationGraphId' };
 // kinds project into ExpressionType — every SchemaFieldKind has an
 // ExpressionType equivalent.
 
+/** The names a record's `optional` lists that are not among its `fields`. */
+export function unknownOptionalNames(record: { fields: Record<string, unknown>; optional?: string[] }): string[] {
+  return (record.optional ?? []).filter((name) => !Object.hasOwn(record.fields, name));
+}
+
 export const expressionTypeSchema: z.ZodType<ExpressionType> = z.lazy(() =>
   z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('string') }),
@@ -76,8 +81,10 @@ export const expressionTypeSchema: z.ZodType<ExpressionType> = z.lazy(() =>
          *  which of its members a call may omit. */
         optional: z.array(z.string()).optional(),
       })
-      .refine((record) => (record.optional ?? []).every((name) => Object.hasOwn(record.fields, name)), {
-        error: 'record.optional: every name must be one of the record\'s fields',
+      .superRefine((record, ctx) => {
+        for (const name of unknownOptionalNames(record)) {
+          ctx.addIssue({ code: 'custom', message: `record.optional names '${name}', which is not one of the record's fields` });
+        }
       }),
     /** `string & Brand<"claim:email/address">`: `of` narrowed by each brand. A
      *  plugin parameter declares one; only a string or a number takes a brand. */
