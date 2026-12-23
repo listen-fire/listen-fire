@@ -2376,8 +2376,7 @@ impl Checker<'_> {
         if !missing.is_empty() {
             let which = if missing.len() == 1 { "the argument" } else { "arguments" };
             let listed = missing.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
-            let positional = args.first().is_some_and(|a| a.name().is_none());
-            let how = if positional { format!("pass one argument per parameter, in order: {callee}({})", params.join(", ")) } else { "supply every parameter by name".to_string() };
+            let how = format!("pass one argument per parameter, in order: {callee}({})", params.join(", "));
             self.report(codes::CALL_ARG_MISSING, format!("'{callee}' is missing {which} {listed} — {how}"), span);
         }
     }

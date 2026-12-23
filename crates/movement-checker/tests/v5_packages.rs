@@ -167,3 +167,25 @@ fn a_package_member_call_in_a_write_field_is_still_the_package_member() {
     let found: Vec<Diagnostic> = check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).collect();
     assert_eq!(found, Vec::<Diagnostic>::new());
 }
+
+/// The one spelling of a plugin call's arguments is each input by position, then the settings as one
+/// record. Each message that speaks of it offers that spelling and no other, so none sends an author to a
+/// form another refuses.
+#[test]
+fn every_message_about_a_plugin_call_s_arguments_offers_the_one_spelling() {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let options = || CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let refused = |body: &str| check_source(&current_form(body), &catalog, options()).expect_err("a mixed call does not parse").message;
+    let spelling = |body: &str| {
+        let found = check(&current_form(body));
+        found.iter().find(|d| d.code == "MOV_V5_SPELLING").unwrap_or_else(|| panic!("no MOV_V5_SPELLING in {found:#?}")).message.clone()
+    };
+    let positional_then_named = refused("  r = web.research(n, context: s)");
+    let named_then_positional = refused("  r = web.research(name: n, s)");
+    let all_named = spelling("  r = web.research(name: n, context: s)");
+    for message in [&positional_then_named, &named_then_positional, &all_named] {
+        assert!(message.contains("by position"), "{message}");
+        assert!(!message.contains("by name") && !message.contains("x: a, y: b"), "offers the form the checker refuses: {message}");
+    }
+    assert!(all_named.contains("{ name: b }"), "the settings record is part of the spelling: {all_named}");
+}

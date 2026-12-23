@@ -2989,7 +2989,7 @@ impl Parser {
         let end = (marks[0].0 + 1..=close).rev().find(|&i| !crate::util::utf16::is_js_space(self.src.units()[i - 1])).unwrap_or(close);
         crate::surface::report(crate::surface::SpellingFinding {
             code: crate::surface::SPELLING_CODE.into(),
-            message: format!("arguments are passed by position: `{callee}(a, b)`, in the order its parameters are declared"),
+            message: format!("arguments are passed by position: `{callee}(a, b)`, in the order its parameters are declared; a plugin's settings follow them as one record, `{callee}(a, {{ name: b }})`"),
             span: self.span_between(marks[0].0, end),
             fix: None,
             named: Some(crate::surface::NamedCall { callee: callee.to_string(), args }),
@@ -3025,7 +3025,8 @@ impl Parser {
         Ok(())
     }
 
-    /// One call is all positional or all named — never a mix.
+    /// One call that mixes positional and named arguments. The message offers the one spelling the checker
+    /// accepts, by position, since an all named call is refused as a spelling.
     /// `first_named`: whether the call's first argument was named, once there is one.
     fn refuse_mixed_args(&self, callee: &str, first_named: Option<bool>, name: Option<&str>, at: usize) -> SResult<()> {
         let Some(first_named) = first_named else { return Ok(()) };
@@ -3035,10 +3036,10 @@ impl Parser {
         self.fail_at(
             match name {
                 None => format!(
-                    "The arguments to '{callee}' are named, and this one isn't — a call passes every argument by position ('{callee}(a, b)') or every one by name ('{callee}(x: a, y: b)'), never a mix"
+                    "The arguments to '{callee}' are named, and this one isn't — a call passes every argument by position ('{callee}(a, b)'), written without names; a name goes only in a record, '{{ name: value }}', where the callee takes one"
                 ),
                 Some(name) => format!(
-                    "The arguments to '{callee}' are positional, and '{name}:' names this one — a call passes every argument by position ('{callee}(a, b)') or every one by name ('{callee}(x: a, y: b)'), never a mix"
+                    "The arguments to '{callee}' are positional, and '{name}:' names this one — a call passes every argument by position ('{callee}(a, b)'), written without names; a name goes only in a record, '{{ name: value }}', where the callee takes one"
                 ),
             },
             at,

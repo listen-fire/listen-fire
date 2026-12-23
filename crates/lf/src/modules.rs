@@ -724,19 +724,17 @@ fn plugins_of(running: &RunningExternal) -> Vec<Plugin> {
         .collect()
 }
 
-/// `render(text, pageSize?)`: a plugin called by `name`, each argument it
-/// takes, those it may go without marked `?`.
+/// `render(text, { pageSize?, margin? })`: a plugin called by `name`, the arguments it takes by position,
+/// then the settings it may go without as the one record a call writes them in.
 pub(crate) fn plugin_call(name: &str, spec: &Js) -> String {
     let required: Vec<&str> = spec.get("requiredArgs").and_then(Js::as_array).unwrap_or_default().iter().filter_map(Js::as_str).collect();
-    let args: Vec<String> = spec
-        .get("args")
-        .and_then(Js::as_array)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Js::as_str)
-        .map(|arg| if required.contains(&arg) { arg.to_string() } else { format!("{arg}?") })
-        .collect();
-    format!("{name}({})", args.join(", "))
+    let args: Vec<&str> = spec.get("args").and_then(Js::as_array).unwrap_or_default().iter().filter_map(Js::as_str).collect();
+    let mut written: Vec<String> = args.iter().filter(|arg| required.contains(arg)).map(|arg| arg.to_string()).collect();
+    let settings: Vec<String> = args.iter().filter(|arg| !required.contains(arg)).map(|arg| format!("{arg}?")).collect();
+    if !settings.is_empty() {
+        written.push(format!("{{ {} }}", settings.join(", ")));
+    }
+    format!("{name}({})", written.join(", "))
 }
 
 /// What `connect --yes` cannot choose a default for. The webhook secret is generated when not given.
