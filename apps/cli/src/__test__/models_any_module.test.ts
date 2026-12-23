@@ -193,3 +193,30 @@ test('listen-fire check: a component that imports the models role without declar
   assert.notEqual(checked.code, 0, checked.out);
   assert.match(checked.out, /\(MODULE_CAPABILITIES_MISMATCH\)/);
 });
+
+const MODELS_LINE = 'It may ask your models role for answers; each call is charged to the run.';
+
+test('listen-fire add: a module that declares models says so before it adds, and one that does not says nothing of it', async () => {
+  const { declared, undeclared } = askers();
+  const asker = await askerProject({ wasm: declared, capabilities: ['models'], added: false });
+  const added = await asker.at.run('add', '@acme/asker');
+  assert.equal(added.code, 0, added.out);
+  assert.ok(added.out.includes(MODELS_LINE), added.out);
+  assert.ok(added.out.indexOf(MODELS_LINE) < added.out.indexOf('added @acme/asker'), `the line comes before the install: ${added.out}`);
+  const quiet = await askerProject({ wasm: undeclared, capabilities: [], added: false });
+  const quietAdded = await quiet.at.run('add', '@acme/asker');
+  assert.equal(quietAdded.code, 0, quietAdded.out);
+  assert.ok(!quietAdded.out.includes(MODELS_LINE), quietAdded.out);
+});
+
+test('listen-fire modules show: an added module that declares models says so, and one that does not says nothing of it', async () => {
+  const { declared, undeclared } = askers();
+  const asker = await askerProject({ wasm: declared, capabilities: ['models'] });
+  const shown = await asker.at.run('modules', 'show', '@acme/asker');
+  assert.equal(shown.code, 0, shown.out);
+  assert.ok(shown.out.includes(MODELS_LINE), shown.out);
+  const quiet = await askerProject({ wasm: undeclared, capabilities: [] });
+  const quietShown = await quiet.at.run('modules', 'show', '@acme/asker');
+  assert.equal(quietShown.code, 0, quietShown.out);
+  assert.ok(!quietShown.out.includes(MODELS_LINE), quietShown.out);
+});
