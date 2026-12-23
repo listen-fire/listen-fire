@@ -171,8 +171,8 @@ fn a_conditional_or_a_call_as_a_member_of_a_record_written_in_place_is_judged_by
     let f = AT;
     let call = |member: &str| errors(&format!("{PRELUDE}{f}{h}function g(n: <number>): <number> {{\n  return f({{ at: {member} }})\n}}\n"));
     assert_eq!(call("h(n)"), Vec::<String>::new());
-    assert_eq!(call("n > 0 ? { qty: 1, qtty: 2 } : { qty: 2, qtty: 3 }"), Vec::<String>::new());
-    // Judged by type, the conditional must still give 'qty' a number.
+    // A record written in a branch is walked (below); a conditional's type
+    // alone must still give 'qty' a number.
     assert!(!call("n > 0 ? { qtty: 2 } : { qty: 2 }").is_empty());
 }
 
@@ -246,4 +246,26 @@ fn against_a_map_of_records_each_value_written_in_place_is_walked() {
     for taken in ["  return r.bag({ a: { qty: 1 } })", "  b = { qty: 2, qtty: 3 }\n  return r.bag({ a: b })", "  m = { b: { qty: 2, qtty: 3 } }\n  return r.bag(m)"] {
         assert_eq!(body(taken), Vec::<String>::new(), "{taken}");
     }
+}
+
+#[test]
+fn a_record_written_in_a_branch_of_a_conditional_is_walked_and_a_branch_that_is_a_name_is_not() {
+    let f = AT;
+    let call = |bind: &str, member: &str| errors(&format!("{PRELUDE}{f}function g(n: <number>): <number> {{\n  {bind}\n  return f({{ at: {member} }})\n}}\n"));
+    let told = one_refusal(call("r = { qty: 3, other: 4 }", "n > 0 ? { qty: 1, qtty: 2 } : r"));
+    assert!(told.ends_with(", and the record at '.at' in this argument has no key 'qtty' — did you mean 'qty'?"), "{told}");
+    let told = one_refusal(call("r = { qty: 3, other: 4 }", "n > 0 ? r : { qty: 1, qtty: 2 }"));
+    assert!(told.ends_with("has no key 'qtty' — did you mean 'qty'?"), "{told}");
+    assert_eq!(call("r = { qty: 3, other: 4 }", "n > 0 ? { qty: 1 } : r"), Vec::<String>::new());
+    assert_eq!(call("r = { qty: 3, other: 4 }", "n > 0 ? r : r"), Vec::<String>::new());
+    let nested = one_refusal(call("r = { qty: 3 }", "n > 0 ? (n > 1 ? { qty: 1, z: 2 } : r) : r"));
+    assert!(nested.ends_with("has no key 'z'"), "{nested}");
+}
+
+#[test]
+fn a_list_written_in_a_branch_of_a_conditional_is_walked() {
+    let ty = "<{ items: { qty: number }[] }>";
+    let f = format!("function f(v: {ty}): <number> {{\n  return 1\n}}\n");
+    let told = one_refusal(errors(&format!("{PRELUDE}{f}function g(n: <number>): <number> {{\n  return f({{ items: n > 0 ? [{{ qty: 1, z: 2 }}] : [] }})\n}}\n")));
+    assert!(told.ends_with("has no key 'z'"), "{told}");
 }

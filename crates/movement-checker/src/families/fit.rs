@@ -430,6 +430,12 @@ fn written_excess(declared: &Ty, written: &Expression, got: Option<&Ty>, path: &
                 path.pop();
             }
         }
+        // A record or list written in a branch is walked as one written
+        // in place; a branch that is a name or a call ends the walk there.
+        Expression::Conditional { then, else_, .. } => {
+            written_excess(declared, then, None, path, found);
+            written_excess(declared, else_, None, path, found);
+        }
         _ => {}
     }
 }
