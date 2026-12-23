@@ -205,6 +205,41 @@ for (const way of VALUE_WAYS) {
   });
 }
 
+/** Twins that call the plugin with what they were bound, so the module is asked what each twin was handed. */
+const CALLING_TWINS =
+  'function tinitials(name: <text>, options?: <{ separator?: text }>): <text> {\n  return words.initials(name, options)\n}\n' +
+  'function tstamp(options?: <{ separator?: text }>): <text> {\n  return words.stamp(options)\n}\n';
+
+const HANDED_AS_FUNCTION: Array<{ way: string; body: (initials: string, stamp: string) => string; name: string; named: string; asked: unknown[] }> = [
+  {
+    way: 'reduce, whose member stands in the options\' place',
+    body: (initials) => `  r = reduce([{ separator: "." }], ${initials}, "Ada Lovelace")`,
+    name: 'r',
+    named: 'A.L',
+    asked: [{ name: 'Ada Lovelace', separator: '.' }],
+  },
+  {
+    way: 'map, over a plugin whose inputs are all optional',
+    body: (_, stamp) => `  m = map([{ separator: "." }, { separator: "-" }], ${stamp})`,
+    name: '"${m[0]} ${m[1]}"',
+    named: 'stamp. stamp-',
+    asked: [{ separator: '.' }, { separator: '-' }],
+  },
+];
+
+for (const way of HANDED_AS_FUNCTION) {
+  test(`a plugin handed to ${way.way} sends the module what its twin function is handed`, () => {
+    const sent = (initials: string, stamp: string): { named: string[]; asked: unknown[] } => {
+      const dir = withProgram(tagging({ before: CALLING_TWINS, body: way.body(initials, stamp), name: way.name }));
+      ran(dir);
+      return { named: companies(dir), asked: asked(dir) };
+    };
+    const plugin = sent('words.initials', 'words.stamp');
+    assert.deepEqual(plugin, { named: [way.named], asked: way.asked });
+    assert.deepEqual(sent('tinitials', 'tstamp'), plugin);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 4: a plugin held across a wait.
 
