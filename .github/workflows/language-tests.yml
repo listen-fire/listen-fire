@@ -128,10 +128,8 @@ jobs:
   # their test sets on a newer Node. Node 26 ships no corepack, so pnpm
   # comes from the setup action. The five wasm test fixtures the embed
   # tests read are built here under Node 26; the committed language file
-  # is not rebuilt. The job has never run on GitHub, so it does not fail
-  # the workflow until its first green run; then it becomes required.
+  # is not rebuilt.
   node-26:
-    continue-on-error: true
     timeout-minutes: 30
     runs-on: ubuntu-latest
 
