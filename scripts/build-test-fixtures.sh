@@ -14,6 +14,10 @@
 # And named, because they sit outside a fixture folder:
 #  - role-modules/limiter-postgres (node build.mjs).
 #
+# A fixture whose build.mjs takes a variant (`node build.mjs asking`) builds
+# the plain build and then each variant: those named in `variants_of` below, and
+# for kit_models_echo the list in the bracket of its own header comment.
+#
 # Left out on purpose: packages/module-kit/__test__/fixtures/loaddraw. Its
 # build takes a variant and an output path and is DESIGNED to print the error
 # it fails with and exit 0; its tests run it themselves and leave no file.
@@ -52,6 +56,18 @@ is_skipped() {
   return 1
 }
 
+# The build.mjs arguments, beyond none, that a fixture's tests need built.
+variants_of() {
+  case "$1" in
+    packages/module-kit/__test__/fixtures/keeper) echo "judge" ;;
+    packages/module-kit/__test__/fixtures/role-echoes) echo "ocr-reading files-keeping" ;;
+    packages/module-kit/__test__/fixtures/models-echo) echo "judge limited unlimited asking" ;;
+    apps/cli/src/__test__/kit_models_echo)
+      sed -n 's/^\/\/   node .*\[\([a-z|-]*\)\]$/\1/p' "$1/build.mjs" | head -n 1 | tr '|' ' '
+      ;;
+  esac
+}
+
 remove_built_output() {
   local dir="$1" file
   while IFS= read -r file; do
@@ -66,6 +82,21 @@ remove_built_output() {
     rm -f -- "$file"
   done < <(find "$dir" \( -name target -o -name node_modules \) -prune -o -type f \
     \( -name '*.wasm' -o -name '*.wasm.*' -o -name kit-report.json \) -print)
+}
+
+# Runs each command of its arguments, the commands separated by ";", and
+# stops at the first that fails.
+run_builds() {
+  local command=()
+  local word
+  for word in "$@" ";"; do
+    if [[ "$word" == ";" ]]; then
+      "${command[@]}" || return 1
+      command=()
+    else
+      command+=("$word")
+    fi
+  done
 }
 
 BUILD_DIRS=()
@@ -105,11 +136,14 @@ for i in "${!BUILD_DIRS[@]}"; do
     continue
   fi
   if [[ "$kind" == pnpm ]]; then
-    command=("${PNPM[@]}" build:component)
+    builds=("${PNPM[@]}" build:component)
   else
-    command=(node build.mjs)
+    builds=(node build.mjs)
+    for variant in $(variants_of "$dir"); do
+      builds+=(";" node build.mjs "$variant")
+    done
   fi
-  if (cd "$dir" && "${command[@]}") >"$log" 2>&1; then
+  if (cd "$dir" && run_builds "${builds[@]}") >"$log" 2>&1; then
     echo "built $dir"
   else
     echo "FAILED $dir"
