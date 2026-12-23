@@ -17,8 +17,10 @@ Gates everything accumulated on local main since the last gate.
    `corepack pnpm --filter @listen-fire/pipedrive build:component` (gives
    `test-modules/pipedrive/dist/pipedrive.wasm`). CI builds them too. Locally
    nothing builds them before the gate, so the gate builds them first.
-1. First, alone: `scripts/build-test-fixtures.sh`. It deletes every built test
-   fixture and builds it again from source. The tests read whatever built file
+1. Then, alone: `scripts/build-test-fixtures.sh`. It deletes every built test
+   fixture and builds it again from source (the three under `test-modules`
+   among them, so pipedrive is built twice; Airtable is a module, not a
+   fixture, and only step 0 builds it). The tests read whatever built file
    lies on disk and never check it against its source, so a stale one passes
    (the 0.18.0 gate ran its limiter tests on a probe whose source no longer
    built; caught 2026-12-22). A failure here is a gate failure.
