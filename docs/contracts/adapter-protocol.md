@@ -2297,9 +2297,13 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   priced at the models module's published prices, costs more than is left), and
   answers 200 `{ "error": { "kind": "budget", "message": "this run's cost budget is spent: the priced call was refused before it started" }, "cost": [] }`,
   its `cost` what the ask spent before it was refused. An ask with no
-  `budget`, or `null` as `remainingMicrodollars`, is answered as before. Two
+  `budget`, or `null` as `remainingMicrodollars`, is answered as before. The
+  door keeps no account per run of its own: it refuses by the figure the
+  module carries back with each ask, which the host handed the module with
+  the step's call. A module that sends no figure, or a larger one, is not held
+  to the run's budget; a module is trusted with what its host hands it. Two
   asks a call has in flight together carry the same figure, so a call can pass
-  the budget by what it has in flight. A host that is not listen-fire may put
+  the budget by the cost of the asks in flight. A host that is not listen-fire may put
   `budget` on the calls it makes for a step and refuse an ask past what the ask
   carries; one that does neither answers every ask, as 0.18.0 did.
 - **The host's OCR.** Any module the host started may ask its ocr slot for
