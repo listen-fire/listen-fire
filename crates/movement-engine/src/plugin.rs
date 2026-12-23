@@ -95,7 +95,11 @@ impl Run<'_> {
         // inputs; every other call hands them by position.
         match values.iter().all(|(name, _)| name.is_some()) && !values.is_empty() {
             true => {
-                let named = values.into_iter().filter_map(|(name, binding)| name.map(|name| (name, binding))).collect();
+                let mut named = Vec::with_capacity(values.len());
+                for (name, binding) in values {
+                    let Some(name) = name else { continue };
+                    named.push((name, wire_value(&binding).map_err(Stop::Thrown)?));
+                }
                 self.invoke_plugin_named(&registered, written, named).await
             }
             false if values.iter().any(|(name, _)| name.is_some()) => Err(Stop::Thrown(Failure::engine(
@@ -142,21 +146,25 @@ impl Run<'_> {
         values.truncate(signature.params.len() + usize::from(signature.options.is_some()));
         let mut wired = Vec::with_capacity(values.len());
         for binding in &values {
-            wired.push(wire_value(binding).map_err(Stop::Thrown)?);
+            let (value, trail) = wire_value(binding).map_err(Stop::Thrown)?;
+            wired.push((Ok(value), trail));
         }
         let inputs = signature.named(wired, options_members).map_err(|misfit| {
             Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{written}' takes {} — the checker should have caught this", takes_text(&misfit))))
         })?;
-        let mut named: Vec<(String, Binding)> = inputs.named.into_iter().map(|(name, (value, trail))| (name, Binding::Value(ValueBinding { value, trail: Some(trail), many: false }))).collect();
+        let mut named = Vec::with_capacity(inputs.named.len() + 1);
+        for (name, (value, trail)) in inputs.named {
+            named.push((name, (value.map_err(Stop::Thrown)?, trail)));
+        }
         if let Some((value, trail)) = inputs.extracted_record {
-            named.push((EXTRACTED_RECORD_PARAM.to_string(), Binding::Value(ValueBinding { value, trail: Some(trail), many: false })));
+            named.push((EXTRACTED_RECORD_PARAM.to_string(), (value.map_err(Stop::Thrown)?, trail)));
         }
         self.invoke_plugin_named(registered, written, named).await
     }
 
     /// The invocation itself: `named` are the plugin's inputs by name, in the
-    /// order they are sent.
-    async fn invoke_plugin_named(&self, registered: &str, written: &str, named: Vec<(String, Binding)>) -> Result<Binding, Stop> {
+    /// order they are sent, each as it crosses to the module.
+    async fn invoke_plugin_named(&self, registered: &str, written: &str, named: Vec<(String, (Js, Trail))>) -> Result<Binding, Stop> {
         let registered = registered.to_string();
         let declared = self.plugin_spec(&registered).and_then(|spec| spec.output.clone());
         // A plugin that declares no output runs as a statement,
@@ -174,8 +182,7 @@ impl Run<'_> {
         let fed_record = self.plugin_spec(&registered).is_some_and(|spec| spec.fed_by_extraction == Some(true));
         let mut extracted_context = JsObject::new();
         let mut origins: Vec<u32> = Vec::new();
-        for (name, binding) in named {
-            let (value, trail) = wire_value(&binding).map_err(Stop::Thrown)?;
+        for (name, (value, trail)) in named {
             if fed_record && name == EXTRACTED_RECORD_PARAM {
                 if let Js::Object(record) = &value {
                     extracted_context = JsObject::clone_of(record);
@@ -268,30 +275,38 @@ impl Run<'_> {
     }
 }
 
-/// A bound value as it crosses to a module: a record reaches only an input
-/// that takes structured data, and what that takes is the record's fields
-/// (`recordFields`).
-fn wire_value(binding: &Binding) -> Result<(Js, Trail), Failure> {
-    let (value, trail) = match binding {
-        Binding::Value(value) => (value.value.clone(), value.trail.clone().unwrap_or_default()),
-        record => (Js::Record(Rc::new(record.clone())), Trail::default()),
-    };
-    Ok((fields_if_record(value)?, trail))
-}
-
-fn fields_if_record(value: Js) -> Result<Js, Failure> {
+/// A value as it crosses to a module, the one conversion every value sent
+/// takes (an argument by position, and each member of the options value): a
+/// record reaches only an input that takes structured data, and what that
+/// takes is the record's fields (`recordFields`). A record whose fields
+/// cannot be read fails the call.
+fn crossed(value: Js) -> Result<Js, Failure> {
     match crate::record::binding_of(&value) {
         Some(record) => Ok(Js::object(crate::record::fields_of(&record).map_err(|e| Failure::of_eval(e, ""))?)),
         None => Ok(value),
     }
 }
 
+/// A bound value with its trail, crossed.
+fn wire_value(binding: &Binding) -> Result<(Js, Trail), Failure> {
+    let (value, trail) = match binding {
+        Binding::Value(value) => (value.value.clone(), value.trail.clone().unwrap_or_default()),
+        record => (Js::Record(Rc::new(record.clone())), Trail::default()),
+    };
+    Ok((crossed(value)?, trail))
+}
+
+/// A value the signature names, crossed or failing to: an options member's
+/// failure waits until the signature has kept the member (it may be a key
+/// the plugin does not declare, which is not sent).
+type Crossing = (Result<Js, Failure>, Trail);
+
 /// The members of an options value that the signature may declare: an object
-/// is read key by key (each member crossing as a value does), anything else
+/// is read key by key, each member crossing as a value does; anything else
 /// holds none.
-fn options_members((value, trail): &(Js, Trail)) -> Option<Vec<(String, (Js, Trail))>> {
-    let Js::Object(object) = value else { return None };
-    Some(object.entries().iter().map(|(key, member)| (key.clone(), (fields_if_record(member.clone()).unwrap_or_else(|_| member.clone()), trail.clone()))).collect())
+fn options_members((value, trail): &Crossing) -> Option<Vec<(String, Crossing)>> {
+    let Ok(Js::Object(object)) = value else { return None };
+    Some(object.entries().iter().map(|(key, member)| (key.clone(), (crossed(member.clone()), trail.clone()))).collect())
 }
 
 /// The values an expression call hands, record fields for a record, and
@@ -300,18 +315,19 @@ fn options_members((value, trail): &(Js, Trail)) -> Option<Vec<(String, (Js, Tra
 fn expression_inputs(spec: &PluginSpec, written: &str, args: Vec<Js>) -> Result<(Vec<Js>, Vec<(String, Js)>), Failure> {
     let mut values = Vec::with_capacity(args.len());
     for value in args {
-        values.push(fields_if_record(value)?);
+        values.push(crossed(value)?);
     }
     let inputs = spec
         .signature()
-        .named(values.iter().cloned().map(|value| (value, Trail::default())).collect(), options_members)
+        .named(values.iter().cloned().map(|value| (Ok(value), Trail::default())).collect(), options_members)
         .map_err(|misfit| Failure::engine("MOVENG_RUNTIME", format!("'{written}' takes {} — the checker should have caught this", takes_text(&misfit))))?;
-    let named = inputs
-        .extracted_record
-        .into_iter()
-        .map(|(value, _)| (EXTRACTED_RECORD_PARAM.to_string(), value))
-        .chain(inputs.named.into_iter().map(|(name, (value, _))| (name, value)))
-        .collect();
+    let mut named = Vec::with_capacity(inputs.named.len() + 1);
+    if let Some((value, _)) = inputs.extracted_record {
+        named.push((EXTRACTED_RECORD_PARAM.to_string(), value?));
+    }
+    for (name, (value, _)) in inputs.named {
+        named.push((name, value?));
+    }
     Ok((values, named))
 }
 
