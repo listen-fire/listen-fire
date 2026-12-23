@@ -7,7 +7,10 @@
 //! keeps a literal's own type. A name holding text with no declared type
 //! stays text: a choice is written inline, or the variable is typed.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 /// A system `crm`: `Company` records with a single choice (`Stage`), a

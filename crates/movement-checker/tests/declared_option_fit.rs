@@ -7,7 +7,10 @@
 //! a date and time, and an option that may hold more choices than it lists
 //! do not. A value that is a call is judged by what it answers.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 /// `Company`: `Stage` ("Seed" | "Series A"), `Tags` (a list of "Hot" |

@@ -1,6 +1,9 @@
 //! What `members(<T>)` is where it is bound to a name.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 /// 0.17 types `members(<T>)` bound to a name (or written inline, where the

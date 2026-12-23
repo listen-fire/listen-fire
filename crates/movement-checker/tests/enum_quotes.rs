@@ -2,7 +2,10 @@
 //! a literal that is the value fits it, and a message names a value as a
 //! string literal that reads back to it.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const NO_SYSTEMS: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;

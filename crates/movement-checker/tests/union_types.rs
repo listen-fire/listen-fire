@@ -4,7 +4,10 @@
 //! walks and writes only what every member offers, a record is accepted where
 //! it fits some member, and a union where every member it may be fits.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{

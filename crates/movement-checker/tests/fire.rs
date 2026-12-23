@@ -5,7 +5,10 @@
 //!
 //! `chat`: Channels → Messages, for the listen a fire cannot reach.
 
-use movement_checker::{CheckOptions, Diagnostic, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::{CheckOptions, Diagnostic};
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 

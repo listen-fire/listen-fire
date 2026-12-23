@@ -3,9 +3,12 @@
 //! shaped graphs, walks, listens and their time zones, library imports, a
 //! write's absent field, and a retired read of a resource.
 
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
 use movement_checker::families::values::{WriteFieldAbsence, write_field_absence};
 use movement_checker::types::field::{Ty, maybe_absent};
-use movement_checker::{CheckOptions, check_source};
+use movement_checker::CheckOptions;
 use movement_parser::ast::{ExprSlot, FieldEntry, Loc, Span};
 use movement_parser::catalog::types::CatalogSnapshot;
 

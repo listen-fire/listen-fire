@@ -6,10 +6,13 @@
 //! asked (the call wrote the value in UTC; movement-engine's
 //! embed::to_iso_value holds the differences).
 
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
 #[path = "support/places.rs"]
 mod places;
 use places::{Diagnostic, applied, is_safe};
-use movement_checker::{CheckOptions, check_source};
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{

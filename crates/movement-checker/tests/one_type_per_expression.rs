@@ -4,7 +4,10 @@
 //! argument, a return, a write's field and a member read all give the same
 //! answer for `x = E; … x …` as for `… E …`.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 /// `Company`: a name and a `Stage`. `Deal`: a name.

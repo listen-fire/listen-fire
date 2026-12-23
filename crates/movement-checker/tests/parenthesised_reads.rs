@@ -5,7 +5,10 @@
 //! plugin call's answer. Each pair is compared through the words a declared
 //! type that does not fit draws, which spell the read's type.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 

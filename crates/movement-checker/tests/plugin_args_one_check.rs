@@ -5,7 +5,10 @@
 //! errors are compared: a warning about the program around the call (a
 //! function no listen fires) is not the call's.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 

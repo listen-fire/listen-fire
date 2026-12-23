@@ -5,7 +5,10 @@
 //! a call nested in an expression is bound first (MOV_CALL_NESTED), and the
 //! plan orders each AND and OR so a host is asked last.
 
-use movement_checker::{CheckOptions, Diagnostic, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::{CheckOptions, Diagnostic};
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::listen_plan::ListenPlan;
 use movement_parser::lowering::expression::{Expression, LogicalOp};

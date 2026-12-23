@@ -7,6 +7,8 @@
 //! never a call's result. A map's member is one entry, `d.a` or `d["a"]`.
 //! The refusal's fix is `?.`, safe: the two read alike.
 
+#[path = "support/sides.rs"]
+mod sides;
 use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::Value;
@@ -20,7 +22,7 @@ fn diagnostics(body: &str) -> (String, Vec<movement_checker::Diagnostic>) {
     let source = format!("import {{ at as m }} from adapters\nat = connect m\nfunction go() {{\n{body}\n}}\n");
     let catalog = CatalogSnapshot::load(CATALOG).unwrap();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    let found = movement_checker::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let found = sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
     (source, found.into_iter().filter(|d| d.severity.is_none()).collect())
 }
 
@@ -258,7 +260,7 @@ fn a_refused_read_is_never_called_an_always_present_test() {
         let source = format!("import {{ at as m }} from adapters\nat = connect m\nfunction go() {{\n{body}\n}}\n");
         let catalog = CatalogSnapshot::load(CATALOG).unwrap();
         let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-        let found = movement_checker::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let found = sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         found.into_iter().map(|d| d.code).collect()
     };
     for body in [
@@ -281,7 +283,7 @@ fn a_field_is_read_off_a_parenthesised_value() {
         let source = format!("function go(a: <{{ Name: text }} | null>, b: <{{ Name: text }}>, c: <{{ Name: text }} | null>, j: <json>, t: <text>, l: <text[]>) {{\n{body}\n}}\n");
         let catalog = CatalogSnapshot::load(CATALOG).unwrap();
         let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-        let found = movement_checker::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let found = sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         found.into_iter().map(|d| format!("{} {}", d.code, d.message)).collect()
     };
     // The type of the read: the key's, and absent through `?.` of a value that may be.

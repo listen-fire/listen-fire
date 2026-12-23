@@ -14,7 +14,10 @@
 //! (`id`, `def`, both text) hands back a record with `Stacks`, imported both
 //! as a package's member (`game.stacksOf`) and by its own name.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 

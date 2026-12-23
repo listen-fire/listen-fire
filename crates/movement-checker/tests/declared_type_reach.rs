@@ -4,7 +4,10 @@
 //! `null`, an absent value; a field written set-if-empty (`?:`), judged as a
 //! required one is, its absence aside.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 /// `Company`: `Stage` ("Seed" | "Series A") and a name. `Deal`: `Phase`,

@@ -4,7 +4,10 @@
 //! takes one input by position, a record with typed members; the function
 //! takes one parameter of that record type.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const RECORD_INPUT: &str = r#"{"adapters":{},"credentials":{},"plugins":{

@@ -4,7 +4,10 @@
 //! return, a closure's parameter and return, a typed variable) and on both
 //! planes (a plain value type and a record type).
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 /// `Company`: `Stage` ("Seed" | "Series A") and a name. `Deal`: a name.

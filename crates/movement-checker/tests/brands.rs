@@ -4,7 +4,10 @@
 //! schema and a plugin's signature declare one; any operation on a branded
 //! value drops it, and binding or passing it keeps it.
 
-use movement_checker::{CheckOptions, Diagnostic, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::{CheckOptions, Diagnostic};
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 

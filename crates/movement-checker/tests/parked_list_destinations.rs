@@ -5,7 +5,10 @@
 //! for. A plugin's argument is not parked (ruled 23 December): it is refused
 //! as a function's argument is.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
 

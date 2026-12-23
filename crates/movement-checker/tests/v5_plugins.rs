@@ -4,7 +4,10 @@
 //! rewrite. The TypeScript twin is
 //! lf-platform's packages/legacy-lang/checker/__test__/v5_plugins.unit.test.ts.
 
-use movement_checker::{CheckOptions, Diagnostic, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::{CheckOptions, Diagnostic};
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{

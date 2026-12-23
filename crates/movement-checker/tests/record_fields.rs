@@ -14,8 +14,11 @@
 //! `refinements`), the table's `Changes` land on `Candidates Change`, whose
 //! rows are `Candidates`. `Record` is the live row, an edge.
 
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
 use movement_checker::slots::expression_of_text;
-use movement_checker::{CheckOptions, check_source};
+use movement_checker::CheckOptions;
 use movement_parser::catalog::helpers::refinement_key;
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::lowering::expression::{Expression, TraversalStep};

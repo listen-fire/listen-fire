@@ -7,6 +7,9 @@
 //! whose handler may finish may be absent.
 //! Each refusal is said once, and its remedy checks clean.
 
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
 #[path = "support/places.rs"]
 mod places;
 use movement_parser::catalog::types::CatalogSnapshot;

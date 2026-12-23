@@ -4,7 +4,10 @@
 //! verdict, and where refused the same words but for the callee's name and
 //! its place ("(in its settings)").
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 type Said = Vec<(String, bool, String)>;

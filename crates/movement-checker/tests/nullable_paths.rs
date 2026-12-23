@@ -14,7 +14,10 @@
 //! and `Owner` (another Row). `m` is a parameter, always present; `a` is a
 //! record a walk may not find.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::{Value, json};
 
