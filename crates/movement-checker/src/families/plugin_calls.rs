@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use movement_parser::ast::{CallArg, CallStatement, Span};
-use movement_parser::catalog::plugin_args::PluginCallSite;
+use movement_parser::catalog::plugin_args::{PluginCallSite, PluginCount, PluginCountProblem};
 use movement_parser::catalog::types::{FieldType as SchemaFieldType, PluginOutput, PluginSpec};
 use movement_parser::lowering::expression::Expression;
 
@@ -137,14 +137,12 @@ fn answered_or_none(callee: &str, fields: &movement_parser::catalog::types::JsMa
 /// (`judge_plugin_args`); the call's value is the output the plugin declares.
 pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec): (&str, &PluginSpec), (args, operands): (&[Expression], &[Option<Ty>]), position: Option<&Position>) -> Option<Ty> {
     let params = spec.positional_params(PluginCallSite::Plain);
-    if operands.len() < params.len() {
-        let missing: Vec<String> = params[operands.len()..].iter().map(|p| format!("'{p}'")).collect();
-        let which = if missing.len() == 1 { "the required argument" } else { "required arguments" };
-        typing.report(codes::THROUGH_ARG_MISSING, format!("'{callee}' is missing {which} {}", missing.join(", ")));
-    }
-    if operands.len() > params.len() {
-        let takes = params.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ");
-        typing.report(codes::THROUGH_BAD_ARG, format!("'{callee}' takes {} argument{} ({takes}), and is given {}", params.len(), if params.len() == 1 { "" } else { "s" }, operands.len()));
+    if let Some(problem) = spec.count_problem(PluginCallSite::Plain, (operands.len(), false, &[])) {
+        let code = match problem.count {
+            PluginCount::TooFew { .. } => codes::THROUGH_ARG_MISSING,
+            PluginCount::TooMany => codes::THROUGH_BAD_ARG,
+        };
+        typing.report(code, spec.count_message(callee, PluginCallSite::Plain, &problem));
     }
     for ((param, value), arg) in params.iter().zip(operands).zip(args) {
         let pending = PendingPluginArg {
@@ -190,7 +188,6 @@ impl Checker<'_> {
         // before this reads them (`bind_plugin_call`).
         let supplied: HashSet<&str> = call.args.iter().filter_map(CallArg::name).collect();
         let stage_only = self.refuse_plain_plugin_call(call, spec.as_ref(), &supplied);
-        self.report_plugin_missing_args(&call.callee, spec.as_ref(), &supplied, call.span);
         let types = PluginArgTypes::of(spec.as_ref(), PluginCallSite::Plain);
         for arg in &call.args {
             let Some(name) = arg.name() else { continue };
@@ -217,9 +214,9 @@ impl Checker<'_> {
     }
 
     /// `bindPluginCall`: a plugin's call with arguments by position, each
-    /// misfit reported; `None` where there is nothing to bind. A call still
-    /// written with named arguments leaves the plugin's order for the
-    /// parser's finding's fix.
+    /// misfit and a wrong count of arguments reported; `None` where there is
+    /// nothing to bind. A call still written with named arguments leaves the
+    /// plugin's order for the parser's finding's fix.
     pub fn bind_plugin_call(&mut self, call: &CallStatement, scope: crate::scope::ScopeId) -> Option<CallStatement> {
         let callee = call.callee.clone();
         let crate::scope::Resolution::Found(id) = self.scopes.resolve(scope, &callee) else { return None };
@@ -227,18 +224,57 @@ impl Checker<'_> {
             return None;
         }
         let spec = self.plugin_spec_of(id, &call.callee)?;
-        let first = call.args.first()?;
-        if first.name().is_some() {
+        let named_first = call.args.first().filter(|first| first.name().is_some());
+        if let Some(first) = named_first {
             let at = first.span().start;
             self.named_orders.insert((at.line, at.col), plugin_arg_order(&spec, PluginCallSite::Plain));
+        }
+        if self.report_record_for_positions(call, &spec) {
             return None;
         }
         let bound = spec.bind_args(PluginCallSite::Plain, &call.args);
-        let positional = spec.positional_params(PluginCallSite::Plain);
-        for misfit in &bound.misfits {
-            self.report(codes::THROUGH_BAD_ARG, misfit.message(&call.callee, &positional), misfit.span());
+        if named_first.is_none() {
+            for misfit in &bound.misfits {
+                self.report(codes::THROUGH_BAD_ARG, misfit.message(&call.callee), misfit.span());
+            }
         }
-        Some(CallStatement { args: bound.args, ..call.clone() })
+        if let Some(problem) = &bound.count {
+            self.report_plugin_count(&call.callee, (&spec, PluginCallSite::Plain), problem, call.span);
+        }
+        (!call.args.is_empty() && named_first.is_none()).then(|| CallStatement { args: bound.args, ..call.clone() })
+    }
+
+    /// A wrong count of a plugin's arguments, where the one judgement
+    /// (`PluginSpec::count_problem`) found it: a function's arity, worded as a
+    /// function's is, then what only a plugin has. A too many one is at the
+    /// first argument past them.
+    pub(crate) fn report_plugin_count(&mut self, callee: &str, (spec, site): (&PluginSpec, PluginCallSite), problem: &PluginCountProblem, call_span: Span) {
+        let (code, span) = match problem.count {
+            PluginCount::TooFew { .. } => (codes::THROUGH_ARG_MISSING, call_span),
+            PluginCount::TooMany => (codes::THROUGH_BAD_ARG, problem.at.unwrap_or(call_span)),
+        };
+        self.report(code, spec.count_message(callee, site, problem), span);
+    }
+
+    /// One record handed where a plugin takes several inputs by position and
+    /// the first takes no record: the call counted as a function's is, with
+    /// the call by position (the diagnostic's fix where the record's keys are
+    /// exactly the inputs). The only report for such a call. Whether it
+    /// fired.
+    fn report_record_for_positions(&mut self, call: &CallStatement, spec: &PluginSpec) -> bool {
+        let [only] = call.args.as_slice() else { return false };
+        let params = spec.positional_params(PluginCallSite::Plain);
+        let Some(first) = params.first().filter(|_| params.len() > 1) else { return false };
+        let declared = spec.arg_types.as_ref().and_then(|types| types.0.get(*first));
+        if only.name().is_some() || takes_a_record(declared) {
+            return false;
+        }
+        let Some(members) = movement_parser::catalog::plugin_args::record_members(only) else { return false };
+        let (written, exact) = spec.written_by_position(&call.callee, PluginCallSite::Plain, &members);
+        let message = format!("{}, a record — write it by position: {written}", spec.arity_message(&call.callee, PluginCallSite::Plain, 1));
+        let fix = exact.then(|| serde_json::json!({ "edits": [{ "span": call.span, "text": written }] }));
+        self.push(crate::diagnostic::Diagnostic { fix, ..crate::diagnostic::Diagnostic::error(codes::THROUGH_ARG_MISSING, message, call.span) });
+        true
     }
 
     /// `refusePlainPluginCall`: whether this plugin can only run as an
@@ -287,17 +323,6 @@ impl Checker<'_> {
         }
         let list = if accepted.is_empty() { String::new() } else { format!(" — it accepts: {}", accepted.join(", ")) };
         self.report(codes::THROUGH_BAD_ARG, format!("'{name}' does not accept an argument '{arg}'{list}"), span);
-    }
-
-    /// `reportPluginMissingArgs`: a required argument the call never supplies.
-    pub fn report_plugin_missing_args(&mut self, name: &str, spec: Option<&PluginSpec>, supplied: &HashSet<&str>, span: Span) {
-        let missing: Vec<&String> = spec.and_then(|s| s.required_args.as_ref()).into_iter().flatten().filter(|a| !supplied.contains(a.as_str())).collect();
-        if missing.is_empty() {
-            return;
-        }
-        let which = if missing.len() == 1 { "the required argument" } else { "required arguments" };
-        let listed = missing.iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(", ");
-        self.report(codes::THROUGH_ARG_MISSING, format!("'{name}' is missing {which} {listed}"), span);
     }
 
     /// `reportPluginArgType`: an argument that is not an expression, against
@@ -600,6 +625,12 @@ fn file_below_whole(ty: Option<&Ty>) -> Option<HeldHandle> {
         Ty::File => None,
         _ => crate::types::field::handle_within(Some(ty), &HandleKinds { record: true, file: false }.walk()),
     }
+}
+
+/// An input that takes a record as its whole argument: structured data, no
+/// declared type, or a record type.
+fn takes_a_record(declared: Option<&SchemaFieldType>) -> bool {
+    declared.is_none_or(|declared| matches!(strip_absent(&unbranded(&Ty::from_schema(declared))), Ty::Json | Ty::Dict { .. }))
 }
 
 /// Structured data, or no declared type: the plugin takes a record's fields.

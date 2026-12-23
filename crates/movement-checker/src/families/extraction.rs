@@ -264,9 +264,11 @@ impl Checker<'_> {
             self.named_orders.insert((at.line, at.col), crate::families::plugin_calls::plugin_arg_order(spec, PluginCallSite::Stage));
         }
         let bound = spec.bind_stage_args(plugin);
-        let positional = spec.positional_params(PluginCallSite::Stage);
         for misfit in &bound.misfits {
-            self.report(codes::THROUGH_BAD_ARG, misfit.message(&plugin.plugin, &positional), misfit.span());
+            self.report(codes::THROUGH_BAD_ARG, misfit.message(&plugin.plugin), misfit.span());
+        }
+        if let Some(problem) = &bound.count {
+            self.report_plugin_count(&plugin.plugin, (spec, PluginCallSite::Stage), problem, plugin.span);
         }
         bound.args
     }
@@ -306,9 +308,7 @@ impl Checker<'_> {
             self.absorb_suspend(effects.suspend == Some(true));
         }
         let args = self.bind_plugin_stage(plugin, spec.as_ref());
-        let supplied: HashSet<&str> = args.iter().map(|a| a.name.as_str()).collect();
         let types = crate::families::plugin_calls::PluginArgTypes::of(spec.as_ref(), movement_parser::catalog::plugin_args::PluginCallSite::Stage);
-        self.report_plugin_missing_args(&plugin.plugin, spec.as_ref(), &supplied, plugin.span);
         for arg in &args {
             self.report_plugin_bad_arg(&plugin.plugin, spec.as_ref(), &arg.name, arg.value.span, false);
             // Held to what the plugin takes exactly as a plain call's argument is.

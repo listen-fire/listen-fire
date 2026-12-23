@@ -80,7 +80,7 @@ fn the_bound_call_is_checked_as_the_named_one_is() {
     assert_eq!(codes(&current_form("  r = research(n)\n  p = fetchUrl(r)")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
     assert_eq!(codes(&current_form("  r = research(n)\n  p = fetchUrl(u, { email: r })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
     let extra = check(&current_form("  p = fetchUrl(u, s)"));
-    assert_eq!(extra[0].message, "'fetchUrl' takes one argument by position (url), then its settings as one record `{ name: value }` — this argument is past them");
+    assert_eq!(extra[0].message, "'fetchUrl' takes 1 argument by position (url), then its settings as one record, got 2");
     assert_eq!((extra[0].span.start.line, extra[0].span.start.col), (4, 19));
     let past = check(&current_form("  p = fetchUrl(u, { email: s }, s)"));
     assert_eq!((past[0].span.start.col, past[0].span.end.col), (33, 34));

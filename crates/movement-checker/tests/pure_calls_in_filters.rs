@@ -122,6 +122,15 @@ fn a_pure_plugin_call_checks_in_a_listen_filter() {
 }
 
 #[test]
+fn a_wrong_count_in_a_filter_reads_as_a_call_statement_does() {
+    let message = |found: &[Diagnostic]| found.iter().map(|d| (d.code.clone(), d.message.clone())).collect::<Vec<_>>();
+    let many = listen("t.isMember(m.`User Email`, m.Name)");
+    assert_eq!(message(&many), vec![("MOV_THROUGH_BAD_ARG".to_string(), "'t.isMember' takes 1 argument by position (e), got 2".to_string())]);
+    let few = wait("t.isMember()");
+    assert_eq!(message(&few), vec![("MOV_THROUGH_ARG_MISSING".to_string(), "'t.isMember' takes 1 argument by position (e), got 0. It is missing 'e'".to_string())]);
+}
+
+#[test]
 fn an_impure_plugin_in_a_filter_is_refused() {
     let found = listen("m.Channel == \"C1\" AND t.isGuest(m.`User Email`)");
     assert_eq!(codes(&found), ["MOV_LISTEN_IMPURE_WHERE"], "{found:#?}");

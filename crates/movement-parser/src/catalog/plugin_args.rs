@@ -22,8 +22,6 @@ pub enum PluginCallSite {
 /// A positional call that does not fit the plugin's parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PluginArgMisfit {
-    /// An argument past the positional parameters that is not the settings record.
-    Extra { span: Span },
     /// A settings key that names a parameter taken by position.
     SettingIsPositional { name: String, span: Span },
     /// A settings record member that is not `name: value`.
@@ -33,21 +31,13 @@ pub enum PluginArgMisfit {
 impl PluginArgMisfit {
     pub fn span(&self) -> Span {
         match self {
-            PluginArgMisfit::Extra { span } | PluginArgMisfit::SettingIsPositional { span, .. } | PluginArgMisfit::SettingNotNamed { span } => *span,
+            PluginArgMisfit::SettingIsPositional { span, .. } | PluginArgMisfit::SettingNotNamed { span } => *span,
         }
     }
 
     /// What is wrong, in the words both checkers report (MOV_THROUGH_BAD_ARG).
-    pub fn message(&self, callee: &str, positional: &[&str]) -> String {
+    pub fn message(&self, callee: &str) -> String {
         match self {
-            PluginArgMisfit::Extra { .. } => {
-                let by_position = match positional {
-                    [] => "no argument by position".to_string(),
-                    [one] => format!("one argument by position ({one})"),
-                    many => format!("{} arguments by position ({})", many.len(), many.join(", ")),
-                };
-                format!("'{callee}' takes {by_position}, then its settings as one record `{{ name: value }}` — this argument is past them")
-            }
             PluginArgMisfit::SettingIsPositional { name, .. } => {
                 format!("'{name}' is an argument '{callee}' takes by position — write it in its place, not in the settings record")
             }
@@ -56,11 +46,30 @@ impl PluginArgMisfit {
     }
 }
 
+/// How a call's count of arguments is wrong.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginCount {
+    /// Inputs taken by position that no argument fills, by name.
+    TooFew { missing: Vec<String> },
+    /// An argument past the inputs taken by position and the one settings record.
+    TooMany,
+}
+
+/// A call's wrong count of arguments: how it is wrong, how many were handed
+/// (written by position or by name), and where the first extra one is written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginCountProblem {
+    pub count: PluginCount,
+    pub got: usize,
+    pub at: Option<Span>,
+}
+
 /// A call's arguments, bound to the plugin's parameters by name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginArgBinding {
     pub args: Vec<CallArg>,
     pub misfits: Vec<PluginArgMisfit>,
+    pub count: Option<PluginCountProblem>,
 }
 
 /// `EXTRACTED_RECORD_PARAM`: the parameter a plain call hands a plugin fed
@@ -100,15 +109,75 @@ impl PluginSpec {
         fed.into_iter().chain(self.args.iter().filter(|a| required.contains(a)).map(String::as_str)).collect()
     }
 
+    /// The one judgement of how many arguments a call hands: `given` are
+    /// written by position, `settings` says the one past the inputs taken by
+    /// position is the settings record, and `named` are the inputs written by
+    /// name. An input fed by an extraction is reported by that refusal, not here.
+    pub fn count_problem(&self, site: PluginCallSite, (given, settings, named): (usize, bool, &[&str])) -> Option<PluginCountProblem> {
+        let params = self.positional_params(site);
+        let got = given + named.len();
+        if given > params.len() + usize::from(settings) {
+            return Some(PluginCountProblem { count: PluginCount::TooMany, got, at: None });
+        }
+        let fed: Vec<&str> = match site {
+            PluginCallSite::Plain => self.fed_args.iter().flatten().filter(|fed| fed.required == Some(true)).map(|fed| fed.name.as_str()).collect(),
+            PluginCallSite::Stage => Vec::new(),
+        };
+        let missing: Vec<String> = params.iter().skip(given).filter(|param| !named.contains(param) && !fed.contains(param)).map(|param| param.to_string()).collect();
+        (!missing.is_empty()).then_some(PluginCountProblem { count: PluginCount::TooFew { missing }, got, at: None })
+    }
+
+    /// What is wrong with the count, as a function's arity is worded
+    /// (`'f' takes 4 arguments, got 2`), then what only a plugin has: the
+    /// inputs' names, that they go by position, the settings record, and
+    /// which inputs are missing.
+    pub fn count_message(&self, callee: &str, site: PluginCallSite, problem: &PluginCountProblem) -> String {
+        let takes = format!("'{callee}' takes {}", self.spell_positions(site));
+        let got = problem.got;
+        match &problem.count {
+            PluginCount::TooFew { missing } => format!("{}. It is missing {}", self.arity_message(callee, site, got), missing.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ")),
+            PluginCount::TooMany if self.takes_settings(site) => format!("{takes}, then its settings as one record, got {got}"),
+            PluginCount::TooMany => self.arity_message(callee, site, got),
+        }
+    }
+
+    /// `'convert' takes 4 arguments by position (amount, base, target, date), got 2`.
+    pub fn arity_message(&self, callee: &str, site: PluginCallSite, got: usize) -> String {
+        format!("'{callee}' takes {}, got {got}", self.spell_positions(site))
+    }
+
+    /// `4 arguments by position (amount, base, target, date)`.
+    pub fn spell_positions(&self, site: PluginCallSite) -> String {
+        match self.positional_params(site).as_slice() {
+            [] => "0 arguments by position".to_string(),
+            [one] => format!("1 argument by position ({one})"),
+            many => format!("{} arguments by position ({})", many.len(), many.join(", ")),
+        }
+    }
+
+    /// Whether the plugin has inputs a call writes in its settings record.
+    pub fn takes_settings(&self, site: PluginCallSite) -> bool {
+        let positional = self.positional_params(site);
+        let fed = self.fed_args.iter().flatten().map(|f| &f.name).filter(|_| site == PluginCallSite::Plain);
+        self.args.iter().chain(fed).any(|arg| !positional.contains(&arg.as_str()))
+    }
+
     /// `bindPluginArgs`: positional arguments named by `positional_params`;
     /// the argument after those, written as a record literal, is the
     /// settings, each entry a named argument whose value is its own slot;
-    /// any further one is a misfit. A named argument stays as written.
+    /// any further one is not bound, and the count says so
+    /// (`count_problem`). A named argument stays as written.
     pub fn bind_args(&self, site: PluginCallSite, args: &[CallArg]) -> PluginArgBinding {
+        self.bind(site, args, &[])
+    }
+
+    /// `bind_args`, for a call some of whose arguments are written by name
+    /// elsewhere (`named_elsewhere`): a stage keeps those apart.
+    fn bind(&self, site: PluginCallSite, args: &[CallArg], named_elsewhere: &[&str]) -> PluginArgBinding {
         let params = self.positional_params(site);
         let positional: Vec<&CallArg> = args.iter().filter(|a| a.name().is_none()).collect();
         let settings = positional.get(params.len()).and_then(|arg| record_literal(arg));
-        let mut binding = PluginArgBinding { args: Vec::new(), misfits: Vec::new() };
+        let mut binding = PluginArgBinding { args: Vec::new(), misfits: Vec::new(), count: None };
         let mut at = 0;
         for arg in args {
             if arg.name().is_some() {
@@ -121,11 +190,13 @@ impl PluginSpec {
                 binding.args.push(arg.clone().named(param));
                 continue;
             }
-            match &settings {
-                Some(record) if index == params.len() => bind_settings(record, &params, &mut binding),
-                _ => binding.misfits.push(PluginArgMisfit::Extra { span: arg.span() }),
+            if let (Some(record), true) = (&settings, index == params.len()) {
+                bind_settings(record, &params, &mut binding);
             }
         }
+        let named: Vec<&str> = args.iter().filter_map(CallArg::name).chain(named_elsewhere.iter().copied()).collect();
+        let first_extra = positional.get(params.len() + usize::from(settings.is_some())).map(|arg| arg.span());
+        binding.count = self.count_problem(site, (positional.len(), settings.is_some(), &named)).map(|problem| PluginCountProblem { at: first_extra, ..problem });
         binding
     }
 }
@@ -135,6 +206,7 @@ impl PluginSpec {
 pub struct StageArgBinding {
     pub args: Vec<NamedArg>,
     pub misfits: Vec<PluginArgMisfit>,
+    pub count: Option<PluginCountProblem>,
 }
 
 impl PluginSpec {
@@ -142,13 +214,14 @@ impl PluginSpec {
     /// with the stage's positional parameters (never a fed one).
     pub fn bind_stage_args(&self, stage: &PluginCall) -> StageArgBinding {
         let args: Vec<CallArg> = stage.positional.iter().map(|slot| CallArg::Expr { name: None, expr: slot.clone() }).collect();
-        let bound = self.bind_args(PluginCallSite::Stage, &args);
+        let written: Vec<&str> = stage.args.iter().map(|arg| arg.name.as_str()).collect();
+        let bound = self.bind(PluginCallSite::Stage, &args, &written);
         let named = bound.args.into_iter().filter_map(|arg| match arg {
             CallArg::Expr { name: Some(name), expr } => Some(NamedArg { name, value: expr, is_type: None }),
             // Binding names an expression and makes nothing else.
             _ => None,
         });
-        StageArgBinding { args: stage.args.iter().cloned().chain(named).collect(), misfits: bound.misfits }
+        StageArgBinding { args: stage.args.iter().cloned().chain(named).collect(), misfits: bound.misfits, count: bound.count }
     }
 }
 
@@ -185,5 +258,40 @@ fn bind_settings(record: &RecordLiteral<'_>, params: &[&str], binding: &mut Plug
             MapMember::Entry { key: MapKey::String(key), .. } => binding.misfits.push(PluginArgMisfit::SettingNotNamed { span: span_of(key.at.start, key.at.end) }),
             MapMember::Spread(spread) => binding.misfits.push(PluginArgMisfit::SettingNotNamed { span: span_of(spread.at.start, spread.at.end) }),
         }
+    }
+}
+
+/// What a lone record literal argument holds, as `name: value` text in the
+/// order written; `None` where the argument is not a record literal or one
+/// of its entries is not `name: value`.
+pub fn record_members(arg: &CallArg) -> Option<Vec<(String, String)>> {
+    let record = record_literal(arg)?;
+    let src = Utf16::new(&record.slot.raw);
+    let MExpr::Map { entries, .. } = &record.tree else { return None };
+    entries
+        .iter()
+        .map(|member| match member {
+            MapMember::Entry { key: MapKey::Name(key), value } => {
+                let at = value.at();
+                Some((key.text.clone(), src.text(at.start, at.end)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+impl PluginSpec {
+    /// The call written by position from a record's members: each
+    /// positional input's value in the declared order, where the record's
+    /// keys are exactly those inputs; else the call with the inputs' names.
+    pub fn written_by_position(&self, callee: &str, site: PluginCallSite, members: &[(String, String)]) -> (String, bool) {
+        let params = self.positional_params(site);
+        let exact = members.len() == params.len() && params.iter().all(|param| members.iter().filter(|(key, _)| key == param).count() == 1);
+        let values: Vec<String> = if exact {
+            params.iter().filter_map(|param| members.iter().find(|(key, _)| key == param).map(|(_, text)| text.clone())).collect()
+        } else {
+            params.iter().map(|param| param.to_string()).collect()
+        };
+        (format!("{callee}({})", values.join(", ")), exact)
     }
 }

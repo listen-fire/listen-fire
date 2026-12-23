@@ -80,12 +80,13 @@ impl Run<'_> {
             Some(spec) if args.iter().any(|arg| arg.name().is_none()) => {
                 let callable = spec.as_called();
                 let bound = callable.bind_args(PluginCallSite::Plain, args);
-                if !bound.misfits.is_empty() {
-                    let positional = callable.positional_params(PluginCallSite::Plain);
-                    return Err(Stop::Thrown(Failure::engine(
-                        "MOVENG_RUNTIME",
-                        format!("{} — the checker should have caught this", bound.misfits[0].message(written, &positional)),
-                    )));
+                let refused = match (&bound.count, bound.misfits.first()) {
+                    (Some(problem), _) => Some(callable.count_message(written, PluginCallSite::Plain, problem)),
+                    (None, Some(misfit)) => Some(misfit.message(written)),
+                    (None, None) => None,
+                };
+                if let Some(refused) = refused {
+                    return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("{refused} — the checker should have caught this"))));
                 }
                 Some(bound.args)
             }

@@ -67,7 +67,7 @@ test('listen-fire check types jev.score and jev.classify: their answers, a missi
 
     const noQuestion = await checkWith(dir, ', "Is this company about robotics?")', ')');
     assert.equal(noQuestion.code, 1, noQuestion.out);
-    assert.match(noQuestion.out, /MOV_THROUGH_ARG_MISSING 'jev\.score' is missing the required argument 'question'/);
+    assert.match(noQuestion.out, /MOV_THROUGH_ARG_MISSING 'jev\.score' takes \d+ arguments by position \([^)]*\), got 1\. It is missing 'question'/);
 
     const systemRecord = await checkWith(dir, 'jev.classify({ name: company.Name }', 'jev.classify(company');
     assert.equal(systemRecord.code, 1, systemRecord.out);
