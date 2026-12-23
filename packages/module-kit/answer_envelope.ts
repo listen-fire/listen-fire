@@ -14,6 +14,7 @@ import type { BrowserSlot } from 'module-runtime/browser';
 import type { CredentialFields, AnyModuleDefinition, ModuleCredential, LentFiles, ModuleIdentities, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { limitedFetch } from './host_limits';
+import { budgetRefusalMayHaveApplied } from './write_after_requests';
 import type { ModelsFor } from './host_models';
 import { lentContext, noCredential } from './in_process';
 import { loadedModule, moduleManifest, type LoadedModule } from './manifest';
@@ -121,11 +122,9 @@ async function answerModuleMethod(loaded: LoadedModule, request: CheckedRequest)
 
 const MODULE_METHODS: ReadonlySet<MethodName> = new Set<MethodName>(['refreshCredential', 'invokePlugin', 'poll', 'runPeriodic']);
 
-const WRITE_METHODS: ReadonlySet<MethodName> = new Set<MethodName>(['createRecord', 'updateRecord', 'deleteRecord', 'linkRecords', 'unlinkRecords']);
-
 /** A write that sent its vendor a request and then had a model ask refused may have landed: a resumed run would send it again, so it is not answered as a budget refusal. */
 function writeAfterRequestsMayHaveApplied(method: MethodName, body: RpcResponseShape, requests: number): RpcResponseShape {
-  if (body.ok || body.error.code !== BUDGET_SPENT_CODE || requests === 0 || !WRITE_METHODS.has(method)) return body;
+  if (body.ok || body.error.code !== BUDGET_SPENT_CODE || !budgetRefusalMayHaveApplied(method, requests)) return body;
   return { ...body, error: { ...body.error, code: WRITE_MAY_HAVE_APPLIED_CODE } };
 }
 

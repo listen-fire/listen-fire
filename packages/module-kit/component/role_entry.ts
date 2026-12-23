@@ -1,14 +1,17 @@
 // The entry a WebAssembly component built for a host role exports (`lf.role`: models, judge, ocr, wake or files):
 // one slot request in, one answer out, answered by the same rules a served slot
 // module answers by (`module-runtime`'s `answerSlotRequest`), so the answer
-// function of a slot module plugs in unchanged. The module reaches out through
-// the component's global `fetch` and the host's `log` import, as an adapter
-// does, and is lent nothing else. The component's own file installs the
-// globals (`component/install`).
+// function of a slot module plugs in unchanged. Each call learns who it is from
+// its envelope, as an adapter's does (`component/call.ts`): the answer is handed
+// the call's `ctx.fetch`, which names the call on every request, and the call's
+// `ctx.config.baseUrlOverride`. One instance serves overlapping calls, so a
+// request sent through the global `fetch` names no call, and a Node host refuses
+// it. The component's own file installs the globals (`component/install`).
 
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 import { answerSlotRequest, SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
+import { lentToCall } from './call';
 import { startDrawing } from './random';
 
 /**
@@ -23,8 +26,10 @@ export const MAY_HAVE_STORED_CODE = 'may_have_stored';
 export interface ComponentRoleOptions {
   /** What the module answers `manifest` with. */
   manifest: WireSlotManifestShape;
-  /** The slot's answer for every other method. */
+  /** The slot's answer for every other method, handed each call's `ctx`. */
   answer: SlotAnswer;
+  /** What a call's `ctx.fetch` sends through: the component's global `fetch` when it is read, by default. */
+  fetch?: typeof fetch;
   /** Asked of the settings a `manifest` request carries (what `connect` and `check` hand the module), before the manifest is answered: a throw refuses the request by its text, so a setting that is wrong fails there and not at the first read. It must send no request. */
   checkSettings?: (settings: Record<string, unknown>) => void;
 }
@@ -57,7 +62,8 @@ function settingsRefusal(options: ComponentRoleOptions, request: unknown): strin
 
 /**
  * The role's export of a component built from `options`: `handle` takes the
- * slot request `{ protocolVersion, method, params, settings }` as text and
+ * slot request `{ protocolVersion, method, params, settings }` (and the host
+ * part, `lfHost`, a host lends the call through) as text and
  * answers `{ ok, result }` or `{ ok: false, error }` as text. Whatever goes
  * wrong inside it becomes an answer: an error escaping `handle` traps the
  * component, and the host then never sees its message.
@@ -74,9 +80,12 @@ export function componentRole(options: ComponentRoleOptions): { handle(envelope:
           // The parser's message may quote the envelope, whose settings hold keys.
           return refusal('bad_request', 'the request is not JSON');
         }
+        const own: typeof fetch = (input, init) => (options.fetch ?? fetch)(input, init);
+        const call = lentToCall(parsed, { fetch: own });
         const refused = settingsRefusal(options, parsed);
         if (refused !== undefined) return refused;
-        const answered = await answerSlotRequest(options.manifest, options.answer, parsed);
+        const ctx = { fetch: call.fetch, config: call.baseUrlOverride === undefined ? {} : { baseUrlOverride: call.baseUrlOverride } };
+        const answered = await answerSlotRequest(options.manifest, options.answer, parsed, ctx);
         if (answered.status !== 200) return refusal('bad_request', 'the request is not the slot protocol\'s envelope');
         if (!carriesOnlyAnObject(answered.body)) return refusal('module_error', 'the answer is not an object');
         return JSON.stringify(answered.body);

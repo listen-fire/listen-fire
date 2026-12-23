@@ -9,7 +9,7 @@ import {
   KNOWN_ATTIO_ATTRIBUTE_TYPES,
 } from './attributes';
 import { reportAttioFieldRejected } from './field_rejections';
-import { RetriesExhaustedError, declaredRequests, isPolicyRefusal, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, declaredRequests, endedByHost, isPolicyRefusal, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { multipartForm, type MultipartForm } from 'module-kit/multipart';
@@ -724,6 +724,8 @@ class AttioAPIClient implements AttioConfigurer {
           startingDelayMs: INITIAL_DELAY,
           timeMultiple: TIME_MULTIPLE, // 1s, 5s, 25s, 125s between the five tries
           retry: async (e, attempt) => {
+            // The call is over: another try is another request the host refuses, and the wait before it keeps the module's task alive.
+            if (endedByHost(e)) return false;
             if (e instanceof RetriesExhaustedError || e instanceof WriteMayHaveAppliedError || (e instanceof WriteNotAppliedError && !(e instanceof AttioWriteRefusedError))) {
               // The transport already retried and waited as Attio asked, or
               // stopped a write it could not safely send again.

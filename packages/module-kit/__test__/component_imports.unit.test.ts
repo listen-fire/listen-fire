@@ -3,12 +3,15 @@
 // back, and refused when the embedder's fetch followed one anyway. And the
 // random bytes Node lends a component.
 
+import { createServer, type Server } from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadComponentBytes } from '../component_host';
-import { componentImports, fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION, type ComponentCall, type HttpShim } from '../component_imports';
+import { CALL_MEMBER } from '../component/call';
+import { componentImports, fetchAsModule, getRandomBytes, importedNames, InstanceCalls, mayReach, modelsImport, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION, type ComponentCall, type HttpShim } from '../component_imports';
 import { lentAddress, originOf, type Origin } from '../lent_address';
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE, endedByHost, retryingFetch, vendorFileRefusal } from '../retry_fetch';
 
 function origin(text: string): Origin {
   const read = originOf(text);
@@ -201,16 +204,16 @@ test('a component that imports the random interface with no version is refused b
 });
 
 /** `wasi:http/client`'s `send` over calls `running`, with a shim whose refusals are plain objects. */
-function sender(running: Map<string, ComponentCall>) {
+function sender(running: Map<string, ComponentCall>, body: { readAll(): Promise<unknown> } | null = null) {
   const shim: HttpShim = {
     types: { Fields: {}, Request: {}, RequestOptions: {}, Response: {} },
     httpError: (tag, message) => ({ payload: { tag, val: message } }),
     httpErrorFrom: (error) => ({ payload: { tag: 'internal-error', val: String(error) } }),
     response: ({ status }) => ({ status }),
     schemeToString: (scheme) => scheme,
-    consumeBody: () => null,
+    consumeBody: () => body,
   };
-  const client: unknown = componentImports({ shim, reaches: [], reachesAnyHost: false, calls: { running } })['wasi:http/client'];
+  const client: unknown = componentImports({ shim, reaches: [], reachesAnyHost: false, calls: new InstanceCalls(running) })['wasi:http/client'];
   const send: unknown = typeof client === 'object' && client !== null ? Reflect.get(client, 'send') : undefined;
   if (typeof send !== 'function') throw new Error('no send');
   return (url: string, call?: string): Promise<unknown> => {
@@ -221,7 +224,7 @@ function sender(running: Map<string, ComponentCall>) {
       getAuthority: () => host,
       getPathWithQuery: () => pathname,
       getHeaders: () => ({ copyAll: () => headers }),
-      getMethod: () => ({ tag: 'GET' }),
+      getMethod: () => ({ tag: body === null ? 'GET' : 'POST' }),
       _resolve: () => {},
     };
     return Reflect.apply(send, client, [request]).then(
@@ -235,24 +238,147 @@ test("a request reaches only the origins lent to the call it names, and a reques
   const a = recording();
   const b = recording();
   const running = new Map<string, ComponentCall>([
-    ['call-a', { fetch: a.fetch, lent: [origin('http://127.0.0.1:5123')], log: { warn: () => {} } }],
-    ['call-b', { fetch: b.fetch, lent: [origin('http://127.0.0.1:5124')], log: { warn: () => {} } }],
+    ['call-a', { fetch: a.fetch, signal: new AbortController().signal, lent: [origin('http://127.0.0.1:5123')], log: { warn: () => {} } }],
+    ['call-b', { fetch: b.fetch, signal: new AbortController().signal, lent: [origin('http://127.0.0.1:5124')], log: { warn: () => {} } }],
   ]);
   const send = sender(running);
   expect(await send('http://127.0.0.1:5123/own', 'call-a')).toEqual({ status: 200 });
   // Tenant A's address on tenant B's call, while both are in flight.
   expect(await send('http://127.0.0.1:5123/stolen', 'call-b')).toEqual({ tag: 'HTTP-request-denied', val: undefined });
   expect(await send('http://127.0.0.1:5123/x')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/this one names no call/) });
-  expect(await send('http://127.0.0.1:5123/x', 'made-up')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names is not running/) });
+  expect(await send('http://127.0.0.1:5123/x', 'made-up')).toEqual({ tag: 'internal-error', val: HOST_CALL_ENDED });
   running.delete('call-a');
-  expect(await send('http://127.0.0.1:5123/x', 'call-a')).toEqual({ tag: 'internal-error', val: expect.stringMatching(/the call it names is not running/) });
+  expect(await send('http://127.0.0.1:5123/x', 'call-a')).toEqual({ tag: 'internal-error', val: HOST_CALL_ENDED });
   expect([a.asked.map(({ url }) => url), b.asked]).toEqual([['http://127.0.0.1:5123/own'], []]);
+});
+
+test("a request made after its call was let go is refused with the words the tool uses, and the kit's retry makes no further attempt", async () => {
+  const running = new Map<string, ComponentCall>([['call', { fetch: recording().fetch, signal: new AbortController().signal, lent: [origin('http://127.0.0.1:5123')], log: { warn: () => {} } }]]);
+  const send = sender(running);
+  running.delete('call');
+  const refused = await send('http://127.0.0.1:5123/x', 'call');
+  expect(refused).toEqual({ tag: 'internal-error', val: HOST_CALL_ENDED });
+  const val = Reflect.get(Object(refused), 'val');
+  expect(endedByHost(new Error(val))).toBe(true);
+  let attempts = 0;
+  const asking = retryingFetch(
+    (_input: string): Promise<Response> => {
+      attempts += 1;
+      return Promise.reject(new Error(val));
+    },
+    { sleep: () => Promise.resolve() },
+  );
+  await expect(asking('http://127.0.0.1:5123/x')).rejects.toThrow(HOST_CALL_ENDED);
+  expect(attempts).toBe(1);
+});
+
+test("a request cut in flight by its call's end says why in the tool's words: past the deadline, or ended", async () => {
+  const hangs: typeof fetch = (_input, init) =>
+    new Promise((_done, fail) => init?.signal?.addEventListener('abort', () => fail(init.signal?.reason), { once: true }));
+  for (const [why, said] of [[HOST_CALL_PAST_DEADLINE, HOST_CALL_PAST_DEADLINE], [HOST_CALL_ENDED, HOST_CALL_ENDED]] as const) {
+    const requests = new AbortController();
+    const running = new Map<string, ComponentCall>([['call', { fetch: hangs, signal: requests.signal, lent: [origin('http://127.0.0.1:5123')], log: { warn: () => {} } }]]);
+    const sent = sender(running)('http://127.0.0.1:5123/x', 'call');
+    await new Promise((done) => setTimeout(done, 20));
+    requests.abort(why);
+    expect(await sent).toEqual({ tag: 'internal-error', val: said });
+  }
+});
+
+/** `lf:module/host-models`'s `call` over calls `running` and the embedder's `models`; a refusal comes back as the text the import throws. */
+function asker(running: Map<string, ComponentCall>, models: (request: string) => Promise<string>) {
+  const door: unknown = modelsImport({ calls: new InstanceCalls(running), models });
+  const call: unknown = typeof door === 'object' && door !== null ? Reflect.get(door, 'call') : undefined;
+  if (typeof call !== 'function') throw new Error('no host-models call');
+  return (request: Record<string, unknown>): Promise<unknown> =>
+    Reflect.apply(call, door, [JSON.stringify(request)]).then(
+      (answer: unknown) => answer,
+      (refused: unknown) => ({ refused }),
+    );
+}
+
+const ASK = { label: 'asker.name-it', system: 'Name it', userMessage: 'Vireo' };
+const oneCall = (signal = new AbortController().signal) => new Map<string, ComponentCall>([['call', { fetch: recording().fetch, signal, lent: [], log: { warn: () => {} } }]]);
+
+test("a models ask that names a running call reaches the embedder's models without the member that names it", async () => {
+  const seen: unknown[] = [];
+  const ask = asker(oneCall(), async (request) => {
+    seen.push(JSON.parse(request));
+    return '{"text":"named","cost":[]}';
+  });
+  expect(await ask({ ...ASK, [CALL_MEMBER]: 'call' })).toBe('{"text":"named","cost":[]}');
+  expect(seen).toEqual([ASK]);
+});
+
+test("a models ask made after its call was let go is refused with the words the tool uses, and the embedder's models are not asked", async () => {
+  const seen: unknown[] = [];
+  const calls = oneCall();
+  const ask = asker(calls, async (request) => {
+    seen.push(request);
+    return '{"text":"never","cost":[]}';
+  });
+  calls.delete('call');
+  expect(await ask({ ...ASK, [CALL_MEMBER]: 'call' })).toEqual({ refused: HOST_CALL_ENDED });
+  expect(await ask({ ...ASK, [CALL_MEMBER]: 'made-up' })).toEqual({ refused: HOST_CALL_ENDED });
+  expect(seen).toEqual([]);
+});
+
+test("a models ask cut in flight by its call's end says why in the tool's words: past the deadline, or ended", async () => {
+  for (const why of [HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED]) {
+    const requests = new AbortController();
+    const asked = asker(oneCall(requests.signal), () => new Promise<string>(() => {}))({ ...ASK, [CALL_MEMBER]: 'call' });
+    await new Promise((done) => setTimeout(done, 20));
+    requests.abort(why);
+    expect(await asked).toEqual({ refused: why });
+  }
 });
 
 test("a request a call's unlent address refuses says why in that call's log, by name", async () => {
   const warned: string[] = [];
   const unlent = 'module "mcp": the address in "url" is http://127.0.0.1:9001; this host lends a credential\'s address over https on port 443 only (the embedding program allows others with lendAnyAddress)';
-  const running = new Map<string, ComponentCall>([['call', { fetch: recording().fetch, lent: [], unlent, log: { warn: (message) => warned.push(message) } }]]);
+  const running = new Map<string, ComponentCall>([['call', { fetch: recording().fetch, signal: new AbortController().signal, lent: [], unlent, log: { warn: (message) => warned.push(message) } }]]);
   expect(await sender(running)('http://127.0.0.1:9001/mcp', 'call')).toEqual({ tag: 'HTTP-request-denied', val: undefined });
   expect(warned).toEqual([`listen-fire refused this module's request to http://127.0.0.1:9001: ${unlent}`]);
+});
+
+/** A vendor that records every connection it is made and every request it is sent. */
+async function recordingVendor(): Promise<{ origin: string; connections: number; requests: number; close(): Promise<void> }> {
+  const seen = { connections: 0, requests: 0 };
+  const server: Server = createServer((_request, response) => {
+    seen.requests += 1;
+    response.end('ok');
+  });
+  server.on('connection', () => (seen.connections += 1));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('the vendor has no port');
+  const { port } = address;
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    get connections() {
+      return seen.connections;
+    },
+    get requests() {
+      return seen.requests;
+    },
+    close: () => new Promise<void>((done) => server.close(() => done())),
+  };
+}
+
+// Whether a write whose body is a file a vendor holds can have reached the vendor: the host reads a request's body whole before it
+// sends the request, so a body that is refused as it is opened sends nothing, not even a connection.
+test('a request whose body is a file the vendor holds is refused before anything is sent, and one with a readable body is sent', async () => {
+  const vendor = await recordingVendor();
+  try {
+    const running = new Map<string, ComponentCall>([['call', { fetch, signal: new AbortController().signal, lent: [origin(vendor.origin)], log: { warn: () => {} } }]]);
+    const refused = await sender(running, { readAll: () => Promise.reject(vendorFileRefusal('slack')) })(`${vendor.origin}/upload`, 'call');
+    expect(refused).toEqual({ tag: 'internal-error', val: expect.stringContaining(vendorFileRefusal('slack')) });
+    expect([vendor.connections, vendor.requests]).toEqual([0, 0]);
+
+    const sent = await sender(running, { readAll: async () => new Uint8Array([1, 2, 3]) })(`${vendor.origin}/upload`, 'call');
+    expect(sent).toEqual({ status: 200 });
+    expect(vendor.requests).toBe(1);
+  } finally {
+    await vendor.close();
+  }
 });

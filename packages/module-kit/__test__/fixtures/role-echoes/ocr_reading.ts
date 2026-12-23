@@ -4,7 +4,6 @@
 // `base_url_override`), the text is what that address answers to `POST /read`, so a test reads
 // what the host let the module reach. The price of a page is 0.001 dollars.
 
-import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
@@ -23,17 +22,17 @@ function pagesOf(contentType: string, bytes: Uint8Array): number {
   return (latin1.match(/\/Type \/Page(?![A-Za-z])/g) ?? []).length;
 }
 
-export const answer: SlotAnswer = async (method, params) => {
+export const answer: SlotAnswer = async (method, params, _settings, ctx) => {
   if (method === 'ocr.prices') return { perPage: PER_PAGE_MICRODOLLARS / 1_000_000 };
   if (method !== 'ocr.read') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
   const bytes = typeof params.bytes === 'string' ? fromBase64(params.bytes) : undefined;
   if (bytes === undefined) throw new SlotRefusal('bad_request', 'ocr.read: bytes: expected the file bytes, base64');
   const contentType = String(params.contentType);
   const pages = pagesOf(contentType, bytes);
-  const base = baseUrlOverride();
+  const base = ctx.config.baseUrlOverride;
   let text = `read ${bytes.length} bytes of ${contentType}`;
   if (base !== undefined) {
-    const fetched = await fetch(`${base.replace(/\/+$/, '')}/read`, { method: 'POST', body: JSON.stringify({ contentType, size: bytes.length, pages }) });
+    const fetched = await ctx.fetch(`${base.replace(/\/+$/, '')}/read`, { method: 'POST', body: JSON.stringify({ contentType, size: bytes.length, pages }) });
     text = String(JSON.parse(await fetched.text()).text);
   }
   return { text, pages, cost: [{ label: 'ocr-reading', microdollars: pages * PER_PAGE_MICRODOLLARS }] };

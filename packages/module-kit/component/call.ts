@@ -20,6 +20,10 @@ export const HOST_PART = 'lfHost';
 /** The request header naming the call a request belongs to. */
 export const CALL_HEADER = 'lf-call';
 
+/** The member of a model ask (`lf:module/host-models`) naming the call it is made for, as `CALL_HEADER` names a
+ *  request's: a host takes it out before the ask goes on, and refuses an ask of a call that has ended. */
+export const CALL_MEMBER = 'lfCall';
+
 /** What a host lends one call: who it is, and its user's base URL. */
 export interface HostPart {
   call: string;
@@ -44,4 +48,18 @@ export function fetchAs(call: string, fetch: StreamingFetch): StreamingFetch {
     const headers: HeadersInput | undefined = init.headers;
     return fetch(input, { ...init, headers: [...headerEntries(headers).filter(([name]) => name.toLowerCase() !== CALL_HEADER), [CALL_HEADER, call]] });
   };
+}
+
+/** What one call is lent, from its envelope: the host part taken out of it, so the module answers the
+ *  rest. A host that lends one makes `fetch` the call's own (naming it on every request) and gives the
+ *  call's base URL; a host that lends none leaves `fetch` as it is, and the base URL is what
+ *  `unlentBaseUrl` answers, if it is given. `call` is the id the host lent, if it lent one. */
+export function lentToCall(
+  envelope: unknown,
+  options: { fetch: StreamingFetch; unlentBaseUrl?: () => string | undefined },
+): { fetch: StreamingFetch; baseUrlOverride?: string; call?: string } {
+  const part = takeHostPart(envelope);
+  const baseUrlOverride = part !== undefined ? part.baseUrlOverride : options.unlentBaseUrl?.();
+  const fetch = part === undefined ? options.fetch : fetchAs(part.call, options.fetch);
+  return { fetch, ...(baseUrlOverride !== undefined ? { baseUrlOverride } : {}), ...(part !== undefined ? { call: part.call } : {}) };
 }

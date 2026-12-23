@@ -157,17 +157,27 @@ export function isPolicyRefusal(error: unknown): boolean {
 // The host owns these texts (crates/module-component) and sets no code on them: they reach the module as the detail of an
 // internal error, so they are matched as they are said.
 const HOST_REFUSED_TEXT = 'listen-fire refused this request:';
-const HOST_CUT_TEXTS = [
-  HOST_REFUSED_TEXT,
-  'listen-fire stopped this request:',
-  'this call moved ',
-  'was made by work that belongs to no call of',
-] as const;
+/** What a host says to a request it cut because the call it was made for passed its deadline (listen-fire's tool says it in crates/module-component; a Node host says these same words). */
+export const HOST_CALL_PAST_DEADLINE = 'listen-fire stopped this request: the call it was made for passed its deadline';
+/** What a host says to a request it refuses because the call it was made for has ended. */
+export const HOST_CALL_ENDED = `${HOST_REFUSED_TEXT} the call it was made for has ended`;
+/** How a host says a call cannot read a file a vendor holds (`crates/lf/src/files_lending.rs`, and the kit's own lending): a refusal no second try changes, said to a module that streams the file as a request's body. */
+export function vendorFileRefusal(adapterType: string): string {
+  return `this file is held by "${adapterType}", not by this host's file store, so a call cannot read it here`;
+}
+// Each is the whole sentence the host owns, so a vendor's own words that happen to contain a part of one are not taken for it.
+const HOST_CUT_TEXTS: readonly RegExp[] = [
+  /listen-fire refused this request:/,
+  /this file is held by "[^"]*", not by this host's file store, so a call cannot read it here/,
+  /listen-fire stopped this request:/,
+  /this call moved \d+ bytes of files, the most one call may/,
+  /a request to \S+ was made by work that belongs to no call of "[^"]*"/,
+];
 
 /** Whether the host itself ended or refused the request (the call is over, past its deadline or past its total, or the work belongs to no call). The same request sent again meets the same host. */
 export function endedByHost(error: unknown): boolean {
   const message: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'message') : undefined;
-  return typeof message === 'string' && HOST_CUT_TEXTS.some((text) => message.includes(text));
+  return typeof message === 'string' && HOST_CUT_TEXTS.some((text) => text.test(message));
 }
 
 /** Whether the host refused the request before sending it, so a write that met it changed nothing. */

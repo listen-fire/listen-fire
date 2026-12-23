@@ -17,7 +17,8 @@ import * as stateHost from '../component_state_host';
 import type { CredentialFields, ModuleCredential, ModuleLog } from '../define';
 import { defineModule } from '../define';
 import type { AdapterModuleDefinition, ModuleContext, ModuleCreation } from '../define';
-import { adapterInProcess, pluginsInProcess, refusingFiles, refusingKv } from '../in_process';
+import { refusingFiles, refusingKv } from '../in_process';
+import { adapterInProcess, pluginsInProcess } from '../in_process_adapter';
 import { limitedModuleState, memoryModuleState } from '../module_state';
 import type { ModuleStateStore } from '../module_state';
 import * as stateLending from '../state_lending';
@@ -451,16 +452,16 @@ describe('the store is handed only to a definition that keeps state', () => {
       moduleState: limitedModuleState(memoryModuleState()),
     });
 
-    it('a plugin definition is handed none, though its host has a store', () => {
+    it('a plugin definition that names no package is handed none, though its host has a store', () => {
       const { create, definition } = plugin();
       pluginsInProcess(definition, hosted());
       expect(create.mock.calls[0]?.[1]).toEqual({});
     });
 
-    it('a plugin definition that names a package is handed none too', () => {
+    it('a plugin definition that names a package is handed the store, as an adapter is', () => {
       const { create, definition } = plugin();
       pluginsInProcess(Object.assign(definition, { statePackage: MODULE }), hosted());
-      expect(create.mock.calls[0]?.[1]).toEqual({});
+      expect(create.mock.calls[0]?.[1]).toEqual({ moduleState: expect.anything() });
     });
   });
 });

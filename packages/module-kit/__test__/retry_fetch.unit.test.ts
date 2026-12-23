@@ -494,6 +494,8 @@ describe('a request the host cut or ended', () => {
     'listen-fire stopped this request: the call it was made for passed its deadline',
     'this call moved 1073741824 bytes of files, the most one call may',
     'a request to api.example.com was made by work that belongs to no call of "m"',
+    // `crates/lf/src/files_lending.rs` and the kit's file lending refuse a file a vendor holds, in these words, whatever the store could read.
+    `this file is held by "slack", not by this host's file store, so a call cannot read it here`,
   ];
 
   test.each(hostSaid)('a read cut by the host fails once with the host\'s text: %s', async (said) => {
@@ -517,6 +519,13 @@ describe('a request the host cut or ended', () => {
     const error = await retryingFetch(impl, { ...clock(), declared: { repeatHeader: 'idempotency-key' } })(URL_, { method: 'POST', headers: { 'idempotency-key': 'k' } }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
     expect(sent).toHaveLength(1);
+  });
+
+  test.each(['this call moved to another floor', 'the vendor says this file is held by legal', 'a request to us was made by work that belongs to no call of ours'])('a failure that holds only a part of a host text is sent again for a read: %s', async (said) => {
+    const failure = new FetchFailure(`the request to api.example.com failed: internal-error (${said})`, 'internal-error');
+    const { impl, sent } = script([{ error: failure }, { status: 200 }]);
+    expect((await retryingFetch(impl, clock())(URL_)).status).toBe(200);
+    expect(sent).toHaveLength(2);
   });
 
   test('a lost answer that is not the host\'s own text is still sent again for a read', async () => {

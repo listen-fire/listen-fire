@@ -25,7 +25,7 @@
 import { z } from 'zod';
 import type { WriteOutcome } from 'engine-contracts';
 import type { AdapterModuleDefinition, ModuleLog } from 'module-kit/define';
-import { RetriesExhaustedError, declaredRequests, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, declaredRequests, endedByHost, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import packageJson from './package.json';
@@ -515,7 +515,9 @@ export class SlackWebApi {
         error instanceof RetriesExhaustedError ||
         error instanceof WriteMayHaveAppliedError ||
         error instanceof WriteNotAppliedError ||
-        isPolicyRefusal(error)
+        isPolicyRefusal(error) ||
+        // The call is over: the bounded client's own wait and ask again would only meet the host's refusal.
+        endedByHost(error)
       ) {
         throw error;
       }

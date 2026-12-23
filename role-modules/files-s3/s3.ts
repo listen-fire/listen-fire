@@ -8,8 +8,9 @@
 import type { WireModuleSettingShape } from 'engine-contracts/protocol';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 import { fromBase64, sha256, toBase64, toHex } from '@listen-fire/module-kit/hashing';
-import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
+import { SlotRefusal, type SlotAnswer, type SlotContext } from 'module-runtime/module_wire/slot_answer';
 import { MAY_HAVE_STORED_CODE } from '@listen-fire/module-kit/component/role_entry';
+import { endedByHost } from '@listen-fire/module-kit/retry_fetch';
 
 import { authorization, encodedPath } from './sigv4';
 
@@ -249,6 +250,8 @@ async function sendOnce<T>(install: Install, reaching: Reaching, request: Reques
       answered = await Promise.race([reaching.fetch(url, { method: request.method, headers, body: request.body, redirect: 'manual' }), timedOut]);
     } catch (error) {
       if (error instanceof NoAnswer) throw error;
+      // The call is over, so another try is another request the host refuses; the answer is the same as for a store that did not answer.
+      if (endedByHost(error)) throw new CallOver(`the host ended the call this request was made for`);
       throw new NoAnswer(`the connection to the store failed (${error instanceof Error ? error.message : String(error)})`);
     }
     const length = Number(answered.headers.get('content-length'));
@@ -265,6 +268,8 @@ async function sendOnce<T>(install: Install, reaching: Reaching, request: Reques
 }
 
 class NoAnswer extends Error {}
+/** A try the host ended with its call: answered as no answer is, and never tried again. */
+class CallOver extends NoAnswer {}
 
 interface Request {
   method: string;
@@ -319,7 +324,7 @@ async function send<T>(install: Install, reaching: Reaching, request: Request, r
         }
       });
     } catch (error) {
-      if (!(error instanceof NoAnswer) || last) throw error;
+      if (!(error instanceof NoAnswer) || error instanceof CallOver || last) throw error;
       earlierMayHaveStored = true;
       const waitMs = waitAfter(install, tried, null);
       if (budgetEnds(waitMs)) throw new NoAnswer(`${error.message}; ${budgetNote(tried)}`);
@@ -470,26 +475,26 @@ function withoutTheSecrets(error: unknown, settings: Record<string, unknown>): u
   return new Error(withoutSecrets(error.message, secrets));
 }
 
-/** The role's answers, reaching the store through `reaching`. */
-export function filesAnswer(reaching: () => Reaching): SlotAnswer {
-  const answer: SlotAnswer = async (method, params, settings) => {
+/** The role's answers, reaching the store through `reaching`, made for each call from its `ctx`. */
+export function filesAnswer(reaching: (ctx: SlotContext) => Reaching): SlotAnswer {
+  const answer: SlotAnswer = async (method, params, settings, ctx) => {
     const install = readInstall(settings);
     switch (method) {
       case 'files.put':
-        return put(params, install, reaching());
+        return put(params, install, reaching(ctx));
       case 'files.owns':
-        return owns(params, install, reaching());
+        return owns(params, install, reaching(ctx));
       case 'files.open':
-        return open(params, install, reaching());
+        return open(params, install, reaching(ctx));
       case 'files.delete':
-        return remove(params, install, reaching());
+        return remove(params, install, reaching(ctx));
       default:
         throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
     }
   };
-  return async (method, params, settings) => {
+  return async (method, params, settings, ctx) => {
     try {
-      return await answer(method, params, settings);
+      return await answer(method, params, settings, ctx);
     } catch (error) {
       throw withoutTheSecrets(error, settings);
     }

@@ -21,6 +21,8 @@
 // appears in the key taken out (`withoutKey`). A key rewritten in some other
 // way (reversed, spelled out, split apart) is not caught.
 
+import { endedByHost } from '@listen-fire/module-kit/retry_fetch';
+
 import behaviour from './behaviour.json';
 
 /** A request that has not finished after this long has hung. The SDK sets no time limit of its own; this one only ends a request nothing will answer. */
@@ -31,6 +33,7 @@ const STREAM_CUT = "the model stream ended before the reply's stop reason";
 
 const CONNECT_FAILED = 'could not connect to the Gemini API';
 const CONNECTION_CUT = 'the connection to the Gemini API was cut';
+const CALL_OVER = 'the host ended the call this request was made for (the Gemini API)';
 const TIMED_OUT = 'the request to the Gemini API timed out';
 /** The text of a request the host did not let out, naming where it was going. */
 function hostRefused(url: string): string {
@@ -399,6 +402,8 @@ function rateLimited(error: RequestError): boolean {
 function connectionError(thrown: unknown, during: { at: 'connecting' | 'reading'; url: string }): RequestError {
   // module-kit's POLICY_REFUSAL_CODE: the host refused a host this module may not reach.
   if (field(thrown, 'code') === 'LF_POLICY_REFUSAL') return { kind: 'connection', message: hostRefused(during.url), retryable: false };
+  // The call is over, so another try is another request the host refuses; stopping here ends the module's task with the call.
+  if (endedByHost(thrown)) return { kind: 'connection', message: CALL_OVER, retryable: false };
   return { kind: 'connection', message: during.at === 'connecting' ? CONNECT_FAILED : CONNECTION_CUT, retryable: true };
 }
 

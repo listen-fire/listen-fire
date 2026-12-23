@@ -5,11 +5,14 @@
 // packages/anthropic/behaviour.json (the numbers the shared client retries by):
 // only a timeout, a conflict, a 429, a 5xx or a lost connection is retried.
 
+import { endedByHost } from '@listen-fire/module-kit/retry_fetch';
+
 import behaviour from './behaviour.json';
 
 const API_VERSION = 'v1beta';
 const CONNECT_FAILED = 'could not connect to the Gemini API';
 const CONNECTION_CUT = 'the connection to the Gemini API was cut';
+const CALL_OVER = 'the host ended the call this request was made for (the Gemini API)';
 const TIMED_OUT = 'the request to the Gemini API timed out';
 const NO_ANSWER = 'the Gemini API answered with neither text nor token counts';
 
@@ -234,6 +237,8 @@ function rateLimited(error: RequestError): boolean {
 function connectionError(thrown: unknown, during: { at: 'connecting' | 'reading'; url: string }): RequestError {
   // module-kit's POLICY_REFUSAL_CODE: the host refused a host this module may not reach.
   if (field(thrown, 'code') === 'LF_POLICY_REFUSAL') return { kind: 'connection', message: `the host does not let this module reach ${during.url}`, retryable: false };
+  // The call is over, so another try is another request the host refuses; stopping here ends the module's task with the call.
+  if (endedByHost(thrown)) return { kind: 'connection', message: CALL_OVER, retryable: false };
   return { kind: 'connection', message: during.at === 'connecting' ? CONNECT_FAILED : CONNECTION_CUT, retryable: true };
 }
 

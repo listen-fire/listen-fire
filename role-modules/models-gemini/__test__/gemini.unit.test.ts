@@ -4,6 +4,8 @@
 // provider's assembly of the same chunks, and the retries of
 // packages/anthropic/behaviour.json (the numbers the shared client retries by).
 
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE } from '@listen-fire/module-kit/retry_fetch';
+
 import behaviour from '../behaviour.json';
 import { fakeGemini, FAKE_TEXT } from './fake_vendor';
 import { chatProviderOf } from '@listen-fire/model-providers/chat';
@@ -486,6 +488,20 @@ test('an endpoint that answers JSON rather than a stream is read, as one chunk o
     const reply = await chatDetailed(options(), transportTo(api.url));
     expect([reply.text, reply.usage.inputTokens, reply.usage.outputTokens]).toEqual(['whole', 4, 2]);
   }
+});
+
+test.each([HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED])('a request the host says belongs to a call that is over is not retried: %s', async (hostSays) => {
+  const sleeps: number[] = [];
+  let asked = 0;
+  const transport = transportTo('http://127.0.0.1:9', {
+    sleeps,
+    fetch: async () => {
+      asked += 1;
+      throw new Error(hostSays);
+    },
+  });
+  expect(await failure(chatDetailed(options(), transport))).toBe('the host ended the call this request was made for (the Gemini API)');
+  expect([asked, sleeps]).toEqual([1, []]);
 });
 
 test('a request the host refuses is not retried', async () => {

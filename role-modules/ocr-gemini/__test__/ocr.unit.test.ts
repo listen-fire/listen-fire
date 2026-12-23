@@ -4,6 +4,7 @@
 // setting's default and refusal, the model the install picks, the
 // conformance cases of the ocr slot, and no part of the key in any failure.
 
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE } from '@listen-fire/module-kit/retry_fetch';
 import { PROTOCOL_VERSION } from 'engine-contracts';
 import { OCR_METHODS, OcrPricesAnswer, OcrReadAnswer } from 'engine-contracts/slots';
 import { SlotClient, commonSlotCases, ocrSlotCases, pngOf, scannedPdfOf, serveSlot, textImage, type ServedSlot } from 'module-runtime/module-wire';
@@ -173,6 +174,21 @@ describe('the numbers the module fixes, each with a default and an override', ()
     release();
     expect(refused).toEqual({ code: 'module_error', message: 'the request to the Gemini API timed out' });
     expect(api.seen).toHaveLength(BEHAVIOUR_BACKOFF.attempts);
+  });
+
+  test.each([HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED])('a request the host says belongs to a call that is over is not tried again: %s', async (hostSays) => {
+    const sleeps: number[] = [];
+    let asked = 0;
+    const reaching: Reaching = {
+      ...reachingTo('http://127.0.0.1:9', sleeps),
+      fetch: async () => {
+        asked += 1;
+        throw new Error(hostSays);
+      },
+    };
+    const refused = refusalOf(await ask(reaching, 'ocr.read', pdfParams));
+    expect(refused).toEqual({ code: 'module_error', message: 'the host ended the call this request was made for (the Gemini API)' });
+    expect([asked, sleeps]).toEqual([1, []]);
   });
 
   test('the default wait is 600 seconds', () => {

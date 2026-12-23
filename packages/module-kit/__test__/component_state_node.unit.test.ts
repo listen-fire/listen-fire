@@ -108,9 +108,9 @@ describe('loading', () => {
   });
 
   it('refuses a capability this module-kit does not lend, before comparing', async () => {
-    for (const capability of ['files', 'connect']) {
+    for (const capability of ['tools', 'connect']) {
       await expect(loadComponent(kitKeeperWasm, { declared: { package: MODULE, capabilities: ['state', capability] } })).rejects.toThrow(
-        `lf.capabilities names "${capability}", which this module-kit does not lend (it lends: state, models)`,
+        `lf.capabilities names "${capability}", which this module-kit does not lend (it lends: state, models, and files when the host is given a file store (fileStore))`,
       );
     }
   });
@@ -200,7 +200,7 @@ describe('every call has a time limit', () => {
     expect(await call(await keeper({ callDeadlineMs: 2_147_483_647 }), { asked: { op: 'echo' }, lending: lend({ store: limitedModuleState(memoryModuleState()), stateId: 's1' }) })).toBe('echo');
   });
 
-  it('a call past its limit is answered so, its handle refuses the write it starts later, and the instance answers the next call', async () => {
+  it('a call past its limit is answered so, its copy is stopped at once so the write it would make later never runs, and the next call is answered by a fresh copy', async () => {
     const store = limitedModuleState(memoryModuleState());
     const log = keptLog();
     const component = await keeper({ callDeadlineMs: 1000, log });
@@ -210,9 +210,26 @@ describe('every call has a time limit', () => {
     );
     expect(Date.now() - started).toBeLessThan(2000);
     await pause(2500 - (Date.now() - started));
-    expect(log.lines).toContain('late-set late: err:this call has ended');
+    expect(log.lines.filter((line) => line.startsWith('late-set'))).toEqual([]);
     expect(await keys(store, at('s1'))).toEqual([]);
     expect(await call(component, { asked: { op: 'echo' }, lending: lend({ store, stateId: 's1' }) })).toBe('echo');
+  });
+
+  it("a write a late call makes while a neighbour keeps its copy running is refused, and none runs after the copy is stopped", async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const log = keptLog();
+    const component = await keeper({ callDeadlineMs: 1000, log });
+    const late = call(component, { asked: { op: 'late-set', key: 'late', afterMs: 1150, answerAfterMs: 5000 }, lending: lend({ store, stateId: 'l' }) }).catch((error: unknown) => error);
+    const later = call(component, { asked: { op: 'late-set', key: 'later', afterMs: 2500, answerAfterMs: 5000 }, lending: lend({ store, stateId: 'l' }) }).catch((error: unknown) => error);
+    await pause(300);
+    // Answers about 1.25 s in: after the others are let go (1 s) and after the first's late write is due (1.15 s), within its own limit (1.3 s).
+    const neighbour = call(component, { asked: { op: 'set-get', key: 'n', value: '1', pauseMs: 950 }, lending: lend({ store, stateId: 'n' }) });
+    expect(await late).toMatchObject({ message: 'module "keeper" did not answer "handle" within 1s' });
+    expect(await later).toMatchObject({ message: 'module "keeper" did not answer "handle" within 1s' });
+    expect(await neighbour).toBe('ok|ok:1');
+    await pause(1500);
+    expect(log.lines.filter((line) => line.startsWith('late-set'))).toEqual(['late-set late: err:this call has ended']);
+    expect(await keys(store, at('l'))).toEqual([]);
   });
 
   it('a module that never waits is answered the time limit, not its late answer, and the write it makes after the limit is refused', async () => {
@@ -256,6 +273,29 @@ describe('every call has a time limit', () => {
     await expect(hello.call(hanging, { envelope: { url: 'https://example.test/' } })).rejects.toThrow('module "hello" did not answer "handle" within 0.5s');
     answer();
     expect(await hello.call(ctx, { envelope: { echo: 'after' } })).toBe('after');
+  });
+
+  it("an adapter's call that is let go takes its lent request with it, by the same loader as a role's", async () => {
+    let sent: AbortSignal | null | undefined;
+    const hanging = moduleContext({
+      tenant: TENANT,
+      credential: noCredential('no credential here'),
+      log: { debug: quiet, info: quiet, warn: quiet, error: quiet },
+      files: refusingFiles('no files here'),
+      kv: refusingKv('no kv here'),
+      validateResults: true,
+      fetch: (_input, init) => {
+        sent = init?.signal;
+        // A fetch that honours its signal, as the platform's does: one that never settles keeps the module's task, and the runtime's timers, alive for good.
+        return new Promise<Response>((_answered, fail) => init?.signal?.addEventListener('abort', () => fail(init.signal?.reason), { once: true }));
+      },
+    });
+    const hello = await loadComponent(helloWasm, { reaches: ['example.test'], callDeadlineMs: 500 });
+    const waiting = hello.call(hanging, { envelope: { url: 'https://example.test/' } });
+    await pause(200);
+    expect(sent?.aborted).toBe(false);
+    await expect(waiting).rejects.toThrow('module "hello" did not answer "handle" within 0.5s');
+    expect(sent?.aborted).toBe(true);
   });
 });
 

@@ -14,6 +14,8 @@ import type { AddressInfo } from 'node:net';
 
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE } from 'module-kit/retry_fetch';
+
 import { SlackApiError, createSlackClient, type SlackWebApi } from '../api_client';
 
 interface Expected {
@@ -349,6 +351,18 @@ describe('a timeout', () => {
     } finally {
       await api.close();
     }
+  });
+
+  it.each([HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED])('does not ask a bounded call again when the host says its call is over: %s', async (hostSays) => {
+    let calls = 0;
+    const waits: number[] = [];
+    const ended: typeof fetch = async () => {
+      calls += 1;
+      throw new Error(hostSays);
+    };
+    const client = createSlackClient({ token: freshToken(), fetch: ended, lookup: { timeoutMs: 2000, retries: 2, failureCacheMs: 0 }, retry: { sleep: async (ms) => void waits.push(ms) } });
+    await expect(client.lookups.auth.test()).rejects.toThrow(hostSays);
+    expect([calls, waits]).toEqual([1, []]);
   });
 
   it('asks an ordinary read again after the host\'s fetch timed out, and answers', async () => {

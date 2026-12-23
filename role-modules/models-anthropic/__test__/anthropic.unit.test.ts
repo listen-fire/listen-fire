@@ -1,6 +1,8 @@
 // The client against a fake Messages API: scripted answers and what each
 // must produce. The retries' delays come from packages/anthropic/behaviour.json.
 
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE } from '@listen-fire/module-kit/retry_fetch';
+
 import behaviour from '../behaviour.json';
 import { BEHAVIOUR_BACKOFF, ChatFailure, chatDetailed, vendorWaitMs, type ChatOptions, type ChatReply, type Effort } from '../anthropic';
 import { fakeAnthropic, streamOf, transportTo, type Fake, type Scripted } from './fake_messages_api';
@@ -265,6 +267,20 @@ test('a request the host refuses is not retried', async () => {
     },
   });
   expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach 127.0.0.1:9 (the Anthropic API)');
+  expect([asked, sleeps]).toEqual([1, []]);
+});
+
+test.each([HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED])('a request the host says belongs to a call that is over is not retried: %s', async (hostSays) => {
+  const sleeps: number[] = [];
+  let asked = 0;
+  const transport = transportTo('http://127.0.0.1:9', {
+    sleeps,
+    fetch: async () => {
+      asked += 1;
+      throw new Error(hostSays);
+    },
+  });
+  expect(await failure(chatDetailed(options(), transport))).toBe('the host ended the call this request was made for (the Anthropic API)');
   expect([asked, sleeps]).toEqual([1, []]);
 });
 

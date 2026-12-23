@@ -6,7 +6,9 @@
 // protocol envelope handed to `handle`, carrying the connection's credential and
 // settings; the answer comes back as the method's result, or as the error the
 // module threw. A trap answers its call as a crashed module, and the next call
-// starts a fresh instance. What the component reaches outside itself is in
+// starts a fresh instance. So does a call the host lets go at its deadline: that
+// instance takes no new call, and is stopped once the last call running on it has
+// ended, as listen-fire's host does. What the component reaches outside itself is in
 // `component_imports.ts`.
 //
 // Loading needs Node's WebAssembly JSPI (`WebAssembly.Suspending`), unflagged
@@ -22,6 +24,7 @@ import { pathToFileURL } from 'node:url';
 import {
   BUDGET_SPENT_MESSAGE,
   CREDENTIAL_REFUSED_CODE,
+  HostDoorModelAnswer,
   HostModelPricedAnswer,
   HostModelRequest,
   METHODS,
@@ -34,6 +37,8 @@ import {
   triggerTypeSchema,
   unsupportedAssociation,
   wireFileRef,
+  WRITE_MAY_HAVE_APPLIED_CODE,
+  WRITE_NOT_APPLIED_CODE,
   type AdapterManifest,
   type ExternalRecordRef,
   type HostModelPricedAnswerShape,
@@ -41,6 +46,7 @@ import {
   type MethodName,
   type ParentAssociation,
   type UpdateResult,
+  type WireBudgetShape,
   type WireManifestResultShape,
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
@@ -49,19 +55,36 @@ import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oau
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
 
-import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog } from './define';
-import { inProcessFiles, thrownFor } from './adapter_protocol';
+import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog, PluginModuleDefinition, PluginModuleMethods } from './define';
+import type { AnsweringHost } from './host_models';
+import { errorEnvelope, inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
-import { componentImports, fetchAsModule, HOST_MODELS, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { componentImports, fetchAsModule, HOST_MODELS, modelsImport, importedNames, InstanceCalls, OlderKitRefusal, randomVersionRefusal, SUSPENDING_IMPORTS, type ComponentCall, type HttpShim } from './component_imports';
+import { CALL_FILES, callFilesImports, callFilesVersionRefusal } from './component_files_host';
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
+import { fileLimitsOf, noFileStoreRefusal } from './file_limits';
+import { filesLendingFor } from './files_lending';
+import { cutReadMayHaveApplied } from './write_after_requests';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
 import { addressFieldRefusal, addressIn, lentAddress, originOf, originShown, urlAsTheHostReadsIt, type Origin } from './lent_address';
 import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
+import { stepCallBudget } from 'module-runtime/step_call';
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE } from './retry_fetch';
 
-/** What the embedder's models role answers one call with: the models door's request
- *  and answer. An answer may be the door's refusal past the budget the request
- *  carries (`{ error: { kind: 'budget', message }, cost }`); a failure is thrown. */
+/**
+ * What the embedder's models role answers one call with: the models door's request
+ * and answer. An answer may be the door's refusal past the budget the request
+ * carries (`{ error: { kind: 'budget', message }, cost }`); a failure is thrown.
+ *
+ * It answers the ask and what the ask cost, and charges no run itself: the cost
+ * rides the module's answer to the step's call, which charges the run once. A
+ * function that also charged the run (`reportRunCost`) would charge it twice.
+ * The door refuses an ask whose budget is zero or less before calling it; the
+ * tool's price checks (a prompt whose floor price is more than the budget leaves,
+ * an answer that spent tokens and reports no cost) are the function's to make, as
+ * the embed package's `hostModelsOverRole` (`roles.ts`) makes them over a models role module.
+ */
 export type HostModels = (request: HostModelRequestShape, asking: { module: string }) => Promise<HostModelPricedAnswerShape>;
 
 /** What the embedder lends the components it loads, each part only to a component whose package declares it. */
@@ -132,8 +155,10 @@ export interface LoadedComponent {
    *  `ctx.fetch` as a call with `ctx` and that credential address could have
    *  fetched it, or refused by name. A redirect is answered as it is. */
   fetch(ctx: ModuleContext, handed: { url: string; credentialAddress?: string }): Promise<Response>;
-  /** It imports the handle. */
+  /** It keeps state: it imports the handle, and its package declares state if it moves files too. */
   readonly keepsState: boolean;
+  /** It imports `call-files`. */
+  readonly movesFiles: boolean;
   /** declared.package, when given. */
   readonly package: string | undefined;
   /** The credential field whose address a call is lent (`ComponentLoading.addressField`). */
@@ -311,11 +336,17 @@ interface Transpiled {
   instantiate(imports: Record<string, Record<string, unknown>>): Promise<unknown>;
 }
 
+/** The host roles a Node host loads a component for (`lf.role`). */
+export type NodeRole = 'models' | 'judge' | 'files' | 'ocr';
+
 /** Where a component's bytes come from, and how messages name it. */
 interface ComponentSource {
   key: string;
   name: string;
   shown: string;
+  /** The role the component fills: it exports the role's interface, `lf:module/<role>@0.1.0`, whose
+   *  `handle` takes the envelope and no tenant. Absent: an adapter's or a plugin's. */
+  role?: NodeRole;
   bytes: () => Promise<Uint8Array>;
   /** Bytes a caller handed over were never a file on disk, so jco's refusal is
    *  said as the module's, by the name the caller shows. */
@@ -382,7 +413,7 @@ function lentId(lent: object | undefined): number | null {
 }
 
 /** Two loadings that differ in anything an instance is made with never share one. */
-function loadingKey(source: ComponentSource, options: ComponentLoading): string {
+function loadingKey(source: ComponentSource, options: RoleInstanceLoading): string {
   return JSON.stringify([
     source.key,
     [...(options.reaches ?? [])],
@@ -394,6 +425,7 @@ function loadingKey(source: ComponentSource, options: ComponentLoading): string 
     options.tokenSettings ?? null,
     lentId(options.log),
     lentId(options.moduleHost?.models),
+    lentId(options.judgeModels),
   ]);
 }
 
@@ -423,7 +455,7 @@ function pathSource(path: string): ComponentSource {
 /** The most a timer waits: past it Node fires after 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-function loadComponentFrom(source: ComponentSource, options: ComponentLoading): Promise<LoadedComponent> {
+function loadComponentFrom(source: ComponentSource, options: RoleInstanceLoading): Promise<LoadedComponent> {
   try {
     requireJspi();
     const { callDeadlineMs, addressField } = options;
@@ -439,14 +471,21 @@ function loadComponentFrom(source: ComponentSource, options: ComponentLoading): 
 }
 
 /** What a module's package may say it takes (`lf.capabilities`), as listen-fire's `Capability::LENT`. */
-const LENT_CAPABILITIES: readonly string[] = ['state', 'models'];
+const LENT_CAPABILITIES: readonly string[] = ['state', 'files', 'models'];
 
-/** Why the package's capabilities and the component's imports cannot both be right, if they cannot. */
-function capabilityRefusal(input: { module: string; declared: readonly string[]; imported: readonly string[] }): string | undefined {
-  const { module, declared, imported } = input;
+/**
+ * Why the package's capabilities and the component's imports cannot both be right, if they cannot, as
+ * `compare` of `crates/lf/src/capabilities.rs` says: a component that moves files imports the handle
+ * for its type, so its imports say nothing of state and its package decides.
+ */
+function capabilityRefusal(input: { module: string; declared: readonly string[]; callHandle: boolean; movesFiles: boolean; asksModels: boolean }): string | undefined {
+  const { module, declared, callHandle, movesFiles, asksModels } = input;
   const unlent = declared.find((capability) => !LENT_CAPABILITIES.includes(capability));
-  if (unlent !== undefined) return `lf.capabilities names "${unlent}", which this module-kit does not lend (it lends: ${LENT_CAPABILITIES.join(', ')})`;
-  if (LENT_CAPABILITIES.every((capability) => declared.includes(capability) === imported.includes(capability))) return undefined;
+  if (unlent !== undefined) {
+    return `lf.capabilities names "${unlent}", which this module-kit does not lend (it lends: state, models, and files when the host is given a file store (fileStore))`;
+  }
+  const imported = [...(callHandle && !movesFiles ? ['state'] : []), ...(movesFiles ? ['files'] : []), ...(asksModels ? ['models'] : [])];
+  if (LENT_CAPABILITIES.every((capability) => (capability === 'state' && movesFiles) || declared.includes(capability) === imported.includes(capability))) return undefined;
   return `module "${module}" declares capabilities [${declared.join(', ')}] in its package, but its component imports [${imported.join(', ')}]: rebuild it with the module kit, or correct lf.capabilities`;
 }
 
@@ -479,15 +518,115 @@ function modelsDoor(input: { module: string; models: HostModels }): (request: st
   };
 }
 
+/**
+ * Why a component that fills `role` and declares `models` is not lent the models role, as listen-fire says it
+ * (`crates/lf/src/role_contract.rs` `models_not_lent`): the judge alone is, since its calls belong to the run
+ * whose judgment asked them; the models role would ask itself; any other role's call belongs to no run.
+ */
+function roleModelsRefusal(input: { module: string; role: NodeRole; declares: boolean }): string | undefined {
+  const { module, role, declares } = input;
+  if (!declares) return undefined;
+  switch (role) {
+    case 'judge':
+      return undefined;
+    case 'models':
+      return `${module} declares the capability models, which listen-fire does not lend to a module that fills the models role: it would ask itself.`;
+    case 'files':
+    case 'ocr':
+      return `${module} declares the capability models, which listen-fire lends to an adapter, a plugin or a module that fills the judge role.`;
+    default:
+      return role satisfies never;
+  }
+}
+
+/**
+ * The models door of a component that declares `models`: an adapter's or a plugin's answers each ask with what
+ * it cost (`moduleHost.models`), which the module carries on its call's answer; a judge's answers none
+ * (`judgeModels`), since the host charges each ask to the run whose judgment asked it, as listen-fire does.
+ */
+function lentDoor(input: { module: string; role: NodeRole | undefined; loading: RoleInstanceLoading }): (request: string) => Promise<string> {
+  const { module, role, loading } = input;
+  if (role === undefined) {
+    const models = loading.moduleHost?.models;
+    if (models === undefined) throw new Error(`${module} declares models, and this host was given no models (moduleHost.models)`);
+    return modelsDoor({ module, models });
+  }
+  const answering = loading.judgeModels;
+  if (answering === undefined) throw new Error(`${module} declares models, and this host was given no models (the models of loadRoleBytes)`);
+  return async (text) => {
+    const request = HostModelRequest.safeParse(jsonOf(text));
+    if (!request.success) throw new Error(`the model request is not a models door request: ${issueOf(request.error)}`);
+    const answer = HostDoorModelAnswer.safeParse(await answering(request.data));
+    if (!answer.success) throw new Error(`the host's models answered outside the models door's shape: ${issueOf(answer.error)}`);
+    return JSON.stringify(answer.data);
+  };
+}
+
 /** One call on the instance: its answer, and the end of the handle it was lent, if it keeps state. */
 interface Called {
   answer: Promise<unknown>;
   end(): void;
+  /** What the call was told of a file read the host cut short, if one was, said for `who`. */
+  cutShort(who: string): string | undefined;
 }
 
 type Handle = (call: { tenant: string; envelope: string; lending: Lending; deadlineAt: number }) => Called;
 
+/** One copy of the component: its handle, the calls running on it, and whether the host let a call go on it. */
+interface Copy {
+  handle: Handle;
+  /** Ends the runtime jco generated for this copy: its timers and every task still pending. */
+  stop(): void;
+  /** Set once `stop` has run: a call still pending on the copy ends in an error that is the stop's, not a crash. */
+  stopped: boolean;
+  running: number;
+  /** A call on it was let go: it takes no new call, and stops once the last call running on it has ended. */
+  old: boolean;
+}
+
 type Outcome = { kind: 'answered'; answer: unknown } | { kind: 'timedOut' };
+
+function jsonOf(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The answer of a call that read a file the host ended early, as `crates/lf/src/protocol.rs` gives
+ * it. The module's stream looked to it like the end of the file, so a success is not given. A
+ * failure the module answered stands, except a write's failure the module did not type: the module
+ * may have sent the short file on before it failed, so it may have applied, its text first and the
+ * cut after.
+ */
+export function answerAfterCut(input: { method: string; answer: unknown; cut: string }): string {
+  const { method, answer, cut } = input;
+  const envelope = typeof answer === 'string' ? jsonOf(answer) : undefined;
+  // The success the module answered is not given, and the call fails with the code listen-fire gives it: a write may have applied, any other call is an adapter error.
+  if (typeof answer !== 'string' || !isPlainObject(envelope) || envelope['ok'] !== false) {
+    return JSON.stringify(cutReadMayHaveApplied(method) ? errorEnvelope(WRITE_MAY_HAVE_APPLIED_CODE, cut, false) : errorEnvelope('adapter_error', cut, true));
+  }
+  const error = envelope['error'];
+  if (!cutReadMayHaveApplied(method) || !isPlainObject(error) || typeof error['message'] !== 'string') return answer;
+  if (error['code'] === WRITE_NOT_APPLIED_CODE || error['code'] === WRITE_MAY_HAVE_APPLIED_CODE) return answer;
+  return JSON.stringify({ ...envelope, error: { ...error, code: WRITE_MAY_HAVE_APPLIED_CODE, message: `${error['message']}; ${cut}`, retryable: false } });
+}
+
+/** Ends the runtime jco generated for `instance` (`_util.stop()`), if it generated one: its timers are cleared and every task still pending is stopped. */
+function stopperOf(instance: unknown, log: ModuleLog | undefined): () => void {
+  const util: unknown = isObject(instance) ? Reflect.get(instance, '_util') : undefined;
+  const stop: unknown = isObject(util) ? Reflect.get(util, 'stop') : undefined;
+  if (typeof stop !== 'function') return () => {};
+  return () => {
+    try {
+      Reflect.apply(stop, util, []);
+    } catch (error) {
+      log?.warn(`stopping an old copy of a WebAssembly module failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+}
 
 /** As listen-fire's host gives each call (`Loading::call_deadline`). */
 const CALL_DEADLINE_MS = 300_000;
@@ -500,13 +639,30 @@ function withoutStateId(envelope: Readonly<Record<string, unknown>>): Readonly<R
   return { ...envelope, settings: Object.fromEntries(kept) };
 }
 
-async function instantiated(source: ComponentSource, loading: ComponentLoading): Promise<LoadedComponent> {
-  const { name, shown } = source;
+const ROLE_EXPORT = /^lf:module\/([a-z-]+)@0\.1\.0$/;
+
+/** The role's export of an instance, or a refusal naming the role interface it exports instead.
+ *  jco keys an export by its interface's full name and by its short one. */
+function roleExport(instance: unknown, input: { role: NodeRole; shown: string }): unknown {
+  const { role, shown } = input;
+  const wanted = `lf:module/${role}@0.1.0`;
+  const exported = isObject(instance) ? Object.keys(instance).filter((key) => ROLE_EXPORT.test(key)) : [];
+  const found = isObject(instance) ? (Reflect.get(instance, wanted) ?? (exported.length === 0 ? Reflect.get(instance, role) : undefined)) : undefined;
+  if (found !== undefined) return found;
+  throw new Error(
+    exported.length === 0
+      ? `the WebAssembly module ${shown} exports no lf:module role interface: it does not fill the ${role} role`
+      : `the WebAssembly module ${shown} exports ${exported.join(', ')}, not ${wanted}: it does not fill the ${role} role`,
+  );
+}
+
+async function instantiated(source: ComponentSource, loading: RoleInstanceLoading): Promise<LoadedComponent> {
+  const { name, shown, role } = source;
   const { declared, log, callDeadlineMs = CALL_DEADLINE_MS } = loading;
   const reaches = [...(loading.reaches ?? [])];
   const reachesAnyHost = loading.reachesAnyHost === true;
   const component = await transpile(source);
-  const calls: InstanceCalls = { running: new Map() };
+  const calls = new InstanceCalls();
   /** What a call with `ctx` and that credential address may reach besides the package's hosts, and why its address lends nothing, if it does not. */
   const lentTo = (ctx: ModuleContext, credentialAddress: string | undefined): { lent: Origin[]; unlent?: string } => {
     // The embedding program's own setting, never a tenant's: lent as given, on any scheme and port.
@@ -516,52 +672,70 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     const address = lentAddress({ module: name, field: loading.addressField, address: credentialAddress, lendAnyAddress: loading.lendAnyAddress === true });
     return address.kind === 'lent' ? { lent: [...lent, address.origin] } : { lent, unlent: address.why };
   };
-  const keepsState = component.imports.includes(CALL_SCOPE);
   const module = declared?.package ?? name;
   const capabilities = declared?.capabilities ?? [];
+  const roleRefused = role === undefined ? undefined : roleModelsRefusal({ module, role, declares: capabilities.includes('models') });
+  if (roleRefused !== undefined) throw new Error(roleRefused);
+  const callHandle = component.imports.includes(CALL_SCOPE);
+  const movesFiles = component.imports.includes(CALL_FILES);
+  const keepsState = callHandle && (!movesFiles || capabilities.includes('state'));
   // Before the imports are matched: a component that imports a capability its package does not declare is refused as that mismatch.
-  const refused = capabilityRefusal({
-    module,
-    declared: capabilities,
-    imported: [...(keepsState ? ['state'] : []), ...(component.imports.includes(HOST_MODELS) ? ['models'] : [])],
-  });
+  const refused = capabilityRefusal({ module, declared: capabilities, callHandle, movesFiles, asksModels: component.imports.includes(HOST_MODELS) });
   if (refused !== undefined) throw new Error(refused);
-  const lentModels = loading.moduleHost?.models;
-  if (capabilities.includes('models') && lentModels === undefined) throw new Error(`${module} declares models, and this host was given no models (moduleHost.models)`);
-  const imports = componentImports({
-    shim: (await loadTools()).shim,
-    reaches,
-    reachesAnyHost,
-    calls,
-    ...(log !== undefined ? { log } : {}),
-    ...(capabilities.includes('models') && lentModels !== undefined ? { models: modelsDoor({ module, models: lentModels }) } : {}),
-  });
-  const missing = component.imports.filter((imported) => imported !== CALL_SCOPE && !Object.hasOwn(imports, imported));
+  const door = capabilities.includes('models') ? lentDoor({ module, role, loading }) : undefined;
+  const imports = componentImports({ shim: (await loadTools()).shim, reaches, reachesAnyHost, calls, ...(log !== undefined ? { log } : {}) });
+  // A role component is lent no handle and no files: it imports neither. The models door is each instance's
+  // own, as listen-fire lends it (`Asking::new` per instance), so each instance's asks in flight are counted apart.
+  const lentPerCall = [...(role === undefined ? [CALL_SCOPE, CALL_FILES] : []), ...(door !== undefined ? [HOST_MODELS] : [])];
+  const missing = component.imports.filter((imported) => !lentPerCall.includes(imported) && !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }
-  const drifted = randomVersionRefusal(component.importedNames) ?? callScopeVersionRefusal(component.importedNames);
+  const drifted = randomVersionRefusal(component.importedNames) ?? callScopeVersionRefusal(component.importedNames) ?? callFilesVersionRefusal(component.importedNames);
   if (drifted !== undefined) throw new Error(`the WebAssembly module ${shown} ${drifted}`);
-  const fresh = async (): Promise<Handle> => {
+  const fresh = async (): Promise<Copy> => {
     // Each instance its own scope: the handles it lends are its own calls'.
     const scope = callScope(log !== undefined ? { log } : {});
-    const instance = await component.instantiate({ ...imports, [CALL_SCOPE]: scope.imports }).catch((error: unknown) => {
+    const instance = await component.instantiate({
+      ...imports,
+      [CALL_SCOPE]: scope.imports,
+      ...(movesFiles ? { [CALL_FILES]: callFilesImports } : {}),
+      ...(door !== undefined ? { [HOST_MODELS]: modelsImport({ calls, models: door }) } : {}),
+    }).catch((error: unknown) => {
       throw new Error(`the WebAssembly module ${shown} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
     });
     const what = `the WebAssembly module ${shown}`;
-    if (!keepsState) {
+    const copy = (handle: Handle): Copy => {
+      const stopRuntime = stopperOf(instance, log);
+      const made: Copy = {
+        handle,
+        stop: () => {
+          made.stopped = true;
+          stopRuntime();
+        },
+        stopped: false,
+        running: 0,
+        old: false,
+      };
+      return made;
+    };
+    if (role !== undefined) {
+      const handle = callable(roleExport(instance, { role, shown }), 'handle', `${what}'s ${role}`);
+      return copy(({ envelope }) => ({ answer: (async () => handle(envelope))(), end: () => {}, cutShort: (_who) => undefined }));
+    }
+    if (!callHandle) {
       const handle = callable(member(instance, 'adapter', what), 'handle', `${what}'s adapter`);
-      return ({ tenant, envelope }) => ({ answer: (async () => handle(tenant, envelope))(), end: () => {} });
+      return copy(({ tenant, envelope }) => ({ answer: (async () => handle(tenant, envelope))(), end: () => {}, cutShort: (_who) => undefined }));
     }
     if (isObject(instance) && Reflect.get(instance, 'adapter') !== undefined) throw new Error(BOTH_EXPORTS);
     const handle = callable(member(instance, 'scopedAdapter', what), 'handle', `${what}'s scopedAdapter`);
-    return ({ tenant, envelope, lending, deadlineAt }) => {
+    return copy(({ tenant, envelope, lending, deadlineAt }) => {
       const opened = scope.open(lending, deadlineAt);
-      return { answer: (async () => handle(opened.handle, tenant, envelope))(), end: () => opened.close() };
-    };
+      return { answer: (async () => handle(opened.handle, tenant, envelope))(), end: () => opened.close(), cutShort: (who) => opened.cutShort(who) };
+    });
   };
-  let current: Promise<Handle> | undefined;
-  const live = (): Promise<Handle> => {
+  let current: Promise<Copy> | undefined;
+  const live = (): Promise<Copy> => {
     const made = (current ??= fresh());
     made.catch(() => {
       if (current === made) current = undefined;
@@ -573,17 +747,22 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
   return {
     name,
     keepsState,
+    movesFiles,
     package: declared?.package,
     addressField: loading.addressField,
     lendAnyAddress: loading.lendAnyAddress === true,
     async call(ctx, request) {
       const instance = live();
-      const handle = await instance;
+      const copy = await instance;
+      const { handle } = copy;
       const method = request.method ?? 'handle';
       const id = randomUUID();
       const part: HostPart = { call: id, ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}) };
       const envelope = JSON.stringify({ ...withoutStateId(request.envelope), [HOST_PART]: part });
-      calls.running.set(id, { fetch: ctx.fetch, log: ctx.log, ...lentTo(ctx, request.credentialAddress) });
+      // One per call, so a call let go ends its own requests and not those of another call on this instance.
+      const requests = new AbortController();
+      const running: ComponentCall = { fetch: ctx.fetch, signal: requests.signal, log: ctx.log, ...lentTo(ctx, request.credentialAddress) };
+      calls.begin(id, running);
       let called: Called | undefined;
       const crashed = (trap: unknown) => {
         // `handle` answers every module error as an envelope, so only a crash
@@ -601,27 +780,46 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
         timer = setTimeout(() => done({ kind: 'timedOut' }), callDeadlineMs);
       });
       let outcome: Outcome;
+      let letGo = false;
+      copy.running += 1;
       try {
         const started = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state'), deadlineAt });
         called = started;
         outcome = await Promise.race([started.answer.then((answer): Outcome => ({ kind: 'answered', answer })), limit]);
         // The answer of a module that never waited settles before the timer's turn: it came after the limit all the same.
         if (outcome.kind === 'answered' && Date.now() >= deadlineAt) outcome = { kind: 'timedOut' };
+        letGo = outcome.kind === 'timedOut';
       } catch (trap) {
         crashed(trap);
+        if (running.olderKit !== undefined) throw new OlderKitRefusal(name, running.olderKit);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
       } finally {
         clearTimeout(timer);
         called?.end();
-        calls.running.delete(id);
+        calls.end(id);
+        requests.abort(Date.now() >= deadlineAt ? HOST_CALL_PAST_DEADLINE : HOST_CALL_ENDED);
+        // As listen-fire's host: the copy a call was let go on takes no new call, the next call starts a fresh copy,
+        // and the old one is stopped as the last call running on it ends.
+        if (letGo) {
+          copy.old = true;
+          if (current === instance) current = undefined;
+        }
+        copy.running -= 1;
+        if (copy.old && copy.running === 0) copy.stop();
       }
       switch (outcome.kind) {
-        case 'answered':
+        case 'answered': {
+          if (running.olderKit !== undefined) throw new OlderKitRefusal(name, running.olderKit);
+          const cut = called?.cutShort(`"${name}"`);
+          if (cut !== undefined) return answerAfterCut({ method, answer: outcome.answer, cut });
           if (typeof outcome.answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
           return outcome.answer;
+        }
         case 'timedOut':
-          // Let go, as listen-fire's host lets a call go: the instance carries on unless the call later crashes it.
-          called?.answer.catch(crashed);
+          // Let go, as listen-fire's host lets a call go: its copy is old (above), and a late crash of the call is logged unless the copy's own stop caused it.
+          called?.answer.catch((trap: unknown) => {
+            if (!copy.stopped) crashed(trap);
+          });
           throw new Error(`module "${name}" did not answer "${method}" within ${callDeadlineMs / 1000}s`);
         default:
           return outcome satisfies never;
@@ -656,17 +854,20 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
 
 // ── As an adapter module ────────────────────────────────────────────────────
 
-const modules = new Map<string, Promise<AdapterModuleDefinition>>();
+const modules = new Map<string, Promise<AdapterModuleDefinition | PluginModuleDefinition>>();
 
-/** A context for the manifest read as the module loads: no tenant, nothing lent. */
-function loadingContext(): ModuleContext {
+/** A context for a call that carries no tenant, credential or files: the manifest read as the module
+ *  loads, and a role's call, which is lent the embedder's `fetch`, base URL and log. */
+export function loadingContext(lent: { fetch?: typeof fetch; baseUrlOverride?: string; log?: ModuleLog } = {}): ModuleContext {
   return moduleContext({
     tenant: '',
     credential: noCredential('the manifest is read with no credential'),
-    log: { debug: () => {}, info: () => {}, warn: (message) => console.warn(message), error: (message) => console.error(message) },
+    log: lent.log ?? { debug: () => {}, info: () => {}, warn: (message) => console.warn(message), error: (message) => console.error(message) },
     files: refusingFiles('the manifest is read with no files'),
     kv: memoryKv(),
     validateResults: false,
+    ...(lent.fetch !== undefined ? { fetch: lent.fetch } : {}),
+    ...(lent.baseUrlOverride !== undefined ? { baseUrlOverride: lent.baseUrlOverride } : {}),
   });
 }
 
@@ -679,7 +880,6 @@ async function readManifest(component: LoadedComponent, loading: ComponentLoadin
   if (!standing.ok) throw new Error(`module "${component.name}" refused: ${standing.message}`);
   const manifest = METHODS.manifest.result.safeParse(body.result);
   if (!manifest.success) throw new ModuleAnswerInvalid(component.name, 'manifest', issueOf(manifest.error));
-  if (manifest.data.plugins !== undefined) throw new Error(`module "${component.name}" offers functions (a plugin module), and this loader loads adapters only: run it in listen-fire, which runs a plugin module's component`);
   // As listen-fire reads a WebAssembly module's: a jwtBearer token address among the hosts its package lists.
   const hosts = loading.reaches === undefined ? undefined : { hosts: loading.reaches, anyHost: loading.reachesAnyHost === true };
   refuseDeclarations(
@@ -759,12 +959,31 @@ function adapterDefinition(component: LoadedComponent, manifest: WireManifestRes
     ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
     ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
     ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
+    ...(component.movesFiles ? ({ movesFiles: true } satisfies Pick<AdapterModuleDefinition, 'movesFiles'>) : {}),
     ...(component.addressField !== undefined ? { addressField: component.addressField, lendAnyAddress: component.lendAnyAddress } : {}),
     create: (ctx, creation) => componentAdapter({ component, manifest, ctx, creation }),
   };
 }
 
-function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Promise<AdapterModuleDefinition> {
+/** The definition a component with functions loads as. Its `name` is the install's, as an adapter's is, and the plugins are declared as its manifest sent them: the host files each spec as it is, and the checker is the judge of it. */
+function pluginDefinition(component: LoadedComponent, manifest: WireManifestResultShape, declared: NonNullable<WireManifestResultShape['plugins']>): PluginModuleDefinition {
+  return {
+    kind: 'plugin',
+    name: component.name,
+    package: declared.package,
+    credentials: manifest.credentials ?? [],
+    plugins: [],
+    declared,
+    ...(manifest.limits !== undefined ? { limits: manifest.limits } : {}),
+    ...(manifest.hostLimits === true ? { hostLimits: true } : {}),
+    ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
+    ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
+    ...(component.movesFiles ? ({ movesFiles: true } satisfies Pick<PluginModuleDefinition, 'movesFiles'>) : {}),
+    create: (ctx, creation) => componentPlugin({ component, manifest, ctx, creation }),
+  };
+}
+
+function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Promise<AdapterModuleDefinition | PluginModuleDefinition> {
   try {
     requireJspi();
   } catch (error) {
@@ -772,8 +991,18 @@ function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Pro
   }
   return once(modules, loadingKey(source, options), async () => {
     const component = await loadComponentFrom(source, options);
-    return adapterDefinition(component, await readManifest(component, options));
+    const manifest = await readManifest(component, options);
+    return manifest.plugins === undefined ? adapterDefinition(component, manifest) : pluginDefinition(component, manifest, manifest.plugins);
   });
+}
+
+/** What a loader answers an adapter-only caller when the component offers functions. */
+async function adapterOnly(loading: Promise<AdapterModuleDefinition | PluginModuleDefinition>, name: string): Promise<AdapterModuleDefinition> {
+  const definition = await loading;
+  if (definition.kind === 'plugin') {
+    throw new Error(`module "${name}" offers functions (a plugin module), and loadComponentModule and loadComponentBytes answer adapters: load it with loadModuleBytes`);
+  }
+  return definition;
 }
 
 /**
@@ -782,7 +1011,8 @@ function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Pro
  * `modules`). Its manifest is read once, as it loads.
  */
 export function loadComponentModule(path: string, options: ComponentLoading = {}): Promise<AdapterModuleDefinition> {
-  return loadModuleFrom(pathSource(path), options);
+  const source = pathSource(path);
+  return adapterOnly(loadModuleFrom(source, options), source.name);
 }
 
 export interface ComponentFromBytes extends ComponentLoading {
@@ -799,13 +1029,35 @@ export interface ComponentFromBytes extends ComponentLoading {
  * bytes that run. Loaded once per SHA-256 of the bytes, name and allowed hosts.
  */
 export function loadComponentBytes(bytes: Uint8Array, options: ComponentFromBytes): Promise<AdapterModuleDefinition> {
+  return adapterOnly(loadModuleBytes(bytes, options), options.name);
+}
+
+/**
+ * What `loadComponentBytes` loads, for a component of either kind: the
+ * adapter's definition as it builds it, or, for a component that offers
+ * functions, a plugin definition named by the install, carrying each function's
+ * spec exactly as the component's manifest holds it (`declared`). Loaded once per
+ * SHA-256 of the bytes, name and allowed hosts.
+ */
+export function loadModuleBytes(bytes: Uint8Array, options: ComponentFromBytes): Promise<AdapterModuleDefinition | PluginModuleDefinition> {
+  return loadModuleFrom(bytesSource(bytes, options), options);
+}
+
+/** Bytes a caller handed over, as a source named by the SHA-256 of the bytes, the name and the role. */
+function bytesSource(bytes: Uint8Array, options: { name: string; shown: string; role?: NodeRole }): ComponentSource {
   // The caller may refill its array once this returns, and the load reads the bytes later.
   const held = new Uint8Array(bytes);
   const digest = createHash('sha256').update(held).digest('hex');
-  return loadModuleFrom(
-    { key: JSON.stringify(['sha256', digest, options.name]), name: options.name, shown: options.shown, namesJcoRefusal: true, bytes: async () => held },
-    options,
-  );
+  const { name, shown, role } = options;
+  return { key: JSON.stringify(['sha256', digest, name, ...(role !== undefined ? [role] : [])]), name, shown, ...(role !== undefined ? { role } : {}), namesJcoRefusal: true, bytes: async () => held };
+}
+
+/** How an instance is made, with the models a judge is lent, which answer no cost. */
+type RoleInstanceLoading = ComponentLoading & { judgeModels?: AnsweringHost };
+
+/** The one instance of a component that fills `role`, made from the checked `bytes`: what `loadRoleBytes` loads. */
+export function loadRoleInstance(bytes: Uint8Array, options: ComponentFromBytes & { role: NodeRole; judgeModels?: AnsweringHost }): Promise<LoadedComponent> {
+  return loadComponentFrom(bytesSource(bytes, options), options);
 }
 
 /**
@@ -905,13 +1157,15 @@ export function updateLands(ids: { sent: string | undefined; stored: string | un
   return sent === undefined || sent === '' || stored === undefined || stored === '' || sent === stored;
 }
 
-/** The adapter `create(ctx)` answers: each method one envelope to `handle`. */
-function componentAdapter(input: {
+interface ComponentCreation {
   component: LoadedComponent;
   manifest: WireManifestResultShape;
   ctx: ModuleContext;
   creation: ModuleCreation | undefined;
-}): AdapterModuleMethods {
+}
+
+/** What `create(ctx)` of either kind of definition makes calls with: each method one envelope to `handle`. */
+function componentCalls(input: ComponentCreation) {
   const { component, manifest, ctx, creation } = input;
   const module = component.name;
   // This adapter instance is the run scope the module caches by.
@@ -926,6 +1180,9 @@ function componentAdapter(input: {
     creation?.moduleState === undefined || component.package === undefined
       ? undefined
       : { store: creation.moduleState, tenant: ctx.config.tenant, module: component.package };
+  const files = component.movesFiles ? { store: creation?.fileStore, limits: fileLimitsOf(creation?.fileLimits) } : undefined;
+  if (files !== undefined && files.store === undefined) throw new Error(noFileStoreRefusal(component.package ?? module));
+  if (files?.store !== undefined && typeof files.store.remove !== 'function') throw new Error(`the file store given to ${component.package ?? module} has no remove function: a file a put left half written could not be taken back`);
 
   const addressOf = (fields: CredentialFields | undefined): string | undefined =>
     fields === undefined || component.addressField === undefined ? undefined : addressIn(fields, component.addressField);
@@ -944,7 +1201,8 @@ function componentAdapter(input: {
     return fields;
   };
 
-  const send = async (method: MethodName, params: unknown, origin: CallOrigin | undefined) => {
+  const send = async (method: MethodName, params: unknown, called: { origin: CallOrigin | undefined; budget: WireBudgetShape | undefined }) => {
+    const { origin, budget } = called;
     const quiet = quietUntil - Date.now();
     if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
     const stored = ctx.credential.name === '' ? undefined : await ctx.credential.fields();
@@ -961,11 +1219,16 @@ function componentAdapter(input: {
       ...(credential !== undefined ? { credential } : {}),
       ...(Object.keys(settings).length > 0 ? { settings } : {}),
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
+      ...(budget !== undefined ? { budget } : {}),
     };
     const address = addressOf(credential?.fields);
-    const lending = component.keepsState
+    const state = component.keepsState
       ? lendingFor({ method, origin, credential: credential === undefined ? undefined : { name: credential.name, stateId }, place })
-      : undefined;
+      : refusing(`"${component.package ?? module}" does not declare state, so it is lent none`);
+    const lending: Lending | undefined =
+      component.keepsState || files !== undefined
+        ? { ...state, ...(files !== undefined ? { files: filesLendingFor({ method, origin, tenant: ctx.config.tenant, params: envelope.params, ...files }) } : {}) }
+        : undefined;
     const body = answerOf(
       module,
       method,
@@ -1004,13 +1267,13 @@ function componentAdapter(input: {
     // component: once it has waited, the component's runtime resumes calls from
     // one shared loop that no context follows (`component_imports.ts`). The
     // retry is made from the same place as the first try.
-    const origin = currentCallOrigin();
-    let body = await send(method, params, origin);
+    const called = { origin: currentCallOrigin(), budget: stepCallBudget() };
+    let body = await send(method, params, called);
     // The provider refused the token: refreshed once, as the host refreshes a
     // served module's, when this host can.
     if (!body.ok && (body.error.code === 'unauthorized' || body.error.code === CREDENTIAL_REFUSED_CODE) && ctx.credential.refresh !== undefined) {
       await ctx.credential.refresh();
-      body = await send(method, params, origin);
+      body = await send(method, params, called);
     }
     if (!body.ok) throw thrownFor(body.error);
     const result = METHODS[method].result.safeParse(body.result ?? null);
@@ -1018,6 +1281,30 @@ function componentAdapter(input: {
     return result.data as Answer<M>;
   };
 
+  return { ask, advertised, addressOf, ownFields };
+}
+
+/** The plugin `create(ctx)` answers: its one method is one envelope to `handle`. */
+function componentPlugin(input: ComponentCreation): PluginModuleMethods {
+  const { ask, advertised, ownFields } = componentCalls(input);
+  return {
+    invokePlugin: (invocation) => ask('invokePlugin', invocation),
+    ...(advertised.has('refreshCredential')
+      ? {
+          refreshCredential: async () => {
+            const refreshed = await ask('refreshCredential', {});
+            return { ...refreshed, fields: ownFields(refreshed.fields) };
+          },
+        }
+      : {}),
+  };
+}
+
+/** The adapter `create(ctx)` answers: each method one envelope to `handle`. */
+function componentAdapter(input: ComponentCreation): AdapterModuleMethods {
+  const { component, manifest, ctx } = input;
+  const module = component.name;
+  const { ask, advertised, addressOf, ownFields } = componentCalls(input);
   const pageMethod = advertised.has('iterateRelatedPage') ? 'iterateRelatedPage' : 'iterateRelated';
   const page = (related: object, cursor?: unknown) => ask(pageMethod, { ...related, ...(cursor !== undefined ? { cursor } : {}) });
 

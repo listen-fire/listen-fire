@@ -18,7 +18,7 @@ import {
   type OcrReadAnswerShape,
   type WireSlotManifestShape,
 } from 'engine-contracts/slots';
-import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
+import { SlotRefusal, type SlotAnswer, type SlotContext } from 'module-runtime/module_wire/slot_answer';
 
 import behaviour from './behaviour.json';
 import pricing from './prices.json';
@@ -287,23 +287,23 @@ export async function readFile(params: Record<string, unknown>, settings: Record
   return { text: reply.text, pages: isPdf ? pdfPages(file) : 1, cost: costOf(reply.usage) };
 }
 
-/** The role's answers, reaching the vendor through `reaching`. A refusal's or a
+/** The role's answers, reaching the vendor through `reaching`, made for each call from its `ctx`. A refusal's or a
  *  failure's text is the last thing to leave, so the key's runs are taken out
  *  of it here too: a text built from a setting's value would repeat it. */
-export function ocrAnswer(reaching: () => Reaching): SlotAnswer {
-  const answer: SlotAnswer = async (method, params, settings) => {
+export function ocrAnswer(reaching: (ctx: SlotContext) => Reaching): SlotAnswer {
+  const answer: SlotAnswer = async (method, params, settings, ctx) => {
     switch (method) {
       case 'ocr.read':
-        return readFile(params, settings, reaching());
+        return readFile(params, settings, reaching(ctx));
       case OCR_PRICES_METHOD:
         return prices(settings);
       default:
         throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
     }
   };
-  return async (method, params, settings) => {
+  return async (method, params, settings, ctx) => {
     try {
-      return await answer(method, params, settings);
+      return await answer(method, params, settings, ctx);
     } catch (error) {
       throw withoutTheKey(error, settings);
     }

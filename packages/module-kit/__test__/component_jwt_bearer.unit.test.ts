@@ -13,7 +13,8 @@ import { DEFAULT_TOKEN_SETTINGS } from 'module-runtime/secrets/jwt_bearer';
 
 import { loadComponentModule } from '../component_host';
 import type { CredentialFields, ModuleCredential } from '../define';
-import { adapterInProcess, refusingFiles, refusingKv } from '../in_process';
+import { refusingFiles, refusingKv } from '../in_process';
+import { adapterInProcess } from '../in_process_adapter';
 
 jest.setTimeout(180_000);
 

@@ -2,7 +2,7 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { WriteMayHaveAppliedError, declaredRequests } from 'module-kit';
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE, WriteMayHaveAppliedError, declaredRequests } from 'module-kit';
 
 import { AttioAPIClient } from '../api_client';
 import packageJson from '../package.json';
@@ -60,6 +60,12 @@ describe('AttioAPIClient retries', () => {
     await get(client());
     expect(waits).toEqual([100]);
   });
+
+  it.each([HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED])('does not try a read again when the host says its call is over: %s', async (hostSays) => {
+    fetchMock.mockRejectedValue(new Error(hostSays));
+    await expect(get(client())).rejects.toThrow(hostSays);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  }, 3000);
 
   it('does not retry a deterministic 4xx', async () => {
     fetchMock.mockResolvedValue(new Response('nope', { status: 403 }));

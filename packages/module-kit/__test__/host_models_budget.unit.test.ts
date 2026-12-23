@@ -11,7 +11,9 @@ import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
 import { answerEnvelope, type EnvelopeHost } from '../answer_envelope';
 import type { ModuleSpend } from '../define';
 import { defineModule } from '../define';
-import { refusingFiles, refusingKv } from '../in_process';
+import { noCredential, refusingFiles, refusingKv } from '../in_process';
+import { adapterInProcess } from '../in_process_adapter';
+import { WriteMayHaveAppliedError } from '../write_outcome';
 import { ModelBudgetSpentError, modelsAsking } from '../host_models';
 
 const TEXT = "this run's cost budget is spent: the priced call was refused before it started";
@@ -118,7 +120,7 @@ async function withVendor<T>(use: (url: string) => Promise<T>): Promise<T> {
   }
 }
 
-function writing(order: 'request first' | 'ask first') {
+function writing(order: 'request first' | 'ask first' | 'request when told') {
   return defineModule({
     kind: 'adapter',
     name: '@lf/writing',
@@ -133,8 +135,8 @@ function writing(order: 'request first' | 'ask first') {
       resolveEntity: async () => ({ candidates: [] }),
       getFieldValue: async () => null,
       getRelated: async () => [],
-      createRecord: async () => {
-        if (order === 'request first') await (await ctx.fetch(String(ctx.config.baseUrlOverride))).text();
+      createRecord: async ({ fields }) => {
+        if (order === 'request first' || (order === 'request when told' && fields['sends'] === true)) await (await ctx.fetch(String(ctx.config.baseUrlOverride))).text();
         await ctx.models.chat(ASKED);
         return { adapterType: 'writing', externalId: 'r', data: {} };
       },
@@ -156,5 +158,48 @@ test('after a request to the vendor, a write whose ask was refused answers write
     expect(after.body).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', message: TEXT }, requests: 1 });
     const before = await answerEnvelope(writing('ask first'), { tenant: 't', envelope: sent }, host);
     expect(before.body).toMatchObject({ ok: false, error: { code: BUDGET_SPENT_CODE, message: TEXT }, requests: 0 });
+  });
+});
+
+test('in process, the same decision: a write that sent a request and then had its ask refused throws as one that may have applied, counted for its own call', async () => {
+  await withVendor(async (url) => {
+    const inProcess = (order: 'request first' | 'ask first') => {
+      const host = {
+        tenant: 't',
+        credential: noCredential('none'),
+        fetch,
+        log: quietLog,
+        files: refusingFiles('no files'),
+        kv: refusingKv('no kv'),
+        models: modelsAsking(answering([REFUSED]).ask)(spending().spend, { remainingMicrodollars: 0 }),
+        baseUrlOverride: url,
+        validateResults: false,
+      };
+      return adapterInProcess(writing(order), host).adapter;
+    };
+    const input = { recordType: 'T', fields: {}, mutationContext: { source: { type: 'api' as const }, occurredAt: '2026-10-11T00:00:00.000Z' } };
+    const after: unknown = await inProcess('request first').createRecord(input).catch((e: unknown) => e);
+    expect(after).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(after).toMatchObject({ message: TEXT });
+    const before: unknown = await inProcess('ask first').createRecord(input).catch((e: unknown) => e);
+    expect(before).toBeInstanceOf(ModelBudgetSpentError);
+    // One instance, two calls at once: each call's count is its own.
+    const { adapter } = adapterInProcess(writing('request when told'), {
+      tenant: 't',
+      credential: noCredential('none'),
+      fetch,
+      log: quietLog,
+      files: refusingFiles('no files'),
+      kv: refusingKv('no kv'),
+      models: modelsAsking(answering([REFUSED]).ask)(spending().spend, { remainingMicrodollars: 0 }),
+      baseUrlOverride: url,
+      validateResults: false,
+    });
+    const [sending, asking] = await Promise.all([
+      adapter.createRecord({ ...input, fields: { sends: true } }).catch((e: unknown) => e),
+      adapter.createRecord(input).catch((e: unknown) => e),
+    ]);
+    expect(sending).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(asking).toBeInstanceOf(ModelBudgetSpentError);
   });
 });

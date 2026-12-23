@@ -10,7 +10,7 @@ import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
 import { modelsAsking } from './host_models';
 import { errorAnswer, malformedRequest, type StoredSource } from './adapter_protocol';
-import { fetchAs, takeHostPart } from './component/call';
+import { CALL_MEMBER, lentToCall } from './component/call';
 import { startDrawing } from './component/random';
 import { filesOverHandle, type CallFilesImports } from './component/files';
 import { kvOverHandle, type CallCtx } from './component/state';
@@ -63,21 +63,22 @@ function loggingTo(log: ComponentAdapterOptions['log']): ModuleLog {
   return { debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error') };
 }
 
-/** The models a call is lent: the host's import when the module declares `models`, else a refusal by name. */
-function modelsOf(definition: AnyModuleDefinition, options: ComponentAdapterOptions): NonNullable<EnvelopeHost['models']> {
+/** The models a call is lent: the host's import when the module declares `models`, else a refusal by name.
+ *  Each ask names `call`, the id the host lent the call, so the host can refuse an ask of a call that has ended. */
+function modelsOf(definition: AnyModuleDefinition, options: ComponentAdapterOptions, call?: string): NonNullable<EnvelopeHost['models']> {
   const ask = options.models;
   if (ask === undefined) {
     return refusingModels(`${definition.name} asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`);
   }
   const asking = modelsAsking(async (request) => {
     try {
-      return JSON.parse(await ask(JSON.stringify(request)));
+      return JSON.parse(await ask(JSON.stringify(call === undefined ? request : { ...request, [CALL_MEMBER]: call })));
     } catch (refused) {
       // The import throws the host's text as an Error's message; anything else is made one.
       throw refused instanceof Error ? refused : new Error(String(refused));
     }
   });
-  return (spend, call) => asking(spend, call.budget);
+  return (spend, lent) => asking(spend, lent.budget);
 }
 
 /** What a component lends a call besides the handle: every door but `kv`,
@@ -110,10 +111,8 @@ async function answerCall(definition: AnyModuleDefinition, options: ComponentAda
     return JSON.stringify(malformedRequest(error).body);
   }
   try {
-    const part = takeHostPart(parsed);
-    const baseUrlOverride = part !== undefined ? part.baseUrlOverride : options.baseUrlOverride?.();
-    const called = part === undefined ? host : { ...host, fetch: fetchAs(part.call, host.fetch) };
-    const lent = baseUrlOverride === undefined ? called : { ...called, baseUrlOverride };
+    const { call: id, ...lentCall } = lentToCall(parsed, { fetch: host.fetch, ...(options.baseUrlOverride !== undefined ? { unlentBaseUrl: options.baseUrlOverride } : {}) });
+    const lent = { ...host, ...lentCall, ...(id !== undefined ? { models: modelsOf(definition, options, id) } : {}) };
     const answer = await answerEnvelope(definition, { tenant: call.tenant, envelope: parsed }, lent);
     return JSON.stringify(answer.body);
   } catch (error) {

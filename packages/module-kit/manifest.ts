@@ -83,8 +83,8 @@ function pluginManifest(definition: PluginModuleDefinition, instance: PluginModu
     methods,
     ...(definition.credentials.length > 0 ? { credentials: [...definition.credentials] } : {}),
     ...declaredLimits(definition),
-    plugins: {
-      package: definition.name,
+    plugins: definition.declared ?? {
+      package: definition.package ?? definition.name,
       plugins: definition.plugins.map((declaration) => ({ name: declaration.signature.name, spec: pluginSpecOf(declaration) })),
     },
   };

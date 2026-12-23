@@ -19,6 +19,7 @@ import type {
   WireInboundDeclarationShape,
   WireModuleSettingShape,
   WirePluginResultShape,
+  WirePluginsDeclarationShape,
 } from 'engine-contracts';
 import type { ZodType } from 'zod';
 
@@ -35,6 +36,8 @@ import type { BrowserSlot } from 'module-runtime/browser';
 import type { ChatModelName } from 'engine-contracts';
 import type { PluginDeclaration } from 'engine-contracts';
 
+import type { FileLimits } from './file_limits';
+import type { ModuleFileStore } from './file_store';
 import type { ModuleStateCalls } from './module_state';
 
 /** The credential field, and the setting name, the host keeps the state id in: a module never sees or chooses it. */
@@ -369,6 +372,10 @@ interface Common {
 export interface ModuleCreation {
   /** The embedder's store, wrapped by limitedModuleState. */
   moduleState?: ModuleStateCalls;
+  /** Where the files a component moves are kept; a definition with `movesFiles` is refused without it. */
+  fileStore?: ModuleFileStore;
+  /** What of the file limits the host changes from `DEFAULT_FILE_LIMITS`. */
+  fileLimits?: Partial<FileLimits>;
 }
 
 export interface AdapterModuleDefinition<Files extends LentFiles = ModuleFiles> extends Common {
@@ -390,6 +397,8 @@ export interface AdapterModuleDefinition<Files extends LentFiles = ModuleFiles> 
   /** The package whose module state its calls are lent: set by a loader of a
    *  component that keeps state, so a host can name the state it holds for it. */
   statePackage?: string;
+  /** Set by a loader of a component that moves files (it declares `files`), so a host can refuse it before a call when it has no file store. */
+  movesFiles?: true;
   /** The credential field whose address (scheme, host and port) the calls made
    *  with that credential are lent (its package's `lf.addressField`): set by a
    *  loader of a component, so a host can refuse an address it will not lend
@@ -405,6 +414,14 @@ export interface PluginModuleDefinition<Files extends LentFiles = ModuleFiles> e
   kind: 'plugin';
   /** Each plugin's declaration: its signature, and whether it may cost money. */
   plugins: readonly PluginDeclaration[];
+  /** The plugins as a component's manifest declares them, each spec exactly as the component sent it (the form the checker reads). Set by a loader of a component, whose `plugins` is then empty; a definition written in TypeScript declares `plugins` instead. */
+  declared?: WirePluginsDeclarationShape;
+  /** The package the plugins are imported from, when `name` is not it: a loader of a component names the definition by the install, as it names an adapter's. Absent: `name`. */
+  package?: string;
+  /** As an adapter definition's: set by a loader of a component that keeps state, so a host can name the state it holds for it. */
+  statePackage?: string;
+  /** As an adapter definition's: set by a loader of a component that moves files, so a host can refuse it before a call when it has no file store. */
+  movesFiles?: true;
   create(ctx: ModuleContext<Files>, creation?: ModuleCreation): PluginModuleMethods;
 }
 

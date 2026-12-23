@@ -7,16 +7,11 @@
 // gates each module, and off in hosted production for the built-ins
 // (`inProcessValidationDefault`), where it would only cost time.
 
-import { METHODS, type ArrivalsCapability, type MethodName, type WireManifestResultShape } from 'engine-contracts';
-import type { Adapter } from 'module-runtime/adapter';
 import { emptyBrowserSlot, type BrowserSlot } from 'module-runtime/browser';
 
 import type {
-  AdapterModuleDefinition,
   CredentialFields,
-  ModuleDefinition,
   ModuleContext,
-  ModuleCreation,
   ModuleCredential,
   ModuleSpend,
   ModuleFiles,
@@ -28,18 +23,15 @@ import type {
   ModuleOcr,
   ModulePluginAnswers,
   ModuleRecords,
-  PluginAnswer,
-  PluginInvocation,
-  PluginModuleDefinition,
-  PollEdgeAnswer,
-  PollEdgeInput,
 } from './define';
 
 import { keepingNoAnswers } from './host_plugins';
 import { fetchWithoutStreamedBodies } from './request_body';
+import type { FileLimits } from './file_limits';
+import type { ModuleFileStore } from './file_store';
+import type { ModelsFor } from './host_models';
 import type { ModuleStateCalls } from './module_state';
 import { refusingRecords } from './host_records';
-import { moduleManifest, type LoadedModule } from './manifest';
 
 /** What a host hands a module it loads in process. */
 export interface ModuleHost<Files extends LentFiles = ModuleFiles> {
@@ -52,8 +44,8 @@ export interface ModuleHost<Files extends LentFiles = ModuleFiles> {
   log: ModuleLog;
   files: Files;
   kv: ModuleKv;
-  /** Default: refused by name (a host with no models to lend). */
-  models?: ModuleModels;
+  /** Default: refused by name (a host with no models to lend). A `ModelsFor` is given each step's call its own models, carrying the figure the call was made with (`stepCallBudget`) less what the call's own asks cost, so an ask past the run's cap is refused as a served module's is. */
+  models?: ModuleModels | ModelsFor;
   /** Default: none kept (`refusingIdentities`). */
   identities?: ModuleIdentities;
   /** Default: the empty slot, refused by name (a host with no browser). */
@@ -75,6 +67,10 @@ export interface ModuleHost<Files extends LentFiles = ModuleFiles> {
    *  module never sees it: `create` is given it beside the context, which
    *  does not carry it. Default: none kept. */
   moduleState?: ModuleStateCalls;
+  /** Where the files a component moves are kept. A component that declares files is refused without it. A module never sees it: `create` is given it beside the context. */
+  fileStore?: ModuleFileStore;
+  /** What of the file limits this host changes from `DEFAULT_FILE_LIMITS`. */
+  fileLimits?: Partial<FileLimits>;
   /** Check every answer against the protocol's result schema. */
   validateResults: boolean;
 }
@@ -91,12 +87,15 @@ export function inProcessValidationDefault(env: Readonly<Record<string, string |
   return env.NODE_ENV !== 'production';
 }
 
-export function moduleContext(host: ModuleHost): ModuleContext {
+/** A host whose models are the module's own, as a context is built from: `adapterInProcess` and `pluginsInProcess` turn a `ModelsFor` into one. */
+export type ContextHost<Files extends LentFiles = ModuleFiles> = Omit<ModuleHost<Files>, 'models'> & { models?: ModuleModels };
+
+export function moduleContext(host: ContextHost): ModuleContext {
   return lentContext(host);
 }
 
 /** `moduleContext` for a host that may lend a component's streams. */
-export function lentContext<Files extends LentFiles>(host: ModuleHost<Files>): ModuleContext<Files> {
+export function lentContext<Files extends LentFiles>(host: ContextHost<Files>): ModuleContext<Files> {
   return {
     credential: host.credential,
     spend: host.spend ?? { charge: () => undefined },
@@ -126,136 +125,6 @@ export class ModuleAnswerInvalid extends Error {
     super(`module ${module}: ${method} answered outside the protocol's shape: ${detail}`);
     this.name = 'ModuleAnswerInvalid';
   }
-}
-
-/** Methods whose in-process answer is the wire's answer. The paged ones
- *  stream in process, `resolveFileRef` answers bytes rather than a URL, and
- *  `awaitKeys` lives on `arrivals`, so those cross differently (`awaitKeys`
- *  is validated on its capability). */
-const VALIDATED_METHODS: ReadonlySet<string> = new Set<MethodName>([
-  'listEntryPoints',
-  'describe',
-  'edgesFrom',
-  'resolveEntity',
-  'getFieldValue',
-  'getRelated',
-  'preprocessInbound',
-  'listEventTypes',
-  'createRecord',
-  'updateRecord',
-  'deleteRecord',
-  'linkRecords',
-  'unlinkRecords',
-  'ensureEventSubscription',
-  'removeEventSubscription',
-  'refreshEventSubscription',
-  'readRecord',
-  'translateFilter',
-  'getDedupRules',
-  'describeOpaqueId',
-  'invokeFieldFunction',
-  'poll',
-  'checkInbound',
-  'runPeriodic',
-  'invokePlugin',
-]);
-
-function isValidatedMethod(name: string): name is MethodName {
-  return VALIDATED_METHODS.has(name);
-}
-
-/** Check one answer as the wire would carry it (JSON, `undefined` as `null`). */
-function validated<T>(module: string, method: MethodName, answer: T): T {
-  const onWire: unknown = answer === undefined ? null : JSON.parse(JSON.stringify(answer));
-  const parsed = METHODS[method].result.safeParse(onWire);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new ModuleAnswerInvalid(module, method, issue ? `${issue.path.join('.') || '(result)'}: ${issue.message}` : 'invalid');
-  }
-  return answer;
-}
-
-/** The adapter, each answer validated on its way out. */
-function validatingAdapter(module: string, adapter: Adapter): Adapter {
-  return new Proxy(adapter, {
-    get(target, property, receiver) {
-      const member: unknown = Reflect.get(target, property, receiver);
-      if (property === 'arrivals' && target.arrivals !== undefined) return validatingArrivals(module, target.arrivals);
-      if (typeof property !== 'string' || typeof member !== 'function' || !isValidatedMethod(property)) return member;
-      return async (...args: unknown[]) => validated(module, property, await Reflect.apply(member, target, args));
-    },
-  });
-}
-
-function validatingArrivals(module: string, arrivals: ArrivalsCapability): ArrivalsCapability {
-  return { awaitKeys: async (input) => validated(module, 'awaitKeys', await arrivals.awaitKeys(input)) };
-}
-
-export interface InProcessAdapterModule {
-  adapter: Adapter;
-  manifest: WireManifestResultShape;
-  /** Present when the module declares `poll`: a listen's poll, or (2.6) an edge's. */
-  poll?(input: PollEdgeInput): Promise<PollEdgeAnswer>;
-  /** Present when the module declares `periodic`. */
-  runPeriodic?(name: string): Promise<void>;
-}
-
-/** Each definition's manifest, checked the first time it is loaded: a host
- *  loads a module per install, and its declarations do not change between. */
-const manifests = new WeakMap<ModuleDefinition, WireManifestResultShape>();
-
-function checkedManifest(loaded: LoadedModule): WireManifestResultShape {
-  const known = manifests.get(loaded.definition);
-  if (known !== undefined) return known;
-  const manifest = moduleManifest(loaded);
-  manifests.set(loaded.definition, manifest);
-  return manifest;
-}
-
-/** The store goes only to a definition that keeps state (a plugin definition names no package whose state it keeps, so it gets none). */
-function creationOf(definition: ModuleDefinition, host: ModuleHost): ModuleCreation {
-  const keepsState = definition.kind === 'adapter' && definition.statePackage !== undefined;
-  return keepsState && host.moduleState !== undefined ? { moduleState: host.moduleState } : {};
-}
-
-/** Load an adapter module in process, over the host's context. */
-export function adapterInProcess(definition: AdapterModuleDefinition, host: ModuleHost): InProcessAdapterModule {
-  const instance = definition.create(moduleContext(host), creationOf(definition, host));
-  const manifest = checkedManifest({ kind: 'adapter', definition, instance });
-  const check = <T>(method: MethodName, answer: T): T => (host.validateResults ? validated(definition.name, method, answer) : answer);
-  const { poll, runPeriodic } = instance;
-  return {
-    adapter: host.validateResults ? validatingAdapter(definition.name, instance) : instance,
-    manifest,
-    ...(poll !== undefined
-      ? { poll: async (input: PollEdgeInput) => check('poll', await Reflect.apply(poll, instance, [input])) }
-      : {}),
-    ...(runPeriodic !== undefined
-      ? {
-          runPeriodic: async (name: string) => {
-            check('runPeriodic', await Reflect.apply(runPeriodic, instance, [{ name }]));
-          },
-        }
-      : {}),
-  };
-}
-
-export interface InProcessPluginModule {
-  manifest: WireManifestResultShape;
-  invoke(input: PluginInvocation): Promise<PluginAnswer>;
-}
-
-/** Load a plugin module in process, over the host's context. */
-export function pluginsInProcess(definition: PluginModuleDefinition, host: ModuleHost): InProcessPluginModule {
-  const instance = definition.create(moduleContext(host), creationOf(definition, host));
-  const manifest = checkedManifest({ kind: 'plugin', definition, instance });
-  return {
-    manifest,
-    invoke: async (input) => {
-      const answer = await instance.invokePlugin(input);
-      return host.validateResults ? validated(definition.name, 'invokePlugin', answer) : answer;
-    },
-  };
 }
 
 // ── Context parts a host does not have ──────────────────────────────────────

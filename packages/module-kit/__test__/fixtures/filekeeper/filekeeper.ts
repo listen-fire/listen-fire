@@ -67,9 +67,22 @@ async function* bytesOf(text: string) {
   yield new TextEncoder().encode(text);
 }
 
-async function stored(name: string, text: string): Promise<string> {
+// `declared` is the size the module tells the host: the text's own length unless a test says another.
+async function stored(name: string, text: string, declared = BigInt(new TextEncoder().encode(text).length)): Promise<string> {
   try {
-    return `ok:${await put(handle(), name, 'text/plain', BigInt(new TextEncoder().encode(text).length), bytesOf(text))}`;
+    return `ok:${await put(handle(), name, 'text/plain', declared, bytesOf(text))}`;
+  } catch (error) {
+    return `err:${said(error)}`;
+  }
+}
+
+// Streams a `hold` op left open, so a test sees what the host does with a read nobody finishes.
+const held: unknown[] = [];
+
+async function opened(file: string): Promise<string> {
+  try {
+    held.push(await read(handle(), file));
+    return 'ok';
   } catch (error) {
     return `err:${said(error)}`;
   }
@@ -127,7 +140,15 @@ export const filekeeperModule = defineModule({
     },
     resolveEntity: async () => ({ candidates: [] }),
     // The record's data is keyed by field id, and its file is one the module owns.
-    getFieldValue: async ({ position, fieldId }) => (position.identity.kind === 'stable' ? ((position.identity.data as Record<string, unknown> | undefined)?.[fieldId] ?? null) : null),
+    // The field `readattachment` is the one read method that reads a file: the record's attachment, read whole.
+    getFieldValue: async ({ position, fieldId }) => {
+      const data = position.identity.kind === 'stable' ? (position.identity.data as Record<string, unknown> | undefined) : undefined;
+      if (fieldId === 'readattachment') {
+        ctx.log.info(`filekeeper readattachment=${await readAll(JSON.stringify(data?.Attachment))}`);
+        return 'read';
+      }
+      return data?.[fieldId] ?? null;
+    },
     // The notes a walk reads: one Text each, and an attachment the module owns. The same file is
     // held by three of them, so a walk over those reads one adapter file three times.
     async getRelated(input: GetRelatedInput) {
@@ -158,6 +179,55 @@ export const filekeeperModule = defineModule({
         // Names a file value as the one `foreign` answers, though this call stored nothing: how a test makes a module answer another tenant's file.
         case 'plant':
           lastPut = JSON.parse(argument);
+          break;
+        // `many:<n>`: n files stored in one call, each answered `ok` or the host's refusal.
+        case 'many': {
+          const answers: string[] = [];
+          for (let at = 0; at < Number(argument); at += 1) {
+            const answer = await stored(`m${at}.txt`, 'x');
+            answers.push(answer.startsWith('ok:') ? 'ok' : answer);
+          }
+          ctx.log.info(`filekeeper many=${answers.join(',')}`);
+          break;
+        }
+        // A put whose declared size (5) is not the bytes it sends (3).
+        case 'short':
+          ctx.log.info(`filekeeper short=${await stored('a.txt', 'abc', 5n)}`);
+          break;
+        // `sized:<n>:<text>`: a put that declares n bytes and sends the text.
+        case 'sized': {
+          const at = argument.indexOf(':');
+          ctx.log.info(`filekeeper sized=${await stored('a.txt', argument.slice(at + 1), BigInt(argument.slice(0, at)))}`);
+          break;
+        }
+        // `putfail:<text>`: a put, then the call fails.
+        case 'putfail':
+          ctx.log.info(`filekeeper putfail=${await stored('made.txt', argument)}`);
+          throw new Error('filekeeper failed after its put');
+        // Two files stored, and only the first handed on in the answer.
+        case 'two': {
+          const first = await stored('first.txt', 'one');
+          const second = await stored('second.txt', 'two');
+          ctx.log.info(`filekeeper two=${first} ${second}`);
+          const kept: unknown = first.startsWith('ok:') ? JSON.parse(first.slice('ok:'.length)) : null;
+          return { adapterType: 'filekeeper', externalId: text, recordType: NOTE, data: { text, Extra: kept } };
+        }
+        // The attachment read, then the call fails.
+        case 'readfail':
+          ctx.log.info(`filekeeper readfail=${await readAll(JSON.stringify(attachment))}`);
+          throw new Error('filekeeper failed after its read');
+        // `hold:<n>`: n reads of the attachment opened and none finished.
+        case 'hold': {
+          const file = JSON.stringify(attachment);
+          const answers: string[] = [];
+          for (let at = 0; at < Number(argument); at += 1) answers.push(await opened(file));
+          ctx.log.info(`filekeeper hold=${answers.join(',')}`);
+          break;
+        }
+        // `wait:<ms>`: answers after `ms`, touching nothing: a call that keeps its copy running.
+        case 'wait':
+          await new Promise((done) => setTimeout(done, Number(argument)));
+          ctx.log.info('filekeeper wait=done');
           break;
         case 'put': {
           const answer = await stored('made.txt', argument);

@@ -7,6 +7,7 @@
 // for the callers that do not come through a handle.
 
 import type { ModuleLog } from './define';
+import { lendFiles } from './component_files_host';
 import { CALL_ENDED, cursorRefusal, expectedRefusal, keyRefusal, prefixRefusal, StateRefusal, valueSizeRefusal, whileCallLasts } from './module_state';
 import type { StatePage, StateSwap } from './module_state';
 import type { Lending, StatePlace } from './state_lending';
@@ -273,8 +274,10 @@ export class CallCtx {
 
 export interface OpenHandle {
   readonly handle: CallCtx;
-  /** The call has ended: every function of the handle refuses from now on. */
+  /** The call has ended: every function of the handle refuses from now on, and every file stream it lent is closed. */
   close(): void;
+  /** What the call was told of a file it was reading that the host ended before the file's end, if it was. */
+  cutShort(who: string): string | undefined;
 }
 
 export interface CallScope {
@@ -292,7 +295,17 @@ export function callScope(options: { log?: Pick<ModuleLog, 'error'> } = {}): Cal
     imports: { CallCtx },
     open(lending, deadlineAt) {
       const entry = new CallEntry(lending, log, deadlineAt);
-      return { handle: new CallCtx(entry), close: () => entry.close() };
+      const handle = new CallCtx(entry);
+      // A component that keeps state and moves no files is lent no files session: it never imports `call-files`.
+      const files = lending.files === undefined ? undefined : lendFiles(handle, lending.files, log);
+      return {
+        handle,
+        close: () => {
+          entry.close();
+          files?.close();
+        },
+        cutShort: (who) => files?.cutShort(who),
+      };
     },
   };
 }

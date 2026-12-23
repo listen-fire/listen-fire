@@ -21,24 +21,74 @@
 
 import { randomBytes, randomFillSync } from 'node:crypto';
 
-import { CALL_HEADER } from './component/call';
+import { CALL_HEADER, CALL_MEMBER } from './component/call';
 import type { ModuleLog } from './define';
 import { authorityOf, originOf, originText, sameOrigin, urlAsTheHostReadsIt, type Origin } from './lent_address';
+import { HOST_CALL_ENDED } from './retry_fetch';
 
 /** What one call of `handle` lends the component, found by the id its requests name. */
 export interface ComponentCall {
   fetch: typeof fetch;
+  /** Aborted when the call ends, whatever ended it: a request the module started for this call does not outlive it. */
+  signal: AbortSignal;
   /** The origins this call's requests may reach besides the package's hosts: its base URL's, its credential's address's. */
   lent: readonly Origin[];
   /** Why the call's credential address lends nothing, said when a request of the call is refused. */
   unlent?: string;
   /** Where that is said. */
   log: Pick<ModuleLog, 'warn'>;
+  /** Set when the module did what only a module built against an earlier kit does while this call ran (`markOlderKit`). */
+  olderKit?: OlderKitUse;
+}
+
+/** What a module built against an earlier module-kit does, which this host cannot answer: it asks for the base URL by import, or sends a request that names no call. */
+export type OlderKitUse = 'read the base URL by import' | 'sent a request through the global fetch';
+
+/** The code the slot protocol's answer carries for `OlderKitRefusal`. */
+export const OLDER_KIT_CODE = 'built_against_older_kit';
+
+/** A call refused because its module was built against an earlier module-kit, with the remedy in its words. One class for every kind of module. */
+export class OlderKitRefusal extends Error {
+  readonly code = OLDER_KIT_CODE;
+  constructor(module: string, use: OlderKitUse) {
+    super(`module "${module}" was built against an older module-kit than this host runs (it ${use}): rebuild it against this module-kit`);
+    this.name = 'OlderKitRefusal';
+  }
+}
+
+/** The instance cannot tell which call asked, so every call running now is marked: they share the one build. */
+function markOlderKit(calls: InstanceCalls, use: OlderKitUse): void {
+  for (const call of calls.running.values()) call.olderKit ??= use;
 }
 
 /** One instance's running calls, by id. An entry lives from the call's start to its end (an answer, a crash, its time limit). */
-export interface InstanceCalls {
-  running: Map<string, ComponentCall>;
+export class InstanceCalls {
+  private readonly timers = new Set<NodeJS.Timeout>();
+
+  constructor(readonly running = new Map<string, ComponentCall>()) {}
+
+  begin(id: string, call: ComponentCall): void {
+    this.running.set(id, call);
+    for (const timer of this.timers) timer.ref();
+  }
+
+  end(id: string): void {
+    this.running.delete(id);
+    // A module cannot cancel a wait it abandoned (its 600 second limit that its request beat): the wait runs out unseen. With no call running, nobody awaits one, so the waits stop holding the process open; each still fires.
+    if (this.running.size === 0) for (const timer of this.timers) timer.unref();
+  }
+
+  /** Resolves after `ms`; holds the process open only while a call is running. */
+  sleep(ms: number): Promise<void> {
+    return new Promise((done) => {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer);
+        done();
+      }, ms);
+      this.timers.add(timer);
+      if (this.running.size === 0) timer.unref();
+    });
+  }
 }
 
 /** preview3-shim's parts the imports are made of: its HTTP resource types,
@@ -191,8 +241,9 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
       const named = headers.find(([name]) => name.toLowerCase() === CALL_HEADER)?.[1];
       const call = named === undefined ? undefined : calls.running.get(named);
       if (call === undefined) {
-        const why = named === undefined ? 'this one names no call' : 'the call it names is not running';
-        return refuse(shim.httpError('internal-error', `a WebAssembly module's request must go through its call's ctx.fetch: ${why}`));
+        if (named !== undefined) return refuse(shim.httpError('internal-error', HOST_CALL_ENDED));
+        markOlderKit(calls, 'sent a request through the global fetch');
+        return refuse(shim.httpError('internal-error', "a WebAssembly module's request must go through its call's ctx.fetch: this one names no call"));
       }
       let fetched: ModuleFetched;
       try {
@@ -204,13 +255,16 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
             const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
             return {
               method: methodOf(invoke(request, 'getMethod')),
+              signal: call.signal,
               headers: headers.filter(([name]) => name.toLowerCase() !== CALL_HEADER),
               ...(body instanceof Uint8Array && body.length > 0 ? { body } : {}),
             };
           },
         });
       } catch (error) {
-        return refuse(shim.httpErrorFrom(error));
+        // A request cut by its call's end says why in the host's words, which a module's retry reads as the end of its call.
+        const reason: unknown = call.signal.reason;
+        return refuse(call.signal.aborted && typeof reason === 'string' ? shim.httpError('internal-error', reason) : shim.httpErrorFrom(error));
       }
       switch (fetched.kind) {
         case 'answered':
@@ -235,19 +289,23 @@ function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost
 
 /** A pollable: ready at once, or once the monotonic clock reaches `at`. */
 class Pollable {
-  constructor(readonly at?: bigint) {}
+  constructor(
+    readonly at?: bigint,
+    private readonly calls?: InstanceCalls,
+  ) {}
   ready(): boolean {
     return this.at === undefined || process.hrtime.bigint() >= this.at;
   }
   async block(): Promise<void> {
-    await waitUntil(this.at ?? 0n);
+    await waitUntil(this.at ?? 0n, this.calls);
   }
 }
 
-function waitUntil(at: bigint): Promise<void> | undefined {
+function waitUntil(at: bigint, calls: InstanceCalls | undefined): Promise<void> | undefined {
   const ns = at - process.hrtime.bigint();
   if (ns <= 0n) return undefined;
-  return new Promise((done) => setTimeout(done, Number((ns + 999_999n) / 1_000_000n)));
+  const ms = Number((ns + 999_999n) / 1_000_000n);
+  return calls !== undefined ? calls.sleep(ms) : new Promise((done) => setTimeout(done, ms));
 }
 
 /** stdout and stderr: what the module writes is discarded, as wasmtime's default discards it. */
@@ -410,39 +468,104 @@ function logAt(log: ModuleLog, line: { level: string; message: string }): void {
   }
 }
 
-/** Every import a component built from module-kit's world has, by interface.
- *  `models` answers `lf:module/host-models`'s `call` (the request and its answer
- *  as JSON text), lent only to a component whose package declares `models`. */
+/** The ask taken out of `request`, and the call it names, if it names one. */
+function namedAsk(request: string): { call: string; ask: string } | undefined {
+  let read: unknown;
+  try {
+    read = JSON.parse(request);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainRecord(read)) return undefined;
+  const { [CALL_MEMBER]: call, ...ask } = read;
+  return typeof call === 'string' ? { call, ask: JSON.stringify(ask) } : undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A model ask answered as a request of its call is: an ask that names a call no longer running is refused
+ * in the tool's words, and one in flight when its call ends is cut with the reason its call ended. The
+ * embedder's answer to a cut ask is not waited for. An ask that names no call (a module built before
+ * asks named one) is asked as before.
+ */
+async function askedForCall(input: { calls: InstanceCalls; models: (request: string) => Promise<string>; request: string }): Promise<string> {
+  const { calls, models, request } = input;
+  const named = namedAsk(request);
+  if (named === undefined) return models(request);
+  const call = calls.running.get(named.call);
+  if (call === undefined) throw new Error(HOST_CALL_ENDED);
+  const { signal } = call;
+  const why = (): Error => new Error(typeof signal.reason === 'string' ? signal.reason : HOST_CALL_ENDED);
+  if (signal.aborted) throw why();
+  let cut: (() => void) | undefined;
+  const ended = new Promise<never>((_done, fail) => {
+    cut = () => fail(why());
+    signal.addEventListener('abort', cut, { once: true });
+  });
+  try {
+    return await Promise.race([models(named.ask), ended]);
+  } finally {
+    if (cut !== undefined) signal.removeEventListener('abort', cut);
+  }
+}
+
+/** The most bytes one model request may be, as listen-fire's door holds it (`MODEL_REQUEST_BYTES`, a constant there too). */
+export const MODEL_REQUEST_BYTES = 4 * 1024 * 1024;
+/** The most model asks one instance may have in flight, as listen-fire's door holds it (`MODEL_CALLS_PER_INSTANCE`, a constant there too). */
+export const MODEL_CALLS_PER_INSTANCE = 4;
+
+/**
+ * `lf:module/host-models` for one instance: `call` answers a request and its answer as JSON text, through
+ * `models`. As listen-fire's door (`crates/module-component/src/host_models.rs` `ask`), a request over
+ * `MODEL_REQUEST_BYTES` is refused, and so is an ask made while the instance has `MODEL_CALLS_PER_INSTANCE`
+ * in flight: at once, in its words, never held for a place.
+ */
+export function modelsImport(input: { calls: InstanceCalls; models: (request: string) => Promise<string> }): Record<string, unknown> {
+  const { calls, models } = input;
+  let inFlight = 0;
+  return {
+    // A thrown text is the `result`'s error arm; a thrown Error would trap the component.
+    call: async (request: string): Promise<string> => {
+      try {
+        const bytes = Buffer.byteLength(request, 'utf8');
+        if (bytes > MODEL_REQUEST_BYTES) throw new Error(`a model request is at most ${MODEL_REQUEST_BYTES} bytes; this one is ${bytes}`);
+        if (inFlight >= MODEL_CALLS_PER_INSTANCE) throw new Error(`this module has ${MODEL_CALLS_PER_INSTANCE} model calls in flight already, the most one module may at once`);
+        inFlight += 1;
+        try {
+          return await askedForCall({ calls, models, request });
+        } finally {
+          inFlight -= 1;
+        }
+      } catch (failure) {
+        throw failure instanceof Error ? failure.message : String(failure);
+      }
+    },
+  };
+}
+
+/** Every import a component built from module-kit's world has, by interface, but those lent each instance
+ *  of its own: the call handles, the call's files and the models door (`modelsImport`). */
 export function componentImports(input: {
   shim: HttpShim;
   reaches: readonly string[];
   reachesAnyHost: boolean;
   calls: InstanceCalls;
   log?: ModuleLog;
-  models?: (request: string) => Promise<string>;
 }): Record<string, Record<string, unknown>> {
-  const { shim, reaches, reachesAnyHost, calls, log = INSTANCE_LOG, models } = input;
+  const { shim, reaches, reachesAnyHost, calls, log = INSTANCE_LOG } = input;
   const monotonicNow = () => process.hrtime.bigint();
   return {
-    ...(models !== undefined
-      ? {
-          [HOST_MODELS]: {
-            // A thrown text is the `result`'s error arm; a thrown Error would trap the component.
-            call: async (request: string): Promise<string> => {
-              try {
-                return await models(request);
-              } catch (failure) {
-                throw failure instanceof Error ? failure.message : String(failure);
-              }
-            },
-          },
-        }
-      : {}),
     'lf:module/host': {
       log: (level: string, message: string) => logAt(log, { level, message }),
       // Which call asks cannot be told here: this host lends each call's base
       // URL in its envelope (`component/call.ts`), which module-kit reads first.
-      baseUrlOverride: refuse("read the host's base URL by import: this host lends it in the call's envelope; rebuild the module against this module-kit"),
+      baseUrlOverride: () => {
+        markOlderKit(calls, 'read the base URL by import');
+        return refuse("read the host's base URL by import: this host lends it in the call's envelope; rebuild the module against this module-kit")();
+      },
     },
     'wasi:cli/environment': { getEnvironment: () => [], getArguments: () => [], initialCwd: () => undefined },
     'wasi:cli/exit': { exit: refuse('exit the process'), exitWithCode: refuse('exit the process') },
@@ -460,10 +583,10 @@ export function componentImports(input: {
       now: monotonicNow,
       resolution: () => 1n,
       getResolution: () => 1n,
-      subscribeDuration: (ns: bigint) => new Pollable(monotonicNow() + ns),
-      subscribeInstant: (at: bigint) => new Pollable(at),
-      waitFor: (ns: bigint) => waitUntil(monotonicNow() + ns),
-      waitUntil,
+      subscribeDuration: (ns: bigint) => new Pollable(monotonicNow() + ns, calls),
+      subscribeInstant: (at: bigint) => new Pollable(at, calls),
+      waitFor: (ns: bigint) => waitUntil(monotonicNow() + ns, calls),
+      waitUntil: (at: bigint) => waitUntil(at, calls),
     },
     'wasi:clocks/wall-clock': {
       now: () => {
@@ -486,7 +609,7 @@ export function componentImports(input: {
           if (ready.length > 0) return new Uint32Array(ready);
           // None is ready, so each waits on the clock: one sleep, to the soonest.
           const soonest = pollables.reduce<bigint>((first, { at }) => (at !== undefined && at < first ? at : first), pollables[0].at ?? 0n);
-          await waitUntil(soonest);
+          await waitUntil(soonest, calls);
         }
       },
     },

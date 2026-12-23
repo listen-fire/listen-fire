@@ -16,7 +16,7 @@ import {
   type ModelsPricesAnswerShape,
   type WireSlotManifestShape,
 } from 'engine-contracts/slots';
-import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
+import { SlotRefusal, type SlotAnswer, type SlotContext } from 'module-runtime/module_wire/slot_answer';
 
 import behaviour from './behaviour.json';
 import pricing from './prices.json';
@@ -236,15 +236,15 @@ function apiKeyOf(settings: Record<string, unknown>): string {
   return key;
 }
 
-/** The role's answers, reaching the vendor through `reaching`. A refusal's or a
+/** The role's answers, reaching the vendor through `reaching`, made for each call from its `ctx`. A refusal's or a
  *  failure's text is the last thing to leave, so the key's runs are taken out of
  *  it here too: a text built from a setting's value (a bad `model_map` line
  *  quotes it) would repeat it. */
-export function modelsAnswer(reaching: () => Reaching): SlotAnswer {
+export function modelsAnswer(reaching: (ctx: SlotContext) => Reaching): SlotAnswer {
   const answer = answerOf(reaching);
-  return async (method, params, settings) => {
+  return async (method, params, settings, ctx) => {
     try {
-      return await answer(method, params, settings);
+      return await answer(method, params, settings, ctx);
     } catch (error) {
       const key = settings.api_key;
       if (typeof key !== 'string' || !(error instanceof Error)) throw error;
@@ -254,13 +254,13 @@ export function modelsAnswer(reaching: () => Reaching): SlotAnswer {
   };
 }
 
-function answerOf(reaching: () => Reaching): SlotAnswer {
-  return async (method, params, settings) => {
+function answerOf(reaching: (ctx: SlotContext) => Reaching): SlotAnswer {
+  return async (method, params, settings, ctx) => {
     switch (method) {
       case 'models.call': {
         const request = ModelsCallRequest.safeParse(params);
         if (!request.success) throw new SlotRefusal('bad_request', `models.call: ${request.error.issues.map((issue) => `${issue.path.join('.') || 'request'}: ${issue.message}`).join('; ')}`);
-        return callModel(request.data, { settings, reaching: reaching() });
+        return callModel(request.data, { settings, reaching: reaching(ctx) });
       }
       case MODELS_PRICES_METHOD:
         return prices(settings);

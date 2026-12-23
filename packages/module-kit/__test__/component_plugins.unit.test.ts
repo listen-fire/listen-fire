@@ -5,6 +5,7 @@
 import { PROTOCOL_VERSION } from 'engine-contracts';
 import type { PluginDeclaration } from 'engine-contracts';
 
+import { CALL_MEMBER, HOST_PART } from '../component/call';
 import { componentAdapter } from '../component_entry';
 import { defineModule } from '../define';
 
@@ -56,4 +57,35 @@ test('a plugin definition behind the entry answers invokePlugin', async () => {
 test('a function that asks for what a component cannot lend is refused in the adapter words', async () => {
   const answer = JSON.parse(await component.handle('t', envelope('invokePlugin', { name: 'kv', config: {}, extractedContext: {} })));
   expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true }, requests: 0 });
+});
+
+test('a model ask names the call it is made for, as the call lent it in its envelope, so a host can refuse an ask of a call that has ended', async () => {
+  const asking = defineModule({
+    kind: 'plugin',
+    name: '@acme/asking',
+    credentials: [],
+    plugins: [SHOUT],
+    create: (ctx) => ({
+      async invokePlugin() {
+        return { data: { value: await ctx.models.chat({ label: 'l', system: 's', userMessage: 'u' }) } };
+      },
+    }),
+  });
+  const asked: unknown[] = [];
+  const lent = componentAdapter(asking, {
+    log: () => undefined,
+    models: async (request) => {
+      asked.push(JSON.parse(request));
+      return JSON.stringify({ text: 'named', cost: [] });
+    },
+  });
+  const call = (host?: { call: string }) =>
+    lent.handle('t', JSON.stringify({ protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'invokePlugin', params: { name: 'shout', config: {}, extractedContext: {} }, ...(host !== undefined ? { [HOST_PART]: host } : {}) }));
+  expect(JSON.parse(await call({ call: 'call-7' }))).toMatchObject({ ok: true, result: { data: { value: 'named' } } });
+  // A host that lends no call is asked as before.
+  expect(JSON.parse(await call())).toMatchObject({ ok: true });
+  expect(asked).toEqual([
+    { label: 'l', system: 's', userMessage: 'u', [CALL_MEMBER]: 'call-7' },
+    { label: 'l', system: 's', userMessage: 'u' },
+  ]);
 });

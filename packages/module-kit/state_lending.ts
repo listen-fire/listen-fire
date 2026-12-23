@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { MethodName } from 'engine-contracts';
 
+import type { FilesLending } from './files_lending';
 import type { ModuleStateCalls, StateAt } from './module_state';
 
 /** Where a call is made: inside a run (by its row), while an arrival is judged,
@@ -100,6 +101,8 @@ export type StateAccess =
 
 export interface Lending {
   state: StateAccess;
+  /** What the call may do with files. Absent: the call is lent none. */
+  files?: FilesLending;
   /** The run the call is made in, if it is made in one. */
   run: string | undefined;
 }

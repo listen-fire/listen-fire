@@ -6,6 +6,7 @@
 
 import { PROTOCOL_VERSION } from 'engine-contracts';
 import { MAY_HAVE_STORED_CODE } from '@listen-fire/module-kit/component/role_entry';
+import { HOST_CALL_ENDED, HOST_CALL_PAST_DEADLINE } from '@listen-fire/module-kit/retry_fetch';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
 import { DEFAULT_CALL_BUDGET_MS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TRIES, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_RETRY_AFTER_CAP_MS, DEFAULT_RETRY_GROWTH, DEFAULT_RETRY_WAIT_MS, MANIFEST, checkInstall, filesAnswer, withoutSecrets, type Reaching } from '../s3';
@@ -316,6 +317,26 @@ describe('the settings', () => {
     const refused = refusalOf(await ask(reaching(fake.url), 'files.open', { key: KEY }, settings({ request_timeout_ms: '60' })));
     expect(refused.code).toBe('store_unreachable');
     expect(refused.message).toContain('no answer within the request_timeout_ms setting, 60 ms');
+  });
+});
+
+describe('a request the host says belongs to a call that is over', () => {
+  test.each([HOST_CALL_PAST_DEADLINE, HOST_CALL_ENDED])('is not tried again, and a put is still answered may_have_stored: %s', async (hostSays) => {
+    const waits: number[] = [];
+    let asked = 0;
+    const reach: Reaching = {
+      ...reaching(undefined, waits),
+      fetch: async () => {
+        asked += 1;
+        throw new Error(hostSays);
+      },
+    };
+    const refused = refusalOf(await put(reach));
+    expect(refused.code).toBe(MAY_HAVE_STORED_CODE);
+    expect([asked, waits]).toEqual([1, []]);
+    asked = 0;
+    expect(refusalOf(await ask(reach, 'files.open', { key: KEY })).code).toBe('store_unreachable');
+    expect([asked, waits]).toEqual([1, []]);
   });
 });
 
