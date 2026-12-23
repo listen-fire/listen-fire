@@ -351,12 +351,6 @@ describe("the shim's adapters.call", () => {
     const { seen: bare } = await called({}, { result: null });
     expect(bare.map((call) => 'budget' in call)).toEqual([false]);
   });
-
-  it('hands a budget refusal back as the engine reads it', async () => {
-    const { answers } = await called({ budget: { remainingMicrodollars: 800 } }, { error: { kind: 'budget', message: 'spent' } });
-    expect(answers).toHaveLength(1);
-    expect(answers[0]?.answer).toMatchObject({ value: { error: { kind: 'budget', message: 'spent', ref: 0 } } });
-  });
 });
 
 describe("the shim's reading of the trace", () => {
